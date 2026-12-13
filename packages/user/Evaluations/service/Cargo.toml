@@ -8,9 +8,13 @@ publish.workspace = true
 [package.metadata.psibase]
 server = "r-evaluations"
 plugins = ["evaluations-plugin"]
-data = [{ src = "../ui/dist", dst = "/" }]
-postinstall = [
-    { sender = "evaluation", service = "sites", method = "enablespa", data = { enable = true } },
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs` (packages/user/Ipfs/SITES.md), which the query service serves.
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    # `_spa`: one document for every address (what `sites.enablespa` was).
+    { src = "../site-settings", dst = "/" },
 ]
 
 [dependencies]

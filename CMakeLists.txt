@@ -1418,10 +1418,12 @@ psibase_package(
     NAME Docs
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Psibase documentation"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/doc/postinstall.json
     SERVICE docs
-        DATA ${CMAKE_CURRENT_BINARY_DIR}/book/html /
-    PACKAGE_DEPENDS "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_BINARY_DIR}/book/html/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/doc/site-settings/_csp /_csp
+    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     DEPENDS doc ${CMAKE_CURRENT_BINARY_DIR}/book/html/index.html
 )
 
@@ -1526,9 +1528,12 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
     SERVICE btcwallet
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site-settings/_spa /_spa
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${BtcWallet_js_DEP}
 )
 
@@ -1666,17 +1671,19 @@ psibase_package(
     NAME Explorer
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Block explorer"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/postinstall.json
     SERVICE explorer
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Explorer.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Explorer-schema.json
         SERVER explorer
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_explorer} /plugin.wasm
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md),
+        # which the service serves itself (single-page: `_spa`, what `sites.enablespa` was).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/ui/dist/* /
+        SITE ${Plugins_OUTPUT_FILE_explorer} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Explorer/site-settings/_spa /_spa
     DEPENDS ${Explorer_js_DEP}
     DEPENDS ${Plugins_DEP}
     DEPENDS wasm
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "AuthDelegate(^${PSIBASE_VERSION}.0)" "AuthDyn(^${PSIBASE_VERSION}.0)" "AuthSig(^${PSIBASE_VERSION}.0)" "Branding(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Packages(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Producers(^${PSIBASE_VERSION}.0)" "Registry(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "VirtualServer(^${PSIBASE_VERSION}.0)"
 )
 
 # `invite+2`: the invite service's pql queries, and each invite's own address
@@ -1788,11 +1795,13 @@ psibase_package(
     NAME Permissions
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Handler for client-side permissions"
-    PACKAGE_DEPENDS "Sites(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/postinstall.json
+    PACKAGE_DEPENDS "Ipfs(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE perms
-        DATA ${Plugins_OUTPUT_FILE_permissions} /plugin.wasm
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/ui/dist/* /
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE ${Plugins_OUTPUT_FILE_permissions} /plugin.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/ui/dist/* /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Permissions/site-settings/_csp-paths /_csp-paths
         EXPORT permissions
     DEPENDS ${Permissions_js_DEP}
     DEPENDS ${Plugins_DEP}
@@ -1809,7 +1818,7 @@ psibase_package(
         "AuthDelegate(^${PSIBASE_VERSION}.0)"
         "Host(^${PSIBASE_VERSION}.0)"
         "HttpServer(^${PSIBASE_VERSION}.0)" 
-        "Sites(^${PSIBASE_VERSION}.0)" 
+        "Ipfs(^${PSIBASE_VERSION}.0)" 
         "Accounts(^${PSIBASE_VERSION}.0)" 
         "CommonApi(^${PSIBASE_VERSION}.0)" 
         "Registry(^${PSIBASE_VERSION}.0)" 
@@ -1820,11 +1829,13 @@ psibase_package(
         "ClientData(^${PSIBASE_VERSION}.0)"
         "Permissions(^${PSIBASE_VERSION}.0)"
     SERVICE workshop
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/ui/dist/* /
+        SITE ${Plugins_OUTPUT_FILE_workshop} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/site-settings/_spa /_spa
     DEPENDS ${Workshop_js_DEP}
     DEPENDS ${Plugins_DEP}
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Workshop/postinstall.json
 )
 
 psibase_package(
@@ -1836,7 +1847,7 @@ psibase_package(
         "Branding(^${PSIBASE_VERSION})"
         "Host(^${PSIBASE_VERSION})"
         "HttpServer(^${PSIBASE_VERSION})"
-        "Sites(^${PSIBASE_VERSION})" 
+        "Ipfs(^${PSIBASE_VERSION})" 
         "Accounts(^${PSIBASE_VERSION})" 
         "CommonApi(^${PSIBASE_VERSION})" 
         "Registry(^${PSIBASE_VERSION})" 
@@ -1852,11 +1863,14 @@ psibase_package(
         "Chainmail(^${PSIBASE_VERSION})"
         "ClientData(^${PSIBASE_VERSION})"
     SERVICE config
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/ui/dist/* /
-        DATA ${Plugins_OUTPUT_FILE_config} /plugin.wasm
+        # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
+        # Its settings are files of that folder, word for word what `sites` was told in postinstall.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/ui/dist/* /
+        SITE ${Plugins_OUTPUT_FILE_config} /plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/site-settings/_spa /_spa
     DEPENDS ${Config_js_DEP}
     DEPENDS ${Plugins_DEP}
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/postinstall.json
 )
 
 # The test accounts: what a test boots when it needs accounts that act. A

@@ -8,6 +8,10 @@ publish.workspace = true
 [package.metadata.psibase]
 plugins = ["identity-plugin"]
 server = "identity"
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs` (packages/user/Ipfs/SITES.md). The service answers its queries;
+# the http service serves the folder's files where it has no answer.
+site-store = "files"
 data = [{ src = "../ui/dist", dst = "/" }]
 postinstall = [{ sender = "identity", service = "identity", method = "init" }]
 
