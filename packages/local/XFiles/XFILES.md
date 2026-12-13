@@ -1021,6 +1021,288 @@ speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
 measures on one machine. If that is poor the cure is the supervisor
 handing the plugin a part by reference, not a larger part.
 
+## Inbox (DESIGN ONLY; nothing of it is built; for review before any code)
+
+THE OWNER'S DESIGN, in his words: "chain mail would work best if the
+receiver's host gave each user an inbox, any other user may post a single
+IPFS id + account name to that provider... then when checking your mail,
+you see user X sent me an IPFS address, who is their provider.. let me go
+fetch my mail from their provider. The cost to the host is at most Users^2
+enteries if every user sent every other user a message. If multiple
+messages need to be sent it is juts an update. as the messages get nested
+in an IPFS folder with a single root. After the recipient has fetched the
+files they clear the entry on their host. With that in play, the receiver
+can first attempt to fetch that IPFS via WebRTC directly to you then going
+to your provider if you are not online. Publishing to the blockchain
+should be last-resort".
+
+So there are three things: AN ENTRY at the receiver's host (one small row
+that says "this sender has something for you, here"), A FOLDER at the
+sender's host (the sealed messages, under one root), and A FETCH by the
+receiver. The chain carries nothing of a message unless the receiver has
+no host that will take an entry.
+
+### 1. The entry, and the three host operations (feature `inbox`)
+
+**One entry for each (receiver, app, sender).** PER APP, not per pair of
+accounts, because everything else here is per app: the key a message is
+sealed to is the receiver's key IN THAT APP (another app's plugin gets
+another key and opens nothing), the plugin that reads it is that app's, a
+session at a host is for one app, and one app's senders must not be able
+to push another app's entry out. The owner's bound holds per app: at most
+senders × receivers entries for an app, and the caps in 5 hold it lower.
+
+THE ENTRY IS THE SENDER'S SIGNED WORD, kept whole by the host and handed
+whole to the receiver, so that the receiver checks it and need not believe
+the host (a host can withhold an entry; it cannot make one, change one, or
+put an older one back unnoticed):
+
+    Offer { from, to, app,            // accounts and the app, 8 bytes each
+            at: String,               // the domain of the SENDER's host, at most 64 bytes
+            root: [u8; 36],           // the content id of the folder's top block; all zero: nothing to fetch (an ack only)
+            sequence: u64,            // this sender's count for this receiver in this app: 1, 2, 3...
+            acked: u64,               // "I have everything of YOURS up to this sequence" (8, below); 0: nothing said
+            time_ms: u64, expires_ms: u64 }
+    SignedOffer { offer, signature[64] }      // at most 256 bytes, whatever the folder holds
+
+(Signed as every order is: today `sign_order` with a label of its own;
+after the move to the account's statement key, a statement of type `offer`,
+with `from` and `app` in the frame. A second new type, `clear`, is below.)
+
+| Door at the RECEIVER's host | Who | What |
+|---|---|---|
+| `POST /v1/inbox/<to>` | a session of the SENDER, in the app | `SignedOffer` → 200. Taken where: the signature is the sender's key in the app and `from` is the session's account; `to` lists this host among its hosts (the host reads the chain's row; it holds no inbox for strangers to it); `time_ms` is within five minutes of the host's clock; and `sequence` is GREATER than that of the entry it holds from this sender, which it then REPLACES. Not greater: 409. So "several messages are just an update", and an old offer played again changes nothing. |
+| `GET /v1/inbox[?after=<from>]` | a session of the RECEIVER, in the app | → `Offers { offers: [SignedOffer], more }`, 200 at a time, in the order of the senders' names. Its own inbox and nobody else's. |
+| `POST /v1/inbox/clear` | the RECEIVER's signed order (`Clear { to, app, host, domain, entries: [(from, sequence)], time_ms }`, at most 200 entries, one signature) | → `Cleared { entries }`. AN ENTRY GOES ONLY IF ITS SEQUENCE IS THE ONE NAMED: an offer that arrived meanwhile has a greater one and stays. Taken once and never after a later one, as a drop is. |
+
+A session is what a sender needs to post (it is what lets the host bound a
+sender before it checks a signature); the signature is what makes the
+entry the sender's. Clearing is a signed order and not a session's word
+for the reason a drop is: what holds a session must not be able to make a
+person's mail vanish.
+
+AFTER A CLEAR THE HOST KEEPS NOTHING of the pair (no "last sequence": that
+would be the Users² rows for good). So the sender's old offer could be
+posted again inside its five minutes, by whatever holds the sender's
+session. It costs the receiver nothing but a look: THE RECEIVER'S APP
+REMEMBERS the highest sequence it has handled from each sender (its own
+store) and clears, unfetched, any offer not above it.
+
+An entry past `expires_ms` is removed by the host (a few with each post,
+as nonces are swept). The sender sets it (default thirty days, at most
+ninety).
+
+### 2. What the sender keeps
+
+A FOLDER FOR EACH RECEIVER, in the sender's own space for the app at the
+sender's own host, named by the sender's root there like everything else
+of the app:
+
+- each message: one or more blocks, SEALED under a key of the message's
+  own; a message to several receivers is stored ONCE;
+- the folder's top block, sealed to the receiver: the list of what waits
+  for this receiver, oldest first: for each, the message's block ids and
+  the message's key BOXED TO THE RECEIVER'S KEY IN THE APP. Its content id
+  is the offer's `root`. A new message is a new top block and an offer
+  with the next sequence.
+
+WHICH KEY: the receiver's key in the app as `keyOf(receiver, app)` gives it
+(APP-KEYS-DESIGN.md 6C.3): today the app's child of the receiver's
+first-contact key, which needs nobody online and no row; the receiver's
+own app key once the sender has learned it. THE KEY ASK RIDES IN THE
+MESSAGE: the sender's first message carries its own app key and asks for
+the receiver's, and the answer comes in the receiver's reply, bound as
+6C.2 binds it. A receiver with no `Account` row cannot be sealed to: no
+offer is made (`no-keys`), as in every app.
+
+**How the receiver is let read it: the level is a LIST of one, and the
+content is sealed. These are two separate things.**
+
+- *Read level* (who the host will hand the bytes to): `LIST`, with the
+  receivers of the message on it, by the sender's signed permission for
+  the message's blocks and the folder's top block (one signature for all
+  of them). The host hands them to those accounts, signed in at it in the
+  app, and to nobody else.
+- *Sealed* (who can read what the bytes say): the receiver alone. The
+  sender's host and its operators hold the bytes and cannot read them.
+
+NOT CHOSEN: "anyone who knows the content id may read" (the public level).
+The receiver's host sees the content id in the entry, so its operators,
+and anyone they tell, could fetch the bytes: they could not read them, but
+they would see their size and when they change, and every such read would
+be paid by the sender (a public file is its owner's to pay for).
+
+What a send costs the sender: the blocks; three signatures, none of which
+asks the person anything (the permission at its own host, its root move
+there, the offer); two requests to the receiver's host with a session
+open, four without.
+
+### 3. The fetch
+
+The receiver's app, when it opens and when it is told of a change: lists
+its inbox at each of its own hosts (and looks for last-resort rows, 7),
+checks each offer (the signature against the sender's key in the app from
+the chain; `to`, `app`; the sequence above what it has handled), then for
+each sender:
+
+1. DIRECT, where the sender is one the dock lets it reach and is online
+   (the dock's peer channel; the bytes over the connection an app sets up
+   on it): it asks for the blocks by content id and checks each against
+   its id, so nothing about the channel needs believing. About three
+   seconds are given to this. Nobody pays a host for it. BY DEFAULT ONLY
+   BETWEEN CONTACTS: a direct connection shows each side the other's
+   network address.
+2. THE SENDER'S HOST, named by the offer's `at`. Before anything is sent
+   there the domain is verified as every host is (the registry has it for
+   an account, and the node at it answers that account's challenge), and
+   it is reached by the one path (the supervisor's outside page, the
+   person's list).
+
+HOW THE RECEIVER FINDS THE SENDER'S HOST: THE OFFER SAYS IT (`at`, under
+the sender's signature). Nothing is read from the registry's `hostsOf`,
+which by default now tells a stranger nothing.
+
+HOW THE SENDER FINDS THE RECEIVER'S HOST, which the registry also no
+longer tells a stranger: (i) the receiver SHOWED it (`showHosts`: "I can
+be written to here"; this is what that choice is for); (ii) they are in
+contact already: every offer names its sender's host, so a reply needs no
+look-up, and a contact's card can carry it; (iii) the receiver is online
+and reachable: the dock asks it. None of these: the last resort (7). SAID
+PLAINLY: A PERSON WHO SHOWS NO HOST IS WRITTEN TO BY STRANGERS ONLY
+THROUGH THE CHAIN.
+
+ONE PATH, NO EXCEPTION, AND WHAT THAT COSTS: an app reaches a host only if
+the person's list has it for that app. Mail from somebody at a host the
+person has never allowed therefore waits behind one question ("<sender>
+has sent you something kept at <host>. Fetch it?"), asked once for a host.
+That question is also the door a stranger has to pass.
+
+A RECEIVER WITH SEVERAL DEVICES: an entry is cleared for all of them. So a
+device clears only after what it fetched is in the app's OWN store at the
+receiver's host (Chat's logs, Mail's folders), where its other devices
+read it.
+
+### 4. Who pays what (the third line is a PROPOSAL and may be the owner's to decide)
+
+| What | Who pays | Bound |
+|---|---|---|
+| The folder at the sender's host | the sender, from its deposit there, as for anything it stores | its allowance |
+| The entry at the receiver's host (256 bytes) and the post | NOBODY IS CHARGED. It is not counted to the receiver's allowance, and a sender needs no deposit at a host it only posts to | the caps in 5: that is the whole bound, and why they are hard |
+| The receiver's FETCH from the sender's host, where the receiver has no deposit | PROPOSED: THE SENDER, up to a stated amount. A permission gains one number, `paid`: bytes of reads by its listed readers that the owner pays for, in all, for those blocks (0, as today: the reader pays). A sender's app sets it to four times the bytes offered (a fetch, a retry, other devices). Past it the standing rule returns: the reader is signed in, so the reader pays, from what that host lets any account run up, and is refused over it | the number the sender signed |
+
+Why the third line departs from "the signed-in user pays": the reader did
+not choose this host and has no deposit at it; to read a stranger's letter
+one would first pay the stranger's host. The sender chose the host, has
+the deposit, and chose to write. It stays bounded because the sender names
+the amount and only listed readers draw on it. The alternative that keeps
+the rule whole is that every host lets any account read a little unpaid;
+then the host carries strangers' reads, and nothing says how many.
+
+### 5. Abuse and its bounds
+
+ONE ENTRY A SENDER is the owner's bound. With it, each a setting of the
+node with the default given:
+
+- a sender must be an account with key roots and a session at the host
+  (accounts are made by invitation; sessions are 16 an account);
+- a sender's offers to ONE receiver: 60 an hour (an update replaces; this
+  bounds churn, not mail);
+- the DIFFERENT receivers one sender posts to at a host: 50 a day (what a
+  mass sender runs into);
+- an inbox holds at most 1,000 entries for an app and 4,000 for an account
+  in all (1 MB). FULL: the post is refused (`inbox-full`), and the sender's
+  app holds the message and tries later, or uses the last resort;
+- the receiver's rule, kept at its host by its signed order: senders it
+  REFUSES (at most 256), and optionally "only these may post" (at most
+  256). A refused sender is answered exactly as for a full inbox: it is
+  not told it was refused;
+- the host takes offers only for accounts that list it.
+
+Not bounded by any of this: a person making many accounts by invitation
+and posting from each. The invitations are the bound.
+
+### 6. What each party learns, and what it does not
+
+- THE RECEIVER'S HOST: that this sender has something for this receiver in
+  this app, when, and how often it changes; the sender's host; the
+  folder's content id (which says nothing by itself); when the receiver
+  looks and clears; both parties' network addresses. NOT the content, and
+  not its size.
+- THE SENDER'S HOST: that the sender keeps these blocks and let this
+  receiver read them (so: who writes to whom), their sizes and when they
+  change; when the receiver fetches, and from which network address. NOT
+  the content.
+- So BOTH HOSTS LEARN WHO WRITES TO WHOM AND WHEN. Nobody but the two
+  accounts learns what.
+- A DIRECT FETCH: neither host learns of the fetch; the introducer learns
+  that the two connected; each side learns the other's network address.
+- THE CHAIN: nothing, unless the last resort is used; then everything in 7,
+  for every node, for good.
+
+### 7. A receiver with no host that will take an entry
+
+No host shown and none learned (3), or every one refuses or does not
+answer for a day: THE LAST RESORT, and only then. Its form on chain is the
+offer and nothing else: ONE ROW for each (receiver, app, sender), replaced
+by a greater sequence, in a small service of its own:
+
+    offer(to, app, at, root, sequence, expires)     the sender's action; the row is about 110 bytes; the sender pays for it
+    clear(app, from, sequence)                      the receiver's action; only where the sequence is the one named
+
+No body, no key and no size ever goes on chain. Whoever's transaction
+removes a row is credited its storage (the receiver who clears; anybody,
+past `expires`). The receiver's app reads its rows beside its hosts'
+inboxes and treats them as offers (the sender is the transaction's sender:
+no second signature). What it gives up is in 6: every node learns that
+this sender wrote to this receiver, and when, for good. An app says so
+before the first such send ("<receiver> has no host you can write to;
+this will be recorded on the network").
+
+### 8. When the sender may delete
+
+"The receiver cleared its entry" is said to the receiver's host, not to
+the sender. The sender learns in one of two ways:
+
+- AN ACK: `acked` in any offer the receiver makes to the sender ("I have
+  everything of yours up to sequence N"), whether it carries a reply or
+  nothing (`root` all zero). The receiver's app sends one when it has
+  stored what it fetched. From then the sender may take those messages
+  out of the folder, and delete a message's blocks when no receiver's
+  folder names them.
+- A TIME: `expires_ms`. Past it the sender may delete whatever was said.
+
+Until one of the two the sender keeps the folder: that is what its
+deposit pays for.
+
+### 9. What would move onto this (A LIST; nothing is moved)
+
+Mail (`packages/user/Mail` on `claude/mail`), all of it on chain today:
+the pointer rows of `send` (`{ reader, id }` to `{ from, host, content
+id, size, sent, expires }`: the entry); THE BODY ROWS (its own note calls
+them a platform gap: "no host-side store that serves bytes to an
+authenticated account only"): the folder; `take` (the clear, and the
+ack); `recall` (the sender takes the message out of the folder and offers
+again); `sweep` (expiry at the two hosts); `knock`, `answer`, `unknock`,
+`sweepKnocks` (a knock is for an account that cannot be sealed to; with a
+first-contact key at every account's creation it becomes a stranger's
+first offer and the question in 3).
+
+Chat (`packages/user/Chat`): the mailbox of `send` (the body row and one
+inbox row a recipient), `ack`, `sweep`. Not `signal` (a live event, kept
+nowhere), and not the rooms.
+
+### Open, for the reviewer and the owner
+
+1. Who pays a non-customer's fetch (4): the proposal is the sender, up to
+   a signed amount.
+2. Whether a stranger's first letter should need the receiver to have
+   SHOWN a host, or whether the last resort is acceptable as the default
+   door for strangers (3, 7).
+3. Whether the question "fetch from this host?" is acceptable for every
+   new host, or mail needs a narrower rule (3).
+4. Two more statement types (`offer`, `clear`) beside session, root,
+   permit, drop.
+
 ## What somebody in the middle can and cannot do
 
 Can: pass traffic along, see sizes and timing and which account talks to
