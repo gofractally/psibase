@@ -283,10 +283,13 @@ describe("NEVER A PRIVATE KEY", () => {
         const source = readFileSync(new URL("./keystore.ts", import.meta.url), "utf8");
         const cases = [...source.matchAll(/case "(ks\/[a-z-]+)"/g)].map((m) => m[1]).filter((op) => /root|app-/.test(op));
         expect(cases.sort()).toEqual(["ks/app-decap", "ks/app-public", "ks/app-sign", "ks/roots"]);
-        // The functions that make private keys are used in session.ts only, and none of them is exported from it.
+        // The functions that make private keys are used in session.ts (none of them is exported from it), and in the
+        // ONE place a root is written out: the record that signs a terminal in (cli-login/terminal-roots.ts), sealed
+        // to that terminal's one-time key after the passkey's prompt. No key-store operation reaches that file.
         const all = readdirSync(new URL("./", import.meta.url), { recursive: true }) as string[];
         const users = all.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "key-roots.ts").filter((f) => /\b(rootPrivate|appPrivate|ckdPriv)\b/.test(readFileSync(new URL(`./${f}`, import.meta.url), "utf8")));
-        expect(users).toEqual(["session.ts"]);
+        expect(users.sort()).toEqual(["cli-login/terminal-roots.ts", "session.ts"]);
+        for (const file of ["keystore.ts", "core.ts", "session.ts"]) expect(readFileSync(new URL(`./${file}`, import.meta.url), "utf8")).not.toMatch(/terminal-roots|rootsForTerminal/);
         const exported = Object.keys(session);
         for (const name of ["rootPrivate", "appPrivate", "withRoot", "withAppKey"]) expect(exported).not.toContain(name);
     });
