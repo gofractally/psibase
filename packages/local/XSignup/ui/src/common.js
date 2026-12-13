@@ -98,7 +98,22 @@ const PROVIDER_CODES = ["cancelled", "timeout", "has-account", "other-browser"];
 /** Why a sign-up could not be begun, by the status of the answer; the service's own words where it has no plain ones. */
 export const beginErrorWords = (status, said, network) =>
     ({
-        400: "This page was reached with an address it cannot use. Start again from the app.",
-        403: `${network} isn't creating new accounts right now.`,
+        403: `${network} isn't giving invitations here right now. Ask someone who has an account to invite you.`,
         404: "That way of signing up is no longer offered here. Reload this page to see the ways that are.",
-    })[[400, 403, 404].includes(status) ? status : 0] ?? (typeof said === "string" && said ? said : "Something went wrong. Try again.");
+    })[[403, 404].includes(status) ? status : 0] ?? (typeof said === "string" && said ? said : "Something went wrong. Try again.");
+
+const INVITE_CODES = ["ticket-unknown", "ticket-expired", "other-browser", "not-verified", "has-account", "closed", "limit-day", "limit-total", "limit-identity", "not-confirmed"];
+
+/**
+ * Why the invitation was not made. The service says it in words a page can
+ * show (`{"error": words, "code"}`), and they are shown as they are for the
+ * codes this page knows: a limit the operator set, an identity that has its
+ * account, a network that did not confirm in time. Anything else: a plain line.
+ */
+export const inviteErrorWords = (code, said, network) => {
+    if (code === "other-browser") return providerErrorWords("other-browser");
+    if (code === "ticket-unknown" || code === "ticket-expired") return "This sign-up ran out of time. Start again.";
+    if (typeof code === "string" && INVITE_CODES.includes(code) && typeof said === "string" && said) return said;
+    if (code === undefined && typeof said === "string" && /^Could not reach/.test(said)) return said;
+    return `${network} could not make your invitation. Try again.`;
+};
