@@ -247,6 +247,14 @@ pub const APP_XPUB: &str = "app_xpub";
 /// And by which it has its user's ONE key in its own app published with
 /// the user's next transaction (`psibase_client_plugin::host::app_publish`).
 pub const APP_PUBLISH: &str = "app_publish";
+/// THE ASK (`psibase_client_plugin::host::key_ask`, `key_answer`,
+/// `key_answer_open`): the key directory's plugin's alone.
+pub const KEY_ASK: &str = "key_ask";
+pub const KEY_ANSWER: &str = "key_answer";
+pub const KEY_ANSWER_OPEN: &str = "key_answer_open";
+/// The key directory: the one app whose plugin has the vault make, answer
+/// and open an ask.
+pub const KEY_DIRECTORY: &str = "key-roots";
 
 /// What the host is to have the vault do with the signed-in user's key in
 /// ONE APP: open boxes sealed to it, or sign digests under it. Only
@@ -1187,6 +1195,10 @@ impl Broker {
             if call.method == APP_PUBLISH {
                 return self.app_publish_call(call);
             }
+            // And who has the vault make, answer or open an ask: the key directory's plugin, nobody else's.
+            if matches!(call.method.as_str(), KEY_ASK | KEY_ANSWER | KEY_ANSWER_OPEN) {
+                return self.key_ask_call(call);
+            }
             self.host_calls.push(call);
             return;
         }
@@ -2122,6 +2134,68 @@ impl Broker {
             Err(why) => {
                 self.counters.refused += 1;
                 self.reply(HOST, id, ERROR, psio::to_pssz(&why));
+            }
+        }
+    }
+
+    /// THE ASK'S THREE CALLS. Decided here, for every host: only THE KEY
+    /// DIRECTORY'S PLUGIN asks (it names the app and the other account,
+    /// which no other plugin may: an app's plugin reaches these only
+    /// through the directory's `key_of` and `key_reply`, which name the
+    /// app by who called); somebody is signed in; the names are names and
+    /// every value has its size. Everything in and out is public.
+    fn key_ask_call(&mut self, call: HostCall) {
+        use psibase_client_plugin::host::{KEY_ANSWER_LENS, KEY_ASK_LEN};
+        let checked = (|| -> std::result::Result<(), String> {
+            let no = |why: &str| failure(kind::HOST, format!("{}: {why}", call.method));
+            if call.kind != Kind::Plugin || call.app != KEY_DIRECTORY {
+                return Err(no("only the key directory's plugin asks this; an app's plugin calls its key_of and key_reply"));
+            }
+            if self.user.is_empty() {
+                return Err(failure(kind::NOT_SIGNED_IN, "sign in first"));
+            }
+            let bad = |e: psio::pssz::PsszError| failure(kind::HOST, format!("{}: bad arguments: {e}", call.method));
+            let (other, app, ask, answer): (String, String, Option<Vec<u8>>, Option<Vec<u8>>) = match call.method.as_str() {
+                KEY_ASK => {
+                    let a: args::key_ask = psio::from_pssz(&call.body).map_err(bad)?;
+                    (a.to, a.app, None, None)
+                }
+                KEY_ANSWER => {
+                    let a: args::key_answer = psio::from_pssz(&call.body).map_err(bad)?;
+                    (a.from, a.app, Some(a.ask), None)
+                }
+                _ => {
+                    let a: args::key_answer_open = psio::from_pssz(&call.body).map_err(bad)?;
+                    (a.from, a.app, Some(a.ask), Some(a.answer))
+                }
+            };
+            if !valid_app(&other) || !valid_app(&app) {
+                return Err(no("not an account's name, or not an app's"));
+            }
+            if other == self.user {
+                return Err(no("nobody asks themselves"));
+            }
+            if ask.as_ref().is_some_and(|ask| ask.len() != KEY_ASK_LEN) || answer.as_ref().is_some_and(|answer| !KEY_ANSWER_LENS.contains(&answer.len())) {
+                return Err(no("an ask is 49 bytes; an answer is 66 or 98"));
+            }
+            // (An answer names the ask it answers by its first 16 bytes: another is not taken to a vault.)
+            if let (Some(ask), Some(answer)) = (&ask, &answer) {
+                if ask[..16] != answer[..16] {
+                    return Err(no("not an answer to that ask"));
+                }
+            }
+            Ok(())
+        })();
+        if call.notification {
+            // Nobody to answer: nothing is asked of a vault for it.
+            self.counters.refused += 1;
+            return;
+        }
+        match checked {
+            Ok(()) => self.host_calls.push(call),
+            Err(why) => {
+                self.counters.refused += 1;
+                self.reply(HOST, call.id, ERROR, psio::to_pssz(&why));
             }
         }
     }
@@ -3747,6 +3821,59 @@ mod tests {
 
     fn publish(request: u64, kind: u8) -> Envelope {
         Envelope { to: "host".into(), method: APP_PUBLISH.into(), request, body: psio::to_pssz(&(kind,)), ..Envelope::default() }
+    }
+
+    #[test]
+    fn only_the_key_directorys_plugin_has_the_vault_make_answer_or_open_an_ask() {
+        let ask = |request: u64, to: &str, app: &str| Envelope { to: "host".into(), method: KEY_ASK.into(), request, body: psio::to_pssz(&(to.to_string(), app.to_string())), ..Envelope::default() };
+        let answer = |request: u64, from: &str, app: &str, ask: usize| Envelope { to: "host".into(), method: KEY_ANSWER.into(), request, body: psio::to_pssz(&(from.to_string(), app.to_string(), vec![5u8; ask])), ..Envelope::default() };
+        let open_of = |request: u64, from: &str, app: &str, answer: usize, first: u8| Envelope { to: "host".into(), method: KEY_ANSWER_OPEN.into(), request, body: psio::to_pssz(&(from.to_string(), app.to_string(), vec![5u8; 49], [vec![first; 1], vec![5u8; answer - 1]].concat())), ..Envelope::default() };
+        let open = |request: u64, from: &str, app: &str, answer: usize| open_of(request, from, app, answer, 5);
+        // THE DIRECTORY'S PLUGIN: the three reach the host, with the names it gave.
+        let mut broker = Broker::new("alice", "c");
+        let directory = Fake::default();
+        directory.send_next(ask(1, "bob", "chat"));
+        directory.send_next(answer(2, "bob", "chat", 49));
+        directory.send_next(open(3, "bob", "chat", 66));
+        directory.send_next(open(4, "bob", "chat", 98));
+        // What is not one never does: a value of another size, an answer to another ask, a name that is none,
+        // oneself, a notification.
+        directory.send_next(open_of(5, "bob", "chat", 66, 6));
+        directory.send_next(answer(6, "bob", "chat", 48));
+        directory.send_next(open(7, "bob", "chat", 67));
+        directory.send_next(ask(8, "Bob", "chat"));
+        directory.send_next(answer(9, "bob", "a b", 49));
+        directory.send_next(ask(10, "alice", "chat"));
+        directory.send_next(answer(0, "bob", "chat", 49));
+        broker.add_plugin(KEY_DIRECTORY, Box::new(directory.clone()));
+        let calls = broker.pump();
+        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.method.as_str())).collect::<Vec<_>>(), [(KEY_DIRECTORY, KEY_ASK), (KEY_DIRECTORY, KEY_ANSWER), (KEY_DIRECTORY, KEY_ANSWER_OPEN), (KEY_DIRECTORY, KEY_ANSWER_OPEN)]);
+        assert!(said_no(&directory, 5).contains("not an answer to that ask"));
+        for local in [6, 7] {
+            assert!(said_no(&directory, local).contains("an ask is 49 bytes"), "request {local}");
+        }
+        for local in [8, 9] {
+            assert!(said_no(&directory, local).contains("not an account's name"), "request {local}");
+        }
+        assert!(said_no(&directory, 10).contains("nobody asks themselves"));
+        // ANY OTHER APP'S PLUGIN: refused, each of the three, and nothing reaches a host.
+        let mut broker = Broker::new("alice", "c");
+        let chat = Fake::default();
+        chat.send_next(ask(1, "bob", "chat"));
+        chat.send_next(answer(2, "bob", "chat", 49));
+        chat.send_next(open(3, "bob", "chat", 66));
+        broker.add_plugin("chat", Box::new(chat.clone()));
+        assert!(broker.pump().is_empty());
+        for local in [1, 2, 3] {
+            assert!(said_no(&chat, local).contains("only the key directory's plugin asks this"), "request {local}");
+        }
+        // Nobody signed in: refused.
+        let mut nobody = Broker::new("", "c");
+        let guest = Fake::default();
+        guest.send_next(ask(1, "bob", "chat"));
+        nobody.add_plugin(KEY_DIRECTORY, Box::new(guest.clone()));
+        assert!(nobody.pump().is_empty());
+        assert!(said_no(&guest, 1).starts_with("not-signed-in: "));
     }
 
     #[test]

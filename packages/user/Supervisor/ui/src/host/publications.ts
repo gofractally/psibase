@@ -192,6 +192,8 @@ const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
 export class Publications<Page = unknown> {
     /** An app's row that is to ride that app's next transaction, and of which kind. */
     private readonly pending = new Map<string, PublishKind>();
+    /** The kind each app last asked to have published on this device, whatever became of it: the kind an ask is answered with (./key-ask.ts). */
+    private readonly declared = new Map<string, PublishKind>();
     /**
      * THE ROWS THAT RIDE A TRANSACTION NOT YET SETTLED (`ACCOUNT_MARK`: the account's; an app's name: that app's).
      * A second transaction asked for meanwhile does not carry them too: it would pay for an action that does
@@ -295,10 +297,29 @@ export class Publications<Page = unknown> {
     }
 
     /**
+     * THE KIND OF KEY AN ASK ABOUT `app` IS ANSWERED WITH (./key-ask.ts): the one the app declared on this device,
+     * plain where it declared none. `held`: THE PERSON REMOVED THE APP'S KEY AND HOLDS IT, and no answer is made:
+     * Remove would not hold if anybody who asks were handed the key. `untold`: the device's mark could not be read,
+     * and then none is made either.
+     */
+    async answerKind(app: string): Promise<PublishKind | "held" | "untold"> {
+        if (app === KEY_ROOTS_APP || accountNumber(app) === undefined) return "untold";
+        let mark: Mark | undefined;
+        try {
+            mark = markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+        } catch {
+            return "untold";
+        }
+        if (mark?.what === "removed") return "held";
+        return this.declared.get(app) ?? 1;
+    }
+
+    /**
      * `app_publish(kind)` of `app`'s own plugin: queues the app's row and answers what is true NOW. Never sends.
      * (The broker decided who may ask and that `kind` is one of the two.)
      */
     async asked(app: string, kind: PublishKind): Promise<PublishAnswer> {
+        if (accountNumber(app) !== undefined) this.declared.set(app, kind);
         if (!this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NO_VAULT;
         const mark = await this.mark(app);
         if (mark?.what === "same") return mark.kind === kind ? PUBLISHED : OTHER_KIND;

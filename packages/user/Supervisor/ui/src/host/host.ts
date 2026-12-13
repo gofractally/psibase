@@ -52,6 +52,7 @@ import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
+import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
 import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
@@ -391,6 +392,8 @@ export class ClientHost {
     private starting: Promise<void> | undefined;
     /** The user's keys that are to be published with a transaction they make (./publications.ts). Made when first needed. */
     private pendingKeys?: Publications<Channel>;
+    /** How often the vault is asked for an ask's sake (./key-ask.ts). */
+    private readonly askBounds = new AskBounds(() => this.deps.now());
     private publications(): Publications<Channel> {
         const { deps } = this;
         return (this.pendingKeys ??= new Publications<Channel>({
@@ -1017,6 +1020,54 @@ export class ClientHost {
                 const request = appKeyRequest(call.method, call.app, args);
                 if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
                 return void settle(door(request).then((said) => appKeyAnswer(request, said)));
+            }
+            // THE ASK (./key-ask.ts): the key directory's plugin has the user's vault make an ask, answer one, or
+            // open an answer. The broker let only that plugin through; checked again here. The other account's
+            // published key is read from the chain HERE, the ask's random bytes are made HERE, and an answer is
+            // made only inside a call a page of the app began, never for an app under the person's Remove hold,
+            // and no oftener than `AskBounds` allows.
+            case "key_ask":
+            case "key_answer":
+            case "key_answer_open": {
+                if (call.notification) return;
+                const door = this.deps.appKeys;
+                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (call.app !== KEY_DIRECTORY) return this.fail(id, failure("host", `${call.method}: only the key directory's plugin asks this`));
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const method = call.method;
+                const names = keyAskNames(method, args);
+                if (typeof names === "string") return this.fail(id, failure("host", `${method}: ${names}`));
+                if (names.other === this.deps.user) return this.fail(id, failure("host", `${method}: nobody asks themselves`));
+                if (method === "key_answer") {
+                    const page = pageThatAsked(this.open, call.root, call.origin);
+                    if (typeof page === "string" || page.app !== names.app)
+                        return this.fail(id, failure("host", `${method}: an answer is made when the person does something in a page of ${names.app}, not when a message arrives`));
+                }
+                const refuse = (kind: string, why: string) => new Error(failure(kind, `${method}: ${why}`));
+                return void settle(
+                    (async () => {
+                        const given: Parameters<typeof keyAskRequest>[2] = {};
+                        if (method === "key_answer") {
+                            const kind = await this.publications().answerKind(names.app);
+                            if (kind === "held") throw refuse(KEY_HELD, `you removed your key in ${names.app}: it is told to nobody until you publish it again`);
+                            if (kind === "untold") throw refuse("host", "this device could not tell whether you removed your key in the app");
+                            given.kind = kind;
+                        } else {
+                            const read = (text: string) => this.deps.query(KEY_DIRECTORY, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()).then((body) => new TextDecoder().decode(body));
+                            given.firstContact = await firstContactOf(read, names.other);
+                            if (given.firstContact === undefined) throw refuse("host", `${names.other} has published no key`);
+                            if (method === "key_ask") given.nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+                        }
+                        const request = keyAskRequest(method, args, given);
+                        if (typeof request === "string") throw refuse("host", request);
+                        const before = this.askBounds.said(request);
+                        if (before !== undefined) return before;
+                        if (!this.askBounds.allow(request, names.other)) throw refuse("host", "asked too often: later");
+                        const answer = keyAskAnswer(request, await door(request));
+                        this.askBounds.keep(request, answer);
+                        return answer;
+                    })(),
+                );
             }
             case "vouch":
             case "unvouch": {

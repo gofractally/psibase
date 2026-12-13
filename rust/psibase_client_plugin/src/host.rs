@@ -313,7 +313,90 @@ crate::interface! {
         /// A signature for each digest, under the user's signing key in
         /// the asking plugin's app. Use [`app_sign`].
         fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
+        // ---- the ask (see [`key_ask`]): for the key directory's plugin
+        // ALONE; a host without a vault answers "no such method" ----
+        /// The 49 bytes to put beside a message to `to` in `app`. Use
+        /// [`key_ask`].
+        fn key_ask(to: String, app: String) -> MadeAsk;
+        /// The user's vault's answer to `from`'s ask about `app`. Use
+        /// [`key_answer`].
+        fn key_answer(from: String, app: String, ask: Vec<u8>) -> Vec<u8>;
+        /// What `from`'s answer says. Use [`key_answer_open`].
+        fn key_answer_open(from: String, app: String, ask: Vec<u8>, answer: Vec<u8>) -> OpenedAnswer;
     }
+}
+
+/// What an answer to an ask says ([`key_answer_open`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OpenedAnswer {
+    /// False: it is not the asked account's answer to an ask of this
+    /// user's about that app (or it is not an answer at all). Then the
+    /// rest is empty.
+    pub opened: bool,
+    /// 1: the app's plain key under `enc` (33 bytes); 2: its extended key
+    /// (65 bytes).
+    pub kind: u8,
+    pub key: Vec<u8>,
+    /// The asked account's published first-contact key (65 bytes) AS THE
+    /// HOST READ IT FROM THE CHAIN, under which the answer opened.
+    pub first_contact: Vec<u8>,
+}
+
+/// An ask the user's vault made ([`key_ask`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MadeAsk {
+    /// `nonce[16] || eph[33]`.
+    pub ask: Vec<u8>,
+    /// The asked account's published first-contact key (65 bytes) AS THE
+    /// HOST READ IT FROM THE CHAIN: the ask is for that key and no other.
+    pub first_contact: Vec<u8>,
+}
+
+/// An ask is `nonce[16] || eph[33]`.
+pub const KEY_ASK_LEN: usize = 49;
+/// An answer is `nonce[16] || box`: a plain key's, or an extended key's.
+pub const KEY_ANSWER_LENS: [usize; 2] = [66, 98];
+
+/// THE ASK (`packages/user/KeyRoots/APP-KEYS-DESIGN.md`, 6C): an account's
+/// privately derived key in an app, learned from the account's own vault
+/// by two values that ride in messages the two people send anyway. THESE
+/// THREE CALLS ARE THE KEY DIRECTORY'S PLUGIN'S ALONE (`key-roots`: the
+/// broker refuses every other caller); an app's plugin calls the
+/// directory's `key_of` and `key_reply` and carries what they give.
+///
+/// `key_ask`: the ask to put beside a message to `to` in `app`, made by
+/// the user's vault for `to`'s published first-contact key. THE HOST
+/// READS THAT KEY FROM THE CHAIN ITSELF and makes the ask's 16 random
+/// bytes itself: neither is the caller's to give. Everything in and out
+/// is public.
+pub fn key_ask(to: &str, app: &str) -> Call<MadeAsk> {
+    api::Proxy(Remote::new(HOST)).key_ask(to.to_string(), app.to_string())
+}
+
+/// THE USER'S VAULT'S ANSWER to an ask about `app`: its own key in `app`
+/// under `enc`, of the kind the app declared on this device (plain where
+/// it declared none), sealed for whoever made the ask. `from` is who the
+/// app says sent it: used only to bound how often the vault is asked.
+/// Nothing of the caller's is sealed or signed. REFUSED (the kind
+/// [`KEY_HELD`]) for an app whose published key the user removed and
+/// holds: the asker then stays on the public child. And refused outside
+/// a call that a page of `app` began: an answer is made when the person
+/// replies there, never when a message arrives.
+pub fn key_answer(from: &str, app: &str, ask: Vec<u8>) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).key_answer(from.to_string(), app.to_string(), ask)
+}
+
+/// The failure kind of [`key_answer`] for an app whose key the user
+/// removed and holds.
+pub const KEY_HELD: &str = "key-held";
+
+/// WHAT `from`'S ANSWER SAYS, opened by the user's vault under `from`'s
+/// published first-contact key as the host reads it from the chain: it
+/// opens only if whoever made it holds the private half of that key's
+/// ask child. `ask`: the ask this device made for (`from`, `app`); an
+/// answer that does not name it is not taken to the vault.
+pub fn key_answer_open(from: &str, app: &str, ask: Vec<u8>, answer: Vec<u8>) -> Call<OpenedAnswer> {
+    api::Proxy(Remote::new(HOST)).key_answer_open(from.to_string(), app.to_string(), ask, answer)
 }
 
 /// WHICH KEY of the user's in the asking plugin's app: see [`app_decap`].

@@ -18,6 +18,7 @@
 // context's size): what is checked here is only what lets this side say a
 // plain sentence before anything crosses.
 import { failure } from "./failure";
+import type { KeyAskRequest } from "./key-ask";
 import type { VaultSaid } from "./seal";
 
 export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
@@ -32,9 +33,11 @@ export type AppKeyRequest =
     | { op: "ks/app-xpub"; app: string; label: string }
     | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] }
     // (No plugin's: the host's own question, `ownKeysOf` below.)
-    | { op: "ks/account-keys" };
+    | { op: "ks/account-keys" }
+    // (The ask: the key directory's plugin's alone, ./key-ask.ts.)
+    | KeyAskRequest;
 /** What a plugin's call asks (`appKeyRequest`). */
-export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" }>;
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | KeyAskRequest>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
