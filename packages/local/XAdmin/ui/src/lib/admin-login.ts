@@ -7,9 +7,20 @@
 //   GET  /admin-login/state         {enrolled, armed, signedIn, authorized, rpId, rootHost}
 //   POST /admin-login/enroll/begin  {password}  -> the options for `navigator.credentials.create`
 //   POST /admin-login/enroll/finish {challenge, credentialId, clientDataJSON, authenticatorData, publicKey, algorithm}
-//   POST /admin-login/begin         {}          -> the options for `navigator.credentials.get`
-//   POST /admin-login/finish        {challenge, credentialId, clientDataJSON, authenticatorData, signature}
+//   POST /admin-login/begin         {}          -> the options for `navigator.credentials.get`, and `vault`
+//   POST /admin-login/finish        {challenge, credentialId, clientDataJSON, authenticatorData, signature, box?}
+//                                               -> {signedIn, vault}
 //   POST /admin-login/out
+//
+// THE NODE'S VAULT (rust/node/psinode/VAULT.md, section 2). A sign-in is
+// also what unlocks the node's keys. The passkey is asked for a secret of
+// its own at every sign-in (the PRF extension, input `PRF_INPUT`); the
+// page makes the unlock secret from it and sends that in a box only the
+// node's challenge key opens (`vault` in the answer to `begin`), with the
+// assertion. Neither the passkey's answer nor the unlock secret is kept,
+// logged or put in an error: both are wiped when the box is made. What the
+// vault said comes back with the session (`vault` in the answer to
+// `finish`): the admin is signed in whatever it said.
 //
 // A node that does not have the routes answers 404 for the first of them,
 // and the admin pages are then shown as they were before there was a
@@ -102,6 +113,12 @@ export const fromBase64Url = (text: string): Uint8Array<ArrayBuffer> => {
 };
 
 import { failedAnswer } from "../../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
+import {
+    PRF_INPUT,
+    type VaultChallenge,
+    sealToChallenge,
+    unlockSecret,
+} from "./vault-box.ts";
 
 // ------------------------------------------------------------------ the state
 
@@ -222,9 +239,10 @@ export const creationOptions = (
     },
     ...(begin.timeout !== undefined ? { timeout: begin.timeout } : {}),
     // The passkey is made able to give a secret of its own (the PRF
-    // extension), though nothing asks for one yet: the node's keys are to be
-    // derived from it at sign-in (gofractally/psibase#2395, "nothing at
-    // rest"), and a passkey made without this could not do that later.
+    // extension): the node's vault is unlocked with it at every sign-in
+    // (`requestOptions`), and a passkey made without this could not do
+    // that. Whether it can is known only at a sign-in: some authenticators
+    // answer PRF there and say nothing here.
     extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
 });
 
@@ -291,10 +309,13 @@ export interface SignInBegin {
     rpId: string;
     credentialIds: string[];
     timeout?: number;
+    /** The vault's challenge, base64url: the node's key (65 bytes) and a nonce (32). Absent: the vault gave none. */
+    vault?: { publicKey: string; nonce: string };
 }
 
 export const parseSignInBegin = (body: unknown): SignInBegin => {
     const b = record(body);
+    const vault = record(b?.vault);
     if (
         !b ||
         typeof b.challenge !== "string" ||
@@ -309,10 +330,19 @@ export const parseSignInBegin = (body: unknown): SignInBegin => {
         rpId: b.rpId,
         credentialIds: b.credentialIds as string[],
         ...(typeof b.timeout === "number" ? { timeout: b.timeout } : {}),
+        ...(vault &&
+        typeof vault.publicKey === "string" &&
+        typeof vault.nonce === "string"
+            ? { vault: { publicKey: vault.publicKey, nonce: vault.nonce } }
+            : {}),
     };
 };
 
-/** What `navigator.credentials.get` is given: the enrolled passkey and no other, the person verified. */
+/**
+ * What `navigator.credentials.get` is given: the enrolled passkey and no
+ * other, the person verified, and the passkey's secret for the node's vault
+ * asked for (the PRF extension, evaluated on `PRF_INPUT`).
+ */
 export const requestOptions = (
     begin: SignInBegin,
 ): PublicKeyCredentialRequestOptions => ({
@@ -324,9 +354,12 @@ export const requestOptions = (
     })),
     userVerification: "required",
     ...(begin.timeout !== undefined ? { timeout: begin.timeout } : {}),
+    extensions: {
+        prf: { eval: { first: PRF_INPUT } },
+    } as AuthenticationExtensionsClientInputs,
 });
 
-/** The part of a passkey's answer the node is told. */
+/** The part of a passkey's answer the node is told, and its secret for the vault. */
 export interface UsedPasskey {
     rawId: ArrayBuffer;
     response: {
@@ -334,16 +367,198 @@ export interface UsedPasskey {
         authenticatorData: ArrayBuffer;
         signature: ArrayBuffer;
     };
+    getClientExtensionResults?: () => {
+        prf?: { results?: { first?: ArrayBuffer | ArrayBufferView } };
+    };
 }
 
-/** The body of `finish`: the signature as the browser gives it (DER). */
-export const signInFinishBody = (challenge: string, used: UsedPasskey) => ({
+/**
+ * The passkey's secret for the vault at THIS sign-in: a copy of the 32
+ * bytes, or nothing if the authenticator gave none. (What a passkey said of
+ * PRF when it was made is not asked: only an answer here unlocks anything.)
+ */
+export const prfOf = (used: UsedPasskey): Uint8Array | undefined => {
+    const first =
+        typeof used.getClientExtensionResults === "function"
+            ? used.getClientExtensionResults()?.prf?.results?.first
+            : undefined;
+    if (!first) return undefined;
+    const bytes =
+        first instanceof ArrayBuffer
+            ? new Uint8Array(first)
+            : ArrayBuffer.isView(first)
+              ? new Uint8Array(first.buffer, first.byteOffset, first.byteLength)
+              : undefined;
+    return bytes && bytes.length === 32 ? new Uint8Array(bytes) : undefined;
+};
+
+/** The body of `finish`: the signature as the browser gives it (DER), and the box if there is one. */
+export const signInFinishBody = (
+    challenge: string,
+    used: UsedPasskey,
+    box?: Uint8Array,
+) => ({
     challenge,
     credentialId: toBase64Url(used.rawId),
     clientDataJSON: toBase64Url(used.response.clientDataJSON),
     authenticatorData: toBase64Url(used.response.authenticatorData),
     signature: toBase64Url(used.response.signature),
+    ...(box ? { box: toBase64Url(box) } : {}),
 });
+
+// ------------------------------------------------------------- the node's vault
+
+/** What a sign-in did to the node's vault. */
+export interface VaultOutcome {
+    /**
+     * `made`: the node had no vault, and has one now that this passkey
+     * unlocks. `unlocked`. `waiting`: the vault has recorded this passkey,
+     * and it unlocks nothing until an admin whose passkey does approves
+     * it. `no-prf`: the passkey gave no secret. `refused`: the vault's own
+     * sentence is `words`. `not-asked`: the passkey was not asked (the
+     * prompt after an enrolment was closed).
+     */
+    answer: "made" | "unlocked" | "waiting" | "no-prf" | "refused" | "not-asked";
+    /** What to tell the admin; nothing when the vault is unlocked. */
+    words?: string;
+}
+
+export const NO_PRF =
+    "This passkey cannot unlock the node's keys. Use another passkey.";
+export const WAITING =
+    "This passkey is waiting for another admin to approve it before it can unlock this node.";
+export const NOT_SEALED =
+    "This page could not seal the passkey's secret for the node, so the node was not unlocked. Sign in again.";
+export const NOT_ASKED =
+    "The passkey is enrolled. The node stays locked until you sign in with it.";
+export const LOCKED =
+    "This node is locked. Sign in with the passkey to unlock it.";
+
+/**
+ * What the node's answer to `finish` says of the vault; nothing from a node
+ * that says nothing of it (one without a vault). A word that is none of the
+ * vault's is its refusal, in its own words.
+ */
+export const vaultOutcome = (body: unknown): VaultOutcome | undefined => {
+    const said = record(body)?.vault;
+    if (typeof said !== "string" || !said) return undefined;
+    if (said === "made" || said === "unlocked") return { answer: said };
+    if (said === "waiting") return { answer: said, words: WAITING };
+    if (said === "no-prf") return { answer: said, words: NO_PRF };
+    const sentence = said[0].toUpperCase() + said.slice(1);
+    return {
+        answer: "refused",
+        words: /[.!?]$/.test(sentence) ? sentence : `${sentence}.`,
+    };
+};
+
+/** What the banner of the admin pages needs of `GET /vault`. */
+export interface VaultView {
+    /** `none`, `locked` or `unlocked`. */
+    state: string;
+    /** The vault was unlocked from the node's development secret (an environment variable), not by a passkey. */
+    development: boolean;
+}
+
+/**
+ * What is known of the node's vault when the screen is chosen: its view;
+ * `absent` from a node that has no such route (404: a node without a
+ * vault); nothing while it has not been read, or could not be.
+ */
+export type VaultKnown = VaultView | "absent" | undefined;
+
+/** Whether the admin pages may be shown for this vault: it is unlocked (the development secret counts), or the node has none. */
+export const vaultIsOpen = (vault: VaultKnown): boolean =>
+    vault === "absent" ||
+    (!!vault && (vault.state === "unlocked" || vault.development));
+
+/**
+ * WHAT IS SHOWN. Until the node's vault is unlocked there is no screen but
+ * the sign-in's: no shell, no navigation, no page behind a banner. The
+ * admin pages are shown only to a visitor the sign-in's own rule lets in
+ * (`screenFor`) AND while the vault is open (`vaultIsOpen`); a vault that
+ * is `none`, `locked`, or not known yet is the sign-in screen (or, on a
+ * node with no passkey, the screen that enrols one or says how). A session
+ * that signed in and unlocked nothing (a waiting passkey, one without a
+ * secret, a refusal) is on the sign-in screen with the one sentence.
+ */
+export const gateScreen = (
+    state: AdminLoginState | undefined,
+    vault: VaultKnown,
+): AdminLoginScreen => {
+    const screen = screenFor(state);
+    if (screen !== "admin" || vaultIsOpen(vault)) return screen;
+    if (state?.enrolled) return "sign-in";
+    return state?.armed ? "enroll" : "not-armed";
+};
+
+/** The node's answer to `GET /vault`, or nothing if it is not one. `development` absent: false. */
+export const parseVaultView = (body: unknown): VaultView | undefined => {
+    const b = record(body);
+    if (!b || typeof b.state !== "string") return undefined;
+    return { state: b.state, development: b.development === true };
+};
+
+export const DEVELOPMENT_VAULT = "Development vault secret in use.";
+
+/**
+ * What the banner of the admin pages says of the vault, if anything: that
+ * the node's development secret unlocked it. (A vault that is not unlocked
+ * has no banner: the admin pages are not shown then.)
+ */
+export const vaultBanner = (
+    view: VaultKnown,
+): { title: string; words: string } | undefined =>
+    view && view !== "absent" && view.development
+        ? { title: "Development vault", words: DEVELOPMENT_VAULT }
+        : undefined;
+
+/**
+ * The one sentence of the sign-in screen about the vault, for a visitor
+ * who is signed in and is not shown the admin pages: what the sign-in was
+ * told when it unlocked nothing, or that the node is locked.
+ */
+export const lockedWords = (
+    state: AdminLoginState | undefined,
+    outcome: VaultOutcome | undefined,
+): string | undefined => {
+    if (!state?.signedIn) return undefined;
+    return outcome && vaultIsLocked(outcome) && outcome.words
+        ? outcome.words
+        : LOCKED;
+};
+
+/** Whether the outcome is one the admin has to be told of: the node's keys are not unlocked. */
+export const vaultIsLocked = (outcome: VaultOutcome | undefined): boolean =>
+    !!outcome && outcome.answer !== "made" && outcome.answer !== "unlocked";
+
+/**
+ * The box for a sign-in: the unlock secret of the passkey's answer, sealed
+ * to the node's challenge. Nothing if the passkey gave no secret or the
+ * node no challenge; `failed` if the box could not be made. The passkey's
+ * answer and the unlock secret are wiped here, whatever happens, and
+ * nothing of them is in what is thrown or returned.
+ */
+export const boxFor = async (
+    prf: Uint8Array | undefined,
+    challenge: SignInBegin["vault"],
+): Promise<{ box?: Uint8Array; failed?: true }> => {
+    let secret: Uint8Array | undefined;
+    try {
+        if (!prf || !challenge) return {};
+        const to: VaultChallenge = {
+            publicKey: fromBase64Url(challenge.publicKey),
+            nonce: fromBase64Url(challenge.nonce),
+        };
+        secret = await unlockSecret(prf);
+        return { box: await sealToChallenge(secret, to) };
+    } catch {
+        return { failed: true };
+    } finally {
+        prf?.fill(0);
+        secret?.fill(0);
+    }
+};
 
 // ------------------------------------------------------------------ the node
 
@@ -406,6 +621,28 @@ export const adminLogin = (
         if (!reply.ok) throw await refusal(reply);
         return reply;
     };
+    const signIn = async (
+        passkeys: Passkeys,
+    ): Promise<VaultOutcome | undefined> => {
+        const begin = parseSignInBegin(
+            await (await post("/admin-login/begin", {})).json(),
+        );
+        const used = (await passkeys.get({
+            publicKey: requestOptions(begin),
+        })) as UsedPasskey | null;
+        if (!used) throw new Error("The browser gave no passkey.");
+        const { box, failed } = await boxFor(prfOf(used), begin.vault);
+        const reply = await post(
+            "/admin-login/finish",
+            signInFinishBody(begin.challenge, used, box),
+        );
+        const outcome = vaultOutcome(await reply.json().catch(() => undefined));
+        // The node saw no box and says the passkey gave none: it did, and
+        // the page could not seal it.
+        if (failed && outcome && vaultIsLocked(outcome))
+            return { answer: "refused", words: NOT_SEALED };
+        return outcome;
+    };
     return {
         /** The state; `undefined` from a node that does not have the routes (404, or an answer that is not the state). */
         state: async (): Promise<AdminLoginState | undefined> => {
@@ -419,8 +656,17 @@ export const adminLogin = (
             // (An older node may answer any address it does not know with the page itself.)
             return parseState(await reply.json().catch(() => undefined));
         },
-        /** The one-time password for a passkey: the node keeps the new passkey's public key, and signs the visitor in. */
-        enroll: async (password: string, passkeys: Passkeys): Promise<void> => {
+        /**
+         * The one-time password for a passkey: the node keeps the new
+         * passkey's public key, and signs the visitor in. Then the passkey
+         * is used once more, as its first sign-in: an enrolment unlocks
+         * nothing, and whether this passkey can is known only there. The
+         * enrolment stands whatever that sign-in comes to.
+         */
+        enroll: async (
+            password: string,
+            passkeys: Passkeys,
+        ): Promise<VaultOutcome | undefined> => {
             const begin = parseEnrollBegin(
                 await (
                     await post("/admin-login/enroll/begin", { password })
@@ -434,20 +680,35 @@ export const adminLogin = (
                 "/admin-login/enroll/finish",
                 enrollFinishBody(begin.challenge, made),
             );
+            try {
+                return await signIn(passkeys);
+            } catch (e) {
+                // (Nothing of the passkey's secret is in what was thrown: `boxFor`.)
+                return {
+                    answer: "not-asked",
+                    words: wasCancelled(e)
+                        ? NOT_ASKED
+                        : `${NOT_ASKED} (${e instanceof Error ? e.message : String(e)})`,
+                };
+            }
         },
-        /** Signs in with the enrolled passkey. */
-        signIn: async (passkeys: Passkeys): Promise<void> => {
-            const begin = parseSignInBegin(
-                await (await post("/admin-login/begin", {})).json(),
-            );
-            const used = (await passkeys.get({
-                publicKey: requestOptions(begin),
-            })) as UsedPasskey | null;
-            if (!used) throw new Error("The browser gave no passkey.");
-            await post(
-                "/admin-login/finish",
-                signInFinishBody(begin.challenge, used),
-            );
+        /** Signs in with the enrolled passkey; what the node's vault said of it, if the node has one. */
+        signIn: (passkeys: Passkeys) => signIn(passkeys),
+        /**
+         * The node's vault, for the choice of the screen: `absent` from a
+         * node without the route (404); nothing to a visitor the node
+         * refuses, or when the answer is not one (the screen is then the
+         * sign-in's: not known is not open).
+         */
+        vault: async (): Promise<VaultKnown> => {
+            const reply = await ask("/vault", {
+                credentials: "same-origin",
+                cache: "no-store",
+                headers: { Accept: "application/json" },
+            });
+            if (reply.status === 404) return "absent";
+            if (!reply.ok) return undefined;
+            return parseVaultView(await reply.json().catch(() => undefined));
         },
         /** Ends the passkey session. */
         signOut: async (): Promise<void> => {
