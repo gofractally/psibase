@@ -527,6 +527,50 @@ So: NO transaction is made for a publication unasked, neither for an app's row n
 also ends what `host-entry.ts` does on this branch today: `ensureRoots` sends `key-roots::set` alone, 1.5 seconds
 after any page of a signed-in account loads, with nobody asked.)
 
+### The two older key roots ride too (`key-roots::set`; the coordinator, 2026-12-13; BUILT)
+
+WHY THEY ARE STILL PUBLISHED AT ALL. The hosts' `x-files` checks an account's signatures (root orders, sessions)
+against the account's two OLDER key roots (the `Roots` row, written by `key-roots::set`). Under "no legacy" that
+reader does not get a second path: it MOVES TO THE STATEMENT KEY WHEN SECTION 9A LANDS, AND `set` THEN GOES AWAY
+WHOLE: the action in the suffix, its line in the check (`SUFFIX_ORDER`), `packSetRoots`, `OwnKeys.roots`, the
+vault's `ks/roots` for the host, and the `Roots` rows' last reader. Until then an account needs the row before
+its first root order, so it is published the one way everything else is:
+
+- `set` RIDES A TRANSACTION THE PERSON ALREADY MAKES (the first is usually the one that chooses their hosts; any
+  transaction from any app's page is fine), as THE FIRST ACTION OF THE SUFFIX, while this device does not know
+  the account's pair to be on the chain. `Supervisor/ui/src/host/publications.ts`: the row is read
+  (`roots(account)`) and the vault is asked (`ks/roots`) before each append; added only where the account HAS NO
+  PAIR. The same pair there is remembered for a day (the mark `older-roots`), another passkey's pair is
+  remembered and nothing is ever added over it, a vault that makes no roots is not asked again for a day.
+- THE PRESS IS GONE, and so is everything that served it: Home's row "Publish my older key roots", the dock's
+  `key-roots` request (common-lib messaging, Home `carry.ts`, Supervisor `frame.ts`, `host-entry.ts`), and
+  `ensureRoots` / `rootsAsked` / `rootsState` of `publish-roots.ts` (which keeps the dock's `key-rows`: the list
+  and the person's Remove). No transaction of its own is made for the roots by anything.
+- THE CHECK ADMITS EXACTLY THAT ONE MORE ACTION (`Supervisor/ui/src/host/consent.ts`): the suffix is now at most
+  `set`, `publishAccount`, `publishAppKey`, each at most once, in that order; `set` is held byte for byte to
+  `packSetRoots(the vault's two roots)`: `expectVersion` 0 (create only, never a replacement), the one suite,
+  the pair the vault of THE ACCOUNT THE TRANSACTION IS SIGNED AS says now. Every other method of `key-roots`,
+  and `set` anywhere but there, is refused as it was.
+- `set` IS NOT A NO-OP OVER A ROW: the service refuses it (`NOT_AT_VERSION`) and the person's whole transaction
+  with it. So it is added only after the read found no pair; in the race with another device of the account
+  (its `set` landed between that read and the block) the person's transaction is refused ONCE, the one that
+  follows goes without it, and the read before the next append finds the pair. Two refusals running with it
+  keep it off that app's transactions for a day, as for every row. A STATED LIMIT, accepted because the action
+  goes away with 9A: a create-only-by-doing-nothing `set` would be a service change for a row with no future.
+- Tests, by the fault each catches (planted one at a time, `publications.test.ts`, `consent.test.ts`,
+  `app-keys.test.ts`): a fourth method admitted as a suffix; any `set` accepted without comparing its bytes; a
+  replacing `set` (version 1) packed; `set` accepted twice, or not first; an action of the suffix sent by
+  another account signed; the host saying another account's roots to the check; `set` appended when the pair is
+  already published, or over another passkey's pair; a directory answer for ANOTHER ACCOUNT taken as this
+  one's; the pair riding two transactions at once; carried again on the retry after a refusal, or after two
+  refusals; added from the terminal page, to a transaction to be confirmed, or at the edge of fuel; the roots
+  made one of the all-or-nothing keys; a vault with no roots asked on every transaction. All caught. On a chain:
+  `KeyNotes/e2e/key-roots.mjs` (no row in the panel; no roots before the first ordinary transaction; ONE
+  transaction pushed for it and the roots there after; the next transaction and a second device's push one
+  each and are not refused).
+- NOT TESTED: the race on a real chain (two devices' first transactions in the same block); the claim that
+  `x-files` then accepts a root order (the hosts' branch, not this one).
+
 ### Pending publications
 
 The supervisor's host (`/host.html`, `host/host.ts`) holds, for the signed-in account, a list of PENDING
@@ -719,9 +763,10 @@ account that existed before this shipped.
 
 Done alone ONLY when the person said so. Two forms, one built:
 
-- BUILT (with Supervisor's step): the person's own press in Home's account panel, "Publish my keys now", which
-  sends the pending `Account` row and the pending rows of apps this device knows, in one transaction, as
-  `publish-roots.ts` does today (hash mode, the vault signs). It is user-initiated; it needs no pre-approval.
+- NOT BUILT, AND THE ONE PRESS THERE WAS IS GONE (2026-12-13): a press in Home's account panel that sends what
+  is pending in a transaction of its own. The panel had such a row for the two older roots ("Publish my older
+  key roots"); it was removed when `set` began to ride (above), so that there is one way and not two. If a
+  person's wish to publish NOW is ever built, it sends what the suffix would have carried and nothing else.
 - NOT BUILT until an app needs it: a plugin's request that cannot wait. Then the supervisor's own question,
   once an account a device, on the supervisor's own surface (never drawn by the page):
   "Let apps publish your public keys right away? Each time, a small transaction is sent from your account by
@@ -2032,6 +2077,12 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   `main.rs` (`clpsi vault unlock | lock | status | password | idle | reset`). `hold_roots` and
   `$CLPSI_VAULT_IDLE` are gone.
 
+- THE TWO OLDER KEY ROOTS RIDE A TRANSACTION (section 6A): `Supervisor/ui/src/host/publications.ts` (`set` first
+  in the suffix; `rootsQuery`, `rootsRowOf`, the mark `ROOTS_MARK_KEY`), `consent.ts` (`SUFFIX_ORDER`,
+  `publicationShape`), `transaction.ts` (`packSetRoots`), `app-keys.ts` (`OwnKeys.roots`, `ks/roots` beside the
+  three keys). REMOVED: Home's "Publish my older key roots" and the dock's `key-roots` request, end to end.
+  It goes away whole when `x-files` reads the statement key (9A).
+
 ## 14. Landing note: publication with what the person is doing (2026-12-13)
 
 **What lands.** The account's key and each app's key are published by actions appended to a transaction the
@@ -2177,11 +2228,10 @@ chain that bills, so the host's two reads of the resource service work in the br
   must be pre-approved".
 - HOME NAMES `key-roots` in its `asks`: its panel reads and adopts through key-roots' plugin, as the person. A
   platform service like the dock's own, not an app; said because of "no per-app special cases".
-- TWO PRESSES IN ONE PANEL, on purpose for now. "Publish my older key roots" stays in the account panel beside
-  "Published keys": it publishes the two OLD roots (`Roots`, one transaction of its own, on the person's press),
-  which signing still reads (KeyNotes' sign and verify) until the statement key of 9A is ruled. The new keys
-  have no press at all. It was renamed and its sentence corrected (it used to say "so that others can seal
-  messages to you", which the new keys now do); it goes, with the old roots, when signing moves.
+- NO PRESS PUBLISHES ANYTHING (since 2026-12-13). The account panel had "Publish my older key roots" for the two
+  OLD roots (`Roots`), which signing still reads (KeyNotes' sign and verify, the hosts' `x-files`) until the
+  statement key of 9A. Those roots now ride a transaction as the keys do (section 6A, "The two older key roots
+  ride too"); the row and its request are removed. `set` goes, with the old roots, when signing moves.
 - The dot on the account button is looked for once, four seconds after the account is known; a frame not ready
   then shows none until the panel is opened.
 - THE TERMINAL: it is handed the two old roots and no master, and refuses the plain and first-contact kinds. So

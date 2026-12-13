@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
-import { ACCOUNT_ROW, type Asked, type Carrier, type KeyRow, type PageId, type RootsState, CARRIES, startCarrier } from "./carry";
+import { ACCOUNT_ROW, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
@@ -1036,75 +1036,6 @@ let fuel: { percent: number } | "none" | undefined;
 /** The account's balance of the system token, as the wallet's plugin writes it, with the token's own name ("40.0000 PSI"). */
 let money: string | undefined;
 /**
- * THE ACCOUNT'S KEY ROOTS (packages/user/Vault/README.md, "Key roots"): whether the directory has them, as the
- * supervisor's frame says when the account's panel is opened (undefined: not said, or this network has no directory:
- * no row). They are published by ONE transaction of the account's, and ONLY ON THE PERSON'S PRESS of the row below:
- * nothing the dock or the supervisor does by itself sends it. `keysPressed`: the person pressed here, so the row
- * stays to say what became of it; `keysSaid`: why a press did not publish them.
- */
-let keys: RootsState | undefined;
-let keysBusy = false;
-let keysPressed = false;
-let keysSaid = "";
-const readKeys = () => {
-    const as = who;
-    if (!as || !carry || apart !== undefined || keysBusy || keys === "published") return;
-    void carry.roots(as, false).then(
-        (state) => {
-            if (who !== as || keysBusy) return;
-            keys = state;
-            drawPanels();
-        },
-        () => undefined,
-    );
-};
-/** THE PERSON'S PRESS on "Publish my older key roots" (the two OLD roots, `Roots`: what signing still reads until 9A is ruled; the keys of the new derivation are never published by a press, they ride a transaction and are listed under "Published keys"). `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
-const publishKeys = (pressed: boolean) => {
-    const as = who;
-    if (pressed !== true || !as || !carry || apart !== undefined || keysBusy || keys === "published") return;
-    keysBusy = true;
-    keysPressed = true;
-    keysSaid = "";
-    drawPanels();
-    void carry
-        .roots(as, true)
-        .then(
-            (state) => {
-                if (who !== as) return;
-                keys = state;
-            },
-            (e: unknown) => {
-                if (who !== as) return;
-                keysSaid = `Not published: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
-            },
-        )
-        .finally(() => {
-            if (who !== as) return;
-            keysBusy = false;
-            drawPanels();
-        });
-};
-/** The row: shown while the roots are not published; after the person's press it says what became of it. */
-const keysRow = (): Node[] => {
-    if (keysBusy) return [el("div", { class: "item", id: "me-keys", "data-keys": "publishing" }, el("div", {}, "Publishing your older key roots…", el("small", {}, "One transaction of your account's, paid from your fuel.")))];
-    if (keys === undefined || (keys === "published" && !keysPressed)) return [];
-    if (keys === "published") return [el("div", { class: "item", id: "me-keys", "data-keys": "published" }, el("div", {}, "Your older key roots are published", el("small", {}, "Apps that still read them can find them.")))];
-    const why =
-        keysSaid ||
-        (keys === "other-passkey"
-            ? "Not published: this account's keys were published with another passkey than this device's. Nothing was sent."
-            : keys === "no-vault"
-              ? "Not published: this device's vault could not sign for the account just now. Nothing was sent."
-              : "");
-    return [
-        el(
-            "button",
-            { class: "item", type: "button", id: "me-keys", "data-do": "publish-keys", "data-keys": keys },
-            el("div", {}, "Publish my older key roots", el("small", {}, "Publishes this account's two older key roots on the chain, for apps that still sign with them or have not moved to the keys listed under Published keys. One transaction, paid from your fuel."), ...(why ? [el("small", { id: "me-keys-said" }, why)] : [])),
-        ),
-    ];
-};
-/**
  * THE ACCOUNT'S PUBLISHED KEYS, ONE AN APP (packages/user/KeyRoots/APP-KEYS-DESIGN.md): what others seal to for the
  * account in that app. An app's key is published with something the person does in the app; HERE THE PERSON SEES
  * THEM AND CAN REMOVE ONE, by a press of their own and nothing else (one transaction of the account's). `rows`:
@@ -1487,9 +1418,8 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     drawPanels();
     // (The account's figures as they are now, each time its panel is opened.)
     if (which === "me" && of === "main") void readFigures();
-    // (And whether its key roots are published: asked when the panel is opened, never at the dock's start.)
+    // (And its published keys: asked when the panel is opened, never at the dock's start.)
     if (which === "me" && of === "main") {
-        readKeys();
         readKeyRows();
         readChangedKeys();
     }
@@ -1774,7 +1704,6 @@ const mePanel = (): (Node | string)[] => {
         el("div", { class: "rule" }),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
-        ...keysRow(),
         ...keyRowsList(),
         ...changedKeysList(),
         el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
@@ -1914,10 +1843,6 @@ document.addEventListener("click", (event) => {
     if (t.dataset.changedKey !== undefined) return adoptChangedKey(t.dataset.changedKey, event.isTrusted === true);
     if (t.dataset.dismissKey !== undefined) return dismissChangedKey(t.dataset.dismissKey, event.isTrusted === true);
     switch (t.dataset.do) {
-        case "publish-keys":
-            // THE PERSON'S OWN PRESS, as the browser says it (a click a script made is not one): the one thing that
-            // has the account's key roots published.
-            return publishKeys(event.isTrusted === true);
         case "desktop":
             closePanel();
             endWelcome();
@@ -2431,10 +2356,6 @@ const start = (account_: string | null) => {
     carry?.forgetOwn();
     fuel = undefined;
     money = undefined;
-    keys = undefined;
-    keysBusy = false;
-    keysPressed = false;
-    keysSaid = "";
     rows = undefined;
     changedKeys = [];
     changedMore = false;
@@ -2706,10 +2627,6 @@ const onDevice = (user: string) => {
     },
     get money() {
         return money ?? null;
-    },
-    /** Whether the account's key roots are published, as the supervisor's frame said when the panel was opened (null: not said), and whether a publication is under way. */
-    get keys() {
-        return { state: keys ?? null, busy: keysBusy, said: keysSaid };
     },
     /** The account's published keys, an app each, as the supervisor's frame said (null: not said); the app whose row is being removed. */
     get keyRows() {

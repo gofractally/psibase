@@ -301,6 +301,17 @@ export const KEY_PLAIN = 1;
 export const KEY_EXTENDED = 2;
 const PublishAccountArgs = record(PUBLISH_ACCOUNT, { suite: u8, firstContact: bytes });
 const PublishAppKeyArgs = record(PUBLISH_APP_KEY, { app: account, kind: u8, key: bytes });
+/**
+ * `key-roots::set`, as the host adds it (./publications.ts) and the check builds it (./consent.ts): THE ACCOUNT'S TWO
+ * OLDER KEY ROOTS, CREATED ONLY (`expectVersion` 0: the chain refuses it where the account has a pair, so it never
+ * replaces one), of the one suite there is (packages/user/Vault/ui/src/key-roots.ts `SUITE`). Each root is 65 bytes.
+ * It is the one form of `set` this origin sends, and it goes away whole when signing moves to the statement key
+ * (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 9A).
+ */
+export const SET_ROOTS = "set";
+export const ROOTS_SUITE = 1;
+const SetRootsArgs = record(SET_ROOTS, { expectVersion: u32, suite: u8, encRoot: bytes, sigRoot: bytes });
+export const packSetRoots = (enc: Uint8Array, sig: Uint8Array): Uint8Array => SetRootsArgs.encodeChecked({ expectVersion: 0, suite: ROOTS_SUITE, encRoot: enc, sigRoot: sig });
 /** `publishAccount`'s arguments for a first-contact key (65 bytes). */
 export const packPublishAccount = (firstContact: Uint8Array): Uint8Array => PublishAccountArgs.encodeChecked({ suite: APP_KEYS_SUITE, firstContact });
 /** `publishAppKey`'s arguments: the app by its number, 1 with a plain key (33 bytes) or 2 with an extended one (65). */

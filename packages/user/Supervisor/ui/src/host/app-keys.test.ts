@@ -238,16 +238,37 @@ describe("from a host in the worker to a frame's vault", () => {
 
 describe("the user's own public keys, for the check of a publication (`ownKeysOf`)", () => {
     const FIRST = "03" + "66".repeat(64);
+    /** The account's two older key roots, as the vault says them. */
+    const ROOTS = { enc: "02" + "77".repeat(64), sig: "03" + "88".repeat(64) };
     const says = (change: Partial<Record<VaultKeyRequest["op"], AppKeySaid>> = {}) => {
         const asked: VaultKeyRequest[] = [];
         const ask = async (request: VaultKeyRequest): Promise<AppKeySaid> =>
-            (asked.push(request), change[request.op] ?? (request.op === "ks/account-keys" ? { ok: true, value: { firstContact: FIRST } } : request.op === "ks/app-pub" ? { ok: true, value: { key: PUB } } : { ok: true, value: { key: XPUB } }));
+            (asked.push(request),
+            change[request.op] ??
+                (request.op === "ks/account-keys"
+                    ? { ok: true, value: { firstContact: FIRST } }
+                    : request.op === "ks/app-pub"
+                      ? { ok: true, value: { key: PUB } }
+                      : request.op === "ks/roots"
+                        ? { ok: true, value: ROOTS }
+                        : { ok: true, value: { key: XPUB } }));
         return { asked, ask };
     };
-    it("asks the vault three things, for the app named and the ONE label a published key is made under, and answers what it said", async () => {
+    it("asks the vault three keys, for the app named and the ONE label a published key is made under, and the account's two older roots beside them; and answers what it said", async () => {
         const v = says();
-        expect(await ownKeysOf(v.ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB });
-        expect(v.asked).toEqual([{ op: "ks/account-keys" }, { op: "ks/app-pub", app: "notes", label: "enc" }, { op: "ks/app-xpub", app: "notes", label: "enc" }]);
+        expect(await ownKeysOf(v.ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB, roots: ROOTS });
+        expect(v.asked).toEqual([{ op: "ks/account-keys" }, { op: "ks/app-pub", app: "notes", label: "enc" }, { op: "ks/app-xpub", app: "notes", label: "enc" }, { op: "ks/roots" }]);
+    });
+    it("THE ROOTS ARE NOT ONE OF THE THREE: a vault that says no roots (it makes none, it refuses, the door fails for them) still says the keys; and what is no pair of two different roots is absent", async () => {
+        const keys = { firstContact: FIRST, plain: PUB, extended: XPUB };
+        expect(await ownKeysOf(says({ "ks/roots": { ok: false, code: "no-portable" } }).ask, "notes")).toEqual(keys);
+        expect(await ownKeysOf(says({ "ks/roots": { ok: false, code: "locked" } }).ask, "notes")).toEqual(keys);
+        const failing = says();
+        expect(await ownKeysOf((request) => (request.op === "ks/roots" ? Promise.reject(new Error("gone")) : failing.ask(request)), "notes")).toEqual(keys);
+        for (const value of [undefined, {}, { enc: ROOTS.enc }, { enc: ROOTS.enc, sig: ROOTS.enc }, { enc: "02" + "AB".repeat(64), sig: ROOTS.sig }, { enc: "04" + "77".repeat(64), sig: ROOTS.sig }, { enc: ROOTS.enc.slice(2), sig: ROOTS.sig }, { enc: 7, sig: ROOTS.sig }])
+            expect(await ownKeysOf(says({ "ks/roots": { ok: true, value } as AppKeySaid }).ask, "notes"), JSON.stringify(value)).toEqual(keys);
+        // (Nothing else of the vault's answer is carried.)
+        expect(await ownKeysOf(says({ "ks/roots": { ok: true, value: { ...ROOTS, secret: SECRET } } }).ask, "notes")).toEqual({ ...keys, roots: ROOTS });
     });
     it("a vault that could not say ANY of them said NO KEY, and its own code for why: locked, not here, not reached, a door that fails", async () => {
         for (const op of ["ks/account-keys", "ks/app-pub", "ks/app-xpub"] as const)
@@ -257,10 +278,10 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         expect(await ownKeysOf(() => Promise.reject(new Error("gone")), "notes")).toEqual({ unsaid: "unavailable" });
     });
     it("what is not a key of exactly its size is absent, and nothing else of the vault's answer is carried", async () => {
-        expect(await ownKeysOf(says({ "ks/app-pub": { ok: true, value: { key: XPUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, extended: XPUB });
-        expect(await ownKeysOf(says({ "ks/app-xpub": { ok: true, value: { key: PUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB });
-        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: "zz".repeat(65), secret: SECRET } } }).ask, "notes")).toEqual({ plain: PUB, extended: XPUB });
-        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: ("03" + "ab".repeat(64)).toUpperCase() } }, "ks/app-pub": { ok: true }, "ks/app-xpub": { ok: true, value: { key: 7 } } }).ask, "notes")).toEqual({});
+        expect(await ownKeysOf(says({ "ks/app-pub": { ok: true, value: { key: XPUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, extended: XPUB, roots: ROOTS });
+        expect(await ownKeysOf(says({ "ks/app-xpub": { ok: true, value: { key: PUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, roots: ROOTS });
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: "zz".repeat(65), secret: SECRET } } }).ask, "notes")).toEqual({ plain: PUB, extended: XPUB, roots: ROOTS });
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: ("03" + "ab".repeat(64)).toUpperCase() } }, "ks/app-pub": { ok: true }, "ks/app-xpub": { ok: true, value: { key: 7 } } }).ask, "notes")).toEqual({ roots: ROOTS });
     });
     it("the host's check asks through THE FRAME THAT HAS THE PAGE, for the user the host is for and nobody else", async () => {
         const through: (Channel | undefined)[] = [];
@@ -268,10 +289,11 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         const host = new ClientHost({ user: "bob", chain: "c0ffee", appKeys: async (request: VaultKeyRequest, channel?: Channel) => (through.push(channel), v.ask(request)), now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
         const page = { app: "notes", send: () => undefined } as Channel;
         const stores = (host as unknown as { stores(channel: Channel): { ownKeys(user: string, app: string): Promise<unknown> } }).stores(page);
-        expect(await stores.ownKeys("bob", "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB });
-        expect(through).toEqual([page, page, page]);
+        expect(await stores.ownKeys("bob", "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB, roots: ROOTS });
+        expect(through).toEqual([page, page, page, page]);
+        // ANOTHER ACCOUNT than the host's: nothing is said (no key, no roots) and the vault is not asked.
         expect(await stores.ownKeys("alice", "notes")).toBeUndefined();
-        expect(v.asked.length).toBe(3);
+        expect(v.asked.length).toBe(4);
         // A host with no vault to ask says nothing.
         const bare = new ClientHost({ user: "bob", chain: "c0ffee", now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
         expect(await (bare as unknown as { stores(channel: Channel): { ownKeys(user: string, app: string): Promise<unknown> } }).stores(page).ownKeys("bob", "notes")).toBeUndefined();

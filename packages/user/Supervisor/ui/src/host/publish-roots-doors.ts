@@ -1,12 +1,12 @@
 // The browser's side of ./publish-roots.ts, for the `/host.html` frame: the vault's frame, the node, this origin's
-// storage. Loaded only when an account's roots are not known to be published (host-entry.ts).
+// storage. Loaded only for the dock's `key-rows` request (host-entry.ts).
 import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark } from "./publications";
 import { indexedDbBackend } from "./tables";
-import { KEY_ROOTS, type KeyRow, type Roots, type RootsDoors } from "./publish-roots";
+import { KEY_ROOTS, type KeyRow, type RootsDoors } from "./publish-roots";
 
 const AUTH_SERVICE = "auth-sig";
 /** What verifies an account's key where the chain's record does not name it. */
@@ -46,17 +46,6 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             const rows = said.data?.myAppKeys;
             if (!Array.isArray(rows) || rows.some((row) => typeof row?.app !== "string" || (row.kind !== 1 && row.kind !== 2))) throw new Error(failure("host", "the key roots directory's answer was not understood"));
             return (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }));
-        },
-        published: async (account): Promise<Roots | null> => {
-            const query = `query { roots(account: ${JSON.stringify(account)}) { account state roots { encRoot sigRoot } } }`;
-            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false);
-            const said = JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { roots?: { account?: unknown; state?: unknown; roots?: { encRoot?: unknown; sigRoot?: unknown } | null } } };
-            const entry = said.data?.roots;
-            // (Only the two answers that decide something: anything else is "could not be read", and nothing is sent.)
-            if (entry?.account === account && entry.state === "no-roots" && !entry.roots) return null;
-            if (entry?.account === account && entry.state === "roots" && typeof entry.roots?.encRoot === "string" && typeof entry.roots.sigRoot === "string")
-                return { enc: entry.roots.encRoot.toLowerCase(), sig: entry.roots.sigRoot.toLowerCase() };
-            throw new Error(failure("host", "the key roots directory's answer was not understood"));
         },
         activeKey: async (account) => {
             const res = await fetch(siblingUrl(null, AUTH_SERVICE, "/graphql"), {
@@ -122,22 +111,6 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
                 .map(([key]) => (key === markKey(ACCOUNT_MARK) ? ACCOUNT_MARK : appOfMarkKey(key)))
                 .filter((app): app is string => app !== undefined),
         sha256: async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)),
-        kept: {
-            get: (key) => {
-                try {
-                    return window.localStorage.getItem(key);
-                } catch {
-                    return null;
-                }
-            },
-            set: (key, value) => {
-                try {
-                    window.localStorage.setItem(key, value);
-                } catch {
-                    // (Not kept: the next page asks again.)
-                }
-            },
-        },
         now: () => Date.now(),
     };
 };

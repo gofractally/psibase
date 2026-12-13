@@ -2,14 +2,25 @@
 // HOST at the end of a transaction the user is making anyway, and never by a transaction of its own.
 //
 // WHAT IS PENDING, in memory only (each entry is made again from the vault, so nothing is lost with it):
+//   - THE ACCOUNT'S TWO OLDER KEY ROOTS (`key-roots::set`, created only), for as long as this device does not know
+//     they are there: they ride the account's next transaction from any app's page, as the account's row does.
+//     They are what signatures are still checked against (the hosts' `x-files`) UNTIL SIGNING MOVES TO THE STATEMENT
+//     KEY (APP-KEYS-DESIGN.md, section 9A): `set` then goes away whole, here and in ./consent.ts. There is no press
+//     and no transaction of its own for them: this is the one way they are published.
 //   - THE ACCOUNT'S ROW (its first-contact key), for as long as this device does not know it is there: it rides
 //     the account's next transaction from any app's page;
 //   - AN APP'S ROW (the user's ONE key in that app, of the kind the app chose), from when the app's own plugin
 //     asks (`app_publish`; the broker decided that the chain of calls is the app's own): it rides the next
 //     transaction THAT APP'S page makes.
 //
-// WHAT THE HOST ADDS (`suffix`) is what ./consent.ts lets end a transaction, byte for byte: `publishAccount` and
-// then `publishAppKey` for the page's app, packed by ./transaction.ts from the keys the user's own vault says.
+// WHAT THE HOST ADDS (`suffix`) is what ./consent.ts lets end a transaction, byte for byte: `set` (the two older
+// roots), `publishAccount` and then `publishAppKey` for the page's app, packed by ./transaction.ts from the keys and
+// roots the user's own vault says.
+//
+// `set` IS NOT CREATE-ONLY BY DOING NOTHING: where the account has roots, the chain REFUSES it and the whole
+// transaction with it. So it is added only after the row was READ and found absent, at that moment; where another
+// device's landed between that read and the block, the person's transaction is refused once, the one that follows
+// goes without it (as for every row: `failed`), and the read before the next append finds the roots.
 // Before adding, the rows are read and the vault is asked; a row that is there is never published over (the
 // service would do nothing, and the user would pay for it), and a row with ANOTHER key than this vault makes is
 // remembered and told, never retried.
@@ -34,7 +45,7 @@
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
 import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
 import { ownKeysOf } from "./app-keys";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 
 /** What `app_publish` answers (rust/psibase_client_plugin/src/host.rs `published`). */
 export const PUBLISHED = 0;
@@ -105,6 +116,26 @@ export const ACCOUNT_MARK = "";
 const hex = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
 const unhex = (h: string) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16)));
 const bytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+/** The key of the mark for THE ACCOUNT'S OLDER KEY ROOTS (no app's row and not the account's: `appOfMarkKey` reads neither from it). */
+export const ROOTS_MARK_KEY = hex("older-roots");
+/** As `accountFailedKey`, for the older roots: the carrying app whose transactions were refused with them. */
+export const rootsFailedKey = (app: string) => hex(`roots-failed:${app}`);
+/** What rides a transaction not yet settled, for the older roots (no app has this name: it is not an account's). */
+const ROOTS_FLYING = "older roots";
+/** The directory's query for an account's older roots, and its answer: the pair, null (it has none), or undefined (not an answer to it). */
+export const rootsQuery = (user: string) => `query { roots(account: ${JSON.stringify(user)}) { account state roots { encRoot sigRoot } } }`;
+export const rootsRowOf = (answer: string, user: string): { enc: string; sig: string } | null | undefined => {
+    try {
+        const entry = (JSON.parse(answer) as { data?: { roots?: { account?: unknown; state?: unknown; roots?: { encRoot?: unknown; sigRoot?: unknown } | null } } }).data?.roots;
+        // (Only the two answers that decide something: anything else is "could not be read", and nothing is added.)
+        if (entry?.account !== user) return undefined;
+        if (entry.state === "no-roots" && !entry.roots) return null;
+        if (entry.state === "roots" && typeof entry.roots?.encRoot === "string" && typeof entry.roots.sigRoot === "string") return { enc: entry.roots.encRoot.toLowerCase(), sig: entry.roots.sigRoot.toLowerCase() };
+        return undefined;
+    } catch {
+        return undefined;
+    }
+};
 /** The key of an app's mark in the table (hex, as every key of the host's tables is); `ACCOUNT_MARK`: the account's row. */
 export const markKey = (app: string) => hex(`row:${app}`);
 /**
@@ -186,7 +217,7 @@ export type PublicationDeps<Page> = {
 
 type Action = { service: string; method: string; data: Uint8Array };
 /** What was added to one transaction: the actions, and which rows they are for. */
-export type Suffix = { actions: Action[]; account: boolean; app?: string; /** The app whose page's transaction carries them. */ carrier: string };
+export type Suffix = { actions: Action[]; /** The account's older key roots ride (`set`). */ roots?: boolean; account: boolean; app?: string; /** The app whose page's transaction carries them. */ carrier: string };
 const NOTHING: Suffix = { actions: [], account: false, carrier: "" };
 
 export class Publications<Page = unknown> {
@@ -202,6 +233,8 @@ export class Publications<Page = unknown> {
     private readonly flying = new Set<string>();
     /** Until when the directory is not read again (it could not be). */
     private unreadUntil = 0;
+    /** Until when the vault is not asked for the older roots again: it said the keys and NO roots (it makes none for this account). In memory. */
+    private noRootsUntil = 0;
 
     /**
      * THE ROWS WHOSE LAST CARRYING TRANSACTION THE CHAIN REFUSED (by the mark's key: an app's, or the account's row
@@ -248,6 +281,33 @@ export class Publications<Page = unknown> {
         }
         this.unreadUntil = this.deps.now() + UNREAD_FOR_MS;
         return undefined;
+    }
+
+    /**
+     * WHAT THE ACCOUNT'S OLDER ROOTS ARE TO THIS VAULT, read from the chain NOW and marked: true only where the
+     * account HAS NO PAIR (the one case `set` is added: it would be refused over one). The same pair is remembered
+     * (`same`); another pair (made with another passkey) is remembered for a day and nothing is ever added over it;
+     * a directory that does not answer adds nothing and is left alone for a while.
+     */
+    private async rootsAbsent(mine: { enc: string; sig: string }): Promise<boolean> {
+        if (this.deps.now() < this.unreadUntil) return false;
+        let row: { enc: string; sig: string } | null | undefined;
+        try {
+            row = rootsRowOf(await this.deps.query(KEY_ROOTS_APP, rootsQuery(this.deps.user)), this.deps.user);
+        } catch {
+            row = undefined;
+        }
+        if (row === undefined) return (this.unreadUntil = this.deps.now() + UNREAD_FOR_MS), false;
+        if (row === null) return true;
+        const at = this.deps.now();
+        if (row.enc === mine.enc && row.sig === mine.sig) {
+            this.deps.log?.("publication: key-roots holds this device's older key roots for the account");
+            await this.setMarkAt(ROOTS_MARK_KEY, { what: "same", kind: 0, at });
+        } else {
+            this.deps.log?.("publication: key-roots holds older key roots this device's passkey does not make: nothing is added over them");
+            await this.setMarkAt(ROOTS_MARK_KEY, { what: "other", at });
+        }
+        return false;
     }
 
     /**
@@ -349,8 +409,8 @@ export class Publications<Page = unknown> {
     }
 
     /**
-     * What to add to a transaction of `app`'s page that has `count` actions: nothing, or `publishAccount` and/or
-     * `publishAppKey`. NEVER REJECTS, and whatever cannot be learned adds nothing: the user's transaction goes as
+     * What to add to a transaction of `app`'s page that has `count` actions: nothing, or `set` (the account's older
+     * roots) and/or `publishAccount` and/or `publishAppKey`, in that order. NEVER REJECTS, and whatever cannot be learned adds nothing: the user's transaction goes as
      * it was. `allowed`: false where a publication is refused (the terminal page; a transaction to be confirmed).
      * `refilled`: the transaction carries a refill of the user's fuel (the broker's fuel prefix).
      *
@@ -363,29 +423,46 @@ export class Publications<Page = unknown> {
         try {
             if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
             const kind = this.pending.get(app);
-            const [accountKnown, accountFailed, appMark] = await Promise.all([this.mark(ACCOUNT_MARK), this.markAt(accountFailedKey(app)), kind === undefined ? undefined : this.mark(app)]);
+            const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = await Promise.all([
+                this.mark(ACCOUNT_MARK),
+                this.markAt(accountFailedKey(app)),
+                kind === undefined ? undefined : this.mark(app),
+                this.markAt(ROOTS_MARK_KEY),
+                this.markAt(rootsFailedKey(app)),
+            ]);
             // (Not for a row that rides another transaction of this moment; not on the one transaction after a
             // chain's refusal of one that carried it; not for the account's row where THIS app's transactions were
             // refused twice running with it, within the day.)
             // (Asked of both, so that one transaction is the one that follows for both.)
-            const [accountSkipped, appSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app))];
+            const [accountSkipped, appSkipped, rootsSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app)), this.skipped(rootsFailedKey(app))];
+            // THE OLDER ROOTS: wanted while this device does not know them published (`same`), or another passkey's
+            // (`other`), or refused twice running with this app's transactions; and while the vault has not said
+            // that it makes none.
+            const wantRoots = rootsKnown === undefined && rootsFailed === undefined && !rootsSkipped && !this.flying.has(ROOTS_FLYING) && !(this.deps.now() < this.noRootsUntil);
             const accountMark = accountKnown !== undefined || accountFailed !== undefined || accountSkipped || this.flying.has(ACCOUNT_MARK);
             const wantKey = kind !== undefined && !appMark && !appSkipped && !this.flying.has(app);
-            if (accountMark && !wantKey) return NOTHING;
+            const wantRows = !(accountMark && !wantKey);
+            if (!wantRows && !wantRoots) return NOTHING;
             if (count + 1 > MAX_ACTIONS) return NOTHING;
-            const rows = await this.rows(app);
-            if (!rows) return NOTHING;
+            const rows = wantRows ? await this.rows(app) : undefined;
+            // (The directory did not answer, or is left alone for a while: nothing of it is added, and no vault is asked.)
+            if (wantRows ? !rows : this.deps.now() < this.unreadUntil) return NOTHING;
             const own = await this.own(app, page);
             if (!own) return NOTHING;
-            const found = await this.settle(app, wantKey ? kind : undefined, rows, own);
+            const found = rows ? await this.settle(app, wantKey ? kind : undefined, rows, own) : { account: false, key: "unasked" as const };
             const actions: Action[] = [];
+            // (The vault said the keys and no roots: it is not asked again for a day. The roots are of THIS user: the
+            // vault is asked as the frame's own account, the row is read for it, and the transaction is its.)
+            if (wantRoots && !own.roots) this.noRootsUntil = this.deps.now() + MARK_FOR_MS;
+            if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_APP, method: SET_ROOTS, data: packSetRoots(bytes(own.roots.enc), bytes(own.roots.sig)) });
             // (A row this device believes it knows is not written for: `same`, `other`, `failed`.)
             const account = found.account && !accountMark;
             if (account) actions.push({ service: KEY_ROOTS_APP, method: PUBLISH_ACCOUNT, data: packPublishAccount(bytes(own.firstContact!)) });
             const mine = kind === KEY_PLAIN ? own.plain : own.extended;
             const key = found.key === "absent" && mine !== undefined;
             if (key) actions.push({ service: KEY_ROOTS_APP, method: PUBLISH_APP_KEY, data: packPublishAppKey(accountNumber(app)!, kind!, bytes(mine!)) });
-            // What does not fit is left for the next transaction: the app's row first (it is what the app asked for).
+            // What does not fit is left for the next transaction: the app's row first (it is what the app asked for),
+            // the older roots last.
             while (count + actions.length > MAX_ACTIONS) actions.shift();
             const kept = (method: string) => actions.some((a) => a.method === method);
             if (actions.length === 0) return NOTHING;
@@ -395,13 +472,14 @@ export class Publications<Page = unknown> {
             }
             // (The reads above yield, and another transaction may have taken a row meanwhile: tested again, and
             // taken, with no await between.)
-            const [account2, key2] = [kept(PUBLISH_ACCOUNT) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY) && !this.flying.has(app)];
-            const riding = actions.filter((a) => (a.method === PUBLISH_ACCOUNT ? account2 : key2));
+            const [roots2, account2, key2] = [kept(SET_ROOTS) && !this.flying.has(ROOTS_FLYING), kept(PUBLISH_ACCOUNT) && !this.flying.has(ACCOUNT_MARK), kept(PUBLISH_APP_KEY) && !this.flying.has(app)];
+            const riding = actions.filter((a) => (a.method === SET_ROOTS ? roots2 : a.method === PUBLISH_ACCOUNT ? account2 : key2));
             if (riding.length === 0) return NOTHING;
+            if (roots2) this.flying.add(ROOTS_FLYING);
             if (account2) this.flying.add(ACCOUNT_MARK);
             if (key2) this.flying.add(app);
             this.deps.log?.(`publication: ${riding.map((a) => a.method).join(" and ")} added to this transaction of ${app}`);
-            return { actions: riding, account: account2, ...(key2 ? { app } : {}), carrier: app };
+            return { actions: riding, ...(roots2 ? { roots: true } : {}), account: account2, ...(key2 ? { app } : {}), carrier: app };
         } catch (e) {
             this.deps.log?.(`publication: nothing added (${String((e as Error)?.message ?? e)})`);
             return NOTHING;
@@ -417,6 +495,7 @@ export class Publications<Page = unknown> {
     applied(added: Suffix): void {
         if (added.actions.length === 0) return;
         this.landed(added);
+        if (added.roots) this.refused.delete(rootsFailedKey(added.carrier));
         if (added.account) this.refused.delete(accountFailedKey(added.carrier));
         if (added.app !== undefined) {
             this.refused.delete(markKey(added.app));
@@ -446,6 +525,7 @@ export class Publications<Page = unknown> {
 
     /** What `added` carried rides no transaction any more. */
     private landed(added: Suffix): void {
+        if (added.roots) this.flying.delete(ROOTS_FLYING);
         if (added.account) this.flying.delete(ACCOUNT_MARK);
         if (added.app !== undefined) this.flying.delete(added.app);
     }
@@ -464,13 +544,14 @@ export class Publications<Page = unknown> {
         this.landed(added);
         if (!chainRefused(why)) return;
         const at = this.deps.now();
-        const again = async (key: string, known: string) => {
-            if ((await this.mark(known))?.what === "same") return;
+        const again = async (key: string, known: string, knownAt = markKey(known)) => {
+            if ((await this.markAt(knownAt))?.what === "same") return;
             const before = this.refused.get(key);
             if (before === undefined) return void this.refused.set(key, { skip: true });
             this.refused.delete(key);
             await this.setMarkAt(key, { what: "failed", at });
         };
+        if (added.roots) await again(rootsFailedKey(added.carrier), "", ROOTS_MARK_KEY);
         if (added.account) await again(accountFailedKey(added.carrier), ACCOUNT_MARK);
         if (added.app !== undefined) await again(markKey(added.app), added.app);
     }

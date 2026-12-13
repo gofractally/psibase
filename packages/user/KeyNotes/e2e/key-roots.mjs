@@ -4,10 +4,10 @@
 // Two NEW accounts made by the automated sign-up (by invite: chat-lib.mjs's signUp). What is shown, as it is with
 // the per-app keys (KeyRoots/APP-KEYS-DESIGN.md; the walk of those keys themselves is app-keys.mjs):
 //   1. NOTHING is published unasked: after sign-up an account has no key and no older roots, and a sender is told
-//      so. The OLDER key roots are published by the person's own press of "Publish my older key roots" in the dock's
-//      account panel (one transaction). THAT PRESS DOES NOT MAKE AN ACCOUNT SEALABLE: sealing reads the account's
-//      published key (`key_of`), which rides the account's first ordinary transaction, and never the older roots
-//      (which signing still reads);
+//      so. THERE IS NO PRESS that publishes anything: the dock's account panel has no such row. The account's two
+//      OLDER key roots (`key-roots::set`, which signatures are still checked against until signing moves to the
+//      statement key) ride the account's first ordinary transaction, with its keys, as actions of THAT transaction:
+//      ONE transaction is pushed, and the chain then has the roots;
 //   2. B's first ordinary transaction (a note to himself in notes-x) publishes his keys; A then seals a note to B's
 //      key in notes-x and sends it; B reads it. And A seals to B in notes-y, which B has NEVER opened and where he
 //      has no key of the app's: to his first-contact key there; B opens notes-y for the first time and opens it;
@@ -41,29 +41,36 @@ const browser = await launch();
 const A = await newDevice(browser, { label: "A (alice)" });
 const B = await newDevice(browser, { label: "B (bob, device 1)" });
 const B2 = await newDevice(browser, { label: "B2 (bob, device 2)" });
-const rootsLines = (device) => device.log.filter((l) => l.includes("key roots of"));
-/** Opens the dock's account panel and waits until the supervisor's frame has said whether the account's roots are published. */
+/** Every transaction a device pushed (the node's answer to each), in order; and a token of the account signed in there (this walk's own throwaway accounts), for the walk's own reads of the directory. */
+const pushes = new Map();
+const tokens = new Map();
+for (const device of [A, B, B2]) {
+    pushes.set(device, []);
+    device.context.on("request", (r) => {
+        const a = r.headers()["authorization"];
+        if (a?.startsWith("Bearer ")) tokens.set(device, a.slice(7));
+    });
+    device.context.on("response", (r) => {
+        if (r.url().includes("push_transaction")) pushes.get(device).push(r.status());
+    });
+}
+/** The account's OLDER key roots as the chain's directory says them: "no-roots", or "roots" with the pair. */
+const rootsOnChain = async (name) => {
+    // (The directory answers a signed-in reader: asked as alice, whoever is asked about.)
+    const token = await until("a token of the walk's own account", () => tokens.get(A), 20000);
+    const r = await fetch(`${originOf("key-roots")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${token}` }, body: `query { roots(account: ${JSON.stringify(name)}) { account state roots { encRoot sigRoot } } }` });
+    const said = (await r.json())?.data?.roots;
+    if (said?.account !== name || typeof said.state !== "string") throw new Error(`the directory answered ${JSON.stringify(said).slice(0, 120)} (${r.status})`);
+    return said;
+};
+/** Opens the dock's account panel and waits until the supervisor's frame has said the account's published keys. */
 const openMe = async (device) => {
     if (!(await device.page.locator("#panel-me #me-who").isVisible().catch(() => false))) await device.page.locator("#me").click();
-    return until("the dock to hear of the roots", async () => (await device.page.evaluate(() => window.__home.keys))?.state ?? undefined, 30000);
+    return until("the dock to hear of the account's keys", async () => ((await device.page.evaluate(() => window.__home.keyRows))?.rows ? "said" : undefined), 30000);
 };
 const closeMe = async (device) => {
     await device.page.keyboard.press("Escape");
     await sleep(200);
-};
-/** The person's press of "Publish my older key roots", and the row's word after it. */
-const publish = async (device, name) => {
-    const before = await openMe(device);
-    if (before !== "unpublished") throw new Error(`the dock says "${before}" before the press`);
-    const row = device.page.locator('#panel-me #me-keys[data-do="publish-keys"]');
-    const words = (await row.innerText()).replace(/\s+/g, " ");
-    if (!/^Publish my older key roots/.test(words) || !/One transaction, paid from your fuel/.test(words)) throw new Error(`the row says "${words}"`);
-    await row.click();
-    await until("the row to say published", () => device.page.locator('#panel-me #me-keys[data-keys="published"]').isVisible(), 90000);
-    const after = (await device.page.locator("#panel-me #me-keys").innerText()).replace(/\s+/g, " ");
-    const line = await until("the host frame's word", () => rootsLines(device).find((l) => l.includes(`key roots of ${name}: published`)), 10000);
-    await closeMe(device);
-    return `row: "${words.slice(0, 40)}…" -> "${after}"; ${line.slice(0, 90)}`;
 };
 const text = async (frame, id) => (await frame.locator(`#${id}`).innerText()).trim();
 const ready = async (f) => (await f.locator("body").getAttribute("data-status").catch(() => null)) === "live" && (await f.locator("body").getAttribute("data-state").catch(() => null)) !== null;
@@ -88,9 +95,24 @@ try {
     const tBob = Date.now();
     await step(`${bob} signs up on device B`, async () => `dock says ${(await signUp(B, bob), await dockAccount(B))}`);
 
-    // 1. NOTHING IS PUBLISHED UNASKED: no word of the host frame's about roots, and the chain has none for either.
+    // 1. NOTHING IS PUBLISHED UNASKED: no transaction was pushed by either device but its sign-up's, and the chain has no roots for either.
     await sleep(6000);
-    say(rootsLines(A).length === 0 && rootsLines(B).length === 0, "six seconds after the sign-ups nothing was published and nothing was asked about roots (no page's load does it)", [...rootsLines(A), ...rootsLines(B)].join(" | ").slice(0, 200));
+    const afterSignUp = { A: pushes.get(A).length, B: pushes.get(B).length };
+    await step("six seconds after the sign-ups the chain has no older roots for either account (no page's load publishes them)", async () => {
+        const [a, b] = [await rootsOnChain(alice), await rootsOnChain(bob)];
+        if (a.state !== "no-roots" || b.state !== "no-roots") throw new Error(`${alice}: ${a.state}, ${bob}: ${b.state}`);
+        return `${alice}: ${a.state}; ${bob}: ${b.state}`;
+    });
+    await step(`THERE IS NO PRESS: ${bob}'s account panel in the dock has no row that publishes key roots, and opening it pushes nothing`, async () => {
+        await openMe(B);
+        const rows = await B.page.locator('#panel-me #me-keys, #panel-me [data-do="publish-keys"]').count();
+        const words = (await B.page.locator("#panel-me").innerText()).replace(/\s+/g, " ");
+        await closeMe(B);
+        if (rows !== 0 || /older key roots/i.test(words)) throw new Error(`${rows} row(s); the panel says "${words.slice(0, 200)}"`);
+        if (pushes.get(B).length !== afterSignUp.B) throw new Error(`${pushes.get(B).length - afterSignUp.B} transaction(s) pushed`);
+        if ((await rootsOnChain(bob)).state !== "no-roots") throw new Error("the chain has roots for him");
+        return "no such row; nothing pushed; still no roots";
+    });
     let ax, sealedX;
     await step(`${alice} opens notes-x in the dock`, async () => {
         ax = await openApp(A, "notes-x", { ready });
@@ -102,21 +124,8 @@ try {
         return said;
     };
     await step(`${bob} has done nothing: a sender is told ${bob} has published no key, and NOTHING is sealed`, async () => noKey(bob));
-    await step(`${bob} presses "Publish my older key roots" in the dock's account panel on device B (no app opened): one transaction, and the row says published`, async () => publish(B, bob));
-    await step(`and ${alice} presses it on device A`, async () => publish(A, alice));
-    await step(`after it the row is gone from ${bob}'s panel (shown only while the roots are not published) once the page is loaded again`, async () => {
-        await B.page.reload();
-        await B.page.waitForFunction(() => window.__home?.account, null, { timeout: 60000 });
-        const state = await openMe(B);
-        const rows = await B.page.locator("#panel-me #me-keys").count();
-        await closeMe(B);
-        if (state !== "published" || rows !== 0) throw new Error(`state ${state}, ${rows} row(s)`);
-        return "published, no row";
-    });
     say(new URL(B.page.url()).host.startsWith("home.") && !B.page.frames().some((f) => f.url().includes("notes-")), `${bob} has not opened notes-x or notes-y`, B.page.url());
 
-    // THE PRESS DOES NOT MAKE AN ACCOUNT SEALABLE. (Before the per-app keys it did: sealing read the older roots.)
-    await step(`the press published ${bob}'s OLDER roots, which sealing does not read: a sender is STILL told ${bob} has published no key, and NOTHING is sealed`, async () => noKey(bob));
     // 5. No key is an answer.
     await step("an account with no key (the sign-up's inviting account: no passkey) is answered as that, and NOTHING is sealed", async () => noKey("signupsvc"));
     await step("a name that is no account likewise", async () => {
@@ -126,11 +135,30 @@ try {
     });
     // 2. B's keys ride his first ordinary transaction; then A seals to B's key in notes-x.
     let bx;
-    await step(`${bob} opens notes-x and sends HIMSELF a note (his first ordinary transaction): his account's key and his key in notes-x ride it`, async () => {
+    let rootsB;
+    await step(`${bob} opens notes-x and sends HIMSELF a note (his first ordinary transaction): his account's key and his key in notes-x ride it, AND HIS TWO OLDER KEY ROOTS: ONE transaction is pushed, and the chain then has the roots`, async () => {
         bx = await openApp(B, "notes-x", { ready });
+        const before = pushes.get(B).length;
+        if ((await rootsOnChain(bob)).state !== "no-roots") throw new Error("the chain had roots for him before his first transaction");
         const { said } = await seal(bx, bob, `to myself ${Date.now()}`, "#send-button");
         if (!/^Sealed to .* and sent\.$/.test(said)) throw new Error(`said "${said}"`);
-        return said;
+        rootsB = await until("his roots on the chain", async () => { const now = await rootsOnChain(bob); return now.state === "roots" ? now.roots : undefined; }, 30000, 1000);
+        await sleep(3000);
+        const pushed = pushes.get(B).slice(before);
+        if (pushed.length !== 1 || pushed[0] !== 200) throw new Error(`${pushed.length} transaction(s) pushed for it (${pushed.join(", ")}): the roots ride the person's ONE transaction`);
+        if (!/^0[23][0-9a-f]{128}$/i.test(rootsB.encRoot) || !/^0[23][0-9a-f]{128}$/i.test(rootsB.sigRoot) || rootsB.encRoot === rootsB.sigRoot) throw new Error(`not two roots: ${JSON.stringify(rootsB).slice(0, 80)}`);
+        return `${said} One transaction; roots ${rootsB.encRoot.slice(0, 14)}… / ${rootsB.sigRoot.slice(0, 14)}…`;
+    });
+    await step(`${bob}'s NEXT transaction (another note to himself) is one transaction too, and it is not refused: the roots are not sent a second time (the chain would refuse them)`, async () => {
+        const before = pushes.get(B).length;
+        const { said } = await seal(bx, bob, `to myself again ${Date.now()}`, "#send-button");
+        if (!/^Sealed to .* and sent\.$/.test(said)) throw new Error(`said "${said}"`);
+        await sleep(3000);
+        const pushed = pushes.get(B).slice(before);
+        const now = await rootsOnChain(bob);
+        if (pushed.length !== 1 || pushed[0] !== 200) throw new Error(`pushed: ${pushed.join(", ")}`);
+        if (now.state !== "roots" || now.roots.encRoot !== rootsB.encRoot || now.roots.sigRoot !== rootsB.sigRoot) throw new Error("the roots changed");
+        return `${said} One transaction; the same roots`;
     });
     await step(`${alice} seals a note to ${bob}'s PUBLISHED key in notes-x and sends it (one transaction, ${alice}'s own app action)`, async () => {
         // (Sealed first without sending, until the directory answers his app's row: then sent once.)
@@ -140,6 +168,11 @@ try {
         sealedX = sealed;
         if (sealed.includes(Buffer.from(NOTE).toString("hex"))) throw new Error("the note is in the clear in what was sent");
         return `${said} ${sealed.length / 2} bytes: ${sealed.slice(0, 24)}…`;
+    });
+    await step(`that was ${alice}'s first transaction: her two older key roots rode it too (another pair than ${bob}'s)`, async () => {
+        const hers = await until("her roots on the chain", async () => { const now = await rootsOnChain(alice); return now.state === "roots" ? now.roots : undefined; }, 30000, 1000);
+        if (hers.encRoot === rootsB.encRoot || hers.sigRoot === rootsB.sigRoot) throw new Error("the same roots as his");
+        return `roots ${hers.encRoot.slice(0, 14)}…`;
     });
 
     /** The note of this walk among what a notes-x page reads (the account's note to itself is there too). */
@@ -226,22 +259,21 @@ try {
         if (key !== keyBX) throw new Error("another key than device 1's");
         return `shows "${shown}"; the same key in notes-x as device 1`;
     });
-    await step("the second device is offered no publication and published nothing: the dock there finds the account's roots published", async () => {
-        const state = await openMe(B2);
-        const rows = await B2.page.locator("#panel-me #me-keys").count();
-        await closeMe(B2);
-        const lines = rootsLines(B2);
-        if (state !== "published" || rows !== 0 || lines.length) throw new Error(`state ${state}, ${rows} row(s), ${lines.join(" | ").slice(0, 200)}`);
-        return "published, no row, no word of a publication";
-    });
-    await step("and device 1 never published twice", async () => {
-        const lines = rootsLines(B).filter((l) => l.includes("published") && !l.includes("not published"));
-        if (lines.length !== 1) throw new Error(`${lines.length} lines: ${lines.join(" | ").slice(0, 300)}`);
-        return "one publication for the account, over every page it opened";
+    await step("the second device sends a note of its own (one transaction, not refused): it publishes NOTHING twice, and the chain's roots are the ones device 1 published", async () => {
+        const f = await openApp(B2, "notes-x", { ready });
+        const before = pushes.get(B2).length;
+        const { said } = await seal(f, bob, `to myself from device 2 ${Date.now()}`, "#send-button");
+        if (!/^Sealed to .* and sent\.$/.test(said)) throw new Error(`said "${said}"`);
+        await sleep(3000);
+        const pushed = pushes.get(B2).slice(before);
+        const now = await rootsOnChain(bob);
+        if (pushed.length !== 1 || pushed[0] !== 200) throw new Error(`pushed: ${pushed.join(", ")}`);
+        if (now.state !== "roots" || now.roots.encRoot !== rootsB.encRoot || now.roots.sigRoot !== rootsB.sigRoot) throw new Error("the roots changed");
+        return `${said} One transaction; the same roots (the same passkey makes the same pair on every device)`;
     });
     console.log(`(${((Date.now() - t0) / 1000).toFixed(0)} s)`);
 } finally {
-    if (failed) for (const d of [A, B, B2]) console.log(`--- ${d.label} ---\n${d.log.filter((l) => /key roots|pageerror|http 4|http 5|client host/.test(l)).slice(-25).join("\n")}`);
+    if (failed) for (const d of [A, B, B2]) console.log(`--- ${d.label} ---\n${d.log.filter((l) => /publication|pageerror|http 4|http 5|client host/.test(l)).slice(-25).join("\n")}`);
     await browser.close();
 }
 console.log(failed ? `${failed} FAILED` : "ALL PASS");

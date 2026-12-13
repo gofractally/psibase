@@ -63,7 +63,7 @@ import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
-import { type KeyRow, type RootsState, rootsWhose } from "./publish-roots";
+import { type KeyRow, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -127,13 +127,6 @@ export type Legacy = {
      * page of the network is drawn right from its first frame, WHATEVER LIBRARY THE APP WAS BUILT WITH. Optional.
      */
     learn?(account: string, token: () => Promise<string | undefined>): void;
-    /**
-     * `account`'s key roots in the directory (./publish-roots.ts `rootsAsked`): `press` false, whether they are
-     * published (one read of the chain); `press` true, THE PERSON PRESSED in the dock's panel and they are published
-     * if they are not (one transaction). Called for the dock's `key-roots` request and for nothing else: NO PAGE'S
-     * START CALLS IT. Rejects where the chain could not be read or the transaction was not applied. Optional.
-     */
-    roots?(account: string, token: () => Promise<string | undefined>, press: boolean): Promise<RootsState>;
     /**
      * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `remove` and THE PERSON'S
      * PRESS in the dock's panel, that app's row is removed first (one transaction). Called for the dock's `key-rows`
@@ -597,22 +590,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed || page.user !== whose.account) return;
             return post(ticket ? { kind: "intro-ticket", id: request.id, ok: true, ticket, socket: whose.socket } : { kind: "intro-ticket", id: request.id, ok: false, code: "unavailable", message: "the node gave no ticket" });
         }
-        if (request.action === "key-roots") {
-            // THE ACCOUNT'S KEY ROOTS, for the dock's own panel (./publish-roots.ts): whether they are published; and,
-            // with the person's press there, their publication. To the dock's own channel and no other.
-            const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
-            if (!whose.ok) return post({ kind: "key-roots", id: request.id, ok: false, code: whose.code, message: whose.message });
-            if (!legacy.roots) return post({ kind: "key-roots", id: request.id, ok: false, code: "unavailable", message: "this frame does not publish key roots" });
-            const said = await legacy.roots(whose.account, tokenOf(page.origin, whose.account), whose.press).then(
-                (state) => ({ ok: true as const, state }),
-                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
-            );
-            if (page.closed || page.user !== whose.account) return;
-            return post({ kind: "key-roots", id: request.id, ...said });
-        }
         if (request.action === "key-rows") {
             // THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's own panel: the rows; and, with the person's press on
-            // one of them there, its removal. To the dock's own channel and no other, as `key-roots` (the same test).
+            // one of them there, its removal. To the dock's own channel and no other (`rootsWhose`).
             const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
             if (!whose.ok) return post({ kind: "key-rows", id: request.id, ok: false, code: whose.code, message: whose.message });
             if (!legacy.keyRows) return post({ kind: "key-rows", id: request.id, ok: false, code: "unavailable", message: "this frame does not read published keys" });

@@ -1,7 +1,7 @@
 // @vitest-environment node
-// An account's key roots are published on the person's press (publish-roots.ts): who may ask, that nothing is sent
-// without the press or when a page starts, what is sent, and that nothing a page or a plugin asks for can carry the
-// same action (consent.ts).
+// The dock's door to an account's published keys (publish-roots.ts): who may ask, that nothing is sent without the
+// person's press, what a remove sends, and that nothing a page or a plugin asks for can carry the same action
+// (consent.ts). NOTHING IS PUBLISHED FROM THIS DOOR: publications ride a transaction (publications.test.ts).
 import { readFileSync } from "node:fs";
 
 import { sha256 } from "@noble/hashes/sha256";
@@ -9,56 +9,44 @@ import { describe, expect, it } from "vitest";
 
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
-import { type KeyRow, OTHER_FOR_MS, type Roots, type RootsDoors, ensureRoots, keyRowsAsked, packRemove, packRemoveAccount, packSet, rootsAsked, rootsState, rootsWhose } from "./publish-roots";
+import { type KeyRow, type RootsDoors, keyRowsAsked, packRemove, packRemoveAccount, rootsWhose } from "./publish-roots";
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-const MINE: Roots = { enc: "02" + "11".repeat(64), sig: "03" + "22".repeat(64) };
-const OTHER: Roots = { enc: "02" + "33".repeat(64), sig: "03" + "44".repeat(64) };
 const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
 const SIGNATURE = "cd".repeat(64);
 
-const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold" } = {}) => {
+const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold" } = {}) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
     const pushed: Uint8Array[] = [];
-    const kept = new Map<string, string>();
     const held = new Set<string>();
     const others = new Set<string>(o.others ?? []);
     let accountRow = o.accountRow ?? false;
     let now = 1_000_000;
-    let row: Roots | null | Error = o.chain === undefined ? null : o.chain;
     const doors: RootsDoors = {
         chain: "c0ffee",
         vault: async (request) => {
-            asked.push(request.op === "ks/sign" ? `sign ${request.publicKey} ${request.digest}` : `roots ${request.account}`);
-            if (request.op === "ks/sign") return o.signs ?? { ok: true, value: { signature: SIGNATURE } };
-            const said = o.vault ?? MINE;
-            return "ok" in said ? said : { ok: true, value: said };
+            asked.push(request.op === "ks/sign" ? `sign ${request.publicKey} ${request.digest}` : `${request.op} ${request.account}`);
+            return request.op === "ks/sign" ? (o.signs ?? { ok: true, value: { signature: SIGNATURE } }) : { ok: false, code: "invalid-input" };
         },
         rows: async (account) => {
             asked.push(`rows ${account}`);
             if (rows instanceof Error) throw rows;
             return rows.map((row) => ({ ...row }));
         },
-        published: async (account) => {
-            asked.push(`row ${account}`);
-            if (row instanceof Error) throw row;
-            return row;
-        },
         activeKey: async () => ({ verifier: "verify-sig", der: DER }),
         head: async () => ({ refBlockIndex: 7, refBlockSuffix: 3141592653, time: "2027-01-15T08:00:00.750000Z" }),
         push: async (signed) => {
             if (o.push) throw o.push;
             pushed.push(signed);
-            // (What the chain does with it: a `set` makes the roots' row; a `removeAppKey` takes that app's row away.)
+            // (What the chain does with it: a `removeAppKey` takes that app's row away, a `removeAccount` the account's.)
             const sent = actionsOf(signedOf(signed).transaction)[0];
             if (sent.method === methodNumber("removeAccount")) accountRow = false;
             else if (sent.method === methodNumber("removeAppKey") && !(rows instanceof Error)) rows = rows.filter((r) => hex(packRemove(r.app)!) !== hex(sent.data));
-            else row = MINE;
+            else throw new Error(`the door sent ${String(sent.method)}: it sends removes and nothing else`);
         },
         sha256: async (bytes) => sha256(bytes),
-        kept: { get: (k) => kept.get(k) ?? null, set: (k, v) => void kept.set(k, v) },
         hold: async (account, app) => void (asked.push(`hold ${account} ${app}`), held.add(app)),
         release: async (account, app) => void (asked.push(`release ${account} ${app}`), held.delete(app), others.delete(app)),
         accountRow: async () => accountRow,
@@ -68,106 +56,10 @@ const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; sig
         held: async () => [...held],
         now: () => now,
     };
-    return { doors, asked, pushed, kept, held, others, hasAccountRow: () => accountRow, later: (ms: number) => void (now += ms), setRow: (r: Roots | null) => void (row = r) };
+    return { doors, asked, pushed, held, others, hasAccountRow: () => accountRow, later: (ms: number) => void (now += ms) };
 };
 
-describe("the platform publishes an account's key roots", () => {
-    it("an account with no row: ONE transaction of one action, key-roots::set(0, 1, the vault's two roots), sent by the account, signed over its bytes by the account's key", async () => {
-        const h = made();
-        expect(await ensureRoots("bob", h.doors)).toBe("published");
-        expect(h.pushed.length).toBe(1);
-        const { transaction, proofs } = signedOf(h.pushed[0]);
-        const actions = actionsOf(transaction);
-        expect(actions.length).toBe(1);
-        expect(actions[0].sender).toBe(accountNumber("bob"));
-        expect(actions[0].service).toBe(accountNumber("key-roots"));
-        expect(actions[0].method).toBe(methodNumber("set"));
-        expect(hex(actions[0].data)).toBe(hex(packSet(MINE)));
-        // The roots are in the action as the vault said them, and the row is only ever created (version 0).
-        expect(hex(actions[0].data)).toContain(MINE.enc);
-        expect(hex(actions[0].data)).toContain(MINE.sig);
-        expect(claimsOf(transaction).map((c) => [c.service, hex(c.data)])).toEqual([[accountNumber("verify-sig"), DER]]);
-        expect(proofs.map(hex)).toEqual([SIGNATURE]);
-        // What the vault signed is the hash of exactly the transaction that was sent.
-        expect(h.asked).toEqual(["roots bob", "row bob", `sign ${DER} ${hex(sha256(transaction))}`]);
-    });
-
-    it("is idempotent and quiet: a second time nothing is asked of the vault or the chain, and nothing is sent", async () => {
-        const h = made();
-        await ensureRoots("bob", h.doors);
-        h.asked.length = 0;
-        expect(await ensureRoots("bob", h.doors)).toBe("same");
-        expect(h.asked).toEqual([]);
-        expect(h.pushed.length).toBe(1);
-        // Another account of the same device is its own question.
-        expect(await ensureRoots("carol", h.doors)).toBe("same");
-        expect(h.asked).toEqual(["roots carol", "row carol"]);
-    });
-
-    it("a row with this vault's roots (another device published them): nothing is sent, and it is remembered", async () => {
-        const h = made({ chain: MINE });
-        expect(await ensureRoots("bob", h.doors)).toBe("same");
-        expect(h.pushed).toEqual([]);
-        expect(h.asked).toEqual(["roots bob", "row bob"]);
-        expect([...h.kept.values()]).toEqual(["same"]);
-    });
-
-    it("a row with OTHER roots (a second passkey): nothing is sent and nothing is signed, now or later; the chain is read again after a day", async () => {
-        const h = made({ chain: OTHER });
-        expect(await ensureRoots("bob", h.doors)).toBe("other-passkey");
-        expect(h.asked).toEqual(["roots bob", "row bob"]);
-        h.asked.length = 0;
-        expect(await ensureRoots("bob", h.doors)).toBe("other-passkey");
-        expect(h.asked).toEqual([]);
-        h.later(OTHER_FOR_MS + 1);
-        expect(await ensureRoots("bob", h.doors)).toBe("other-passkey");
-        expect(h.asked).toEqual(["roots bob", "row bob"]);
-        expect(h.pushed).toEqual([]);
-        // One differing root is enough.
-        const half = made({ chain: { enc: MINE.enc, sig: OTHER.sig } });
-        expect(await ensureRoots("bob", half.doors)).toBe("other-passkey");
-        expect(half.pushed).toEqual([]);
-    });
-
-    it("a vault that cannot say the roots (locked, not here, kept apart, a malformed answer): the chain is not even read", async () => {
-        for (const vault of [
-            { ok: false, code: "locked" },
-            { ok: false, code: "not-here", detail: { partition: true } },
-            { ok: true, value: { enc: MINE.enc } },
-            { ok: true, value: { enc: MINE.enc, sig: MINE.enc } },
-            { ok: true, value: { enc: "04" + "11".repeat(64), sig: MINE.sig } },
-            { ok: true, value: { enc: MINE.enc.slice(2), sig: MINE.sig } },
-        ] as AppKeySaid[]) {
-            const h = made({ vault });
-            expect(await ensureRoots("bob", h.doors), JSON.stringify(vault).slice(0, 60)).toBe("no-vault");
-            expect(h.asked).toEqual(["roots bob"]);
-            expect(h.kept.size).toBe(0);
-        }
-    });
-
-    it("what could not be read or was not applied decides nothing: it throws, nothing is remembered, and the next page tries again", async () => {
-        const unread = made({ chain: new Error("refused: the node refused the query (404)") });
-        await expect(ensureRoots("bob", unread.doors)).rejects.toThrow(/refused/);
-        expect(unread.pushed).toEqual([]);
-        expect(unread.kept.size).toBe(0);
-        const refused = made({ push: new Error("chain: the row is not at the version this was made for") });
-        await expect(ensureRoots("bob", refused.doors)).rejects.toThrow(/^chain: /);
-        expect(refused.kept.size).toBe(0);
-        // (The race it lost: the other device's row is there for the next page.)
-        refused.setRow(MINE);
-        expect(await ensureRoots("bob", refused.doors)).toBe("same");
-        const unsigned = made({ signs: { ok: false, code: "no-key" } });
-        expect(await ensureRoots("bob", unsigned.doors)).toBe("no-vault");
-        expect(unsigned.pushed).toEqual([]);
-        await expect(ensureRoots("Not An Account", made().doors)).rejects.toThrow(/not an account/);
-    });
-
-    it("no page and no plugin can have the same action signed: key-roots is on the denylist of the one check", () => {
-        expect(denied("key-roots")).toBe(true);
-    });
-});
-
-describe("the door: the dock's `key-roots` request", () => {
+describe("the door: whose keys the dock's request is about (`rootsWhose`)", () => {
     const dock = { app: "home" };
 
     it("the dock's own channel, for the account its host runs as; the press is the boolean true and nothing else", () => {
@@ -192,63 +84,6 @@ describe("the door: the dock's `key-roots` request", () => {
         expect(rootsWhose("home", dock, undefined, { as: "alice", press: true })).toMatchObject({ ok: false, code: "another-account" });
         expect(rootsWhose("home", dock, "", { as: "", press: true })).toMatchObject({ ok: false, code: "another-account" });
         expect(rootsWhose("home", dock, "alice", { as: 7, press: true })).toMatchObject({ ok: false, code: "another-account" });
-    });
-
-    it("WITHOUT A PRESS NOTHING IS SENT and the vault is not asked: only whether the row is there", async () => {
-        const none = made();
-        expect(await rootsAsked("bob", false, none.doors)).toBe("unpublished");
-        expect(await rootsState("bob", none.doors)).toBe("unpublished");
-        expect(none.pushed).toEqual([]);
-        expect(none.asked).toEqual(["row bob", "row bob"]);
-        expect(none.kept.size).toBe(0);
-        // (Anything that is not the boolean true is no press, here too.)
-        expect(await rootsAsked("bob", "true" as unknown as boolean, none.doors)).toBe("unpublished");
-        expect(none.pushed).toEqual([]);
-        const there = made({ chain: OTHER });
-        expect(await rootsAsked("bob", false, there.doors)).toBe("published");
-        expect(there.asked).toEqual(["row bob"]);
-        const unread = made({ chain: new Error("refused: the node refused the query (404)") });
-        await expect(rootsAsked("bob", false, unread.doors)).rejects.toThrow(/refused/);
-        expect(unread.pushed).toEqual([]);
-    });
-
-    it("WITH THE PRESS: published once; then this device remembers and asks nobody", async () => {
-        const h = made();
-        expect(await rootsAsked("bob", true, h.doors)).toBe("published");
-        expect(h.pushed.length).toBe(1);
-        const before = h.asked.length;
-        expect(await rootsAsked("bob", true, h.doors)).toBe("published");
-        expect(await rootsAsked("bob", false, h.doors)).toBe("published");
-        expect(h.pushed.length).toBe(1);
-        expect(h.asked.length).toBe(before);
-        // (Another passkey's roots, or a vault that cannot answer: said, and nothing sent.)
-        const other = made({ chain: OTHER });
-        expect(await rootsAsked("bob", true, other.doors)).toBe("other-passkey");
-        expect(other.pushed).toEqual([]);
-        const locked = made({ vault: { ok: false, code: "vault-locked" } });
-        expect(await rootsAsked("bob", true, locked.doors)).toBe("no-vault");
-        expect(locked.pushed).toEqual([]);
-    });
-
-    it("NOTHING RUNS AT START-UP: the frame calls the publisher only in its answer to `key-roots`, and its entry has no timer for it", () => {
-        const source = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8");
-        const frame = source("./frame.ts");
-        const calls = [...frame.matchAll(/legacy\.roots\??\.?\(/g)];
-        expect(calls.length).toBe(1);
-        const handler = frame.indexOf('if (request.action === "key-roots") {');
-        const next = frame.indexOf('if (request.action === "user-preferences") {');
-        expect(handler).toBeGreaterThan(0);
-        expect(calls[0].index).toBeGreaterThan(handler);
-        expect(calls[0].index).toBeLessThan(next);
-        // (And only after the door said whose it is, with the press the door read.)
-        expect(frame.slice(handler, calls[0].index)).toContain("rootsWhose(app, page.channel");
-        expect(frame.slice(calls[0].index, next)).toContain("whose.press");
-        const entry = source("../host-entry.ts");
-        expect(entry).not.toMatch(/setTimeout|setInterval/);
-        expect([...entry.matchAll(/ensureRoots|rootsAsked\(/g)].length).toBe(1);
-        // (The publisher itself is reached through the one door.)
-        const callers = ["./host.ts", "./remote.ts", "./worker.ts", "../supervisor.ts", "../main.ts"].filter((name) => /ensureRoots\(|rootsAsked\(|import\(?[^;]*publish-roots"/.test(source(name)));
-        expect(callers).toEqual([]);
     });
 });
 

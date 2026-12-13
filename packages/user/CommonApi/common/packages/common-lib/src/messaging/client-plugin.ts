@@ -47,7 +47,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-roots", "key-rows"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket", "key-rows"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 export const isClientHostReady = (
@@ -147,15 +147,6 @@ export type ClientPluginRequest = {
      */
     | { action: "intro-ticket"; id: number; as: string; provider?: string }
     /**
-     * THE DOCK'S, and no other page's: the account `as`'s KEY ROOTS in the directory `key-roots` (the public halves
-     * every app key of the account is derived from; packages/user/Vault/README.md). `press` false: only whether they
-     * are published, read from the chain; nothing is asked of the vault and nothing is sent. `press` true: THE
-     * PERSON PRESSED "Publish my keys" in the dock's own panel, and the frame publishes them (one transaction, the
-     * account's, paid from its fuel) if they are not. Nothing else makes that transaction: no page's load, no timer.
-     * Refused for every origin but the dock's.
-     */
-    | { action: "key-roots"; id: number; as: string; press: boolean }
-    /**
      * THE DOCK'S, and no other page's: the account `as`'s OWN PUBLISHED KEYS, one an app (`key-roots`' rows; what
      * others seal to for that app). Without `remove`, or without a press: the rows, read from the chain; nothing is
      * sent. `remove` with `press` true: THE PERSON PRESSED "Remove" on that app's row in the dock's own panel, and
@@ -210,13 +201,6 @@ export type ClientPluginPayload =
     /** The answer to `intro-ticket`: the ticket and where its socket is opened (`ws(s)://…/socket`), or why not. Never the token. */
     | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
     | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
-    /**
-     * The answer to `key-roots`. `published`: the account's row is there (after a press: it has this device's
-     * vault's roots); `unpublished`: no row, and nothing was sent; `other-passkey`: the row has other roots than
-     * this device's vault makes, nothing was sent; `no-vault`: the vault here cannot say the roots or sign now.
-     */
-    | { kind: "key-roots"; id: number; ok: true; state: "published" | "unpublished" | "other-passkey" | "no-vault" }
-    | { kind: "key-roots"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `key-rows`: the account's published keys, an app each (`kind` 1: a plain key; 2: an extended one), or why they could not be read or the row removed. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     | { kind: "key-rows"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
@@ -253,7 +237,6 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             typeof data.id === "number") ||
         ((data.action === "seal" || data.action === "unseal") && typeof data.id === "number" && typeof data.name === "string" && typeof data.data === "string" && typeof data.as === "string") ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
-        (data.action === "key-roots" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean") ||
         (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||

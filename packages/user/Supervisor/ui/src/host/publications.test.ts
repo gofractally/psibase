@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
-import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, UNREAD_FOR_MS, appOfMarkKey, billingQuery, chainRefused, isRemovedMark, markKey, removedMark, rowsOf, rowsQuery } from "./publications";
-import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
+import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, ROOTS_MARK_KEY, UNREAD_FOR_MS, appOfMarkKey, billingQuery, chainRefused, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf, rowsOf, rowsQuery } from "./publications";
+import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey, packSetRoots } from "./transaction";
 import { memoryVouches } from "./vouches";
 
 const turns = () => new Promise((r) => setTimeout(r, 5));
@@ -18,14 +18,18 @@ const bytesOf = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => 
 const firstOf = (passkey: string) => "03" + hexOf(new TextEncoder().encode(`first ${passkey}`.padEnd(64, ".")));
 const plainOf = (passkey: string, app: string) => "02" + hexOf(new TextEncoder().encode(`p ${passkey} ${app}`.padEnd(32, ".")));
 const extendedOf = (passkey: string, app: string) => "03" + hexOf(new TextEncoder().encode(`x ${passkey} ${app}`.padEnd(64, ".")));
+/** A vault's two older key roots (made up, 65 bytes each and different). */
+const rootsOf = (passkey: string) => ({ enc: "02" + hexOf(new TextEncoder().encode(`enc root ${passkey}`.padEnd(64, "."))), sig: "03" + hexOf(new TextEncoder().encode(`sig root ${passkey}`.padEnd(64, "."))) });
 
 type Row = { kind: number; key: string };
 /** What this world's resource service answers: it does not bill; figures; a refusal of everything; or the two answers as given (an object is sent as JSON, a string as it is; `"refused"`: that query is refused). */
 type Fuel = { off: true } | { balance: string; least: string } | { refused: true } | { billing: unknown; resources?: unknown };
-const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
+/** `roots`: this vault says the account's two older key roots (as every vault with a passkey's secret does); without it, it says the keys and no roots. */
+const made = (options: { vault?: "none" | string; passkey?: string; roots?: boolean } = {}) => {
     const passkey = options.passkey ?? "this";
     /** The directory's rows for alice: the chain. */
-    const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100 };
+    /** `roots`: the account's older pair as the directory has it (null: none); `rootsSaid`: what the directory answers about them instead, where a test says. */
+    const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100, roots: null as { enc: string; sig: string } | null, rootsSaid: undefined as unknown };
     const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: { off: true } as Fuel };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
@@ -54,6 +58,7 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
                       if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: firstOf(passkey) } };
                       if (request.op === "ks/app-pub") return { ok: true, value: { key: plainOf(passkey, request.app) } };
                       if (request.op === "ks/app-xpub") return { ok: true, value: { key: extendedOf(passkey, request.app) } };
+                      if (request.op === "ks/roots" && options.roots) return { ok: true, value: rootsOf(passkey) };
                       return { ok: false, code: "invalid-input" };
                   },
               }),
@@ -61,7 +66,12 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
         submit: async (request: SubmitRequest) => {
             submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
             if (world.submitFails) throw new Error(world.submitFails);
+            // `set` IS CREATE-ONLY BY REFUSAL: over a pair that is there the chain refuses it, and the whole transaction.
+            const set = request.actions.find((a) => a.service === "key-roots" && a.method === "set");
+            if (set && world.applies && chain.roots) throw new Error("chain: the account's roots are not at that version");
             chain.block += 1;
+            // (The two roots are the last 130 bytes of `set`'s arguments.)
+            if (set && world.applies) chain.roots = { enc: hexOf(set.data.slice(-130, -65)), sig: hexOf(set.data.slice(-65)) };
             if (world.applies)
                 for (const a of request.actions) {
                     if (a.service !== "key-roots") continue;
@@ -95,6 +105,12 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
             }
             queries.push({ query, atLeast: atLeast ?? 0 });
             if (service !== "key-roots" || !chain.answers) throw new Error("refused: the node refused the query (400)");
+            if (query.includes("roots(account:")) {
+                if (chain.rootsSaid === "refused") throw new Error("refused: the node refused the query (400)");
+                if (chain.rootsSaid !== undefined) return new TextEncoder().encode(JSON.stringify(chain.rootsSaid));
+                const who = /account: "([^"]+)"/.exec(query)![1];
+                return new TextEncoder().encode(JSON.stringify({ data: { roots: { account: who, state: chain.roots ? "roots" : "no-roots", roots: chain.roots ? { encRoot: chain.roots.enc, sigRoot: chain.roots.sig } : null } } }));
+            }
             const app = /app: "([^"]+)"/.exec(query)![1];
             const row = chain.keys.get(app);
             return new TextEncoder().encode(JSON.stringify({ data: { keysOf: [{ account: "alice", state: row ? "key" : chain.firstContact ? "first-contact" : "no-account", kind: row?.kind ?? 0, key: row?.key ?? "", firstContact: chain.firstContact }] } }));
@@ -143,6 +159,7 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
     };
     return { chain, world, submitted, queries, fuelAsked, vaultAsked, logged, rows, submit, publish, passkey };
 };
+const rootsAction = (passkey = "this") => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(rootsOf(passkey).enc), bytesOf(rootsOf(passkey).sig)) });
 const accountAction = (passkey = "this") => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(firstOf(passkey))) });
 const keyAction = (app: string, kind: 1 | 2 = KEY_PLAIN, passkey = "this") => ({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, kind, bytesOf(kind === KEY_PLAIN ? plainOf(passkey, app) : extendedOf(passkey, app))) });
 
@@ -591,5 +608,147 @@ describe("the directory's answer", () => {
         for (const bad of [{ data: { keysOf: [] } }, { data: { keysOf: [entry, entry] } }, { data: { keysOf: [{ ...entry, account: "bob" }] } }, { data: { keysOf: [{ ...entry, key: "zz" }] } }, { data: { keysOf: [{ ...entry, kind: "1" }] } }, { errors: [{ message: "unknown field" }] }])
             expect(rowsOf(JSON.stringify(bad), "alice")).toBeUndefined();
         expect(rowsOf("not json", "alice")).toBeUndefined();
+    });
+});
+
+describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction of any kind (`set`, created only); there is no press and no transaction of its own", () => {
+    const rootQueries = (h: ReturnType<typeof made>) => h.queries.filter((q) => q.query.includes("roots(account:"));
+    it("unpublished: an ordinary transaction carries `set` FIRST in the suffix, with the vault's two roots, passes the real check, and the pair is there; then nothing is added and nobody is asked", async () => {
+        const h = made({ roots: true });
+        const first = await h.submit("shop", 2);
+        expect(first.answer?.method).toBe("ok");
+        expect(first.methods).toEqual(["shop.act", "shop.act", "key-roots.set", "key-roots.publishAccount"]);
+        expect(first.suffix).toEqual([rootsAction(), accountAction()]);
+        expect(h.chain.roots).toEqual(rootsOf("this"));
+        // The row was read for THIS account, once, before the append; and nothing is read after it applied.
+        expect(rootQueries(h).map((q) => q.query)).toEqual([rootsQuery("alice")]);
+        // THE READ BEFORE THE NEXT APPEND finds the pair, compares it with the vault's and remembers: nothing is added.
+        const second = await h.submit("chat");
+        expect(second.methods).toEqual(["chat.act"]);
+        expect(rootQueries(h).length).toBe(2);
+        expect(h.logged.filter((l) => l.includes("holds this device's older key roots")).length).toBe(1);
+        const [queries, asked] = [h.queries.length, h.vaultAsked.length];
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("notes")).methods).toEqual(["notes.act"]);
+        expect([h.queries.length, h.vaultAsked.length]).toEqual([queries, asked]);
+    });
+    it("ALREADY PUBLISHED (this vault's pair, by another device or an earlier day): `set` is NOT added, for the chain would refuse the person's transaction; it is remembered for a day", async () => {
+        const h = made({ roots: true });
+        h.chain.roots = rootsOf("this");
+        const first = await h.submit("shop");
+        expect(first.answer?.method).toBe("ok");
+        expect(first.methods).toEqual(["shop.act", "key-roots.publishAccount"]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        const queries = rootQueries(h).length;
+        h.world.now += MARK_FOR_MS - 1;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(rootQueries(h).length).toBe(queries);
+        h.world.now += 2;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(rootQueries(h).length).toBe(queries + 1);
+    });
+    it("A PAIR THIS DEVICE'S PASSKEY DOES NOT MAKE is there: nothing is added over it, now or on the next transactions; it is not listed among the app rows", async () => {
+        const h = made({ roots: true });
+        h.chain.roots = rootsOf("another");
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.publishAccount"]);
+        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
+        expect(h.chain.roots).toEqual(rootsOf("another"));
+        expect(h.logged.filter((l) => l.includes("older key roots this device's passkey does not make")).length).toBe(1);
+        expect(rootQueries(h).length).toBe(1);
+        // (The mark is one the dock's list of other-passkey rows does not read as an app's or the account's row.)
+        const kept = h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null;
+        expect(isOtherMark(kept)).toBe(true);
+        expect(appOfMarkKey(ROOTS_MARK_KEY)).toBeUndefined();
+        expect(ROOTS_MARK_KEY).not.toBe(markKey(""));
+    });
+    it("THE VAULT SAYS THE KEYS AND NO ROOTS: the directory is not asked about roots, nothing is added for them, and the vault is not asked again while nothing else is pending", async () => {
+        const h = made();
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.publishAccount"]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        const asked = h.vaultAsked.length;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
+        expect(h.vaultAsked.length).toBe(asked);
+        expect(rootQueries(h)).toEqual([]);
+    });
+    it("THE ANSWER IS FOR ANOTHER ACCOUNT, is refused, or is no answer: nothing is added (never `set` on the word of a row that is not this account's), and the directory is left alone for a while", async () => {
+        for (const said of [{ data: { roots: { account: "bob", state: "no-roots", roots: null } } }, { data: { roots: { account: "alice", state: "unknown", roots: null } } }, { data: { roots: null } }, { errors: [{ message: "no" }] }, "refused"]) {
+            const h = made({ roots: true });
+            h.chain.firstContact = firstOf("this");
+            h.chain.rootsSaid = said;
+            const sent = await h.submit("shop");
+            expect(sent.answer?.method, JSON.stringify(said)).toBe("ok");
+            expect(sent.methods, JSON.stringify(said)).toEqual(["shop.act"]);
+            const queries = h.queries.length;
+            expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+            expect(h.queries.length).toBe(queries);
+            // With a true answer again, after the while, it rides.
+            h.chain.rootsSaid = undefined;
+            h.world.now += UNREAD_FOR_MS + 1;
+            expect((await h.submit("shop")).methods, JSON.stringify(said)).toEqual(["shop.act", "key-roots.set"]);
+        }
+        expect(rootsRowOf(JSON.stringify({ data: { roots: { account: "alice", state: "no-roots", roots: null } } }), "alice")).toBeNull();
+        expect(rootsRowOf(JSON.stringify({ data: { roots: { account: "alice", state: "no-roots", roots: null } } }), "bob")).toBeUndefined();
+        expect(rootsRowOf(JSON.stringify({ data: { roots: { account: "alice", state: "roots", roots: { encRoot: "AB", sigRoot: "cd" } } } }), "alice")).toEqual({ enc: "ab", sig: "cd" });
+        expect(rootsRowOf("not json", "alice")).toBeUndefined();
+    });
+    it("THE RACE: another device's pair landed between the read and the block, and the chain refuses the person's transaction ONCE; the one that follows goes without `set`, and the read after finds the pair", async () => {
+        const h = made({ roots: true });
+        h.chain.firstContact = firstOf("this");
+        // (The directory still says none when it is read; the chain has the pair when the transaction comes.)
+        h.chain.rootsSaid = { data: { roots: { account: "alice", state: "no-roots", roots: null } } };
+        h.chain.roots = rootsOf("this");
+        const refused = await h.submit("shop");
+        expect(refused.methods).toEqual(["shop.act", "key-roots.set"]);
+        expect(refused.answer?.method).not.toBe("ok");
+        // THE PERSON'S RETRY goes without it, and applies.
+        const retry = await h.submit("shop");
+        expect(retry.methods).toEqual(["shop.act"]);
+        expect(retry.answer?.method).toBe("ok");
+        // The read before the next append finds the pair: nothing is added again.
+        h.chain.rootsSaid = undefined;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+    });
+    it("TWO IN A ROW refused by the chain with it: kept off that app's transactions for a day, and another app's still carries it", async () => {
+        const h = made({ roots: true });
+        h.chain.firstContact = firstOf("this");
+        h.world.submitFails = "chain: the action aborted";
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.set"]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.set"]);
+        h.world.submitFails = undefined;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("chat")).methods).toEqual(["chat.act", "key-roots.set"]);
+    });
+    it("WHERE NOTHING IS ADDED: the terminal page, a transaction to be confirmed, key-roots' own page, a vault that does not say, the edge of fuel", async () => {
+        const h = made({ roots: true });
+        expect((await h.submit("shop", 1, {}, { shell: "cli" })).methods).toEqual(["shop.act"]);
+        expect((await h.submit("shop", 1, { confirm: true })).sent).toBeUndefined();
+        expect((await h.submit("key-roots")).methods).toEqual(["key-roots.act"]);
+        expect(h.vaultAsked).toEqual([]);
+        h.world.vault = "locked";
+        const locked = await h.submit("shop");
+        expect([locked.answer?.method, locked.methods]).toEqual(["ok", ["shop.act"]]);
+        h.world.vault = undefined;
+        h.world.fuel = { balance: "1.0000", least: "10.0000" };
+        const short = await h.submit("shop");
+        expect([short.answer?.method, short.methods]).toEqual(["ok", ["shop.act"]]);
+        h.world.fuel = { balance: "9.0000", least: "10.0000" };
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.set", "key-roots.publishAccount"]);
+    });
+    it("TWO TRANSACTIONS ASKED FOR TOGETHER: the pair rides ONE of them (the second would be refused by the chain); and with room for one action more, it waits for the app's row", async () => {
+        const h = made({ roots: true });
+        h.chain.firstContact = firstOf("this");
+        const [a, b] = await Promise.all([h.submit("shop"), h.submit("chat")]);
+        expect(h.submitted.filter((sent) => sent.actions.some((x) => x.method === "set")).length).toBe(1);
+        expect([a.answer?.method, b.answer?.method]).toEqual(["ok", "ok"]);
+        const full = made({ roots: true });
+        expect(await full.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        const edge = await full.submit("shop", MAX_ACTIONS - 1);
+        expect(edge.suffix).toEqual([keyAction("shop")]);
+        expect((await full.submit("shop", MAX_ACTIONS)).suffix).toEqual([]);
+        expect((await full.submit("shop")).suffix).toEqual([rootsAction(), accountAction()]);
     });
 });

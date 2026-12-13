@@ -173,7 +173,7 @@ import type { OwnKeys } from "./app-keys";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, packPublishAccount, packPublishAppKey, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, SET_ROOTS, packPublishAccount, packPublishAppKey, packSetRoots, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -394,8 +394,9 @@ const appFolderShape = (rest: PackedAction[], page: string): string | undefined 
  * name's beginning, so an account anybody creates as `auth-foo` is denied
  * STANDING too: the safe side (its own pages still send its own actions).
  */
-// (`key-roots`: what an account's every app key is derived from. Its one action is sent by this origin's own code,
-// ./publish-roots.ts, from the vault's own word and on the person's press in the dock; never for a page or a plugin.)
+// (`key-roots`: what an account's keys in every app are found by. Its actions are sent by this origin's own code
+// only: the publication suffix below, which the host adds from the vault's own word, and the person's remove in the
+// dock, ./publish-roots.ts; never for a page or a plugin.)
 const DENIED = new Set(["accounts", "setcode", "staged-tx", "packages", "transact", "key-roots"]);
 export const denied = (service: string) => service.startsWith("auth-") || DENIED.has(service);
 
@@ -410,15 +411,20 @@ const number = (name: string) => accountNumber(name);
 
 // THE PUBLICATION SUFFIX (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6A). The owner's ruling: a key is
 // published "with something the user is already doing", never by a transaction of its own that nobody asked for. So
-// THE HOST (./host.ts, and nothing else) may add, AFTER the actions the plugins built, one or two actions of
-// `key-roots`: `publishAccount` (the account's first-contact key, where it has none yet), then `publishAppKey` (the
+// THE HOST (./host.ts, and nothing else) may add, AFTER the actions the plugins built, at most three actions of
+// `key-roots`, each at most once and in this order: `set` (THE ACCOUNT'S TWO OLDER KEY ROOTS, created only: what
+// signatures are still checked against until signing moves to the statement key, section 9A; it then goes away
+// whole), `publishAccount` (the account's first-contact key, where it has none yet), then `publishAppKey` (the
 // user's ONE key for THE PAGE'S APP). `key-roots` stays denied everywhere else, as `vserver` and `tokens` do for fuel.
+// NOTHING ELSE OF `key-roots` IS A SUFFIX: no other method, no `set` that is not the create-only one of the vault's
+// own two roots (`expectVersion` 0, the one suite), no second one.
 //
 // NO COUNT IS CARRIED: a count would be the sender's word. The suffix is FOUND here, from the bytes: every action at
-// the end of the transaction that is `key-roots`' `publishAccount` or `publishAppKey`. It is then held to a PINNED
-// SHAPE, and not by reading its arguments: the one or two actions that may be there are BUILT here, from the page's
-// app and the keys THE USER'S OWN VAULT says now (`stores.ownKeys`), and the WHOLE bytes must be equal. So:
-//   - a key the vault does not make is never published, whoever added the action;
+// the end of the transaction that is `key-roots`' `set`, `publishAccount` or `publishAppKey`. It is then held to a PINNED
+// SHAPE, and not by reading its arguments: the one to three actions that may be there are BUILT here, from the page's
+// app and the keys and roots THE USER'S OWN VAULT says now (`stores.ownKeys`), and the WHOLE bytes must be equal. So:
+//   - a key or a root the vault does not make is never published, whoever added the action; and the vault is asked
+//     for THE ACCOUNT THE TRANSACTION IS SIGNED AS and no other (`stores.ownKeys` answers for nobody else);
 //   - an app's row is for the page's app and no other; one row, of one of the two kinds;
 //   - what the check accepts is byte for byte what the service will read.
 // The branches below read `rest`, which has neither the prefix nor the suffix: each keeps its rule as it was.
@@ -435,27 +441,37 @@ const keyBytes = (hex: string | undefined, length: number): Uint8Array | undefin
  */
 export const publicationSuffixOf = (actions: readonly { service: string; method: string }[], page: string): number =>
     publicationSuffix(actions.map((a) => ({ service: accountNumber(a.service), method: methodNumber(a.method) })) as unknown as PackedAction[], page);
+/** The methods a publication suffix has, IN THE ORDER THEY COME; each at most once. Nothing is added here without the rule above being written again. */
+const SUFFIX_ORDER = [SET_ROOTS, PUBLISH_ACCOUNT, PUBLISH_APP_KEY] as const;
 /** How many actions at the end of `actions` are a publication's, for a page of `page`. From the bytes alone. */
 export const publicationSuffix = (actions: PackedAction[], page: string): number => {
     if (page === KEY_ROOTS_APP) return 0;
-    const methods = [methodNumber(PUBLISH_ACCOUNT), methodNumber(PUBLISH_APP_KEY)];
+    const methods = SUFFIX_ORDER.map(methodNumber);
     let count = 0;
     while (count < actions.length && actions[actions.length - 1 - count].service === KEY_ROOTS_NUMBER && methods.includes(actions[actions.length - 1 - count].method)) ++count;
     return count;
 };
 /** The pinned shape of a publication suffix; a sentence if it does not conform. `own`: the vault's answer. */
 const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | undefined): string | undefined => {
-    if (suffix.length > 2) return "a publication is at most the account's first-contact key and one key of the page's app";
+    if (suffix.length > SUFFIX_ORDER.length) return "a publication is at most the account's older key roots, its first-contact key and one key of the page's app";
     // ONLY A LOCKED VAULT is cured by opening it. A vault this page cannot reach (kept apart by the browser, not on
     // this device, not answering) is a plain refusal: nobody is sent to unlock what unlocking does not help.
     if (own?.unsaid === "locked") return "vault-locked: your vault is locked on this device: open it with your passkey";
     if (!own || own.unsaid !== undefined) return "your vault could not say your keys on this device";
     const app = accountNumber(page);
     if (app === undefined) return "the page that asked is not an app's";
+    const roots = suffix.filter((a) => a.method === methodNumber(SET_ROOTS));
     const account = suffix.filter((a) => a.method === methodNumber(PUBLISH_ACCOUNT));
     const key = suffix.filter((a) => a.method === methodNumber(PUBLISH_APP_KEY));
-    if (account.length > 1 || key.length > 1) return "a publication names a key once";
-    if (account.length === 1 && suffix[0] !== account[0]) return "the account's first-contact key is published before an app's key";
+    if (roots.length > 1 || account.length > 1 || key.length > 1) return "a publication names a key once";
+    // (Each at most once, so the order is one comparison: the suffix is what is there of the three, in their order,
+    // AND NOTHING ELSE: an action that is none of the three is not passed over, whatever found it.)
+    const ordered = [...roots, ...account, ...key];
+    if (ordered.length !== suffix.length || ordered.some((a, i) => suffix[i] !== a)) return "a publication is the account's older key roots, then its first-contact key, then an app's key";
+    if (roots.length === 1) {
+        const [enc, sig] = [keyBytes(own.roots?.enc, 65), keyBytes(own.roots?.sig, 65)];
+        if (!enc || !sig || !sameBytes(roots[0].data, packSetRoots(enc, sig))) return "the key roots in the publication are not the account's two as your vault makes them, published for the first time";
+    }
     if (account.length === 1) {
         const first = keyBytes(own.firstContact, 65);
         if (!first || !sameBytes(account[0].data, packPublishAccount(first))) return "the first-contact key in the publication is not the one your vault makes";
@@ -590,8 +606,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (suffix.length > 0) {
             if (shell !== undefined && !dock) return no("a publication is not sent from the terminal page");
             if (!stores.ownKeys) return no("publication: the vault cannot be asked here which keys are the user's");
-            // (More than the two that can be there: refused before the vault is asked.)
-            if (suffix.length > 2) return no(`publication: ${publicationShape(suffix, page, {})}`);
+            // (More than the three that can be there: refused before the vault is asked.)
+            if (suffix.length > SUFFIX_ORDER.length) return no(`publication: ${publicationShape(suffix, page, {})}`);
         }
         /** The branch's own rules passed: what is left is the suffix's shape, with the vault's answer. */
         const signed = async (checked: Checked): Promise<CheckResult> => {

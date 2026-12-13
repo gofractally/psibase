@@ -328,21 +328,24 @@ is an argument. A refusal reaches the plugin as a failure kind:
 refuses the whole call, so a plugin leaves such a box out where it splits it
 (`psibase_app_keys::split_sealed`).
 
-**Who publishes the roots.** The person, by one press, and nothing else:
-NOTHING SIGNS UNASKED. The dock's account panel (Home) shows the row
-"Publish my keys" while the account has no row in `key-roots`; on the
-person's press the dock asks the `/host.html` frame beside it
-(`packages/user/Supervisor/ui/src/host/publish-roots.ts`, request
-`key-roots`, taken from the dock's own channel and from no other page).
-That frame asks this vault for `ks/roots`, reads the account's row, and
-where there is none makes the one transaction `key-roots::set(0, 1, enc,
-sig)` itself and has it signed (`ks/sign`): one transaction of the
-account's, paid from its fuel. It can only create the row; other roots on
-the chain than this vault makes (a second passkey) publish nothing. No
-page's load, no timer and no app sends it: `key-roots` is on the denylist
-of Supervisor's one check, so no page and no plugin can have that action
-signed. Until the person has pressed, the account has no roots and a
-sender is told so ("has published no key roots").
+**Who publishes the roots.** The supervisor's host, AT THE END OF A
+TRANSACTION THE PERSON IS ALREADY MAKING, and nothing else: NOTHING SIGNS
+UNASKED, and there is no press and no transaction of its own for it
+(`packages/user/Supervisor/ui/src/host/publications.ts`;
+`packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 6A). Before a
+transaction of the account's from any app's page, the host asks this vault
+for `ks/roots` and reads the account's row; where there is none it adds
+`key-roots::set(0, 1, enc, sig)` after the actions the plugins built. The
+one check (`consent.ts`) admits that action only there and only as these
+bytes: create only (`expectVersion` 0, so the chain refuses it over a row),
+the one suite, the two roots this vault says for the account the
+transaction is signed as. Other roots on the chain than this vault makes (a
+second passkey) are never written over. `key-roots` stays on the denylist
+of the check for every page and plugin. Until the account's first
+transaction it has no roots. THESE ROOTS ARE THE OLDER ONES: what signatures
+are still checked against; sealing reads the account's published keys, not
+them. They stop being published when signing moves to the statement key
+(section 9A).
 
 THE INTENDED FORM is not a transaction of its own: the publication is to
 ride as an extra action in a transaction the person is already sending

@@ -121,25 +121,6 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
         .finally(() => learning.delete(account));
 };
 
-/**
- * THE ACCOUNT'S KEY ROOTS (host/publish-roots.ts), for the dock's `key-roots` request and for nothing else: NOTHING
- * HERE RUNS WHEN A PAGE STARTS, and there is no timer. Without the person's press: one read of the chain's row (or of
- * what this device remembers). With it: the vault's frame is asked and, where the account has no row, the one
- * transaction is signed and sent.
- */
-const roots = async (account: string, token: () => Promise<string | undefined>, press: boolean) => {
-    const chain = await chainId;
-    const [{ rootsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
-    try {
-        const state = await rootsAsked(account, press, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
-        if (press) console.debug(`client host: key roots of ${account}: ${state}`);
-        return state;
-    } catch (e) {
-        if (press) console.debug(`client host: key roots of ${account} not published: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
-        throw e;
-    }
-};
-
 /** THE ACCOUNT'S OWN PUBLISHED KEYS (host/publish-roots.ts `keyRowsAsked`), for the dock's `key-rows` request and for nothing else. */
 const keyRows = async (account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean) => {
     const chain = await chainId;
@@ -171,7 +152,6 @@ const host = createClientPluginHost(
         appKeys,
         preferences: preferencesOfAccount,
         learn,
-        roots,
         keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
