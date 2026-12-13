@@ -29,6 +29,15 @@
 //        to send. Then the sealed keys and the sign-in are left for the
 //        app, and the visitor goes there. Nothing of the invite comes
 //        here, and a window opened by anybody else is told nothing.
+//   ?do=claim&account=<name>
+//        AN ACCOUNT THE BOOT LEFT WITHOUT A KEY takes its keys (claim.ts;
+//        gofractally/psibase#2529). In a window the node's admin page,
+//        `x-admin.<network>`, opened: the passkey, the vault and the keys
+//        are made as in a sign-up; that window is told the name and the
+//        two public keys, has the node sign the one transaction that gives
+//        the account those keys, and answers; the account is then signed
+//        in here and the person goes to Home. A window opened by anybody
+//        else is told nothing, and nothing is made for it.
 //   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
@@ -68,6 +77,7 @@ import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
 import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
+import { ADMIN_HOST, CLAIM_TAG, adminOrigin, runClaim } from "./claim";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
 import {
@@ -122,6 +132,7 @@ const screen = (title: string, lede: string, busy = false) => {
     $("fb-ask").hidden = true;
     $("export").hidden = true;
     $("wait").hidden = true;
+    $("lede2").hidden = true;
 };
 
 /** One button, and optionally a way out. Resolves when the button is pressed. */
@@ -247,6 +258,9 @@ onPasskeyWithoutSecret(async (evidence) => {
 
 /** The window that opened a sign-up with a gift invite: the invite service's page, or nothing. */
 const inviter: Channel | undefined = what === "invite" && back ? openChannel(inviteOrigin(rootHost(), location.protocol)) : undefined;
+
+/** The window that opened a claim: the node's admin page, or nothing (claim.ts says how it proves itself). */
+const claimer: Channel | undefined = what === "claim" ? openChannel(adminOrigin(rootHost(), location.protocol), window.opener, CLAIM_TAG) : undefined;
 
 /** A sign-up with a gift invite that ends without an account: the invite's page is told why, and this window goes. */
 const endInvite = (code: string) => {
@@ -662,6 +676,116 @@ const signUp = async (via: Channel) => {
     location.replace(appEntry(keysLeft && loginLeft));
 };
 
+// ------------------------------------------- an account claimed after a boot
+
+/** The dock (packages/user/Home): where somebody who has just claimed their account lands. */
+const HOME = "home";
+
+/**
+ * The account the boot left without a key takes this passkey's keys
+ * (claim.ts has the steps and says who the opener is; this is what is on
+ * the screen, and what a sign-up does with the passkey once it is made).
+ */
+const claim = async () => {
+    $("who").textContent = `@${account} on ${rootName}`;
+    await runClaim<Unlocked>({
+        account,
+        network: rootName,
+        via: claimer,
+        framed: window.top !== window.self,
+        // (auth-sig's record of the name, the one thing this host may read of another service.)
+        hasKeys: () =>
+            readRecord(account).then(
+                (found) => found !== undefined,
+                () => undefined,
+            ),
+        heldHere,
+        unlock: async () => {
+            for (let cancelled = false; ; cancelled = true) {
+                screen(
+                    `Your account on ${rootName}`,
+                    `This makes the passkey for your account on ${rootName}: @${account}. It is you on this network: you sign in to its apps with it and it signs what you do, from any device, through whichever node you reach the network.`,
+                );
+                $("lede2").textContent = `It is not this node's admin passkey, which you made a moment ago on ${ADMIN_HOST}.${rootName}. That one unlocks this one machine's keys. There are two so that running this node and being @${account} can change hands separately: another administrator can take over the node, and your account stays yours.`;
+                $("lede2").hidden = false;
+                if (cancelled) say("The passkey was not made. Nothing was changed.");
+                await button("Create my account passkey");
+                screen("Creating your passkey", "Follow the prompt from your device.", true);
+                const chain = bytesToHex(await fetchChainId());
+                let prf: PrfResult;
+                try {
+                    prf = await createPasskey(
+                        rootName,
+                        { name: account, displayName: account },
+                        () => screen("One more touch", "Confirm once more to finish setting up.", true),
+                        userIdFor(account, chain, false),
+                    );
+                } catch (e) {
+                    if (e instanceof Cancelled) continue;
+                    throw e;
+                }
+                screen("One moment", "Making your keys on this device.", true);
+                const unlocked = await unlockWith(prf);
+                try {
+                    // The account's vault and its signing key beside it, as a sign-up makes them.
+                    const made = await openVaultWith(unlocked, account, false, true, await mayStartAgain());
+                    if (made !== "created") throw new Error(`This browser already has a vault for ${account}.`);
+                    await keepActiveKey(unlocked, account, 0n, 0n);
+                } catch (e) {
+                    unlocked.wipe();
+                    throw e;
+                }
+                return unlocked;
+            }
+        },
+        waiting: () =>
+            screen(
+                `Claiming @${account}`,
+                `Your keys were made on this device, and this node's admin page was given the two public keys. Go back to the admin page (${ADMIN_HOST}.${rootName}) and confirm there with the node's admin passkey. This window goes on by itself.`,
+                true,
+            ),
+        failed: async (words) => {
+            screen("The account was not claimed", `${words} Your passkey is kept: trying again does not make another.`);
+            await button("Try again");
+        },
+        refuse: (words) => screen("Nothing was made", words),
+        signIn: async (unlocked) => {
+            try {
+                screen("One moment", `Taking you to ${rootName} as @${account}.`, true);
+                // The account has this passkey's keys: the vault is its own.
+                await store.confirm(await idOf(account));
+                const keys = publicKeys(unlocked, account, 0n, 0n);
+                const active = activeKeyOf(unlocked, account, 0n, 0n);
+                let loginLeft = false;
+                try {
+                    // (Signed now, after the claim is in a block: a sign-in is good for five minutes.)
+                    const login = await signedLogin(account, HOME, keys.active.key, active);
+                    await noteChosen(HOME, account).catch(() => undefined);
+                    loginLeft = await putFor("login", HOME, `${account}.${login}`);
+                } catch (e) {
+                    // Home's entering page then takes the person through signing in, which the new passkey does.
+                    console.warn("The sign-in was not left for Home:", e);
+                } finally {
+                    active.fill(0);
+                }
+                // For the supervisor: a guest login of this passkey, as after a sign-up (`signUp`).
+                try {
+                    const exp = Math.floor(Date.now() / 1000) + 110;
+                    const named: unknown = await fetch("/common/rootdomain", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
+                    if (typeof named === "string" && named)
+                        await putOwnLogin([account, unlocked.guest.publicKey, exp, signText(`psibase guest login\n${named}\n${exp}`, unlocked.guest.secret), unlocked.credentialId].join("."));
+                } catch (e) {
+                    console.warn("The guest login was not left for the supervisor:", e);
+                }
+                claimer?.tell("done");
+                location.replace(`${location.protocol}//${HOME}.${rootHost()}/common/enter?${new URLSearchParams({ path: "/", ...(loginLeft ? { arrived: "1" } : {}) })}`);
+            } finally {
+                unlocked.wipe();
+            }
+        },
+    });
+};
+
 const withExisting = async () => {
     screen("Checking your passkey", "Follow the prompt from your device.", true);
     const credential = query.get("credential");
@@ -827,6 +951,18 @@ const start = async () => {
         return screen("This browser has no passkeys", "Current versions of Safari, Chrome and Edge work, on a device with a screen lock.");
     }
     if (what === "vault") return ACCOUNT_NAME.test(account) ? openVault() : nothing();
+    // A claim has its own word, as a sign-up has: the window that opened this one, which must be the node's admin
+    // page and must answer before anything is made (claim.ts).
+    if (what === "claim") {
+        if (!ACCOUNT_NAME.test(account)) return nothing();
+        try {
+            return await claim();
+        } catch (e) {
+            console.error(e);
+            claimer?.tell("failed", { code: "failed" });
+            return screen("The account was not claimed", `${e instanceof Error ? e.message : String(e)} Go back to the node's admin page to try again.`);
+        }
+    }
     if (!back) return nothing();
     // A PASSKEY IS MADE, USED FOR ANOTHER PAGE, OR A KEY SHOWN ONLY ON THE WORD OF WHOEVER SENT THE VISITOR, AND ONLY
     // FOR THIS VERY ADDRESS (intent.ts): an address alone, which any page can send a visitor to, does none of it, and

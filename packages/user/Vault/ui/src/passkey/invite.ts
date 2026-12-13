@@ -77,18 +77,20 @@ export type Channel = {
 };
 
 /**
- * The opener, if there is one. Every message goes to the invite service's
- * origin and nowhere else (the browser delivers it only there), and only a
- * message from that origin, from the opener's own window, is an answer.
+ * The opener, if there is one. Every message goes to `origin` (the invite
+ * service's; for a claim, claim.ts, the node's admin page's) and nowhere
+ * else (the browser delivers it only there), and only a message from that
+ * origin, from the opener's own window, is an answer. `tag`: the member
+ * that marks a message as this conversation's.
  */
-export const openChannel = (origin: string, opener: Window | null = window.opener): Channel | undefined => {
+export const openChannel = (origin: string, opener: Window | null = window.opener, tag = "invite"): Channel | undefined => {
     if (!opener) return undefined;
     let next = 1;
     const waiting = new Map<number, (said: unknown) => void>();
     window.addEventListener("message", (event) => {
         if (event.origin !== origin || event.source !== opener) return;
-        const said = event.data as { invite?: unknown; n?: unknown } | null;
-        if (!said || said.invite !== 1 || typeof said.n !== "number") return;
+        const said = event.data as ({ n?: unknown } & Record<string, unknown>) | null;
+        if (!said || said[tag] !== 1 || typeof said.n !== "number") return;
         waiting.get(said.n)?.(said);
         waiting.delete(said.n);
     });
@@ -100,9 +102,9 @@ export const openChannel = (origin: string, opener: Window | null = window.opene
                 setTimeout(() => {
                     if (waiting.delete(n)) resolve(undefined);
                 }, waitMs);
-                opener.postMessage({ ...body, invite: 1, n, ask: what }, origin);
+                opener.postMessage({ ...body, [tag]: 1, n, ask: what }, origin);
             }),
-        tell: (what, body = {}) => opener.postMessage({ ...body, invite: 1, n: 0, ask: what }, origin),
+        tell: (what, body = {}) => opener.postMessage({ ...body, [tag]: 1, n: 0, ask: what }, origin),
     };
 };
 
