@@ -2347,6 +2347,12 @@ impl DatabaseImpl {
         let Some(session) = self.write_session.clone() else {
             return Ok(());
         };
+        // (Nor in a database opened read-only, which has no writer for
+        // the node-local root to wait for: `psibase create-snapshot`
+        // reads the directory of a stopped node this way.)
+        if session.require_writable().is_err() {
+            return Ok(());
+        }
         self.shared.memory_begin()?;
         self.shared.lock_subjective(&session)?;
         self.subjective_locked = true;
