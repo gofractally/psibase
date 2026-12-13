@@ -7,5 +7,5 @@ body { margin: 0; overflow: hidden; }
 /* Apple's sizes on a phone: 17 pt text, every control at least 44 pt high. */
 @media (max-width: 700px) {
     body { font-size: 17px; line-height: 1.3; }
-    button, select, input, [role="button"] { min-height: 44px; }
+    button, select, input:not([type="checkbox"]):not([type="radio"]), [role="button"] { min-height: 44px; }
 }
