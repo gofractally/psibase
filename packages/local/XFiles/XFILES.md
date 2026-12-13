@@ -1080,8 +1080,7 @@ the walk), and a second app of the account.
 FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; every line below
 first on the head C++ node and then again, all of them, on head's Rust
 node: psinode-rs of bytemaster/head be3028db54 at
-`https://psihosts.localhost:8840`; the head C++
-node; two new accounts made by the invite page, each with the Files page
+`https://psihosts.localhost:8840`; two new accounts made by the invite page, each with the Files page
 open in Home and the Files plugin of this branch; the walk is
 `files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
 PLAYED: the calls a button of the page would make are made from the
