@@ -1,9 +1,16 @@
 # Index threads in the Rust node: what is built
 
-For the docs agent. Branch `claude/rs-index-threads`, a prototype, pushed
-by the coordinator. Tracked in gofractally/psibase#2405.
+For the docs agent. On `bytemaster/head`, in both nodes. Tracked in
+gofractally/psibase#2405.
 
-This file says what the Rust node does on that branch **now**: one design.
+The C++ node has the same host functions, rows, block section and gas
+rules (`libraries/psibase/native`: `IndexThreads.hpp`, `indexRequests.hpp`,
+`indexGas.hpp`) and is held to the same vectors. It runs a block's index
+requests on the block's own thread, the requests of index thread 1, then
+2, then 3 (`BlockContext.cpp`): the form this file calls inline. It has no
+worker threads for them. The threads are the Rust node's.
+
+This file says what the Rust node does on head **now**: one design.
 What was built before and replaced is in one place at the end,
 [Earlier designs](#earlier-designs). The files a second implementation can
 check itself against are listed in [Vectors](#vectors). Each statement names
@@ -31,7 +38,7 @@ node that follows).
 |---|---|
 | A block that makes no index request | Has the same bytes, the same header and the same id as before. Nothing an existing service does is changed |
 | Order of closing a block | Changed in the node, with no effect on bytes: the index threads are joined first, then the header is computed |
-| New, in the Rust node only | The three host functions of index requests (`indexEvent`, `indexSetRoot`, `indexGasStated`), the host function `sha256` (for every service, in every kind of run), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests), the gas rules of an index event, and the removal of erased rows of the table of failed events by blocks. `ConfigRow` is exactly as on head. A block that uses any of them is not understood by the C++ node. Listed under [The native surface](#the-native-surface) |
+| New (in both nodes on head) | The three host functions of index requests (`indexEvent`, `indexSetRoot`, `indexGasStated`), the host function `sha256` (for every service, in every kind of run), the three databases, the record of failed events inside a block, one code row flag, one native row (`IndexConfigRow`, table 24), one member of the signed state checksum (`eventsRoots`, absent on a chain without index requests), the gas rules of an index event, and the removal of erased rows of the table of failed events by blocks. `ConfigRow` is unchanged. Listed under [The native surface](#the-native-surface) |
 | Consensus constants | `NUM_INDEX_THREADS` 4. `MAX_BLOCK_INDEX_EVENTS` 65,535. `MAX_INDEX_KEY` 64. `MAX_CANNOT_FAIL_EVENT_VALUE` 1,024. `FAILED_INDEX_EVENT_LIFETIME` 3,600,000,000 us. `FAILED_INDEX_EVENT_REMOVALS` 64 and `FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE` 2. `HOST_CALL` 500, `DATABASE_CALL` 5,000, `HOST_BYTE` 1, `SHA256_BYTE` 20 (gas). Defaults of `IndexConfigRow`: 7, 1,000, no root service |
 | On a chain whose `IndexConfigRow` names a root service (`eventRootService`) | The header's `eventMerkleRoot` is that service's root, and the service's `endBlock` runs in every block. A chain that names none is as before: the root is what `transact` wrote to the status row |
 
@@ -1637,8 +1644,8 @@ psibase-ea asked). BUILT on the node side.
   refuses a service that imports it. The C++ node needs the same function
   with the same count before any service imports it. Nothing in
   `packages/` imports it.
-- Not built: the service side (`Transact`, `VirtualServer`), and the C++
-  twin.
+- Not built: the service side (`Transact`, `VirtualServer`). The C++ node
+  has the function.
 
 Test: `the_gas_a_transaction_states_can_be_read`.
 
@@ -2068,7 +2075,7 @@ merkle service's hashes in wasm are 540, 807 and 4,384 ns):
   `psibase::sha256`) is hashed in software, about 5 times slower than
   the processor can.** Not changed here: it is not this task's.
 - **Consensus.** A module that imports `sha256` is refused by a node
-  without it. The C++ twin needs the same name, type, admission and gas.
+  without it. The C++ node has it: the same name, type, admission and gas.
 
 **The library** (`rust/psibase/src/sha256.rs`, `src/native_raw.rs`).
 
