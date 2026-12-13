@@ -23,11 +23,29 @@
 //! the time to whoever reads events.
 //!
 //! WHAT A SENDER PAYS is the ordinary cost of its own transaction and of
-//! the row it writes. This service has no price of its own. WHOEVER'S
-//! TRANSACTION DELETES A ROW IS CREDITED FOR ITS STORAGE (the network's
-//! standing rule: the deleter, with the share to everyone): the receiver
-//! that clears a slot its sender paid for, and anybody who sweeps an
-//! expired one. That is the sweeper's reason to sweep.
+//! the rows it writes. This service has no price of its own and decides
+//! nothing about billing: the chain bills and credits the account whose
+//! transaction it is. A SLOT IS TWO ROWS (the row and its entry in the
+//! index by expiry), BILLED AS 138 BYTES; a link is one row, billed as 110
+//! (measured: the tests hold both figures).
+//!
+//! WHAT THE CHAIN GIVES FOR A DELETED ROW, AS IT BILLS TODAY (read:
+//! `packages/system/VirtualServer/service`, the settlement): of the bytes
+//! a transaction removes, as many as the sender of the transaction has
+//! bytes paid for count as its own and join ITS RESERVED DISK (room it
+//! may fill again at no cost); the rest go to the pool shared by all
+//! accounts. NO TOKENS ARE PAID to anybody. So a receiver that clears
+//! gets room, and a stranger with nothing stored who sweeps gets nothing
+//! and pays for its transaction. (The owner's standing rule, "credit to
+//! the deleter plus a share to everyone", is the rule intended; today's
+//! chain gives the deleter room and not tokens.)
+//!
+//! SO EXPIRY HAS OWNERS WITH A REASON, and `sweep` is for what is left:
+//! the SENDER's next `notify` to the same account replaces its expired
+//! slot (the same rows, nothing added); the RECEIVER's `clear` also
+//! deletes up to 8 expired slots at itself, which gives it room and keeps
+//! its own list short; `sweep`, by anybody, takes the rest, and whoever
+//! runs it does so for the network's sake.
 //!
 //! READS are the query service's (`mailbox+1`), default deny.
 
@@ -41,6 +59,10 @@ pub const MAX_LIFE: u32 = 90 * 24 * 60 * 60;
 pub const MAX_CLEAR: usize = 200;
 /// The most slots one `sweep` deletes.
 pub const MAX_SWEEP: u32 = 64;
+/// The most EXPIRED slots at the sender itself that one `clear` deletes
+/// beside those it names, and the most of its slots it reads to find them.
+pub const MAX_OWN_EXPIRED: usize = 8;
+pub const MAX_OWN_READ: usize = 64;
 
 #[psibase::service_tables]
 pub mod tables {
@@ -62,7 +84,10 @@ pub mod tables {
     pub struct Link {
         #[primary_key]
         pub account: AccountNumber,
-        /// The content id of the account's outbox directory.
+        /// The content id of the account's outbox directory. NOT CHECKED
+        /// beyond its length (any 36 bytes that are not all zero are
+        /// taken), on purpose, as `at` is not: a root that is no content
+        /// id harms only the sender's own mail.
         pub root: [u8; 36],
         /// Where it is pinned: the account of a registered host, or the
         /// zero account for the chain's own Files. NOT CHECKED, ON
@@ -138,7 +163,7 @@ pub struct Handled {
 #[psibase::service(name = "mailbox", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{Handled, MAX_CLEAR, MAX_LIFE, MAX_SWEEP};
+    use crate::{Handled, MAX_CLEAR, MAX_LIFE, MAX_OWN_EXPIRED, MAX_OWN_READ, MAX_SWEEP};
     use psibase::services::accounts::Wrapper as Accounts;
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
@@ -164,8 +189,12 @@ pub mod service {
     /// directory and where it is pinned (`at`: a registered host's
     /// account, or the zero account for the chain's own Files; not
     /// checked). The row's version is the number of this block. ONE LINK
-    /// A BLOCK for an account: a second is refused. A `root` of all zeros
-    /// deletes the row.
+    /// A BLOCK for an account: where the row was written in this block,
+    /// a second link, and a delete, are refused. A `root` of all zeros
+    /// deletes the row. (A delete and THEN a link in one block are both
+    /// taken: the row that would refuse the link is gone. So at most one
+    /// root is ever written with a block's number for an account, which
+    /// is all `clear` needs.)
     #[action]
     fn link(root: [u8; 36], at: AccountNumber) {
         let account = get_sender();
@@ -217,6 +246,12 @@ pub mod service {
     /// LINK IS AT OR BELOW IT (or the sender has no link). A slot whose
     /// sender has written its link since stays, silently: there is
     /// something new under it. At most 200 entries.
+    ///
+    /// AND ITS OWN EXPIRED SLOTS: beside what it names, a clear deletes up
+    /// to 8 slots at the sender that are past their expiry, found among
+    /// the first 64 of its slots by `from`. An expired slot is answered
+    /// by no query, so nothing is lost with it; the receiver's own
+    /// transaction takes it away, and the room is the receiver's.
     #[action]
     fn clear(entries: Vec<Handled>) {
         let to = get_sender();
@@ -224,7 +259,20 @@ pub mod service {
             entries.len() <= MAX_CLEAR,
             "at most 200 slots are cleared at once",
         );
+        let (_, now) = block();
         let slots = SlotTable::new();
+        let expired: Vec<AccountNumber> = slots
+            .get_index_pk()
+            .range((to, AccountNumber::new(0))..)
+            .take_while(|slot| slot.to == to)
+            .take(MAX_OWN_READ)
+            .filter(|slot| slot.expires <= now)
+            .take(MAX_OWN_EXPIRED)
+            .map(|slot| slot.from)
+            .collect();
+        for from in expired {
+            slots.erase(&(to, from));
+        }
         let links = LinkTable::read();
         for entry in entries {
             if slots.get_index_pk().get(&(to, entry.from)).is_none() {

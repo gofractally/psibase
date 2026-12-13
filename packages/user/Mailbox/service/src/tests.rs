@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
 use crate::tables::*;
-use crate::{Handled, Wrapper, MAX_LIFE};
+use crate::{Handled, Wrapper, MAX_LIFE, MAX_OWN_EXPIRED};
 use psibase::*;
 
 const MAILBOX: AccountNumber = Wrapper::SERVICE;
@@ -41,6 +41,78 @@ fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::V
     let reply: serde_json::Value = chain.graphql_auth(MAILBOX, query, &session).unwrap();
     assert!(reply.get("errors").is_none(), "{reply}");
     reply["data"].clone()
+}
+
+/// The same question ASKED THROUGH ANOTHER APP'S HOST (`/proxy/mailbox/...` at `through`, where `user`
+/// is signed in): what another app's page can do with its user's session. The node hands it on as a
+/// request from nobody and marks it (`X-Psibase-Via`); the query service answers such a request as
+/// nobody. `forged`: the client also writes that header itself. The whole reply's `data`.
+fn passed_on(
+    chain: &Chain,
+    through: AccountNumber,
+    user: AccountNumber,
+    query: &str,
+) -> serde_json::Value {
+    let session = chain.login(user, through).unwrap();
+    let body = HttpBody::graphql(query);
+    let reply = chain
+        .http(&HttpRequest {
+            host: format!("{through}.psibase.io"),
+            method: "POST".into(),
+            target: format!("/proxy/{MAILBOX}/graphql").into(),
+            contentType: body.contentType,
+            body: body.body,
+            headers: vec![HttpHeader::new(
+                "Authorization",
+                &format!("Bearer {session}"),
+            )],
+        })
+        .unwrap();
+    assert_eq!(
+        reply.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    assert!(reply.get("errors").is_none(), "{reply}");
+    reply["data"].clone()
+}
+
+/// A question asked of the service's own host by a client that WRITES THE NODE'S MARK ITSELF: the node
+/// takes the header off whatever a client sent, so it changes nothing (a client can neither forge the
+/// mark nor be made nobody by it). The whole reply's `data`.
+fn with_a_forged_mark(chain: &Chain, user: AccountNumber, query: &str) -> serde_json::Value {
+    let session = chain.login(user, MAILBOX).unwrap();
+    let body = HttpBody::graphql(query);
+    let reply = chain
+        .http(&HttpRequest {
+            host: format!("{MAILBOX}.psibase.io"),
+            method: "POST".into(),
+            target: "/graphql".into(),
+            contentType: body.contentType,
+            body: body.body,
+            headers: vec![
+                HttpHeader::new("Authorization", &format!("Bearer {session}")),
+                HttpHeader::new("X-Psibase-Via", "another"),
+            ],
+        })
+        .unwrap();
+    assert_eq!(reply.status, 200);
+    let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+    reply["data"].clone()
+}
+
+/// What this service's rows are billed as, in all: each row of the chain's state under the service's
+/// own prefix, by the node's rule for a row (`psibase::storage_cost` of its key and value).
+fn billed(chain: &Chain) -> u64 {
+    let prefix = psio::to_key(&MAILBOX);
+    chain
+        .database_rows(DbId::Service)
+        .iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .map(|(key, value)| psibase::storage_cost(key.len() as u64, *value as u64))
+        .sum()
 }
 
 /// What a refused question is answered with.
@@ -553,8 +625,144 @@ fn the_sweep(chain: psibase::Chain) -> Result<(), psibase::Error> {
     at(&chain, clock);
     Wrapper::push_from(&chain, DAVE).sweep(64).get()?;
     assert_eq!(slots(), vec![(ALICE, CAROL)]);
+
+    // THE ORDER IS BY THE NUMBER, NOT BY ITS LOW BYTE: two expiries on either side of a byte's edge
+    // (…ff and …00 above it). The earlier one is first in the index, and it alone has expired between them.
+    clock += 1;
+    at(&chain, clock);
+    let edge = (clock | 0xff) + 0x100;
+    assert_eq!((edge & 0xff, (edge + 1) & 0xff), (0xff, 0));
+    Wrapper::push_from(&chain, DAVE)
+        .notify(BOB, edge + 1)
+        .get()?;
+    Wrapper::push_from(&chain, DAVE).notify(CAROL, edge).get()?;
+    let by_expiry: Vec<_> = SlotTable::with_service(MAILBOX)
+        .get_index_by_expiry()
+        .iter()
+        .map(|slot| (slot.expires, slot.to))
+        .collect();
+    assert_eq!(by_expiry[..2], [(edge, CAROL), (edge + 1, BOB)]);
+    at(&chain, edge);
+    Wrapper::push_from(&chain, ALICE).sweep(64).get()?;
+    assert_eq!(slots(), vec![(ALICE, CAROL), (BOB, DAVE)]);
     Ok(())
 }
+
+/// EXPIRY HAS OWNERS WITH A REASON: a clear, the receiver's own transaction, also takes away up to 8
+/// expired slots at the receiver, and nothing of anybody else's or anything that has not expired.
+#[psibase::test_case(packages("Mailbox"))]
+fn a_clear_takes_the_receivers_own_expired_slots(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    people(&chain);
+    let senders: Vec<AccountNumber> = (0..11)
+        .map(|i| AccountNumber::from_exact(&format!("sender{}", (b'a' + i as u8) as char)).unwrap())
+        .collect();
+    for sender in &senders {
+        chain.new_account(*sender).unwrap();
+    }
+    assert_eq!(MAX_OWN_EXPIRED, 8);
+    let mut clock = T0;
+    clock += 1;
+    at(&chain, clock);
+    let t = clock;
+    // Eleven slots at bob that will have expired; one at bob that will not (alice's); one expired at carol.
+    for sender in &senders {
+        Wrapper::push_from(&chain, *sender)
+            .notify(BOB, t + 10)
+            .get()?;
+    }
+    Wrapper::push_from(&chain, ALICE)
+        .notify(BOB, t + 5000)
+        .get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .notify(CAROL, t + 10)
+        .get()?;
+    assert_eq!(slots().len(), 13);
+    // Before they expire a clear of nothing deletes nothing.
+    Wrapper::push_from(&chain, BOB).clear(vec![]).get()?;
+    assert_eq!(slots().len(), 13);
+
+    clock += 100;
+    at(&chain, clock);
+    // Another account's clear takes none of bob's.
+    Wrapper::push_from(&chain, DAVE).clear(vec![]).get()?;
+    assert_eq!(slots().len(), 13);
+    // Bob's clear, naming nothing: EIGHT of his expired ones go, the first by `from`; the rest wait.
+    Wrapper::push_from(&chain, BOB).clear(vec![]).get()?;
+    let mut left = vec![(BOB, ALICE)];
+    left.extend(senders[8..].iter().map(|sender| (BOB, *sender)));
+    left.push((CAROL, ALICE));
+    left.sort_by_key(|(to, from)| (to.value, from.value));
+    let mut now: Vec<_> = slots();
+    now.sort_by_key(|(to, from)| (to.value, from.value));
+    assert_eq!(now, left, "eight went; carol's and the live one stay");
+    // The next clear (in the next block: the same transaction twice in one is a duplicate) takes the
+    // other three, and the entry it names by the ordinary rule. The live slot is never taken this way.
+    clock += 1;
+    at(&chain, clock);
+    Wrapper::push_from(&chain, BOB).clear(vec![]).get()?;
+    assert_eq!(slots(), vec![(BOB, ALICE), (CAROL, ALICE)]);
+    clock += 1;
+    at(&chain, clock);
+    Wrapper::push_from(&chain, BOB).clear(vec![]).get()?;
+    assert_eq!(slots(), vec![(BOB, ALICE), (CAROL, ALICE)]);
+    // An expired slot is replaced by its sender's next notify: the same rows, nothing added.
+    let before = billed(&chain);
+    Wrapper::push_from(&chain, ALICE)
+        .notify(CAROL, clock + 50)
+        .get()?;
+    assert_eq!(billed(&chain), before);
+    assert_eq!(slot(CAROL, ALICE).unwrap().expires, clock + 50);
+    Ok(())
+}
+
+/// WHAT THE ROWS ARE BILLED AS, measured (the node's count, `psibase::storage_cost`): the figure the
+/// consent words say. A slot is two rows: the row and its entry in the index by expiry.
+#[psibase::test_case(packages("Mailbox"))]
+fn what_a_slot_and_a_link_are_billed_as(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut chain = chain;
+    chain.set_auto_block_start(false);
+    people(&chain);
+    let mut clock = T0;
+    clock += 1;
+    at(&chain, clock);
+    let empty = billed(&chain);
+    Wrapper::push_from(&chain, ALICE)
+        .notify(BOB, clock + 1000)
+        .get()?;
+    let slot = billed(&chain) - empty;
+    Wrapper::push_from(&chain, ALICE)
+        .link(root(1), CHAIN)
+        .get()?;
+    let link = billed(&chain) - empty - slot;
+    println!("billed bytes: a slot {slot}, a link {link}");
+    assert_eq!((slot, link), (SLOT_BILLED, LINK_BILLED));
+    // Renewed: the same; cleared, and the link deleted: all of it is gone.
+    clock += 1;
+    at(&chain, clock);
+    Wrapper::push_from(&chain, ALICE)
+        .notify(BOB, clock + 2000)
+        .get()?;
+    assert_eq!(billed(&chain), empty + slot + link);
+    Wrapper::push_from(&chain, BOB)
+        .clear(vec![Handled {
+            from: ALICE,
+            version: u32::MAX,
+        }])
+        .get()?;
+    Wrapper::push_from(&chain, ALICE)
+        .link([0; 36], CHAIN)
+        .get()?;
+    assert_eq!(billed(&chain), empty);
+    Ok(())
+}
+/// A slot: the row (a key of 27 bytes, 21 of value) and its entry in the index (a key of 31, 17 of
+/// value): 48 bytes each, each billed as 69. A link: one row (a key of 19, 57 of value), 76 bytes.
+const SLOT_BILLED: u64 = 138;
+const LINK_BILLED: u64 = 110;
 
 #[psibase::test_case(packages("Mailbox"))]
 fn who_is_answered_what(chain: psibase::Chain) -> Result<(), psibase::Error> {
@@ -713,6 +921,49 @@ fn who_is_answered_what(chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     assert!(refused(&chain, Some(BOB), &many).contains("at most 64"));
     assert!(refused(&chain, None, &many).contains("at most 64"));
+
+    // A REQUEST ANOTHER APP'S PAGE PASSED ON IS ANSWERED AS NOBODY, whoever is signed in at that app:
+    // each of the four questions that was just answered to bob and to alice says nothing when it comes
+    // through another app's host. (Otherwise any app could read its user's slots, and so who writes to
+    // them, without the user being asked.)
+    let other = account!("accounts");
+    assert_eq!(
+        ask(&chain, Some(BOB), mine)["mySlots"]["slots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        passed_on(&chain, other, BOB, mine)["mySlots"],
+        serde_json::json!({ "slots": [], "hasNextPage": false, "endCursor": "" })
+    );
+    assert_eq!(
+        ask(&chain, Some(ALICE), &sent("bob"))["sentSlot"]["to"],
+        "bob"
+    );
+    assert_eq!(
+        passed_on(&chain, other, ALICE, &sent("bob"))["sentSlot"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        passed_on(&chain, other, BOB, &link("alice"))["link"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        passed_on(&chain, other, ALICE, &link("alice"))["link"],
+        serde_json::Value::Null,
+        "not even her own"
+    );
+    assert_eq!(
+        passed_on(&chain, other, BOB, links)["links"],
+        serde_json::json!([])
+    );
+    // The mark is the node's: one a client writes itself is taken off, and bob is still bob.
+    assert_eq!(
+        with_a_forged_mark(&chain, BOB, mine)["mySlots"],
+        ask(&chain, Some(BOB), mine)["mySlots"]
+    );
 
     // PAST ITS EXPIRY A SLOT IS ANSWERED BY NO QUERY, swept or not, and it no longer opens the link.
     clock += 60;

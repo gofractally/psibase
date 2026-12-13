@@ -2228,24 +2228,46 @@ the service's tests.
 
 | Action | Who may send it | What it does, exactly |
 |---|---|---|
-| `link(root, at)` | the account (the transaction's sender) | writes the sender's ONE `Link` row. THE VERSION IS NOT THE SENDER'S TO SAY: the service stamps the row with the number of the block. So a version never repeats and never goes back, ACROSS A DELETE AND A NEW LINK TOO. ONE LINK A BLOCK for an account: a second in the same block is refused (Home gathers anyway). A `root` of all zeros DELETES the row (an account that stopped sending keeps none), and it is truly gone |
+| `link(root, at)` | the account (the transaction's sender) | writes the sender's ONE `Link` row. THE VERSION IS NOT THE SENDER'S TO SAY: the service stamps the row with the number of the block. So a version never repeats and never goes back, ACROSS A DELETE AND A NEW LINK TOO. ONE LINK A BLOCK for an account: where the row was written in this block, a second link, and a delete, are refused (Home gathers anyway). A `root` of all zeros DELETES the row (an account that stopped sending keeps none), and it is truly gone. A DELETE AND THEN A LINK IN ONE BLOCK ARE BOTH TAKEN (the row that would refuse the link is gone; refusing it would need a third kind of row to remember the delete): either way AT MOST ONE ROOT IS EVER WRITTEN WITH A BLOCK'S NUMBER for an account, which is all `clear` rests on. `root` is checked for its length only, as `at` is not checked: a root that is no content id harms only the sender's own mail |
 | `notify(to, expires)` | `from` = the transaction's sender, nobody for it | writes the ONE `Slot` (to, from): "look at my outbox link". UPSERT: a slot that is there, expired or not, is replaced, and that is how it is renewed. `to` must be an account that exists and not the sender; `expires` must be after the block's time and at most NINETY DAYS after it. It says nothing else. NOT sent for each message: only where the sender has no slot there |
-| `clear(entries: [(from, version)])`, at most 200 | the receiver (the transaction's sender is `to`) | for each entry: deletes the slot (sender, `from`) ONLY IF `from`'s link is AT OR BELOW `version` (or `from` has no link). A slot whose sender has moved its link past what the receiver says it handled STAYS, silently: there is something new under it |
-| `sweep(n)`, n at most 64 | anybody | deletes up to n slots past their expiry, oldest first, by the second index |
+| `clear(entries: [(from, version)])`, at most 200 | the receiver (the transaction's sender is `to`) | for each entry: deletes the slot (sender, `from`) ONLY IF `from`'s link is AT OR BELOW `version` (or `from` has no link). A slot whose sender has moved its link past what the receiver says it handled STAYS, silently: there is something new under it. AND THE RECEIVER'S OWN EXPIRED SLOTS: beside what it names, a clear deletes up to 8 slots at the sender that are past their expiry (found among the first 64 of its slots by `from`); an expired slot is answered by no query, so nothing is lost with it |
+| `sweep(n)`, n at most 64 | anybody | deletes up to n slots past their expiry, oldest first, by the second index. For what the two parties left (below) |
 
 - NO EVENTS: `mailbox` emits none. An event of `notify` or `clear` would
   hand the pair and the time to whoever reads events.
 - WHAT A SENDER PAYS, "the small fee": THE ORDINARY COST OF ITS OWN
-  TRANSACTION AND OF THE ROW IT WRITES (fuel and storage, as for any
+  TRANSACTION AND OF THE ROWS IT WRITES (fuel and storage, as for any
   action), and nothing of this service's own: no price, no payee, no row
-  or event for a fee. What that comes to is the chain's, NOT DETERMINED
-  here.
-- WHOEVER'S TRANSACTION DELETES A ROW IS CREDITED as the standing rule
-  says (the deleter, with the share to everyone; the exact rule is the
-  chain's and is NOT DETERMINED here). IN BOTH CASES THE DELETER: when
-  `to` clears a slot that `from` paid for, `to` is credited; when a
-  stranger sweeps an expired slot, the stranger is. Never "back to the
-  payer". That is also the sweeper's reason to sweep.
+  or event for a fee. The service decides nothing about billing; the
+  chain bills and credits the account whose transaction it is. THE
+  SIZE, MEASURED (the service's tests hold both figures): A SLOT IS TWO
+  ROWS, the row and its entry in the index by expiry, 48 bytes of key
+  and value each, BILLED AS 138 BYTES in all (not the 21 of its
+  fields); a link is one row of 76 bytes, billed as 110. THE CONSENT
+  WORDS SAY THOSE FIGURES: "a notice to @bob keeps 138 bytes on the
+  network until it is cleared or runs out (ninety days at most)". What
+  a byte costs in tokens is the chain's price at that moment, NOT
+  DETERMINED here.
+- WHAT THE CHAIN GIVES FOR A DELETED ROW, AS IT BILLS TODAY (read:
+  `packages/system/VirtualServer/service`, the settlement): of the
+  bytes a transaction removes, as many as the transaction's sender has
+  bytes paid for count as its own and join ITS RESERVED DISK (room it
+  may fill again at no cost); the rest go to the pool shared by all
+  accounts. NO TOKENS ARE PAID to anybody, and nothing goes "back to the
+  payer". So a receiver that clears gets room; a stranger with nothing
+  stored who sweeps gets nothing and pays for its transaction. THE
+  OWNER'S STANDING RULE, "credit to the deleter plus a share to
+  everyone", IS THE RULE INTENDED; it is not what the chain does today
+  (today: room to the deleter, the rest to everyone's pool, no tokens),
+  and it is the chain's to change, not this service's.
+- SO EXPIRY HAS OWNERS WITH A REASON, and nobody is counted on to sweep
+  for nothing: THE SENDER's next `notify` to the same account replaces
+  its expired slot (the same rows, nothing added); THE RECEIVER's
+  `clear` also deletes up to 8 expired slots at itself, which gives it
+  room and keeps its own list short (the plugin's `my_slots` asks for
+  ten pages at most, and the service ends a page after 400 rows read,
+  expired ones among them); `sweep`, by anybody, takes what those two
+  left, and whoever runs it does so for the network's sake.
 - NO CAP ON THE SLOTS OF ONE RECEIVER: what a sender pays is the bound.
   It costs the receiver nothing on chain.
 
@@ -2359,13 +2381,28 @@ has a slot from. So:
 1. THE RECEIVER CLEARS WITH THE VERSION IT HANDLED: `clear([(S, 5)])`
    when everything under S's link at version 5 is fetched and its store
    said durable. If S has moved to 6 by the time the clear is applied,
-   the slot stays and the next look finds 6.
+   the slot stays and the next look finds 6. REQUIRED OF THE RECEIVER'S
+   COORDINATOR (Home; clpsi's): IT CLEARS ONLY AGAINST A LINK IT READ AT
+   A FINAL BLOCK. A version is a block number of ONE history: on another
+   fork the same number can carry another root (two devices of S each
+   send a link for block N; R reads device 1's root at N on a fork that
+   does not last and clears N; the chain settles on device 2's root at
+   N; the clear deletes the slot of a root R never read). Read at a
+   final block, the root under that number is the only one there will
+   ever be. (A look ahead of finality may fetch early; it must not
+   clear.) The service checks none of this, and cannot.
 2. THE SENDER LOOKS FOR ITS SLOT: after each of its `link` transactions
    is in a block, and whenever it opens, the sender's coordinator reads
    `sentSlot(to)` for each receiver with something not yet acked on the
    chain path. Gone (cleared or expired) and not acked: it sends
    `notify` again. (Once a day for one receiver at most, then Home says
-   the mail is waiting: 5.)
+   the mail is waiting: 5.) REQUIRED OF THE SENDER'S COORDINATOR, AND
+   HOME'S TO DO: the `mailbox` plugin's `set_link` sends one `link` and
+   returns; it reads no slot and sends no `notify`. THE RE-READ AFTER
+   EACH LINK IS HALF OF WHAT KEEPS MAIL FROM BEING LOST (a clear that
+   lands before the link in one block deletes the slot, the link is
+   written, and nobody is told unless the sender looks), so it is in
+   Home's tests when Home is built, not optional.
 
 Either the clear was applied before the link moved, and the sender,
 looking after its move, finds no slot and buys it again; or after, and
@@ -2401,7 +2438,8 @@ Files (the `ipfs` service), and `at` is the zero account:
   chain that list would publish the pair (and a group's members) for
   good;
 - the sender pays for the storage as for anything it keeps in Files,
-  and whoever deletes is credited (the standing rule). Reads are queries
+  and whoever deletes gets what the chain gives a deleter (as for a
+  slot, above: today room, not tokens). Reads are queries
   at each reader's own node and bill nobody: "one time" has nothing to
   bound here, and guests are not named;
 - blocks are filled up to the "Hide message length" ladder before they
@@ -2429,8 +2467,8 @@ Files (the `ipfs` service), and `at` is the zero account:
   account's cost, for good: UNTIL FILES HAS AN EXPIRY, A NO-HOST
   SENDER'S BLOCKS STAY. WHAT IS ASKED OF FILES, NOT BUILT AND NOT
   MINE TO BUILD: a path may be given an expiry when it is set, and
-  anybody may unpin a path past its expiry (credited as the standing
-  rule says), the way `sweep` does for slots. Until then "nothing stays
+  anybody may unpin a path past its expiry (with what the chain gives
+  a deleter), the way `sweep` does for slots. Until then "nothing stays
   for ever in state" is true of slots and NOT of blocks in Files. They
   stay in the chain's history regardless.
 
@@ -2776,7 +2814,9 @@ terminal view (`packages/user/Mailbox`; 7: two tables, four actions,
 four queries), with chain tests. It is in no default set of packages,
 and nothing calls it yet. Its plugin signs each transaction with the
 person's yes; the standing permission for what Home gathers (7) is not
-built.
+built. REQUIRED OF THE COORDINATOR AND NOT BUILT (7, "A clear must not
+lose mail"): a clear only against a link read at a final block; the
+sender's look at its slot after each of its links.
 
 OPEN FOR THE BUILD: the orders `offer`, `clear`, `inbox-rule` and four
 fields more on the permit; the dock's `pass` calls; at a host, a store

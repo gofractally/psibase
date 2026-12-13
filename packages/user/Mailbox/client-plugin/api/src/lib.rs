@@ -27,8 +27,10 @@ pub const MAX_LIFE: u32 = 90 * 24 * 60 * 60;
 pub const MAX_CLEAR: usize = 200;
 pub const MAX_SWEEP: u32 = 64;
 pub const MAX_LINKS: usize = 64;
-/// The most slots `my_slots` reads (ten pages).
+/// The most slots `my_slots` gives, and THE MOST PAGES IT ASKS FOR: ten, whatever they hold (a page of
+/// slots that have all expired is a page too).
 pub const MAX_SLOTS: usize = 1000;
+pub const MAX_PAGES: usize = 10;
 
 /// A slot at the signed-in account: `from` has something for it under its outbox link.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -65,7 +67,10 @@ interface! {
 
         // ---- reads ----
         /// The slots at the signed-in account that have not expired, by
-        /// `from` (at most `MAX_SLOTS`).
+        /// `from` (at most `MAX_SLOTS`, from at most `MAX_PAGES` pages
+        /// asked for: a receiver with more, or with many expired and
+        /// unswept, is given the first of them, and a `clear` takes
+        /// expired ones away).
         fn my_slots() -> Vec<Slot>;
         /// When the signed-in account's own slot at `to` expires. None:
         /// it has none there (never sent, cleared by `to`, or expired):

@@ -8,7 +8,10 @@
 
 pub use mailbox_client_api as api;
 
-use api::{ApiHandler, Handled, Link, Slot, MAX_CLEAR, MAX_LINKS, MAX_SLOTS, MAX_SWEEP, ROOT_LEN};
+use api::{
+    ApiHandler, Handled, Link, Slot, MAX_CLEAR, MAX_LINKS, MAX_PAGES, MAX_SLOTS, MAX_SWEEP,
+    ROOT_LEN,
+};
 use psibase_client_plugin::{envelope, host, kind, Error, Result};
 use serde_json::Value;
 
@@ -285,6 +288,39 @@ pub fn read_links(asked: &[String], answer: &str) -> Result<Vec<Link>> {
     Ok(links)
 }
 
+/// THE PAGES OF `mySlots`, PUT TOGETHER, AND WHERE THE ASKING STOPS: at the last page, at `MAX_SLOTS`
+/// slots, at a page that ends where it began, and AFTER `MAX_PAGES` PAGES WHATEVER THEY HELD. (The
+/// service ends a page after 400 rows read, and expired rows are read and not given: without the last
+/// stop, a receiver with many expired slots nobody swept would be asked about for as long as they last.)
+#[derive(Debug, Default)]
+pub struct Pages {
+    pub slots: Vec<Slot>,
+    after: String,
+    asked: usize,
+    done: bool,
+}
+
+impl Pages {
+    /// What the next question starts after ("" for the first). None: nothing more is asked.
+    pub fn next(&self) -> Option<String> {
+        (!self.done && self.asked < MAX_PAGES && self.slots.len() < MAX_SLOTS)
+            .then(|| self.after.clone())
+    }
+
+    /// The answer to that question.
+    pub fn take(&mut self, answer: &str) -> Result<()> {
+        let (slots, next) = read_slots(answer)?;
+        self.asked += 1;
+        self.slots.extend(slots);
+        self.slots.truncate(MAX_SLOTS);
+        match next {
+            Some(next) if next != self.after => self.after = next,
+            _ => self.done = true,
+        }
+        Ok(())
+    }
+}
+
 /// One action of the service, shown to the person, signed, pushed.
 async fn act(method: &str, data: Vec<u8>) -> Result<String> {
     let mut transaction = host::transaction();
@@ -299,18 +335,12 @@ impl ApiHandler for Mailbox {
 
     async fn my_slots(&self) -> Result<Vec<Slot>> {
         coordinator()?;
-        let mut all = Vec::new();
-        let mut after = String::new();
-        while all.len() < MAX_SLOTS {
-            let (slots, next) = read_slots(&host::query(slots_query(&after)?).await?)?;
-            all.extend(slots);
-            match next {
-                Some(next) if next != after => after = next,
-                _ => break,
-            }
+        let mut pages = Pages::default();
+        while let Some(after) = pages.next() {
+            let answer = host::query(slots_query(&after)?).await?;
+            pages.take(&answer)?;
         }
-        all.truncate(MAX_SLOTS);
-        Ok(all)
+        Ok(pages.slots)
     }
 
     async fn sent_slot(&self, to: String) -> Result<Option<u32>> {
