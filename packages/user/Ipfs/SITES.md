@@ -260,7 +260,14 @@ An app's own server calling `serve_site` pays only the first table.
   http) and decoded for one that does not: the whole stored stream is
   read and decoded in the query, so only up to 8 MiB stored AND up to
   8 MiB decoded (a small stream can be of a very large file; decoding
-  stops at the limit); above either such a client gets `406`. `HEAD`
+  stops at the limit); above either such a client gets `406`. So does
+  one asking for a file whose stored bytes are no Brotli stream at all
+  (any bytes can be stored under a `.br` name): a refusal in words, not
+  a fault. THE STORED ENTRY IS SENT AS STORED, with
+  `Content-Encoding: br`, to every request that says
+  `Accept-Encoding: br`, whoever makes it: a service that reads a file
+  through `serveSite` and passes the header gets the stored bytes and
+  that header back, and relies on it (Profiles' avatars do). `HEAD`
   decodes nothing: it promises no length, and is answered 200 even where
   `GET` would be 406. `_csp`, `_csp-paths` and `_spa` are stored as they
   are (the uploaders never compress them; either policy file stored
@@ -307,3 +314,31 @@ a chain booted from the older packages with `live/upgrade-check.mjs`: one
 signed-in browser session across the upgrade sees the same files, served
 as before, by the Files app; after it the account's address shows the page
 with its picture.
+
+## Moving a site out of `sites` on a running chain
+
+A package whose site was in `sites` and is now kept here is upgraded from the command line, in two runs:
+
+    psibase install --reinstall HttpServer Ipfs
+    psibase install --reinstall <the packages>
+
+The first run installs the http service and the file store TOGETHER (the http service first; the file store
+depends on it). Only then is a site served for an account that has a server of its own (every plugin's files,
+the shared library under `/common/`): the http service asks the file store for the account's site files where
+the account's server gives no reply. Never the file store alone.
+
+What `psibase install` checks before it sends anything, and refuses with words that say nothing was changed:
+
+- the file store on the chain has the action `serveSiteFiles` (read from its stored schema). LIMIT: nothing on
+  the chain says which http service is installed (packages carry the tree's one version and the http service
+  gained no action with the rule), so the new file store under an old http service is NOT detected: that is
+  what the first run's "together" is for.
+- the account has nothing left in `sites` that the package being replaced does not list (a hand upload, a
+  postinstall's `storeSys`), and no proxy there: `sites` answers before the file store, so such a file would
+  go on being served over the site here. The account removes it first.
+- a package does not carry both `data/<account>` and `site/<account>`.
+
+The account's settings in `sites` (single-page mode, a policy for every path, caching off) are put back to
+their defaults in the same transaction. The Packages app does not move a site: it refuses such an upgrade and
+names these commands. `tools/sites-in-both.py <node url> <package directory>` lists, for a running chain, every
+account that has files (or a proxy) in `sites` and a site here; it exits 1 if there is one.

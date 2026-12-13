@@ -449,7 +449,16 @@ pub fn serve_as(account: AccountNumber, folder: &str, request: &HttpRequest, sin
                 refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
                 return Some(refused);
             }
-            Err(core::compress::NotDecoded::NotBrotli) => read::fault(&entry.cid, "a Brotli stream in what is stored for it"),
+            // What is stored under a `.br` name is not a Brotli stream
+            // (anybody may store any bytes under such a name). Not a fault
+            // of the service: a refusal, as for a stream it will not decode.
+            // A client that takes Brotli is sent the bytes as stored, and
+            // its own decoder says the same.
+            Err(core::compress::NotDecoded::NotBrotli) => {
+                let mut refused = crate::not_acceptable(request, &entry.cid, entry.encoding)?;
+                refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
+                return Some(refused);
+            }
         };
         return Some(HttpReply { status: 200, contentType: core::content_type_of(name).into(), body: body.into(), headers });
     }

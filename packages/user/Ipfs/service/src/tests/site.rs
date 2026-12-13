@@ -610,6 +610,21 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
     let reply = ask(&chain, "alice", "HEAD", "/large.js", &[]);
     assert_eq!((reply.status, reply.body.len(), header(&reply, "Content-Encoding").as_str(), policy(&reply).as_str()), (200, 0, "", SITE));
 
+    // WHAT IS STORED UNDER A `.br` NAME AND IS NO BROTLI STREAM: refused in words to a client it would have to be
+    // decoded for (406, as a stream too large to decode is), never a fault of the service; sent as stored to one
+    // that takes Brotli, as every compressed file is (a reader of another service relies on that).
+    let not_br: &[u8] = b"these bytes were never compressed";
+    let cid = store(&chain, alice, not_br);
+    Wrapper::push_from(&chain, alice).setPath("/site/broken.js.br".into(), cid.to_string()).get()?;
+    chain.finish_block();
+    let reply = get(&chain, "alice", "/broken.js");
+    assert_eq!((reply.status, header(&reply, "Vary").as_str(), header(&reply, "Cache-Control").as_str()), (406, "Accept-Encoding", "no-store"), "{}", body(&reply));
+    assert!(!header(&reply, VERSION).is_empty());
+    let reply = ask(&chain, "alice", "GET", "/broken.js", &[("Accept-Encoding", "br")]);
+    assert_eq!((reply.status, header(&reply, "Content-Encoding").as_str(), &reply.body[..]), (200, "br", not_br), "as stored");
+    // (The site still answers after it.)
+    assert_eq!(get(&chain, "alice", "/under.js").status, 200);
+
     // 4. A `_csp` THAT IS THERE AND CANNOT BE USED CLOSES THE SITE, as `_csp-paths` does: never the default in its place.
     let two_lines: &[u8] = b"default-src 'self'\n# a note";
     let too_long = vec![b'x'; 5000];
