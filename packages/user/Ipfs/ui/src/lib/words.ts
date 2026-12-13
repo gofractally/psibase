@@ -217,6 +217,7 @@ export const why = (error: unknown): string => {
     const e = error as { message?: string; source?: string; code?: string };
     if (e?.source === "host" && e.code && HOST[e.code]) return HOST[e.code];
     let text = (e?.message ?? String(error)).trim();
+    // (The resource service's words, inside Transact's run of the transaction: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
     if (/insufficient resource balance|not enough fuel/i.test(text))
         return "Your account does not have enough fuel to pay for this.";
     if (/sign in to change your files/i.test(text))
