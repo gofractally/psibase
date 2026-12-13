@@ -254,6 +254,11 @@ const STOPPED: u8 = 3;
 pub const TICK: Duration = Duration::from_millis(50);
 /// What a connection reads into at a time.
 const READ_CHUNK: usize = 16384;
+/// What must arrive of a request within `http-timeout` for the request to
+/// get that time again: more than any head (so a head has the time once,
+/// whatever it trickles), and little for a body on the slowest line that
+/// is worth waiting for (16 KiB a second at the default 4 s).
+const MIN_PROGRESS: usize = 65536;
 /// Buffers a thread keeps for its connections, and the largest it keeps.
 const POOL_BUFFERS: usize = 64;
 const POOL_BUFFER_MAX: usize = 4 * READ_CHUNK;
@@ -1807,6 +1812,9 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
 
     loop {
         // Read one request.
+        // What has arrived of the request being read since its deadline
+        // was last set ([`MIN_PROGRESS`]).
+        let mut progress = 0usize;
         let request = loop {
             match reader.next_request() {
                 Ok(Some(request)) => break request,
@@ -1847,13 +1855,16 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                 // failed (close_on_error).
                 Waited::Done(Ok(0)) => return graceful_close(stream).await,
                 Waited::Done(Err(_)) => return,
-                Waited::Done(Ok(_)) => {
+                Waited::Done(Ok(n)) => {
                     // A request that has begun has the idle time, from its
                     // first bytes, to be in whole: one whose head came just
                     // before the idle deadline is not dropped because its
                     // body came just after.
                     if was_idle {
                         svc.set_deadline(id, idle_deadline(&limits));
+                        progress = 0;
+                    } else {
+                        progress += n;
                     }
                 }
                 Waited::Expired => {
@@ -1885,6 +1896,16 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                             continue;
                         }
                     }
+                    // A request that is arriving has the time again: a
+                    // large body over a slow line (a chain's boot is one
+                    // request of 11 MB) is not a client that says nothing.
+                    // One that trickles is: less than [`MIN_PROGRESS`] in
+                    // the whole of the time is not progress.
+                    if !reader.is_idle() && progress >= MIN_PROGRESS {
+                        progress = 0;
+                        svc.set_deadline(id, idle_deadline(&limits));
+                        continue;
+                    }
                     // "Idle connection closed"
                     bump(&svc.stats().idle_closed, 1);
                     if !reader.is_idle() {
@@ -1895,7 +1916,7 @@ async fn session(svc: Rc<Svc>, mut stream: BoxStream, socket: Option<RawFd>, mut
                         // says why).
                         let usec = limits.idle_timeout_us.load(Ordering::Relaxed).max(0) as u64;
                         let text = format!(
-                            "the request did not arrive in whole within {} s (http-timeout): it is not served",
+                            "the request did not arrive in whole within {} s, nor 64 KiB of it (http-timeout): it is not served",
                             usec.div_ceil(1_000_000)
                         );
                         return refuse_unread(stream, 408, "Request Timeout", &text).await;
