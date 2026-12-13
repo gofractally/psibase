@@ -661,31 +661,28 @@ shared with named accounts or with anybody signed in, and it CANNOT be
 replaced, removed or made public: each is declined and nothing changes
 at the host (shown, below).
 
-RULED (the owner, 2026-12-13), NOT BUILT, the supervisor's to build:
-- **"You never have to ask your own app to do something when you are in
-  it."** When Files' plugin is called from Files' OWN page, `host::ask`
-  answers yes at once. THE PAGE'S OWN CONFIRM is then the only thing
-  between a press and a removal: the Files page confirms replacing,
-  deleting and making public itself, with the file named, before it
-  calls the plugin, and a test of the page is to show that none of the
-  three calls leaves it without that confirm pressed.
-- **A question is for ANOTHER app acting through Files' plugin**, as a
-  sign-in with another service grants leave. Home draws a window over
-  the app in front, titled "@files asks · requested by @A"; its body is
-  Files' own page at the fixed address `https://ipfs.<root>/ask.html`,
-  in a frame of its own: "@A wants to replace <path> in your files",
-  Allow / Don't allow; closing the window is "Don't allow". An app with
-  no `ask.html` cannot ask. `ask.html` is framed by Home only.
-- WHAT FILES MAY REMEMBER, and only if the person ticks it: "this app
-  may replace files in its own folder (`apps/<app>`)". Deleting, making
-  public and anything outside the app's own folder are asked every
-  time. What is remembered is listed in the Files page and taken back
-  there.
-The message shapes are the supervisor's and are not settled; here only
-the mock exists (`packages/user/Ipfs/ui/mockups/`). WHAT THIS CHANGES in
-the paragraph below, STATED for the owner's eyes: once it is built, a
-Files page that runs hostile code CAN replace, remove and make public
-with no question (it is the own page; the plugin no longer asks it).
+THE THREE QUESTIONS WERE WRITTEN AGAINST THE WRONG CALL, and are to be
+taken out (waiting for the word to do it). The tree's rule
+(`doc/src/specifications/app-architecture/client-plugins.md`, "Asking
+the user") and the owner's (2026-12-13, "you never have to ask your own
+app to do something when you are in it"):
+- **The person's own app acting on its own files asks nothing.** The
+  Files PAGE confirms replacing, deleting and making public in its own
+  UI, with the file named, before it calls the plugin; a test of the
+  page is to show that none of the three calls leaves it without that
+  confirm pressed.
+- **A request from ANOTHER app is shown by the app that owns the data,
+  in its own view**, as a sign-in with another service is: the owning
+  plugin keeps the request and calls `host::present`, and its own
+  approval page takes the answer (as Files does today for an app's
+  folder, `Ipfs/client-plugin/src/apps.rs`, `ui/approve.html`). NO
+  OTHER APP REACHES THESE THREE CALLS TODAY: every call of the hosts
+  interface is for the app's own page only (`own_page`). How a grant
+  to another app is drawn in a browser is being settled by the
+  supervisor's owner; nothing of it is built or fixed here.
+WHAT THIS CHANGES in the paragraph below, STATED for the owner's eyes:
+with the questions gone, a Files page that runs hostile code CAN
+replace, remove and make public with no question (it is the own page).
 What then stands between such a page and the person's files is only
 that Files' page runs no foreign script (a preview that runs script is
 the case to close: it must not run in the page's own origin).
