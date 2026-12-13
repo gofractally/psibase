@@ -51,9 +51,43 @@ pub fn name_of(account: &str) -> &str {
     }
 }
 
+/// THE ORDER APPS ARE SHOWN IN, wherever a list of them is numbered (the
+/// landing page on a terminal, clpsi's own home): the one list's, then the
+/// accounts it does not name, by name. It does not depend on the order
+/// they come in, so it is the same in every run.
+pub fn in_order<T>(mut apps: Vec<T>, account: impl Fn(&T) -> &str) -> Vec<T> {
+    let key = |app: &T| {
+        let account = account(app);
+        (
+            all()
+                .position(|listed| listed.account == account)
+                .unwrap_or(usize::MAX),
+            account.to_string(),
+        )
+    };
+    apps.sort_by_key(key);
+    apps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apps_are_ordered_as_the_one_list_then_by_name_whatever_order_they_come_in() {
+        let expected = ["tokens", "symbol", "ipfs", "profiles", "future", "shop"];
+        for given in [
+            ["shop", "profiles", "tokens", "future", "symbol", "ipfs"],
+            ["future", "ipfs", "symbol", "shop", "profiles", "tokens"],
+        ] {
+            assert_eq!(in_order(given.to_vec(), |app| app), expected);
+        }
+        // The list's own order, not the alphabet's.
+        let listed: Vec<&str> = all().map(|app| app.account).collect();
+        let mut reversed = listed.clone();
+        reversed.reverse();
+        assert_eq!(in_order(reversed, |app| app), listed);
+    }
 
     #[test]
     fn the_names_a_person_reads() {
