@@ -13,7 +13,6 @@ import {
     ChainTypeForm,
     chainTypeSchema,
 } from "@/components/forms/chain-mode-form";
-import { KeyDeviceForm } from "@/components/forms/key-device-form";
 import { PromptConfirmSigningKey } from "@/components/forms/prompt-confirm-signing-key";
 import { PromptSaveSigningKey } from "@/components/forms/prompt-save-signing-key";
 import { InstallationSummary } from "@/components/installation-summary";
@@ -22,6 +21,7 @@ import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
 import { bootChain } from "@/lib/boot-chain";
+import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
 import { getRequiredPackages } from "@/lib/get-required-packages";
 
@@ -30,13 +30,6 @@ import { useAppForm } from "@shared/components/form/app-form";
 import { pemToB64 } from "@shared/lib/b64-key-utils";
 import { cn } from "@shared/lib/utils";
 import { zAccount } from "@shared/lib/schemas/account";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@shared/shadcn/ui/card";
 
 import { useConfig } from "../hooks/use-config";
 import { useAddServerKey } from "../hooks/use-key-devices";
@@ -50,7 +43,6 @@ import {
 import {
     BootCompleteSchema,
     BootCompleteUpdate,
-    KeyDeviceSchema,
     PackageInfo,
     RequestUpdate,
     RequestUpdateSchema,
@@ -76,19 +68,6 @@ const isRequestingUpdate = (data: unknown): data is RequestUpdate =>
 const isBootCompleteUpdate = (data: unknown): data is BootCompleteUpdate =>
     BootCompleteSchema.safeParse(data).success;
 
-const Step = {
-    ChainType: "CHAIN_TYPE",
-    BlockProducer: "BLOCK_PRODUCER",
-    KeyDevice: "KEY_DEVICE",
-    PreBootConfirmation: "PRE_BOOT_CONFIRMATION",
-    Boot: "BOOT",
-    SaveKey: "SAVE_KEY",
-    ConfirmKey: "CONFIRM_KEY",
-    BootComplete: "BOOT_COMPLETE",
-} as const;
-
-type StepKey = (typeof Step)[keyof typeof Step];
-
 const initialLoadingStates = [{ text: "Preparing transactions" }];
 
 export const CreatePage = () => {
@@ -96,7 +75,9 @@ export const CreatePage = () => {
     const [didSaveKey, setDidSaveKey] = useState(false);
     const [txSigningPrivateKey, setTxSigningPrivateKey] = useState<string>();
 
-    const { mutateAsync: createAndSetKey } = useAddServerKey();
+    // The block-signing key is the node's vault's, which the admin's
+    // passkey unlocked: no device is chosen (src/lib/vault-key.ts).
+    const { mutateAsync: vaultBlockSigningKey } = useAddServerKey();
 
     const blockProducerForm = useForm<z.infer<typeof BlockProducerSchema>>({
         resolver: zodResolver(BlockProducerSchema),
@@ -113,11 +94,8 @@ export const CreatePage = () => {
         resolver: zodResolver(chainTypeSchema),
     });
 
-    const keyDeviceForm = useForm<z.infer<typeof KeyDeviceSchema>>();
-
     const template = chainTypeForm.watch("type") as BootTemplate | undefined;
     const isDev = template == "dev";
-    const keyDevice = keyDeviceForm.watch("id");
 
     const importForm = useAppForm({
         defaultValues: {
@@ -163,46 +141,18 @@ export const CreatePage = () => {
         currentStepNum,
         currentStep,
         maxSteps,
-    } = useStepper<StepKey>([
-        {
-            step: Step.ChainType,
-            checkCanProceed: async () => {
-                return await chainTypeForm.trigger();
-            },
-            noPrev: true,
-        },
-        {
-            step: Step.BlockProducer,
-            checkCanProceed: async () => {
-                return await blockProducerForm.trigger();
-            },
-        },
-        {
-            step: Step.KeyDevice,
-            checkCanProceed: async () => {
-                return await keyDeviceForm.trigger();
-            },
-            skip: isDev,
-        },
-        { step: Step.PreBootConfirmation },
-        { step: Step.Boot, noPrev: true },
-        {
-            step: Step.SaveKey,
-            checkCanProceed: async () => {
-                return await didSaveKey;
-            },
-            skip: isDev,
-            noPrev: true,
-        },
-        {
-            step: Step.ConfirmKey,
-            checkCanProceed: async () => {
-                const result = importForm.validate("submit");
-                return Object.keys(result).length === 0;
-            },
-            skip: isDev,
-        },
-    ]);
+    } = useStepper<StepKey>(
+        createSteps(isDev).map((each) => ({
+            ...each,
+            checkCanProceed: {
+                [Step.ChainType]: () => chainTypeForm.trigger(),
+                [Step.BlockProducer]: () => blockProducerForm.trigger(),
+                [Step.SaveKey]: async () => didSaveKey,
+                [Step.ConfirmKey]: async () =>
+                    Object.keys(importForm.validate("submit")).length === 0,
+            }[each.step as string],
+        })),
+    );
 
     const { data: packages } = usePackages();
 
@@ -265,10 +215,12 @@ export const CreatePage = () => {
     useEffect(() => {
         const setKeysAndBoot = async () => {
             try {
-                let blockSigningPubKey: CryptoKey | undefined; // server block signing pubkey
+                // The producer signs with the key in the node's vault, on
+                // every template: a chain is never left with a producer
+                // that has no key.
+                const blockSigningPubKey = await vaultBlockSigningKey();
                 let txSigningKeyPair: [string, string] | undefined; // bp account tx signing key
                 if (!isDev) {
-                    blockSigningPubKey = await createAndSetKey(keyDevice);
                     txSigningKeyPair = crypto.generateKeypair();
                     setTxSigningPrivateKey(txSigningKeyPair?.[1]);
                 }
@@ -340,9 +292,8 @@ export const CreatePage = () => {
         rows,
         config,
         isDev,
-        keyDevice,
         packages,
-        createAndSetKey,
+        vaultBlockSigningKey,
         blockProducerForm,
         toast,
         next,
@@ -426,33 +377,10 @@ export const CreatePage = () => {
                                 />
                             </div>
                         )}
-                        {currentStep === Step.KeyDevice && (
-                            <div className="flex justify-center">
-                                <Card className="w-full max-w-md">
-                                    <CardHeader>
-                                        <CardTitle>
-                                            Select security device
-                                        </CardTitle>
-                                        <CardDescription>
-                                            Where do you want your block
-                                            producer server key to be stored?
-                                        </CardDescription>
-                                    </CardHeader>
-                                    <CardContent>
-                                        <KeyDeviceForm
-                                            form={keyDeviceForm}
-                                            next={next}
-                                            deviceNotFoundErrorMessage="No security devices were found. Please ensure one is available. Alternatively, you may boot in an insecure keyless mode by going back and selecting the Development boot template."
-                                        />
-                                    </CardContent>
-                                </Card>
-                            </div>
-                        )}
                         {currentStep === Step.PreBootConfirmation && (
                             <InstallationSummary
                                 template={template ?? "prod"}
                                 bpName={blockProducerForm.getValues("name")}
-                                keyDevice={keyDevice}
                                 rows={rows}
                                 setRows={setRows}
                                 packages={packages}
@@ -469,33 +397,37 @@ export const CreatePage = () => {
                         {currentStep === Step.ConfirmKey && (
                             <PromptConfirmSigningKey form={importForm} />
                         )}
+                        {/* Directly under the step's form, and scrolled with it: not pinned to the window's bottom. */}
+                        {currentStep !== Step.Boot && (
+                            <div
+                                className="mx-auto mt-8 w-full max-w-3xl"
+                                data-testid="setup-buttons"
+                            >
+                                <PrevNextButtons
+                                    canNext={canNext}
+                                    canPrev={
+                                        canPrev ||
+                                        currentStep === Step.ChainType
+                                    }
+                                    next={next}
+                                    previous={() => {
+                                        if (currentStep === Step.ChainType) {
+                                            navigate("/setup");
+                                            return;
+                                        }
+                                        previous();
+                                    }}
+                                    nextLabel={
+                                        currentStep ===
+                                        Step.PreBootConfirmation
+                                            ? "Boot"
+                                            : "Continue"
+                                    }
+                                />
+                            </div>
+                        )}
                     </div>
                 </div>
-                {currentStep !== Step.Boot && (
-                    <div className="bg-background/80 shrink-0 border-t px-4 py-4 backdrop-blur sm:px-8">
-                        <div className="mx-auto max-w-3xl">
-                            <PrevNextButtons
-                                canNext={canNext}
-                                canPrev={
-                                    canPrev || currentStep === Step.ChainType
-                                }
-                                next={next}
-                                previous={() => {
-                                    if (currentStep === Step.ChainType) {
-                                        navigate("/setup");
-                                        return;
-                                    }
-                                    previous();
-                                }}
-                                nextLabel={
-                                    currentStep === Step.PreBootConfirmation
-                                        ? "Boot"
-                                        : "Continue"
-                                }
-                            />
-                        </div>
-                    </div>
-                )}
             </div>
         </SetupWrapper>
     );

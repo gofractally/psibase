@@ -53,9 +53,9 @@ const specRows = [
     {
         icon: Key,
         label: "Producer keys",
-        dev: "Not required",
-        prod: "Security device",
-        priv: "Security device",
+        dev: "The node's vault",
+        prod: "The node's vault",
+        priv: "The node's vault",
     },
 ] as const;
 
