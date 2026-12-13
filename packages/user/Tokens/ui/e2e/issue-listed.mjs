@@ -4,38 +4,35 @@
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> node issue-listed.mjs <port>
 //
-// Run from a directory that holds node_modules/playwright-core, with the
-// dock walk's helpers beside it (Home/ui/e2e/lib.mjs).
-import { T, carryOn, check, done, originOf, person, rand, root, shots, signUpAtWww, step } from "../../../Home/ui/e2e/lib.mjs";
+// Signs up as the Supervisor's browser scripts do (Supervisor/ui/e2e/signin-lib.mjs: every new account enters by
+// an invite, gofractally/psibase#2532). That library takes playwright-core from node_modules, so both e2e
+// directories are run from a copy that lies under a directory holding node_modules/playwright-core, e.g.
+//   <dir>/node_modules/playwright-core
+//   <dir>/packages/user/Tokens/ui/e2e/issue-listed.mjs
+//   <dir>/packages/user/Supervisor/ui/e2e/{signin-lib,signup-steps}.mjs
+import { S, T, check, done, person, rand, root, shots, signUp, step, welcome } from "../../../Supervisor/ui/e2e/signin-lib.mjs";
 
 const A = `il${rand()}`;
-const p = await person();
-const { page } = p;
+const WALLET = `${S}://tokens.${root}`;
+const p = await person("A", true);
+// (A sign-up ends in the vault's window, which is the person's page from then on.)
+let page = p.page;
 let loads = 0;
 const owned = () => page.locator('[data-testid="owned-token"]');
 const NONE = "You issue no tokens. Create one above.";
 
 await step(p, `${A} signs up and opens the wallet's Issue page, which says that ${A} issues no tokens`, async () => {
-    await signUpAtWww(p, A);
-    // (The wallet may send a newcomer to log in: a navigation cut short is not a fault.)
-    const open = () => page.goto(`${originOf("tokens")}/issuer`).catch(() => {});
-    await open();
-    const atWallet = async () => new URL(page.url()).host === `tokens.${root}`;
-    const up = async () => (await atWallet()) && (await page.locator("#create-name").isVisible().catch(() => false));
-    const end = Date.now() + T * 3;
-    while (!(await up())) {
-        if (Date.now() > end) throw new Error(`the Issue page did not come up; at ${page.url()}`);
-        const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
-        if (!(await atWallet())) {
-            // The supervisor asks who enters the wallet: the account just made.
-            await carryOn(p, A, atWallet, 90000);
-        } else if (await logIn.isVisible().catch(() => false)) {
-            await logIn.click();
-            await carryOn(p, A, atWallet, 90000);
-            await open();
-        }
-        await page.waitForTimeout(300);
-    }
+    // Signed out, the wallet's own page says "Log in to continue" (an older one was sent to the sign-in page at
+    // once): either way the sign-in page's first screen is next, and "Create an account" on it.
+    await page.goto(`${WALLET}/issuer`).catch(() => {});
+    const logIn = page.getByRole("button", { name: "Log in", exact: true }).first();
+    await Promise.race([logIn.waitFor({ timeout: T }).then(() => logIn.click()).catch(() => undefined), welcome(page).catch(() => undefined)]);
+    await welcome(page);
+    // The sign-up ends in Home; the wallet is then entered as whoever is signed in.
+    await signUp(p, A, { host: `tokens.${root}` });
+    page = p.page;
+    await page.goto(`${WALLET}/issuer`);
+    await page.locator("#create-name").waitFor({ timeout: 2 * T });
     await page.getByText(NONE).waitFor({ timeout: T });
     check((await owned().count()) === 0, "a new account is shown a token it issues");
     // Not "framenavigated": that also fires for the router's own moves.

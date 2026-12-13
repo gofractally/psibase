@@ -84,7 +84,10 @@ export const snap = async (p, name, { fullPage = true } = {}) => {
     await p.page.screenshot({ path: file, fullPage }).catch(() => {});
     return file;
 };
-export const step = async (p, label, fn) => {
+/** The steps that failed and did not end the run (`fatal: false`). */
+export const failed = [];
+/** One step: "ok" or "FAIL". The first failure ends the run, unless the step says the run goes on (`fatal: false`). */
+export const step = async (p, label, fn, fatal = true) => {
     p.log.length = 0;
     p.visited.length = 0;
     try {
@@ -102,7 +105,8 @@ export const step = async (p, label, fn) => {
         const text = await p.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
         for (const l of p.log.slice(-25)) console.log("     " + l);
-        console.log(`\n${results.length} passed, 1 failed`);
+        if (!fatal) return void failed.push(label);
+        console.log(`\n${results.length} passed, ${failed.length + 1} failed`);
         await browser.close();
         process.exit(1);
     }
@@ -207,9 +211,10 @@ export const signOutEverywhere = async (p) => {
 };
 /** Ends a suite: the count, and the browser closed. */
 export const done = async (note = "") => {
-    console.log(`\n${results.length} passed, 0 failed`);
+    console.log(`\n${results.length} passed, ${failed.length} failed`);
     if (note) console.log(note);
     await browser.close();
+    if (failed.length) process.exitCode = 1;
 };
 
 /** Signs a new visitor up as `name` on the way to the app, and returns them. */
