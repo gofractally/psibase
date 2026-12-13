@@ -29,7 +29,7 @@
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 import { arrivalPath, askNext } from "./arrival";
-import { NOT_IN_TIME, type Node, refusalOf, sendFresh } from "./create";
+import { NOT_IN_TIME, type Node, OUT_OF_FUEL, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
 
@@ -282,6 +282,7 @@ const start = async () => {
 const codeOf = (why: string): string => {
     // (The chain twice refused the transaction's own time, not the invite: nothing was made; the person presses again.)
     if (why === NOT_IN_TIME) return "not-confirmed";
+    if (why === OUT_OF_FUEL) return "refused";
     if (/already exists|name.*taken|account.*exists/i.test(why)) return "name-taken";
     if (/cannot be used to create more accounts|does not exist|credential|expired/i.test(why)) return "ticket-unknown";
     if (why === "closed") return "closed";
@@ -304,10 +305,17 @@ const FAILED: { [code: string]: string } = {
     failed: "The account was not created. Press again.",
 };
 
+/** The invitation's prepaid fuel did not cover creating the account, twice: only its maker can do anything about it. */
+const outOfFuel = (inviter: string) =>
+    `The account was not created: the fuel this invitation carries for creating it did not cover the cost. Ask ${inviter ? `@${inviter}` : "whoever invited you"} for a new invitation.`;
+
 const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; publicKey: Uint8Array<ArrayBuffer> }, fail: (text: string) => void) => {
     const origin = hostOf("vault");
     let created = false;
     let finished = false;
+    // The chain refused twice for the invitation's prepaid fuel. (The vault's window knows the codes of any
+    // sign-up and tells this one back as `refused`: this page keeps what it was.)
+    let fuelShort = false;
 
     const create = async (said: { owner?: { key?: unknown; seq?: unknown }; active?: { key?: unknown; seq?: unknown } }) => {
         const part = (spec?: { key?: unknown; seq?: unknown }) => (typeof spec?.key === "string" && /^[0-9a-f]+$/i.test(spec.key) && /^\d+$/.test(String(spec.seq)) ? { key: spec.key.toLowerCase(), seq: String(spec.seq) } : undefined);
@@ -334,6 +342,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             created = true;
             return { created: true };
         }
+        fuelShort = sent.why === OUT_OF_FUEL;
         return { created: false, code: codeOf(sent.why) };
     };
 
@@ -360,7 +369,7 @@ const withVault = async (vault: Window, name: string, key: { sign: CryptoKey; pu
             case "failed":
                 finished = true;
                 if (created) return void arrived(name, false);
-                fail(FAILED[String(said.code)] ?? FAILED.failed);
+                fail(fuelShort ? outOfFuel(record.inviter) : (FAILED[String(said.code)] ?? FAILED.failed));
                 return undefined;
             case "done":
                 finished = true;
