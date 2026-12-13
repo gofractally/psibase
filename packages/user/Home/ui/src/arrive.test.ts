@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, shownPath, signInFirst } from "./arrive";
+import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, shownPath, signInFirst, waitsForStore } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -218,5 +218,16 @@ describe("a second request for an app while the store is being asked about it", 
         asked.clear();
         expect(asked.waits("a")).toBe(false);
         expect(asked.take("a")).toBeUndefined();
+    });
+});
+
+describe("no app is framed from this device's copy of the list", () => {
+    it("an app waits for the store's answer, whatever the device's copy says of it", () => {
+        expect(waitsForStore("forum", false)).toBe(true);
+        expect(waitsForStore("forum", true)).toBe(false);
+    });
+    it("the dock's own two wait for nothing", () => {
+        expect(waitsForStore("appstore", false)).toBe(false);
+        expect(waitsForStore("supervisor", false)).toBe(false);
     });
 });

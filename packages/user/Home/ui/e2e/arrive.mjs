@@ -22,8 +22,9 @@
 //                                    page; the line does not say "You were sent"
 //   ANOTHER app is added (in a second tab) while a place is kept   the place stays kept, nothing opens
 //   an installed app is opened, then removed in the store's page   its frame is taken away at once
-//   this device's copy of the list still has an app that was removed   the frame made from it goes when the
-//                                    store answers
+//   an app is in front here when it is removed in another tab   its frame goes here too; "no longer one of your apps"
+//   this device's copy of the list still has an app that was removed   NO frame is made from the copy and nothing
+//                                    is asked of the app's host: the dock waits for the store's answer
 //   a place too long to show         not kept: the app's first page, and the line says so
 //   the account is signed out in another tab, and another account signs up there   the place is let go; the
 //                                    first account's installed apps are not the second's
@@ -466,31 +467,60 @@ try {
         hold(framesOf(third).length === 0 && askedOf(third).length === afterRemove, `no frame of ${third}, nothing asked of its host`);
         await notNow();
 
+        // ---- the app is IN FRONT in this tab when it is removed in another tab ----
+        // (The store's page of it is in front here, with its place kept: the person adds it again, and it opens.)
+        await fromOutside(`${HOME}/@${third}/front?f=1`);
+        hold(!!(await atStoreFor(third, "/front?f=1")), `a link to ${third} (removed): the store's page of it`, await dock());
+        await page.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="add-app"]').click({ timeout: T });
+        hold(!!(await until(async () => ((await dock()).active === third && framesOf(third)[0] ? true : undefined), 90000)), `${third} is added again and is in front, loaded`, await dock());
+        const elsewhere = await context.newPage();
+        await elsewhere.goto(`${HOME}/@appstore/app/${third}`);
+        await elsewhere.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="remove-app"]').click({ timeout: T });
+        d = await until(async () => {
+            const now = await dock();
+            return !now.store.apps.includes(third) && now.active === "appstore" && now.carried?.app === third ? now : undefined;
+        }, 90000);
+        hold(!!d, `removed in ANOTHER tab while it is in front here: this tab hears of it and is at the store's page of ${third}`, await dock());
+        d = await dock();
+        hold(!d.frames.includes(third) && framesOf(third).length === 0, `its frame is taken away here, with nothing loaded again`, { frames: d.frames, real: framesOf(third).map((f) => f.url()) });
+        said = await page.locator("#carried").innerText().catch(() => "");
+        hold(d.carried?.how === "removed" && said.startsWith(`@${third}`) && said.includes("is no longer one of your apps"), "the line says the app is no longer one of the account's", { carried: d.carried, said });
+        await elsewhere.close();
+        await notNow();
+
         // ---- THIS DEVICE'S COPY of the list still has an app that was removed (as on another device) ----
-        // (The dock goes by the device's copy until the store answers, so that a visit is not held up: the frame IS made
-        // from it, which is known and said. What is held here: it does not outlive the store's answer.)
+        // (The dock DRAWS its list from the device's copy until the store answers, so that a visit is not held up. It
+        // frames nothing from it: an app's frame waits for the store's answer.)
         await page.evaluate(({ who, app }) => {
             const all = JSON.parse(localStorage.getItem("home.dock.v1") ?? "{}");
             all[who] = [...(all[who] ?? []), { app, name: "Stale", about: "" }];
             localStorage.setItem("home.dock.v1", JSON.stringify(all));
         }, { who: name, app: third });
         const staleBefore = askedOf(third).length;
+        /** Every frame of the app the tab ever had from here on (the browser's own word), not only what is there at the end. */
+        const everFramed = [];
+        const sawFrame = (f) => f.url().startsWith(`${originOf(third)}/`) && everFramed.push(f.url());
+        page.on("framenavigated", sawFrame);
         await fromOutside(`${HOME}/@${third}/stale?s=1`);
+        d = await atStoreFor(third, "/stale?s=1");
+        hold(!!d && d.store.read, `a stale copy that still has ${third}: the dock waits for the store's answer and is then at the store's page of ${third}, the place kept`, await dock());
+        await sleep(2000);
+        page.off("framenavigated", sawFrame);
+        d = await dock();
+        hold(everFramed.length === 0 && !d.frames.includes(third) && framesOf(third).length === 0, `NO frame of ${third} was ever made from the stale copy`, { ever: everFramed, frames: d.frames });
+        hold(askedOf(third).length === staleBefore, `and NOTHING was asked of ${third}'s host, before the store answered or after`, askedOf(third).slice(staleBefore, staleBefore + 3));
+        hold(!JSON.stringify(await page.evaluate((who) => JSON.parse(localStorage.getItem("home.dock.v1") ?? "{}")[who] ?? [], name)).includes(`"${third}"`), "and the device's copy is the store's answer again");
+        await notNow();
+
+        // ---- an INSTALLED app on a visit after the first: framed once the store has answered, at its place ----
+        const PLACE3 = "/?q=3#v";
+        await fromOutside(`${HOME}/@${APP}${PLACE3}`);
         d = await until(async () => {
             const now = await dock();
-            return now.store.read && now.active === "appstore" && now.carried?.app === third ? now : undefined;
+            return now.active === APP && framesOf(APP)[0] ? now : undefined;
         });
-        hold(!!d, `a stale copy that still has ${third}: once the store has answered, the dock is at the store's page of ${third}`, await dock());
-        d = await dock();
-        hold(!d.frames.includes(third) && framesOf(third).length === 0, `the frame made from the stale copy is gone`, { frames: d.frames, real: framesOf(third).map((f) => f.url()) });
-        said = await page.locator("#carried").innerText().catch(() => "");
-        hold(d.carried?.how === "removed" && said.includes("is no longer one of your apps"), "the line says the app is no longer one of the account's", { carried: d.carried, said });
-        hold(!JSON.stringify(await page.evaluate((who) => JSON.parse(localStorage.getItem("home.dock.v1") ?? "{}")[who] ?? [], name)).includes(`"${third}"`), "and the device's copy is the store's answer again");
-        console.log(`note in the stale window (before the store answered) ${askedOf(third).length - staleBefore} request(s) went to ${third}'s host: known, not covered by the gate`);
-        const settled = askedOf(third).length;
-        await sleep(2000);
-        hold(askedOf(third).length === settled, `after the frame is gone nothing more is asked of ${third}'s host`);
-        await notNow();
+        hold(!!d && d.store.read && d.carried === null, `installed, with a copy on the device: /@${APP}${PLACE3} opens the app once the store has answered`, await dock());
+        hold((await page.evaluate((app) => document.querySelector(`#stage iframe[data-app="${app}"]`)?.getAttribute("src"), APP)) === `${originOf(APP)}${PLACE3}`, "at the place asked for");
 
         // ---- a place too long to be shown whole is not kept ----
         const long = `/${"a".repeat(200)}?to=mallory`;
