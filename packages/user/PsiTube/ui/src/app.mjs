@@ -14,8 +14,17 @@
 //                tell({ played, peers }) as segments arrive; tell({ fault }) when it cannot play. `sharing` false: THE PLAYER LOADS NO SHARING
 //                CODE AND OPENS NO CONNECTION TO ANYBODY BUT THE HOST.
 //   signIn()     the person asked to sign in
+//   kept(video)  -> { account, domain } of the host the video is played from, or null (none can be reached). CONTACTS NO HOST.
+//   mayReach(domain) -> true | false | null   whether this app may contact the host for this account, as the dock says
+//                NOW; nothing is shown. null: the page is not in the dock, which is where the question lives.
+//   askReach(domain) -> true | false   THE DOCK ASKS THE PERSON. Called only inside a press of theirs.
+//   myHosts()    -> [{ account, domain }]  the account's own hosts
+//   keep(host, bytes)  stores one prepared block at the account's host `host`
+//   adopt(host, read)  -> { manifest, duration_ms, width, height, bytes, blocks }  has the host keep what was stored, readable at `read`
+//   giveUp(host) forgets what was stored and not adopted
+//   publish(video)     the record: { title, manifest, hosts, duration_ms, width, height, bytes, read }
 import { mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } from "./sharing.mjs";
-import { OPT_IN, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers } from "./words.mjs";
+import { MAX_BLOCK, OPT_IN, PUBLISH, REACH, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers } from "./words.mjs";
 
 /** An element: attributes (`on…`: a listener; `class`), then children (text or elements; null: none). */
 /** Puts `children` in `parent` in place of what it holds; what is null, undefined or false is nothing. */
@@ -39,10 +48,11 @@ const clock = (ms) => {
     return s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 };
 
-/** The place in the page: "" the latest videos; "v/<id>" a video; "sharing" the setting's own screen. */
+/** The place in the page: "" the latest videos; "v/<id>" a video; "sharing" the setting's own screen; "publish". */
 const placeOf = (hash) => {
     const at = hash.replace(/^#\/?/, "");
     if (at === "sharing") return { screen: "sharing" };
+    if (at === "publish") return { screen: "publish" };
     const video = /^v\/([1-9][0-9]{0,19})$/.exec(at);
     return video ? { screen: "video", id: video[1] } : { screen: "latest" };
 };
@@ -97,6 +107,29 @@ export const start = (root, hooks) => {
         );
     };
 
+    /**
+     * The card that stands where a host may not be contacted yet. THE QUESTION IS HOME'S, in its own bar, and it is
+     * put only by the person's press: `askReach` is called in the button's own listener and nowhere else.
+     */
+    const reachCard = (domain, then) => {
+        const said = h("p", { class: "quiet", role: "status", hidden: true });
+        const button = h("button", { class: "primary", onclick: async () => {
+            button.disabled = true;
+            let yes = false;
+            let why = REACH.no;
+            try {
+                yes = await hooks.askReach(domain);
+            } catch (error) {
+                why = error?.reason === "no-dock" ? REACH.no_dock : `${REACH.no} (${error?.message ?? error})`;
+            }
+            if (yes) return then();
+            said.textContent = why;
+            said.hidden = false;
+            button.disabled = false;
+        } }, REACH.allow(domain));
+        return h("section", { class: "card reach" }, h("p", {}, REACH.kept(domain)), h("p", {}, REACH.not_yet), h("div", { class: "actions" }, button), said);
+    };
+
     const video = async (id, mine) => {
         const body = h("main", { class: "watch" }, h("p", { class: "quiet" }, "Reading…"));
         put(root, header(), body);
@@ -112,6 +145,20 @@ export const start = (root, hooks) => {
             put(body, hooks.account ? h("p", { class: "quiet" }, "There is no such video, or it is not yours to watch.") : signInCard());
             return;
         }
+        // WHERE IT IS KEPT, AND WHETHER THIS APP MAY CONTACT THAT HOST. Until the dock says yes the player is not
+        // started: starting it is what contacts the host.
+        let at, may;
+        try {
+            at = await hooks.kept(record);
+            may = at === null ? null : await hooks.mayReach(at.domain);
+        } catch (error) {
+            if (mine()) put(body, h("p", { class: "fault", role: "alert" }, `The video could not be read: ${error?.message ?? error}`));
+            return;
+        }
+        if (!mine()) return;
+        const about = [h("h1", {}, record.title), h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`)];
+        if (at === null) return put(body, h("div", { class: "player" }, tile(record)), about, h("p", { class: "quiet" }, REACH.nowhere));
+        if (may === false) return put(body, h("div", { class: "player" }, tile(record)), about, reachCard(at.domain, draw));
         const where = state();
         const frame = h("div", { class: "player" }, tile(record));
         const line = h("p", { class: "source", "aria-live": "polite", hidden: true });
@@ -119,8 +166,7 @@ export const start = (root, hooks) => {
         const fault = h("p", { class: "fault", role: "alert", hidden: true });
         put(body, 
             frame,
-            h("h1", {}, record.title),
-            h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`),
+            about,
             fault,
             h("section", { class: "cost" }, line, pays),
             sharingCard(where),
@@ -177,12 +223,104 @@ export const start = (root, hooks) => {
         put(root, header(), h("main", { class: "sharing" }, h("h1", {}, SHARING_NAME), body));
     };
 
+    const publish = async (mine) => {
+        const body = h("main", { class: "publish" }, h("h1", {}, PUBLISH.name), h("p", { class: "quiet" }, "Reading…"));
+        put(root, header(), body);
+        if (!hooks.account) return put(body, h("h1", {}, PUBLISH.name), signInCard());
+        let hosts;
+        try {
+            hosts = await hooks.myHosts();
+        } catch (error) {
+            if (mine()) put(body, h("h1", {}, PUBLISH.name), h("p", { class: "fault", role: "alert" }, `Your hosts could not be read: ${error?.message ?? error}`));
+            return;
+        }
+        if (!mine()) return;
+        if (hosts.length === 0) return put(body, h("h1", {}, PUBLISH.name), h("p", { class: "lead" }, PUBLISH.lead), h("p", { class: "card" }, PUBLISH.no_hosts));
+        const files = h("input", { type: "file", multiple: true, id: "files" });
+        const title = h("input", { type: "text", id: "title", maxlength: 200, autocomplete: "off" });
+        const host = h("select", { id: "host" }, hosts.map((one) => h("option", { value: one.account }, `${one.account} (${one.domain})`)));
+        // The level a hurried press lands on is the one already chosen: anyone signed in, each paying for their own watching.
+        const level = (value, text, checked) => h("label", { class: "choice" }, h("input", { type: "radio", name: "read", value, checked }), h("span", {}, text));
+        const pays = h("p", { class: "pays" }, PUBLISH.pays);
+        const levels = h("div", { class: "choices", onchange: () => (pays.textContent = read() === 2 ? PUBLISH.pays : PUBLISH.pays_me) }, level(2, PUBLISH.signed_in, true), level(3, PUBLISH.only_me, false));
+        const read = () => Number(levels.querySelector("input:checked").value);
+        const progress = h("p", { class: "source", role: "status", hidden: true });
+        const fault = h("p", { class: "fault", role: "alert", hidden: true });
+        const reach = h("div", {});
+        const says = (text) => ((progress.textContent = text), (progress.hidden = false));
+        const fails = (text) => ((fault.textContent = text), (fault.hidden = false), (progress.hidden = true));
+        const at = () => hosts.find((one) => one.account === host.value);
+        const go = h("button", { class: "primary", id: "go", onclick: async () => {
+            fault.hidden = true;
+            const chosen = [...files.files];
+            if (chosen.length === 0 || title.value.trim() === "") return fails(PUBLISH.need);
+            const big = chosen.find((file) => file.size > MAX_BLOCK || file.size === 0);
+            if (big) return fails(PUBLISH.too_big(big.name));
+            const to = at().account;
+            const level = read();
+            go.disabled = true;
+            try {
+                let done = 0;
+                says(PUBLISH.storing(done, chosen.length));
+                for (const file of chosen) {
+                    await hooks.keep(to, new Uint8Array(await file.arrayBuffer()));
+                    if (!mine()) return void hooks.giveUp(to);
+                    says(PUBLISH.storing(++done, chosen.length));
+                }
+                says(PUBLISH.adopting);
+                const stored = await hooks.adopt(to, level);
+                says(PUBLISH.publishing);
+                await hooks.publish({ title: title.value.trim(), manifest: stored.manifest, hosts: [to], duration_ms: stored.duration_ms, width: stored.width, height: stored.height, bytes: stored.bytes, read: level });
+                if (mine()) location.hash = "#/";
+            } catch (error) {
+                await Promise.resolve(hooks.giveUp(to)).catch(() => {});
+                if (!mine()) return;
+                fails(PUBLISH.failed(error?.message ?? error));
+                go.disabled = false;
+            }
+        } }, PUBLISH.go);
+        // STORING CONTACTS THE HOST: where the dock has not said yes for it, the button that asks stands in Publish's place.
+        let asked = 0;
+        const gate = async () => {
+            const n = ++asked;
+            go.hidden = true;
+            put(reach);
+            const may = await hooks.mayReach(at().domain).catch(() => false);
+            if (!mine() || n !== asked) return;
+            if (may === false) put(reach, reachCard(at().domain, gate));
+            else go.hidden = false;
+        };
+        host.addEventListener("change", gate);
+        // (What was said of the last press is not said of the next choice.)
+        for (const field of [files, title]) field.addEventListener("input", () => (fault.hidden = true));
+        put(
+            body,
+            h("h1", {}, PUBLISH.name),
+            h("p", { class: "lead" }, PUBLISH.lead),
+            h("label", { class: "field", for: "files" }, PUBLISH.files),
+            files,
+            h("label", { class: "field", for: "title" }, PUBLISH.title),
+            title,
+            h("label", { class: "field", for: "host" }, PUBLISH.host),
+            host,
+            h("p", { class: "field" }, PUBLISH.who),
+            levels,
+            pays,
+            reach,
+            progress,
+            fault,
+            h("div", { class: "actions" }, go),
+        );
+        await gate();
+    };
+
     // The app's own navigation, in the app (the dock's bar holds none of it).
     const header = () =>
         h(
             "nav",
             { class: "top" },
             h("a", { href: "#/", class: "name" }, "PsiTube"),
+            hooks.account ? h("a", { href: "#/publish" }, "Publish") : null,
             hooks.canShare && hooks.account ? h("a", { href: "#/sharing" }, "Sharing") : null,
             // WHO IS SIGNED IN is the dock's to show, in its own bar: inside the dock this page does not say it again.
             hooks.account ? (hooks.framed ? null : h("span", { class: "quiet account" }, hooks.account)) : h("button", { onclick: () => hooks.signIn() }, SIGN_IN),
@@ -194,6 +332,7 @@ export const start = (root, hooks) => {
         stop = null;
         const place = placeOf(location.hash);
         if (place.screen === "sharing") sharing();
+        else if (place.screen === "publish") void publish(mine);
         else if (place.screen === "video") void video(place.id, mine);
         else void latest(mine);
     };

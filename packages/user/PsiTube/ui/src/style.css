@@ -41,7 +41,13 @@ li { margin: 0.35rem 0; }
 nav.top { display: flex; align-items: center; gap: 1rem; padding: 0.6rem 1rem; border-bottom: 1px solid var(--line); }
 nav.top .name { font-weight: 700; text-decoration: none; margin-right: auto; }
 main { padding: 1rem; max-width: 60rem; margin: 0 auto; }
-main.sharing, main.watch { max-width: 44rem; }
+main.sharing, main.watch, main.publish { max-width: 44rem; }
+.field { display: block; font-weight: 600; margin: 1.1rem 0 0.3rem; }
+input[type="text"], select, input[type="file"] { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.55rem 0.7rem; min-height: 2.75rem; width: 100%; }
+.choices { display: flex; flex-direction: column; gap: 0.2rem; }
+.choice { display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; }
+button:disabled { opacity: 0.6; cursor: default; }
+.card.reach .actions { margin: 0.8rem 0 0.3rem; }
 
 button { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.6rem 1rem; min-height: 2.75rem; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }

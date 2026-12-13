@@ -7,6 +7,14 @@
 //   ?gate=1          a node that asks for a sign-in before it answers a guest more
 //   ?instant=1       the player reports a whole video at once (for pictures)
 //   ?unsaved=1       the files cannot be written now
+//   ?reach=no        the dock has not allowed this app to contact the host; a press on the button is answered yes
+//   ?reach=refuse    the same, and the dock answers no
+//   ?reach=nodock    the page is not in the dock
+//   ?kept=0          the video is kept at no host that can be reached
+//   ?hosts=0         the account has no host of its own
+//   ?bad=1           the host does not take the files as one video
+// WHAT THE PAGE DID is written down in `window.mock` for the page's walk: every call of a hook that would contact a
+// host or put a question, in order, with whether a press of the person was live when it was made.
 // THE SETTING IS REAL: common-lib's own `openSettings`, with a seal and a
 // store that are memory of this tab (sessionStorage, so that a reload
 // reads what was "written"), and the cache in localStorage as in the app.
@@ -61,6 +69,13 @@ const play = (video, { sharing, frame }, tell) => {
     return () => clearInterval(timer);
 };
 
+const did = (window.mock = { calls: [], published: [] });
+const note = (what) => did.calls.push({ what, pressed: navigator.userActivation?.isActive === true });
+const reach = params.get("reach") ?? "yes";
+let allowed = reach === "yes";
+const HOSTS = [{ account: "hosta", domain: "files.hosta.example" }, { account: "hostb", domain: "keep.harbour.example" }];
+let stored = [];
+
 export const hooks = {
     account,
     framed: params.get("framed") === "1" || window.parent !== window,
@@ -71,7 +86,33 @@ export const hooks = {
     cache: { read: () => localStorage.getItem(kept("cache")), write: (text) => localStorage.setItem(kept("cache"), text) },
     latest: async () => ({ videos: params.get("gate") === "1" && account === "" ? [] : VIDEOS.filter(mayRead), signIn: params.get("gate") === "1" && account === "" }),
     video: async (id) => VIDEOS.find((video) => video.id === id && mayRead(video) && !(params.get("gate") === "1" && account === "")) ?? null,
-    play,
+    play: (...all) => (note("play"), play(...all)),
+    kept: async () => (params.get("kept") === "0" ? null : HOSTS[0]),
+    mayReach: async () => (reach === "nodock" ? null : allowed),
+    askReach: async (domain) => {
+        note(`ask ${domain}`);
+        if (reach === "refuse") return false;
+        return (allowed = true);
+    },
+    myHosts: async () => (params.get("hosts") === "0" ? [] : HOSTS),
+    keep: async (host, bytes) => {
+        note(`keep ${host}`);
+        stored.push(bytes.length);
+        await new Promise((done) => setTimeout(done, 20));
+    },
+    adopt: async (host, read) => {
+        note(`adopt ${host} ${read}`);
+        if (params.get("bad") === "1") throw new Error("one manifest is adopted with its blocks: 0 were stored");
+        const blocks = stored.length;
+        stored = [];
+        return { manifest: block(9), duration_ms: 60_000, width: 640, height: 360, bytes: "7521747", blocks };
+    },
+    giveUp: async (host) => (note(`give up ${host}`), (stored = [])),
+    publish: async (video) => {
+        note("publish");
+        did.published.push(video);
+        VIDEOS.unshift({ ...video, id: "5", owner: account, thumbnail: "", description: "", published: 2_000_000_100 });
+    },
     signIn: () => {
         params.set("account", "alice");
         location.search = params.toString();

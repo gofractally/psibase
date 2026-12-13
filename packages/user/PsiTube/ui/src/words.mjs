@@ -63,3 +63,42 @@ export const paysForSent = (video, me, host) => {
 
 export const SIGN_IN_TO_BROWSE = "Sign in to keep browsing";
 export const SIGN_IN = "Sign in";
+
+/**
+ * REACHING A HOST (DESIGN.md, 10.2). A video's bytes are at a host; this app
+ * contacts one only after the person said yes to Home, which asks in its
+ * own bar and only after a press. Nothing is asked of the host before.
+ */
+export const REACH = {
+    kept: (domain) => `This video is kept at ${domain}.`,
+    not_yet: "PsiTube has not been allowed to contact that host for your account. Nothing has been asked of it. When you press the button, Home asks you.",
+    allow: (domain) => `Allow PsiTube to contact ${domain}`,
+    // (Home does not say why to the page: the page says what Home's rules are.)
+    no: "Home did not allow it, and nothing was asked of the host. Home asks only about a host that is on your own list of hosts, and does not ask again after you said no; your list and your answers are in Home, under Hosts.",
+    no_dock: "A host is contacted through Home. Open PsiTube in Home to watch.",
+    nowhere: "This video is kept at no host that can be reached now.",
+};
+
+/** The screen that publishes a video already prepared (DESIGN.md, 7.3). */
+export const PUBLISH = {
+    name: "Publish a video",
+    lead: "Choose the files of a video that is already prepared: its manifest, its init and its segments. This browser does not prepare video yet.",
+    files: "The prepared video's files",
+    title: "Title",
+    host: "Keep it at",
+    no_hosts: "You have no host to keep a video at. Choose one in Home, under Hosts.",
+    who: "Who can watch",
+    signed_in: "Anyone signed in",
+    only_me: "Only you, for now",
+    pays: "You pay the host for keeping the video. Each viewer pays the host for what they watch from it.",
+    pays_me: "You pay the host for keeping the video, and for what you watch from it.",
+    go: "Publish",
+    storing: (done, total) => `Stored ${done} of ${total} files at the host`,
+    adopting: "Telling the host to keep them…",
+    publishing: "Publishing…",
+    too_big: (name) => `${name} is larger than 1,040,000 bytes: a prepared video's files are each at most that.`,
+    need: "Choose the files and give the video a title.",
+    failed: (why) => `The video was not published: ${why}`,
+};
+/** The most bytes one block has (`psitube_core::MAX_BLOCK`). */
+export const MAX_BLOCK = 1_040_000;

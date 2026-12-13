@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { serve } from "../mock/serve.mjs";
-import { OPT_IN, SIGN_IN_TO_BROWSE } from "../src/words.mjs";
+import { OPT_IN, PUBLISH, REACH, SIGN_IN_TO_BROWSE } from "../src/words.mjs";
 
 if (!process.env.PLAYWRIGHT_CORE) {
     console.error("usage: PLAYWRIGHT_CORE=<directory of playwright-core> node test/page.mjs [directory for pictures]");
@@ -141,6 +141,102 @@ try {
     await m.open("account=alice&instant=1");
     check((await m.page.evaluate(() => getComputedStyle(document.querySelector(".grid")).gridTemplateColumns.split(" ").length)) === 1 && (await m.fits()), "700 px: one column");
     await m.close();
+
+    // 9. A HOST THIS APP MAY NOT CONTACT YET. The player is not started (starting it contacts the host), nothing
+    //    is asked until the person presses, and the question is put inside that press.
+    const calls = (p) => p.page.evaluate(() => window.mock.calls);
+    const r = await person();
+    await r.open("account=alice&instant=1&reach=no", "#/v/4");
+    await r.page.waitForSelector(".card.reach");
+    check((await calls(r)).length === 0, `not allowed yet: the player was not started and no question was put (${JSON.stringify(await calls(r))})`);
+    check((await r.told()) === null && (await r.page.$("video")) === null, "and no player stands in the page");
+    check((await r.text()).includes(REACH.kept("files.hosta.example")) && (await r.text()).includes(REACH.not_yet), "the page says where the video is kept and that nothing was asked of that host");
+    check(await r.fits(), "390 px wide: nothing runs off the side (host not allowed)");
+    await r.shot("reach-ask-narrow-light");
+    await r.page.click(`button:text-is("${REACH.allow("files.hosta.example")}")`);
+    await line(r);
+    const after = await calls(r);
+    check(after.length === 2 && after[0].what === "ask files.hosta.example" && after[0].pressed === true && after[1].what === "play", `the press put the question, inside the press, and after the yes the player started (${JSON.stringify(after)})`);
+    // The dock says no: still no player, and the page says so.
+    await r.open("account=alice&instant=1&reach=refuse", "#/v/4");
+    await r.page.click(".card.reach button");
+    await r.page.waitForSelector(".card.reach [role=status]:not([hidden])");
+    check((await r.page.innerText(".card.reach [role=status]")) === REACH.no && !(await calls(r)).some((c) => c.what === "play"), "the dock answers no: the page says so and the player is not started");
+    await r.shot("reach-no-narrow-light");
+    // Not in the dock: there is nobody to ask; the player is tried (and the plugin's own refusal is what would be read).
+    await r.open("account=alice&instant=1&reach=nodock", "#/v/4");
+    await line(r);
+    check((await r.page.$(".card.reach")) === null && (await calls(r)).map((c) => c.what).join() === "play", "standing alone, no question is offered");
+    await r.open("account=alice&instant=1&kept=0", "#/v/4");
+    await r.page.waitForFunction((text) => document.querySelector("main").innerText.includes(text), REACH.nowhere);
+    check((await calls(r)).length === 0, "a video kept at no host that can be reached: said, and nothing started");
+
+    // 10. PUBLISHING A PREPARED VIDEO: each file stored at the account's own host, adopted at the level chosen, then the record.
+    const three = [1, 2, 3].map((n) => ({ name: `block-${n}`, mimeType: "application/octet-stream", buffer: Buffer.alloc(1000 * n, n) }));
+    await r.open("account=alice", "#/publish");
+    await r.page.waitForSelector("#go:not([hidden])");
+    check((await r.page.$eval("input[name=read]:checked", (e) => e.value)) === "2" && (await r.page.innerText(".pays")) === PUBLISH.pays, "the level already chosen is anyone signed in, and who pays is said");
+    await r.page.click("#go");
+    check((await r.page.innerText(".fault")) === PUBLISH.need && (await calls(r)).length === 0, "no files or no title: said, and nothing is stored");
+    await r.page.setInputFiles("#files", three);
+    await r.page.fill("#title", "  First light  ");
+    check(await r.fits(), "390 px wide: nothing runs off the side (publish)");
+    await r.shot("publish-narrow-light");
+    await r.page.click("#go");
+    await r.page.waitForFunction(() => window.mock.published.length === 1);
+    const did = (await calls(r)).map((c) => c.what);
+    check(did.join() === "keep hosta,keep hosta,keep hosta,adopt hosta 2,publish", `three files stored, then adopted, then published, in that order (${did})`);
+    const record = await r.page.evaluate(() => window.mock.published[0]);
+    check(record.title === "First light" && record.read === 2 && record.hosts.join() === "hosta" && record.duration_ms === 60000 && record.width === 640 && record.manifest.length === 72, `the record says what the host adopted (${JSON.stringify(record)})`);
+    await r.page.waitForSelector("main.latest .grid");
+    check((await r.text()).includes("First light"), "and the page goes to the videos, where it is");
+    // Only me, at the other host; a file too large; a host that does not take them.
+    // (Another address, so that the page is loaded anew and what the hooks wrote down starts empty.)
+    await r.open("account=alice&again=1", "#/publish");
+    await r.page.waitForSelector("#go:not([hidden])");
+    await r.page.setInputFiles("#files", [...three, { name: "huge", mimeType: "application/octet-stream", buffer: Buffer.alloc(1_040_001) }]);
+    await r.page.fill("#title", "Mine");
+    await r.page.click("#go");
+    check((await r.page.innerText(".fault")) === PUBLISH.too_big("huge") && (await calls(r)).length === 0, "a file over a block's bound: said by name, and nothing is stored");
+    await r.page.setInputFiles("#files", three);
+    await r.page.selectOption("#host", "hostb");
+    await r.page.check("input[name=read][value='3']");
+    check((await r.page.innerText(".pays")) === PUBLISH.pays_me, "only you: who pays is said for that");
+    await r.page.click("#go");
+    await r.page.waitForFunction(() => window.mock.published.length === 1);
+    check((await calls(r)).map((c) => c.what).slice(-2).join() === "adopt hostb 3,publish" && (await r.page.evaluate(() => window.mock.published[0].read)) === 3, "the host and the level chosen are the ones used");
+    await r.open("account=alice&bad=1", "#/publish");
+    await r.page.waitForSelector("#go:not([hidden])");
+    await r.page.setInputFiles("#files", three);
+    await r.page.fill("#title", "Not one video");
+    await r.page.click("#go");
+    await r.page.waitForSelector(".fault:not([hidden])");
+    const failed = (await calls(r)).map((c) => c.what);
+    check((await r.page.innerText(".fault")).startsWith("The video was not published: one manifest") && failed.at(-1) === "give up hosta" && !failed.includes("publish"), `the host does not take them: said, what was stored is given up, and no record is published (${failed})`);
+    check(!(await r.page.$eval("#go", (e) => e.disabled)), "and Publish can be pressed again");
+    await r.shot("publish-failed-narrow-light");
+    // The host may not be contacted yet: the asking button stands in Publish's place, and nothing is stored before the yes.
+    await r.open("account=alice&reach=no", "#/publish");
+    await r.page.waitForSelector(".card.reach");
+    check(!(await r.page.isVisible("#go")) && (await calls(r)).length === 0, "host not allowed: there is no Publish button to press, and nothing was asked");
+    await r.shot("publish-reach-narrow-light");
+    await r.page.click(".card.reach button");
+    await r.page.waitForSelector("#go:not([hidden])");
+    check((await calls(r)).length === 1 && (await calls(r))[0].pressed === true && (await r.page.$(".card.reach")) === null, "after the person's yes Publish is there");
+    await r.open("account=alice&hosts=0", "#/publish");
+    await r.page.waitForFunction((text) => document.querySelector("main").innerText.includes(text), PUBLISH.no_hosts);
+    check((await r.page.$("#go")) === null, "no host of one's own: said, and no form");
+    await r.open("", "#/publish");
+    check((await r.text()).includes(SIGN_IN_TO_BROWSE) && (await r.page.$("#go")) === null && (await r.page.$('nav a[href="#/publish"]')) === null, "nobody signed in: no form and no link to it");
+    await r.close();
+    const pw = await person({ width: 1100, height: 800, scheme: "dark" });
+    await pw.open("account=alice", "#/publish");
+    await pw.page.waitForSelector("#go:not([hidden])");
+    await pw.shot("publish-wide-dark");
+    await pw.open("account=alice&instant=1&reach=no", "#/v/4");
+    await pw.page.waitForSelector(".card.reach");
+    await pw.shot("reach-ask-wide-dark");
+    await pw.close();
 
     check(outside.length === 0, `no address but 127.0.0.1 was asked for (${outside.length})`);
 } catch (error) {

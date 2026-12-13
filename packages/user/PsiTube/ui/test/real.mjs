@@ -159,6 +159,7 @@ const person = async (name, { lies = new Set(), firstPass = null, unchecked = fa
         if (process.env.TALK) console.log(`     ${name} plugin.${method}(${JSON.stringify(args).slice(0, 120)})`);
         if (method === "latest") return { videos: [record], next: 0 };
         if (method === "video") return args.id === 7 ? record : null;
+        if (method === "where_kept") return args.video === 7 ? [{ account: "hosta", domain: root.split(":")[0] }] : [];
         if (method === "play") return { playlist: manifest.playlist(args.origin), host: "hosta", domain: root.split(":")[0], segments: total, bytes: record.bytes };
         if (method === "block") {
             const cid = named.get(args.cid);

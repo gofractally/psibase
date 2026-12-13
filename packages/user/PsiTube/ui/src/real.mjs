@@ -45,6 +45,20 @@ export const realHooks = async () => {
             const video = await plugin.call("video", { id: Number(id) });
             return video ? shown(video) : null;
         },
+        // (The first of the record's hosts that is registered with a domain: the one `play` opens.)
+        kept: async (video) => (await plugin.call("where_kept", { video: Number(video.id) }))[0] ?? null,
+        // THE DOCK'S ANSWER, and the dock's question. Standing alone there is no dock to say or ask: null, and the
+        // plugin's own refusal is what the person then reads.
+        mayReach: async (domain) => {
+            if (dock.framed !== true) return null;
+            return dock.hosts.allow(domain, { ask: false });
+        },
+        askReach: (domain) => dock.hosts.allow(domain, { ask: true }),
+        myHosts: () => plugin.call("my_hosts", {}),
+        keep: async (host, bytes) => void (await plugin.call("upload_block", { host, bytes: toHex(bytes) })),
+        adopt: (host, read) => plugin.call("upload_adopt", { host, read }),
+        giveUp: (host) => plugin.call("upload_cancel", { host }),
+        publish: (video) => plugin.call("publish", { video: { thumbnail: "", description: "", ...video } }),
         play: player(plugin),
         signIn: () => account.signIn(),
     };
