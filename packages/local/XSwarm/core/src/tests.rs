@@ -123,3 +123,27 @@ fn the_handshake_is_the_standards() {
         assert_eq!(handshake_key(headers(bad)), None);
     }
 }
+
+/// THE FAULTS THIS CATCHES: a socket closed while it still announces on time (silence counted from one
+/// interval, or from none); a silent socket never closed; a room that takes a peer past its bound, or
+/// refuses the one that fills it.
+#[test]
+fn silence_is_two_intervals_and_a_room_is_full_at_its_bound() {
+    let heard = 1_000_000;
+    let two = 2 * INTERVAL_S as u64 * 1000;
+    assert!(!silent(heard, heard));
+    assert!(!silent(heard, heard + INTERVAL_S as u64 * 1000 + 5_000), "an announce a little late is not silence");
+    assert!(!silent(heard, heard + two), "at two intervals to the millisecond: not yet");
+    assert!(silent(heard, heard + two + 1));
+    assert!(!silent(heard, heard - 5_000), "a clock that went back makes nobody silent");
+    // The same edge, as the index is asked: heard strictly before `silent_before` is silent.
+    assert_eq!(silent_before(heard + two + 1), Some(heard + 1));
+    assert_eq!(silent_before(two - 1), None, "nobody can be silent yet");
+    for (at, now) in [(heard, heard + two), (heard, heard + two + 1), (heard + 7, heard + two + 7), (0, two + 1)] {
+        assert_eq!(silent(at, now), silent_before(now).is_some_and(|edge| at < edge), "the two say the same at {at}, {now}");
+    }
+    assert!(room_takes(0) && room_takes(MAX_PEERS - 1), "the peer that fills the room is taken");
+    assert!(!room_takes(MAX_PEERS) && !room_takes(MAX_PEERS + 1) && !room_takes(u32::MAX));
+    assert_eq!((MAX_PEERS, SILENT_MS), (2000, 120_000));
+}
+

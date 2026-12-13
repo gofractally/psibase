@@ -23,6 +23,9 @@
 //     `x-files.<name>:443` is this node (a resolver rule), nothing else.
 //   - SharedWorker is hidden, so that the supervisor's host runs in its frame and its requests to the host are
 //     seen by this program (that is how "nothing was sent before Home's yes" is checked).
+//   - THE NODE'S /common/common-lib.js is this branch's, put on the scratch node by hand (notes/common-api.sh in the
+//     scratch folder): the page loads the node's library, and `dock.hosts` exists only on the Hosts branch, so
+//     head's CommonApi cannot have it yet. THIS STAND-IN GOES AWAY WHEN HOSTS IS ON HEAD.
 //   - THE KEY ROOTS are published by the person's press in Home's account panel ("Publish my older key roots"). On
 //     the branch where they ride the first transaction (claude/app-keys) that press is gone; it is not in this tree.
 import { execFileSync } from "node:child_process";

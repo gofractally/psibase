@@ -507,11 +507,9 @@ impl ApiHandler for PsiTube {
         }
         let added: u64 = adopt.iter().map(|id| sizes[id]).sum();
         let at = own_host(&host).await?;
-        // (A root order needs the root as it is now: a store of this call's own.)
+        // (A root order needs the root as it is now: a store of this call's own. THAT THE NODE AT THE DOMAIN IS THIS
+        // HOST was checked when each block was stored, `session_as`: there is no draft at a host that failed it.)
         let mut store = Store::open(&at.domain, Outside).await?;
-        if store.host != at.account {
-            return Err(Error::of(xfiles_client::store::kind::NOT_VERIFIED, format!("the node at {} is {}, not {}", at.domain, store.host, at.account)));
-        }
         // What the account said it keeps there before this video (its last root order; none: nothing).
         let before = store.root().await?;
         let (had_bytes, had_files) = if before.ack.is_empty() {

@@ -22,10 +22,14 @@
 //! session) and the ids of passes already used, kept until they end.
 //! NO TIMER: old rows are cleared when a request comes.
 //!
-//! NOT BUILT: counting a socket's work to the account's usage at this
-//! node (the pass names who is charged); closing a socket that went
-//! silent (a closed connection is told to us by the node; a silent one
-//! lives until its hour is over).
+//! THE SILENT AND THE FULL ROOM: a socket that said nothing for two
+//! announce intervals is closed and leaves its rooms, when somebody else
+//! speaks or arrives (a few a request). A room keeps at most 2,000 peers:
+//! a new one is not taken into a full room (it plays from the host), one
+//! that is in keeps its place.
+//!
+//! NOT BUILT: counting a socket's work to the account's usage (the pass
+//! names who is charged; DESIGN.md 4.1.1, awaiting a ruling).
 #![allow(non_snake_case)]
 
 #[psibase::service_tables]
@@ -60,6 +64,11 @@ pub mod tables {
         pub fn by_account(&self) -> (AccountNumber, i32) {
             (self.account, self.socket)
         }
+        /// When it last said anything (`units_ms`: its opening, until it speaks): the silent are found oldest first.
+        #[secondary_key(2)]
+        pub fn by_heard(&self) -> (u64, i32) {
+            (self.units_ms, self.socket)
+        }
     }
 
     /// A peer in a room of a video.
@@ -76,6 +85,20 @@ pub mod tables {
         #[primary_key]
         pub fn pk(&self) -> (Checksum256, Checksum256) {
             (self.room.clone(), self.peer.clone())
+        }
+    }
+
+    /// How many peers a room holds (the rows of `PeerTable` under it): kept, so that nothing is counted to know it.
+    #[table(name = "RoomTable", index = 3, db = "Session")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Room {
+        pub room: Checksum256,
+        pub peers: u32,
+    }
+    impl Room {
+        #[primary_key]
+        pub fn pk(&self) -> Checksum256 {
+            self.room.clone()
         }
     }
 
@@ -174,6 +197,49 @@ pub mod service {
     const ZERO: [u8; 32] = [0; 32];
     const FULL: [u8; 32] = [0xff; 32];
 
+    /// How many peers `room` holds.
+    fn room_count(room: &Checksum256) -> u32 {
+        RoomTable::new().get_index_pk().get(room).map_or(0, |row| row.peers)
+    }
+
+    /// One peer fewer in `room`; an empty room has no row.
+    fn room_less(room: &Checksum256) {
+        let rooms = RoomTable::new();
+        match room_count(room) {
+            0 | 1 => rooms.erase(room),
+            peers => rooms.put(&Room { room: room.clone(), peers: peers - 1 }).unwrap(),
+        }
+    }
+
+    /// `row`'s socket leaves every room it is in, and is no socket of this service any more. INSIDE A TRANSACTION.
+    fn leave(row: &Viewer) {
+        let peers = PeerTable::new();
+        for name in &row.rooms {
+            let room = room_of(&row.video, name);
+            let key = (room.clone(), peer_of(&row.peer));
+            // (Only its own place: a peer id another socket of the room holds now is that socket's.)
+            if peers.get_index_pk().get(&key).is_some_and(|peer| peer.socket == row.socket) {
+                peers.erase(&key);
+                room_less(&room);
+            }
+        }
+        SocketTable::new().erase(&row.socket);
+    }
+
+    /// THE SILENT GO WHEN SOMEBODY ELSE SPEAKS OR ARRIVES (there is no timer): the sockets heard longest ago, a
+    /// few a request, leave their rooms here; the caller closes them after its transaction. Never `but`.
+    /// INSIDE A TRANSACTION.
+    fn sweep(now: u64, but: i32) -> Vec<i32> {
+        let Some(edge) = core::silent_before(now) else {
+            return Vec::new();
+        };
+        let silent: Vec<Viewer> = SocketTable::new().get_index_by_heard().range((0, i32::MIN)..(edge, i32::MIN)).filter(|row| row.socket != but).take(core::SWEEP).collect();
+        for row in &silent {
+            leave(row);
+        }
+        silent.into_iter().map(|row| row.socket).collect()
+    }
+
     #[action]
     fn serveSys(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
         if request.path() != "/v1/socket" {
@@ -201,7 +267,9 @@ pub mod service {
         let id: Checksum256 = wire::sha256(&pass.id).into();
         // 0: admitted; 1: the pass was used; 2: the account holds its sockets already.
         let mut verdict = 0u8;
+        let mut gone: Vec<i32> = Vec::new();
         subjective_tx! {
+            gone = sweep(now, socket);
             let used = UsedTable::new();
             let ended: Vec<Used> = used.get_index_by_end().range((0, ZERO.into())..(now, ZERO.into())).take(FORGET).collect();
             for old in ended {
@@ -216,6 +284,9 @@ pub mod service {
                 used.put(&Used { id: id.clone(), expires_ms: wire::swarm_pass_forget_ms(&pass) }).unwrap();
                 0
             };
+        }
+        for silent in gone {
+            XHttp::call().asyncClose(silent);
         }
         match verdict {
             0 => {}
@@ -264,10 +335,12 @@ pub mod service {
         let mut out: Vec<(i32, String)> = Vec::new();
         let mut known = false;
         let mut end = false;
+        let mut gone: Vec<i32> = Vec::new();
         subjective_tx! {
             out.clear();
             known = false;
             end = false;
+            gone = sweep(now, socket);
             let sockets = SocketTable::new();
             if let Some(mut row) = sockets.get_index_pk().get(&socket) {
                 known = true;
@@ -297,6 +370,14 @@ pub mod service {
                                         if !joined {
                                             row.rooms.push(info_hash.clone());
                                         }
+                                        // A NEW PEER IS TAKEN ONLY INTO A ROOM THAT HAS ROOM (the silent went first, above); one
+                                        // that is in it already keeps its place.
+                                        let held = peers.get_index_pk().get(&(room.clone(), me.clone())).is_some();
+                                        let count = room_count(&room);
+                                        if held || core::room_takes(count) {
+                                        if !held {
+                                            RoomTable::new().put(&Room { room: room.clone(), peers: count + 1 }).unwrap();
+                                        }
                                         peers.put(&PeerRow { room: room.clone(), peer: me.clone(), socket }).unwrap();
                                         let others: Vec<PeerRow> = peers
                                             .get_index_pk()
@@ -305,9 +386,11 @@ pub mod service {
                                             .take(core::MAX_LOOKED)
                                             .collect();
                                         row.turn += 1;
-                                        out.push((socket, core::announced(info_hash, others.len() + 1)));
+                                        // (The count is the room's own, kept as peers come and go; not how many were looked at.)
+                                        out.push((socket, core::announced(info_hash, room_count(&room) as usize)));
                                         for (offer, to) in offers.iter().zip(core::handed(offers.len(), others.len(), row.turn)) {
                                             out.push((others[to].socket, core::offer_for(info_hash, peer_id, offer)));
+                                        }
                                         }
                                     }
                                 }
@@ -318,7 +401,10 @@ pub mod service {
                                     }
                                 }
                                 core::Said::Stopped { info_hash, .. } => {
-                                    peers.erase(&(room, me));
+                                    if peers.get_index_pk().get(&(room.clone(), me.clone())).is_some_and(|peer| peer.socket == socket) {
+                                        peers.erase(&(room.clone(), me));
+                                        room_less(&room);
+                                    }
                                     row.rooms.retain(|name| name != info_hash);
                                 }
                             }
@@ -327,6 +413,9 @@ pub mod service {
                     sockets.put(&row).unwrap();
                 }
             }
+        }
+        for silent in gone {
+            XHttp::call().asyncClose(silent);
         }
         check(known, "Not a socket of this service");
         if end {
@@ -343,17 +432,8 @@ pub mod service {
     fn close(socket: i32) {
         check(get_sender() == XHttp::SERVICE, "Wrong sender");
         subjective_tx! {
-            let sockets = SocketTable::new();
-            if let Some(row) = sockets.get_index_pk().get(&socket) {
-                let peers = PeerTable::new();
-                for name in &row.rooms {
-                    let key = (room_of(&row.video, name), peer_of(&row.peer));
-                    // (Only its own place: a peer id another socket of the room holds now is that socket's.)
-                    if peers.get_index_pk().get(&key).is_some_and(|peer| peer.socket == socket) {
-                        peers.erase(&key);
-                    }
-                }
-                sockets.erase(&socket);
+            if let Some(row) = SocketTable::new().get_index_pk().get(&socket) {
+                leave(&row);
             }
         }
     }

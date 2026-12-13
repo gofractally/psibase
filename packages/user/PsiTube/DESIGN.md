@@ -670,8 +670,14 @@ what the list left open:
   and a node does nothing without its vault key, so on a locked node the
   tracker is unreachable (as the host's door answers `locked` and gives
   no pass). The page then plays from the host and says so.
-- NOT BUILT: the charge to the viewer's usage at the node; the cap of
-  2,000 peers a swarm; closing a socket that went silent before its hour.
+- THE SILENT AND THE FULL ROOM (BUILT): a socket that said nothing for
+  two announce intervals (120 s) is closed and leaves its rooms when
+  somebody else speaks or arrives (there is no timer; at most 8 a
+  request, the longest silent first). A room keeps at most 2,000 peers:
+  a new peer is not taken into a full room (its page plays from the
+  host); one that is in keeps its place. The count an announce is
+  answered with is the room's own kept count.
+- NOT CHARGED (4.1.1).
 - A NEW PASS WHEN THE SOCKET CLOSES (BUILT, `ui/src/player.mjs`; shown,
   10). The library tells nobody that its tracker socket closed and only
   tries the SAME address again, whose pass is used by then; and it reads
@@ -770,7 +776,7 @@ costs one segment's download and is caught the same way. A ban for the
 rest of the play would need the page to remember the peer id (random, so
 a liar can change it by reloading): NOT BUILT, and of limited worth.
 
-### 4.1.1 Charging the tracker's work (DESIGN ONLY, NOT BUILT: for a ruling before anything is built)
+### 4.1.1 Charging the tracker's work (RULED: not charged for now; the intended end is written here)
 
 THE RULE IT FOLLOWS: whoever is signed in pays for what they do. A socket
 at the tracker exists only for a signed-in account (no pass, no socket;
@@ -789,9 +795,13 @@ hour, in practice one announce a minute and a few answers.
 
 WHO IS PAID: the operator of the node that runs the tracker.
 
-WHERE IT IS WRITTEN DOWN is the open point, because the tracker has no
-ledger of its own and must not grow one (a second place where an account
-owes a node). Two ways, A recommended:
+RULED 2026-12-13 (the coordinator): B FOR NOW. ONE NETWORK TRACKER at
+`x-swarm.<root>`, FREE UNDER ITS BOUNDS (a pass is required; a host
+gives 12 a minute; 4 sockets an account; the rate; the room's 2,000
+peers; the silent closed). NO CHARGING IS BUILT, and the site's content
+policy is not widened to other hosts' domains.
+
+A IS THE INTENDED END, and waits:
 
 A. THE SWARM OF A VIDEO IS AT ITS HOST. The page asks the tracker on the
    node of the host that signed the pass (`wss://x-swarm.<the host's
@@ -799,31 +809,22 @@ A. THE SWARM OF A VIDEO IS AT ITS HOST. The page asks the tracker on the
    tracker admits only passes signed by ITS OWN node's host. The
    tracker's requests are added to the account's usage row at that host
    (`requests`, the row its reads and passes are already counted in),
-   priced as any request there, refused when the allowance is used up
-   (the socket is closed with a cause word; the page plays from the
-   host, which will ask the person to fund it as for a read). ONE PAYEE,
-   ONE BILL, NO NEW RELATIONSHIP: the viewer already pays that host for
-   what they watch. It needs: (1) in XFiles, one action another
-   node-local service may call, `count(account, app, requests)`, taken
-   from `x-swarm` only (the Hosts builder's area: an ask, 8); (2) the
-   tracker refusing a pass whose `host` is not this node's; (3) the
-   page's tracker address from the host's domain instead of the
-   network's root, WHICH THE SITE'S CONTENT POLICY MUST ALLOW (today it
-   names `x-swarm.<root>` alone; a host of another domain means a policy
-   that names each host, or `wss:` at large: a decision, and hard to
-   take back once pages depend on it).
-B. THE NETWORK'S ONE TRACKER (as built: `x-swarm.<root>`), charged at
-   the node that runs it "as any request of a signed-in account at that
-   node". That charge is the platform's subjective billing of a node's
-   requests, which is NOT BUILT (P5); and the socket carries no session
-   of that node, only the host's pass, so the node would be charging an
-   account that has no deposit with it on the word of another host.
-   Until that billing exists the tracker would stay free under its
-   bounds.
-
-UNTIL RULED: nothing is charged; the bounds of 4.1 are the only limit.
-The count itself (requests per socket) is cheap to keep either way and
-is the same number under A and B.
+   priced as any request there, refused when the allowance is used up.
+   ONE PAYEE, ONE BILL, NO NEW RELATIONSHIP: the viewer already pays
+   that host for what they watch. It needs an action in XFiles that
+   `x-swarm` alone may call (`count(account, app, requests)`), the
+   tracker refusing a pass that is not its node's host's, and the
+   page's tracker address taken from the host's domain.
+   WHY IT WAITS: that last step means the site's content policy names
+   `x-swarm` at hosts' domains instead of the network's root alone, a
+   widening that is hard to take back once pages depend on it; and
+   whether a viewer reaches a host that is not their own at all is the
+   owner's pending decision (10.2). A is decided with it.
+B. (as built) the network's one tracker. Charging it "as any request of a
+   signed-in account at that node" would need the platform's subjective
+   billing of a node's requests (not built, P5), for a socket that has
+   no session at that node, only another host's pass. So it is free
+   under its bounds.
 
 ### 4.2 Signalling and the limit across networks
 
@@ -1395,14 +1396,14 @@ header too):
   scratch node.
 - SharedWorker is hidden, so that the supervisor's requests to the host
   are seen (that is how "nothing sent before the yes" is known).
-- THE NODE'S `/common/common-lib.js` IS THE TREE'S, PUT THERE BY HAND.
-  PsiTube's page bundles no library: it loads the node's. The landing
-  package set's CommonApi carries a common-lib built before `dock.hosts`
-  existed, and with it the page cannot ask Home at all (found by this
-  walk: the button answered "Home did not allow it"). The walk's node has
-  the landing CommonApi.psi with the three library files built from this
-  tree (`notes/common-api.sh`). ON ANY NODE WHOSE CommonApi IS OLDER THAN
-  `dock.hosts`, PSITUBE CANNOT REACH A HOST.
+- THE NODE'S `/common/common-lib.js` IS THIS BRANCH'S, PUT THERE BY HAND.
+  PsiTube's page bundles no library: it loads the node's. `dock.hosts`
+  (how a page asks Home about a host) exists only on the Hosts branch,
+  which this branch has merged; head's CommonApi cannot have it until
+  Hosts lands, and with head's the page cannot ask Home at all. So the
+  walk's node has the landing CommonApi.psi with the three library
+  files built from this tree (`notes/common-api.sh`). THIS STAND-IN GOES
+  AWAY WHEN HOSTS IS ON HEAD.
 - Both browsers are on one machine: WebRTC over loopback, no NAT, no
   STUN. Chromium only. 1280 and 600 px wide, light and dark.
 

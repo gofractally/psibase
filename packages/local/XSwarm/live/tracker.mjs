@@ -215,5 +215,31 @@ check((await open(`?pass=${kept}`)).status === 403, `a pass the host gave ${Math
 const fresh = await open(`?pass=${pass({ video: "v1", account: erin })}`);
 check(fresh.status === 101, "and a new one for the same account and video: admitted");
 
+// 9. A SOCKET THAT GOES SILENT (nothing said for two announce intervals, 120 s) is closed and leaves its room when
+//    somebody else arrives or speaks; one that announced in time stays. (Passes of the played host: any account.)
+const hush = (peer_id, offers = []) => announce(peer_id, offers, { info_hash: "HUSH" });
+const quiet = await open(`?pass=${signed({ video: "v2", account: "quiet" })}`);
+const keeps = await open(`?pass=${signed({ video: "v2", account: "keeps" })}`);
+const mute = await open(`?pass=${signed({ video: "v2", account: "mute" })}`); // admitted, and never says a word
+quiet.say(hush("Q"));
+await until("Q's announce answered", () => quiet.got.length === 1);
+const quietAt = Date.now();
+keeps.say(hush("K"));
+await until("K's announce answered", () => keeps.got.length === 1);
+check(keeps.got[0]?.incomplete === 2, "two in the room: the one that will go silent and the one that will not");
+await sleep(70000);
+keeps.say(hush("K"));
+await until("K's second announce answered", () => keeps.got.length === 2);
+check(keeps.got[1]?.incomplete === 2 && !quiet.closed && !mute.closed, `70 s of silence is not silence yet: both are in the room (${keeps.got[1]?.incomplete}) and no socket was closed`);
+await sleep(Math.max(0, quietAt + 125000 - Date.now()));
+const late = await open(`?pass=${signed({ video: "v2", account: "late" })}`);
+late.say(hush("L", ["o9"]));
+await until("L's announce answered", () => late.got.length === 1);
+await until("the silent sockets closed", () => quiet.closed && mute.closed, 8000);
+check(quiet.closed && mute.closed, `after ${Math.round((Date.now() - quietAt) / 1000)} s with nothing said, when somebody else arrived: the silent socket and the one that never spoke were closed (${quiet.closed}, ${mute.closed})`);
+check(late.got[0]?.incomplete === 2, `and the silent one left its room: the newcomer was told two, itself and the one that kept announcing (${late.got[0]?.incomplete})`);
+await until("L's offer at K", () => keeps.got.some((m) => m.offer_id === "o9"), 3000);
+check(keeps.got.some((m) => m.offer_id === "o9") && !quiet.got.some((m) => m.offer_id === "o9") && !keeps.closed, "the newcomer's offer went to the one that kept announcing, which was not closed, and not to the silent one");
+
 console.log(bad ? `\n${bad} failed` : "\nall passed");
 process.exit(bad ? 1 : 0);

@@ -34,6 +34,28 @@ pub const SOCKET_LIFE_MS: u64 = 3_600_000;
 pub const BURST: u32 = 20;
 pub const PER_SECOND: u32 = 2;
 
+/// A socket that said nothing for this long is SILENT (two announce intervals): it is closed and leaves its rooms.
+pub const SILENT_MS: u64 = 2 * INTERVAL_S as u64 * 1000;
+/// How many silent sockets one request closes (there is no timer: they go when somebody else speaks or arrives).
+pub const SWEEP: usize = 8;
+/// The most peers one room keeps.
+pub const MAX_PEERS: u32 = 2000;
+
+/// Whether a socket last heard at `heard_ms` is silent at `now_ms`. A clock that went back makes nobody silent.
+pub fn silent(heard_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(heard_ms) > SILENT_MS
+}
+
+/// The newest time a socket can have been heard at and be silent at `now_ms`; None: nobody can be yet.
+pub fn silent_before(now_ms: u64) -> Option<u64> {
+    now_ms.checked_sub(SILENT_MS)
+}
+
+/// Whether a room that holds `peers` takes one more. (The silent are dropped before this is asked.)
+pub fn room_takes(peers: u32) -> bool {
+    peers < MAX_PEERS
+}
+
 /// One offer of an announce.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
