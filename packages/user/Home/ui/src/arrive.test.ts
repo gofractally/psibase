@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, shownPath, signInFirst, waitsForStore } from "./arrive";
+import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -229,5 +229,25 @@ describe("no app is framed from this device's copy of the list", () => {
     it("the dock's own two wait for nothing", () => {
         expect(waitsForStore("appstore", false)).toBe(false);
         expect(waitsForStore("supervisor", false)).toBe(false);
+    });
+});
+
+describe("an approval that was refused because the app is not installed", () => {
+    const installed = new Set(["shop", "tokens"]);
+    const now = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => app === "shop", mayShow: (app: string) => mayFrame({ app, inDock: installed.has(app) }) };
+    it("is said to the person when that is the one reason", () => {
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, now)).toBe(true);
+    });
+    it("is not said where the page is put up, or where it was refused for another reason", () => {
+        expect(refusedForNotInstalled({ app: "tokens", askerApp: "shop" }, now)).toBe(false);
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, asking: true })).toBe(false);
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, active: "forum" })).toBe(false);
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, loaded: () => false })).toBe(false);
+    });
+    it("in the dock's own words, accounts first, with no listing name passing for an account", () => {
+        const words = refusedWords({ app: "tokens", name: "Wallet", asker: { app: "shop", name: "Corner Shop" } });
+        expect(words.said).toBe('@shop ("Corner Shop") asked @tokens ("Wallet") for something that needs your answer.');
+        expect(words.then).toBe("@tokens is not one of your apps, so it was not asked and nothing was done.");
+        expect(refusedWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "" } }).said).toBe("@shop asked @evil for something that needs your answer.");
     });
 });

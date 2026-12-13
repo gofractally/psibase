@@ -382,6 +382,23 @@ try {
         hold(d.asking === null && !(await visible(page.locator("#ask"))), `for ${other}, which the store lists and the account has NOT installed: no approval page is put up`, d.asking);
         hold(approvals(other).length === 0 && framesOf(other).length === 0 && askedOf(other).length === before, `no frame of ${other} and nothing asked of its host`, { frames: framesOf(other).map((f) => f.url()), asked: askedOf(other).slice(before, before + 3) });
         hold(!(other in ((await entered()) ?? {})), `${other} is still entered as nobody on this device`);
+        // THE PERSON IS TOLD, in the dock's own bar over the app that asked.
+        said = (await page.locator("#bar").innerText().catch(() => "")).replace(/\s+/g, " ");
+        hold((await visible(page.locator("#bar"))) && said.startsWith(`@${APP}`) && said.includes(`asked @${other}`) && said.includes(`@${other} is not one of your apps`), "the dock says so: who asked and whose answer was needed, by their accounts, and that nothing was done", said);
+        await page.locator('#bar [data-do="refused-ok"]').click();
+        await sleep(300);
+        hold(!(await visible(page.locator("#bar"))) && (await page.evaluate(() => window.__home.refused)) === null, "OK: the note is gone");
+        await present(other, "walkother2");
+        await until(async () => ((await page.evaluate(() => window.__home.refused)) ? true : undefined), 8000);
+        await page.locator(`#bar [data-open="appstore"]`).click();
+        d = await until(async () => {
+            const now = await dock();
+            return now.active === "appstore" && now.at === `/@appstore/app/${other}` ? now : undefined;
+        });
+        hold(!!d && d.carried === null && (await page.evaluate(() => window.__home.refused)) === null, `"See it in the App Store": the store's page of ${other} (the person's own press: no place is kept), and the note is gone`, await dock());
+        await sleep(1000);
+        hold(framesOf(other).length === 0 && askedOf(other).length === before, `still no frame of ${other} and nothing asked of its host`);
+        hold(await toFront(APP), `${APP} is in front again`, await dock());
         await framesOf(APP)[0].evaluate(() => window.parent.postMessage({ type: "CLIENT_PLUGIN_REQUEST", channel: "walk", action: "close" }, "*"));
 
         // ---- Back / Forward to an address that names an app that is not installed ----
