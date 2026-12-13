@@ -121,6 +121,32 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
         .finally(() => learning.delete(account));
 };
 
+/**
+ * THE ACCOUNT'S KEY ROOTS ARE PUBLISHED BY THE PLATFORM (host/publish-roots.ts), from here: the frame of any page of
+ * a signed-in account, once the page has had its first moments. Once a frame for an account; where this device
+ * already saw the account's row hold its vault's roots, one read of this origin's storage and nothing else (no
+ * module, no vault's frame, no request). Nobody is asked and nothing is shown; what fails is tried by the next page.
+ */
+const ROOTS_AFTER_MS = 1500;
+const rootsAsked = new Set<string>();
+const roots = (account: string, token: () => Promise<string | undefined>) => {
+    if (rootsAsked.has(account)) return;
+    rootsAsked.add(account);
+    window.setTimeout(() => {
+        void (async () => {
+            const chain = await chainId;
+            try {
+                if (window.localStorage.getItem(`psibase-key-roots:${chain}:${account}`) === "same") return;
+            } catch {
+                // (Storage that cannot be read: asked as on a new device.)
+            }
+            const [{ ensureRoots }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
+            const outcome = await ensureRoots(account, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
+            console.debug(`client host: key roots of ${account}: ${outcome}`);
+        })().catch((e) => console.debug(`client host: key roots of ${account} not published: ${String((e as Error)?.message ?? e).slice(0, 200)}`));
+    }, ROOTS_AFTER_MS);
+};
+
 const host = createClientPluginHost(
     {
         identity: async (origin, expected) => {
@@ -145,6 +171,7 @@ const host = createClientPluginHost(
         appKeys,
         preferences: preferencesOfAccount,
         learn,
+        roots,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
     },

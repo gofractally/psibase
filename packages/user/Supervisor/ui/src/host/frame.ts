@@ -126,6 +126,11 @@ export type Legacy = {
      * page of the network is drawn right from its first frame, WHATEVER LIBRARY THE APP WAS BUILT WITH. Optional.
      */
     learn?(account: string, token: () => Promise<string | undefined>): void;
+    /**
+     * A page of this frame is `account`'s from now, whatever page it is (under the dock too): the account's key roots
+     * are published if they are not and the vault's frame can say them (./publish-roots.ts). Asks nobody. Optional.
+     */
+    roots?(account: string, token: () => Promise<string | undefined>): void;
 };
 
 type Page = {
@@ -416,6 +421,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         page.user = as;
         host.attach(page.channel);
         if (as && page.channel.shell === undefined) legacy.learn?.(as, tokenOf(page.origin, as));
+        if (as) legacy.roots?.(as, tokenOf(page.origin, as));
     };
     const couldNotStart = (page: Page) => (e: unknown) =>
         page.channel.send({
