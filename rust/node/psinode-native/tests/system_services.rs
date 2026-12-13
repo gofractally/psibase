@@ -2030,7 +2030,14 @@ fn sdk_conform_script(code: &[u8], round: u32) -> Vec<String> {
     let valid = psio::to_pssz(&tuple);
     let mut trailing = valid.clone();
     trailing.push(0xaa);
-    step(&mut chain, "echo trailing byte", "alice", "echo", trailing, true);
+    // (In PSSZ a byte after the last variable-size member is that
+    // member's: the last text, "", becomes the one byte aa, which is no
+    // UTF-8.)
+    step(&mut chain, "echo last text not UTF-8", "alice", "echo", trailing, true);
+    // A byte after arguments that are all of fixed size belongs to nothing
+    let mut after = psio::to_pssz(&(1u32, 9u32, false, 5u32));
+    after.push(0xaa);
+    step(&mut chain, "range with a byte after its arguments", "alice", "range", after, true);
     let mut gap = valid.clone();
     let fixed = 4 + u32::from_le_bytes(gap[..4].try_into().unwrap()) as usize;
     for at in [fixed - 12, fixed - 8, fixed - 4] {
