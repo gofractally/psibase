@@ -376,6 +376,12 @@ OWN-DEVICE KEY = app_secret("chat/own/1")       defined; NOT ASKED FOR BY ANY CO
 `expected` = the account's public key in Chat that things are sealed to, as the plugin derived it from the roots
 the chain holds: a vault opened with another passkey answers `other-passkey`, not a key that opens nothing.
 
+RULED (owner, 2026-12-12): THE ROOTS' VERSION IS NOT IN THE SECRET, and that is accepted. `app_secret` depends on
+the chain, the account, the app, the context and the root private material of the passkey; not on which version
+of the roots the chain holds. So the store key is the same before and after the account publishes roots again
+from the same passkey (what was written on a device still opens), and it changes only when the root material
+itself does (another passkey). Nothing in the store is re-sealed when a roots version changes.
+
 How Chat uses the store key (`client-plugin/src/keyring.rs`, `store.rs`, `core/src/store.rs`): asked ONCE when
 Chat is opened (`open`), held in the plugin's memory (`Zeroizing`), and from it per row: the row's key in the
 host's table = first 16 bytes of SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key);
