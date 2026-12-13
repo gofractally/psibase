@@ -11,7 +11,9 @@ pub mod service {
         pub count: u32,
     }
 
-    /// Table 1 again, and not the rows it had
+    /// Table 1 again, and not the rows it had. (Nothing of this release
+    /// deletes rows: table 1 is live, and table 2 of the release before
+    /// never had any.)
     #[table(name = "NewTable", index = 1)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct New {
@@ -35,12 +37,5 @@ pub mod service {
     #[action]
     fn set(value: u64) {
         NewTable::new().put(&New { owner: get_sender(), value }).unwrap();
-    }
-
-    /// Still there, so that the old rows can be collected when this
-    /// release is refused and the one before it stays
-    #[action]
-    fn cleanup(max: u32) -> u32 {
-        psibase_retire::sweep_retired(max)
     }
 }

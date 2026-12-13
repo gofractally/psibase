@@ -1,6 +1,6 @@
 [package]
 name = "psibase-retire"
-description = "Deletes the rows of a service's retired tables: the tables its schema no longer declares"
+description = "Deletes the rows of the tables a service's schema no longer declares, by table number"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

@@ -1,73 +1,105 @@
-//! The collection of a retired table, on a test chain. The package under
-//! test is the release that retired the table (shape 2), so the test first
-//! makes the chain as the release before left it: table 1 in the recorded
-//! schema, and rows under its prefix.
+//! Deleting the rows of a table that left the schema, on a test chain. The
+//! package under test is the release that dropped the table (shape 2), so
+//! the test first makes the chain as the release before left it: table 1
+//! in the recorded schema, and rows under its number.
 
 use psibase::services::packages::Wrapper as Packages;
 use psibase::*;
-use psibase_retire::packages::Wrapper as Retiring;
 
 const SERVICE: AccountNumber = account!("retiretest");
 
-/// Table 1 leaves the schema while it has `rows` rows (two keys each)
-fn retire_table_with_rows(chain: &Chain, rows: u32) -> Result<(), Error> {
+/// The schema of the release, and the same with table 1 declared
+fn schemas(chain: &Chain) -> Result<(ServiceSchema, ServiceSchema), Error> {
     let released = Packages::push(chain).getSchema(SERVICE).get()?.expect("the package recorded a schema");
-    let mut before = released.clone();
-    let tables = before.database.as_mut().unwrap().get_mut("service").unwrap();
+    let mut with_old = released.clone();
+    let tables = with_old.database.as_mut().unwrap().get_mut("service").unwrap();
     let mut old = tables[0].clone();
     old.table = 1;
     old.name = Some("OldTable".into());
     tables.push(old);
-    Packages::push_from(chain, SERVICE).setSchema(before).get()?;
+    Ok((released, with_old))
+}
+
+/// Table 1 leaves the schema while it has `rows` rows (two keys each)
+fn drop_table_with_rows(chain: &Chain, rows: u32) -> Result<(), Error> {
+    let (released, with_old) = schemas(chain)?;
+    // A number the recorded schema does not have, with nothing stored
+    Packages::push_from(chain, SERVICE).setSchema(with_old).get()?;
     crate::Wrapper::push_from(chain, SERVICE).plant(rows).get()?;
-    assert!(Retiring::push(chain).retiring(SERVICE).get()?.is_empty());
+    // Left out while it has rows: accepted
     Packages::push_from(chain, SERVICE).setSchema(released).get()?;
     Ok(())
 }
 
+fn refused(result: Result<(), Error>, why: &str) {
+    let error = format!("{:#}", result.expect_err("accepted"));
+    assert!(error.contains(why), "{error}");
+}
+
 #[psibase::test_case(packages("RetireTest"))]
-fn cleanup_collects_a_retired_table(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let alice = account!("alice");
-    chain.new_account(alice)?;
-    // Nothing is retiring: nothing is deleted
-    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(5).get()?, 0);
-
-    retire_table_with_rows(&chain, 6)?;
-    let listed = Retiring::push(&chain).retiring(SERVICE).get()?;
-    assert_eq!(listed.len(), 1);
-    assert_eq!((listed[0].table.db.as_str(), listed[0].table.table, listed[0].hasRows), ("service", 1, Some(true)));
-    assert_eq!(listed[0].table.prefix, psio::to_key(&(SERVICE, 1u16)));
-
-    // Anyone collects, a bounded number of keys a call
-    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(5).get()?, 5);
-    assert_eq!(Retiring::push(&chain).retiring(SERVICE).get()?.len(), 1);
-    // The keys of the secondary index are collected too: 12 keys in all
-    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(100).get()?, 7);
-    // The call that saw the table empty told `packages`
-    assert!(Retiring::push(&chain).retiring(SERVICE).get()?.is_empty());
-    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(100).get()?, 0);
+fn the_schema_has_a_gap(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (released, _) = schemas(&chain)?;
+    let numbers: Vec<u16> = released.database.unwrap()["service"].iter().map(|table| table.table).collect();
+    assert_eq!(numbers, [0, 2]);
     Ok(())
 }
 
 #[psibase::test_case(packages("RetireTest"))]
-fn an_action_collects_one_key_on_its_way(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn cleanup_empties_a_dropped_table(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let alice = account!("alice");
     chain.new_account(alice)?;
-    retire_table_with_rows(&chain, 2)?;
+    // Nothing is stored: nothing is deleted
+    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(5).get()?, 0);
+
+    drop_table_with_rows(&chain, 6)?;
+    let (released, with_old) = schemas(&chain)?;
+    // The number is not declared again over the rows
+    let declare = || Packages::push_from(&chain, SERVICE).setSchema(with_old.clone()).get();
+    refused(declare(), "Cannot declare table OldTable: table 1 still has rows: delete them first");
+
+    // This service lets anyone delete, a bounded number of keys a call
+    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(5).get()?, 5);
+    chain.finish_block();
+    chain.start_block();
+    refused(declare(), "table 1 still has rows");
+    // The keys of the secondary index are deleted too: 12 keys in all
+    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(100).get()?, 7);
+    chain.finish_block();
+    chain.start_block();
+    assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(100).get()?, 0);
+    // Nothing is stored under the number: it takes a table again, and
+    // nobody had to be told
+    chain.finish_block();
+    chain.start_block();
+    declare()?;
+    Packages::push_from(&chain, SERVICE).setSchema(released).get()?;
+    Ok(())
+}
+
+#[psibase::test_case(packages("RetireTest"))]
+fn an_action_deletes_one_key_on_its_way(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let alice = account!("alice");
+    chain.new_account(alice)?;
+    drop_table_with_rows(&chain, 2)?;
+    let (_, with_old) = schemas(&chain)?;
+    let declare = || Packages::push_from(&chain, SERVICE).setSchema(with_old.clone()).get();
     // The plain action deletes nothing
     crate::Wrapper::push_from(&chain, alice).touch(1).get()?;
-    assert_eq!(Retiring::push(&chain).retiring(SERVICE).get()?[0].hasRows, Some(true));
-    // Four keys: four actions with the piggyback, and a fifth that finds
-    // nothing to delete and does its own work all the same
+    refused(declare(), "table 1 still has rows");
+    // Four keys: four actions, and a fifth that finds nothing to delete
+    // and does its own work all the same
     for id in 0..5 {
+        if id == 4 {
+            // empty after four
+            assert_eq!(crate::Wrapper::push_from(&chain, alice).cleanup(100).get()?, 0);
+        }
         crate::Wrapper::push_from(&chain, alice).touchSweep(id).get()?;
         chain.finish_block();
         chain.start_block();
-        let rows = Retiring::push(&chain).retiring(SERVICE).get()?[0].hasRows;
-        assert_eq!(rows, Some(id < 3), "after {} actions", id + 1);
+        if id < 3 {
+            refused(declare(), "table 1 still has rows");
+        }
     }
-    // The piggyback does not ask `packages`: anyone clears the entry
-    assert_eq!(Retiring::push_from(&chain, alice).retired(SERVICE).get()?, 0);
-    assert!(Retiring::push(&chain).retiring(SERVICE).get()?.is_empty());
+    declare()?;
     Ok(())
 }
