@@ -26,8 +26,8 @@ POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 
 
 class StandInProvider:
     '''A sign-in provider on this machine: a token for a code, and who the token is.
-    The code 'refused' gets no token and the code 'slow' no answer for a long while; any other
-    code is the visitor's id.'''
+    The code 'refused' gets no token (the token address answers 400) and the code 'slow' no answer
+    for a long while; any other code is the visitor's id.'''
     def __init__(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from urllib.parse import parse_qs
@@ -275,7 +275,11 @@ class TestSignup(unittest.TestCase):
         self.assertEqual(location, back + 'cancelled')
         with invite(ticket) as reply:
             self.assertEqual((reply.status_code, reply.json()['code']), (403, 'not-verified'))
-        self.assertEqual(round_trip('refused')[1], back + 'timeout')
+        # The provider answered, and refused (its token address said 400): that is not a time-out,
+        # and it is said at once
+        begun = time.monotonic()
+        self.assertEqual(round_trip('refused')[1], back + 'refused')
+        self.assertLess(time.monotonic() - begun, 5)
         # The provider does not answer: it is waited for 15 seconds
         begun = time.monotonic()
         self.assertEqual(round_trip('slow')[1], back + 'timeout')

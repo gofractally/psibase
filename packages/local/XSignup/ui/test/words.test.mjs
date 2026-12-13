@@ -11,6 +11,8 @@ test("each way the provider can send the visitor back has its words; an unknown 
     assert.match(providerErrorWords("has-account"), /has an account already\. Log in with its username/);
     assert.match(providerErrorWords("cancelled"), /cancelled/);
     assert.match(providerErrorWords("timeout"), /too long/);
+    // The provider answered and said no: not a time-out, and not the visitor's doing.
+    assert.equal(providerErrorWords("refused"), "The sign-in provider refused this request. The operator's provider settings may be wrong.");
     for (const other of ["", "something-new", "<b>x</b>", undefined, "constructor", "toString"]) assert.equal(providerErrorWords(other), "That sign-in did not complete. Try again.");
 });
 
