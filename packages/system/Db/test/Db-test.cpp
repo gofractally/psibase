@@ -443,10 +443,11 @@ namespace
    {
       return result.trace().error.value_or("");
    }
-   // The refusal a caller of `db` is given
+   // The refusal a caller of `db` is given: db's words as they are (no
+   // node puts the service's name before them)
    std::string refused(std::string text)
    {
-      return "service 'db' aborted with message: " + text;
+      return text;
    }
    // A row as text, to be printed when it is not the one expected
    std::string text(const std::optional<Bytes>& row)
