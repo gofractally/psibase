@@ -1,7 +1,7 @@
 // THE FRAME OF EVERY SCREEN.
 //
 // A wide frame: the list at the side, with the ways to a new message and a
-// new group at its top, and the open conversation beside it. A phone
+// new group at its top (and Chat's own settings), and the open conversation beside it. A phone
 // (the dock's "narrow", 700 px or less): ONE pane at a time, and the
 // navigation as a bar at the bottom of the frame, clear of the device's
 // own strip; inside a conversation the bar gives way to the composer and
@@ -14,7 +14,7 @@
 // INSIDE THE DOCK NO BAR IS DRAWN HERE: the one bar is the dock's (the
 // network, which app, the account). On a page of its own a thin line says
 // which app this is and who is signed in (lib/own-chrome.ts).
-import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
+import { MessageCircle, MessageSquarePlus, Settings, UsersRound } from "lucide-react";
 import { useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
@@ -65,6 +65,10 @@ export const Shell = () => {
                                     </Link>
                                 </nav>
                             )}
+                            {/* (Chat's own settings: at the top of the list, wide or narrow.) */}
+                            <Link to="/settings" className="icon-btn" title="Settings" aria-label="Settings" data-testid="nav-settings">
+                                <Settings aria-hidden />
+                            </Link>
                         </div>
                         <ConversationList list={list} />
                     </aside>

@@ -21,7 +21,7 @@ import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, Hex } from "@/plugin";
 import { NO_MEDIA } from "@/rtc/media";
 import { type CallMedia, type MediaRefusal, MediaRefused, type Rtc } from "@/rtc/types";
-import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
+import { DAY, FakePlugin, NO_ROOM, NOON, hex16, pictureHash } from "@/test/fake-plugin";
 
 import { App, type Router, routes } from "./app";
 
@@ -86,6 +86,7 @@ const settle = async (rounds = 20) => {
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
 type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn>; refuses: { kind?: MediaRefusal } };
+const openedFiles = vi.fn();
 const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
@@ -93,7 +94,7 @@ const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean } =
     router = createMemoryRouter(routes, { initialEntries: [path] });
     const { rtc, pressed, set, routed, refuses } = fakeRtc(plugin);
     const signIn = vi.fn();
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} openFiles={openedFiles} />));
     await settle();
     return { pressed, setMedia: set, routed, signIn, refuses };
 };
@@ -1738,5 +1739,90 @@ describe("leaving a group", () => {
         await key(find("group-name"), { key: "Enter" });
         expect(plugin.made("rename_group")).toEqual([{ conv: hex16(3), name: "Orchard" }]);
         expect(find("group-rename")).toBeNull();
+    });
+});
+
+describe("Chat's own settings", () => {
+    const ON = "Messages kept on the chain are filled up to a few fixed sizes, so nobody can tell their length. Costs a little more fuel.";
+    const OFF = "Messages kept on the chain take only the room they need. Their length can be seen; never what they say.";
+
+    it("are reached from the top of the list, wide and narrow, and lead back", async () => {
+        const plugin = talking();
+        await show(plugin, "/");
+        expect(find("nav-settings")!.getAttribute("aria-label")).toBe("Settings");
+        await press(find("nav-settings"));
+        expect(router.state.location.pathname).toBe("/settings");
+        expect(text(find("settings")!.querySelector("h1"))).toBe("Settings");
+        await press(find("settings-back"));
+        expect(router.state.location.pathname).toBe("/");
+        await act(async () => root.unmount());
+        narrow = true;
+        await show(plugin, "/");
+        expect(find("pane-list")!.querySelector('[data-testid="nav-settings"]')).toBeTruthy();
+        await press(find("nav-settings"));
+        expect(find("settings")).toBeTruthy();
+        expect(find("pane-list")).toBeNull();
+    });
+
+    it("the switch \"Hide message length\" is on until the person says otherwise, says what each choice does, and saves at the press", async () => {
+        const plugin = talking();
+        plugin.space = { granted: true, quota: 16 << 20, used: 0 };
+        await show(plugin, "/settings");
+        const toggle = find("hide-length")!;
+        expect(toggle.getAttribute("role")).toBe("switch");
+        expect(toggle.getAttribute("aria-checked")).toBe("true");
+        expect(text(document.getElementById(toggle.getAttribute("aria-labelledby")!))).toBe("Hide message length");
+        expect(toggle.getAttribute("aria-describedby")).toBe(find("hide-length-said")!.id);
+        expect(text(find("hide-length-said"))).toBe(ON);
+        expect(text(find("settings"))).toContain("Messages that go straight from your device to theirs are always filled up: that costs nothing.");
+        await press(toggle);
+        expect(plugin.made("set_settings")).toEqual([{ settings: { hide_length: false } }]);
+        expect(find("hide-length")!.getAttribute("aria-checked")).toBe("false");
+        expect(text(find("hide-length-said"))).toBe(OFF);
+        // Kept in the account's Files: nothing more is said, and nothing is asked.
+        expect(find("settings-note")).toBeNull();
+        expect(find("files-room")).toBeNull();
+        await press(find("hide-length"));
+        expect(plugin.made("set_settings")[1]).toEqual({ settings: { hide_length: true } });
+        expect(text(find("hide-length-said"))).toBe(ON);
+        // Shown again, it is as it was left.
+        await act(async () => root.unmount());
+        plugin.settings = { hide_length: false };
+        await show(plugin, "/settings");
+        expect(find("hide-length")!.getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("saving asks nothing: with no room in Files the screen says why, and one button asks Files", async () => {
+        const plugin = talking();
+        await show(plugin, "/settings");
+        expect(find("settings-note")).toBeNull();
+        await press(find("hide-length"));
+        expect(plugin.made("files_room")).toEqual([]);
+        expect(find("hide-length")!.getAttribute("aria-checked")).toBe("false");
+        expect(find("settings-note")!.getAttribute("role")).toBe("status");
+        expect(text(find("settings-note"))).toBe(NO_ROOM);
+        // Files' question was put off, then answered with no: the plugin's sentence, never its kind.
+        plugin.filesAnswer = "files-asked: Files is asking whether Chat may keep files for you. Answer there, then save your settings again.";
+        await press(find("files-room"));
+        expect(text(find("settings-error"))).toBe("Files is asking whether Chat may keep files for you. Answer there, then save your settings again.");
+        expect(text(find("settings"))).not.toContain("files-asked");
+        plugin.filesAnswer = "yes";
+        await press(find("files-room"));
+        expect(plugin.made("files_room").length).toBe(2);
+        expect(find("settings-error")).toBeNull();
+        expect(find("settings-note")).toBeNull();
+        expect(find("files-room")).toBeNull();
+    });
+
+    it("where the room in Files is too small the way leads to Files", async () => {
+        const plugin = talking();
+        plugin.space = { granted: true, quota: 100, used: 90 };
+        plugin.settingsNote = "This setting is kept on this device only for now. Chat needs 61 bytes more of your Files to keep your settings. Give it more space in Files, then try again.";
+        await show(plugin, "/settings");
+        expect(text(find("settings-note"))).toContain("Chat needs 61 bytes more of your Files");
+        expect(find("files-room")).toBeNull();
+        openedFiles.mockClear();
+        await press(find("files-open"));
+        expect(openedFiles).toHaveBeenCalledTimes(1);
     });
 });

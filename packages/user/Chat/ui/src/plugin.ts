@@ -216,6 +216,15 @@ export type GroupPicture = { hash: string; mime: string; bytes: Hex };
 
 // ----------------------------------------------------------------- methods
 
+/**
+ * THE PERSON'S SETTINGS (client-plugin api `Settings`): one sealed file in the account's Files, the same on every
+ * device. `hide_length`: what this account keeps on the chain is filled up to one of a few sizes before it is sealed
+ * (on until the person says otherwise); what goes device to device always is.
+ */
+export type Settings = { hide_length: boolean };
+/** The room Chat has in the account's Files. */
+export type Space = { granted: boolean; quota: number | string; used: number | string };
+
 type In<A extends object, R> = { args: A; result: R };
 type OnConv = { conv: Hex };
 
@@ -232,6 +241,19 @@ export type Methods = {
      * `sync_wanted` (a plugin acting on an event cannot submit; a page's call can). How many transactions it made.
      */
     sync: In<Record<string, never>, number>;
+
+    settings: In<Record<string, never>, Settings>;
+    /** Holds on this device at once and is written to the account's Files. Asks the person nothing: where Files does not take it, `settings_note` says why. */
+    set_settings: In<{ settings: Settings }, null>;
+    /** "": the settings are in the account's Files. Otherwise why they are on this device only, in plain words. */
+    settings_note: In<Record<string, never>, string>;
+    space: In<Record<string, never>, Space>;
+    /**
+     * The person's own press: where Chat has no room in Files yet, FILES ASKS THEM (in the dock: its sheet over this
+     * page), and the settings are written. It fails with `files-asked: …`, `files-declined: …` or `files-full: …`
+     * and a sentence of Chat's own.
+     */
+    files_room: In<Record<string, never>, Space>;
 
     conversations: In<{ page: Page }, Connection<ConvLine>>;
     conversation: In<OnConv, ConvInfo>;

@@ -6,7 +6,7 @@
 // request has no attachment to give).
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, KeysState, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
+import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, KeysState, Member, MessageLine, Methods, Page, Person, PersonState, Settings, Space, Status } from "@/plugin";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
 
@@ -39,6 +39,8 @@ export const pictureHash = (bytes: Hex): string => {
 /** 12:00 UTC of 10 December 2026: the middle of that day in every time zone a test is run in. */
 export const NOON = Date.UTC(2026, 11, 10, 12);
 export const DAY = 86_400_000;
+
+export const NO_ROOM = "This setting is kept on this device only for now. Chat has no room in your Files yet: give it room (below), and your other devices will have it too.";
 
 export class FakePlugin implements ChatPlugin {
     calls: Call[] = [];
@@ -138,6 +140,11 @@ export class FakePlugin implements ChatPlugin {
         conv.messages.push(line);
         return line;
     }
+    /** The person's settings, the room Chat has in Files, and what Files answers when asked for room ("yes", or the plugin's failure). */
+    settings: Settings = { hide_length: true };
+    settingsNote = "";
+    space: Space = { granted: false, quota: 0, used: 0 };
+    filesAnswer = "yes";
     /** Who knocked ("X wants to write to you"). */
     knocked: string[] = [];
     made(method: keyof Methods) {
@@ -239,6 +246,21 @@ export class FakePlugin implements ChatPlugin {
                     }
                     return this.statusNow();
                 }
+                case "settings":
+                    return { ...this.settings };
+                case "set_settings":
+                    this.settings = { ...(args as Methods["set_settings"]["args"]).settings };
+                    this.settingsNote = this.space.granted ? "" : NO_ROOM;
+                    return null;
+                case "settings_note":
+                    return this.settingsNote;
+                case "space":
+                    return { ...this.space };
+                case "files_room":
+                    if (this.filesAnswer !== "yes") throw new Error(this.filesAnswer);
+                    this.space = { granted: true, quota: 16 << 20, used: 60 };
+                    this.settingsNote = "";
+                    return { ...this.space };
                 case "sync": {
                     const had = this.pending;
                     this.pending = 0;

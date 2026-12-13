@@ -40,7 +40,7 @@ const show = async (plugin: FakePlugin) => {
     document.body.append(host);
     root = createRoot(host);
     const router = createMemoryRouter(routes, { initialEntries: ["/new"] });
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={false} onSignIn={() => undefined} onProceed={proceed} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={false} onSignIn={() => undefined} onProceed={proceed} openFiles={() => undefined} />));
     await settle();
     return router;
 };

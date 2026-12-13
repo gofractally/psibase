@@ -1000,6 +1000,75 @@ p.quote {
 .card > li + li {
     border-top: 1px solid var(--border);
 }
+/* A SETTING: its words and its switch on one row of a card (at least 44 px to press), and what it does under the
+   card. The switch is the platform's size (51 by 31), in the palette of the scheme the person chose. */
+.card.setting {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 14px;
+}
+.setting-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 16px;
+}
+.setting-said {
+    margin: 0;
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1.4;
+}
+.switch {
+    flex: none;
+    position: relative;
+    width: 51px;
+    height: 31px;
+    padding: 0;
+    border: 0;
+    border-radius: 16px;
+    background: color-mix(in oklch, var(--muted-foreground) 45%, transparent);
+    cursor: pointer;
+    transition: background 0.15s;
+}
+/* (The press is 44 px high though the track is 31.) */
+.switch::before {
+    content: "";
+    position: absolute;
+    inset: -7px 0;
+}
+.switch[aria-checked="true"] {
+    background: var(--ok);
+}
+.switch:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+.switch:focus-visible {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+}
+.switch .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 27px;
+    height: 27px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+    transition: transform 0.15s;
+}
+.switch[aria-checked="true"] .knob {
+    transform: translateX(20px);
+}
+@media (prefers-reduced-motion: reduce) {
+    .switch,
+    .switch .knob {
+        transition: none;
+    }
+}
 .card.add-panel {
     padding: 12px;
     display: flex;

@@ -6,7 +6,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router-dom";
 
-import { account, clientPlugin, dock, ownsTab } from "@psibase/common-lib";
+import { account, clientPlugin, dock, ownsTab, siblingUrl } from "@psibase/common-lib";
 
 import { App, routes } from "@/app";
 import type { Events, Methods } from "@/plugin";
@@ -52,6 +52,8 @@ createRoot(document.getElementById("root")!).render(
             // The round is the network's: this page leaves for the sign-in page and comes back.
             onSignIn={() => void account.switchTo(undefined, {})}
             onProceed={(hop) => plugin.proceed({ hop })}
+            // Files, where the room Chat has is the person's to give: the dock opens it; a page of its own, a new tab.
+            openFiles={() => (ownsTab() ? void window.open(siblingUrl(null, "ipfs", "/"), "_blank", "noopener") : dock.open("ipfs", "/"))}
         />
     </StrictMode>,
 );

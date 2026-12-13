@@ -17,6 +17,7 @@ import { Gate, Starting } from "@/pages/gate";
 import { InfoPage } from "@/pages/info";
 import { NewGroup, NewMessage } from "@/pages/new";
 import { Nothing, Shell } from "@/pages/shell";
+import { SettingsPage } from "@/pages/settings";
 import type { ChatPlugin } from "@/plugin";
 import type { Rtc } from "@/rtc/types";
 
@@ -29,6 +30,7 @@ export const routes: RouteObject[] = [
             { path: "", element: <Nothing /> },
             { path: "new", element: <NewMessage /> },
             { path: "new-group", element: <NewGroup /> },
+            { path: "settings", element: <SettingsPage /> },
             { path: "c/:conv", element: <ConversationPage /> },
             { path: "c/:conv/info", element: <InfoPage /> },
             { path: "*", element: <Nothing /> },
@@ -48,6 +50,8 @@ export type AppProps = {
     onSignIn: () => void;
     /** The person pressed the one button of a request another app must decide (common-lib `proceed`). */
     onProceed: (hop: string) => void;
+    /** Goes to Files (in the dock: the dock opens it; on a page of its own: a new tab). */
+    openFiles: () => void;
 };
 
 const behindOf = (state: ClientPluginState): string =>
@@ -80,7 +84,7 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
     );
 };
 
-export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed }: AppProps) => {
+export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed, openFiles }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -137,7 +141,7 @@ export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed }: AppPro
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)} proceed={onProceed}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)} proceed={onProceed} openFiles={openFiles}>
             <RouterProvider router={router} />
         </ChatProvider>
     );

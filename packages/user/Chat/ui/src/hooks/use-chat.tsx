@@ -70,6 +70,8 @@ type Chat = {
     setLookup: (lookup: Lookup) => void;
     /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
     proceed: (hop: string) => void;
+    /** Goes to Files, where the room an app has is the person's to give. */
+    openFiles: () => void;
 };
 
 const Context = createContext<Chat | null>(null);
@@ -97,6 +99,7 @@ export const ChatProvider = ({
     ownTab,
     behind,
     proceed,
+    openFiles,
     children,
 }: {
     plugin: ChatPlugin;
@@ -105,6 +108,7 @@ export const ChatProvider = ({
     ownTab: boolean;
     behind: string;
     proceed: (hop: string) => void;
+    openFiles: () => void;
     children: ReactNode;
 }) => {
     const narrow = useNarrow();
@@ -178,8 +182,8 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, showCall, lookup, setLookup, proceed }),
-        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, lookup, proceed],
+        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, showCall, lookup, setLookup, proceed, openFiles }),
+        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, lookup, proceed, openFiles],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };
