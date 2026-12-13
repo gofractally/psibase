@@ -269,6 +269,37 @@ class TestProxy(unittest.TestCase):
         with a.get('/proxy/foo/data.json', 'bar', headers={**NAVIGATE, 'Sec-Fetch-Site': 'none'}) as reply:
             assertNotServed(reply, 'navigate')
 
+        # A drawing (SVG) is a document when it is opened and a picture when a
+        # page draws it: it is answered to a picture element and to nothing else
+        # (the dock draws the store's listing icons so).
+        IMG = {'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image'}
+        with a.get('/proxy/foo/pic.svg', 'bar', headers=IMG) as reply:
+            assertData(reply, 'image/svg+xml')
+            self.assertIn('<svg', reply.text)
+        # opened in a tab, read by a script, asked by a client that says nothing
+        with a.get('/proxy/foo/pic.svg', 'bar', headers={**NAVIGATE, 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Dest': 'document'}) as reply:
+            assertNotServed(reply, 'svg in a tab')
+        with a.get('/proxy/foo/pic.svg', 'bar', headers={'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty'}) as reply:
+            assertNotServed(reply, 'svg by script')
+        with a.get('/proxy/foo/pic.svg', 'bar') as reply:
+            assertNotServed(reply, 'svg, no metadata')
+        # ... and a picture element is given nothing else that is not data
+        for path in ['/proxy/foo/', '/proxy/foo/app.js', '/proxy/foo/style.css']:
+            with a.get(path, 'bar', headers=IMG) as reply:
+                assertNotServed(reply, 'as a picture: ' + path)
+
+        # The vault's pages ask one thing through their host, and the vault's
+        # host answers that and nothing else there
+        with a.post('/proxy/auth-sig/graphql', 'vault', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
+            assertData(reply, 'application/json')
+            self.assertNotIn('errors', reply.json())
+        for path in ['/proxy/foo/data.json', '/proxy/foo/pic.png', '/proxy/foo/', '/proxy/auth-sig/graphql/x',
+                     '/proxy/auth-sig/', '/proxy/explorer/graphql']:
+            with a.get(path, 'vault') as reply:
+                assertNotServed(reply, 'vault' + path, status=404)
+        with a.post('/proxy/explorer/graphql', 'vault', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
+            assertNotServed(reply, 'vault, another service', status=404)
+
         # What the other service does not have is still not found
         with a.get('/proxy/foo/nope.txt', 'bar') as reply:
             self.assertEqual(reply.status_code, 404)
