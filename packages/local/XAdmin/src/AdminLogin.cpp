@@ -871,9 +871,13 @@ namespace LocalService::AdminLogin
                     toBase64Url(std::string_view{nonce.data(), nonce.size()})};
          }
       };
-      std::optional<IssuedVaultChallenge> vaultChallenge()
+      // `touch`: for an admin's touch (approve, remove), which the vault
+      // keeps apart from a sign-in's: one is not taken for the other, and
+      // sign-in challenges, which anybody may ask for, do not push out a
+      // touch's.
+      std::optional<IssuedVaultChallenge> vaultChallenge(bool touch = false)
       {
-         auto reply = vaultCall({.method = "challenge"});
+         auto reply = vaultCall({.method = "challenge", .text = touch ? "touch" : ""});
          if (reply.error || reply.bytes.size() != vaultPoint + vaultNonce)
             return {};
          return IssuedVaultChallenge{
@@ -1441,6 +1445,31 @@ namespace LocalService::AdminLogin
       return std::pair{severity, std::move(message)};
    }
 
+   std::optional<std::string> resetRefusal()
+   {
+      auto reply = vaultCall({.method = "state"});
+      // A node that has no vault at all has nothing to lose
+      if (reply.error && *reply.error == vaultNoVault)
+         return {};
+      if (!reply.error)
+      {
+         psio::json_value state;
+         if (psio::decode_json_checked(psio::ijson{},
+                                       std::span<const char>{reply.text.data(), reply.text.size()},
+                                       state)
+                 .ok())
+         {
+            const auto* word = state.find("state");
+            if (word && word->as_string() && *word->as_string() == "none")
+               return {};
+         }
+      }
+      // Made (locked or unlocked), or a vault that cannot say
+      return std::string{"--admin-reset-passkey would leave the node's vault with no passkey that "
+                         "opens it: its keys and secrets would be lost. Sign in with a passkey "
+                         "that unlocks the vault and add the new one from there."};
+   }
+
    std::optional<std::string> startRefusal(bool reset, const std::string& adminUrl)
    {
       std::string variable{passwordVariable};
@@ -1637,7 +1666,7 @@ namespace LocalService::AdminLogin
          // For a touch: the page asks the passkey for its secret again and
          // seals it to this key. The vault keeps the challenge: once, five
          // minutes.
-         auto challenge = vaultChallenge();
+         auto challenge = vaultChallenge(true);
          if (!challenge)
             return fail(HttpStatus::serviceUnavailable, "the node's vault gave no challenge");
          auto shown = challenge->json();
