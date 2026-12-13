@@ -25,6 +25,17 @@ custom_error! { Error
     WrongContentType{ty:String} = "HTTP response has unexpected Content-Type: {ty}",
 }
 
+/// The words of a node's answer to a request that failed: `text` of the
+/// refusal when the body is one (doc/consensus/host-api.md, section 16:
+/// what a node answers a failed run of a service with), otherwise the body
+/// as it is.
+pub fn refusal_words(body: &str) -> String {
+    match serde_json::from_str::<PushRefusal>(body) {
+        Ok(refusal) => refusal.text,
+        Err(_) => body.to_string(),
+    }
+}
+
 pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow::Error> {
     let mut response = builder.send().await?;
     if response.status().is_client_error() {
@@ -32,7 +43,7 @@ pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow:
     }
     if response.status().is_server_error() {
         return Err(anyhow::Error::new(Error::Message {
-            message: response.text().await?,
+            message: refusal_words(&response.text().await?),
         }));
     }
     Ok(response.text().await?)
@@ -53,7 +64,7 @@ async fn as_json_or_pssz<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszU
     }
     if response.status().is_server_error() {
         return Err(anyhow::Error::new(Error::Message {
-            message: response.text().await?,
+            message: refusal_words(&response.text().await?),
         }));
     }
     match response.headers().get("Content-Type") {
@@ -183,7 +194,7 @@ struct HeadReply {
 fn head_of_reply(status: u16, body: &str) -> Result<HeadTapos, anyhow::Error> {
     const NO_TIME: &str = "the node's /common/tapos/head does not give the head's time";
     if status != 200 {
-        anyhow::bail!("{NO_TIME} (HTTP {status}: {})", body.trim());
+        anyhow::bail!("{NO_TIME} (HTTP {status}: {})", refusal_words(body.trim()));
     }
     let reply: HeadReply =
         serde_json::from_str(body).map_err(|e| anyhow::anyhow!("{NO_TIME} ({e}): {}", body.trim()))?;
@@ -709,6 +720,11 @@ mod tapos_tests {
         says(head_reply("<html>502</html>"));
         says(head_reply(&HEAD.replace("2027-01-15T08:00:00.750000Z", "soon")));
         says(head_of_reply(500, "service unavailable"));
+        // A failed run of the service: the refusal's words, not the object
+        let refused = r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#;
+        assert!(says(head_of_reply(500, refused)).ends_with("(HTTP 500: unknown service account: db)"));
+        assert_eq!(refusal_words(refused), "unknown service account: db");
+        assert_eq!(refusal_words("plain words"), "plain words");
     }
 
     #[test]
