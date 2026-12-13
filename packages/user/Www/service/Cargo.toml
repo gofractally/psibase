@@ -29,6 +29,11 @@ postinstall = [
     # A public app (gofractally/psibase#2329): served to a visitor who is
     # not signed in.
     { sender = "www", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The network's name: its host is redirected to www by the http service
+    # (Branding's setNetworkName). ON A CHAIN THAT WAS RUNNING BEFORE THIS:
+    # an account that was a network name keeps its old proxy row in `sites`,
+    # unused (the redirect is read first), until `sites` itself is retired.
+    # There is no clean-up code, by the rule of no migration code.
     { sender = "accounts", service = "accounts", method = "preapproveAcc", data = { name = "network" } },
     { sender = "branding", service = "branding", method = "setNetworkName", data = { name = "network" } },
 ]
