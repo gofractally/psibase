@@ -83,8 +83,8 @@ pub fn lines(m: &Model) -> Vec<String> {
             for (i, host) in mine.iter().enumerate() {
                 out.push(format!("{} {}", if i == m.chosen { ">" } else { " " }, row(host)));
             }
-            out.push("  This list is published: signed-in accounts are told it. One who writes to you while you are offline".to_string());
-            out.push("  tries these hosts in this order, and the network itself after them.".to_string());
+            out.push("  This list is published: signed-in accounts are told it. One who writes to you while you".to_string());
+            out.push("  are offline tries these hosts in this order, and the network itself after them.".to_string());
             if let Some(host) = mine.get(m.chosen) {
                 out.push(String::new());
                 out.extend(detail(host).into_iter().map(|line| format!("  {line}")));
