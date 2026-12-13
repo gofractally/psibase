@@ -386,6 +386,15 @@ fn main() {
                     json!({ "body": wire::hex(&psio::to_pssz(&wire::SignedDrop { drop, signature })) })
                 }
             },
+            // One page of the host's list of the account's blocks, read (the plugin's `kept_blocks`).
+            "keptBlocks" => match psio::from_pssz::<wire::BlockList>(&h(&c["list"])) {
+                Err(_) => json!({ "error": "this is not a host's list of blocks" }),
+                Ok(page) => json!({
+                    "blocks": page.blocks.iter().map(|b| json!({ "cid": wire::hex(&b.cid), "size": b.size, "read": b.read, "readers": b.readers, "storedMs": b.stored_ms, "held": b.held })).collect::<Vec<_>>(),
+                    "more": page.more,
+                    "nowMs": page.now_ms,
+                }),
+            },
             // What a relay computes for a user name from the secret it shares with the node.
             "relayPassword" => {
                 json!({ "credential": wire::ice_credential(c["secret"].as_str().unwrap_or_default().as_bytes(), c["username"].as_str().unwrap_or_default()), "user": wire::ice_user(c["username"].as_str().unwrap_or_default()) })

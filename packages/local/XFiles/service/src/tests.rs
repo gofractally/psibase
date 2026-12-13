@@ -998,6 +998,32 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let mut sizes: Vec<u32> = list.blocks.iter().map(|b| b.size).collect();
     sizes.sort();
     assert_eq!((sizes, list.more), (vec![one.len() as u32, 70_000], false));
+    // WHAT THE LIST SAYS OF EACH BLOCK, for the account's sweep of blocks no root names: when the account's
+    // pin was made, by this node's clock, with that clock at the answer; that the owner alone reads it; that
+    // nothing holds it.
+    assert!(list.now_ms > 0);
+    for block in &list.blocks {
+        assert!(block.stored_ms > 0 && block.stored_ms <= list.now_ms);
+        assert_eq!((block.read, block.readers, block.held), (wire::read::LIST, 0, false));
+    }
+    // STORING THE SAME BLOCK AGAIN DOES NOT MAKE IT NEW: its time is its first, though the clock went on.
+    let first = list.blocks.iter().find(|b| b.size == one.len() as u32).unwrap().stored_ms;
+    // (The node's clock is the wall's: asked again until it has moved past that time.)
+    for _ in 0..100_000 {
+        let later: wire::BlockList =
+            psio::from_pssz(&ask(&chain, AT, "GET", "/blocks", vec![], &alice).body).unwrap();
+        if later.now_ms > first {
+            break;
+        }
+    }
+    assert_eq!(
+        ask(&chain, AT, "POST", &format!("/block/{}", cid(&one)), one.clone(), &alice).status,
+        200
+    );
+    let again: wire::BlockList =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/blocks", vec![], &alice).body).unwrap();
+    assert_eq!(again.blocks.iter().find(|b| b.size == one.len() as u32).unwrap().stored_ms, first);
+    assert!(again.now_ms > first, "the clock of the answer is the node's now ({} > {first})", again.now_ms);
     assert!(psio::from_pssz::<wire::BlockList>(
         &ask(&chain, AT, "GET", "/blocks", vec![], &bob).body
     )

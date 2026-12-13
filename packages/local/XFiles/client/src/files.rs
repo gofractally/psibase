@@ -174,6 +174,40 @@ impl<T: Transport> Files<T> {
         Ok(())
     }
 
+    /// THE SWEEP (`Store::sweep`) for an account's files: reads the list
+    /// as the host holds it, and drops what the host keeps that neither
+    /// the list nor any file of it names, less what is not a sweep's to
+    /// take. How many blocks went. At open or when idle
+    /// (`wire::sweep::due`), never while a file is being written from
+    /// this device: a part stored and not yet named is safe for 24 hours
+    /// and no longer.
+    pub async fn sweep(&mut self) -> Result<u32> {
+        for _ in 0..TRIES {
+            self.refresh().await?;
+            let mut named: Vec<Vec<u8>> = self
+                .files
+                .iter()
+                .flat_map(|file| {
+                    // (Its parts, and the block of its own id where it has one.)
+                    file.parts
+                        .iter()
+                        .cloned()
+                        .chain(wire::cid_from_text(&file.cid))
+                })
+                .collect();
+            if !self.top.is_empty() {
+                named.push(self.top.clone());
+            }
+            if let Some(gone) = self.store.sweep(&named).await? {
+                return Ok(gone);
+            }
+        }
+        Err(Error::of(
+            kind::BUSY,
+            "the root kept moving: nothing more was swept",
+        ))
+    }
+
     /// The files, in the order of their paths.
     pub async fn list(&mut self) -> Result<Vec<HostFile>> {
         if !self.fresh {

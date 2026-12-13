@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FakeHost, FakeKeys } from "./testing/fake-host";
 import { CHUNK, cidText, fileCid, rawCid } from "@psibase/common-lib/cid";
 import { DeviceStore, MemoryDir } from "./device-store";
-import { type HostFile, HostStore, READ, SEALED_PART, readAddress } from "./host-store";
+import { type HostFile, HostStore, type KeptBlock, READ, SEALED_PART, SWEEP_AFTER_MS, SWEEP_EVERY_MS, readAddress, sweepCandidates, sweepDue } from "./host-store";
 import { NotAllowed, Seam } from "./seam";
 import { NameTaken, Transfers, alsoAt, freeName, memoryJournal, readBack } from "./transfer";
 import { toHex as toHexOf } from "./hex";
@@ -290,6 +290,119 @@ describe("a host", () => {
         const fresh = new HostStore(A, w.seam, w.keys);
         await expect(fresh.list()).rejects.toMatchObject({ state: "went-back" });
         await expect(fresh.put("new.txt", 3, pieces(bytesOf(3)))).rejects.toMatchObject({ state: "went-back" });
+    });
+});
+
+describe("the sweep of blocks no root names", () => {
+    const HOUR = 3_600_000;
+    /** A block put at the host as a device that then went away left it: stored, named by no list. */
+    const stray = async (seed: number): Promise<string> => {
+        const block = bytesOf(900 + seed, seed);
+        const id = cidText(await rawCid(block));
+        w.a.blocks.set(id, block);
+        w.a.stored.set(id, w.keys.now());
+        return id;
+    };
+
+    it("drops what a device that went away left, after 24 hours, by one signed drop; and nothing that is unnamed for a reason", async () => {
+        const big = bytesOf(2 * CHUNK + 5);
+        await w.hostA.put("big", big.length, pieces(big));
+        await w.hostA.put("docs/small", 300, pieces(bytesOf(300, 7)));
+        const named = w.a.blocks.size;
+        const left = [await stray(1), await stray(2), await stray(3)];
+        // INSIDE 24 HOURS NOTHING GOES: a writer stores a block first and names it afterwards.
+        expect(await w.hostA.sweep()).toBe(0);
+        w.tick(24 * HOUR);
+        expect(await w.hostA.sweep()).toBe(0); // 24 hours exactly: MORE than 24 hours is the rule
+        expect(w.a.blocks.size).toBe(named + 3);
+
+        w.tick(HOUR);
+        // Stored just now and not named yet; held by an outbox permission; let be read by others: all three stay.
+        const waiting = await stray(4);
+        const held = await stray(5);
+        const open = await stray(6);
+        const listed = await stray(7);
+        for (const id of [held, open, listed]) w.a.stored.set(id, w.keys.now() - 100 * HOUR);
+        w.a.held.add(held);
+        w.a.permitted.set(open, { read: 2, readers: [] });
+        w.a.permitted.set(listed, { read: 3, readers: ["bob", "carol"] });
+        // (A leftover stored again is not new: the host keeps its first time.)
+        await w.hostA.connect();
+        w.a.page = 2; // the list comes by pages of two: the sweep reads every page
+        const signed = w.keys.signed.length;
+        expect(await w.hostA.sweep()).toBe(3);
+        expect(w.keys.signed.slice(signed).filter((s) => s.startsWith("drop "))).toHaveLength(1);
+        for (const id of left) expect(w.a.blocks.has(id)).toBe(false);
+        for (const id of [waiting, held, open, listed]) expect(w.a.blocks.has(id)).toBe(true);
+        expect(w.a.blocks.size).toBe(named + 4);
+        // Every file is whole.
+        expect(await collect(await w.hostA.get("big"))).toEqual(big);
+        expect((await w.hostA.list()).map((f) => f.path)).toEqual(["big", "docs/small"]);
+        // A second sweep finds nothing and signs nothing.
+        const again = w.keys.signed.length;
+        expect(await w.hostA.sweep()).toBe(0);
+        expect(w.keys.signed.length).toBe(again);
+        // However old, the held and the shared blocks stay; the one that was waiting goes once it is old.
+        w.tick(1000 * HOUR);
+        expect(await w.hostA.sweep()).toBe(1);
+        expect(w.a.blocks.has(waiting)).toBe(false);
+        expect([held, open, listed].every((id) => w.a.blocks.has(id))).toBe(true);
+    });
+
+    it("drops nothing when the root moved meanwhile, and takes it at the next sweep; another device's files are never swept", async () => {
+        await w.hostA.put("mine", 500, pieces(bytesOf(500, 3)));
+        const left = await stray(1);
+        w.tick(30 * HOUR);
+        // Another device writes a file while this one is reading the host's list: the root moves.
+        const other = otherDevice(w);
+        const reads = w.keys.keptBlocks.bind(w.keys);
+        let moved = false;
+        w.keys.keptBlocks = async (list) => {
+            if (!moved) {
+                moved = true;
+                await other.put("theirs", 700, pieces(bytesOf(700, 9)));
+            }
+            return reads(list);
+        };
+        const before = w.a.blocks.size;
+        expect(await w.hostA.sweep()).toBe(0);
+        expect(moved).toBe(true);
+        expect(w.a.blocks.has(left)).toBe(true);
+        // (The other device's write added its part and its list, and dropped the list before.)
+        expect(w.a.blocks.size).toBeGreaterThanOrEqual(before);
+        // Read again: the leftover goes, and the other device's file, however old, is named and stays.
+        w.tick(100 * HOUR);
+        const swept = await w.hostA.sweep();
+        expect(w.a.blocks.has(left)).toBe(false);
+        expect(swept).toBeGreaterThanOrEqual(1);
+        expect((await w.hostA.list()).map((f) => f.path)).toEqual(["mine", "theirs"]);
+        expect(await collect(await other.get("theirs"))).toEqual(bytesOf(700, 9));
+        expect(await collect(await w.hostA.get("mine"))).toEqual(bytesOf(500, 3));
+        expect(await w.hostA.sweep()).toBe(0);
+    });
+
+    it("chooses by the same rule as the Rust library, and is due once a day", async () => {
+        const NOW = 1_800_000_000_000;
+        const id = async (n: number) => rawCid(new Uint8Array([n]));
+        const block = async (n: number, storedMs: number, more: Partial<KeptBlock> = {}): Promise<KeptBlock> => ({ cid: await id(n), size: 10, read: 3, readers: 0, storedMs, held: false, ...more });
+        const old = NOW - SWEEP_AFTER_MS - 1;
+        const kept = [
+            await block(1, old),
+            await block(2, old), // named
+            await block(3, NOW - SWEEP_AFTER_MS),
+            await block(4, NOW - 1),
+            await block(5, 0),
+            await block(6, NOW + 5),
+            await block(7, old, { held: true }),
+            await block(8, old, { read: 2 }),
+            await block(9, old, { read: 1 }),
+            await block(10, old, { readers: 1 }),
+            await block(11, 1),
+        ];
+        const named = new Set([cidText(await id(2))]);
+        expect(sweepCandidates(kept, named, NOW).map(cidText)).toEqual([cidText(await id(1)), cidText(await id(11))]);
+        expect(sweepCandidates(kept, named, 0)).toEqual([]);
+        expect([sweepDue(0, NOW), sweepDue(NOW, NOW + SWEEP_EVERY_MS), sweepDue(NOW + 5, NOW), sweepDue(NOW, NOW), sweepDue(NOW, NOW + SWEEP_EVERY_MS - 1)]).toEqual([true, true, true, false, false]);
     });
 });
 

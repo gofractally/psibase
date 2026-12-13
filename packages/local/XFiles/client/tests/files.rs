@@ -243,6 +243,39 @@ async fn walk() -> Result<String> {
             && NODE.with(|n| n.borrow().blocks.len()) == named,
         "an unsealed file over one block is not written from a plugin",
     )?;
+    // ---- THE SWEEP: a device goes away between a root move and its drop; another device of the account
+    // finds what no list names and drops it, but nothing stored within 24 hours (by the host's clock).
+    let hour = 60 * 60 * 1000u64;
+    NODE.with(|n| n.borrow_mut().now_ms = NOW);
+    c.write("w/gone", &bytes_of(700, 20), false, NOW).await?;
+    played::CUT.with(|cut| *cut.borrow_mut() = Some(("POST", "/drop", 0)));
+    let _ = c.remove("w/gone").await;
+    drop(c);
+    played::CUT.with(|cut| *cut.borrow_mut() = None);
+    let mut d = Files::new(Store::open(DOMAIN, Wire).await?);
+    let before = d.list().await?;
+    let named: usize = before.iter().map(|f| f.parts.len()).sum::<usize>() + 1;
+    let left = NODE.with(|n| n.borrow().blocks.len()) - named;
+    check(left >= 2, &format!("the removed file's block and the list before it are left at the host ({left})"))?;
+    check(d.sweep().await? == 0, "nothing stored within 24 hours is swept")?;
+    NODE.with(|n| n.borrow_mut().now_ms = NOW + 23 * hour);
+    check(d.sweep().await? == 0 && NODE.with(|n| n.borrow().blocks.len()) == named + left, "nor at 23 hours")?;
+    // A PART STORED AND NOT YET NAMED (a writer between its store and its root move) is never taken inside 24 hours.
+    NODE.with(|n| n.borrow_mut().now_ms = NOW + 25 * hour);
+    let part = d.store.put(&bytes_of(300, 21)).await?;
+    check(d.sweep().await? as usize == left, "after 24 hours the leftovers go, by the account's own signed drop")?;
+    check(
+        NODE.with(|n| n.borrow().blocks.len()) == named + 1 && d.store.get(&part).await? == bytes_of(300, 21),
+        "the part stored a moment ago stays: its writer has not named it yet",
+    )?;
+    check(d.sweep().await? == 0, "a second sweep finds nothing")?;
+    // Every file the list names is whole. (The files written before the host kept times have none, and are named anyway.)
+    for file in &before {
+        check(d.read(&file.path).await?.len() as u64 == file.size, "a named file is untouched by the sweep")?;
+    }
+    NODE.with(|n| n.borrow_mut().now_ms = NOW + 50 * hour);
+    check(d.sweep().await? == 1, "a part never named within 24 hours was given up: it goes")?;
+    check(NODE.with(|n| n.borrow().blocks.len()) == named, "and only what the list names is kept")?;
     Ok(format!(
         "{} files as the vectors name them, read whole and in part; two devices wrote at once",
         CASES.len()

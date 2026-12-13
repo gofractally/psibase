@@ -58,6 +58,17 @@ pub struct Node {
     pub sent: u64,
     /// Answers `GET /root` with this instead (a host that goes back).
     pub old: Option<wire::RootAck>,
+    /// The node's clock (the tests move it), and when each block's pin
+    /// was made by it: set when the block is first stored, not when it is
+    /// stored again.
+    pub now_ms: u64,
+    pub stored: BTreeMap<String, u64>,
+    /// Blocks an outbox permission holds, and blocks somebody was let
+    /// read: (level, accounts on the list).
+    pub held: Vec<String>,
+    pub shared: BTreeMap<String, (u8, u32)>,
+    /// How many blocks a page of the list names (0: `wire::LIST_PAGE`).
+    pub page: usize,
 }
 
 thread_local! {
@@ -217,6 +228,10 @@ impl Transport for Wire {
                         );
                     }
                     let new = node.blocks.insert(id.to_string(), asked.body).is_none();
+                    if new {
+                        let now = node.now_ms;
+                        node.stored.insert(id.to_string(), now);
+                    }
                     says(if new { 201 } else { 200 }, Vec::new())
                 }
                 ("GET", path) if path.starts_with("/block/") => {
@@ -238,6 +253,27 @@ impl Transport for Wire {
                             }
                         }
                     }
+                }
+                ("GET", path) if path == "/blocks" || path.starts_with("/blocks?after=") => {
+                    let after = path.strip_prefix("/blocks?after=").unwrap_or("");
+                    let page = if node.page == 0 { wire::LIST_PAGE } else { node.page };
+                    let mut list = wire::BlockList { now_ms: node.now_ms, ..Default::default() };
+                    for (id, block) in node.blocks.iter().filter(|(id, _)| id.as_str() > after) {
+                        if list.blocks.len() == page {
+                            list.more = true;
+                            break;
+                        }
+                        let (read, readers) = node.shared.get(id).copied().unwrap_or((wire::read::LIST, 0));
+                        list.blocks.push(wire::BlockRef {
+                            cid: wire::cid_from_text(id).unwrap(),
+                            size: block.len() as u32,
+                            read,
+                            readers,
+                            stored_ms: node.stored.get(id).copied().unwrap_or(0),
+                            held: node.held.contains(id),
+                        });
+                    }
+                    says(200, psio::to_pssz(&list))
                 }
                 ("POST", "/drop") => {
                     // Only the account's signed order, made at the root this host still holds.
@@ -265,7 +301,10 @@ impl Transport for Wire {
                     let blocks = d
                         .cids
                         .iter()
-                        .filter(|cid| node.blocks.remove(&wire::cid_text(cid)).is_some())
+                        .filter(|cid| {
+                            node.stored.remove(&wire::cid_text(cid));
+                            node.blocks.remove(&wire::cid_text(cid)).is_some()
+                        })
                         .count() as u32;
                     says(200, psio::to_pssz(&wire::Dropped { blocks }))
                 }

@@ -1176,6 +1176,18 @@ pub struct BlockRef {
     pub size: u32,
     /// Who may read it (`read::…`).
     pub read: u8,
+    /// How many accounts are on its list, beside the owner (with
+    /// `read::LIST` and none: the owner alone, as every block is stored).
+    pub readers: u32,
+    /// WHEN THE ACCOUNT'S PIN WAS MADE, by the host's clock: when this
+    /// account first stored the block in this app. Storing the same block
+    /// again does not change it. What the sweep's 24 hours are counted
+    /// from (`sweep`).
+    pub stored_ms: u64,
+    /// An outbox permission holds it ("Inbox and outbox", 2): it is named
+    /// by no root on purpose and goes by its own rules. Always false
+    /// until a host has an outbox.
+    pub held: bool,
 }
 
 /// `GET /blocks`.
@@ -1183,6 +1195,55 @@ pub struct BlockRef {
 pub struct BlockList {
     pub blocks: Vec<BlockRef>,
     pub more: bool,
+    /// The host's clock at this answer: what `stored_ms` is compared
+    /// with. A device's own clock is never used for it.
+    pub now_ms: u64,
+}
+
+/// THE SWEEP OF BLOCKS NO ROOT NAMES (`XFILES.md`, "The sweep of blocks no
+/// root names"). A device that went away between a root move and its drop
+/// leaves blocks no root names. Any device of the account finds them:
+/// what the host lists, less what the root names, less three kinds of
+/// block that are unnamed for a reason. The account's ordinary signed
+/// drop removes them. THE HOST NEVER SWEEPS.
+pub mod sweep {
+    use super::{read, BlockRef};
+
+    /// A block is a candidate only when the account stored it MORE THAN
+    /// this long ago: a writer stores a block first and moves the root to
+    /// name it afterwards, and between the two it is unnamed.
+    pub const AFTER_MS: u64 = 24 * 60 * 60 * 1000;
+    /// An app sweeps at a host at most this often (and at once where the
+    /// account is near full).
+    pub const EVERY_MS: u64 = 24 * 60 * 60 * 1000;
+
+    /// Whether a sweep is due: `last_ms` is when this device last swept
+    /// this app at this host (0: never), by its own clock.
+    pub fn due(last_ms: u64, now_ms: u64) -> bool {
+        last_ms == 0 || now_ms < last_ms || now_ms - last_ms >= EVERY_MS
+    }
+
+    /// THE BLOCKS TO DROP: `kept` (the host's list) less `named` (the
+    /// root's own block and everything its manifest or list names), less:
+    ///  - blocks stored within the last 24 hours by the HOST's clock
+    ///    (`now_ms` is the list's), and blocks the host gives no time for;
+    ///  - blocks an outbox permission holds;
+    ///  - blocks with a read level other than "the owner alone": somebody
+    ///    was let read them, and the app decides about those.
+    pub fn candidates(kept: &[BlockRef], named: &[Vec<u8>], now_ms: u64) -> Vec<Vec<u8>> {
+        kept.iter()
+            .filter(|block| {
+                !block.held
+                    && block.read == read::LIST
+                    && block.readers == 0
+                    && block.stored_ms != 0
+                    && now_ms > block.stored_ms
+                    && now_ms - block.stored_ms > AFTER_MS
+                    && !named.contains(&block.cid)
+            })
+            .map(|block| block.cid.clone())
+            .collect()
+    }
 }
 
 // ---- content ids -----------------------------------------------------------

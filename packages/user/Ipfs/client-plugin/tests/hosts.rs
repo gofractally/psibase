@@ -238,6 +238,7 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("tree_open", psio::to_pssz(&(vec![1u8; 80],))),
         ("permit_body", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), "a.txt".to_string(), 1u8, Vec::<String>::new()))),
         ("host_statement", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
+        ("kept_blocks", psio::to_pssz(&(vec![1u8; 8],))),
     ]
 }
 

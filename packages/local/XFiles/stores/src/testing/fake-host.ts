@@ -5,7 +5,7 @@
 // requests leave and to whom, the parts and their ids, the list of files,
 // the sequence of roots, what is cleaned up, what is refused.
 import { cidFromText, cidText, rawCid } from "@psibase/common-lib/cid";
-import type { HostFile, HostKeys, Opening, Seen, Statement } from "../host-store";
+import type { HostFile, HostKeys, Kept, Opening, Seen, Statement } from "../host-store";
 import type { HostAnswer, HostRequest, Transport } from "../seam";
 
 const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -18,6 +18,10 @@ type RootRecord = { account: string; host: string; domain: string; root: string;
 
 export class FakeHost {
     blocks = new Map<string, Uint8Array>();
+    /** When each block was FIRST stored, by this host's clock; the blocks an outbox permission holds; the list's page. */
+    stored = new Map<string, number>();
+    held = new Set<string>();
+    page = 1000;
     root: { record: RootRecord; countersigned: string } | null = null;
     tokens = new Map<string, number>();
     quota = 1 << 30;
@@ -79,6 +83,7 @@ export class FakeHost {
             if (this.blocks.has(block[2])) return words(200, "");
             if (this.used + request.body!.length > this.quota) return words(507, "over the quota this host gives an account");
             this.blocks.set(block[2], request.body!.slice());
+            this.stored.set(block[2], this.now());
             return words(201, "");
         }
         if (request.path === "/root" && request.method === "GET") return this.root ? { status: 200, state: "", body: enc(this.root) } : words(404, "");
@@ -95,8 +100,21 @@ export class FakeHost {
             if (!order.drop || !order.by) return words(400, "not a signed drop");
             if (order.drop.sequence !== (this.root?.record.sequence ?? 0)) return words(409, "the root moved since this was signed: read it again");
             let blocks = 0;
-            for (const cid of order.drop.cids) if (this.blocks.delete(cid)) blocks++;
+            for (const cid of order.drop.cids) {
+                if (this.blocks.delete(cid)) blocks++;
+                this.stored.delete(cid);
+            }
             return { status: 200, state: "", body: enc({ blocks }) };
+        }
+        if (request.path.split("?")[0] === "/blocks" && request.method === "GET") {
+            // What this host keeps for the account, in the order of the ids, by pages; with its own clock.
+            const after = /[?&]after=([a-z2-7]+)/.exec(request.path)?.[1] ?? "";
+            const rest = [...this.blocks.keys()].sort().filter((cid) => cid > after);
+            const blocks = rest.slice(0, this.page).map((cid) => {
+                const let_ = this.permitted.get(cid);
+                return { cid, size: this.blocks.get(cid)!.length, read: let_?.read ?? 3, readers: let_?.readers.length ?? 0, storedMs: this.stored.get(cid) ?? 0, held: this.held.has(cid) };
+            });
+            return { status: 200, state: "", body: enc({ blocks, more: rest.length > this.page, nowMs: this.now() }) };
         }
         if (request.path === "/permission") {
             // (Only the account's signed order: here, one that says who made it.)
@@ -211,6 +229,10 @@ export class FakeKeys implements HostKeys {
         if (cids.some((c) => named.has(cidText(c)))) throw new Error("a block the list of files names is not dropped: the file is deleted first");
         this.signed.push(`drop ${sequence} ${domain}`);
         return enc({ drop: { sequence, cids: cids.map(cidText) }, by: this.user });
+    }
+    async keptBlocks(list: Uint8Array): Promise<Kept> {
+        const got = dec<{ blocks: { cid: string; size: number; read: number; readers: number; storedMs: number; held: boolean }[]; more: boolean; nowMs: number }>(list);
+        return { ...got, blocks: got.blocks.map((b) => ({ ...b, cid: cidFromText(b.cid)! })) };
     }
     async seen(domain: string, sent: Uint8Array, ack: Uint8Array): Promise<Seen> {
         const no = (why: string, state = "not-verified"): Seen => ({ state, why, root: new Uint8Array(), sequence: 0, bytes: 0, files: 0, hostBytes: 0 });

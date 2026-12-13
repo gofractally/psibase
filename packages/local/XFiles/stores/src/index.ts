@@ -10,7 +10,7 @@ export * from "@psibase/common-lib/cid";
 export * from "./seam";
 export * from "./ping";
 export { DeviceStore, MemoryDir, browserDir, type Dir } from "./device-store";
-export { HostStore, READ, SEALED_PART, readAddress, type HostFile, type HostKeys, type AccountUse, type AppUse, type HostStats, type Ice, type ReadLevel, type Statement } from "./host-store";
+export { HostStore, READ, SEALED_PART, SWEEP_AFTER_MS, SWEEP_EVERY_MS, readAddress, sweepCandidates, sweepDue, type HostFile, type HostKeys, type Kept, type KeptBlock, type AccountUse, type AppUse, type HostStats, type Ice, type ReadLevel, type Statement } from "./host-store";
 export { ChainStore } from "./chain-store";
 export * from "./chain-plugin";
 export { fromHex, toHex } from "./hex";

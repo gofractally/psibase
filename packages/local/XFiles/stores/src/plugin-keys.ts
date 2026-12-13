@@ -4,7 +4,7 @@
 // file's business. Everywhere else in the page, and between the page and a
 // host, bytes are bytes.
 import { fromHex, toHex } from "./hex";
-import type { HostFile, HostKeys, Opening, Seen, Statement } from "./host-store";
+import type { HostFile, HostKeys, Kept, Opening, Seen, Statement } from "./host-store";
 
 type Hex = string;
 type N = number | string;
@@ -17,6 +17,7 @@ export type HostMethods = {
     host_open: { args: { domain: string; answer: Hex }; result: { state: string; why: string; host: string; body: Hex; expires_ms: N } };
     tree_root: { args: { domain: string; last: Hex; tree: Hex; files: WireFile[] }; result: { block: Hex; update: Hex } | null };
     drop_body: { args: { domain: string; last: Hex; tree: Hex; cids: Hex[] }; result: Hex };
+    kept_blocks: { args: { list: Hex }; result: { blocks: { cid: Hex; size: number; read: number; readers: number; stored_ms: N; held: boolean }[]; more: boolean; now_ms: N } };
     host_seen: { args: { domain: string; sent: Hex; ack: Hex }; result: { state: string; why: string; root: Hex; sequence: N; bytes: N; files: number; time_ms: N; host_time_ms: N; host_bytes: N } };
     seal_keys: { args: { count: number }; result: { key: Hex; sealed: Hex }[] | null };
     open_keys: { args: { sealed: Hex[] }; result: Hex[] };
@@ -51,6 +52,10 @@ export const pluginKeys = (plugin: HostsPlugin, app: string): HostKeys => ({
     },
     async dropBody(domain, last, tree, cids) {
         return bytes(await plugin.call("drop_body", { domain, last: toHex(last), tree: toHex(tree), cids: cids.map(toHex) }));
+    },
+    async keptBlocks(list): Promise<Kept> {
+        const got = await plugin.call("kept_blocks", { list: toHex(list) });
+        return { blocks: got.blocks.map((b) => ({ cid: bytes(b.cid), size: b.size, read: b.read, readers: b.readers, storedMs: num(b.stored_ms), held: b.held })), more: got.more, nowMs: num(got.now_ms) };
     },
     async seen(domain, sent, ack): Promise<Seen> {
         const got = await plugin.call("host_seen", { domain, sent: toHex(sent), ack: toHex(ack) });

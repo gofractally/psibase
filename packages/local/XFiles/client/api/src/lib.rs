@@ -167,6 +167,31 @@ pub struct HostFile {
     pub time_ms: u64,
 }
 
+/// A block the host keeps for the account in the app, as the host lists it
+/// (`xfiles_wire::BlockRef`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct KeptBlock {
+    pub cid: Vec<u8>,
+    pub size: u32,
+    /// Who may read it (`xfiles_wire::read`): 3 with no `readers` is the
+    /// owner alone.
+    pub read: u8,
+    pub readers: u32,
+    /// When the account's pin was made, by the host's clock.
+    pub stored_ms: u64,
+    /// An outbox permission holds it.
+    pub held: bool,
+}
+
+/// One page of the host's list of blocks (`xfiles_wire::BlockList`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Kept {
+    pub blocks: Vec<KeptBlock>,
+    pub more: bool,
+    /// The host's clock at this answer.
+    pub now_ms: u64,
+}
+
 /// A month's use at a host, as the host signed it (`xfiles_wire::Statement`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Statement {
@@ -283,6 +308,12 @@ macro_rules! hosts_interface {
         /// give at its own prices. `state::OK`, or `state::NOT_VERIFIED`
         /// with the numbers left at zero.
         fn host_statement(domain: String, body: Vec<u8>) -> $crate::Statement;
+        /// ONE PAGE OF THE HOST'S LIST OF THE ACCOUNT'S BLOCKS
+        /// (`GET …/v1/blocks`, the bytes as they came), read: for the
+        /// page's sweep of blocks no root names. Nothing is signed or
+        /// decided here; what the sweep drops still goes through
+        /// `drop_body`, which signs for no block the list names.
+        fn kept_blocks(list: Vec<u8>) -> $crate::Kept;
     }
         }
     };

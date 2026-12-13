@@ -159,6 +159,11 @@ pub mod tables {
         pub read: u8,
         /// The accounts on its list, beside the owner.
         pub readers: Vec<AccountNumber>,
+        /// When this pin was made, by this node's clock: when the account
+        /// first stored the block in this app. NOT CHANGED by storing the
+        /// same block again or by a change of who may read it. The list
+        /// answers it; the account's sweep counts its 24 hours from it.
+        pub stored_ms: u64,
     }
     impl Pin {
         #[primary_key]
@@ -2465,7 +2470,7 @@ pub mod service {
                 answer = (507, "this would be more than this host keeps for one account");
             } else if let Some(kept) = wire::keep::pin(kept) {
                 answer = (201, "stored");
-                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new() }).unwrap();
+                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new(), stored_ms: now }).unwrap();
                 blocks.put(&Stored { digest: id.clone(), pins: kept.pins, size, removing_ms: 0 }).unwrap();
                 row.bytes += size as u64;
                 row.blocks += 1;
@@ -2584,7 +2589,7 @@ pub mod service {
         packed(&wire::Dropped { blocks: dropped })
     }
 
-    fn serve_blocks(request: &HttpRequest, who: &Who) -> Option<HttpReply> {
+    fn serve_blocks(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
         let after = match request.query().get("after") {
             None => None,
             Some(id) => match wire::cid_from_text(id).and_then(|cid| wire::cid_parts(&cid)) {
@@ -2598,7 +2603,7 @@ pub mod service {
             Some(digest) => Excluded((who.account, who.app, Checksum256::from(digest))),
         };
         let upper = Included((who.account, who.app, Checksum256::from([0xffu8; 32])));
-        let mut list = wire::BlockList::default();
+        let mut list = wire::BlockList { now_ms: now, ..Default::default() };
         for pin in PinTable::read().get_index_pk().range((lower, upper)) {
             if list.blocks.len() == wire::LIST_PAGE {
                 list.more = true;
@@ -2608,6 +2613,10 @@ pub mod service {
                 cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)),
                 size: pin.size,
                 read: pin.read,
+                readers: pin.readers.len() as u32,
+                stored_ms: pin.stored_ms,
+                // (No outbox here yet: nothing is held by a permission.)
+                held: false,
             });
         }
         packed(&list)
@@ -2873,7 +2882,7 @@ pub mod service {
         match path {
             "/stats" if request.method == "GET" => serve_stats(&who, now),
             "/account" if request.method == "GET" => serve_account(&who, now),
-            "/blocks" if request.method == "GET" => serve_blocks(&request, &who),
+            "/blocks" if request.method == "GET" => serve_blocks(&request, &who, now),
             "/root" => serve_root(&request, &who, now),
             "/permission" if request.method == "POST" => serve_permission(&request, &who, now),
             "/drop" if request.method == "POST" => serve_drop(&request, &who, now),

@@ -97,6 +97,10 @@ const keysOf = (helper: Helper): HostKeys => ({
         const sequence = last.length ? (await helper.ask<{ sequence: number }>({ do: "seen", domain, sent: "", ack: hex(last) })).sequence : 0;
         return unhex((await helper.ask<{ body: string }>({ do: "dropBody", domain, sequence, cids: cids.map(hex) })).body);
     },
+    async keptBlocks(list) {
+        const got = await helper.ask<{ blocks: { cid: string; size: number; read: number; readers: number; storedMs: number; held: boolean }[]; more: boolean; nowMs: number }>({ do: "keptBlocks", list: hex(list) });
+        return { ...got, blocks: got.blocks.map((b) => ({ ...b, cid: unhex(b.cid) })) };
+    },
     async seen(domain, sent, ack): Promise<Seen> {
         if (!ack.length && !sent.length) return { state: "ok", why: "", root: new Uint8Array(), sequence: 0, bytes: 0, files: 0, hostBytes: 0 };
         const got = await helper.ask<Seen & { root: string }>({ do: "seen", domain, sent: hex(sent), ack: hex(ack) });
@@ -539,6 +543,17 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     writeFileSync(`${env.WALK_VIDEO}.url`, `${pub(await hostB.permit("walk-video", "public"))}?type=video/webm`);
                     say.push(`left public at ${OUTSIDE}: ${video.length} bytes in ${Math.ceil(video.length / MB)} blocks`);
                 }
+
+                // ---- THE SWEEP, at real hosts: the host lists what it keeps with when each block was stored and its
+                // own clock; everything the walk stored is under 24 hours old, so a sweep reads the lists and DROPS
+                // NOTHING, and every file is still whole. (That old leftovers go is proven with played hosts, whose
+                // clock can be moved: stores.test.ts, and the Rust library's tests/sweep.rs.)
+                for (const host of [hostA, hostB]) {
+                    const before = (await host.list()).map((f) => f.path);
+                    expect(await host.sweep()).toBe(0);
+                    expect((await host.list()).map((f) => f.path)).toEqual(before);
+                }
+                say.push("a sweep at each host read the host's list of blocks and dropped nothing: all are under 24 hours old");
 
                 // ---- clean up what the walk stored
                 await hostB.delete("clip.mp4");

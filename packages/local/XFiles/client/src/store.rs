@@ -434,6 +434,71 @@ impl<T: Transport> Store<T> {
             unlimited: s.unlimited,
         })
     }
+
+    /// EVERY BLOCK THE HOST KEEPS FOR THE ACCOUNT IN THIS APP, as the
+    /// host lists them (by pages), and the host's clock at the last page.
+    pub async fn kept(&self) -> Result<(Vec<wire::BlockRef>, u64)> {
+        let mut all: Vec<wire::BlockRef> = Vec::new();
+        loop {
+            let path = match all.last() {
+                None => "/blocks".to_string(),
+                Some(last) => format!("/blocks?after={}", wire::cid_text(&last.cid)),
+            };
+            let answer = self.call("GET", path, Vec::new(), String::new()).await?;
+            if answer.status != 200 {
+                return Err(fault(&self.domain, "listing blocks", &answer));
+            }
+            let page: wire::BlockList = psio::from_pssz(&answer.body)
+                .map_err(|_| Error::new("the node's list of blocks is not one"))?;
+            let now_ms = page.now_ms;
+            // (A page that names nothing new ends the list, whatever it says of more.)
+            let before = all.len();
+            for block in page.blocks {
+                if wire::cid_parts(&block.cid).is_some() && !all.iter().any(|b| b.cid == block.cid)
+                {
+                    all.push(block);
+                }
+            }
+            if !page.more || all.len() == before {
+                return Ok((all, now_ms));
+            }
+        }
+    }
+
+    /// THE SWEEP OF BLOCKS NO ROOT NAMES (`wire::sweep`): drops what the
+    /// host keeps that `named` does not name, except blocks stored within
+    /// 24 hours, blocks an outbox permission holds and blocks somebody
+    /// was let read. `named` MUST BE EVERYTHING THE ROOT THIS STORE LAST
+    /// READ NAMES, the root's own block included: the caller read the
+    /// root and its manifest just before (`Logs::sweep` and `Files::sweep`
+    /// do). The order is the account's ordinary signed drop, at that
+    /// root. `Some(n)`: n blocks went. `None`: the root had moved, nothing
+    /// (more) was dropped; read it again and sweep again. Never on the
+    /// send path: at open or when idle (`wire::sweep::due`).
+    pub async fn sweep(&mut self, named: &[Vec<u8>]) -> Result<Option<u32>> {
+        if !self.read {
+            return Ok(None);
+        }
+        let (kept, now_ms) = self.kept().await?;
+        let candidates = wire::sweep::candidates(&kept, named, now_ms);
+        let mut gone = 0;
+        for batch in candidates.chunks(wire::LIST_PAGE) {
+            let order = sign_drop(self.domain.clone(), self.last.sequence, batch.to_vec()).await?;
+            let answer = self
+                .call("POST", "/drop".into(), order, String::new())
+                .await?;
+            if answer.status == 409 {
+                self.read = false;
+                return Ok(None);
+            }
+            if answer.status != 200 {
+                return Err(fault(&self.domain, "sweeping blocks", &answer));
+            }
+            gone += psio::from_pssz::<wire::Dropped>(&answer.body).map_or(0, |d| d.blocks);
+            self.garbage.retain(|cid| !batch.contains(cid));
+        }
+        Ok(Some(gone))
+    }
 }
 
 /// THE APP'S SEAL: the library hands over plain bytes and a block's
@@ -542,6 +607,29 @@ impl<T: Transport, S: Seal> Logs<T, S> {
     /// Drops now what waits to be dropped (an app calls it when it is idle, or after the person deleted something).
     pub async fn flush(&mut self) -> Result<u32> {
         self.store.flush().await
+    }
+
+    /// THE SWEEP (`Store::sweep`) for an app's logs: reads the root and
+    /// its manifest, and drops what the host keeps that the manifest of
+    /// NO device names, less what is not a sweep's to take. How many
+    /// blocks went. It needs nothing of the device that left them. Call
+    /// it at open or when idle, when `wire::sweep::due` says so (the app
+    /// keeps when it last did), never while sending.
+    pub async fn sweep(&mut self, memory: &mut Memory) -> Result<u32> {
+        for _ in 0..TRIES {
+            let now = self.refresh(memory).await?;
+            let mut named = logs::named(&self.manifest);
+            if !now.root.is_empty() {
+                named.push(now.root);
+            }
+            if let Some(gone) = self.store.sweep(&named).await? {
+                return Ok(gone);
+            }
+        }
+        Err(Error::of(
+            kind::BUSY,
+            "the root kept moving: nothing more was swept",
+        ))
     }
 
     /// The sequence of the root whose manifest this is.

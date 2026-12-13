@@ -174,7 +174,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
 | `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when nothing is left (below). (The node sends the file itself.) |
 | `POST /drop` | `SignedDrop { drop: { account, app, host, domain, sequence, cids, time_ms }, signature }` → `Dropped { blocks }`: THE ACCOUNT'S SIGNED ORDER that it no longer keeps these blocks (below). 403 where the signature is not the account's key in the app, or `time_ms` is more than five minutes from the host's clock; 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last drop taken for the account in the app. There is no deleting on a session alone. A file goes when no account keeps it. |
-| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read }], more }`, 1,000 at a time. |
+| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read, readers, stored_ms, held }], more, now_ms }`, 1,000 at a time, in the order of the ids. `readers`: how many accounts are on the block's list beside the owner. `stored_ms`: when the ACCOUNT'S PIN was made, by this host's clock (storing the same block again does not change it). `held`: an outbox permission holds it (always false until a host has an outbox). `now_ms`: the host's clock at the answer. What the account's sweep of blocks no root names reads. |
 | `POST /permission` | `SignedPermit { order: { account, app, host, domain, sequence, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last order taken for the account in the app: an order is taken once, and never after a later one. |
 | `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
 | `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
@@ -677,12 +677,12 @@ stored is the very block the next try stores, and is dropped with the
 tails if never named. After the root moved and before the drop (the
 device goes away): the log is merged and read whole; the sixteen old
 tails and the top block before stay at the host, unnamed, costing room,
-until something drops them. NOTHING DOES TODAY: what waits to be dropped
-is in the device's memory only. (The same holds for the open segment's
-superseded copies of a device that goes away.) A sweep of an app's unnamed
-blocks at open (`GET /blocks` against what the manifest names) would end
-it and is not built: it is designed in "The sweep of blocks no root
-names", below.
+until something drops them: what waits to be dropped is in the device's
+memory only. (The same holds for the open segment's superseded copies of
+a device that goes away.) THE SWEEP of an app's unnamed blocks
+(`GET /blocks` against what the manifest names) drops them, from any
+device of the account, once they are more than 24 hours old: "The sweep
+of blocks no root names", below.
 
 *Why not append at an offset.* The cheaper design for the person is a host
 door that takes "the root before, and these bytes added to this block":
@@ -1022,7 +1022,7 @@ speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
 measures on one machine. If that is poor the cure is the supervisor
 handing the plugin a part by reference, not a larger part.
 
-## The sweep of blocks no root names (DESIGN ONLY; not built; to be built after the Inbox review)
+## The sweep of blocks no root names
 
 THE GAP IT CLOSES. A device stores blocks, moves the root, and then
 signs the order to drop what the move superseded. What waits to be
@@ -1074,8 +1074,8 @@ and TypeScript):
    start again from step 1.
 
 WHEN: at open and when idle, never on the send path; at most once a day
-for an app at a host (the library keeps when it last swept in the
-device's own tables); and at once where `room()` says the account is
+for an app at a host (the app keeps when it last swept, in the
+device's own tables, and asks `due`); and at once where `room()` says the account is
 near full. One request a page of 1,000 blocks, one signature when there
 is something to drop, none when there is not.
 
@@ -1088,14 +1088,49 @@ it. (The standing rule's credit to the deleter with a share to everyone
 is the chain's, where storage is bought; it has no counterpart at a
 host, and this text does not invent one.)
 
-WHAT IT MUST NOT DO, and the tests that say so when it is built: drop a
-block stored under 24 hours ago (a writer between store and root move
-keeps its block); drop a block an outbox permission holds; drop anything
-after the root moved (409, nothing dropped); drop a block another
-device's log names (two devices, one sweeping while the other appends);
-and it must drop the leftovers of a merge cut after its root move, which
-is the case it exists for (`client/tests/tails.rs` already makes that
-cut).
+WHAT IT MUST NOT DO, and the tests that hold it: drop a block stored
+under 24 hours ago, or at 24 hours exactly (a writer between store and
+root move keeps its block; a block stored again keeps its first time);
+drop a block an outbox permission holds, or one somebody else may read,
+however old; drop anything after the root moved (409, nothing dropped,
+and the next sweep takes it); drop a block another device's log or file
+names (two devices, one sweeping while the other writes); and it must
+drop the leftovers of a merge cut after its root move, which is the
+case it exists for, with ONE signed drop.
+
+BUILT, and where:
+- the host (`service`): the pin's row keeps `stored_ms`; the list
+  answers it with `readers`, `held` and its own clock (chain test
+  `blocks_and_roots`: every block has its time, and storing a block
+  again does not change it);
+- the rule (`wire::sweep`): `candidates(kept, named, now_ms)` and
+  `due(last_ms, now_ms)`, with a test of each exclusion;
+- the Rust library (`client`): `Store::kept` and `Store::sweep(named)`,
+  `Logs::sweep` (named = `logs::named` of the merged manifest and the
+  root's block) and `Files::sweep` (every file's parts, its own block
+  and the list); `client/tests/sweep.rs` plays the cut merge and every
+  case above against a played host whose clock is moved, and
+  `tests/files.rs` sweeps an account's files;
+- the TypeScript library (`stores`): `HostStore.sweep()`,
+  `sweepCandidates` and `sweepDue`, the same rule; the plugin only READS
+  the host's list for the page (`kept_blocks`), and what goes still goes
+  through `drop_body`, which signs for no block the list of files names;
+- at real nodes both live walks read the list and sweep: every block is
+  under 24 hours old there, so the walks hold that NOTHING is dropped
+  and every file is whole. That a day-old leftover goes cannot be shown
+  on a live node without waiting a day; it is shown with the played
+  hosts.
+
+NOT BUILT: NO APP CALLS IT YET. The library keeps no "last swept" time
+of its own: an app keeps it (in the device's own tables) and asks
+`due`. Files' page, Chat and Mail each need one line at open or when
+idle; `held` is never set, since no host has an outbox.
+
+A HOST THAT ALREADY KEEPS PINS FROM BEFORE THIS FIELD: those rows have
+no `stored_ms`. Nobody runs such a host yet (the scratch nodes are made
+anew, and whether a row packed without the field still reads was not
+tried). A block with no time is never a candidate, so where such a row
+reads as time 0 the failure is on the safe side.
 
 NOT COVERED: blocks of a root the account no longer has a manifest for
 (an app it stopped using). Nothing names them and nothing sweeps them
@@ -1578,8 +1613,9 @@ each guest's row, and the last sequence for each receiver.
 
 AN OUTBOX ITEM IS HELD BY ITS PERMISSION, NOT BY A ROOT OF THE ACCOUNT'S:
 no manifest need name it, and the host keeps it while the permission
-stands. (The sweep of blocks no root names, which is DESIGNED BELOW AND
-NOT BUILT, must spare what an outbox permission holds.) That is what lets
+stands. (The sweep of blocks no root names spares what an outbox
+permission holds: the list says `held` for each block, and the sweep
+leaves those. No host sets it yet: there is no outbox.) That is what lets
 the host delete it without leaving a root naming something gone. THE
 PERMISSION OF AN OUTBOX ITEM IS KEPT WITH THE ITEM, under the `mail`
 root, not on the block's row ("Where it is stored").

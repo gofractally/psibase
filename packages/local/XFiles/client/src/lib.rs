@@ -1007,6 +1007,28 @@ pub mod page {
         super::sign_drop(domain, sequence, cids).await
     }
 
+    pub async fn kept_blocks(list: Vec<u8>) -> Result<crate::api::Kept> {
+        own_page()?;
+        let page: wire::BlockList = psio::from_pssz(&list)
+            .map_err(|_| Error::new("this is not a host's list of blocks"))?;
+        Ok(crate::api::Kept {
+            blocks: page
+                .blocks
+                .into_iter()
+                .map(|block| crate::api::KeptBlock {
+                    cid: block.cid,
+                    size: block.size,
+                    read: block.read,
+                    readers: block.readers,
+                    stored_ms: block.stored_ms,
+                    held: block.held,
+                })
+                .collect(),
+            more: page.more,
+            now_ms: page.now_ms,
+        })
+    }
+
     pub async fn permit_body(
         domain: String,
         last: Vec<u8>,
@@ -1071,6 +1093,9 @@ macro_rules! hosts_handler {
             }
             async fn host_statement(&self, domain: String, body: Vec<u8>) -> $crate::Result<$crate::api::Statement> {
                 $crate::page::host_statement(domain, body).await
+            }
+            async fn kept_blocks(&self, list: Vec<u8>) -> $crate::Result<$crate::api::Kept> {
+                $crate::page::kept_blocks(list).await
             }
         }
     };

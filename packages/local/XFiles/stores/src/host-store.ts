@@ -25,6 +25,31 @@ export type HostFile = {
 export type Opening = { state: string; why: string; host: string; body: Uint8Array; expires: number };
 export type Seen = { state: string; why: string; root: Uint8Array; sequence: number; bytes: number; files: number; hostBytes: number };
 
+/** A block the host keeps for the account in the app, as the host lists it. */
+export type KeptBlock = { cid: Uint8Array; size: number; read: number; readers: number; storedMs: number; held: boolean };
+/** One page of that list; `nowMs` is the HOST's clock at the answer. */
+export type Kept = { blocks: KeptBlock[]; more: boolean; nowMs: number };
+
+/** A block is swept only when the account stored it MORE THAN this long ago, by the host's clock: 24 hours. */
+export const SWEEP_AFTER_MS = 24 * 60 * 60 * 1000;
+/** The most blocks one signed drop names (`xfiles_wire::LIST_PAGE`). */
+const SWEEP_ORDER = 1000;
+/** An app sweeps at a host at most this often. */
+export const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
+/** Whether a sweep is due: `lastMs` is when this device last swept here (0: never), by its own clock. */
+export const sweepDue = (lastMs: number, nowMs: number): boolean => lastMs === 0 || nowMs < lastMs || nowMs - lastMs >= SWEEP_EVERY_MS;
+
+/**
+ * THE BLOCKS A SWEEP DROPS (the same rule as `xfiles_wire::sweep::candidates`): what the host keeps, less what the
+ * root names (`named`: ids as text), less blocks stored within the last 24 hours by the HOST's clock (a writer
+ * stores a block first and names it afterwards) or with no time given, less blocks an outbox permission holds,
+ * less blocks somebody else was let read (the app decides about those).
+ */
+export const sweepCandidates = (kept: KeptBlock[], named: Set<string>, nowMs: number): Uint8Array[] =>
+    kept
+        .filter((b) => !b.held && b.read === READ.list && b.readers === 0 && b.storedMs !== 0 && nowMs > b.storedMs && nowMs - b.storedMs > SWEEP_AFTER_MS && !named.has(cidText(b.cid)))
+        .map((b) => b.cid);
+
 /** The client plugin's hosts module, with bytes as bytes. */
 export interface HostKeys {
     hello(domain: string): Promise<Uint8Array>;
@@ -38,6 +63,8 @@ export interface HostKeys {
     treeRoot(domain: string, last: Uint8Array, tree: Uint8Array, files: HostFile[]): Promise<{ block: Uint8Array; update: Uint8Array } | null>;
     /** The account's signed order to drop blocks: signed only for blocks the list the host holds now does not name. */
     dropBody(domain: string, last: Uint8Array, tree: Uint8Array, cids: Uint8Array[]): Promise<Uint8Array>;
+    /** One page of the host's list of the account's blocks (`GET /blocks`, the bytes as they came), read. */
+    keptBlocks(list: Uint8Array): Promise<Kept>;
     /** `ack` empty: the host says there is no root (believed only where this device never saw one). */
     seen(domain: string, sent: Uint8Array, ack: Uint8Array): Promise<Seen>;
     /** null: the account has no key roots. */
@@ -318,6 +345,51 @@ export class HostStore implements Store {
         } catch {
             this.waiting = unnamed;
         }
+    }
+
+    /**
+     * THE SWEEP OF BLOCKS NO ROOT NAMES. A device that went away between a root move and its drop (a closed tab,
+     * a crash) leaves blocks here that the list does not name; they cost room and nothing else removes them.
+     * Any device of the account finds them: the host's own list of what it keeps (by pages), less what the list
+     * of files read just now names, less blocks stored within 24 hours by the host's clock, blocks an outbox
+     * permission holds and blocks somebody else may read. They go by the account's ordinary signed drop, which
+     * the plugin signs for no block the list names and the host takes only while the root is still that one.
+     * How many blocks went; where the root moved meanwhile, what went before that (the next sweep finds the
+     * rest). At open or when idle (`sweepDue`), never while a file is being stored from this device for longer
+     * than 24 hours. THE HOST NEVER SWEEPS.
+     */
+    async sweep(): Promise<number> {
+        this.files = null;
+        const files = await this.tree();
+        const named = new Set(files.flatMap((f) => [...f.parts.map(cidText), f.cid]));
+        if (this.rootCid.length) named.add(cidText(this.rootCid));
+        const kept: KeptBlock[] = [];
+        let nowMs = 0;
+        for (let after = ""; ; ) {
+            const answer = await this.call("GET", `/blocks${after ? `?after=${after}` : ""}`);
+            if (answer.status !== 200) throw new Error(`${this.domain} did not list what it keeps (${answer.status})`);
+            const page = await this.keys.keptBlocks(answer.body);
+            nowMs = page.nowMs;
+            const before = kept.length;
+            const seen = new Set(kept.map((b) => cidText(b.cid)));
+            for (const block of page.blocks) if (!seen.has(cidText(block.cid))) kept.push(block);
+            // (A page that names nothing new ends the list, whatever it says of more.)
+            if (!page.more || kept.length === before) break;
+            after = cidText(kept[kept.length - 1].cid);
+        }
+        const candidates = sweepCandidates(kept, named, nowMs);
+        let gone = 0;
+        for (let at = 0; at < candidates.length; at += SWEEP_ORDER) {
+            const answer = await this.call("POST", "/drop", await this.keys.dropBody(this.domain, this.lastAck, this.treeBlock, candidates.slice(at, at + SWEEP_ORDER)));
+            if (answer.status === 409) {
+                this.files = null;
+                break;
+            }
+            if (answer.status !== 200) throw new Error(`${this.domain} did not take the sweep (${answer.status})`);
+            // (Each was in the host's list a moment ago, and the order was taken whole.)
+            gone += Math.min(SWEEP_ORDER, candidates.length - at);
+        }
+        return gone;
     }
 
     /** Stores the new list and moves the root to it: one signed update, checked. */
