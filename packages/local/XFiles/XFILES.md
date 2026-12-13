@@ -719,16 +719,85 @@ host**: nothing is answered on the strength of anything a browser adds by
 itself (no cookie; the token is held only by the account's client), so a
 page that can read an answer learns nothing it could not ask for directly.
 
-What keeps **a page** from contacting a host is not the host:
+What keeps **a page** from contacting a host is not the host. It is the
+next section.
 
-- a host under the network's own root (`x-files.<root>` and any registered
-  host domain that ends in `.<root>`): the Files page asks it directly. Its
-  site policy needs `connect-src 'self' *.{{root}}` (written out in
-  `Hosts/DESIGN.md`, "Proposals"); the page's one request seam sends only to
-  a name that `hosts` lists **and** that passed the two checks above;
-- any other domain: the page has no policy that reaches it. The request goes
-  to the dock (Home), which makes it only for a domain the person approved
-  for that app, on a sheet Home draws.
+## Reaching a host: one path, enforced in one place (DESIGN; not all built)
+
+**The rule.** A request to a host, of any app, in a browser, is made by the
+supervisor's page `/outside.html` and by nothing else, for a host that is on
+the person's list for that app. That page exists (`host::outside`,
+`packages/user/Supervisor/OUTSIDE-HOSTS.md`): it is the one page of the
+network whose policy lets it connect outside (`connect-src https:`), about
+forty lines run in it and nothing of an app, it takes one request at a time
+from the supervisor's own frame, and **it reads the person's list itself**
+before each request and refuses what is not on it (by page's app, plugin's
+app and exact host). A terminal (`clpsi`) keeps the same list and asks at the
+terminal. An app's plugin reaches a host by `host::outside("x-files.<domain>",
+…)`, the way the Rust store here already does (`client/src/store.rs`,
+`Outside`).
+
+So:
+
+- **No app's page and no app's site policy names a host.** Files' policy
+  stays `connect-src 'self' profiles.{{root}}`; Home's stays as it is. There
+  is no `*.{{root}}` and no `x-files.{{root}}` in any policy. A script
+  injected into an app's page has no address of any host it can connect to,
+  under the root or outside it: the browser refuses. What it can still do is
+  call its own app's plugin, which is bounded as said in "What an app's page
+  may ask of its plugin".
+- **A host under the network's root is reached the same way as one outside
+  it**, and needs the same line on the person's list. An account's site that
+  merely sits under the root gets nothing by sitting there.
+- **The person's list is the allowlist, and only the person's press writes
+  it.** The dock (Home) draws the question, as built: only after a press,
+  only for the app in front, only for a domain the Hosts registry has
+  (naming who registered it), once, and a refusal is kept. On "Allow" the
+  dock writes `(app, app, x-files.<domain>)` to the supervisor's list;
+  Settings lists the lines and removes them.
+- A page's bytes go page → its app's plugin → supervisor → `/outside.html`.
+  One answer is at most 1 MiB, which is one block.
+
+**What is built, and what this replaces.** Built: `/outside.html`, its
+policy, the list and its check (the platform's); the Rust store on it; the
+dock's question with the registry check, the press and the kept refusal.
+Built before this design and TO BE REMOVED when the two missing pieces
+below exist, with nothing kept beside the one path: the dock's own request
+to a host (`dock.hosts.fetch`, Home `askHost`'s `fetch`), Home's own list of
+approvals (`hosts` in the account's settings, which the supervisor's list
+replaces), and the TS library's two transports (`directTransport`, the
+page's own request to a host under the root; and the one through Home). The
+Files page then stores through its plugin's Rust store, as Chat does. Neither
+of those two transports works in a browser as packaged today (no policy
+allows them), so nothing that works is lost.
+
+**What is missing, and is not this package's to build (the supervisor's):**
+
+1. **A way for the dock's "Allow" to write the supervisor's list.** Today
+   the list is written only from the supervisor's own frame by hand
+   (`outsideHosts.set`, for a developer or a test) or by `clpsi`; "the
+   browser's question and the list's screen" are open in
+   `OUTSIDE-HOSTS.md`. Needed: a call on the DOCK's own channel to the
+   supervisor (the channels named `dock/<app>`, which no page's channel can
+   be) to add and remove a line and to read the list; or the supervisor
+   draws the question itself. Either way no app's page and no plugin can
+   write it, as now.
+2. **A development network.** `/outside.html` connects to `https:` only; a
+   scratch network is plain `http` on a port under `localhost`. Needed: the
+   same page allowed `http://*.localhost:*` where the network itself is
+   served that way, or the scratch network served over https. Until then
+   this path is proven in tests against a played host and not against a
+   running node.
+
+**What the browser enforces, and what code enforces.** The browser: no page
+but `/outside.html` connects to a host. Code, in one place: `/outside.html`
+checks the list. Code, before a line is on the list: the dock's question
+(registry, press). What a host is sent once it is on the list is the app's
+plugin's doing: only to a domain it verified (the two-way binding above).
+Not enforced by anything: that a registered domain is controlled by the
+account that registered it (the registry takes any account's claim); the
+plugin's challenge is what shows that the node at the domain holds that
+account's key.
 
 ## What somebody in the middle can and cannot do
 
@@ -747,7 +816,7 @@ For each (account, app): the whole last `RootAck` (statement with sequence,
 `previous`, bytes, files, time; the account's signature; the host's time, its
 measured bytes, its signature), and usage as byte-milliseconds in the month.
 
-### A block's file and its pins
+## A block's file and its pins
 
 A file is not written or removed in the same step as a row. So that no pin
 is ever left without its file when a store and a removal of the same bytes
@@ -761,7 +830,7 @@ that block, by one request only, after 30 seconds. The rule is
 `xfiles_wire::keep`; `no_pin_is_left_without_its_file` runs every order of
 the steps of one removal and two stores.
 
-### Every read writes one row, and what would end that
+## Every read writes one row, and what would end that
 
 A read that is charged (every read: the owner's own, a reader's, a public
 file's) adds to one usage row, in a transaction of the node-local database,

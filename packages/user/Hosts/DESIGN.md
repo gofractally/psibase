@@ -404,26 +404,14 @@ copies of those functions by the crate's and `Rating`'s methods by `Bars`.
 One difference to keep per service: **who may review** (AppStore: an account
 that has the app; Hosts: any account but the host itself, until deposits exist).
 
-### 2. Files' site policy (`_csp` of the Files site)
+### 2. Files' site policy: no change
 
-The Files page talks directly to hosts under the network's own root. Its `_csp`
-needs, in `connect-src`: `'self' *.{{root}}`. Exactly:
-
-```
-connect-src 'self' *.{{root}};
-```
-
-`{{root}}` is replaced by the node with the root the page is served under. This
-is wider than what the page uses: every account's site is `<account>.{{root}}`.
-A narrower line is not expressible for hosts that have their own sub-domains
-(`x-files.eu.{{root}}`), but for the network's own node it is:
-`connect-src 'self' x-files.{{root}}`. **Proposal:** ship the narrow line
-(`'self' x-files.{{root}}`), and treat every other host, even one under the
-root, as an outside domain that goes through the dock. Residual risk with the
-wide line: a script injected into the Files page could reach any account's
-service under the root; with the narrow line it reaches only x-files. The
-page's own check (the name is in `hosts` and passed whoami + challenge) is the
-same either way, and is not what stops injected script.
+Withdrawn. Neither `connect-src 'self' *.{{root}}` (every account's site
+under the root) nor `'self' x-files.{{root}}` is asked for. No app's page
+connects to a host: a request to a host is made by the supervisor's
+`/outside.html` for a host on the person's list, under the root or outside
+it. The design, what is built and what is missing: `packages/local/XFiles/XFILES.md`,
+"Reaching a host: one path, enforced in one place".
 
 ### 3. Profiles: show and edit the list; retire "preferred provider"
 
