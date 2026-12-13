@@ -11,6 +11,18 @@
 //! request's signed-in user is the user asked about, and the refusal is
 //! the same words whatever the answer would have been.
 //!
+//! WHERE THE WALL AGAINST ANOTHER APP'S PAGE IS: IN THE NODE, NOT HERE. A
+//! request passed on through another app's host (`/proxy/chat/...`) is
+//! handed to `serveSys` with NO user (HttpServer: `proxied ? {} : user`),
+//! so the three private queries refuse it as they refuse nobody. The mark
+//! the node puts on such a request (`X-Psibase-Via`) is taken off whatever
+//! a client sends (`stripViaHeader`), so a guard on that header here would
+//! be a branch no request can reach and no test can fail: there was one,
+//! and it was removed (2026-12-13). DO NOT ADD IT BACK. What shows the wall
+//! is the test of the real route (`service/src/tests.rs`, `Way::Through`):
+//! `inbox`, `mail` and `myRooms`, each asked through another app's host
+//! right after it was answered directly.
+//!
 //! A CLOSED ROOM IS GONE AT ONCE. `closeRoom` removes the room's row and
 //! only some of its membership and ban rows; the rest wait for `sweepRoom`,
 //! and no event tells of their going. So every list is defined over rooms
@@ -499,12 +511,12 @@ mod service {
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
         assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
 
-        // A session of another host, or a request another app's page made
-        // through the node, is told what anybody is told.
+        // A session of another host is told what anybody is told. (A request
+        // another app's page passed on through the node has no user at all
+        // by the time it is here: the top of this file, WHERE THE WALL IS.)
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
-        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("chat.{root}"))).then_some(user).flatten();
+        let user = request.host.eq_ignore_ascii_case(&format!("chat.{root}")).then_some(user).flatten();
 
         // Who is asking and at which block are decided once, above.
         // `POST /pql` and `GET /pql-schema` are the queries; anything else

@@ -112,24 +112,47 @@ fn inbox_rows(chain: &Chain) -> Vec<(AccountNumber, u64)> {
 
 // The queries.
 
-/// One request of the query service's pql doors, with `login` (empty: as
-/// nobody): the reply's bytes. `via`: with the header by which the node
-/// marks a request another app's page made through it, written by the client.
-fn door(chain: &Chain, login: &str, via: bool, post: psio::graphql::Post) -> Result<Vec<u8>, String> {
+/// HOW A QUESTION REACHES THE QUERY SERVICE.
+///
+/// THE WALL AGAINST ANOTHER APP'S PAGE IS THE NODE'S, not this service's: a
+/// request passed on through another app's host (`/proxy/chat/...`) is
+/// handed to the service WITH NO USER (HttpServer: `proxied ? {} : user`),
+/// and the mark the node puts on it (`X-Psibase-Via`) is taken off whatever
+/// a client sends (`stripViaHeader`). So no client can write the mark, and
+/// the only test of the wall is the real route.
+enum Way {
+    /// Asked of Chat's own host, signed in to chat (or as nobody).
+    Direct,
+    /// The same, by a client that WRITES THE NODE'S MARK ITSELF: the node
+    /// takes it off, so the client is answered as itself.
+    MarkWrittenByClient,
+    /// ASKED THROUGH ANOTHER APP'S HOST (`POST /proxy/chat/pql` there),
+    /// signed in to THAT app as the user: what another app's page can do
+    /// with its user's session.
+    Through(AccountNumber),
+}
+
+/// One request of the query service's pql doors as `user` (nobody, for
+/// `None`), by `way`: the reply's bytes.
+fn door(chain: &Chain, way: &Way, user: Option<AccountNumber>, post: psio::graphql::Post) -> Result<Vec<u8>, String> {
+    let (at, prefix) = match way {
+        Way::Through(app) => (*app, format!("/proxy/{CHAT}")),
+        _ => (CHAT, String::new()),
+    };
     let mut headers = Vec::new();
-    if !login.is_empty() {
-        headers.push(HttpHeader::new("Authorization", &format!("Bearer {login}")));
+    if let Some(user) = user {
+        headers.push(HttpHeader::new("Authorization", &format!("Bearer {}", chain.login(user, at).unwrap())));
     }
-    if via {
+    if matches!(way, Way::MarkWrittenByClient) {
         headers.push(HttpHeader::new("X-Psibase-Via", "another"));
     }
     let (method, target, body) = match post {
-        psio::graphql::Post::Schema => ("GET", "/pql-schema", Vec::new()),
-        psio::graphql::Post::Query(body) => ("POST", "/pql", body.to_vec()),
+        psio::graphql::Post::Schema => ("GET", format!("{prefix}/pql-schema"), Vec::new()),
+        psio::graphql::Post::Query(body) => ("POST", format!("{prefix}/pql"), body.to_vec()),
     };
     let content = if method == "POST" { "application/octet-stream" } else { "" };
     let reply = chain
-        .http(&HttpRequest { host: format!("{CHAT}.psibase.io"), method: method.into(), target: target.into(), contentType: content.into(), body: body.into(), headers })
+        .http(&HttpRequest { host: format!("{at}.psibase.io"), method: method.into(), target: target.into(), contentType: content.into(), body: body.into(), headers })
         .map_err(|error| error.to_string())?;
     if reply.status != 200 {
         return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
@@ -137,21 +160,20 @@ fn door(chain: &Chain, login: &str, via: bool, post: psio::graphql::Post) -> Res
     Ok(reply.body.to_vec())
 }
 
-/// A query as `user` (nobody, for `None`); the whole reply. It is sent as
-/// pql, the only form the service takes: psio's client fetches the schema
-/// the service publishes, compiles the text against it, posts the compiled
-/// query to `/pql` and writes the pssz answer out as a GraphQL response.
-fn ask_through(chain: &Chain, user: Option<AccountNumber>, via: bool, query: &str) -> serde_json::Value {
-    let login = user.map(|user| chain.login(user, CHAT).unwrap()).unwrap_or_default();
+/// A query as `user` (nobody, for `None`) by `way`; the whole reply. It is
+/// sent as pql, the only form the service takes: psio's client fetches the
+/// schema the service publishes, compiles the text against it, posts the
+/// compiled query to `/pql` and writes the pssz answer out as a GraphQL response.
+fn ask_by(chain: &Chain, way: Way, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
     let handlers = psibase::schema_handlers();
     let answer = psio::graphql::Client::plain_json()
-        .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| door(chain, &login, via, post))
+        .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| door(chain, &way, user, post))
         .unwrap_or_else(|error| panic!("{query}: {error}"));
     serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"))
 }
 
 fn ask(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
-    ask_through(chain, user, false, query)
+    ask_by(chain, Way::Direct, user, query)
 }
 
 /// The reply's data, which must have come without an error.
@@ -690,11 +712,25 @@ fn an_inbox_and_a_mail_are_answered_to_their_user_only(chain: psibase::Chain) ->
     assert_eq!(mail(&chain, carol, id), None);
     assert_eq!(mail(&chain, alice, id), None, "the sender is not a reader");
     assert_eq!(mail(&chain, bob, 999), None);
-    // Only the node says which app a request came through: what a client writes under that name is taken off,
-    // and changes nothing either way. (A request that did come through another app's page is told what
-    // anybody is told, as in Forum's query service; no test chain here has such an app to ask through.)
-    assert_eq!(number(&ask_through(&chain, Some(bob), true, inbox)["data"]["inbox"]["nodes"][0]["id"]), id);
-    assert_eq!(ask_through(&chain, None, true, inbox)["errors"][0]["message"], refused);
+    // A REQUEST ANOTHER APP'S PAGE PASSED ON IS ANSWERED AS NOBODY, whoever is signed in at that app: bob's inbox
+    // and bob's mail, each just answered to bob directly, are refused when asked through another app's host with
+    // bob signed in there, in the words anybody is told. (Otherwise any app could read its user's mailbox, and so
+    // who writes to them, without the user being asked. The wall is the node's: `Way`.)
+    let other = account!("accounts");
+    for query in [inbox, one.as_str()] {
+        assert!(ask(&chain, Some(bob), query).get("errors").is_none(), "{query}");
+        let passed = ask_by(&chain, Way::Through(other), Some(bob), query);
+        assert_eq!(passed["errors"][0]["message"], refused, "{query}: {passed}");
+        assert!(passed["data"].as_object().is_none_or(|data| data.values().all(|value| value.is_null())), "{query}: {passed}");
+        // (And through that host as nobody, the same.)
+        assert_eq!(ask_by(&chain, Way::Through(other), None, query)["errors"][0]["message"], refused, "{query}");
+    }
+    // What is public is answered through another app's host as anywhere: the route itself works.
+    assert!(ask_by(&chain, Way::Through(other), Some(bob), "query { headBlock }")["data"]["headBlock"].as_u64().is_some_and(|block| block > 0));
+    // A CLIENT THAT WRITES THE NODE'S MARK ITSELF IS ANSWERED AS ITSELF: the node takes the header off whatever a
+    // client sends, so it can neither be forged nor used to make somebody nobody.
+    assert_eq!(number(&ask_by(&chain, Way::MarkWrittenByClient, Some(bob), inbox)["data"]["inbox"]["nodes"][0]["id"]), id);
+    assert_eq!(ask_by(&chain, Way::MarkWrittenByClient, None, inbox)["errors"][0]["message"], refused);
     Ok(())
 }
 
@@ -2149,11 +2185,18 @@ fn a_rooms_members_and_bans_are_public_and_the_rooms_an_account_joined_are_its_o
         assert!(reply["data"]["myRooms"].is_null());
     }
     assert!(ask(&chain, Some(alice), "query { myRooms(user: \"nobody\") { nodes { name } } }")["errors"][0]["message"].as_str().unwrap().starts_with("permission denied: this is answered to '"));
-    assert_eq!(ask_through(&chain, None, true, mine)["errors"][0]["message"], refused);
     // To its user: the rooms it made and the rooms it joined, whole, in the order of their names.
     let bobs = ["bobs", "carols", "lobby"];
     let rows = list(&chain, Some(bob), "myRooms", "user: \"bob\"", ROOM_FIELDS, 2);
     assert_eq!(rows, bobs.iter().map(|name| room_json(&room_row(&chain, name).unwrap())).collect::<Vec<_>>());
+    // ASKED THROUGH ANOTHER APP'S HOST, with bob signed in there, right after it was answered to bob: refused, as
+    // to anybody (the node hands such a request on with no user: `Way`). And a client that writes the node's mark
+    // itself is answered as itself.
+    let passed = ask_by(&chain, Way::Through(account!("accounts")), Some(bob), mine);
+    assert_eq!(passed["errors"][0]["message"], refused, "{passed}");
+    assert!(passed["data"]["myRooms"].is_null());
+    assert_eq!(ask_by(&chain, Way::MarkWrittenByClient, Some(bob), mine)["data"]["myRooms"]["nodes"].as_array().map(Vec::len), Some(bobs.len()));
+    assert_eq!(ask_by(&chain, Way::MarkWrittenByClient, None, mine)["errors"][0]["message"], refused);
     assert_eq!(texts(&list(&chain, Some(carol), "myRooms", "user: \"carol\"", "name", 50), "name"), ["carols"], "banned from the lobby before it joined");
     assert_eq!(list(&chain, Some(mallory), "myRooms", "user: \"mallory\"", "name", 50).len(), 0, "none is an empty list, not an error");
     let (rows, info) = list_page(&chain, Some(bob), "myRooms", "user: \"bob\", first: 1", "name");
