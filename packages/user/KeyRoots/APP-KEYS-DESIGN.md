@@ -217,6 +217,92 @@ module's own test does the same over every member of every reply
   of the account's; `notes-y` does not open `notes-x`'s; signing and sealing from the terminal; the vault
   stopped).
 
+## 3A. The terminal's vault is locked (the owner, 2026-12-13; DESIGN, NOT BUILT YET)
+
+The owner: "socket gate locked except for the login handoff used for importing keys to the vault."
+
+WHY. The terminal's vault process answers on a socket (`<home>/vault.sock`). Before this section any program
+of the same user that reaches the socket could ask it to open every box of every app, first contact
+included, silently, for as long as the process lived (the review, 2026-12-13: the decap oracle). The lock is
+the bar against that while the person is away. It is MANDATORY: there is no unlocked-forever setting.
+
+1. THE PASSWORD. One vault password per home. It is the person's, typed, and clpsi never stores it: no file,
+   no Keychain item, no environment variable. `<home>/vault.lock` (0600) holds what is not secret: a salt,
+   the PBKDF2-HMAC-SHA256 count (600 000), the idle time, and a P-256 PUBLIC key, the lock's. The lock's
+   private key is DeriveKeyPair (RFC 9180, 7.1.3) of PBKDF2(password, salt), made when the password is typed
+   and wiped after use.
+2. LOCKED IS HOW THE PROCESS STARTS, and what it holds then is: the lock's public key; and, for each account
+   that was handed in, its two roots and its master AS ONE BOX SEALED TO THE LOCK'S PUBLIC KEY (HPKE, the
+   suite of the sign-in; in memory only, never a file). The vault module holds no root, no master and no
+   unlocked signing key. A locked process has nothing usable: its memory gives sealed boxes, and opening one
+   takes the password.
+3. LOCKED, EVERY OPERATION IS REFUSED with one sentence ("the vault is locked: unlock it with its password"),
+   but these: `status` (whether a password is set, locked or not, the idle time, the seconds left, the wrong
+   tries since the last unlock, and the accounts taken in while locked with when: flags, numbers, names);
+   `unlock_vault`; `set_password` (only while none is set); `stop`; and `take_in`.
+4. `take_in` IS THE HAND-OFF'S IMPORT, ONE OPERATION (it replaces names + put_aside + import + hold_roots):
+   the account's signing key, to its file under its passphrase as before; and its roots and master, sealed
+   to the lock's public key. Locked, nothing of it reaches the module. It answers the signing key's PUBLIC
+   key and nothing else. LOCKED, IT IS ACCEPTED ONLY IF (a) the vault has neither a key file nor a box for
+   that account, or (b) the signing key handed in IS the key on file for the account (the same public key):
+   whoever hands that in already holds the account's key. Anything else replaces something, and replacing
+   needs the vault unlocked. So a program cannot swap an account's roots for its own while the person is
+   away: it has no signing key of the account's. It CAN plant keys for an account the vault never had. A
+   plant is never answered from without the unlock (3), the real sign-in for that account then differs from
+   it and needs the unlock, which replaces both in one act; and AT EVERY UNLOCK THE PERSON IS SHOWN WHICH
+   ACCOUNTS WERE TAKEN IN WHILE LOCKED, by name and when, so a plant is seen.
+5. `unlock_vault(password)`: derives the lock's key, compares its public half with the lock's, opens the boxes
+   into the module. clpsi then unlocks the signing keys as before. A WRONG PASSWORD COSTS ONE SECOND (the
+   socket serves one request at a time: guessing over it is one try a second) and is counted; `status` says
+   how many since the last unlock.
+6. IDLE RE-LOCKS; it no longer ends the process. The module is told `lock` (unlocked keys, roots and master
+   gone); the sealed boxes stay. THE CLOCK IS RESET ONLY BY A SUCCESSFUL OPERATION WHILE UNLOCKED, and by the
+   unlock. A refused request, a request while locked and a bare connection do not reset it. 900 seconds
+   unless changed; kept in `vault.lock`; changed only while unlocked.
+7. WHO UNLOCKS. A person at a terminal: `clpsi vault unlock` asks for the password there; a test gives it on
+   standard input (`clpsi vault unlock --password-stdin`). A SIGN-IN AT A TERMINAL ASKS FOR THE VAULT PASSWORD
+   BEFORE IT SHOWS THE LINK, and does not go on if the password does not open the lock (see B). A program
+   with no terminal (an agent) cannot unlock: a locked vault answers it the one refusal and clpsi says "run
+   `clpsi vault unlock` in a terminal"; once the person has, its requests work until the idle time. There is
+   no password in the environment: that would hand it to every program of the user, which is what the lock
+   exists to stop.
+8. THE PEER. As before the socket is the user's alone (0600) and the peer's user is checked. Added: the peer's
+   executable must be this clpsi's (macOS: `LOCAL_PEERPID` and `proc_pidpath`; Linux: `SO_PEERCRED` and
+   `/proc/<pid>/exe`). THIS IS THE WEAKER BAR. It turns away a script that opens the socket itself. It does
+   not stop a program that runs clpsi, or one that replaces it. The lock is the bar.
+9. FOR A SETTINGS VIEW (functions of `VaultClient`, no screen here): `status()`, `lock_now()`,
+   `unlock_vault(password)`, `set_password(old, new)`, `set_idle(seconds)`. THE REQUEST'S SHAPE is such that
+   one more member (a caller's token, see A) can be added without changing what the others mean; none is
+   there now.
+
+WHAT THE LOCK DOES NOT STOP. Stated limits, not oversights:
+
+A. WHILE UNLOCKED, any program of the same user can still ask the socket. The lock covers the time the person
+   is away and the idle time, not the time they are working. THE RECOMMENDED NEXT STEP is unlock PER CALLER:
+   the unlock answers a token, every request carries it, and a caller without one is refused even while
+   another is unlocked (a terminal lends it to its broker process as it lends passphrases). Not built; put
+   to the owner.
+B. `vault.lock` IS A FILE OF THE USER'S. A program of the same user can replace it with a public key of its
+   own before the vault process next starts; boxes taken in while locked would then be sealed to ITS key.
+   Nothing on the machine tells the two locks apart except the person typing the password, which is why a
+   sign-in at a terminal asks for it first (7). A sign-in with no terminal takes in while locked, unverified.
+   AND: the salt and the lock's public key let whoever can read the file try passwords offline. The PBKDF2
+   count and the password's own strength are the only bar against that.
+C. NO PASSWORD YET, on a new home: the first `set_password` wins, and any program of the user can be first.
+   If it was not the person, their password fails, they are told, and `clpsi vault reset` (drops the lock
+   and every sealed box; the key files stay) is the way back. That is denial, not reading.
+D. WHEN THE PROCESS ENDS (a restart of the machine, `clpsi vault stop`) the sealed boxes are gone with it, as
+   the roots were before; the next sign-in through the browser brings them again.
+E. THE SIGNING KEY AT REST is unchanged (the owner's question, section 10): its file is still under a
+   passphrase clpsi made and keeps in the Keychain or in a file. The lock is one more gate in front of
+   `unlock`, `sign` and `export`; the two secrets are not folded into one here.
+F. UNATTENDED MACHINES (nobody to type a password) have no way to unlock. OPEN, the owner's.
+
+TESTS, each by a planted fault (the owner's rule: a test that no fault of the implementation can fail shows
+nothing): the lock check taken out, and a locked decapsulation is answered; a refused request resetting the
+idle clock; `take_in` (b) accepting a key that is not the one on file; roots present in the module while
+locked; a box in the process's memory that holds a root in the clear.
+
 ## 4. Who may ask what, and the bounds
 
 Unchanged: only a PLUGIN asks (`broker.rs` `app_key_call`: `call.kind != Kind::Plugin` is refused); the app is the
