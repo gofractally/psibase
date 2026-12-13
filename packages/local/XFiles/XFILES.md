@@ -973,6 +973,54 @@ account that registered it (the registry takes any account's claim); the
 plugin's challenge is what shows that the node at the domain holds that
 account's key.
 
+## The Files page through its plugin: how bytes cross (PROPOSED; not built)
+
+Today Files' page drives a host from TypeScript and asks its plugin only to
+sign. The direction is the other: the page asks its plugin for FILES, and
+the plugin's Rust store (the one Chat uses) talks to the host through the
+platform's way out. The one real question is how a large file crosses
+between page and plugin, since an exchange with a plugin is capped at
+1 MiB each way and neither side may hold a whole file in memory.
+
+**A file crosses in parts of at most 1 MiB, one call a part, the page
+pulling or pushing.** A part is what a host's block already is, so nothing
+is cut twice.
+
+| Call (the Files app's own page only) | Takes | Answers |
+|---|---|---|
+| `put_begin(place, path, size, first_part_sha256, sealed)` | where and what | `{ upload, part_size, have }`: an id, the size of a part, and how many parts the place holds already (a resumed upload: the plugin kept its list of parts in its own table, keyed by place, path, size and that hash) |
+| `put_part(upload, index, bytes)` | one part, at most `part_size` | `{ stored }`: sealed where the file is sealed, stored, its id kept in the plugin's list. Any order; the same index again is the same part |
+| `put_end(upload)` | | `{ cid, sequence }`: the file's top block written, the list of files moved to name it, the plugin's list of parts forgotten |
+| `put_abort(upload)` | | the parts stored for it are dropped by the account's signed order |
+| `stat(place, path)` | | `{ cid, size, parts, sealed, read }` |
+| `get_part(place, cid, index)` | | one part's bytes, checked against its id and opened where sealed. No state: any order, again after a failure |
+| `copy(from, to, path)` / `move(...)` | two places | `{ job }`. Between two hosts the plugin carries the parts itself: no byte passes through the page |
+| `job(job)` | | `{ parts_done, parts, state }`; the plugin also says `changed` on its event channel when it moves |
+| `cancel(job)` | | stops it; what it had stored at the destination is dropped |
+
+- PROGRESS is the page's own count of parts answered (and `job` for what the
+  plugin carries alone). CANCEL for an upload or a download is the page
+  not asking for the next part, and `put_abort`.
+- AT MOST FOUR parts are in flight for one file (the page's choice up to
+  what the plugin allows; a fifth call waits). That bounds memory on both
+  sides at about 4 MiB a file.
+- The page reads a file to send with `File.slice` and writes one it
+  receives to a file handle or, where there is none, a list of blobs; a
+  part's buffer is handed over, not copied, on the page's side of the
+  supervisor.
+- The plugin asks the person what it asks today (making a file public), in
+  `put_end` or in the permission call, never per part.
+- GONE WITH THIS: the eleven signing methods a page reaches now
+  (`hosts_handler!`), the TypeScript host store, its transports and Home's
+  fetch for an app. The device store and the content-id code stay in
+  TypeScript: they touch no host.
+
+Not known until it is built and measured: what a part costs crossing page,
+supervisor and plugin twice (each crossing may copy 1 MiB), and so what
+speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
+measures on one machine. If that is poor the cure is the supervisor
+handing the plugin a part by reference, not a larger part.
+
 ## What somebody in the middle can and cannot do
 
 Can: pass traffic along, see sizes and timing and which account talks to
