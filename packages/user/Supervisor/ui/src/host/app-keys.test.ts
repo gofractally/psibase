@@ -4,7 +4,7 @@
 // (remote.ts). The vault's own side is packages/user/Vault/ui/src/key-roots-ops.test.ts.
 import { describe, expect, it } from "vitest";
 
-import { type AppKeyRequest, type AppKeySaid, MAX_APP_ITEMS, appKeyAnswer, appKeyRequest } from "./app-keys";
+import { type AppKeyRequest as VaultKeyRequest, type AppKeySaid, MAX_APP_ITEMS, type PluginKeyRequest as AppKeyRequest, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps } from "./host";
 import { type FromHost, type Port, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
@@ -198,7 +198,7 @@ describe("from a host in the worker to a frame's vault", () => {
             () => undefined,
         );
         const request = appKeyRequest("app_decap", "notes", { key: ROOT, expected: "", items: [{ eph: EPH, context: CONTEXT }] }) as AppKeyRequest;
-        const asked: { account: string; request: AppKeyRequest }[] = [];
+        const asked: { account: string; request: VaultKeyRequest }[] = [];
         const ports = memoryPorts();
         connect(ports.host as Port<ToHost, FromHost>);
         const host = remoteHost(
@@ -233,5 +233,73 @@ describe("from a host in the worker to a frame's vault", () => {
         await turns();
         const request = appKeyRequest("app_sign", "notes", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] }) as AppKeyRequest;
         expect(await services.appKeys(request)).toMatchObject({ ok: false, code: "unavailable" });
+    });
+});
+
+describe("the user's own public keys, for the check of a publication (`ownKeysOf`)", () => {
+    const FIRST = "03" + "66".repeat(64);
+    const says = (change: Partial<Record<VaultKeyRequest["op"], AppKeySaid>> = {}) => {
+        const asked: VaultKeyRequest[] = [];
+        const ask = async (request: VaultKeyRequest): Promise<AppKeySaid> =>
+            (asked.push(request), change[request.op] ?? (request.op === "ks/account-keys" ? { ok: true, value: { firstContact: FIRST } } : request.op === "ks/app-pub" ? { ok: true, value: { key: PUB } } : { ok: true, value: { key: XPUB } }));
+        return { asked, ask };
+    };
+    it("asks the vault three things, for the app named and the ONE label a published key is made under, and answers what it said", async () => {
+        const v = says();
+        expect(await ownKeysOf(v.ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB });
+        expect(v.asked).toEqual([{ op: "ks/account-keys" }, { op: "ks/app-pub", app: "notes", label: "enc" }, { op: "ks/app-xpub", app: "notes", label: "enc" }]);
+    });
+    it("a vault that could not say ANY of them said nothing: locked, not here, not reached, a door that fails", async () => {
+        for (const op of ["ks/account-keys", "ks/app-pub", "ks/app-xpub"] as const)
+            for (const code of ["locked", "not-here", "unavailable", "expected-public-key-mismatch"]) expect(await ownKeysOf(says({ [op]: { ok: false, code } }).ask, "notes")).toBeUndefined();
+        expect(await ownKeysOf(() => Promise.reject(new Error("gone")), "notes")).toBeUndefined();
+    });
+    it("what is not a key of exactly its size is absent, and nothing else of the vault's answer is carried", async () => {
+        expect(await ownKeysOf(says({ "ks/app-pub": { ok: true, value: { key: XPUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, extended: XPUB });
+        expect(await ownKeysOf(says({ "ks/app-xpub": { ok: true, value: { key: PUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB });
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: "zz".repeat(65), secret: SECRET } } }).ask, "notes")).toEqual({ plain: PUB, extended: XPUB });
+        expect(await ownKeysOf(says({ "ks/account-keys": { ok: true, value: { firstContact: ("03" + "ab".repeat(64)).toUpperCase() } }, "ks/app-pub": { ok: true }, "ks/app-xpub": { ok: true, value: { key: 7 } } }).ask, "notes")).toEqual({});
+    });
+    it("the host's check asks through THE FRAME THAT HAS THE PAGE, for the user the host is for and nobody else", async () => {
+        const through: (Channel | undefined)[] = [];
+        const v = says();
+        const host = new ClientHost({ user: "bob", chain: "c0ffee", appKeys: async (request: VaultKeyRequest, channel?: Channel) => (through.push(channel), v.ask(request)), now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
+        const page = { app: "notes", send: () => undefined } as Channel;
+        const stores = (host as unknown as { stores(channel: Channel): { ownKeys(user: string, app: string): Promise<unknown> } }).stores(page);
+        expect(await stores.ownKeys("bob", "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB });
+        expect(through).toEqual([page, page, page]);
+        expect(await stores.ownKeys("alice", "notes")).toBeUndefined();
+        expect(v.asked.length).toBe(3);
+        // A host with no vault to ask says nothing.
+        const bare = new ClientHost({ user: "bob", chain: "c0ffee", now: () => 0, setTimeout: () => undefined, clearTimeout: () => undefined, log: () => undefined } as unknown as HostDeps);
+        expect(await (bare as unknown as { stores(channel: Channel): { ownKeys(user: string, app: string): Promise<unknown> } }).stores(page).ownKeys("bob", "notes")).toBeUndefined();
+    });
+    it("from the worker, with a page named: the vault of THE FRAME THAT HAS THAT PAGE is asked, and if that frame has none of it, nobody", async () => {
+        let services!: { appKeys(request: VaultKeyRequest, channel?: Channel): Promise<AppKeySaid> };
+        const pages: Channel[] = [];
+        const connect = serveHost(
+            async (_hello, s) => {
+                services = s;
+                return { attach: (channel: Channel) => void pages.push(channel), detach: () => undefined, notBelow: () => undefined, end: async () => undefined } as unknown as ClientHost;
+            },
+            () => undefined,
+        );
+        const asked: string[] = [];
+        const frame = async (name: string, app: string) => {
+            const ports = memoryPorts();
+            connect(ports.host as Port<ToHost, FromHost>);
+            const host = remoteHost(ports.frame, { t: "hello", user: "bob", token: "t", chain: "c0ffee", siblingTemplate: "https://{app}.net/", lock: "" }, async () => ({ id: "tx" }), async () => "t", () => undefined, undefined, async (account, r) => (asked.push(`${name} ${account} ${r.op}`), { ok: true, value: { firstContact: FIRST } }));
+            host.attach({ app, send: () => undefined } as Channel);
+            await turns();
+        };
+        await frame("first", "notes");
+        await frame("second", "chat");
+        expect(pages.map((p) => p.app)).toEqual(["notes", "chat"]);
+        expect(await services.appKeys({ op: "ks/account-keys" }, pages[1])).toMatchObject({ ok: true, value: { firstContact: FIRST } });
+        expect(await services.appKeys({ op: "ks/account-keys" }, pages[0])).toMatchObject({ ok: true });
+        expect(asked).toEqual(["second bob ks/account-keys", "first bob ks/account-keys"]);
+        // A page no frame has (it went): not another frame's vault in its place.
+        expect(await services.appKeys({ op: "ks/account-keys" }, { app: "notes", send: () => undefined } as Channel)).toEqual({ ok: false, code: "unavailable" });
+        expect(asked.length).toBe(2);
     });
 });

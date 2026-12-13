@@ -362,8 +362,8 @@ form as the fuel prefix:
   - `publishAccount(suite = 2, firstContact)` with the vault's first-contact key;
   - `publishAppKey(app = THE PAGE'S APP, kind, key)`: ONE OF TWO byte strings, kind 1 with the vault's plain key
     for that app under `enc`, or kind 2 with its extended key under `enc`.
-  - THE KEYS ARE THE VAULT'S OWN ANSWER. A new store on `ConsentStores`, `ownKey(user, ref)`, asks the vault
-    (`ks/account-keys`, `ks/app-pub`, `ks/app-xpub`). No check takes a key on the adding frame's word. Where the vault cannot be
+  - THE KEYS ARE THE VAULT'S OWN ANSWER. A new store on `ConsentStores`, `ownKeys(user, app)`, asks the vault
+    (`ks/account-keys`, `ks/app-pub`, `ks/app-xpub`; `host/app-keys.ts` `ownKeysOf`). No check takes a key on the adding frame's word. Where the vault cannot be
     asked the check answers the kind that sends the person to unlock (`vault-locked`), not a plain refusal.
   - anything else that ends the transaction and is a `key-roots` action (a second row, another app's, a key
     under another label, the wrong order) is a refusal.
@@ -372,7 +372,7 @@ form as the fuel prefix:
 - Refused with a suffix: `confirm`; the network's terminal page (its rule stays "the named app's own actions and
   the fuel prefix, nothing else"). From the dock as from the app's own page (the app is the channel's).
 - `rest` holds no action of `key-roots` (the branches already refuse it: denied).
-- THE VAULT ROUNDS, as the code is: the first check's `ownKey` is asked through the frame that owns
+- THE VAULT ROUNDS, as the code is: the first check's `ownKeys` is asked through the frame that owns
   `request.channel`, not `frames[0]` as `appKeys` is today (`remote.ts:234-241`: a frame of another page may go
   mid-ask). The third check runs EVERY round of `hostSubmit` under the transaction lock
   (`supervisor.ts:1480-1509`), where the vault cannot be waited for: `hostSubmit` asks the vault ONCE, before
@@ -931,8 +931,13 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
 - `key-roots`: the rows `Account` and `AppKey`, `publishAccount`, `publishAppKey`, `removeAppKey`, `initAccount`
   (auth-sig alone, no row), the queries `account` and `keysOf` (`service/src/lib.rs`, `query-service/src/lib.rs`,
   `service/src/app_key_tests.rs`). The chain tests RUN AND PASS (17: the 8 of the roots and
-  9 new) on a copy of the switched head's Rust tester (`cargo psibase test`, build of ed046fc82a).
+  9 new, since then 19) on a copy of the switched head's Rust tester (`cargo psibase test`, build of ed046fc82a).
 - HOME'S ACCOUNT PANEL: "Published keys", an app a row, and Remove on the person's own press
   (`Home/ui/src/main.ts`, `carry.ts`); the dock's `key-rows` request, taken on the dock's own channel only
   (`Supervisor/ui/src/host/frame.ts`, `publish-roots.ts` `keyRowsAsked`); the query `myAppKeys` (the asking
   account's own rows). Unit and chain tests pass; NOT SEEN IN A BROWSER yet (no walk has been run).
+- THE CHECK OF A PUBLICATION (6A, the receiving side; nothing appends one yet): `host/consent.ts`
+  `publicationSuffix` and `publicationShape`, in all three places that check (`host.ts` `stores(channel)`, through
+  the frame that has the page; `frame.ts` `stores`; `supervisor.ts` `ownKeysOfSubmit`, once before the rounds).
+  The two actions are packed in `host/transaction.ts` and their bytes are pinned in both languages
+  (`consent.test.ts`, `service/src/app_key_tests.rs` `the_publish_actions_arguments_are_these_bytes`).

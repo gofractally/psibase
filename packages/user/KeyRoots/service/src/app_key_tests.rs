@@ -224,6 +224,27 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
     Ok(())
 }
 
+/// The same three texts are in the host's test of the check that lets these actions end a person's transaction
+/// (`packages/user/Supervisor/ui/src/host/consent.test.ts`): what it compares is what this service reads.
+#[psibase::test_case(packages("KeyRoots"))]
+fn the_publish_actions_arguments_are_these_bytes(chain: psibase::Chain) -> Outcome {
+    let _ = &chain;
+    let shop = account!("shop");
+    assert_eq!(
+        hex(&psio::to_pssz(&(APP_KEYS_SUITE, vec![0x11u8; 65]))),
+        format!("050000000205000000{}", "11".repeat(65))
+    );
+    assert_eq!(
+        hex(&psio::to_pssz(&(shop, KIND_PLAIN, vec![0x22u8; 33]))),
+        format!("0d000000001ebe0e3f85180d010d000000{}", "22".repeat(33))
+    );
+    assert_eq!(
+        hex(&psio::to_pssz(&(shop, KIND_EXTENDED, vec![0x33u8; 65]))),
+        format!("0d000000001ebe0e3f85180d020d000000{}", "33".repeat(65))
+    );
+    Ok(())
+}
+
 #[psibase::test_case(packages("KeyRoots"))]
 fn only_auth_sig_hands_over_an_accounts_first_keys_and_only_where_it_has_none(
     chain: psibase::Chain,

@@ -51,7 +51,7 @@ import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
-import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest } from "./app-keys";
+import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -288,8 +288,11 @@ export type HostDeps = {
      * failure's text.
      */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
-    /** Has the vault's frame use the user's key in an app (app-keys.ts). None: this host has no vault to ask. */
-    appKeys?(request: AppKeyRequest): Promise<AppKeySaid>;
+    /**
+     * Has the vault's frame use the user's key in an app (app-keys.ts). None: this host has no vault to ask. With a
+     * `channel`: through the frame that has that page and no other (the one that will sign what the page sends).
+     */
+    appKeys?(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -874,7 +877,7 @@ export class ClientHost {
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
+                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell))
                         .then(() => this.deps.submit(request))
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
@@ -1523,10 +1526,13 @@ export class ClientHost {
         );
     }
 
-    /** The check's stores as this host has them. */
-    private stores(): ConsentStores {
+    /** The check's stores as this host has them, for a transaction of the page `channel`. */
+    private stores(channel: Channel): ConsentStores {
         const { deps } = this;
         return {
+            // The vault's own answer, asked through the frame that has the page (it is the one that signs; a frame
+            // of another page may go while it is asked). Only the user this host is for has a vault here.
+            ownKeys: async (user, app) => (deps.appKeys && user === deps.user ? ownKeysOf((request) => deps.appKeys!(request, channel), app) : undefined),
             verifiers: (app) => this.verifiers(app),
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.

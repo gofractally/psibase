@@ -276,6 +276,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
             vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
+            // The vault's frame beside this one, asked again here: nothing of what the host compared is taken over.
+            ownKeys: async (u, app) => {
+                const door = legacy.appKeys;
+                return door && u === user ? (await import("./app-keys")).ownKeysOf((request) => door(u, request), app) : undefined;
+            },
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
         };

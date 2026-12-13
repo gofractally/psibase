@@ -30,7 +30,11 @@ export type AppKeyRequest =
     | { op: "ks/app-decap"; app: string; expected?: string; key?: AppKeyRef; items: { eph: string; context: string }[] }
     | { op: "ks/app-pub"; app: string; label: string }
     | { op: "ks/app-xpub"; app: string; label: string }
-    | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] };
+    | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] }
+    // (No plugin's: the host's own question, `ownKeysOf` below.)
+    | { op: "ks/account-keys" };
+/** What a plugin's call asks (`appKeyRequest`). */
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" }>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
@@ -84,7 +88,7 @@ const keyRef = (said: unknown): AppKeyRef | undefined | string => {
 };
 
 /** The request for the vault's frame, or (a string) why the arguments are not one. `app`: the broker's stamp. */
-export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown): AppKeyRequest | string => {
+export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown): PluginKeyRequest | string => {
     if (method === "app_pub" || method === "app_xpub") {
         const label = (args as { label?: unknown } | undefined)?.label;
         if (typeof label !== "string" || !LABEL.test(label)) return NOT_A_LABEL;
@@ -117,7 +121,7 @@ export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown):
  * operation makes, and nothing else of the answer. A refusal THROWS the failure, in this side's own words: the
  * vault's text is not passed on.
  */
-export const appKeyAnswer = (request: AppKeyRequest, said: AppKeySaid): string[] | string => {
+export const appKeyAnswer = (request: PluginKeyRequest, said: AppKeySaid): string[] | string => {
     if (said.ok) {
         if (request.op === "ks/app-pub" || request.op === "ks/app-xpub") {
             // A PUBLIC key, of exactly its size: 33 bytes, or 65 for an extended one.
@@ -144,5 +148,34 @@ export const appKeyAnswer = (request: AppKeyRequest, said: AppKeySaid): string[]
             throw new Error(failure("host", said.detail?.reason === "invalid-key" ? "an item's one-time key is not a point of the curve: nothing was done" : "the vault refused the request as malformed"));
         default:
             throw new Error(failure("host", "the vault could not be asked"));
+    }
+};
+
+/**
+ * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (hex), for the check of a publication (./consent.ts, the
+ * publication suffix): the account's first-contact key (65 bytes), and its plain (33) and extended (65) keys in
+ * `app` under the label the published key is made with. A member the vault did not say is absent.
+ */
+export type OwnKeys = { firstContact?: string; plain?: string; extended?: string };
+/** The label an app's ONE published key is made under (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6). */
+export const PUBLISHED_LABEL = "enc";
+/**
+ * Asks the vault's frame (through `ask`, which says whose vault) for those three. undefined: the vault could not
+ * say (locked, not on this device, kept apart, not reached): whoever checks with this refuses, and the person is
+ * sent to open the vault. Never rejects.
+ */
+export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeySaid>, app: string): Promise<OwnKeys | undefined> => {
+    if (!LABEL.test(PUBLISHED_LABEL)) return undefined;
+    const key = (said: AppKeySaid, member: string, bytes: number): string | undefined => {
+        const value = (said.value as Record<string, unknown> | undefined)?.[member];
+        return typeof value === "string" && value.length === bytes * 2 && HEX.test(value) ? value : undefined;
+    };
+    try {
+        const [account, plain, extended] = await Promise.all([ask({ op: "ks/account-keys" }), ask({ op: "ks/app-pub", app, label: PUBLISHED_LABEL }), ask({ op: "ks/app-xpub", app, label: PUBLISHED_LABEL })]);
+        if (!account.ok || !plain.ok || !extended.ok) return undefined;
+        const [firstContact, p, x] = [key(account, "firstContact", 65), key(plain, "key", 33), key(extended, "key", 65)];
+        return { ...(firstContact ? { firstContact } : {}), ...(p ? { plain: p } : {}), ...(x ? { extended: x } : {}) };
+    } catch {
+        return undefined;
     }
 };
