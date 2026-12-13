@@ -882,23 +882,6 @@ impl NodeVault {
         self.put_secret(label, value)
     }
 
-    /// A typed secret set with no admin's touch: only on a vault that was
-    /// unlocked for development (nobody signed in to it), which is what
-    /// the tester's vault is. An empty value takes the secret away.
-    pub fn set_secret_for_development(&mut self, label: &str, value: &[u8]) -> Result<()> {
-        if !self.development || self.master.is_none() {
-            return Err(
-                "a secret is set without a passkey only in a vault unlocked for development"
-                    .to_string(),
-            );
-        }
-        if value.is_empty() {
-            self.file.as_mut().expect("unlocked").secrets.remove(label);
-            return self.save();
-        }
-        self.put_secret(label, value)
-    }
-
     fn put_secret(&mut self, label: &str, value: &[u8]) -> Result<()> {
         if !valid_label(label) {
             return Err(format!("{label} is not a name in the vault"));

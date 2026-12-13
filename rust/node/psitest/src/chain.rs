@@ -451,19 +451,6 @@ impl TestChain {
         }
     }
 
-    /// `testerVaultSecret`: a typed secret of the chain's vault (what an
-    /// admin sets on a node with a passkey touch), for the service that
-    /// owns `label` to read. The vault is one this test unlocked.
-    pub fn set_vault_secret(&self, label: &str, value: &[u8]) -> Result<()> {
-        let vault = self.sys.vault.borrow();
-        let Some(vault) = &*vault else {
-            return Err(Error::msg("this chain has no vault to ask"));
-        };
-        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
-        let set = vault.set_secret_for_development(label, value);
-        set.map_err(|e| Error::msg(format!("testerVaultSecret: {e}")))
-    }
-
     fn with_database(shared: &Shared, db: SharedDatabase) -> Result<TestChain> {
         let writer = db.create_writer();
         let sockets = Sockets::new(db.clone())?;

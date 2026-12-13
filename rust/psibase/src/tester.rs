@@ -120,23 +120,6 @@ impl Chain {
         unsafe { tester_raw::testerVault(self.chain_handle, 1) }
     }
 
-    /// Sets a typed secret of this chain's node vault (what an admin sets
-    /// on a node), under its whole label, `<service>.<name>`; an empty
-    /// value takes it away. The vault is one `unlock_vault` made.
-    /// psitest-rs only.
-    #[cfg(target_family = "wasm")]
-    pub fn set_vault_secret(&self, label: &str, value: &[u8]) {
-        unsafe {
-            tester_raw::testerVaultSecret(
-                self.chain_handle,
-                label.as_ptr(),
-                label.len() as u32,
-                value.as_ptr(),
-                value.len() as u32,
-            )
-        }
-    }
-
     /// Locks this chain's node vault. psitest-rs only.
     #[cfg(target_family = "wasm")]
     pub fn lock_vault(&self) {

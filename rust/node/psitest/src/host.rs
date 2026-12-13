@@ -900,27 +900,6 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
-    // A typed secret of the chain's vault (`TestChain::set_vault_secret`).
-    linker.func_wrap(
-        M,
-        "testerVaultSecret",
-        |mut caller: Caller<'_, State>,
-         chain: u32,
-         label: u32,
-         label_len: u32,
-         value: u32,
-         value_len: u32|
-         -> HostResult<()> {
-            let size = memory_size(&mut caller);
-            let label = check_span(size, label, label_len)?;
-            let value = check_span(size, value, value_len)?;
-            let (memory, state) = memory_and_state(&mut caller);
-            let label = String::from_utf8_lossy(slice(memory, label)).into_owned();
-            let value = slice(memory, value).to_vec();
-            native(chain_of(state, chain)?.set_vault_secret(&label, &value))
-        },
-    )?;
-
     linker.func_wrap(
         M,
         "checkoutSubjective",

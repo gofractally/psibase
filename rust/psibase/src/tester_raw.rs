@@ -143,16 +143,6 @@ extern "C" {
     /// `vault` call). A new chain has none. Mode 1 makes it and unlocks it
     /// with the tester's fixed secret; mode 2 locks it. psitest-rs only.
     pub fn testerVault(chain_handle: u32, mode: u32);
-    /// A typed secret of the chain's vault, under its whole label
-    /// (`<service>.<name>`), on a vault unlocked with `testerVault`. An
-    /// empty value takes it away. psitest-rs only.
-    pub fn testerVaultSecret(
-        chain_handle: u32,
-        label: *const u8,
-        label_len: u32,
-        value: *const u8,
-        value_len: u32,
-    );
 
     pub fn checkoutSubjective(chain_handle: u32);
     pub fn commitSubjective(chain_handle: u32) -> bool;
