@@ -23,8 +23,15 @@
 //
 //   PSIBASE_HOST=<the network's name> NODE_EXTRA_CA_CERTS=<ca.pem> \
 //   PSIBASE=<psibase> CHAIN_DIR=<the chain's directory> SHOP_PLUGIN=<echo_plugin.wasm> \
-//   [VERIFY_WASM=<VerifyMirror.wasm> VERIFY_SCHEMA=<VerifyMirror-schema.json>] \
+//   VERIFY_WASM=<VerifyMirror.wasm> VERIFY_SCHEMA=<VerifyMirror-schema.json> \
 //   node home.mjs <port>
+//
+// ALL OF THESE ARE NEEDED, and the walk says so and does not start without
+// them. VERIFY_WASM and VERIFY_SCHEMA are a service that takes any action
+// (services/psibase_tests VerifyMirror), put at the asking app's account so
+// that its own action in the one transaction is applied: the walk claims
+// "paid", in the dock and at the app's own host, and without a service
+// there the chain refuses the transaction ("unknown service account").
 //
 // Run from a directory that holds lib.mjs and node_modules/playwright-core.
 // As a browser that keeps a framed origin's storage apart for each top-level
@@ -105,8 +112,16 @@ const tops = () => p.navigations.filter((n) => n.top).map((n) => n.url);
 const cli = process.env.PSIBASE;
 const socket = process.env.CHAIN_DIR && path.join(process.env.CHAIN_DIR, "socket");
 const shopPlugin = process.env.SHOP_PLUGIN;
-if (!cli || !socket || !shopPlugin || !fs.existsSync(shopPlugin)) {
-    console.error("PSIBASE, CHAIN_DIR and SHOP_PLUGIN are needed: the asking app is put on the chain by this script");
+const verify = [process.env.VERIFY_WASM, process.env.VERIFY_SCHEMA];
+const lacking = [
+    !cli && "PSIBASE (the psibase command line)",
+    !process.env.CHAIN_DIR && "CHAIN_DIR (the chain's directory, for its socket)",
+    !(shopPlugin && fs.existsSync(shopPlugin)) && "SHOP_PLUGIN (echo_plugin.wasm, the asking app's plugin)",
+    !(verify[0] && fs.existsSync(verify[0])) && "VERIFY_WASM (VerifyMirror.wasm, the asking app's service)",
+    !(verify[1] && fs.existsSync(verify[1])) && "VERIFY_SCHEMA (VerifyMirror-schema.json)",
+].filter(Boolean);
+if (lacking.length) {
+    console.error(`not started: the asking app is put on the chain by this walk, with a service of its own, and these are not given or are not files:\n  ${lacking.join("\n  ")}`);
     process.exit(2);
 }
 /** The chain's command line, as the node's own socket lets it act. A command that fails says what the node said. */
@@ -168,6 +183,20 @@ const seen = (tab) =>
             }),
         );
     });
+/**
+ * The frame of `app` in the dock, WAITED FOR. The dock lists a frame (`window.__home.frames`) as soon as it has made
+ * the element and given it its address; the browser's own account of the frame has that address only once the
+ * document is on its way, and until then `frameOf` finds none. (A person meets nothing of this: the element is in
+ * the stage from the first moment, empty until its page draws, as any page that is loading.)
+ */
+const framed = async (tab, app, ms = T) => {
+    for (const end = Date.now() + ms; ; ) {
+        const f = frameOf(tab, app);
+        if (f) return f;
+        if (Date.now() > end) throw new Error(`the dock lists a frame of ${app} and the browser has none at ${app}'s host`);
+        await tab.waitForTimeout(100);
+    }
+};
 /** What this device keeps of `who`'s desk (the dock's own storage): the next visit starts from it. */
 const keptOf = (s, who) => JSON.parse(s.kept ?? "{}").desks?.[who] ?? {};
 /** No itinerary, and nothing of one: the dock holds none, keeps none for the next visit, and no app stands at a welcome page. */
@@ -264,7 +293,7 @@ await step(p, `${A} signs up and ARRIVES IN THE WELCOME: the sign-up ends in Hom
     // (The dock's address for the step is the app's alone, and the invite is no longer in it: a reload asks nothing again.)
     check(s.address === "/@profiles/", `the dock's address is ${s.address}`);
     check(s.here.endsWith("Profile") && s.me.startsWith(`Your account: ${A}`), `the bar says "${s.here}" and "${s.me}"`);
-    const f = frameOf(page, "profiles");
+    const f = await framed(page, "profiles");
     await f.locator("#from:not([hidden]) #from-who").waitFor({ timeout: T });
     const title = await f.locator("#title").innerText();
     const from = await f.locator("#from-who").innerText();
@@ -287,7 +316,7 @@ await step(p, `"Not now" on each page of the welcome goes on to the next and tak
     const said = [];
     for (const [i, app] of steps.entries()) {
         await page.waitForFunction((a) => window.__home.welcome?.step?.app === a && window.__home.active === a && window.__home.frames.includes(a), app, { timeout: T });
-        const f = frameOf(page, app);
+        const f = await framed(page, app);
         await f.locator("#skip").waitFor({ timeout: T });
         // (The steps after the first ask about the inviter: each names them, once it has read the invite's record.)
         if (i > 0) await f.waitForFunction((who) => document.body.innerText.includes(who), `@${inviter}`, { timeout: 20000 }).catch(() => undefined);
@@ -387,7 +416,7 @@ await step(p, `the apps this walk opens are put on the chain's pre-added list ($
     fs.writeFileSync(front, "<!doctype html><title>The test's asking app</title><p>The test's asking app.</p>");
     P(["upload", "-S", SHOP, "-t", "text/html", front, "/index.html"]);
     // (So that the shop's own action is applied: a service that takes any action.)
-    if (process.env.VERIFY_WASM && process.env.VERIFY_SCHEMA) P(["deploy", SHOP, process.env.VERIFY_WASM, process.env.VERIFY_SCHEMA]);
+    P(["deploy", SHOP, verify[0], verify[1]]);
     const before = await page.evaluate(async () => {
         const r = await fetch("/proxy/appstore/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ preAdded }", cache: "no-store" });
         return r.ok ? (await r.json()).data?.preAdded : undefined;
@@ -602,12 +631,11 @@ await step(p, "the person approves ON THE WALLET'S PAGE: it comes down, the shop
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
     check(!approval(), "the wallet's approval page is still there");
     check(pushes.length === from + 1, `pushed ${pushes.length - from} transaction(s); the call: ${JSON.stringify(result)}`);
-    const applied = !!process.env.VERIFY_WASM;
-    check(applied ? result.ok && String(result.value).startsWith("paid") : !result.ok && /unknown service account/.test(result.error), `the shop's call: ${JSON.stringify(result)}`);
+    check(result.ok && String(result.value).startsWith("paid"), `the shop's call: ${JSON.stringify(result)}`);
     check(tops().length === before && new URL(page.url()).host === `home.${root}`, `the tab navigated: ${tops().slice(before).join(", ")}`);
     check((await dockState(page)).active === SHOP && (await frameOf(page, SHOP).evaluate(() => window.ready)) === true, "the shop's page is not where it was");
     await shot("4-approved");
-    return `the shop was answered ${JSON.stringify(result).slice(0, 120)}${applied ? "" : " (signed and sent; the shop's account runs no service on this chain)"}`;
+    return `the shop was answered ${JSON.stringify(result).slice(0, 120)}`;
 });
 
 await step(p, "asked again and closed with \"Not now\": the page comes down, the shop's call is answered with the wallet's own refusal, nothing is pushed, nobody navigated", async () => {
@@ -940,8 +968,9 @@ await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WEL
     // EVERY FRAME IN THE STAGE: the one page of the welcome. The first account's Wallet and Symbols are gone.
     check(s.frames.join() === "profiles" && s.staged.length === 1 && s.staged[0].startsWith(`${originOf("profiles")}/welcome.html?`), `in the stage after the switch: ${JSON.stringify({ frames: s.frames, staged: s.staged })}`);
     // (The page writes the name once its plugin has said who the account is: waited for, then read.)
-    await frameOf(page, "profiles").waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
-    const title = await frameOf(page, "profiles").locator("#title").innerText();
+    const greeting = await framed(page, "profiles");
+    await greeting.waitForFunction(() => /,/.test(document.getElementById("title")?.textContent ?? ""), null, { timeout: 20000 }).catch(() => undefined);
+    const title = await greeting.locator("#title").innerText();
     check(title === `Welcome, ${C}`, `the welcome greets: ${title}`);
     await noTrace(A, "in the second account's welcome");
     // (The first account's desk on this device is not given a welcome by it.)

@@ -38,6 +38,13 @@
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
 //                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
 //
+// THE CHAIN IT NEEDS IS NOT WHAT demo-chain.sh BOOTS (that chain's store lists no app, and pre-adds the wallet and
+// Contacts; this walk then breaks at "the store's page of contacts is in front…"). It needs:
+//   - each app named above LISTED in the store, the listing written by the app's own account, which needs fuel:
+//     psibase files upload packages/user/AppStore/listings/<app> -S <app> --to /listing, then `files list` the same;
+//   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
+//     none of the apps named above, and not tokens.
+//
 // Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
 // Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove.
