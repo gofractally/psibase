@@ -52,7 +52,7 @@ import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
-import { type PublishKind, Publications, fuelOf, fuelQuery } from "./publications";
+import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -400,7 +400,12 @@ export class ClientHost {
             query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
             tables: deps.tables,
             now: () => deps.now(),
-            fuel: async () => fuelOf(new TextDecoder().decode(await deps.query(FUEL_APP, GRAPHQL, new TextEncoder().encode(fuelQuery(deps.user)), this.anyFloor()))),
+            fuel: async () => {
+                const ask = async (text: string) => new TextDecoder().decode(await deps.query(FUEL_APP, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()));
+                const billing = await ask(billingQuery);
+                // (The balance is the account's own to read: asked only where the network bills.)
+                return fuelOf(billing, billingOf(billing) === true ? await ask(balanceQuery(deps.user)).catch(() => undefined) : undefined);
+            },
             other: (app) => deps.log(`key-roots holds a key for ${app || "the account"} that this device's passkey does not make`),
             log: (line) => deps.log(line),
         }));

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
-import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, UNREAD_FOR_MS, appOfMarkKey, chainRefused, isRemovedMark, markKey, removedMark, rowsOf, rowsQuery } from "./publications";
+import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, UNREAD_FOR_MS, appOfMarkKey, billingQuery, chainRefused, isRemovedMark, markKey, removedMark, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
 import { memoryVouches } from "./vouches";
 
@@ -20,11 +20,13 @@ const plainOf = (passkey: string, app: string) => "02" + hexOf(new TextEncoder()
 const extendedOf = (passkey: string, app: string) => "03" + hexOf(new TextEncoder().encode(`x ${passkey} ${app}`.padEnd(64, ".")));
 
 type Row = { kind: number; key: string };
+/** What this world's resource service answers: it does not bill; figures; a refusal of everything; or the two answers as given (an object is sent as JSON, a string as it is; `"refused"`: that query is refused). */
+type Fuel = { off: true } | { balance: string; least: string } | { refused: true } | { billing: unknown; resources?: unknown };
 const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
     const passkey = options.passkey ?? "this";
     /** The directory's rows for alice: the chain. */
     const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100 };
-    const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: undefined as { balance: string; least: string } | undefined };
+    const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: { off: true } as Fuel };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
     const queries: { query: string; atLeast: number }[] = [];
@@ -77,8 +79,19 @@ const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
             // (The resource service's two figures, where this world has them: asked only when something would be added.)
             if (service === "vserver") {
                 fuelAsked.push(query);
-                if (!world.fuel) throw new Error("refused: the node refused the query (400)");
-                return new TextEncoder().encode(JSON.stringify({ data: { userResources: { balance: world.fuel.balance }, newAccountFuel: world.fuel.least } }));
+                const fuel = world.fuel;
+                const said = (answer: unknown) => new TextEncoder().encode(typeof answer === "string" ? answer : JSON.stringify(answer));
+                if ("refused" in fuel) throw new Error("refused: the node refused the query (400)");
+                if (query.includes("getBillingConfig")) {
+                    if ("billing" in fuel) return said(fuel.billing);
+                    if ("off" in fuel) return said({ data: { getBillingConfig: { enabled: false }, newAccountFuel: null } });
+                    return said({ data: { getBillingConfig: { enabled: true }, newAccountFuel: fuel.least } });
+                }
+                if ("resources" in fuel) {
+                    if (fuel.resources === "refused") throw new Error("refused: the node refused the query (400)");
+                    return said(fuel.resources);
+                }
+                return said({ data: { userResources: "balance" in fuel ? { balance: fuel.balance } : null } });
             }
             queries.push({ query, atLeast: atLeast ?? 0 });
             if (service !== "key-roots" || !chain.answers) throw new Error("refused: the node refused the query (400)");
@@ -436,7 +449,7 @@ describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the 
     });
     it("a refill rides the transaction (the broker's fuel prefix): the rows ride too, and the fuel is not asked about", async () => {
         const h = made();
-        h.world.fuel = { balance: "0.0001", least: "100.0000" };
+        h.world.fuel = { refused: true };
         const asked = h.fuelAsked.length;
         // (The prefix itself is the fuel app's and is checked elsewhere: here only the host's count of it matters, and the check refuses this made-up one.)
         const sent = await h.submit("shop", 1, { fuel: 2 } as Partial<HostCall>);
@@ -444,16 +457,45 @@ describe("AT THE EDGE OF FUEL the publication waits: it is never what makes the 
         expect(h.logged.some((l) => l.includes("publishAccount added to this transaction of shop"))).toBe(true);
         expect(sent.answer?.method).toBe("error");
     });
-    it("what cannot be read is not short (a network that does not bill, a node that does not answer, figures of two shapes): the rows ride; and nothing is asked where nothing would be added", async () => {
-        for (const fuel of [undefined, { balance: "5", least: "100.0000" }, { balance: "x", least: "100" }, { balance: "1", least: "0" }]) {
+    it("THE SERVICE SAYS THE NETWORK DOES NOT BILL (not enabled, or no configuration at all): the rows ride, and the balance is not asked for", async () => {
+        for (const billing of [{ data: { getBillingConfig: { enabled: false }, newAccountFuel: null } }, { data: { getBillingConfig: null, newAccountFuel: null } }, { data: { getBillingConfig: { enabled: false } } }]) {
             const h = made();
+            h.world.fuel = { billing, resources: "refused" };
+            expect((await h.submit("shop")).suffix, JSON.stringify(billing)).toEqual([accountAction()]);
+            expect(h.fuelAsked).toEqual([billingQuery]);
+            // (Nothing is asked where nothing would be added.)
+            await h.submit("shop");
+            expect(h.fuelAsked.length).toBe(1);
+        }
+    });
+    it("ANYTHING THAT IS NOT A READ ANSWER WAITS: it does not count as enough. Each case; and with a read answer again, it rides", async () => {
+        const bills = { data: { getBillingConfig: { enabled: true }, newAccountFuel: "100.0000" } };
+        const enough = { data: { userResources: { balance: "50.0000" } } };
+        const cases: [string, Fuel][] = [
+            ["the node refuses the first query", { refused: true }],
+            ["an older service that does not know the question", { billing: { data: null, errors: [{ message: 'Unknown field "getBillingConfig" on type "Query".' }] } }],
+            ["an answer that is not JSON", { billing: "<html>" }],
+            ["an answer of another shape", { billing: { data: { newAccountFuel: "100.0000" } } }],
+            ["`enabled` that is no yes or no", { billing: { data: { getBillingConfig: { enabled: "yes" }, newAccountFuel: "100.0000" } } }],
+            ["it bills, and no figure for a new account", { billing: { data: { getBillingConfig: { enabled: true } } }, resources: enough }],
+            ["it bills, and a new account's fuel of nothing", { billing: { data: { getBillingConfig: { enabled: true }, newAccountFuel: "0.0000" } }, resources: enough }],
+            ["it bills, and the balance is refused", { billing: bills, resources: "refused" }],
+            ["it bills, and the balance's answer is an error", { billing: bills, resources: { data: null, errors: [{ message: "permission denied" }] } }],
+            ["it bills, and the account has no resources", { billing: bills, resources: { data: { userResources: null } } }],
+            ["it bills, and the balance is not a figure", { billing: bills, resources: { data: { userResources: { balance: "x" } } } }],
+            ["figures of two precisions", { billing: bills, resources: { data: { userResources: { balance: "50" } } } }],
+        ];
+        for (const [what, fuel] of cases) {
+            const h = made();
+            await h.publish("shop", KEY_PLAIN);
             h.world.fuel = fuel;
-            expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
-            const asked = h.fuelAsked.length;
-            expect(asked).toBe(1);
-            await h.submit("shop");
-            await h.submit("shop");
-            expect(h.fuelAsked.length).toBe(asked);
+            const sent = await h.submit("shop");
+            expect([sent.answer?.method, sent.methods], what).toEqual(["ok", ["shop.act"]]);
+            expect(h.logged.some((l) => l.includes("the account's fuel could not be read")), what).toBe(true);
+            // It stays pending, and rides the next transaction for which the figures are read and enough.
+            expect(await h.publish("shop", KEY_PLAIN), what).toBe(PENDING);
+            h.world.fuel = { balance: "50.0000", least: "100.0000" };
+            expect((await h.submit("shop")).suffix, what).toEqual([accountAction(), keyAction("shop")]);
         }
     });
 });
