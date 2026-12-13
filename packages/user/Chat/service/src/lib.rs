@@ -150,8 +150,92 @@ pub mod tables {
         }
     }
 
+    // RETIRED, tables 5 to 9: the room tables as they were when a room's name
+    // was an account number. Nothing reads or writes them. They are declared
+    // only because the scratch chain on :8380 (which may not be reset while
+    // the owner uses it) had that service installed, and the chain's
+    // `packages` service refuses a schema that drops a table or changes a
+    // row's type (Packages.cpp, setSchema). REMOVE these five and renumber
+    // the room tables 5 to 8 at the next chain reset; no released chain
+    // ever had them.
+    #[table(name = "RetiredRoomTable", index = 5)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RetiredRoom {
+        pub name: AccountNumber,
+        pub title: String,
+        pub description: String,
+        pub picture: Vec<u8>,
+        pub accent: u16,
+        pub creator: AccountNumber,
+        pub admins: Vec<AccountNumber>,
+        pub public: bool,
+        pub created: u32,
+        pub keeper: Option<AccountNumber>,
+        pub members: u32,
+        pub bans: u32,
+    }
+    impl RetiredRoom {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.name
+        }
+    }
+
+    #[table(name = "RetiredMemberTable", index = 6)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RetiredMember {
+        pub room: AccountNumber,
+        pub account: AccountNumber,
+    }
+    impl RetiredMember {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.room, self.account)
+        }
+
+        #[secondary_key(1)]
+        fn by_account(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.room)
+        }
+    }
+
+    #[table(name = "RetiredBanTable", index = 7)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RetiredBan {
+        pub room: AccountNumber,
+        pub account: AccountNumber,
+    }
+    impl RetiredBan {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.room, self.account)
+        }
+    }
+
+    #[table(name = "RetiredFeaturedTable", index = 8)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RetiredFeatured {
+        pub fewer: u32,
+        pub older: u32,
+        pub name: AccountNumber,
+    }
+    impl RetiredFeatured {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32, AccountNumber) {
+            (self.fewer, self.older, self.name)
+        }
+    }
+
+    #[table(name = "RetiredRoomNameTable", index = 9)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RetiredRoomName {
+        #[primary_key]
+        pub text: String,
+        pub name: AccountNumber,
+    }
+
     /// A room of the registry. Public.
-    #[table(name = "RoomTable", index = 5)]
+    #[table(name = "RoomTable", index = 10)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Room {
         /// Unique: 3 to 32 of `a` to `z`, the digits and `-`, a letter
@@ -186,7 +270,7 @@ pub mod tables {
     }
 
     /// `account` joined `room`: a fact that is its key. Public.
-    #[table(name = "MemberTable", index = 6)]
+    #[table(name = "MemberTable", index = 11)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Member {
         pub room: String,
@@ -206,7 +290,7 @@ pub mod tables {
     }
 
     /// `account` is banned from `room`: a fact that is its key. Public.
-    #[table(name = "BanTable", index = 7)]
+    #[table(name = "BanTable", index = 12)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Ban {
         pub room: String,
@@ -223,7 +307,7 @@ pub mod tables {
     /// key: most members first, then newest, then by name. One row for
     /// each room but the network's own (which is in no order: a client
     /// shows it first by itself), replaced when the room's `members` changes.
-    #[table(name = "FeaturedTable", index = 8)]
+    #[table(name = "FeaturedTable", index = 13)]
     #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Featured {
         /// `u32::MAX` less the room's `members`.
