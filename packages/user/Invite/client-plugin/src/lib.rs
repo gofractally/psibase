@@ -534,6 +534,27 @@ impl ApiHandler for Plugin {
         }
     }
 
+    async fn made_me(&self, id: u32) -> Result<bool> {
+        // (Not `own_view`: other apps' welcome pages ask through their plugins.)
+        // WHO IS ASKED ABOUT is who is signed in, and nobody a caller names:
+        // the invite service answers `made` to the session of the account
+        // named (the host's query carries the signed-in account's), so
+        // this is the one question it answers a new account.
+        let user = host::user();
+        if user.is_empty() || psibase::AccountNumber::from_exact(&user).is_err() {
+            return Ok(false);
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            made: bool,
+        }
+        Ok(
+            ask::<Data>(format!("query {{ made(id: {id}, account: \"{user}\") }}"))
+                .await?
+                .made,
+        )
+    }
+
     async fn reclaim(&self, id: u32) -> Result<Done> {
         own_view()?;
         signed_in()?;

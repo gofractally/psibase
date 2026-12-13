@@ -211,6 +211,18 @@ fn done(text: impl Into<String>, applied: host::Applied, reference: &str) -> Don
     }
 }
 
+/// The invite app's plugin's one method this one calls, declared here so
+/// that this crate does not link the invite app's.
+mod invite_app {
+    use psibase_client_plugin::interface;
+    pub const INVITE: &str = "invite";
+    interface! {
+        pub trait Invite = "invite" {
+            fn made_me(id: u32) -> bool;
+        }
+    }
+}
+
 impl ApiHandler for Plugin {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
@@ -230,6 +242,14 @@ impl ApiHandler for Plugin {
         ))
         .await?;
         answers::the_tie(&data)
+    }
+
+    async fn made_by_invite(&self, id: u32) -> Result<bool> {
+        own_view()?;
+        // The invite app's word, about who is signed in: nothing is asked of the node from here.
+        invite_app::invite::Proxy(psibase_client_plugin::Remote::new(invite_app::INVITE))
+            .made_me(id)
+            .await
     }
 
     async fn settings(&self) -> Result<Settings> {

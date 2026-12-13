@@ -13,6 +13,7 @@ type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
     set_profile: { args: { display_name: string; bio: string }; result: string };
     set_picture: { args: { image: string; content_type: string }; result: string };
+    made_by_invite: { args: { id: number }; result: boolean };
 };
 
 const plugin = clientPlugin<Methods, Record<string, never>>();
@@ -145,7 +146,7 @@ $("skip").addEventListener("click", () => void done());
 // No figure is written here.
 
 const drawGift = async (account: string) => {
-    const given = await invitedBy(asked.get("inviter"), asked.get("invite"), account);
+    const given = await invitedBy(asked.get("inviter"), asked.get("invite"), account, (id) => plugin.call("made_by_invite", { id }));
     $("from").hidden = !given;
     if (!given) return;
     $("from-who").textContent = `From @${given.inviter}`;
