@@ -548,7 +548,15 @@ else (`service::vault` in `service/src/lib.rs`):
 | `mac(label, bytes)` | `x-files.nonce` | HMAC-SHA256: the tag in the host's nonce (so a challenge costs no row) |
 | `mac_sha1(label, bytes)` | `x-files.relay` | HMAC-SHA1 of a relay user name: the relay credential (the relay scheme's own hash). The one secret that cannot only be derived, since the relay is configured with the same one |
 
-**The node has no vault yet.** Behind those five functions today is a
+**x-files is not on the node's vault yet.** The Rust node has one from
+bytemaster/head be3028db54 (`rust/node/psinode/VAULT.md`: the host
+function `vault`, for node-local services `spki`, `sign`, `mac`, `secret`,
+`epoch`, `unlocked` under the labels `x-files.host`, `x-files.nonce`,
+`x-files.relay`); the C++ node has none. Moving the five functions onto it
+is the next change here and is NOT made: on the Rust node of that head
+x-files was walked (2026-12-13) with the node's vault unlocked from the
+development secret and its own key still given at `/unlock`.
+Behind those five functions today is a
 STAND-IN, marked as such in the code: a row in the node's *session* database
 (memory only; gone when the node exits, never on its disk), which the
 operator fills at `POST /unlock {"secret": "<32 bytes, hex>", "relay_secret":
@@ -982,7 +990,8 @@ walk from Node). It spoke the protocol of before the live set, which no
 host answers. There is no TypeScript signer of root orders and no second
 client: the client of a host is the Rust library, and
 `client/tests/live.rs` against running nodes is the live proof. That walk
-covers today, on the head C++ node: one host's session, blocks, roots,
+covers today, on the head C++ node and on head's Rust node (psinode-rs
+of bytemaster/head be3028db54, 2026-12-13): one host's session, blocks, roots,
 logs, the live set with its repair, the window (two seconds, at a test
 host) and a ranged read of a block. THE SEVEN CASES BELOW WERE LAST SHOWN
 LIVE BY THE REMOVED CLIENT, BEFORE THE LIVE SET; each is the Rust live
@@ -996,17 +1005,20 @@ reach it):
 2. READ LEVELS: a file made public and read with no session, by ranges; a
    file for signed-in accounts and for listed readers, read by another
    account, and refused to one not listed; who is charged for each.
-   SHOWN LIVE 2026-12-13 on the head C++ node (below).
+   SHOWN LIVE 2026-12-13 on the head C++ node and, with who pays as it
+   is now, on head's Rust node (below).
 3. STATEMENTS: the open and a closed month, the digest, the charge
    recomputed from the statement's own numbers and the prices on chain;
    NOT SHOWN LIVE SINCE THE LIVE SET.
 4. WHAT IS LEFT: `Stats` with `owed`, `balance`, `grace`, `left`; reads
    refused at the limit and allowed again.
-   SHOWN LIVE 2026-12-13 on the head C++ node (below).
+   SHOWN LIVE 2026-12-13 on the head C++ node and, with who pays as it
+   is now, on head's Rust node (below).
 5. DEPOSITS: the account's transfer, nothing counted before the cap,
    `setCap`, a claim over the cap and over the balance refused, a claim
    naming the statement's digest, notice and taking back.
-   SHOWN LIVE 2026-12-13 on the head C++ node (below) BUT FOR TWO PARTS,
+   SHOWN LIVE 2026-12-13 on the head C++ node and on head's Rust node
+   (below) BUT FOR TWO PARTS,
    which are NOT SHOWN LIVE SINCE THE LIVE SET: a claim naming a real
    statement's digest (the walk's claims name none), and taking back
    after the notice has run out (the walk shows it refused before).
@@ -1022,7 +1034,10 @@ with the client: no page used it.)
 
 CASES 2, 4 AND 5, AS SHOWN (`client/tests/live.rs`,
 `read_levels_and_what_is_left_at_a_real_node`, with `XFILES_LEVELS`;
-three new accounts on the head C++ node, over the node's socket). The
+three new accounts, over the node's socket; first on the head C++ node,
+and with the charges below on head's Rust node, psinode-rs of
+bytemaster/head be3028db54: the charges of a signed-in reader of the
+public block were never walked on the C++ node). The
 host's prices are set for the walk to one unit a byte moved and nothing
 for storage, so that what an account owes is EXACTLY the bytes it was
 sent, and each bound is tried one unit under and at it. Each line is one
@@ -1062,7 +1077,10 @@ a wrong host would fail:
 NOT IN IT: storage charged over time (the storage price is nothing in
 the walk), and a second app of the account.
 
-FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; the head C++
+FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; every line below
+first on the head C++ node and then again, all of them, on head's Rust
+node: psinode-rs of bytemaster/head be3028db54 at
+`https://psihosts.localhost:8840`; the head C++
 node; two new accounts made by the invite page, each with the Files page
 open in Home and the Files plugin of this branch; the walk is
 `files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
@@ -3617,8 +3635,11 @@ begun is not cut short and never carries other bytes; a release does not
 wait for readers. WHAT THIS DOES NOT SAY: whether the node holds the
 bytes in memory or an open file (either gives this), and nothing about a
 file larger than a block (there is none: a block is at most 1 MiB).
-psinode-rs is said by its builder to send an open file to its end: to be
-looked at the same way when that node is here.
+THE SAME ON THE RUST NODE (psinode-rs of bytemaster/head be3028db54,
+2026-12-13, the same test): the reader had the reply's head when the block
+of 1,040,000 bytes was released and its file removed (the count of files
+on the disk went 7 to 6); all 1,040,000 body bytes then arrived, byte for
+byte, and the connection closed; a reader asking afterwards is refused.
 
 ## Every read writes one row, and what would end that
 
@@ -3681,8 +3702,12 @@ nothing else changes: it is the same door.
   service: x-files of this branch was walked on it (store, ranged read,
   root orders, the repair, freeing after a two-second window; the files
   seen and gone under `<db>/files/x-files/files/`). The Rust node keeps
-  them from bytemaster/head 3589d50cca on (the same layout); x-files on it,
-  ranged reads especially, is still to be walked.
+  them from bytemaster/head 3589d50cca on. x-files was walked on it at
+  be3028db54 (2026-12-13): the same walks, ranged reads and the window
+  included, and the walk from a browser. Its files are under
+  `<node dir>/state/files/x-files/files/<2 characters>/` (`pending/`
+  beside it, empty after the walks), and the number of files there was
+  the host's own count (`GET /config`, `disk.files`) when looked at.
 - x-files' chain tests build the KeyRoots service, which must be on head's
   host forms first (`call_or_abort(sender, service, method, args, flags)`;
   no `get_result_bytes`).
@@ -3717,11 +3742,16 @@ outside the root, so a page reaches it only through Home).
    `POST /unlock` gives the host's key to the node's memory (again after
    every start). `GET /whoami` then answers, and the key it names is the one
    to publish with `setKey`.
-   Both nodes are served over https: `--host <name>.lvh.me --listen
-   https://127.0.0.1:<port> --tls-cert <pem> --tls-key <key>` (the second
-   also `--tls-trustfile <ca.pem>`, to peer with the first), with
-   certificates of a development CA for `<name>.lvh.me` and
-   `*.<name>.lvh.me` (`lvh.me` and every name under it is this machine).
+   The node is served over https only, on loopback, under a name below
+   `.localhost` (`host = psihosts.localhost`, `listen =
+   https://127.0.0.1:<port>`, a `listen` for its socket, `tls-cert`,
+   `tls-key`: all in the node's config file before it starts), with a
+   certificate of a development CA for `<name>.localhost` and
+   `*.<name>.localhost`. (Until 2026-12-13 the names were under `lvh.me`,
+   which an outside name server answers; no longer.) A browser resolves
+   names under `.localhost` to this machine by itself; the system resolver
+   of macOS does not resolve sub-names of `localhost`, so every other
+   client goes through the node's socket.
    The CA is trusted by nothing but the test's own clients: `curl
    --cacert`, node's `NODE_EXTRA_CA_CERTS`, a headless Chromium told the
    certificates' public keys (`--ignore-certificate-errors-spki-list`); it
