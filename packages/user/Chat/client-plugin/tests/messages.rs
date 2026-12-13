@@ -176,8 +176,8 @@ fn a_reply_shows_what_it_answers_and_a_reaction_is_put_and_taken_back() {
     }
     alice.react(&conv, &first, "+1", true);
     world.settle(&[&bob, &alice]);
-    assert_eq!(bob.line(&conv, &first).reactions[0].by, ["bob", "alice"], "in the order they came");
-    assert_eq!(alice.line(&conv, &first).reactions[0].by, ["bob", "alice"]);
+    assert_eq!(bob.line(&conv, &first).reactions[0].by, ["alice", "bob"], "by name: one order on every device, whichever heard of which first");
+    assert_eq!(alice.line(&conv, &first).reactions[0].by, ["alice", "bob"]);
     bob.react(&conv, &first, "+1", false);
     world.settle(&[&bob, &alice]);
     assert_eq!(alice.line(&conv, &first).reactions[0].by, ["alice"]);

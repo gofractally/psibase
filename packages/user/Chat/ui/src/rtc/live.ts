@@ -63,8 +63,6 @@ export interface LivePeer {
 
 export type LiveDeps = {
     peer: LivePeer;
-    /** False: the introducer is not used although it is there (a test's switch, for the chain's fallback). */
-    introducer?: boolean;
     make?: (config: RTCConfiguration) => RTCPeerConnection;
     /** `dock.every`: periodic work that stops while the page is not shown. */
     every?: (ms: number, work: () => unknown) => () => void;
@@ -78,6 +76,38 @@ export type LiveDeps = {
  * is not SHA-256's size, or where the description names two DIFFERENT ones (which of them the connection uses is
  * then not known here, and nothing is said rather than something wrong).
  */
+/** The most bytes of a description the plugin takes (`chat_core::wire::MAX_SDP`). */
+export const MAX_SDP = 12_000;
+
+/**
+ * A DESCRIPTION THAT FITS. One of up to `MAX_SDP` bytes goes as it is (the plugin sends an introduction larger
+ * than the introducer passes at once in parts: nothing is cut for that). A machine with very many addresses can
+ * gather more candidates than that: then candidates are left out, one at a time, each time the LAST one of the
+ * kind (host, srflx, prflx, relay) there are most of, until it fits. So every kind that was gathered stays, the
+ * first of each longest, and what is left out is one of many alike. Nothing else of the description is touched.
+ */
+export const fitted = (sdp: string): string => {
+    const size = (text: string) => new TextEncoder().encode(text).length;
+    let over = size(sdp) - MAX_SDP;
+    if (over <= 0) return sdp;
+    const lines = sdp.split("\r\n");
+    const kindOf = (line: string) => (line.startsWith("a=candidate:") ? (/ typ (\S+)/.exec(line)?.[1] ?? "?") : null);
+    const byKind = new Map<string, number[]>();
+    lines.forEach((line, at) => {
+        const kind = kindOf(line);
+        if (kind !== null) byKind.set(kind, [...(byKind.get(kind) ?? []), at]);
+    });
+    const out = new Set<number>();
+    while (over > 0) {
+        const most = [...byKind.values()].reduce<number[]>((most, of) => (of.length > most.length ? of : most), []);
+        const at = most.pop();
+        if (at === undefined) break;
+        out.add(at);
+        over -= size(lines[at]) + 2;
+    }
+    return lines.filter((_, at) => !out.has(at)).join("\r\n");
+};
+
 export const fingerprintOf = (sdp: string | undefined | null): Hex | null => {
     let found: string | null = null;
     for (const line of (sdp ?? "").split(/\r?\n/)) {
@@ -264,8 +294,9 @@ export const liveRtc = (deps: LiveDeps): Rtc => {
                 await pc.setLocalDescription(await pc.createAnswer());
             }
             await gathered(pc);
-            const sdp = pc.localDescription?.sdp;
-            if (!sdp || conn.over) return end(plugin, conn, true);
+            const whole = pc.localDescription?.sdp;
+            if (!whole || conn.over) return end(plugin, conn, true);
+            const sdp = fitted(whole);
             await say(conn, () => plugin.call("rtc_local", { cid, sdp }));
         } catch {
             end(plugin, conn, true);
@@ -284,10 +315,10 @@ export const liveRtc = (deps: LiveDeps): Rtc => {
             let over = false;
             const quiet = () => undefined;
             // THE INTRODUCER, and the servers: both the dock's word. Outside the dock there is neither.
-            const up = deps.introducer === false ? Promise.resolve(false) : deps.peer.present().then(
-                      () => true,
-                      () => false,
-                  );
+            const up = deps.peer.present().then(
+                () => true,
+                () => false,
+            );
             const ice = up.then((is) => (is ? deps.peer.iceServers() : { stun: [], turn: [] })).then(configOf, () => configOf({ stun: [], turn: [] }));
 
             // WHO IS HERE.

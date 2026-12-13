@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+main { max-width: 42rem; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.3rem; } h2 { font-size: 1rem; margin-top: 1.5rem; }
+label { display: block; margin: 0.4rem 0; }
+input, textarea { font: inherit; width: 100%; box-sizing: border-box; }
+textarea { font-family: ui-monospace, monospace; font-size: 0.75rem; }
+button { font: inherit; margin: 0.3rem 0.3rem 0.3rem 0; }
+li.problem { opacity: 0.7; }

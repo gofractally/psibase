@@ -146,7 +146,7 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
     assert!(phone.unlock().published);
     let me = common::account("alice");
     let identity = Identity::from_seed(&<[u8; 32]>::try_from(seed("alice")).unwrap(), &[0xc0, 0xff, 0xee]);
-    let message = Message { id: [9; 16], conv: ids::dm(me, me), sent_ms: 1_700_000_000_123, body: Body::Text(Text { text: "from my laptop".into(), reply_to: None, attachments: vec![] }) };
+    let message = Message { id: [9; 16], conv: ids::dm(me, me), sent_ms: 1_700_003_600_000, body: Body::Text(Text { text: "from my laptop".into(), reply_to: None, attachments: vec![] }) };
     let sealed = chat_core::seal::seal(&identity, me, 1, &[identity.pinned(me, 1)], &message, &[3; 64]).unwrap();
     world.chain(|chain| chain.send(me, vec![me], chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(sealed)).unwrap()).unwrap());
     world.settle(&[&phone, &alice]);
@@ -249,7 +249,8 @@ fn a_message_to_an_account_that_never_opened_chat_waits_here_and_goes_when_its_k
     // They arrive as they were written (the same ids and times), as a request from somebody dave does not know.
     let got = dave.lines(&conv);
     assert_eq!(got.iter().map(|line| (line.id.clone(), line.text.as_str())).collect::<Vec<_>>(), [(first.clone(), "welcome, dave"), (second.clone(), "and a file")]);
-    assert_eq!(got[0].sent_ms, alice.line(&conv, &first).sent_ms);
+    // (The time each stands at on his device: what it says, or the moment it came where his clock is behind that.)
+    assert!(got[0].sent_ms <= alice.line(&conv, &first).sent_ms && got[0].sent_ms <= got[1].sent_ms);
     assert!(dave.conv(&conv).unwrap().request);
     dave.done("accept_request", (conv.clone(),));
     assert_eq!(dave.call::<_, Vec<u8>>("attachment", (conv.clone(), second.clone(), 0u32)), b"hello");

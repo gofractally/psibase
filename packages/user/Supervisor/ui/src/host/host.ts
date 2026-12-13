@@ -50,6 +50,7 @@ import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
+import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest } from "./app-keys";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -280,6 +281,8 @@ export type HostDeps = {
      * failure's text.
      */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    /** Has the vault's frame use the user's key in an app (app-keys.ts). None: this host has no vault to ask. */
+    appKeys?(request: AppKeyRequest): Promise<AppKeySaid>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -930,6 +933,19 @@ export class ClientHost {
                         return this.deps.outside(request, page, call.app).then((answer) => ({ status: answer.status, content_type: answer.contentType, body: toHex(answer.body) }));
                     }),
                 );
+            }
+            // THE USER'S KEY IN THE ASKING PLUGIN'S APP, used by the vault (app-keys.ts). The app is the broker's
+            // word for whose plugin asks and the account is this host's user: neither is an argument. No page
+            // need be at the root (a subscription's update opens what arrived), and the person is asked nothing.
+            case "app_decap":
+            case "app_sign": {
+                if (call.notification) return;
+                const door = this.deps.appKeys;
+                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const request = appKeyRequest(call.method, call.app, args);
+                if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
+                return void settle(door(request).then((said) => appKeyAnswer(request, said)));
             }
             case "vouch":
             case "unvouch": {

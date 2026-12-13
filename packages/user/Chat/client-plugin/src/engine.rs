@@ -25,7 +25,8 @@ use chat_core::clear;
 use chat_core::receive::{receive, Lookup, Membership, Received, Reject};
 use chat_core::schema::{self, Carrier, ChatWire, Messages};
 use chat_core::seal::{self, OpenError};
-use chat_core::state::StateMap;
+use chat_core::order;
+use chat_core::state::{self, StateMap};
 use chat_core::wire::{self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What};
 use chat_core::{conv, Id, Identity, PinnedKey};
 use chat_wire::limits::MAX_ACK;
@@ -89,6 +90,8 @@ pub struct Core {
     /// When the oldest pending work was noted (ms); 0: none is pending.
     pending_since: u64,
     syncing: bool,
+    /// The time the last message made here said: the next says a later one (`send_time`).
+    sent_last: u64,
     /// Operations of the user's own that lost a fork and were issued again.
     reissued: BTreeSet<[u8; 32]>,
     /// The subscription to the service's events was started.
@@ -456,25 +459,92 @@ pub async fn update(identity: &Identity, conv: &Id, id: &Id, change: impl FnOnce
     Ok(true)
 }
 
-/// Appends a line to a conversation that exists. `unread`: it counts as one.
+/// WHERE A LINE BELONGS in its conversation (`chat_core::order`): its
+/// sender's time, or the moment this account first received it where that
+/// was earlier (`at/`), then its id. The same on every device of the account.
+fn place_of(core: &Core, conv: &Id, msg: &Msg) -> order::Place {
+    order::place(msg.sent_ms, core.state.as_ref().and_then(|state| state.time(&at_key(conv, &msg.id))), &msg.id)
+}
+
+/// The line with this number in its conversation.
+async fn line_at(identity: &Identity, conv: &Id, seq: u32) -> Result<Option<Msg>> {
+    Ok(read_chunk(identity, conv, seq / CHUNK).await?.messages.into_iter().nth((seq % CHUNK) as usize))
+}
+
+/// THE TIME A MESSAGE MADE NOW SAYS: now; at least a millisecond after
+/// the one made here before it, so that two messages sent in one
+/// millisecond stand everywhere in the order they were sent (their ids
+/// would decide otherwise); and at least a millisecond after the time
+/// every one of the newest lines here SAYS, so that an answer stands after
+/// what it answers on its sender's device too, whose clock may be ahead of
+/// this one. Where that raises it above now, now is written down as its
+/// moment like any line's that says a later time (`arrived`).
+async fn send_time(identity: &Identity, conv: &Id) -> Result<u64> {
+    let count = with(|core| core.convs.get(conv).map_or(0, |row| row.count));
+    let newest = if count == 0 { 0 } else { read_chunk(identity, conv, (count - 1) / CHUNK).await?.messages.iter().map(|msg| msg.sent_ms).max().unwrap_or(0) };
+    Ok(with(|core| {
+        core.sent_last = pcp::now_ms().max(core.sent_last + 1);
+        core.sent_last.max(newest.saturating_add(1))
+    }))
+}
+
+/// The time a line is shown with and stands at: what it says, or the
+/// moment it arrived where that was earlier.
+pub fn time_of(conv: &Id, msg: &Msg) -> u64 {
+    with(|core| place_of(core, conv, msg).0)
+}
+
+/// PUTS A LINE INTO A CONVERSATION THAT EXISTS, AT ITS PLACE: after the
+/// last line that does not come after it (`place_of`), which for a line
+/// that is newer than everything here is the end, found with one look. A
+/// line that arrives late (from the mailbox after direct ones, or from
+/// another device of the account) goes in among what is here, and the
+/// lines after it move up by one. `unread`: it counts as one.
 async fn append(identity: &Identity, conv: &Id, msg: Msg, attachments: &[Vec<u8>], unread: bool) -> Result<()> {
-    let seq = with(|core| core.convs.get(conv).map(|row| row.count)).ok_or_else(|| Error::new("no such conversation"))?;
-    let n = seq / CHUNK;
-    let mut chunk = if seq % CHUNK == 0 { ChunkRow::default() } else { read_chunk(identity, conv, n).await? };
+    let count = with(|core| core.convs.get(conv).map(|row| row.count)).ok_or_else(|| Error::new("no such conversation"))?;
+    let new = with(|core| place_of(core, conv, &msg));
+    // From the end backwards: the lines that come after it (newest first), and what is before it in its chunk.
+    let mut after: Vec<Msg> = Vec::new();
+    let mut before: Vec<Msg> = Vec::new();
+    let mut n = count.div_ceil(CHUNK);
+    'find: while n > 0 {
+        n -= 1;
+        let mut messages = read_chunk(identity, conv, n).await?.messages;
+        while let Some(held) = messages.pop() {
+            if with(|core| place_of(core, conv, &held)) <= new {
+                messages.push(held);
+                before = messages;
+                break 'find;
+            }
+            after.push(held);
+        }
+    }
+    after.reverse();
+    let seq = count - after.len() as u32;
+    if seq % CHUNK == 0 {
+        // (It begins a chunk: what is before it is a whole chunk, which stays as it is.)
+        before.clear();
+    }
     for (index, bytes) in attachments.iter().enumerate() {
         store::put::<store::Attach>(identity, &store::key_attach(conv, &msg.id, index as u32), bytes).await?;
     }
     store::put::<store::Loc>(identity, &store::key_loc(conv, &msg.id), &seq.to_le_bytes()).await?;
+    for (moved, held) in after.iter().enumerate() {
+        store::put::<store::Loc>(identity, &store::key_loc(conv, &held.id), &(seq + 1 + moved as u32).to_le_bytes()).await?;
+    }
+    // (The last line the list shows is the last text or missed call: this one, unless one comes after it.)
+    let last = !after.iter().any(|held| !held.deleted && (held.kind == code::TEXT || held.kind == code::MISSED));
     with(|core| {
         if let Some(row) = core.convs.get_mut(conv) {
-            row.count = seq + 1;
-            row.last_at_ms = row.last_at_ms.max(msg.sent_ms);
+            row.count = count + 1;
+            // (Its place's time: a clock that runs ahead does not move the conversation into the future.)
+            row.last_at_ms = row.last_at_ms.max(new.0);
             match msg.kind {
-                code::TEXT => {
+                code::TEXT if last => {
                     row.last_text = if msg.text.is_empty() && !msg.attachments.is_empty() { "Attachment".to_string() } else { preview(&msg.text) };
                     row.last_from = msg.from;
                 }
-                code::MISSED => {
+                code::MISSED if last => {
                     row.last_text = "Missed call".to_string();
                     row.last_from = msg.from;
                 }
@@ -483,11 +553,86 @@ async fn append(identity: &Identity, conv: &Id, msg: Msg, attachments: &[Vec<u8>
             if unread {
                 row.unread += 1;
             }
+            // (The mark "everything below this number was read" keeps saying that of the lines it said it of.)
+            if seq < row.read {
+                row.read = if unread { seq } else { row.read + 1 };
+            }
         }
     });
-    chunk.messages.push(msg);
-    write_chunk(identity, conv, n, &chunk).await?;
+    let mut all = before;
+    all.push(msg);
+    all.extend(after);
+    for (index, part) in all.chunks(CHUNK as usize).enumerate() {
+        write_chunk(identity, conv, seq / CHUNK + index as u32, &ChunkRow { messages: part.to_vec() }).await?;
+    }
     save_conv(identity, conv).await
+}
+
+/// Takes a line out of its conversation (the lines after it move down by
+/// one); what is kept by its id (attachments, its envelope) stays. The line.
+async fn take_out(identity: &Identity, conv: &Id, id: &Id) -> Result<Option<Msg>> {
+    let (Some(seq), Some(count)) = (loc(identity, conv, id).await?, with(|core| core.convs.get(conv).map(|row| row.count))) else { return Ok(None) };
+    let first = seq / CHUNK;
+    let mut all: Vec<Msg> = Vec::new();
+    for n in first..count.div_ceil(CHUNK) {
+        all.extend(read_chunk(identity, conv, n).await?.messages);
+    }
+    let at = (seq % CHUNK) as usize;
+    if all.get(at).map(|msg| msg.id) != Some(*id) {
+        return Ok(None);
+    }
+    let msg = all.remove(at);
+    for (index, part) in all.chunks(CHUNK as usize).enumerate() {
+        write_chunk(identity, conv, first + index as u32, &ChunkRow { messages: part.to_vec() }).await?;
+    }
+    if (count - 1) % CHUNK == 0 {
+        store::erase::<store::Chunk>(identity, &store::key_chunk(conv, (count - 1) / CHUNK)).await?;
+    }
+    for (index, held) in all.iter().enumerate().skip(at) {
+        store::put::<store::Loc>(identity, &store::key_loc(conv, &held.id), &(first * CHUNK + index as u32).to_le_bytes()).await?;
+    }
+    store::erase::<store::Loc>(identity, &store::key_loc(conv, id)).await?;
+    with(|core| {
+        if let Some(row) = core.convs.get_mut(conv) {
+            row.count = count - 1;
+            if seq < row.read {
+                row.read -= 1;
+            }
+        }
+    });
+    save_conv(identity, conv).await?;
+    Ok(Some(msg))
+}
+
+/// A line's place changed (another device of the account received it
+/// earlier: `at/`): if it no longer stands between its neighbours, it is
+/// taken out and put in again where it belongs. Whether it moved.
+async fn put_again(identity: &Identity, conv: &Id, id: &Id) -> Result<bool> {
+    let (Some(seq), Some(count)) = (loc(identity, conv, id).await?, with(|core| core.convs.get(conv).map(|row| row.count))) else { return Ok(false) };
+    let Some(msg) = line_at(identity, conv, seq).await?.filter(|msg| msg.id == *id) else { return Ok(false) };
+    let here = with(|core| place_of(core, conv, &msg));
+    let below = if seq > 0 { line_at(identity, conv, seq - 1).await? } else { None };
+    let above = if seq + 1 < count { line_at(identity, conv, seq + 1).await? } else { None };
+    let stands = with(|core| below.is_none_or(|held| place_of(core, conv, &held) <= here) && above.is_none_or(|held| here <= place_of(core, conv, &held)));
+    if stands {
+        return Ok(false);
+    }
+    let Some(msg) = take_out(identity, conv, id).await? else { return Ok(false) };
+    append(identity, conv, msg, &[], false).await?;
+    Ok(true)
+}
+
+/// A LINE ARRIVES AT THE ACCOUNT NOW (somebody's, or one made here): if it
+/// says a later time than now, now is written down as its time, once for
+/// every device of the account (`chat_core::order`: nobody's clock puts a
+/// line in the future).
+async fn arrived(identity: &Identity, conv: &Id, id: &Id, sent_ms: u64) -> Result<()> {
+    if let Some(now) = order::clamp(sent_ms, pcp::now_ms()) {
+        // (Never a moment before the newest line here stands at: this device's clock may have been set back.)
+        let moment = now.max(with(|core| core.convs.get(conv).map_or(0, |row| row.last_at_ms)));
+        set_state(identity, &at_key(conv, id), Some(&moment.to_le_bytes())).await?;
+    }
+    Ok(())
 }
 
 /// The conversation of the user and `peer`, made if there is none. Whether it is a request.
@@ -510,18 +655,27 @@ pub async fn ensure_dm(identity: &Identity, peer: Account, by_me: bool) -> Resul
 // ------------------------------------------------------------------- state
 
 /// Sets (or, with none, deletes) an entry of the state map and keeps it.
-pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> Result<()> {
-    let entry = with(|core| {
+/// WHETHER THE MAP CHANGED: false where what was held holds (an earlier
+/// time of a key whose earliest holds, a later saying of a reaction), and
+/// then nothing is written and nothing is sent.
+pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> Result<bool> {
+    let (before, entry) = with(|core| {
         let state = core.state.as_mut()?;
-        match value {
+        let before = state.entry_of(key).cloned();
+        let entry = match value {
             Some(value) => state.set(key, value),
             None => state.delete(key),
-        }
+        }?;
+        Some((before, entry))
     })
     .ok_or_else(|| Error::new("that does not fit the state kept on this device"))?;
+    if before.as_ref() == Some(&entry) {
+        return Ok(false);
+    }
     // (This device's other open devices are told at once.)
     direct::push_state(std::slice::from_ref(&entry));
-    store::put::<store::State>(identity, key.as_bytes(), &store::pack(&StateRow { entry })).await
+    store::put::<store::State>(identity, key.as_bytes(), &store::pack(&StateRow { entry })).await?;
+    Ok(true)
 }
 
 /// The key of the state entry that says when a message was first read, on
@@ -529,6 +683,40 @@ pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> 
 /// bytes. THE EARLIEST HOLDS (`chat_core::state`).
 pub fn seen_key(conv: &Id, id: &Id) -> String {
     format!("{}{}/{}", chat_core::state::SEEN, hex(conv), hex(id))
+}
+
+/// The key of the state entry that says when a message whose sender's
+/// clock ran ahead first arrived at this account: `at/<conv>/<message>`,
+/// a time. THE EARLIEST HOLDS, and it is the message's place in its
+/// conversation on every device (`chat_core::order`).
+pub fn at_key(conv: &Id, id: &Id) -> String {
+    format!("{}{}/{}", state::AT, hex(conv), hex(id))
+}
+
+/// The keys of the TICKS under a message of the user's own: when `account`
+/// first had it (`got/<conv>/<message>/<account>`) and first read it
+/// (`readby/...`), each a time of which THE EARLIEST HOLDS. They are state
+/// like everything two devices of one account agree on, because the tick
+/// of a message that went over a channel is the channel's `ack`, which is
+/// no envelope that could be kept and handed on.
+pub fn tick_key(conv: &Id, id: &Id, account: Account, read: bool) -> String {
+    format!("{}{}/{}/{}", if read { state::READ_BY } else { state::GOT }, hex(conv), hex(id), name(account))
+}
+
+/// The key of a REACTION: `react/<conv>/<message>/<account>/<emoji>`; its
+/// value a packed `wire::Reacted` (put or taken back, and when its author
+/// did so). WHAT ITS AUTHOR SAID LAST HOLDS.
+pub fn react_key(conv: &Id, id: &Id, by: Account, emoji: &str) -> String {
+    format!("{}{}/{}/{}/{emoji}", state::REACT, hex(conv), hex(id), name(by))
+}
+
+/// What a key of a tick or a reaction names after its conversation: the
+/// message, the account, and (a reaction's) the emoji.
+fn parts_of(key: &str) -> Option<(Id, Account, &str)> {
+    let mut parts = key.splitn(5, '/').skip(2);
+    let id = id_of(parts.next()?).ok()?;
+    let by = account(parts.next()?).ok()?;
+    Some((id, by, parts.next().unwrap_or_default()))
 }
 
 /// The key of the state entry that says a message was deleted for me.
@@ -603,6 +791,25 @@ pub async fn merge_state(identity: &Identity, entries: &[wire::Entry]) -> Result
             }
             "seen" => {
                 recount.insert(conv);
+            }
+            // A TICK under a message of mine, learned on another device of mine: it is under it here too.
+            "got" | "readby" if !entry.deleted => {
+                if let Some((id, by, _)) = parts_of(&entry.key) {
+                    let me = with(|core| core.me);
+                    update(identity, &conv, &id, |msg| receipt_in(msg, me, by, what == "readby")).await?;
+                }
+            }
+            // A REACTION as its author last said it.
+            "react" => {
+                if let (Some((id, by, emoji)), Some(said)) = (parts_of(&entry.key), state::reacted(&entry)) {
+                    update(identity, &conv, &id, |msg| react_in(msg, by, emoji, said.on)).await?;
+                }
+            }
+            // A line first arrived, on another device of mine, earlier than it says or than it did here: its place.
+            "at" => {
+                if let Some(id) = entry.key.split('/').nth(2).and_then(|part| id_of(part).ok()) {
+                    put_again(identity, &conv, &id).await?;
+                }
             }
             _ => {}
         }
@@ -916,7 +1123,8 @@ async fn place_inner(identity: &Identity, bytes: &[u8], carrier: Carrier, source
         return Ok(Placed::Dropped("it was deleted on another device of this account"));
     }
     // THE USER'S OTHER OPEN DEVICES get what this one takes (not what one of them brought).
-    if source != Source::Own && !matches!(message.body, Body::Intro(_) | Body::Own(_)) {
+    // (Not a receipt or a reaction: what those say is state, which those devices get as state.)
+    if source != Source::Own && !matches!(message.body, Body::Intro(_) | Body::Own(_) | Body::Receipt(_) | Body::React(_)) {
         direct::push_own(bytes);
     }
     // The other account of a conversation of two.
@@ -939,26 +1147,31 @@ async fn place_inner(identity: &Identity, bytes: &[u8], carrier: Carrier, source
                 ensure_dm(identity, peer, from == me).await?;
             }
             let note = if missed.video { "video" } else { "voice" }.to_string();
+            if source != Source::Own {
+                arrived(identity, &conv, &message.id, message.sent_ms).await?;
+            }
             let line = Msg { id: message.id, from, sent_ms: message.sent_ms, kind: code::MISSED, state: code::SENT, note, ..Msg::default() };
             let unread = from != me && !with(|core| core.flag(&seen_key(&conv, &message.id)));
             append(identity, &conv, line, &[], unread).await?;
             changed(&conv);
             true
         }
-        Body::React(react) => {
-            if react.emoji.is_empty() {
+        Body::React(said) => {
+            if said.emoji.is_empty() {
                 return Ok(Placed::Dropped("a reaction with no emoji"));
             }
-            if update(identity, &conv, &react.target, |msg| react_in(msg, from, &react.emoji, react.on)).await? {
+            // (When its author said it: by the author's clock, and never later than now.)
+            if react(identity, &conv, &said.target, from, &said.emoji, said.on, message.sent_ms.min(pcp::now_ms())).await? {
                 changed(&conv);
             }
             false
         }
         Body::Receipt(receipt) => {
             let mut any = false;
+            let at = message.sent_ms.min(pcp::now_ms());
             for (ids, read) in [(&receipt.delivered, false), (&receipt.read, true)] {
                 for id in ids {
-                    any |= update(identity, &conv, id, |msg| receipt_in(msg, me, from, read)).await?;
+                    any |= tick(identity, &conv, id, from, read, at).await?;
                 }
             }
             if any {
@@ -966,8 +1179,8 @@ async fn place_inner(identity: &Identity, bytes: &[u8], carrier: Carrier, source
             }
             false
         }
-        Body::Group(GroupOps { ops }) => return placed_ops(identity, &conv, from, ops, None, &env, bytes).await,
-        Body::Picture(GroupPicture { op, bytes: picture }) => return placed_ops(identity, &conv, from, std::slice::from_ref(op), Some(picture), &env, bytes).await,
+        Body::Group(GroupOps { ops }) => return placed_ops(identity, &conv, from, source != Source::Own, ops, None, &env, bytes).await,
+        Body::Picture(GroupPicture { op, bytes: picture }) => return placed_ops(identity, &conv, from, source != Source::Own, std::slice::from_ref(op), Some(picture), &env, bytes).await,
         // Introductions and own-device state come with the direct carrier.
         Body::Intro(_) | Body::Own(_) => false,
     };
@@ -977,8 +1190,9 @@ async fn place_inner(identity: &Identity, bytes: &[u8], carrier: Carrier, source
 
 /// Membership operations that an accepted envelope brought, and with a
 /// `Body::Picture` the bytes its one operation names.
-async fn placed_ops(identity: &Identity, conv: &Id, from: Account, ops: &[SignedOp], picture: Option<&Vec<u8>>, env: &[u8], bytes: &[u8]) -> Result<Placed> {
-    let done = apply_ops(identity, conv, from, ops).await?;
+#[allow(clippy::too_many_arguments)]
+async fn placed_ops(identity: &Identity, conv: &Id, from: Account, here: bool, ops: &[SignedOp], picture: Option<&Vec<u8>>, env: &[u8], bytes: &[u8]) -> Result<Placed> {
+    let done = apply_ops(identity, conv, from, here, ops).await?;
     if done.gap {
         // Operations before these are missing here.
         hold(identity, bytes).await?;
@@ -1051,7 +1265,10 @@ async fn incoming_text(identity: &Identity, from: Account, message: &Message, te
         Some(target) => find(identity, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| preview(&msg.text)),
         None => None,
     };
-    let line = Msg {
+    if source != Source::Own {
+        arrived(identity, &conv, &message.id, message.sent_ms).await?;
+    }
+    let mut line = Msg {
         id: message.id,
         from,
         sent_ms: message.sent_ms,
@@ -1065,6 +1282,8 @@ async fn incoming_text(identity: &Identity, from: Account, message: &Message, te
         to,
         ..Msg::default()
     };
+    // (What the account's state knows of it already, from another device of mine: its ticks, its reactions.)
+    with(|core| dress(core, &conv, &mut line));
     let bytes: Vec<Vec<u8>> = text.attachments.iter().map(|a| a.bytes.clone()).collect();
     // (Read already, on another device of mine, before it came here: not unread.)
     let unread = from != me && !with(|core| core.flag(&seen_key(&conv, &message.id)));
@@ -1078,7 +1297,84 @@ async fn incoming_text(identity: &Identity, from: Account, message: &Message, te
     Ok(())
 }
 
+/// A TICK: `account` has (or, with `read`, has read) the message `id` of
+/// the user's own, at `at_ms`. It is written to the account's state (the
+/// earliest time holds, and every device of the account gets it) and put
+/// under the message here. A tick for a message that is here and is not
+/// the user's to that account is nobody's; one for a message that is NOT
+/// here (yet: another device of mine sent it) is kept, and is under the
+/// message when it comes ([`dress`]). Whether the line changed. Under the lock.
+pub async fn tick(identity: &Identity, conv: &Id, id: &Id, account: Account, read: bool, at_ms: u64) -> Result<bool> {
+    let me = with(|core| core.me);
+    if find(identity, conv, id).await?.is_some_and(|msg| msg.from != me || !msg.to.contains(&account)) {
+        return Ok(false);
+    }
+    if !set_state(identity, &tick_key(conv, id, account, read), Some(&at_ms.to_le_bytes())).await? {
+        return Ok(false);
+    }
+    update(identity, conv, id, |msg| receipt_in(msg, me, account, read)).await
+}
+
+/// A REACTION as `by` said it at `at_ms`: written to the account's state,
+/// where what its author said LAST holds (so one that was put and taken
+/// back is taken back whichever was heard first, on every device), and
+/// done to the message here if this is the last said. Whether the line
+/// changed. Under the lock.
+pub async fn react(identity: &Identity, conv: &Id, target: &Id, by: Account, emoji: &str, on: bool, at_ms: u64) -> Result<bool> {
+    let value = wire::pack(&wire::Reacted { at_ms, on }).map_err(|_| Error::new("a reaction is fixed-size"))?;
+    if !set_state(identity, &react_key(conv, target, by, emoji), Some(&value)).await? {
+        return Ok(false);
+    }
+    update(identity, conv, target, |msg| react_in(msg, by, emoji, on)).await
+}
+
+/// A reaction of the user's own, now: later than anything a device of the
+/// account wrote down for it before (a device whose clock ran ahead).
+pub async fn react_mine(identity: &Identity, conv: &Id, target: &Id, emoji: &str, on: bool) -> Result<bool> {
+    let me = with(|core| core.me);
+    let held = with(|core| core.state.as_ref().and_then(|state| state.said(&react_key(conv, target, me, emoji))));
+    let at = pcp::now_ms().max(held.map_or(0, |said| said.at_ms.saturating_add(1)));
+    react(identity, conv, target, me, emoji, on, at).await
+}
+
+/// A LINE THAT IS PUT IN NOW IS GIVEN WHAT THE ACCOUNT'S STATE ALREADY
+/// KNOWS OF IT (it was learned on another device of the account before the
+/// message itself came here): the ticks under a message of the user's own,
+/// and the reactions as their authors last said them.
+fn dress(core: &Core, conv: &Id, msg: &mut Msg) {
+    let Some(known) = core.state.as_ref() else { return };
+    if msg.from == core.me {
+        for to in msg.to.clone() {
+            if known.time(&tick_key(conv, &msg.id, to, true)).is_some() {
+                receipt_in(msg, core.me, to, true);
+            } else if known.time(&tick_key(conv, &msg.id, to, false)).is_some() {
+                receipt_in(msg, core.me, to, false);
+            }
+        }
+    }
+    let of_it = format!("{}{}/{}/", state::REACT, hex(conv), hex(&msg.id));
+    for entry in known.prefix(&of_it) {
+        if let (Some((_, by, emoji)), Some(said)) = (parts_of(&entry.key), state::reacted(entry)) {
+            if said.on && !emoji.is_empty() {
+                react_in(msg, by, emoji, true);
+            }
+        }
+    }
+}
+
+/// Puts or takes back one reaction on a line. The reactions are kept in
+/// ONE ORDER (by emoji, and who by account), so that two devices that
+/// learned them in different orders show the same.
 pub fn react_in(msg: &mut Msg, by: Account, emoji: &str, on: bool) -> bool {
+    let changed = react_one(msg, by, emoji, on);
+    if changed {
+        msg.reactions.sort_by(|a, b| a.emoji.cmp(&b.emoji));
+        msg.reactions.iter_mut().for_each(|reacted| reacted.by.sort_unstable());
+    }
+    changed
+}
+
+fn react_one(msg: &mut Msg, by: Account, emoji: &str, on: bool) -> bool {
     if msg.deleted {
         return false;
     }
@@ -1190,7 +1486,9 @@ struct OpsDone {
 /// `Group::apply` (which checks its place, its author's membership and
 /// its signature under the author's pinned key at that version), keeps
 /// what changed and writes a line for each. Under the lock.
-async fn apply_ops(identity: &Identity, conv: &Id, from: Account, ops: &[SignedOp]) -> Result<OpsDone> {
+/// `here`: they reach the account on this device (not from another device of the user's, which wrote down
+/// when they arrived).
+async fn apply_ops(identity: &Identity, conv: &Id, from: Account, here: bool, ops: &[SignedOp]) -> Result<OpsDone> {
     pin_authors(identity, ops).await?;
     let me = with(|core| core.me);
     let mut group = with(|core| core.groups.get(conv).cloned()).unwrap_or_else(|| Group::new(*conv));
@@ -1247,6 +1545,9 @@ async fn apply_ops(identity: &Identity, conv: &Id, from: Account, ops: &[SignedO
         let mut id = [0u8; 16];
         id.copy_from_slice(&group::op_hash(op)[..16]);
         if loc(identity, conv, &id).await?.is_none() {
+            if here {
+                arrived(identity, conv, &id, op.op.at_ms).await?;
+            }
             let line = Msg { id, from: op.by, sent_ms: op.op.at_ms, kind: code::GROUP, text, state: code::SENT, note: note.to_string(), ..Msg::default() };
             append(identity, conv, line, &[], false).await?;
         }
@@ -1276,7 +1577,9 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
         return Err(Error::new("publish your chat keys first"));
     }
     let before = group.members().to_vec();
-    let op = group.make_op(identity, me, version, pcp::now_ms(), what);
+    // (Its line stands at this time: after the operation before it, as the log has them.)
+    let at_ms = send_time(identity, conv).await?;
+    let op = group.make_op(identity, me, version, at_ms, what);
     // The same check every receiver makes, before anything is kept.
     let key = identity.public().sign;
     let mut after = group.clone();
@@ -1297,7 +1600,7 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
         }
         _ => Body::Group(GroupOps { ops: vec![op.clone()] }),
     };
-    apply_ops(identity, conv, me, std::slice::from_ref(&op)).await?;
+    apply_ops(identity, conv, me, true, std::slice::from_ref(&op)).await?;
     // (A group of the user alone: the operation is kept here and there is nobody to send it to.)
     if !others.is_empty() {
         send_body(identity, conv, body, others, false).await?;
@@ -1433,7 +1736,7 @@ pub async fn knocks_out(identity: &Identity) -> Result<Vec<api::PeerOut>> {
 pub async fn knock_sent(identity: &Identity, to: Account) -> Result<()> {
     let Some(signed) = with(|core| core.knocking.remove(&to)) else { return Ok(()) };
     let packed = wire::pack(&signed).map_err(|_| Error::new("a knock is fixed-size"))?;
-    set_state(identity, &knock_key(to), Some(&packed)).await
+    set_state(identity, &knock_key(to), Some(&packed)).await.map(|_| ())
 }
 
 /// The key row of `account` at `version`, as the chain has it now.
@@ -1496,6 +1799,8 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             }
         }
         ChatWire::Intro(sealed) => direct::intro_in(from, instance, sealed, bytes.len(), false).await?,
+        // A piece of an introduction that is larger than the introducer passes at once.
+        ChatWire::Part(part) => direct::peer_part(from, instance, part).await?,
         _ => {}
     }
     Ok(())
@@ -1522,17 +1827,21 @@ pub fn held_note(keyless: &[Account]) -> String {
 /// - Otherwise it is sealed to `to` and the user's own slot and kept in
 ///   the outbox and the envelope table: `code::SENDING`, which
 ///   `engine::flush` then carries, or `WAITING` where no carrier takes it.
-pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Account>, shown: bool) -> Result<(Id, u8, String)> {
+pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Account>, shown: bool) -> Result<(Id, u8, String, u64)> {
     let (me, version) = with(|core| (core.me, core.my_version()));
     if version == 0 {
         return Err(Error::new("publish your chat keys first"));
     }
-    let message = Message { id: rand::bytes::<16>()?, conv: *conv, sent_ms: pcp::now_ms(), body };
+    let message = Message { id: rand::bytes::<16>()?, conv: *conv, sent_ms: send_time(identity, conv).await?, body };
+    // (What a receipt or a reaction says reaches the user's other devices as state, not as this envelope.)
+    let for_own = !matches!(message.body, Body::Receipt(_) | Body::React(_));
     if to.is_empty() {
-        let bytes = seal_packed(identity, &[], &message)?;
-        store::put::<store::Env>(identity, &store::key_env(me, &message.id), &bytes).await?;
-        direct::push_own(&bytes);
-        return Ok((message.id, code::SENT, String::new()));
+        if for_own {
+            let bytes = seal_packed(identity, &[], &message)?;
+            store::put::<store::Env>(identity, &store::key_env(me, &message.id), &bytes).await?;
+            direct::push_own(&bytes);
+        }
+        return Ok((message.id, code::SENT, String::new(), message.sent_ms));
     }
     let keyless = pin_missing(identity, &to).await?;
     if !keyless.is_empty() {
@@ -1543,17 +1852,19 @@ pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Accou
         with(|core| core.outbox.insert(id, out));
         // The page knocks at each of them, once (`knocks_out`).
         emit().knock_wanted();
-        return Ok((id, code::WAITING, held_note(&keyless)));
+        return Ok((id, code::WAITING, held_note(&keyless), message.sent_ms));
     }
     let bytes = seal_packed(identity, &to, &message)?;
     let mut out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::SENDING, shown, at_ms: message.sent_ms };
     let (state, note) = routed(&mut out);
     store::put::<store::Env>(identity, &store::key_env(me, &out.id), &out.bytes).await?;
     store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
-    direct::push_own(&out.bytes);
+    if for_own {
+        direct::push_own(&out.bytes);
+    }
     let id = out.id;
     with(|core| core.outbox.insert(id, out));
-    Ok((id, state, note))
+    Ok((id, state, note, message.sent_ms))
 }
 
 /// Asks the policy which carrier takes `out` now and does what it says:
@@ -1688,6 +1999,8 @@ pub fn holds(conv: &Id) -> bool {
 
 /// A line of the user's own, appended as it is sent. Under the lock.
 pub async fn append_own(identity: &Identity, conv: &Id, line: Msg, attachments: &[Vec<u8>]) -> Result<()> {
+    // (It says a later time than now where it was raised above the newest line: `send_time`.)
+    arrived(identity, conv, &line.id, line.sent_ms).await?;
     append(identity, conv, line, attachments, false).await
 }
 
@@ -1772,7 +2085,6 @@ pub async fn offer_waiting(identity: &Identity) -> Result<()> {
 pub async fn acked(identity: &Identity, id: &Id, account: Account) -> Result<()> {
     let Some(mut out) = with(|core| core.outbox.get(id).filter(|out| out.to.contains(&account) && out.state != code::HELD && out.state != code::HELD_FAILED).cloned()) else { return Ok(()) };
     out.to.retain(|to| *to != account);
-    let me = with(|core| core.me);
     if out.to.is_empty() {
         with(|core| {
             core.outbox.remove(id);
@@ -1783,7 +2095,8 @@ pub async fn acked(identity: &Identity, id: &Id, account: Account) -> Result<()>
         store::put::<store::Outbox>(identity, id, &store::pack(&out)).await?;
         with(|core| core.outbox.insert(*id, out.clone()));
     }
-    if out.shown && update(identity, &out.conv, id, |msg| receipt_in(msg, me, account, false)).await? {
+    // (The channel's `ack` is the tick: written down, so that every device of the account has it.)
+    if out.shown && tick(identity, &out.conv, id, account, false, pcp::now_ms()).await? {
         changed(&out.conv);
     }
     Ok(())

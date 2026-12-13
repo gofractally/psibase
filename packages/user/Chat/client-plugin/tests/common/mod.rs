@@ -735,6 +735,15 @@ impl Peer {
     pub fn wait(&self, ms: u64) {
         self.on(move |host| host.wait(ms))
     }
+    /// What this device's clock says.
+    pub fn clock(&self) -> u64 {
+        self.on(|_| psibase_client_plugin::now_ms())
+    }
+    /// This device's clock is brought up to `other`'s (every played device has its own, which starts anew
+    /// with it; real ones agree to within seconds, and a line stands at the time its sender's says).
+    pub fn level_with(&self, other: &Peer) {
+        self.wait(other.clock().saturating_sub(self.clock()));
+    }
     /// The actions of each transaction of this device's account, in order.
     pub fn applied(&self) -> Vec<Vec<String>> {
         let user = self.user.clone();

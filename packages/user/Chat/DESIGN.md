@@ -179,6 +179,19 @@ instance the hello came from. With the fallback (the page said `intro_state(fals
 hello is sent ONLY together with a message (the `signal` action rides in the message's transaction): nothing is
 spent to find out whether somebody is there, and the user's own devices are not looked for.
 
+A LARGE DESCRIPTION (stage C fixes). A sealed `intro` of more than 4096 bytes (what `dock.peer` passes in one
+blob; `wire::MAX_PEER`) is NOT dropped and nothing is cut out of it: it goes through the introducer as the
+schema's `part`s, each at most `PEER_PART_BYTES` (3900) of the envelope, exactly as it goes over the chain's
+signal, and the other side puts it together (`direct::peer_part`: pieces only from the own account and known
+accounts, at most 32 senders' at once, the whole only if it is an `intro` of at most a frame). This was chosen
+over trimming because it loses nothing, needs no new type and no rule about which candidates matter. The
+plugin takes a description of at most `MAX_SDP` (12,000) bytes, which is four parts; only ABOVE that does the
+page leave candidates out (`rtc/live.ts` `fitted`): one at a time, the last of the kind (host, srflx, prflx,
+relay) there are most of, until it fits, so every kind that was gathered stays. Limit: between two accounts
+that are not each other's Contacts the dock lets three blobs an hour through from a sender it has not
+answered, so an offer in several parts to such an account can fall short; then no channel is made and the
+mailbox carries, as when nobody is there.
+
 ### ICE servers
 
 `ice_servers()` (page): async, returns `{ stun: string[], turn: [{ urls, username, credential, expires }] }`; today
@@ -217,11 +230,44 @@ where large) or as `state` frames. The spaces: the conversations (2), the groups
 per conversation its state (1) and its messages (0). After that each device sends the other, as it happens,
 every envelope it sends or receives and every state entry it writes.
 WHAT CONVERGES: conversations (groups with their logs and pictures), messages of both directions with their
-attachments, when each was read, drafts, accepted requests, declined (blocked) ones, deleted-for-me, acknowledged
-safety changes. WHAT DOES NOT: reactions and the delivered/read marks under one's own messages that were made
-before the two devices met (they travel live only: receipts are not kept as envelopes); the place of a message
-that arrives late (it is appended, not put in by its time). On the chain's fallback there is no own-device
-connection at all.
+attachments, when each was read, drafts, accepted requests (and that a conversation the user opened is none),
+declined (blocked) ones, deleted-for-me, acknowledged safety changes, and since the stage C fixes THE TICKS
+UNDER ONE'S OWN MESSAGES, THE REACTIONS and THE ORDER OF THE LINES.
+
+TICKS AND REACTIONS ARE STATE (stage C fixes), not kept envelopes. Why state: the Delivered tick of a message
+that went over a channel is the channel's `ack`, which is no envelope at all, so "keep the signed envelope and
+reconcile it" could not have carried it; a reaction is put and taken back, which needs "what was said last
+holds", and that is what the state map is; and the map is the ONE path two devices already reconcile by (its
+space, its `state` frames, its live push), so nothing new travels. The entries (`chat-core::state`):
+`got/<conv>/<message>/<account>` and `readby/...`: when that account first had, first read, a message of the
+user's: a time, THE EARLIEST HOLDS. `react/<conv>/<message>/<account>/<emoji>` = pssz `wire::Reacted { at_ms,
+on }`: put or taken back and when its author said so, THE LATEST `at_ms` HOLDS (a device's own next saying is
+always later than what it holds). A receipt or a reaction that arrives writes the entry and the line; an entry
+merged from another device does the same to the line; a line that arrives after its entries is dressed from
+them (`engine::tick`, `react`, `dress`). Receipts and reactions are therefore no longer handed to the other
+device as envelopes. Reactions under a line are listed by emoji and then by account name, so the list is the
+same everywhere (before: in the order they came to that device).
+
+THE ORDER OF A THREAD (stage C fixes; `chat-core::order`, the one definition). A line's place is `(at, said,
+id)` ascending. `said` is the time its sender said (`sent_ms`; a group operation's `at_ms`); `at` is `said`,
+EXCEPT that nobody's clock puts a line in the future: where a line says a later time than the moment this
+account first received it (or made it), that moment is `at`, written once as state (`at/<conv>/<message>`, the
+earliest holds), so every device of the account has the same. A message that arrives late (the mailbox after
+direct ones, another device of the account) is therefore PUT IN where it was sent, not appended
+(`engine::append` finds the place from the end, one look for a line that is newest; `put_again` moves a line
+whose `at` another device knew earlier). A sender says now, at least 1 ms more than its previous message, and
+at least 1 ms more than every one of the newest lines it has SAYS: an answer stands after what it answers on
+the other side too, whose clock may be the one ahead. The time shown beside a line is `at`.
+Not done by this: a message from a clock that is BEHIND is taken at its word and stands among older lines;
+two ACCOUNTS need not see one order (each clamps to its own arrivals); conversations kept before this fix
+keep the order they had (nothing is sorted again); the state of a conversation is reconciled for its newest
+4096 entries, beyond which an old line's `at`, ticks and reactions are what each device has.
+
+WHAT STILL DOES NOT CONVERGE: whether an own message is still `sending`, `waiting` or `failed` (the outbox is
+a device's own; once it is delivered or read the tick is state); the lines that say a key changed (each
+device notices for itself; that it was acknowledged converges); a conversation the user opened BEFORE this fix
+and never accepted can still show as a request on a second device until it is opened there. On the chain's
+fallback there is no own-device connection at all.
 
 ## Who is who
 

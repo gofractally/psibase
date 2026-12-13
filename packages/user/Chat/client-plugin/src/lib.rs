@@ -142,12 +142,13 @@ fn kind_word(kind: u8) -> &'static str {
     }
 }
 
-fn message_line(msg: Msg, me: Account, request: bool) -> api::MessageLine {
+fn message_line(msg: Msg, at_ms: u64, me: Account, request: bool) -> api::MessageLine {
     api::MessageLine {
         id: hex(&msg.id),
         from: name(msg.from),
         mine: msg.from == me,
-        sent_ms: msg.sent_ms,
+        // (The time it stands at: never one that has not come yet.)
+        sent_ms: at_ms,
         kind: kind_word(msg.kind).to_string(),
         text: msg.text,
         reply_to: msg.reply_to.map(|id| hex(&id)),
@@ -593,7 +594,7 @@ impl ApiHandler for Chat {
             }
             // (What was deleted for me keeps its number and is not a line.)
             if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| !msg.deleted) {
-                edges.push(Edge { node: message_line(msg.clone(), user, row.request), cursor: seq.to_string() });
+                edges.push(Edge { node: message_line(msg.clone(), engine::time_of(&id, msg), user, row.request), cursor: seq.to_string() });
             }
         }
         let page_info = PageInfo {
@@ -646,13 +647,14 @@ impl ApiHandler for Chat {
                 None => None,
             };
             let body = Body::Text(Text { text: text.clone(), reply_to, attachments: attachments.iter().map(|a| Attachment { name: a.name.clone(), mime: a.mime.clone(), bytes: a.bytes.clone() }).collect() });
-            let (id, state, note) = engine::send_body(&identity, &conv, body, to.clone(), true).await?;
+            let (id, state, note, sent_ms) = engine::send_body(&identity, &conv, body, to.clone(), true).await?;
             // A note to oneself has no other reader: it is read. (In a group of the user alone it is `sent`.)
             let state = if to.is_empty() && !row.group { code::READ } else { state };
             let line = Msg {
                 id,
                 from: with(|core| core.me),
-                sent_ms: pcp::now_ms(),
+                // (The time the message itself says: its place is the same on every device.)
+                sent_ms,
                 kind: code::TEXT,
                 text,
                 reply_to,
@@ -695,12 +697,11 @@ impl ApiHandler for Chat {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
             let to = recipients(&conv, &row)?;
-            let user = with(|core| core.me);
             if engine::loc(&identity, &conv, &target).await?.is_none() {
                 return Err(Error::new("no such message"));
             }
             engine::send_body(&identity, &conv, Body::React(React { target, emoji: emoji.clone(), on }), to, false).await?;
-            if engine::update(&identity, &conv, &target, |msg| engine::react_in(msg, user, &emoji, on)).await? {
+            if engine::react_mine(&identity, &conv, &target, &emoji, on).await? {
                 changed(&conv);
             }
         }
@@ -795,7 +796,7 @@ impl ApiHandler for Chat {
         if text.is_empty() && !with(|core| core.flag(&key)) {
             return Ok(());
         }
-        engine::set_state(&identity, &key, (!text.is_empty()).then_some(text.as_bytes())).await
+        engine::set_state(&identity, &key, (!text.is_empty()).then_some(text.as_bytes())).await.map(|_| ())
     }
 
     async fn retry(&self, conv: String, id: String) -> Result<()> {
@@ -848,8 +849,12 @@ impl ApiHandler for Chat {
         if with(|core| core.flag(&state_key("block", &conv))) {
             engine::set_state(&identity, &state_key("block", &conv), None).await?;
         }
-        if with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true) {
+        let was_request = with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true);
+        // (Said as state, so it is no request on another device of the user's either, whichever line reaches it first.)
+        if peer != user && !with(|core| core.flag(&state_key("accept", &conv))) {
             engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+        }
+        if was_request {
             engine::save_conv(&identity, &conv).await?;
         }
         changed(&conv);
