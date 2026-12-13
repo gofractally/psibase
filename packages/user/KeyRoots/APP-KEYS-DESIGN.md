@@ -148,8 +148,9 @@ children, each with a KEM secret and a sealed box. `cross.json` and `bip32.json`
   comes from it (section 8).
 
 **The terminal** (his words: it "may get the two active and encryption roots... it can act the same as home
-without a login to browser per level"; in memory only; nothing on disk). PROVISIONAL, **WAITS** (5): the
-"encryption root" is M and the "active root" is the account's active key, which a terminal is already handed.
+without a login to browser per level"; in memory only; nothing on disk). CHOSEN BY THE COORDINATOR, CHANGEABLE
+(section 9A): the "encryption root" is M and the "active root" is the account's active key, which a terminal is
+already handed; the statement key is a third, named item.
 Plainly:
 
 - M plus the active key is EQUAL to his "active and encryption roots" for decryption: every app's sealed messages
@@ -593,7 +594,7 @@ TO BE REMOVED, in two separate last steps: (i) the `enc` root and the per-app en
 once KeyNotes is on the new keys; (ii) the `sig` root and whatever signing is ruled out, after the ruling. Until
 then both stand beside the new keys INSIDE THIS BRANCH ONLY. No compatibility path is to reach head.
 
-## 9. SIGNING: laid out for the owner, not decided; nothing of it is built
+## 9. SIGNING: the options as they were laid out; what is CHOSEN is section 9A
 
 What `app_sign` is today: ECDSA under the account's per-app child of the `sig` root, over
 `SHA-256("psibase/vault/app-sign/v1" || chainId || account || app || u16le(len) || context || digest)`. The vault
@@ -673,6 +674,121 @@ app's first session; (a1) puts a second kind of signature under the transaction 
 stored root when the person signs out other devices. (a2) costs no more than today (the `sig` root already signs
 for every app from one secret) and less: no public derivation, so no "one child plus the row gives all".
 **WAITS** (2, 6).
+
+## 9A. CHOSEN BY THE COORDINATOR, CHANGEABLE (2026-12-13)
+
+Under the owner's instruction "don't ask me every detail unless getting it wrong is hard to fix", the coordinator
+chose the held items. None of this is the owner's own word; each can be changed.
+
+- SIGNING: option (a2). ONE STATEMENT KEY AN ACCOUNT, from P with its own sequence, NOT from M (the master stays
+  for decryption only). Published in the `Account` row. The vault signs TYPED STATEMENTS with the app's name
+  inside. The per-app `sig` root, `app_sign` and `Roots` / `History` / `set` go LAST, in their own step.
+- `app_secret`: STAYS. 32 bytes from the app's extension for a `context` of 1 to 256 bytes, the output of a KDF
+  with a domain of its own (no key of the curve; nothing of the app's keys can be had from it).
+- GENERATION: raised when the account's key is changed. NOT BUILT: constant 0, no field anywhere, no storage for
+  older masters.
+- THE TERMINAL holds, in its vault process's memory only: M, the active key it is already handed, and THE
+  STATEMENT KEY as a third, named item. That is LESS THAN HOME: no wallet seeds and no settings keys.
+- Rows are removable (section 6). A second passkey and a passkey change are NOT IN THIS CHANGE (the export-format
+  note covers them: the blob holds the old vault secret; a second passkey is given the first's master).
+
+### The statement key
+
+```
+statement = scalar( K(P, 15, u32le(sequence), u8(counter)) )        S = statement*G, 33 bytes
+```
+
+`K` is section 2's (the chain's id and the account are in it). `sequence` is 0. Nothing replaces the key yet, so
+no row holds a sequence and there is no history; when a replace action is built it adds them.
+
+WHERE IT IS PUBLISHED: the `Account` row gains `statement: Option<Vec<u8>>`, 33 bytes, a point. At creation it is
+the trailing member of `InitKeys` that section 6B left room for. For an account that exists it rides with the
+first-contact key: `publishAccount(suite, firstContact, statement)`. An `Account` row made before this has none;
+`publishAccount` then ADDS the statement key to the row that is there (and nothing else of it changes): the one
+case in which it writes over a row, and only where the member is empty. The query `account` and `keysOf` answer
+it beside `first_contact`.
+
+WHAT A LEAK COSTS: forged statements as the person in every app. No decryption, no transaction: the key is in no
+auth-sig row and nothing is derived from it.
+
+### What is signed: a typed statement
+
+```
+digest = SHA-256( "psibase/statement/v1" || chainId[32] || account u64le || app u64le
+                  || u8(len(type)) || type || u32le(len(body)) || body )
+signature = ECDSA(statement, digest)       r || s, 64 bytes, low S, RFC 6979 (as `sign_for` today)
+```
+
+- `account`: the vault's. `app`: THE BROKER'S STAMP. Neither is an argument. With one key for every app, THE APP
+  IN THE STATEMENT IS THE ONLY WALL BETWEEN APPS: a verifier rebuilds the digest with the app IT acts for and the
+  type IT expects, and takes neither from the message.
+- `type`: 1 to 32 bytes, a label's alphabet (`group-op`, `session`). It names a record of the app's.
+- `body`: THE STATEMENT ITSELF, the packed (pssz) record of that type, at most 1024 bytes. NOT A DIGEST THE PLUGIN
+  CHOSE: what the vault signs is what is stated. Where the thing stated is large or is ciphertext, the record
+  holds its SHA-256 as a named field.
+- WHAT THE VAULT KNOWS AND DOES NOT. It builds the frame (the domain, the network, the account, the app, the
+  type, the lengths) and signs the body it was given. It does NOT know each app's records and checks nothing
+  inside a body. "Typed" means: an app cannot have signed, under one type, bytes that verify as another type or
+  as another app's, and what was signed can be read back as a record. Nobody is asked; nothing is shown.
+
+THE CALLS (plugin runtime; the app is the broker's stamp):
+
+```
+app_state(expected, items[{ type, body }]) -> [signature]      1 to 256 items; expected: empty, or 33 bytes
+```
+
+`expected` is the account's statement key as the caller read it from the directory; another is `other-passkey`
+and nothing is signed. `psibase_app_keys::statement_digest(chain, account, app, type, body)`, `sign_statement`,
+`verify_statement(key, chain, account, app, type, body, signature)` are the one implementation, shared with the
+vault's TypeScript by vectors. `app_sign(expected, items[{digest, context}])` is REMOVED with the `sig` root, in
+the last step; nothing is signed both ways.
+
+### Every caller, moved (the same table as section 9, as what it becomes)
+
+`from` and the app are never fields: they are the frame's. A field named `sha256(...)` is 32 bytes. Every verifier
+reads the signer's statement key from `key-roots` (`account(...)`, or `keysOf`), pins it as it pins today's key,
+and calls `verify_statement` with its own app.
+
+| # | Where (branch tips of section 9) | type | body (pssz record) | Verifier |
+|---|---|---|---|---|
+| K | land `KeyNotes/plugin-core/src/lib.rs:253` | `text` | `{ sha256(text) }` | the same plugin (`:257`) |
+| C1 | chat `engine.rs:1967` (chat-rooms `:1855`) | `envelope` | `{ kind: "mail", sha256(packed envelope, sig zeroed) }` | each recipient's plugin (`core/src/keys.rs:142`) |
+| C2 | chat `engine.rs:2534` | `envelope` | `{ kind: "receipt", sha256 }`, one item a receipt in one call | the same |
+| C3 | chat `engine.rs:1754` | `group-op` | `{ group, seq, prev, at_ms, sha256(what) }` | every member's plugin |
+| C4 | chat `engine.rs:2004` | `knock` | `{ to, at_ms, nonce }` | the knocked account's plugin (`engine.rs:2022, 2045`) |
+| C5 | chat `engine.rs:2057` | `welcome` | `{ to, nonce, at_ms }` | the knocker's plugin (`engine.rs:2068`) |
+| C6 | chat `calls.rs:272` | `envelope` | `{ kind: "call", sha256 }` | the peer's plugin |
+| C7 | chat `direct.rs:326` | `envelope` | `{ kind: "intro", sha256 }` | the peer's plugin |
+| C8 | chat `direct.rs:769` | `hello` | `{ device, nonce, fp_local, fp_remote }` | the peer's plugin |
+| C9 | chat `direct.rs:835` | `proof` | `{ sha256(my hello body), sha256(their hello body) }` | the peer's plugin |
+| C10 | chat `core/src/clear.rs:117-133` (signed on chat-rooms) | `room-line` | `{ room, id, at_ms, sha256(text), reply_to }` | every reader's plugin |
+| M1 | mail `engine.rs:581` | `mail` | `{ sha256(header), sha256(sealed body) }`, batched | the recipient's plugin (`keys.rs:54-56`) |
+| M2 | mail `direct.rs:270` | `intro` | `{ sha256(sealed introduction) }` | the peer's plugin |
+| M3 | mail `direct.rs:549` | `hello` | `{ device, nonce, fp_local, fp_remote }` | the peer's plugin |
+| M4 | mail `direct.rs:604` | `proof` | `{ my_nonce, my_device, their_nonce, their_device }` | the peer's plugin |
+| X1 | hosts `XFiles/client/src/lib.rs:196` | `session` | `{ host, domain, expires_ms, host_nonce }` | THE NODE (`XFiles/service/src/lib.rs:952`, `wire/src/lib.rs:1114`) |
+| X2 | hosts `XFiles/client/src/lib.rs:250` | `root` | `{ host, domain, root, sequence, bytes, files, time_ms, previous }` | the node (`service/src/lib.rs:1554`, `wire:1145`) and the account's devices (`wire:1175`) |
+| X3 | hosts `XFiles/client/src/lib.rs:372-374` (from `:403`) | `permit` | `{ host, domain, time_ms, sha256(packed cids), read, readers }` | the node (`service/src/lib.rs:1191`, `wire:742`) |
+| X4 | hosts `XFiles/client/src/lib.rs:372-374` (from `:420`) | `drop` | `{ host, domain, sequence, sha256(packed cids), time_ms }` | the node (the same) |
+
+WHAT CHANGES AT EACH, beyond the call:
+
+- The fields `from`, `account`, `app`, `from_version`, `version` leave the signed records (C4, C5, C8, M3, X1, X2:
+  they are in the frame, or were a root's version, which is gone). They may stay in the MESSAGE for routing; a
+  verifier does not take the signer or the app from them without checking them against who it expects.
+- Chat's and Mail's one door each (`keyring.rs:84` `sign_all`; `keys.rs:110`) take `(type, body)` in place of
+  `(context, digest)`; their callers build the record instead of hashing it. The batches stay one vault call.
+- x-files: `app_sig_key` (`service/src/lib.rs:521-531`) reads `Account.statement` from chain state in place of the
+  `sig` root's child. It WORKS FOR AN APP'S FIRST SESSION with no app row, and for an account whose row was
+  written at its creation. The node's four verifiers rebuild the frame with the session's app.
+- THE PIN: Chat pins one key a contact and uses it in every app (C1 to C10); a pin made under the `sig` root's
+  child is made again from the directory at the first statement under the new key (the old key verifies nothing
+  new: nothing is signed both ways).
+- A statement of over 1024 bytes does not exist in the table: every large thing is in as its digest.
+
+NOT TOUCHED FROM THIS BRANCH: Chat, Mail and x-files are on other branches; this table is what their builders
+move to. Built here: the library, the vault's operation, the runtime call, the broker, the hosts, the terminal,
+the `Account` row's member, Key notes.
 
 ## 10. What changes for each consumer
 
