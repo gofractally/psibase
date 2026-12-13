@@ -717,6 +717,19 @@ fn persistent_subjective_survives_while_session_databases_reset() {
         assert_eq!(value(&db, DbId::NativeSession), b"<missing>");
         db.abort_subjective().unwrap();
     }
+    // The same through a write session, which is how the tester holds every
+    // chain it opens (`psibase create-snapshot` on a stopped node): a read
+    // of a node-local database does not wait to be its writer.
+    {
+        let shared = SharedDatabase::open(&path, &config(), OpenMode::ReadOnly).unwrap();
+        let writer = shared.create_writer();
+        let db = Database::new(shared.clone(), shared.get_head());
+        let _session = db.start_write(writer).unwrap();
+        db.checkout_subjective().unwrap();
+        assert_eq!(value(&db, DbId::Subjective), b"committed");
+        assert_eq!(value(&db, DbId::NativeSubjective), b"committed");
+        db.abort_subjective().unwrap();
+    }
 }
 
 #[test]
