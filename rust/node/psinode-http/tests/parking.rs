@@ -307,6 +307,14 @@ fn an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited
         asked.join().unwrap()
     });
     assert_eq!(parked.0.status, 500, "{}", parked.0.text());
+    // The node's answer to a run of `serve` that failed: the refusal of
+    // host-api.md, section 16, with no transaction and no action; the
+    // node's cause 10 (no such code), low byte first.
+    assert_eq!(parked.0.header("Content-Type"), Some("application/json"));
+    assert_eq!(
+        parked.0.text(),
+        r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: transact+1"}"#
+    );
     assert!(waited(&parked.0).is_some());
     assert_eq!(stamp(&parked.0), (None, None));
     assert_eq!(parked.0.header(EXPOSE), Some(WAITED_HEADER));

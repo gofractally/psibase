@@ -727,6 +727,32 @@ pub enum Outcome {
     },
 }
 
+/// The body of the node's answer to a run of `serve` that failed
+/// (doc/consensus/host-api.md, section 16): the refusal, with no action
+/// and no transaction. `service_abort`: the failure is a service's own
+/// abort (`TransactionContext::service_abort`).
+pub(crate) fn serve_refusal(error: &Error, service_abort: bool) -> Vec<u8> {
+    let text = error.what();
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let code = match error.cause() {
+        Some(cause) => cause as u32,
+        None if service_abort => 0,
+        None => psinode_native::error::Cause::Node as u32,
+    };
+    let refusal = psibase::PushRefusal {
+        cause: if code == 0 { "service" } else { "node" }.to_string(),
+        error: psibase::PushRefusalError {
+            trx_id: String::new(),
+            action_index: None,
+            service: None,
+            method: None,
+            bytes: if code == 0 { hex(text.as_bytes()) } else { hex(&code.to_le_bytes()) },
+        },
+        text,
+    };
+    serde_json::to_vec(&refusal).expect("a record of text")
+}
+
 /// Gives a request's outcome to its connection. Dropped without a call,
 /// the connection is closed.
 pub type ReplySender = Box<dyn FnOnce(Outcome)>;
@@ -741,6 +767,9 @@ pub struct HttpSocket {
     reply: RefCell<Option<ReplySender>>,
     /// Whether `serve` failed, for the log.
     pub error: RefCell<Option<String>>,
+    /// The node's answer to a run of `serve` that failed: the refusal of
+    /// doc/consensus/host-api.md, section 16, as JSON.
+    pub refusal: RefCell<Option<Vec<u8>>>,
 }
 
 fn is_web_socket_handshake_reply(reply: &HttpReply) -> bool {
@@ -814,6 +843,7 @@ impl HttpSocket {
             builder,
             reply: RefCell::new(Some(reply)),
             error: RefCell::new(None),
+            refusal: RefCell::new(None),
         })
     }
 
@@ -857,6 +887,11 @@ impl HttpSocket {
                 if let Err(e) = self.handle_native_request(&node) {
                     self.auto_close_impl(&format!("exception: {e}"));
                 }
+            }
+            // A run of `serve` that failed: who failed it and with what
+            Some(message) if !message.starts_with(HOST_CONFIG_REFUSED) && self.refusal.borrow().is_some() => {
+                let body = self.refusal.borrow_mut().take().expect("checked");
+                self.send_outcome(Outcome::Response(self.builder.error_with(500, &body, false, "application/json")));
             }
             message => self.auto_close_impl(
                 message
@@ -1665,6 +1700,7 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
                 if matches!(e, Error::Timeout) && !socket.reply_sent() {
                     node.serve_timed_out.set(true);
                 }
+                *socket.refusal.borrow_mut() = Some(serve_refusal(&e, tc.service_abort.get()));
                 *socket.error.borrow_mut() = Some(e.what());
             }
         }
