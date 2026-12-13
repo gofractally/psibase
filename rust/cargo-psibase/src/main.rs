@@ -539,6 +539,40 @@ fn compress_site(top: &Path, dir: &Path) -> Result<(u64, u64, u32), Error> {
     Ok((before, after, files))
 }
 
+/// Every file under `dir`, as the site names it (`/a/b.html`).
+fn site_names(top: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Error> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            site_names(top, &path, out)?;
+        } else {
+            out.push(format!("/{}", path.strip_prefix(top)?.to_string_lossy()));
+        }
+    }
+    Ok(())
+}
+
+/// A policy for a path that is no file of the site (`_csp-paths`): the
+/// site is not packed. This is the step every CMake `SITE` package passes
+/// through, so a package with such a key cannot be produced there either.
+fn refuse_csp_paths_naming_nothing(dir: &Path) -> Result<(), Error> {
+    let paths = dir.join("_csp-paths");
+    if !paths.is_file() {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    site_names(dir, dir, &mut names)?;
+    let names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    if let Some(key) = psibase::csp_path_naming_nothing(&std::fs::read(&paths)?, &names) {
+        return Err(anyhow!(
+            "{} gives a policy to {key}, which is no file of the site in {}. A page that was renamed would be served under the site's general policy instead of its own.",
+            paths.display(),
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 fn pretty(label: &str, message: &str) {
     println!("{:>12} {}", style(label).bold().green(), message);
 }
@@ -1737,6 +1771,7 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
     };
 
     if let Command::CompressSite { dir } = &args.command {
+        refuse_csp_paths_naming_nothing(dir)?;
         let (before, after, files) = compress_site(dir, dir).with_context(|| format!("compressing the site in {}", dir.display()))?;
         pretty("Compressed", &format!("{files} file(s) of {}: {before} -> {after} bytes", dir.display()));
         return Ok(());
