@@ -3,41 +3,62 @@
 What `packages` lets a service's schema become when its package is installed again, how the rows of a table
 that left the schema are deleted, what that costs (measured), and what is proposed and still open.
 
-There is no registry of dropped tables. Only the service can read or delete the rows under its own table
-numbers, so nothing has to be remembered about a number: it is enough that nothing is stored under it when a new
-table starts on it.
+There is no registry of dropped tables, no action and no query about them. Only the service can read or delete
+the rows under its own table numbers. What `packages` keeps is what it recorded anyway: the last declaration of a
+table number stands for as long as something may be stored under the number.
 
 ## The rule (`Packages::setSchema`, src/Packages.cpp)
 
-1. A table that the new schema leaves out is accepted, with rows or without. The rows stay where they are.
-2. A table that the new schema declares is accepted if it continues the recorded table of that number: optional
-   members appended, the same indexes. Rows do not matter.
+1. A table that the new schema leaves out is accepted, with rows or without. The rows stay where they are, and
+   the table's declaration (row type and indexes) is kept.
+2. A table that the new schema declares is compared with the LAST DECLARATION of its number, whether the schema
+   recorded before has the table or left it out. If it continues that declaration (the same row type or optional
+   members appended, the same indexes) it is accepted. Rows do not matter. This is one test, the one a table
+   that never left has always had.
 3. Any other table that the new schema declares is accepted only if NOTHING IS STORED under its number: a number
-   that the recorded schema does not have (new, or coming back after it was left out), another row type, other
-   indexes.
+   never declared, another row type, other indexes.
 
 | The new schema | Outcome |
 |---|---|
-| leaves a recorded table out | Accepted, always |
-| appends optional members to a table's row; same indexes | Accepted, as before |
-| declares a number the recorded schema does not have; nothing stored | Accepted |
-| the same, something stored | Refused: `Cannot declare table T: table N still has rows: delete them first` |
-| changes a table's row type incompatibly; nothing stored | Accepted |
+| leaves a recorded table out | Accepted, always; its declaration is kept while something is stored |
+| declares a table (in the schema, or left out earlier) with the same or an evolved row type; same indexes | Accepted, rows or not |
+| changes its row type incompatibly; nothing stored | Accepted |
 | the same, something stored | Refused: `Incompatible update for table T: <path>: <reason>: table N (T) still has rows: delete them first` |
-| changes a table's indexes; nothing stored | Accepted |
+| changes its indexes; nothing stored | Accepted |
 | the same, something stored | Refused: `Cannot change indexes for table T: table N (T) still has rows: delete them first` |
+| declares a number never declared (or forgotten, below); nothing stored | Accepted |
+| the same, something stored | Refused: `Cannot declare table T: table N still has rows: delete them first` |
 
-(In the first refusal `T` is the new table's name: nothing is recorded about what is stored. In the others it is
-the recorded table's.) Gaps in the table numbers are fine.
+(`T` is the name in the last declaration; in the last refusal, where there is none, the new table's.) Gaps in
+the table numbers are fine.
+
+So a table left out BY MISTAKE is brought back by the next release declaring it again: over its rows, with the
+type it had or one that evolves from it. And a number takes a different table only once the service has
+deleted what is stored under it.
 
 **Nothing stored** means: no key at all under the table's prefix in the `service` database. The prefix is the
 service's account (8 bytes) and the table number (2 bytes) (`psibase::tablePrefix`); under it, index 0 holds the
 rows and indexes 1.. hold the secondary keys. So a secondary key left behind without its row counts as a row.
 
-**A number that was left out comes back only empty**, also with the row type it had: nothing is recorded for it,
-so the rows under it are not known to be of that type. A release that leaves a table out by mistake is therefore
-not undone by declaring the table again; the rows are still the service's, and its code can read them by key and
-write them to a table under another number.
+**The kept declaration.** `InstalledSchema`, the row that holds a service's recorded schema, has one more
+member, appended and optional: `dropped`, a list of `DroppedTables { types, database }`: the tables left out, as
+`TableInfo` exactly as the schema had them, per database, with the type document they resolve in (one copy per
+`setSchema` that left tables out; the service's account pays for it like for its schema). No table was added
+to `packages` and nothing else reads or writes it. Each `setSchema` of the service rewrites it:
+
+- a table of the recorded schema that the new one leaves out is added, unless nothing is stored under it;
+- a kept table whose number the new schema declares is removed: the new declaration is the record from then on
+  (also when it is a new type on an emptied number: the old type is gone for good);
+- a kept table under whose number nothing is stored any more is removed. From then on the number is as one
+  never declared.
+
+Nobody who reads a service's schema sees a dropped table as a table: `getSchema`, `packages+1`'s `/schema` and
+the testers (libraries/psibase/tester/src/tester.cpp, rust/psibase/src/tester.rs) all take the row's `schema`
+member, which holds only what the service declares now. The Rust twin of the row
+(rust/psibase/src/services/packages.rs) has the member too.
+
+A table that was left out under a build of `packages` that kept nothing has no kept declaration: it comes back
+only empty (`Cannot declare table ...`).
 
 **Events** (history, merkle): unchanged. An event cannot be removed and its type can only evolve. An emitted
 event is not a row the service can delete: there is no "empty" to wait for.
@@ -45,10 +66,27 @@ event is not a row the service can delete: there is no "empty" to wait for.
 **How `packages` reads another service's rows.** It is not privileged, and `db` gave a service only its own
 prefix. `db` lets the account `packages` open any prefix of the `service` database, read only
 (packages/system/Db/src/Db.cpp). So this change is two packages, Db first, then Packages. With the new Packages
-and the old Db, an install that adds a table or reshapes one is refused by `db` (`packages cannot read from
+and the old Db, an install that adds, drops or reshapes a table is refused by `db` (`packages cannot read from
 another service's prefix`).
 
-### Two things accepted unseen (exceptions to rule 3, both needed for a chain to boot)
+## Tables outside the chain's state: what the rule can and cannot see
+
+`writeOnly` is not read in a transaction. `subjective` and `session` are each node's own: what is stored there
+differs from node to node, and `session` is emptied when a node restarts. So for a table there "nothing is
+stored" is not a fact of the chain at all, and no transaction may depend on it. What a transaction does have is
+the record. The rule for these three databases uses only that:
+
+- a number that has a declaration (in the schema, or kept from a schema that left it out) is accepted only with
+  a type that continues it. Another row type or other indexes are refused, in the same release or any later
+  one: `...: table N (T) is in the subjective database, whose rows cannot be read in a transaction`;
+- its declaration is kept for good when it is left out: nothing can show that the number is empty;
+- to really change such a table, the app declares the new shape under a NEW number and leaves the old one out;
+- a number NEVER declared there is accepted without a look (the second exception below).
+
+What stays unseen: a service that has no recorded declaration for a number and yet wrote under it (code that
+writes raw keys, or a table dropped under a build that kept nothing). Nothing recorded can catch that.
+
+## Two things accepted unseen (exceptions to rule 3, both needed for a chain to boot; not yet ruled on)
 
 Both were tried without the exception (logs `packages-test-literal.log`, `packages-test-literal2.log`):
 
@@ -59,18 +97,13 @@ Both were tried without the exception (logs `packages-test-literal.log`, `packag
   schema declares. It is also what a service met on an old chain needs if it was deployed (`setCode`) and used
   before it ever recorded a schema: its first `setSchema` says what its rows are, as it always did. A recorded
   schema cannot be removed, so this is no way around the rule. From the first schema on, the rule holds.
-- **A number new to a database no transaction can read.** `writeOnly` is not read in a transaction and
-  `subjective` / `session` are each node's own. For a table there, a change of row type or indexes is refused
-  (`...: table N (T) is in the subjective database, whose rows cannot be read in a transaction`), and leaving it
-  out is accepted. Declaring a number that the recorded schema does not have there is accepted without a look.
-  Refusing it would mean that no service could ever add such a table (without the exception the boot stops at
-  `Cannot declare table PendingRequestTable: table 0 is in the session database, ...`, and with only the first
-  exception every later upgrade that adds one would be refused). What is given up: a number left out of such a
-  database and declared again later with another type is not caught; what a node still holds under it is read
-  with the new type.
+- **A number never declared in a database no transaction can read** (above). Refusing it would mean that no
+  service could ever add such a table: without the exception the boot stops at `Cannot declare table
+  PendingRequestTable: table 0 is in the session database, ...`, and with only the first exception every later
+  upgrade that adds one would be refused.
 
-Both are for the owner to confirm. Each is one condition in `setSchema` (`if (auto existing = ...)`, and
-`if (prev)` before the refusal for an unreadable database).
+Each is one condition in `setSchema` (`if (auto existing = ...)`, and `if (prev)` before the refusal for an
+unreadable database).
 
 ## Deleting the rows
 
@@ -106,7 +139,8 @@ For a Rust service the service macro guards that (rust/psibase_macros, `service_
 `const RETIRED_TABLES: &[u16] = &[..];` in the tables module is the service's own note of the numbers it left.
 The macro lets exactly those numbers be gaps, refuses a table declared with one of them, and still refuses any
 other gap, so a table removed or misnumbered by accident does not compile. It is no registry: nothing of it
-reaches the chain, and a number is taken off the list in the release that declares it again.
+reaches the chain, and a number is taken off the list in the release that declares it again (to bring the
+table back over its rows, or to start another on the emptied number).
 
 `sweep_one` deletes one key from inside an action that writes anyway (it opens the prefix for writing, which a
 query may not do). It is a function of the library like the others, not something the platform does for a
@@ -122,7 +156,8 @@ Fuel in units of the billing token (4 decimals). Logs: `retire-prove.log`, `reti
 These were measured on the EARLIER build of this change, in which `cleanup` asked `packages` for the list of
 tables and told it when one was empty (the two extra calls of the `cleanup` lines below). `sweep_tables` makes
 neither call now; the `cleanup` times were not measured again. `touchSweep` is `sweep_one`, unchanged. The
-rule as it is now was proved end to end on the same node (`retire-prove2.log`: 32 of 32 checks).
+rule as it is now was proved end to end on throwaway nodes (`retire-prove3-upgrade.log`: 29 of 29 checks;
+`retire-prove3-seven.log`: 16 of 16).
 
 **Cost of an action with and without `sweep_one`** (an update in place of one row; 10 runs each, twice):
 
@@ -230,9 +265,10 @@ about 90 bytes a key were measured, so with ten keys a call any share above roug
 
 ## Open
 
-- The two things accepted unseen (above) are exceptions to the rule as the owner stated it.
-- A table left out of `writeOnly`, `subjective` or `session` and declared again with another type is not caught.
-- A number that was left out comes back only empty, even with the row type it had (above).
+- The two things accepted unseen (above) are exceptions to the rule as the owner stated it, not yet ruled on.
+- A kept declaration in `writeOnly`, `subjective` or `session` is never forgotten, and each `setSchema` that
+  leaves tables out keeps a copy of the type document they resolve in. Nothing trims either.
+- A table left out under a build that kept nothing comes back only empty.
 - Deleting somebody else's dropped rows does not pay under current billing (above): a billing decision, outside
   this change.
 - The C++ SDK has no counterpart of `psibase-retire` or of the macro's `RETIRED_TABLES`
