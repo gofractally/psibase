@@ -890,7 +890,7 @@ pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> 
 /// file.
 pub mod page_files {
     use super::*;
-    use crate::api::{HostUpload, Put};
+    use crate::api::{HostUpload, MyHost, Put};
     use crate::files::{self, Files};
     use crate::store::{Outside, Store};
 
@@ -960,6 +960,35 @@ pub mod page_files {
         } else {
             store::MAX_BLOCK
         }
+    }
+
+    /// The hosts the account chose, as the registry on the person's own
+    /// node lists them: no host is contacted. An account on the list that
+    /// is no longer a registered host, and one that claims no domain, has
+    /// no line (nothing could be kept there).
+    pub async fn mine() -> Result<Vec<MyHost>> {
+        own_page()?;
+        user()?;
+        let registry = registry::api::Proxy(Remote::new(registry::SERVICE));
+        let mut mine = Vec::new();
+        for account in registry.hosts_of(String::new()).await? {
+            let Some(row) = registry.host(account.clone()).await? else {
+                continue;
+            };
+            if row.account != account {
+                continue;
+            }
+            for domain in row.domains {
+                if domain_ok(&domain).is_ok() {
+                    mine.push(MyHost {
+                        account: account.clone(),
+                        name: row.name.clone(),
+                        domain,
+                    });
+                }
+            }
+        }
+        Ok(mine)
     }
 
     pub async fn files(domain: String) -> Result<Vec<HostFile>> {
@@ -1258,6 +1287,9 @@ macro_rules! hosts_handler {
     ($vis:vis $Name:ident, $Handler:path) => {
         $vis struct $Name;
         impl $Handler for $Name {
+            async fn mine(&self) -> $crate::Result<Vec<$crate::api::MyHost>> {
+                $crate::page_files::mine().await
+            }
             async fn files(&self, domain: String) -> $crate::Result<Vec<$crate::api::HostFile>> {
                 $crate::page_files::files(domain).await
             }

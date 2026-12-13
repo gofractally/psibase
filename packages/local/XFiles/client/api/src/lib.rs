@@ -182,6 +182,20 @@ pub struct HostUpload {
     pub have: u32,
 }
 
+/// One of the hosts the signed-in account chose (the Hosts registry's
+/// list of the account, in the account's order), with a domain it claims.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MyHost {
+    /// The host's account.
+    pub account: String,
+    /// The name the registry shows for it.
+    pub name: String,
+    /// A domain the account claims: what the other calls take. Claimed is
+    /// not verified: the plugin verifies the node at it before anything
+    /// is sent there.
+    pub domain: String,
+}
+
 /// A file as it was named in the list (`put_end`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Put {
@@ -204,6 +218,9 @@ macro_rules! hosts_interface {
     ($name:literal) => {
         ::psibase_client_plugin::interface! {
             pub trait Api = $name {
+            /// The hosts the signed-in account chose, in its order, one line for each domain a host claims.
+            /// Read from the Hosts registry on the person's own node: no host is contacted.
+            fn mine() -> Vec<$crate::MyHost>;
             /// The files the account keeps at the host in this app.
             fn files(domain: String) -> Vec<$crate::HostFile>;
             /// Begins a file at `path`. Refused HERE where the file is larger than a host can take.

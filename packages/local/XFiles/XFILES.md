@@ -566,6 +566,16 @@ two tables took other numbers and the configuration row lost its key
 field. A host of before installs anew (its accounts' blocks are stored
 again by their clients; nothing but scratch hosts existed).
 
+**For the landing note, the gaps as they stand.** (1) The database above is
+not carried. (2) A rotation and the relay credential on a real vault are
+not walked: each needs an administrator's passkey touch; they belong to
+the production-mode walk. (3) NO PAGE SETS AN ACCOUNT'S HOSTS: nothing in
+a browser calls `hosts.setMyHosts`, so the live walk of the Files page
+plays the account's list through a twin account made by the command-line
+tool. REVISIT, the next piece after landing: the Choose-hosts page, what
+the account has used and paid at a host, and "Pay ahead" (all three are
+in `Ipfs/ui/mockups/host-files.html` and nothing answers them yet).
+
 **A rotation is the vault's, in two steps of an administrator** (`prepare`,
 `activate`), and the host follows it without being told:
 - every signature asks the epoch first and is made by the key of that
@@ -640,12 +650,20 @@ its own caller in words.
   door showing a key that is not the vault's. A source test holds the
   service to naming no key-making function anywhere and asking the vault
   only inside `service::vault`.
-- PSITEST, 2026-12-13, A FAULT OF ITS OWN (reported; not worked around
-  here): run in ONE process, a later test's new chain can be answered by
-  an earlier chain's vault, still open, so a test that expects "no vault
-  yet" on a new chain fails by the order of the tests. EACH TEST PASSES IN
-  A PROCESS OF ITS OWN (all eleven, run so); the whole set in one process
-  does not until psitest forgets a closed chain's vault.
+- ALL ELEVEN CHAIN TESTS RUN IN ONE PROCESS and pass (2026-12-13, on
+  bytemaster/head aa02b80d71 merged, psitest-rs built from it: each forked
+  test chain has a vault of its own, and the tester's `unlock_vault` /
+  `lock_vault` / `set_vault_secret` are real in a wasm test). Before that
+  fix a later test's new chain could be answered by an earlier chain's open
+  vault, and the tests passed only each in a process of its own.
+- NOTHING OF THE NODE'S IS CARRIED HERE ANY MORE: the copies of rust-d9's
+  two psitest commits that this branch held while head had not got them
+  (07f3f20033, 2e5e18ece9) and an own fix of the tester (e6723d5163) are
+  each reverted by a commit of its own (71ce3e4d51, 3ddd7b3aea,
+  5f2eb17461), and head's own (78cfe8095f, 91ac0ea0ed) came with the
+  merge. What this branch still has in `rust/psibase/src/tester.rs` is
+  `Chain::install_local` alone (a node-local package installed on the
+  simulated node, as `psibase install --local` does on a real one).
 - ON A REAL NODE (psinode-rs of bytemaster/head b61362a3b4, a new chain,
   2026-12-13): the host's key was the one the node's vault made (`GET
   /config`: epoch 0, published after `setKey`), and the live walks and the
@@ -655,6 +673,12 @@ its own caller in words.
   client opening a session was told `locked` in words (503); the node's
   log had no error. Restarted with the secret: the same key, still
   published.
+  Again on head aa02b80d71 merged (node, test node and command-line tool
+  built from it; A NEW CHAIN, booted by the same recipe as before: boot
+  `DevDefault` with no key, then `install --local XFiles` after the boot;
+  the two boot changes of that head asked for no change, since x-files was
+  never in the boot set): both Rust live walks, the browser walk of the
+  plugin's calls, and the walk of the page's own buttons (below).
 - NOT WALKED ANYWHERE: a rotation on a real vault (prepare and activate
   need a passkey touch; only the played vault rotates), and a relay
   credential on a real node (a typed secret needs a touch too).
@@ -1336,7 +1360,12 @@ account's key.
 BUILT (`xfiles_client::page_files`, exported by the Files plugin's
 `ipfs.hosts` through `hosts_interface!("ipfs.hosts", files)`; only the
 Files app's own page may call; `client/tests/page_files.rs` against the
-played host, the requests leaving by `host::outside`): `files(domain)`,
+played host, the requests leaving by `host::outside`): `mine()` (the
+hosts the signed-in account chose, in its order, one line `{account, name,
+domain}` for each domain a host claims; read from the Hosts registry on the
+person's own node, no host contacted; an account on the list that is no
+longer a registered host, a row answered under another account's name and
+a claim that is no domain have no line), `files(domain)`,
 `put_begin(domain, path, size, sealed)`, `put_part(upload, index, bytes)`,
 `put_end(upload)`, `put_abort(upload)`, `get_part(domain, path, index)`,
 `remove(domain, path)`, `copy(domain, entry)`, `share(domain, path, read,
@@ -1346,12 +1375,43 @@ time; an upload lives in the plugin's memory, so one that is cut off
 begins again (`have` is always 0; what it had stored the host frees after
 its window); an unsealed file is one block (1,040,000 bytes) at most; a
 file over 2,040 parts is refused in `put_begin` with the sentence below;
-the person is asked (by the client) before a file of the same name is
-replaced, in `put_begin`, and before a removal; `copy` is a copy by pin
+the plugin asks its own page nothing: THE PAGE asks the person before a
+file of the same name is replaced, before a removal and before a file or
+folder is made public (`Ipfs/ui/src/lib/host-files.ts`, the one place the
+page makes those calls from); `copy` is a copy by pin
 of an UNSEALED file whose entry the page hands over, with no bytes sent.
+
+THE FILES PAGE SHOWS A HOST'S FILES (`Ipfs/ui/src/components/host-view.tsx`,
+wired into `app.tsx`; tried in `host-view.test.tsx` over a played plugin
+and a played dock, and drawn over dummy hooks by `mockups/shipped.html`):
+under "Kept at your hosts" each host of `mine()`; a press shows that host's
+files in place of the network's. Before anything is asked of the plugin
+the page asks the dock whether Files may reach the domain
+(`dock.hosts.allow(domain)`), and Home asks the person only on their press
+of "Allow <domain>". A file's row says whether it is sealed and, apart from
+that, who the host hands it to; Download, Replace… (at the same name,
+sealed or not as the file there is), Share… (the four levels; public is
+asked once more), Delete (asked first); "Upload files" seals unless the
+person unticks the box.
+WALKED LIVE BY ITS OWN BUTTONS (2026-12-13, psinode-rs, headless; every
+claim checked against the host: the node owner's count of its disk, and a
+read with no session over the node's socket): the side list names the one
+host the account chose; with the host's view open and not yet allowed, no
+request had left for the host, nor while Home's question was up; after the
+press on Home's "Allow" the list was read; a file chosen with the box
+ticked was stored sealed and one with it unticked unsealed; "public" was
+refused to a reader with no session before, while the page's question was
+up and after "Cancel" (401), sent whole after "Make public" (200), refused
+again after "Only you"; "Replace" left the host's disk at the same count
+and bytes with other content under the same name, and Download handed back
+the new bytes; "Delete" kept the file on "Cancel" and took it off the disk
+at once on the second button. PLAYED in that walk: the account's list of
+hosts, through a twin account (no page sets it). NOT IN THE PAGE YET, because nothing answers them:
+what the account has used and paid at the host, "Pay ahead", choosing
+one's hosts (`hosts.setMyHosts` has no page), a folder's own level, a
+folder to upload into (an upload is named at the top), copy by pin.
 NOT BUILT: resume, parts in any order or several at once, `stat`,
-`copy`/`move` between places with `job`, a sealed copy, and any button
-in the Files page that calls these. The page-facing signing methods of before (`tree_root`, `host_open`
+`copy`/`move` between places with `job`, a sealed copy. The page-facing signing methods of before (`tree_root`, `host_open`
 …) are removed.
 
 Files' page reaches no host for a file's bytes today. The direction

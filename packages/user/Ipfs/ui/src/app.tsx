@@ -8,6 +8,7 @@ import { type DragEvent, useCallback, useEffect, useRef, useState } from "react"
 import { AppsSection } from "@/components/apps-section";
 import { FileList, type RowAction, type RowNote } from "@/components/file-list";
 import { FolderTree, topName } from "@/components/folder-tree";
+import { HostPlaces, HostView, type Reach } from "@/components/host-view";
 import { Landing, NothingThere } from "@/components/landing";
 import { SiteBanner } from "@/components/site-banner";
 import { UnpinSummary, unpinTitle } from "@/components/unpin-summary";
@@ -30,6 +31,7 @@ import {
     prepare,
     rename,
 } from "@/lib/files";
+import { type HostsPlugin, type MyHost, myHosts } from "@/lib/host-files";
 import { type Cost, type Entry, type FilesPlugin, TIER, type Tier } from "@/lib/plugin";
 import {
     copyName,
@@ -85,9 +87,29 @@ const save = (parts: Uint8Array[], type: string, name: string) => {
 const quoted = (path: string, mine: boolean, account: string) =>
     path === "/" ? (mine ? "your files" : `${account}'s files`) : `"${nameOf(path)}"`;
 
-export const App = ({ plugin }: { plugin: FilesPlugin }) => {
+/**
+ * `hosts`: the same plugin as far as a host's files go (`ipfs.hosts`), and
+ * the dock's word on whether Files may reach a host outside the network.
+ * Without it the page shows the network's files alone.
+ */
+export const App = ({ plugin, hosts }: { plugin: FilesPlugin; hosts?: { plugin: HostsPlugin; reach: Reach } }) => {
     const files = useFiles(plugin);
     const { opened, entries, user, place } = files;
+    /** The hosts the account chose (none: not read, or it chose none), and the one whose files are shown instead of the network's. */
+    const [mineAt, setMineAt] = useState<MyHost[]>([]);
+    const [at, setAt] = useState<string | null>(null);
+    const hostsPlugin = hosts?.plugin;
+    useEffect(() => {
+        setMineAt([]);
+        setAt(null);
+        if (!hostsPlugin || !user) return;
+        let off = false;
+        // (An account with no host, and a registry that cannot be read, show the same: no place but the network.)
+        myHosts(hostsPlugin).then((got) => !off && setMineAt(got), () => undefined);
+        return () => {
+            off = true;
+        };
+    }, [hostsPlugin, user]);
     const { mutate: signIn } = useConnectAccount();
 
     const [notes, setNotes] = useState<Record<string, RowNote>>({});
@@ -107,6 +129,8 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
     const account = opened?.account ?? place?.account ?? "";
     const path = opened?.path ?? place?.path ?? "/";
     const mine = !!opened?.mine;
+    /** A host's files are shown only in the account's own files. */
+    const host = mine ? mineAt.find((one) => one.domain === at) : undefined;
 
     // Another folder: what was said under the rows of the last one is gone.
     useEffect(() => {
@@ -365,7 +389,8 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
             );
         return (
             <>
-                <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
+                {mine && mineAt.length > 0 && <HostPlaces strip hosts={mineAt} at={at} onGo={setAt} />}
+                <div className={cn("flex flex-wrap items-center gap-2 border-b px-4 py-2.5", host && "hidden")}>
                     <nav aria-label="Path" className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-sm" data-testid="path">
                         <button
                             type="button"
@@ -407,12 +432,16 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
                             account={account}
                             mine={mine}
                             tree={files.tree}
-                            path={path}
-                            onGo={(to) => files.go(account, to)}
+                            path={host ? "" : path}
+                            onGo={(to) => { setAt(null); files.go(account, to); }}
                             onMoveRow={moveRow}
                             onDropFiles={dropFiles}
                         />
+                        {mine && mineAt.length > 0 && <HostPlaces hosts={mineAt} at={at} onGo={setAt} />}
                     </aside>
+                    {host && hosts ? (
+                        <HostView plugin={hosts.plugin} reach={hosts.reach} host={host} onSave={(parts, name) => save(parts, "", name)} />
+                    ) : (
                     <section
                         className={cn("flex min-w-0 flex-1 flex-col", over && "bg-primary/5")}
                         data-testid="drop-target"
@@ -463,6 +492,7 @@ export const App = ({ plugin }: { plugin: FilesPlugin }) => {
                             signed in, with their own files. */}
                         {mine && user && <AppsSection plugin={plugin} user={user} />}
                     </section>
+                    )}
                 </div>
                 {mine && (
                     <UploadsStrip

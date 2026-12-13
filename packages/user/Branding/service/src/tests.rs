@@ -28,6 +28,92 @@ mod tests {
         Ok(())
     }
 
+    /// THE HOST OF THE NETWORK'S NAME LEADS TO THE LANDING PAGE, `www`, by
+    /// the http service's own redirect (the path and the query are kept),
+    /// and a name the network had leads to the name it has. `sites` has no
+    /// part in it: a name's account has no proxy there.
+    #[psibase::test_case(packages("Branding"))]
+    fn the_host_of_the_networks_name_is_redirected_to_the_landing_page(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
+        // Where a request to `name`'s host is sent: the host and the rest.
+        // The answer is a redirect a browser does not keep, 307 with
+        // `Cache-Control: no-store`, and nothing else will do: a name the
+        // network had leads to the name it has NOW, and a browser that
+        // kept a permanent redirect would go on to where it led before.
+        let sent = |chain: &psibase::Chain, name: &str| -> Vec<String> {
+            let reply = chain
+                .http(&HttpRequest {
+                    host: format!("{name}.psibase.io"),
+                    method: "GET".into(),
+                    target: "/a/b?c=1".into(),
+                    contentType: "".into(),
+                    body: <Vec<u8>>::new().into(),
+                    headers: Vec::new(),
+                })
+                .unwrap();
+            let location = reply
+                .headers
+                .iter()
+                .filter(|h| h.matches("Location"))
+                .map(|h| {
+                    let to = h.value.to_string_lossy().into_owned();
+                    to.split_once("//")
+                        .map(|(_, rest)| rest.to_string())
+                        .unwrap_or(to)
+                })
+                .collect();
+            let kept: Vec<String> = reply
+                .headers
+                .iter()
+                .filter(|h| h.matches("Cache-Control"))
+                .map(|h| h.value.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                (reply.status, kept),
+                (307, vec!["no-store".to_string()]),
+                "the answer of {name}'s host: its status and Cache-Control"
+            );
+            location
+        };
+        let to = |name: &str| vec![format!("{name}.psibase.io/a/b?c=1")];
+        let proxy_in_sites = |chain: &psibase::Chain, name: &str| {
+            chain
+                .graphql::<serde_json::Value>(
+                    account!("sites"),
+                    &format!(r#"query {{ getConfig(account: "{name}") {{ proxy }} }}"#),
+                )
+                .unwrap()["data"]["getConfig"]["proxy"]
+                .clone()
+        };
+
+        Wrapper::push_from(&chain, Wrapper::SERVICE)
+            .setNetworkName("renamed1".to_string())
+            .get()?;
+        chain.finish_block();
+        assert_eq!(sent(&chain, "renamed1"), to("www"));
+        assert_eq!(proxy_in_sites(&chain, "renamed1"), "");
+
+        // Named again: the new name leads to www, the old name to the new.
+        Wrapper::push_from(&chain, Wrapper::SERVICE)
+            .setNetworkName("renamed2".to_string())
+            .get()?;
+        chain.finish_block();
+        assert_eq!(sent(&chain, "renamed2"), to("www"));
+        assert_eq!(sent(&chain, "renamed1"), to("renamed2"));
+        assert_eq!(proxy_in_sites(&chain, "renamed2"), "");
+
+        // Back to the name it had: that name leads to www again (not round
+        // to the other), and the other leads to it.
+        Wrapper::push_from(&chain, Wrapper::SERVICE)
+            .setNetworkName("renamed1".to_string())
+            .get()?;
+        chain.finish_block();
+        assert_eq!(sent(&chain, "renamed1"), to("www"));
+        assert_eq!(sent(&chain, "renamed2"), to("renamed1"));
+        Ok(())
+    }
+
     /// WHETHER THE NETWORK HAS A LOGO IS ANSWERED AS DATA: a page asks
     /// `logo` before it asks for the logo's file, which answers "not
     /// found" on a network without one (an error in every page's console

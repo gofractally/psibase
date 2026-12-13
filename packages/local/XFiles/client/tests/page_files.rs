@@ -379,6 +379,49 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
 }
 
 /// Who the host lets read a block: none, the owner alone.
+/// THE PAGE LEARNS WHICH HOSTS THE ACCOUNT CHOSE FROM ITS PLUGIN, which reads the registry on the person's own node.
+///
+/// THE FAULTS THIS CATCHES: the list given in another order than the account's; a line for an account that is no
+/// longer a registered host, or for a row the registry answered under another account's name (the page would
+/// offer a host the account never chose); a line with something that is no domain; a host contacted to make the
+/// list; the list handed to another app's page.
+#[test]
+fn the_page_is_told_the_accounts_own_hosts_in_its_order() {
+    use xfiles_client::api::MyHost;
+    broker::reset();
+    broker::set_now(NOW);
+    played::APP.with(|app| *app.borrow_mut() = "ipfs");
+    broker::login(plugin, "alice", "ipfs", CHAIN_HEX);
+    let mut page = Page { next: 100 };
+    played::LISTED.with(|l| {
+        *l.borrow_mut() = ["hostb", "gone", "bare", "liar", "hosta"]
+            .map(String::from)
+            .to_vec()
+    });
+    let line = |account: &str, name: &str, domain: &str| MyHost {
+        account: account.into(),
+        name: name.into(),
+        domain: domain.into(),
+    };
+    let mine: Vec<MyHost> = page.call("mine", &()).unwrap();
+    assert_eq!(
+        mine,
+        vec![
+            line("hostb", "Harbour", "keep.harbour.example"),
+            line("hostb", "Harbour", "attic.example"),
+            line("hosta", "Host A", DOMAIN),
+        ]
+    );
+    assert_eq!(outside(), 0, "no host is contacted to make the list");
+    for (from, origin) in [("chat/view", "chat"), ("ipfs", "ipfs"), (VIEW, "chat")] {
+        let no: Result<Vec<MyHost>, String> = page.call_from(from, origin, "mine", &());
+        assert!(no.is_err_and(|why| why.contains("own page only")));
+    }
+    played::LISTED.with(|l| l.borrow_mut().clear());
+    let none: Vec<MyHost> = page.call("mine", &()).unwrap();
+    assert!(none.is_empty(), "an account that chose no host has no line");
+}
+
 fn level(id: &[u8]) -> Option<(u8, Vec<String>)> {
     NODE.with(|n| n.borrow().shared.get(&wire::cid_text(id)).cloned())
 }

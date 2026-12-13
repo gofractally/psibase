@@ -176,14 +176,17 @@ namespace SystemService
                                 psibase::AccountNumber      destination,
                                 bool                        keepTarget);
 
-      /// Configures the sender's subdomain to permanently redirect (HTTP 308) all
-      /// requests to the `destination` subdomain under the same root host. `Location`
-      /// URL preserves the original path and query.
+      /// Configures the sender's subdomain to redirect all requests to the
+      /// `destination` subdomain under the same root host. The redirect is
+      /// temporary and not kept by a browser (HTTP 307 with
+      /// `Cache-Control: no-store`): the row can be changed or cleared, and
+      /// the next request sees it. The method and the body are kept. The
+      /// `Location` URL preserves the original path and query.
       ///
-      /// Precedence:
-      ///   * Requests whose path starts with `/common/` are handled immediately by `common-api`.
-      ///   * All other requests are redirected to the `destination` subdomain (if configured)
-      ///     before any routing to the registered server (if any) or to `sites` for static content.
+      /// Precedence: the redirect comes FIRST. Every request to the
+      /// subdomain is redirected, those whose path starts with `/common/`
+      /// included, before `common-api`, the registered server (if any), or
+      /// the account's site is asked.
       ///
       /// A caller may not redirect to its own subdomain.
       void setRedirect(psibase::AccountNumber destination);

@@ -13,6 +13,9 @@
 // a pass of ANOTHER host of the registry, a host's pass for another
 // network, and the two clocks' tolerance at its edges. `swarm_pass tool`
 // signs those. The host whose door is asked is never signed for here.
+// THE PLAYED HOST'S SECRET IS A TEST'S, ON A SCRATCH CHAIN ONLY: the file is
+// made by the runner in its own scratch folder, is never in this tree, and
+// no package or shipped data names that account or its key.
 // OVER TLS ONLY (wss): a node answers no plain HTTP on a TCP port. The
 // node is reached at 127.0.0.1 with the service's name as the TLS server
 // name and in `Host`, so that no name needs resolving; its certificate is

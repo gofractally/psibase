@@ -95,6 +95,10 @@ pub struct Node {
 }
 
 thread_local! {
+    /// The hosts the signed-in account lists in the registry, in its order.
+    pub static LISTED: RefCell<Vec<String>> = RefCell::new(vec!["hosta".to_string()]);
+}
+thread_local! {
     /// Requests that left by the platform's way out.
     pub static OUTSIDE: RefCell<u32> = const { RefCell::new(0) };
     /// The bytes of their bodies.
@@ -541,12 +545,44 @@ pub fn serve(request: u64, reply: impl Fn(u64, Vec<u8>)) -> Envelope {
             }
             let body =
                 match (envelope.to.as_str(), envelope.method.as_str()) {
-                    ("hosts", "host") => psio::to_pssz(&Some(Row {
-                        account: "hosta".into(),
-                        domains: vec![DOMAIN.into()],
-                        key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(),
-                        ..Row::default()
-                    })),
+                    // The account's own list of hosts, as the registry has it ("": the signed-in account's).
+                    ("hosts", "hosts_of") => {
+                        let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                        assert_eq!(account, "", "the signed-in account's own list is asked");
+                        psio::to_pssz(&LISTED.with(|l| l.borrow().clone()))
+                    }
+                    ("hosts", "host") => {
+                        let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                        let hosta = Row {
+                            account: "hosta".into(),
+                            name: "Host A".into(),
+                            domains: vec![DOMAIN.into()],
+                            key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(),
+                            ..Row::default()
+                        };
+                        psio::to_pssz(&match account.as_str() {
+                            // No longer a registered host.
+                            "gone" => None,
+                            // Registered, and claims no domain.
+                            "bare" => Some(Row {
+                                account: "bare".into(),
+                                ..Row::default()
+                            }),
+                            // Two domains, one of them no domain at all.
+                            "hostb" => Some(Row {
+                                account: "hostb".into(),
+                                name: "Harbour".into(),
+                                domains: vec![
+                                    "keep.harbour.example".into(),
+                                    "Not A Domain".into(),
+                                    "attic.example".into(),
+                                ],
+                                ..Row::default()
+                            }),
+                            // (Whatever else is asked is answered with host A's row, under host A's name.)
+                            _ => Some(hosta),
+                        })
+                    }
                     ("key-roots", "roots_of") => {
                         let (enc, sig) = secrets();
                         psio::to_pssz(&vec![Entry {
