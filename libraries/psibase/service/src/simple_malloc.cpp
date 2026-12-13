@@ -99,9 +99,17 @@ extern "C"
    void* memset(void*, int, size_t);
    void* calloc(size_t count, size_t size)
    {
-      if (void* ptr = eosio::_dsmalloc(count * size))
+      // The product, counted in 64 bits. In size_t (32 bits in a service)
+      // it wrapped, and the caller was handed a block of the wrapped size
+      // as if it were count * size bytes, or a null pointer where it
+      // wrapped to 0 (gofractally/psibase#2526). A product that is no
+      // size is refused like any other block that does not fit.
+      uint64_t bytes = uint64_t{count} * size;
+      if (bytes > std::numeric_limits<size_t>::max())
+         psibase::raw::abortMessage("service exceeded its memory limit", 33);
+      if (void* ptr = eosio::_dsmalloc(static_cast<size_t>(bytes)))
       {
-         memset(ptr, 0, count * size);
+         memset(ptr, 0, static_cast<size_t>(bytes));
          return ptr;
       }
       return nullptr;

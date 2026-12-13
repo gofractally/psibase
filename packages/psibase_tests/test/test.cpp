@@ -8,6 +8,8 @@
 #include <services/test/TestServiceEntry.hpp>
 #include <services/test/TestTable.hpp>
 
+#include <utility>
+
 using namespace psibase;
 using namespace SystemService;
 using namespace TestService;
@@ -161,4 +163,38 @@ TEST_CASE("malloc of the default allocator refuses a size whose end is no addres
 
    // The refusals left the chain usable.
    expect(ask(2));
+}
+
+// calloc of the same allocator multiplies its two arguments. The product is
+// counted in 64 bits, and one that is no size is refused with the same words
+// (gofractally/psibase#2526). In 32 bits it wrapped: the caller was handed
+// a block of the wrapped size as if it were count * size bytes, or a null
+// pointer where the product wrapped to 0.
+TEST_CASE("calloc of the default allocator refuses a product that is no size")
+{
+   DefaultTestChain t;
+   t.addService(AskRegion::service, "AskRegion.wasm");
+   transactor<AskRegion> heap{AskRegion::service, AskRegion::service};
+   auto                  ask = [&](std::uint32_t count, std::uint32_t size)
+   { return t.pushTransaction(t.makeTransaction({heap.askZeroed(count, size)})); };
+   const std::string refusal = "service exceeded its memory limit";
+
+   expect(ask(1, 1));
+   expect(ask(1024, 1024));
+
+   // More than a memory can be, and no wrap: refused before the product
+   // was in 64 bits too.
+   expect(ask(0x8000u, 0x10000u), refusal);
+
+   // The product wraps: to 64 KiB, to 1 byte, to 0.
+   const std::pair<std::uint32_t, std::uint32_t> wrapping[] = {
+       {0x10000u, 0x10001u}, {0xffffffffu, 0xffffffffu}, {0x10000u, 0x10000u}};
+   for (auto [count, size] : wrapping)
+   {
+      INFO("count: " << count << ", size: " << size);
+      expect(ask(count, size), refusal);
+   }
+
+   // The refusals left the chain usable.
+   expect(ask(1, 2));
 }

@@ -21,4 +21,9 @@ std::uint32_t AskRegion::askHeap(std::uint32_t size)
    return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(std::malloc(size)));
 }
 
+std::uint32_t AskRegion::askZeroed(std::uint32_t count, std::uint32_t size)
+{
+   return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(std::calloc(count, size)));
+}
+
 PSIBASE_DISPATCH(AskRegion)

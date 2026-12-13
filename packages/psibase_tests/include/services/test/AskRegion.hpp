@@ -14,11 +14,17 @@ namespace TestService
    // service is linked the default way, so that is the SDK's own allocator
    // (libraries/psibase/service/src/simple_malloc.cpp). The result is the
    // address, which keeps the call from being optimized away.
+   //
+   // askZeroed: the same of `calloc`, for `count` blocks of `size` bytes.
    struct AskRegion : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"ask-region"};
       void                  ask(std::uint32_t size);
       std::uint32_t         askHeap(std::uint32_t size);
+      std::uint32_t         askZeroed(std::uint32_t count, std::uint32_t size);
    };
-   PSIO_REFLECT(AskRegion, method(ask, size), method(askHeap, size))
+   PSIO_REFLECT(AskRegion,
+                method(ask, size),
+                method(askHeap, size),
+                method(askZeroed, count, size))
 }  // namespace TestService
