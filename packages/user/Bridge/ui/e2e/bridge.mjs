@@ -1573,7 +1573,7 @@ if (process.env.DOCK !== "0") {
             return (await receipt.count()) > 0;
         });
         if (asked.length !== 1) throw new Error(`the dock showed ${asked.length} approval page(s): ${JSON.stringify(asked)}`);
-        if (asked[0].app !== "tokens" || !/\bWallet\b/.test(asked[0].bar) || !/bridge asked/i.test(asked[0].bar)) throw new Error(`the dock's bar over the approval page says: ${asked[0].bar} (the page of ${asked[0].app})`);
+        if (asked[0].app !== "tokens" || !/\bWallet\b/.test(asked[0].bar) || !/@bridge\b.* wants to act through @tokens\b/.test(asked[0].bar)) throw new Error(`the dock's bar over the approval page says: ${asked[0].bar} (the page of ${asked[0].app})`);
         await page.waitForSelector("#ask", { state: "hidden", timeout: 30000 });
         dockSent = true;
         // DELIVERED, with no further press: chain B's window, still open, received it as the account signed in there.

@@ -32,9 +32,16 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   the dock puts THAT app's own approval page on top of the app that asked and
   takes it away when it is decided. The call that asked waits, and is then
   answered.
-- **The dock never asks about an app's action.** It draws a bar over the
-  approval page with the owning app's name and who asked, and nothing inside
-  the page.
+- **The dock never asks about an app's action.** It draws a window around
+  the approval page: a title bar of its own that says who wants to act
+  through whom ("@A wants to act through @B", from the two accounts the dock
+  and the supervisor know) and a close control, and nothing inside the page.
+  The app underneath is dimmed and takes no press and no key; a press on the
+  dimmed part does nothing. The × is always there and closes it undecided.
+  Escape does the same ONLY WHILE THE DOCK'S OWN CHROME HAS THE KEYS (the
+  title bar, where the keys are put when the window comes up): a key pressed
+  inside the owning app's page is that page's, of another site, and the dock
+  cannot hear it.
 - **One bar, and it is the dock's alone.** It shows only what the dock and
   the supervisor know: the network, which app is open, the account (with
   its fuel as a thin line under the name). No app puts a title, a
@@ -128,7 +135,7 @@ Each with the alternative that was not taken.
    A second, different request while one is up is answered
    at once with the owning app's own refusal, as if the person had closed it.
    Alternative: a queue.
-8. **"Not now" on the dock's bar is not a decline.** It tells the supervisor
+8. **Closing the dock's window (its ×, or Escape) is not a decline.** It tells the supervisor
    nothing was decided: the asking app hears the owning app's refusal and may
    ask again; the request stays on record in the owning app until it runs out.
    Declining is the owning app's own button.

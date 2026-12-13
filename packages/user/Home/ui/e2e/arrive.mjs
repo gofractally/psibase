@@ -419,7 +419,7 @@ try {
         hold(!!up && approvals(control).length === 1, `control: for ${control}, which IS installed, the dock puts its approval page on top (the walk's stand-in reaches the dock's rule)`, { asking: (await dock()).asking, frames: approvals(control).map((f) => f.url()) });
         {
             const over = { app: await page.locator("#ask-app").innerText().catch(() => ""), why: await page.locator("#ask-why").innerText().catch(() => "") };
-            hold(over.app.startsWith(`@${control}`) && over.why.startsWith(`@${APP}`) && over.why.includes("asked for this") && over.why.includes(`@${control} needs your answer`), "control: the dock's words over it name the owning app and the asking app by their accounts, first", over);
+            hold(over.app.startsWith(`@${APP}`) && over.app.includes(` wants to act through @${control}`) && over.why.includes(`@${control}'s own page`), "control: the window's title bar names the asking app and the owning app by their accounts, first", over);
             // (The page under them does not exist for this app: the dock says that too, by the accounts.)
             const none = await until(async () => ((await visible(page.locator("#ask-body .waiting"))) ? (await page.locator("#ask-body .waiting").innerText()).replace(/\s+/g, " ") : undefined), 9000);
             if (none) hold(none.includes(`@${control} could not show its question here`) && none.includes(`Back to @${APP}`), "control: no approval page came up for it, said by the accounts", none);

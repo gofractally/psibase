@@ -657,7 +657,9 @@ await step(p, "the person approves ON THE WALLET'S PAGE: it comes down, the shop
     await page.waitForSelector("#ask:not(.hold)", { timeout: T });
     await approval().getByTestId("approve-yes").click();
     const result = await bought();
-    await page.waitForSelector("#ask", { state: "hidden", timeout: T });
+    // THE WINDOW GOES when the owning app says it is done (the supervisor's dock-dismiss), with its page.
+    await page.waitForSelector("#ask", { state: "hidden", timeout: 10000 }).catch(() => undefined);
+    check(!(await page.locator("#ask").isVisible()), `the window is still up after the wallet's page was answered (the shop's call: ${JSON.stringify(result).slice(0, 80)})`);
     check(!approval(), "the wallet's approval page is still there");
     check(pushes.length === from + 1, `pushed ${pushes.length - from} transaction(s); the call: ${JSON.stringify(result)}`);
     check(result.ok && String(result.value).startsWith("paid"), `the shop's call: ${JSON.stringify(result)}`);
