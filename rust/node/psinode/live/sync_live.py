@@ -1456,6 +1456,10 @@ class Live(cc.Capture):
                 body = http_diff.without_times(body)
                 walk(body)
             text = json.dumps(body, sort_keys=True) if body is not None else 'TEXT ' + entry.get('text', '')
+            # A refusal names its transaction. A transaction that holds a
+            # producer's own key (a claim) is not the same transaction on
+            # the two chains, so its id is not compared.
+            text = re.sub(r'("trxId"\s*:\s*")[0-9a-fA-F]+(")', r'\1<id>\2', text)
             for i, key in enumerate(keys):
                 text = re.sub(re.escape(key['rawData']), '<key %d>' % (i + 1), text, flags=re.I)
             return entry['status'], text
