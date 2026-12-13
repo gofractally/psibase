@@ -9,6 +9,8 @@
 #include <boost/beast/version.hpp>
 #include <boost/beast/websocket.hpp>
 #include <boost/type_erasure/is_empty.hpp>
+#include <charconv>
+#include <cmath>
 #include <fstream>
 #include <psibase/BlockContext.hpp>
 #include <psibase/FileStore.hpp>
@@ -1510,6 +1512,51 @@ namespace psibase::http
          }
          return connection.record(meter, std::span{forwarded}.first(count));
       }
+
+      // The time a client gave its request, if it gave one: the header
+      // Psibase-Query-Budget, decimal milliseconds
+      // (`Psibase-Query-Budget: 1.5`), at most a day. A value that is not
+      // a positive number is no hint. The rule is the Rust node's
+      // (rust/node/psinode-http, threads.rs: budget_hint), and so is what
+      // counts as a number: a sign, digits with or without a point, an
+      // exponent; nothing before or after it but spaces.
+      std::optional<RunClock::duration> queryBudgetHint(const http_session_base::request_type& req)
+      {
+         auto iter = req.find("Psibase-Query-Budget");
+         if (iter == req.end())
+            return {};
+         std::string_view word{iter->value().data(), iter->value().size()};
+         auto             blank = [](char c) { return c == ' ' || c == '\t'; };
+         while (!word.empty() && blank(word.front()))
+            word.remove_prefix(1);
+         while (!word.empty() && blank(word.back()))
+            word.remove_suffix(1);
+         // (from_chars reads no plus sign)
+         if (word.size() > 1 && word.front() == '+' && word[1] != '-')
+            word.remove_prefix(1);
+         double millis  = 0;
+         auto [end, ec] = std::from_chars(word.data(), word.data() + word.size(), millis);
+         if (word.empty() || ec != std::errc{} || end != word.data() + word.size())
+            return {};
+         if (!std::isfinite(millis) || !(millis > 0))
+            return {};
+         return RunClock::duration{
+             static_cast<RunClock::rep>(std::min(millis, 86'400'000.0) * 1e6)};
+      }
+
+      // The limit of a run of `serve` for a request: http-timeout if the
+      // node has one, and the client's hint if that is less
+      // (threads.rs: worker_limit). Neither: no limit.
+      std::optional<RunClock::duration> serveLimit(std::int64_t                      idleTimeoutUs,
+                                                   std::optional<RunClock::duration> hint)
+      {
+         if (idleTimeoutUs < 0)
+            return hint;
+         // (a timeout too long to count in nanoseconds is the longest there is)
+         constexpr std::int64_t most = RunClock::duration::max().count() / 1000;
+         RunClock::duration     node{std::min(idleTimeoutUs, most) * 1000};
+         return hint ? std::min(node, *hint) : node;
+      }
    }  // namespace
 
    // This function produces an HTTP response for the given
@@ -1612,10 +1659,13 @@ namespace psibase::http
                return send(builder.badRequest("The Content-Type header is not valid UTF-8"));
             data.body        = req.body();
 
+            // How long this request's run of `serve` may take
+            const auto limit =
+                serveLimit(server.http_config->idle_timeout_us.load(), queryBudgetHint(req));
+
             // Do not use any reconfigurable members of server.http_config after this point
             l.unlock();
 
-            // TODO: time limit
             auto system = server.sharedState->getSystemContext();
 
             psibase::finally f{[&]() { server.sharedState->addSystemContext(std::move(system)); }};
@@ -1664,6 +1714,15 @@ namespace psibase::http
             {
                SignedTransaction  trx;
                TransactionContext tc{bc, trx, socket->trace, DbMode::rpc()};
+               // A run that is still going at its limit is stopped by the
+               // watchdog (as a transaction is at its own): `serve` fails
+               // with the timeout, and a request that has not been
+               // answered by then is answered with the refusal, as for any
+               // run of `serve` that failed. One that had its reply sent
+               // has its reply. The limit is of the run: the time a
+               // service is compiled or loaded in is not in it.
+               if (limit)
+                  tc.setWatchdog(*limit);
                ActionTrace&       atrace        = socket->trace.actionTraces.emplace_back();
                auto               startExecTime = steady_clock::now();
 

@@ -91,6 +91,8 @@ psinode - The psibase blockchain server
 
   tells psinode how long to wait before closing an idle connection. The value is in seconds unless it has an explicit unit symbol. A value of `inf` means that connections will never time out.
 
+  It is also the time a service has to answer one request: a run that is still going when this time has passed is stopped, and a request that has no answer by then is answered with status 500 and the node's refusal as JSON (`"cause": "node"`, the text `transaction timed out`). The time in which a service's code is compiled or loaded is not counted. A client can ask for less with the request header `Psibase-Query-Budget:` *milliseconds* (a decimal number, for example `250` or `1.5`); it cannot ask for more. With `inf` only the client's own budget limits a request.
+
 ### Health Record
 
 - `--health-span` *seconds*
