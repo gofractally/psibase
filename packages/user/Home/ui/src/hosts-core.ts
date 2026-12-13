@@ -83,6 +83,23 @@ export const allowStep = (asked: { allowed: boolean; refused: Approved | undefin
  */
 export const pressedNow = (nav: { userActivation?: { isActive?: unknown } | null } | null | undefined): boolean => nav?.userActivation?.isActive === true;
 
+/**
+ * WHAT BECOMES OF THE QUESTION THAT IS UP (`asked`: the account it was put to, and when it appeared).
+ *   - THE ACCOUNT IN FRONT CHANGED: the question GOES, at once. The moment its buttons take no press is against a
+ *     page that times a press, not a reason to keep it: left up, a press would write a line for the NEW account,
+ *     for a host the one before listed as its own.
+ *   - A PRESS: while the buttons are held, nothing; for another account than the one asked (the question outlived
+ *     it some other way), the question goes and nothing is written; else it is answered.
+ * "go": the question is taken down, the app is told no, and NOTHING is kept (nobody refused).
+ */
+export type QuestionStep = "keep" | "go" | "answer";
+export const questionStep = (asked: { as: string; since: number } | undefined, what: { account: true } | { press: true; who: string | undefined; now: number; holdMs: number }): QuestionStep => {
+    if (!asked) return "keep";
+    if ("account" in what) return "go";
+    if (what.who !== asked.as) return "go";
+    return what.now - asked.since < what.holdMs ? "keep" : "answer";
+};
+
 /** The most accounts the question names for one domain. */
 export const MAX_CLAIMANTS = 4;
 /**

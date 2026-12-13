@@ -60,7 +60,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { MAX_CLAIMANTS, type OutsideLine, allowStep, claimantsOf, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_CLAIMANTS, type OutsideLine, allowStep, claimantsOf, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, questionStep, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -1678,8 +1678,8 @@ const tellPreferences = () => {
 
 /** The account changed (or nobody is signed in): its settings, and its preferences in front for every page. */
 const takeSettings = () => {
-    // (A question about a host was for the account that is gone: it is answered no.)
-    answerHost(false);
+    // (A question about a host was for the account that is gone: it goes with it, held or not.)
+    if (questionStep(hostWanted, { account: true }) === "go") dropHost();
     settings = undefined;
     if (!who) return void keepPreferences(null);
     const as = who;
@@ -2543,16 +2543,27 @@ const drawBar = () => {
 
 type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown };
 /** What an app asked and the person has not answered yet. */
-let hostWanted: { app: string; id: number; domain: string; claimants: string[]; since: number } | undefined;
+let hostWanted: { app: string; id: number; domain: string; claimants: string[]; since: number; as: string } | undefined;
 /** An app's question the registry is being read for: no other is begun meanwhile. */
 let hostLooking = false;
 const HOSTS_APP = "hosts";
 /** The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). */
 const hostHeld = () => !!hostWanted && Date.now() - hostWanted.since < ASK_HOLD_MS;
 
+/** The question is taken down and its app told no; nothing is kept, for nobody refused (hosts-core.ts `questionStep`). */
+const dropHost = () => {
+    const want = hostWanted;
+    if (!want) return;
+    hostWanted = undefined;
+    draw();
+    tell(want.app, { type: "host-allowed", id: want.id, allowed: false, why: "not-asked" });
+};
+
 const answerHost = (yes: boolean) => {
     const want = hostWanted;
-    if (!want || hostHeld()) return;
+    const step = questionStep(want, { press: true, who, now: Date.now(), holdMs: ASK_HOLD_MS });
+    if (step === "go") return dropHost();
+    if (!want || step !== "answer") return;
     hostWanted = undefined;
     draw();
     // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings.
@@ -2615,7 +2626,7 @@ const askHost = (app: string, m: HostAsked) => {
                 if (!registered.length) return no("not-registered");
                 const claimants = ownHosts(registered, mine);
                 if (!claimants.length) return no("not-your-host");
-                hostWanted = { app, id, domain, claimants, since: Date.now() };
+                hostWanted = { app, id, domain, claimants, since: Date.now(), as };
                 window.setTimeout(draw, ASK_HOLD_MS + 20);
                 draw();
             });

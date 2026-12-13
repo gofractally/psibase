@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
+import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, questionStep, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
@@ -122,5 +122,27 @@ describe("a host, for an app in the dock", () => {
         expect(ownHosts(["host16"], many)).toEqual([]);
         // A list that could not be read is taken as no list (`claimantsOf` of a failed answer).
         expect(ownHosts(["nordhost"], claimantsOf(undefined))).toEqual([]);
+    });
+
+    // S3 of the landing review: the question stayed up through an account change while its buttons were held,
+    // and a press then wrote a line for the new account. A step that keeps a held question on an account change,
+    // or answers a press of another account than the one asked, fails here.
+    it("goes with the account it was put to, also while its buttons are held, and is answered by no other account", () => {
+        const asked = { as: "alice", since: 1_000 };
+        const press = (who: string | undefined, now: number) => questionStep(asked, { press: true, who, now, holdMs: 1_200 });
+        // The account changes 100 ms after the question came up (its buttons take no press for 1.2 s): it goes.
+        expect(questionStep(asked, { account: true })).toBe("go");
+        expect(questionStep({ as: "alice", since: Date.now() }, { account: true })).toBe("go");
+        // A press: nothing while held, an answer after, by the account that was asked.
+        expect(press("alice", 1_100)).toBe("keep");
+        expect(press("alice", 2_199)).toBe("keep");
+        expect(press("alice", 2_200)).toBe("answer");
+        // By another account, or by nobody: the question goes, held or not, and is never answered.
+        expect(press("bob", 5_000)).toBe("go");
+        expect(press("bob", 1_100)).toBe("go");
+        expect(press(undefined, 5_000)).toBe("go");
+        // No question up: nothing to do.
+        expect(questionStep(undefined, { account: true })).toBe("keep");
+        expect(questionStep(undefined, { press: true, who: "alice", now: 5_000, holdMs: 1_200 })).toBe("keep");
     });
 });
