@@ -75,6 +75,13 @@ struct HostOfATest : psibase::NativeFunctions
       begin();
       NativeFunctions::emitEvent(kind, place(event), size(event));
    }
+   // What the function returns: the size of the reply, which is the call's
+   // result (result_value)
+   std::uint32_t vault(std::span<const char> request)
+   {
+      begin();
+      return NativeFunctions::vault(place(request), size(request));
+   }
    // The answer of kvGetStorageUsage as a service reads it into a
    // destination of `room` bytes: what was written there, as many bytes as
    // the function says the answer has (at most the room).

@@ -355,8 +355,8 @@ pub enum Change {
 
 /// IN-PLUGIN (an app's own plugin code; no page reaches it): a signed
 /// update of the root to `root`, whatever block that is, with what it
-/// adopts and releases (`RootOrder` bytes). A page gets a root signed
-/// only through `page::tree_root`.
+/// adopts and releases (`RootOrder` bytes). A page is handed nothing
+/// signed: its calls are `page_files`.
 ///
 /// `shares`: who may read blocks the root names (`wire::live::shares_for`).
 /// What is said of a block this update ADOPTS goes in the order, so the
@@ -642,7 +642,7 @@ pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
     let mut secrets = if items.is_empty() {
         Vec::new()
     } else {
-        host::app_decap(mine.enc.to_vec(), items).await?
+        host::app_decap(host::AppKey::root(), mine.enc.to_vec(), items).await?
     }
     .into_iter();
     Ok(boxes
@@ -699,6 +699,7 @@ pub async fn tree_open(block: Vec<u8>) -> Result<Option<(Vec<HostFile>, Vec<wire
         .await?
         .map_err(|no| Error::new(format!("{no}")))?;
     let mut secrets = host::app_decap(
+        host::AppKey::root(),
         mine.enc.to_vec(),
         vec![DecapItem {
             eph: eph.to_vec(),
@@ -875,79 +876,6 @@ pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> 
     })
 }
 
-/// WHAT THE PERSON IS ASKED BY THE CLIENT (`host::ask`: drawn by the
-/// supervisor, the dock or the terminal, never by the page) before
-/// something a page could do harm with: content that stops being kept, a
-/// file made public at the person's cost. A page's calls are
-/// `page_files`; it is handed no signed body, no key and no list.
-pub mod page {
-    use super::*;
-
-    /// THE MOST A QUESTION'S TEXT IS, in plain characters, whoever draws
-    /// it: short enough to be read whole before the answer.
-    pub const QUESTION: usize = 240;
-
-    /// A path or a domain as a question names it: whole if short, its
-    /// beginning and its end otherwise (the end of a path is the file).
-    pub fn brief(text: &str, most: usize) -> String {
-        let all: Vec<char> = text.chars().collect();
-        if all.len() <= most {
-            return text.to_string();
-        }
-        let tail = most / 2;
-        let head = most - tail - 1;
-        all[..head]
-            .iter()
-            .chain(['…'].iter())
-            .chain(&all[all.len() - tail..])
-            .collect()
-    }
-
-    /// Each question, as the person reads it. Every one fits `QUESTION`
-    /// whatever the path, the domain and the host's name are.
-    pub fn replace_text(path: &str, domain: &str, with: &str) -> String {
-        format!("{} is kept at {} already. The file there will be replaced by {with}. This cannot be undone.", brief(path, 48), brief(domain, 40))
-    }
-
-    pub fn delete_text(path: &str, domain: &str) -> String {
-        format!(
-            "{} will no longer be kept at {}. This cannot be undone.",
-            brief(path, 48),
-            brief(domain, 40)
-        )
-    }
-
-    /// `files`: how many files the folder `path` has; `None`: `path` is one file.
-    pub fn public_text(
-        path: &str,
-        files: Option<usize>,
-        bytes: u64,
-        host: &str,
-        domain: &str,
-    ) -> String {
-        let what = match files {
-            None => format!("{} ({bytes} bytes)", brief(path, 36)),
-            Some(1) => format!("the file in {} ({bytes} bytes)", brief(path, 36)),
-            Some(files) => format!("the {files} files in {} ({bytes} bytes)", brief(path, 36)),
-        };
-        format!("Anyone, signed in or not, can then read {what} at {}. You pay {} for every read, for as long as it stays public.", brief(domain, 40), brief(host, 12))
-    }
-
-    pub(crate) async fn press(title: String, text: String, yes: &str) -> Result<()> {
-        if host::ask(host::Question {
-            title,
-            text,
-            choices: vec![yes.to_string(), "Cancel".to_string()],
-        })
-        .await?
-            != 0
-        {
-            return Err(Error::of(kind::DECLINED, "you did not approve it"));
-        }
-        Ok(())
-    }
-}
-
 /// THE ACCOUNT'S FILES AT A HOST, FOR THE FILES APP'S OWN PAGE: the page
 /// hands its plugin parts and names; the plugin's store (`files::Files`
 /// over `store::Outside`) seals, talks to the host and moves the root.
@@ -1084,15 +1012,9 @@ pub mod page_files {
             open.list().await
         }
         .await;
-        let kept = keep(&user, &domain, open, looked)?;
-        if kept.iter().any(|f| f.path == path) {
-            page::press(
-                format!("Replace at {}?", page::brief(&domain, 40)),
-                page::replace_text(&path, &domain, "this one"),
-                "Replace",
-            )
-            .await?;
-        }
+        // (A file at this path already is replaced: THE PAGE asked the person; the plugin asks its own page
+        // nothing.)
+        keep(&user, &domain, open, looked)?;
         let key = if sealed {
             Some(
                 super::seal_keys(1)
@@ -1250,12 +1172,6 @@ pub mod page_files {
     pub async fn remove(domain: String, path: String) -> Result<()> {
         own_page()?;
         let user = user()?;
-        page::press(
-            format!("Delete from {}?", page::brief(&domain, 40)),
-            page::delete_text(&path, &domain),
-            "Delete",
-        )
-        .await?;
         let mut open = take(&user, &domain).await?;
         let gone = open.remove(&path).await;
         keep(&user, &domain, open, gone)
@@ -1285,15 +1201,7 @@ pub mod page_files {
             open.list().await
         }
         .await;
-        let kept = keep(&user, &domain, open, looked)?;
-        if kept.iter().any(|f| f.path == file.path) {
-            page::press(
-                format!("Replace at {}?", page::brief(&domain, 40)),
-                page::replace_text(&file.path, &domain, "the copy"),
-                "Replace",
-            )
-            .await?;
-        }
+        keep(&user, &domain, open, looked)?;
         let mut open = take(&user, &domain).await?;
         let named = open
             .name(HostFile {
@@ -1310,7 +1218,7 @@ pub mod page_files {
     /// owner, 1 anyone, 2 anyone signed in at the host, 3 `readers`. The
     /// level is given to EVERY BLOCK the files name and written in the
     /// list, so a file changed later stays shared. The number of files.
-    /// Making public is asked of the person: they pay for every read.
+    /// Making public is asked of the person: they pay for the reads by people who are not signed in.
     pub async fn share(
         domain: String,
         path: String,
@@ -1334,17 +1242,6 @@ pub mod page_files {
             return Err(Error::new(format!(
                 "{path} is not in your files at {domain}"
             )));
-        }
-        if read == wire::read::PUBLIC {
-            let at = verified(&user, &domain)?;
-            let bytes: u64 = under.iter().map(|f| f.size).sum();
-            let files = (under.len() != 1 || under[0].path != path).then_some(under.len());
-            page::press(
-                format!("Make {} public?", page::brief(&path, 40)),
-                page::public_text(&path, files, bytes, &at.host, &domain),
-                "Make public",
-            )
-            .await?;
         }
         let mut open = take(&user, &domain).await?;
         let shared = open.share(&path, read, &readers).await;

@@ -534,5 +534,13 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual((state['enrolled'], state['armed'], state['authorized']), (False, False, True))
         self.assertEqual(Admin(c).get('/config').status_code, 200)
 
+    @testutil.psinode_test
+    def test_native_admin_is_only_x_admin(self, cluster):
+        # /native/admin is answered at x-admin's host only: at any other
+        # host's address it is not there.
+        (a,) = cluster.complete(*testutil.generate_names(1))
+        with a.get('/native/admin/config', service='foo') as reply:
+            self.assertEqual(reply.status_code, 404)
+
 if __name__ == '__main__':
     testutil.main()

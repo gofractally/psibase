@@ -30,11 +30,10 @@ export const startAmount = (request: Pick<GrantRequest, "bytes">): { amount: str
 /** The bytes the person gives, or why what is typed is not an amount. */
 export const chosen = quotaOf;
 
-/** The question. */
+/** The question, as a grant: who wants what. (The window it is shown in says who asks; it is said here too, for the page by itself.) */
 export const asksWords = (request: Pick<GrantRequest, "app">): Words => [
-    "May ",
     { account: request.app },
-    " keep files for you?",
+    " wants to keep files in your files.",
 ];
 
 /** What saying yes means. */

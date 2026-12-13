@@ -94,7 +94,7 @@ fn node(asked: wire::Enveloped) -> wire::EnvelopedAnswer {
             ("POST", "/challenge") => {
                 let c: wire::Challenge = psio::from_pssz(&asked.body).unwrap();
                 let signed = wire::ChallengeSigned { account: "hosta".into(), domain: c.domain, time_ms: NOW, nonce: c.nonce, host_nonce: vec![9; 16] };
-                let signature = wire::host_sign(&HOST_SECRET, &wire::challenge_digest(&signed)).unwrap();
+                let signature = wire::played::host_sign(&HOST_SECRET, &wire::challenge_digest(&signed)).unwrap();
                 says(200, "", psio::to_pssz(&wire::ChallengeAnswer { signed, signature }))
             }
             ("POST", "/session") => {
@@ -131,7 +131,7 @@ fn node(asked: wire::Enveloped) -> wire::EnvelopedAnswer {
                     charged: user().into(),
                     expires_ms: NOW + wire::SWARM_PASS_MS,
                 };
-                let signature = wire::host_sign(&HOST_SECRET, &wire::swarm_pass_digest(&pass)).unwrap();
+                let signature = wire::played::host_sign(&HOST_SECRET, &wire::swarm_pass_digest(&pass)).unwrap();
                 says(200, "", psio::to_pssz(&wire::SignedSwarmPass { pass, signature }))
             }
             _ => says(404, "", Vec::new()),
@@ -164,9 +164,9 @@ fn call_from(from: &str, origin: &str, method: &str, body: Vec<u8>) -> Result<Ve
                 ("hosts", "host") => {
                     let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
                     psio::to_pssz(&match account.as_str() {
-                        "hosta" => Some(Row { account: "hosta".into(), domains: vec![DOMAIN.into()], key: wire::host_public(&HOST_SECRET).unwrap().to_vec(), ..Row::default() }),
-                        "hostb" => Some(Row { account: "hostb".into(), domains: vec![DOMAIN.into()], key: wire::host_public(&[0xB2; 32]).unwrap().to_vec(), ..Row::default() }),
-                        "nodomain" => Some(Row { account: "nodomain".into(), key: wire::host_public(&[0xB3; 32]).unwrap().to_vec(), ..Row::default() }),
+                        "hosta" => Some(Row { account: "hosta".into(), domains: vec![DOMAIN.into()], key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(), ..Row::default() }),
+                        "hostb" => Some(Row { account: "hostb".into(), domains: vec![DOMAIN.into()], key: wire::played::host_public(&[0xB2; 32]).unwrap().to_vec(), ..Row::default() }),
+                        "nodomain" => Some(Row { account: "nodomain".into(), key: wire::played::host_public(&[0xB3; 32]).unwrap().to_vec(), ..Row::default() }),
                         _ => None,
                     })
                 }
@@ -404,7 +404,7 @@ fn a_swarm_pass_is_asked_for_the_open_videos_manifest_and_handed_on_whole() {
     let text = pass(7).unwrap();
     assert_eq!(NODE.with(|node| node.borrow().passes.clone()), vec![f.manifest_id.clone()]);
     // What the tracker will make of it: the host's pass for alice and this video, on this network.
-    let key = wire::host_public(&HOST_SECRET).unwrap().to_vec();
+    let key = wire::played::host_public(&HOST_SECRET).unwrap().to_vec();
     let opened = wire::swarm_pass_open(&text, NOW, &CHAIN, |host| (host == "hosta").then(|| key.clone())).unwrap();
     assert_eq!((opened.account.as_str(), opened.manifest), ("alice", f.manifest_id));
     // Each ask is a new pass.

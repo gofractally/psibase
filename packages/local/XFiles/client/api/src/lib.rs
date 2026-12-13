@@ -216,13 +216,13 @@ macro_rules! hosts_interface {
             fn put_abort(upload: u64);
             /// The plain bytes of one part of a file, checked.
             fn get_part(domain: String, path: String, index: u32) -> Vec<u8>;
-            /// The file is no longer kept (the person is asked by the client).
+            /// The file is no longer kept. THE PAGE confirms with the person first: the plugin asks nothing.
             fn remove(domain: String, path: String);
             /// A COPY BY PIN: names under `file.path` an unsealed file whose blocks the host holds already
             /// and this account may read there. No byte is sent. `not-stored` where it may not.
             fn copy(domain: String, file: $crate::HostFile) -> $crate::Put;
             /// WHO MAY READ the file `path`, or every file in the folder `path`: 0 the owner alone, 1 anyone
-            /// (the person is asked: they pay for the reads), 2 anyone signed in at the host, 3 `readers`.
+            /// (the person pays for the reads with no session: the page confirms first), 2 anyone signed in at the host, 3 `readers`.
             /// Every block the files name is given the level. The number of files.
             fn share(domain: String, path: String, read: u8, readers: Vec<String>) -> u32;
             }

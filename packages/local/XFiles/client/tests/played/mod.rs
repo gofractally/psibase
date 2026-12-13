@@ -228,7 +228,8 @@ impl Transport for Wire {
                         host_nonce: vec![9; 16],
                     };
                     let signature =
-                        wire::host_sign(&HOST_SECRET, &wire::challenge_digest(&signed)).unwrap();
+                        wire::played::host_sign(&HOST_SECRET, &wire::challenge_digest(&signed))
+                            .unwrap();
                     says(
                         200,
                         psio::to_pssz(&wire::ChallengeAnswer { signed, signature }),
@@ -370,7 +371,7 @@ impl Transport for Wire {
                                 node.blocks.remove(&raw(digest));
                             }
                             let host_bytes = used(&node);
-                            let host_signature = wire::host_sign(
+                            let host_signature = wire::played::host_sign(
                                 &HOST_SECRET,
                                 &wire::ack_digest(
                                     &update.root,
@@ -543,7 +544,7 @@ pub fn serve(request: u64, reply: impl Fn(u64, Vec<u8>)) -> Envelope {
                     ("hosts", "host") => psio::to_pssz(&Some(Row {
                         account: "hosta".into(),
                         domains: vec![DOMAIN.into()],
-                        key: wire::host_public(&HOST_SECRET).unwrap().to_vec(),
+                        key: wire::played::host_public(&HOST_SECRET).unwrap().to_vec(),
                         ..Row::default()
                     })),
                     ("key-roots", "roots_of") => {

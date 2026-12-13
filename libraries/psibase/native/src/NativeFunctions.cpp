@@ -16,6 +16,7 @@
 #include <psibase/indexRequests.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
+#include <psibase/vault.hpp>
 #include <psio/to_hex.hpp>
 
 #include <sys/stat.h>
@@ -2479,6 +2480,47 @@ namespace psibase
       system.uiEvents->subscribe(std::move(sink),
                                  psio::from_pssz<UiSubscription>(psio::trusted{subscription}));
       return 0;
+   }
+
+   uint32_t NativeFunctions::vault(std::uint32_t requestPtr, std::uint32_t len)
+   {
+      HOST_ENTERS(vault);
+      // Who may not ask at all, before the bytes are looked at: the order
+      // of the Rust node (native_functions.rs, `vault`)
+      check(isSubjectiveContext(*this), Cause::refused,
+            "The vault is only available during subjective execution");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to ask the node's vault");
+      const std::span<const char> request = bytesAt(requestPtr, len);
+      // This node has no vault yet. It answers as the Rust node's vault
+      // answers a service before one is made (psinode-vault: `handle_packed`,
+      // and `NodeVault::handle` in the state "none"). Nothing is written and
+      // no run is aborted.
+      VaultReply reply;
+      // Bytes that are no request are told that. (The checked read is the
+      // one `psio::from_pssz` of the Rust node is: members that a newer
+      // request appends are accepted.)
+      if (!psio::validate_pssz<VaultRequest>(request).ok())
+         reply.error = std::string(vaultNotARequest);
+      else
+      {
+         const std::string_view method = psio::pssz_view<VaultRequest>(request).method();
+         const bool             needsTheVault =
+             std::ranges::find(vaultKeyMethods, method) != std::end(vaultKeyMethods);
+         if (method == vaultUnlocked)
+         {
+            // It is not unlocked: the flag is false, and nothing else is said
+         }
+         else if (needsTheVault || code.codeNum == AccountNumber{"x-admin"})
+            // What needs the vault. And whatever else x-admin asks: its own
+            // methods make a vault and open it, which this node cannot do
+            // yet (there the Rust node answers otherwise)
+            reply.error = std::string(vaultNoVault);
+         else
+            // Not a service's to ask; said before the vault is looked for
+            reply.error = std::string(method) + std::string(vaultNotAServicesMethod);
+      }
+      return setResult(*this, psio::to_pssz(reply));
    }
 
    std::int64_t NativeFunctions::readFile(std::uint32_t pathPtr,

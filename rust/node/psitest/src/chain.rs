@@ -402,6 +402,9 @@ fn empty_trace() -> TransactionTrace {
 }
 
 /// `test_chain`
+/// The unlock secret of every test chain's vault. Not a secret.
+pub const TEST_VAULT_SECRET: [u8; 32] = *b"psitest vault unlock secret v1.\0";
+
 pub struct TestChain {
     pub db: SharedDatabase,
     pub writer: WriterPtr,
@@ -421,6 +424,46 @@ pub struct TestChain {
 }
 
 impl TestChain {
+    /// `testerVault`: the chain's vault (`psinode/VAULT.md`, section 9).
+    /// A new chain has none, as a node that nobody signed in to. Mode 1
+    /// makes it (the first time) and unlocks it with the fixed test
+    /// secret, so that a service that keeps its keys in the node's vault
+    /// can be tested; nobody signed in, and the vault says `development`.
+    /// Mode 2 locks it.
+    pub fn set_vault(&self, mode: u32) -> Result<()> {
+        let vault = self.sys.vault.borrow();
+        let Some(vault) = &*vault else {
+            return Err(Error::msg("this chain has no vault to ask"));
+        };
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        match mode {
+            1 => vault
+                .unlock_for_development(&TEST_VAULT_SECRET)
+                .map(|_| ())
+                .map_err(|e| Error::msg(format!("the test vault: {e}"))),
+            2 => {
+                vault.lock();
+                Ok(())
+            }
+            other => Err(Error::msg(format!(
+                "testerVault: {other} is not a mode (1 unlocks, 2 locks)"
+            ))),
+        }
+    }
+
+    /// `testerVaultSecret`: a typed secret of the chain's vault (what an
+    /// admin sets on a node with a passkey touch), for the service that
+    /// owns `label` to read. The vault is one this test unlocked.
+    pub fn set_vault_secret(&self, label: &str, value: &[u8]) -> Result<()> {
+        let vault = self.sys.vault.borrow();
+        let Some(vault) = &*vault else {
+            return Err(Error::msg("this chain has no vault to ask"));
+        };
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        let set = vault.set_secret_for_development(label, value);
+        set.map_err(|e| Error::msg(format!("testerVaultSecret: {e}")))
+    }
+
     fn with_database(shared: &Shared, db: SharedDatabase) -> Result<TestChain> {
         let writer = db.create_writer();
         let sockets = Sockets::new(db.clone())?;

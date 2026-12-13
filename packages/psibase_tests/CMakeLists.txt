@@ -62,6 +62,7 @@ function(add suffix)
     service(WSEcho "${suffix}" src/WSEcho.cpp)
     service(UiEmitter "${suffix}" src/UiEmitter.cpp)
     service(XDelay "${suffix}" src/XDelay.cpp)
+    service(XVaultAsk "${suffix}" src/XVaultAsk.cpp)
     service(ServerId "${suffix}" src/ServerId.cpp)
 endfunction(add)
 

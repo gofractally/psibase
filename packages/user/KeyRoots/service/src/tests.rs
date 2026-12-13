@@ -7,12 +7,12 @@ use crate::*;
 use psibase::*;
 use psibase_app_keys::{root_private, KIND_ENC, KIND_SIG};
 
-const KEY_ROOTS: AccountNumber = account!("key-roots");
+pub(crate) const KEY_ROOTS: AccountNumber = account!("key-roots");
 
-type Outcome = Result<(), psibase::Error>;
+pub(crate) type Outcome = Result<(), psibase::Error>;
 
 /// Why a call was refused; empty if it was not.
-fn why<T>(result: Result<T, anyhow::Error>) -> String {
+pub(crate) fn why<T>(result: Result<T, anyhow::Error>) -> String {
     result
         .err()
         .map(|error| error.to_string())
@@ -74,7 +74,7 @@ fn history(chain: &Chain) -> Vec<History> {
         .collect()
 }
 
-fn people(chain: &Chain) -> Result<[AccountNumber; 3], psibase::Error> {
+pub(crate) fn people(chain: &Chain) -> Result<[AccountNumber; 3], psibase::Error> {
     let all = [account!("alice"), account!("bob"), account!("carol")];
     for account in all {
         chain.new_account(account)?;
@@ -128,7 +128,7 @@ fn door(
 }
 
 /// A query as `user` (nobody, for `None`): the whole reply, as the JSON of a GraphQL response.
-fn ask_through(
+pub(crate) fn ask_through(
     chain: &Chain,
     user: Option<AccountNumber>,
     via: bool,
@@ -149,13 +149,13 @@ fn ask_through(
     serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"))
 }
 
-fn answer(chain: &Chain, user: AccountNumber, query: &str) -> serde_json::Value {
+pub(crate) fn answer(chain: &Chain, user: AccountNumber, query: &str) -> serde_json::Value {
     let reply = ask_through(chain, Some(user), false, query);
     assert!(reply.get("errors").is_none(), "{query}: {reply}");
     reply["data"].clone()
 }
 
-fn refusal(reply: &serde_json::Value) -> String {
+pub(crate) fn refusal(reply: &serde_json::Value) -> String {
     reply["errors"][0]["message"]
         .as_str()
         .unwrap_or_default()
@@ -165,14 +165,14 @@ fn refusal(reply: &serde_json::Value) -> String {
 const FIELDS: &str =
     "account state roots { account version suite encRoot sigRoot setAt replacedAt }";
 
-fn unhex(text: &str) -> Vec<u8> {
+pub(crate) fn unhex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
         .collect()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     psio::hex::to_hex_lower(bytes)
 }
 

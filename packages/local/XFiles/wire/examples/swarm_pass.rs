@@ -13,7 +13,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let secret = args.get(1).and_then(|hex| wire::from_hex(hex)).filter(|secret| secret.len() == 32).expect("a secret: 64 hex characters");
     match (args[0].as_str(), args.len()) {
-        ("public", 2) => println!("{}", wire::hex(&wire::host_public(&secret).expect("a secp256k1 secret"))),
+        ("public", 2) => println!("{}", wire::hex(&wire::played::host_public(&secret).expect("a P-256 secret"))),
         ("pass", 8) => {
             let pass = wire::SwarmPass {
                 chain: wire::from_hex(&args[7]).expect("a chain id in hex"),
@@ -24,7 +24,7 @@ fn main() {
                 charged: args[4].clone(),
                 expires_ms: args[5].parse().expect("expires_ms"),
             };
-            let signature = wire::host_sign(&secret, &wire::swarm_pass_digest(&pass)).expect("a signature");
+            let signature = wire::played::host_sign(&secret, &wire::swarm_pass_digest(&pass)).expect("a signature");
             println!("{}", wire::swarm_pass_text(&wire::SignedSwarmPass { pass, signature }));
         }
         _ => panic!("usage: swarm_pass public <secret hex> | pass <secret hex> <host> <manifest hex> <account> <expires_ms> <id hex> <chain id hex>"),

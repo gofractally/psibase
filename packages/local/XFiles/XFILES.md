@@ -53,8 +53,7 @@ nothing is sent to it.
 ## The version, and how this surface grows without replacing an install
 
 **Every door a host and a client use is under `/v1/`** (`xfiles_wire::PATH`).
-The doors of the node's owner (`/config`, `/unlock`, `/lock`, `/grace`,
-`/relay-usage`) have no
+The doors of the node's owner (`/config`, `/grace`, `/relay-usage`) have no
 version: they are between an operator and their own node.
 
 Why the path and not a header: a later version is then served **beside**
@@ -157,6 +156,7 @@ sessions open in one app; one more ends the oldest.
 | `unknown-feature` (400) | the request uses something of a later version (`?t=` at the read door) | (a client that sent it falls back) |
 | `too-often` (429) | relay credentials asked for more than 30 times in an hour | (nothing: the last ones are still good) |
 | `no-relay` (404) | `GET /ice` at a host that runs no relay | (nothing: a host without a relay is a host) |
+| `no-relay-secret` (503) | `GET /ice` at a host that names a relay, whose node's vault is open and holds no secret for it (`x-files.relay`, typed in by an administrator). Not `locked`: unlocking changes nothing | "This host has no relay set up." |
 
 `/challenge`, `/session` and `POST /root` answer so. `/ping` always answers;
 `/whoami` then names its account with no domains and `block` 0 (it proves nothing by itself: the challenge does); the doors
@@ -200,9 +200,9 @@ asks for the blocks its range falls in and opens those).
 Every block an account keeps here has a read permission, one of three
 (`xfiles_wire::read`; the numbers are stored and sent and do not change):
 
-| level | who reads | who pays for a read by somebody else |
+| level | who reads | who pays for a read by somebody other than the owner |
 |---|---|---|
-| 1 `PUBLIC` | anyone, with no sign-in | **the owner** (`public_out`), whether the reader is signed in or not. Marking a file public is accepting that charge. |
+| 1 `PUBLIC` | anyone, with no sign-in | a reader who is signed in: **the reader** (`bytes_out`), as at every level. A read with no session: **the owner** (`public_out`). Marking a file public is accepting the charge for the readers who are not signed in. |
 | 2 `SIGNED_IN` | anyone signed in at this host, in any app | the reader (`bytes_out`) |
 | 3 `LIST` | the owner, and the accounts on the file's list, signed in **in the file's app** | the reader (`bytes_out`) |
 
@@ -280,12 +280,24 @@ one's order is refused (409) and is signed again. Clocks kept by the
 network differ by well under a second, so it is rare; a counter the host
 hands out would end it and is not built.
 
-*That the reader pays at levels 2 and 3 is our reading of the rule ("there
-is a user, so the user is billed"). It is decided in one line,
-`xfiles_wire::read::reader_pays`.*
+**Who pays is decided by the level AND whether the request carries a
+session, in one place, `xfiles_wire::read::pays(level, session)`** (the
+owner's rule: "there is one logged in user who pays for everything while
+logged in"; an account that answers a request with no user pays for it
+itself). A reader who has used up its own allowance is refused a public
+file like any other read (429 `over-allowance`); the charge does NOT fall
+to the owner instead, or a reader would move its bill by overdrawing. What
+this does not and cannot stop: the same person asking again with no
+session, which is the read the owner accepted when making the file public.
+A page that is signed in sends its session and so pays for itself.
+*Before 2026-12-13 the level alone decided and the owner paid for every
+read of a public file, signed in or not; no reason for that was found in
+the code or the design other than the first reading of "public: the owner
+pays".*
 
 **A page that lets a person mark a file public says, at that moment:
-"Anyone can read this, and you pay for their reads."**
+"Anyone can read this, and you pay for the reads by people who are not
+signed in."**
 
 They are read at
 
@@ -316,8 +328,10 @@ nothing.
   signed in and not allowed → 404 `not-listed`. A file that is not there is
   answered exactly as one the reader may not read, so this door tells
   nobody what an account keeps. The owner of a public file has nothing
-  left → 429 `over-allowance`, for every reader: that is the owner's
-  exposure and the owner's to mend.
+  left → 429 `over-allowance`, for every reader with no session: that is
+  the owner's exposure and the owner's to mend. (A signed-in reader's
+  read is its own and goes on; a signed-in reader with nothing left of
+  its own is refused the same, at any level.)
 
 **The read level and sealing are two separate things, and a page states
 them separately.** The level says who the host answers; sealed or not says
@@ -369,7 +383,7 @@ publishes ids where it wants them found.
 
 For each (account, app) and calendar month (UTC): `bytes_in` (what it
 stored), `bytes_out` (what it read: its own files, and others' at levels 2
-and 3), `public_out` (what anybody else read of its public files),
+and 3), `public_out` (what was read of its public files with no session),
 `relay_bytes`, `requests`, and storage as byte-milliseconds. The month's
 `charge` is those at the host's prices on chain (`charge_of`, below).
 
@@ -500,7 +514,7 @@ claim an update was taken that was not. This pair is the hook for receipts
 ### Who can configure a host
 
 **Whoever can open the node's own UNIX socket, and nobody else.** The
-operator's doors (`/config`, `/unlock`, `/lock`, `/grace`, `/relay-usage`)
+operator's doors (`/config`, `/grace`, `/relay-usage`)
 are answered only for a request that arrived on that socket: the service
 reads the socket's own row and refuses anything that came over TCP, whatever
 it carries. Loopback is not the operator, nor is an admin sign-in, an admin
@@ -514,60 +528,137 @@ No page is answered at these doors: a request that names an `Origin` is
 refused, a page's `OPTIONS` is refused, no answer carries an
 `Access-Control-` header, and what is posted must be `application/json`.
 
-Whoever configures it cannot read the host's key (no door returns a
-secret), and naming another account gains nothing without that account's
-`setKey` on chain; it can stop the host from being verified.
+Whoever configures it cannot read the host's key and cannot give it one
+(no door returns a secret and none takes one: the key is the node's
+vault's, below), and naming another account gains nothing without that
+account's `setKey` on chain; it can stop the host from being verified.
 
-### The host's key belongs to the node's vault, not to this service
+### The host's key is the node's vault's, and of nothing else
 
 **The owner's rule:** every node-local service uses the node's vault, which
 the administrator's passkey unlocks; a service that gets a private key from
-anywhere else is doing it wrong. So `x-files` holds no private key and no raw
-secret. Everything it does with one goes through five functions and nothing
-else (`service::vault` in `service/src/lib.rs`):
+anywhere else is doing it wrong. So `x-files` holds no private key and no
+raw secret, makes none, and has no door and no row for one. The vault is
+the node's (`rust/node/psinode/VAULT.md`), asked through the host function
+`vault` (`doc/consensus/host-api.md`, section 17): a packed request in, a
+packed reply out; the node puts `x-files.` before every name, so a service
+reaches only its own. Everything the host does with a key goes through
+five functions (`service::vault`, over `xfiles_wire::vault`) and nothing
+else:
 
-| function | label | used for |
-|---|---|---|
-| `locked()` | | whether the vault is open: a locked host answers what needs no secret and refuses the rest |
-| `public_key(label)` | `x-files.host` | the key the host publishes on chain (`hosts.setKey`) and shows at `/whoami` |
-| `sign(label, statement)` | `x-files.host` | secp256k1, r‖s with low s, over one of THREE kinds of statement and nothing else: the answer to a challenge (`ChallengeSigned`), the counter-signature of a root update (`RootAck`), a month's statement (`Statement`). Each has its own tag in what is hashed |
-| `mac(label, bytes)` | `x-files.nonce` | HMAC-SHA256: the tag in the host's nonce (so a challenge costs no row) |
-| `mac_sha1(label, bytes)` | `x-files.relay` | HMAC-SHA1 of a relay user name: the relay credential (the relay scheme's own hash). The one secret that cannot only be derived, since the relay is configured with the same one |
+| function | the vault's name | what the vault is asked | used for |
+|---|---|---|---|
+| `locked()` | | `unlocked` | whether the vault is open |
+| `signer(label)`, `public_key(label)` | `x-files.host` | `epoch`, then `spki` of THAT epoch (and of the next, while one is prepared) | the key the host publishes on chain (`hosts.setKey`) and shows at `/whoami`: P-256, the 33 bytes of the compressed point. The vault makes it at the first use |
+| `sign(label, statement)` | `x-files.host` | `epoch`, `spki`, then `sign` of a 32-byte digest BY THAT EPOCH | r‖s with low s, over one of THREE kinds of statement and nothing else: the answer to a challenge (`ChallengeSigned`), the counter-signature of a root update (`RootAck`), a month's statement (`Statement`). Each has its own tag in what is hashed |
+| `mac(label, bytes)` | `x-files.nonce` | `mac` (HMAC-SHA256 under a key the vault derives; nothing is stored) | the tag in the host's nonce (so a challenge costs no row) |
+| `mac_sha1(label, bytes)` | `x-files.relay` | `secret` (a text an administrator typed in) | HMAC-SHA1 of a relay user name, computed here: the relay credential, the relay scheme's own hash, which the vault does not compute. The one secret the service is handed, because the relay is configured with the same one |
 
-**The node has no vault yet.** Behind those five functions today is a
-STAND-IN, marked as such in the code: a row in the node's *session* database
-(memory only; gone when the node exits, never on its disk), which the
-operator fills at `POST /unlock {"secret": "<32 bytes, hex>", "relay_secret":
-"<the relay's shared secret>" (if it runs one)}` → `{key, locked: false}` and
-empties at `POST /lock`. It is not a second way kept beside the vault: **the
-day the node's vault offers `sign`, `mac`, `public_key` and `locked` to a
-local service, the stand-in, its row (`Held`) and the doors `/unlock` and
-`/lock` are deleted, and the five functions call the vault.** Nothing else of
-this service or of what crosses to a client changes. No scheme for where the
-32 bytes are kept between starts is made here: that is the vault's.
+**Until 2026-12-13 there was a stand-in** (the node had no vault): a row in
+the node's memory which the operator filled at `POST /unlock` with 32 bytes
+and emptied at `POST /lock`, and a secp256k1 key made from them. The
+stand-in, its row and both doors are deleted. Nothing takes their place:
+a host is unlocked by unlocking its node, and its key is the one the
+node's vault made. A host registered before that publishes its new key
+(`hosts.setKey`); the old one verifies nothing.
+**An x-files database of before that is not carried over**: the row went,
+two tables took other numbers and the configuration row lost its key
+field. A host of before installs anew (its accounts' blocks are stored
+again by their clients; nothing but scratch hosts existed).
 
-What holds with the stand-in and will hold with the vault:
+**A rotation is the vault's, in two steps of an administrator** (`prepare`,
+`activate`), and the host follows it without being told:
+- every signature asks the epoch first and is made by the key of that
+  epoch, by name. If the administrator activates the next key between the
+  two questions, the vault refuses the old epoch and NOTHING IS SIGNED (the
+  request is answered 503 and asked again); a signature is never made by
+  another key than the one the same request read;
+- `GET /config` shows `key` (the key that signs now), `epoch`, `next_key`
+  (while one is prepared: the key to publish next) and `published`:
+  whether the key ON CHAIN for the host's account is the key that signs.
+  Not the prepared one, and not "some key of this vault". A host for which
+  it is false can be verified by nobody, and its operator sees it there;
+- the order for an operator: prepare; activate; publish the new key
+  (`hosts.setKey`). Between the last two the host answers and no client
+  believes it (clients verify against the chain). Publishing first has the
+  same gap on the other side. There is no time at which both keys verify:
+  one key per host (`host-keys` is not built).
 
-- A copy of the node's data directory holds the host's **public** key and
-  nothing that signs.
-- **After every start the node is locked** until it is unlocked. A locked
-  node answers `/ping`, `/whoami`, and for sessions already open the reads
-  and writes of blocks; it refuses what needs a secret (`/challenge`,
-  `/session`, `POST /root`, `/statement`, `/ice`) with 503 and
-  `X-Files-State: locked`. So no new session opens and no root moves until it
-  is unlocked.
+**What a locked vault, or none, means at each door.** Never a crash and
+never a key of the service's own: the vault's reply says why (`"the node's
+vault is locked"`, `"the node has no vault yet"`), and the host answers
+its own caller in words.
+
+| door | with no vault, or a locked one |
+|---|---|
+| `GET /ping` | answered |
+| `GET /whoami` | answered, with `key` EMPTY: such a host proves nothing |
+| `POST /challenge`, `POST /session` | 503, `X-Files-State: locked`, `Retry-After`: no new session opens |
+| `POST /root` | 503 `locked`: no root moves (the counter-signature is the host's) |
+| `GET /statement` | 503 `locked` |
+| `GET /ice` | 503 `locked`. (With the vault OPEN and no `x-files.relay` in it: 503 `no-relay-secret`, a word of its own) |
+| blocks, reads, `/stats`, `/account`, permissions, for a session already open | answered: they need no key |
+| `GET /config`, the operator's | answered: `locked: true`, `vault` the vault's own words, `key` empty, `published: false` |
+
+- A copy of the node's data directory holds nothing of the host's that
+  signs but the vault's own file, which opens only with an administrator's
+  passkey.
+- **After every start the node is locked** until an administrator signs in
+  (or, on a developer's own node, the development secret is in its
+  environment).
 - **RULED, NOT YET IN THE NODE (psinode-rs first, the C++ node after):
   every node needs a key and does nothing until it has it.** A node with no
   vault, or a locked one, will answer ONLY x-admin's host. From that commit
   on `x-files.<domain>` is UNREACHABLE on a locked node: none of the doors of
-  the point above answers, `/ping` and the reads of open sessions included,
+  the table above answers, `/ping` and the reads of open sessions included,
   and a client sees a refused request, not `X-Files-State: locked`. A client
   must take "no answer from this host" as "try later", never as "the files
-  are gone". When the node does this, the point above is rewritten to it.
-- The node remembers the public half of the key it was first given and
-  afterwards refuses another (403), unless the operator says the host
-  changes its key (`"replace": true`; the operator then publishes the new
-  key on chain with `hosts.setKey`).
+  are gone". When the node does this, the table above is rewritten to it.
+
+**How this is tested.**
+- `xfiles_wire::vault` against a PLAYED vault that keeps the documented
+  contract (`wire/src/tests.rs`), each shown failing against the fault it
+  names: a locked or absent vault taken for an open one; a reply's error
+  not read; the epoch ignored when signing (after a rotation the signature
+  is then another key's than the one shown); the epoch ignored when the
+  next key is read; a rotation not published shown as published. The
+  request and the reply are held to the two byte strings both nodes fix,
+  and a public key to one read from a real node's vault.
+- In psitest (`service/src/tests.rs`), whose test chain has NO vault until
+  the test asks (`Chain::unlock_vault`, `lock_vault`, `set_vault_secret`;
+  psitest-rs only): one test walks the three states at the doors (none,
+  unlocked, locked, unlocked again with the same key; a key on chain that
+  is not the vault's is not "published"), one the relay credential (no
+  secret in the vault, a secret under another label, the secret set, the
+  vault locked, the secret changed, the secret removed; no secret answers
+  `no-relay-secret` and a locked vault `locked`, never the same), and every other
+  chain test opens its sessions with the key of the test vault, read from
+  `GET /config`. The key is new with every chain: no test expects a fixed
+  one. Each of the two shown failing against: "locked" always answered
+  false; a key published whenever some key is on chain; a credential made
+  with no secret; with another label's secret; with the vault locked; a
+  door showing a key that is not the vault's. A source test holds the
+  service to naming no key-making function anywhere and asking the vault
+  only inside `service::vault`.
+- PSITEST, 2026-12-13, A FAULT OF ITS OWN (reported; not worked around
+  here): run in ONE process, a later test's new chain can be answered by
+  an earlier chain's vault, still open, so a test that expects "no vault
+  yet" on a new chain fails by the order of the tests. EACH TEST PASSES IN
+  A PROCESS OF ITS OWN (all eleven, run so); the whole set in one process
+  does not until psitest forgets a closed chain's vault.
+- ON A REAL NODE (psinode-rs of bytemaster/head b61362a3b4, a new chain,
+  2026-12-13): the host's key was the one the node's vault made (`GET
+  /config`: epoch 0, published after `setKey`), and the live walks and the
+  walk from a browser passed with it. The node restarted WITHOUT its
+  development secret: `/ping` answered, `/whoami` with an empty key,
+  `/config` said `locked: true`, `"the node's vault is locked"`, and a real
+  client opening a session was told `locked` in words (503); the node's
+  log had no error. Restarted with the secret: the same key, still
+  published.
+- NOT WALKED ANYWHERE: a rotation on a real vault (prepare and activate
+  need a passkey touch; only the played vault rotates), and a relay
+  credential on a real node (a typed secret needs a touch too).
+- x-files runs on the Rust node only: the C++ node has no vault.
 
 ### The node's owner
 
@@ -576,14 +667,16 @@ and app; 1 GiB if never set>, "relay": ["stun:…", "turn:…", "turns:…"], "w
 root update adopted is kept; a day if never set; an hour or more>,
 "test_window": <true: a host for tests, any window, said as `test-window`>}`
 (all but `account` optional; `"relay": []` ends the relay) → `{account, key,
-quota, relay, locked, window_ms, test_window, disk: {files, bytes}, billed:
-{blocks, bytes}}`; `GET /config` the same. `disk` is what the node holds
+epoch, next_key, published, quota, relay, locked, vault, window_ms,
+test_window, disk: {files, bytes}, billed: {blocks, bytes}}`; `GET /config`
+the same. `disk` is what the node holds
 (distinct files, after dedup), `billed` what accounts are charged for (a
 block two accounts keep is one file and two billed blocks); both count from
-the install. `key` is the public key, as
-last unlocked. (What an account may use before paying is not set here: it is
-`credit_limit` in the host's listing.) The relay's secret is given with the
-host's key at `/unlock`; no door answers either.
+the install. `key`, `epoch`, `next_key`, `published` and `vault` are the
+node's vault's word, above. (What an account may use before paying is not
+set here: it is `credit_limit` in the host's listing.) The relay's secret
+is typed into the node's vault by an administrator (`x-files.relay`); no
+door of this service takes or answers it.
 
 `/grace` (the same door-keeper): what single accounts may run up, where
 that is not the host's `credit_limit`. `GET` → `{default, accounts: [{account,
@@ -650,49 +743,42 @@ by an interface that exists in that test only. With them went the
 "120 keys in ten minutes" question: a page is handed no content key any
 more.
 
-The questions are `host::ask`: drawn by the client (the supervisor, the
-dock, the terminal), never by the page, with the plugin's words: before
-a file is replaced or removed, and before one is made public.
-
-**IN A BROWSER NOBODY CAN BE ASKED YET.** The supervisor's host answers
-`host::ask` "declined: this client cannot ask that question yet". So
-from the Files page today a file can be stored, read, copied by pin and
-shared with named accounts or with anybody signed in, and it CANNOT be
-replaced, removed or made public: each is declined and nothing changes
-at the host (shown, below).
-
-RULED (the owner, 2026-12-13), NOT BUILT: **a permission prompt is a
-modal Home draws over the app in front, and its body is the asking
-app's own permission dialog.** Home's title bar says who asks; the body
-is a new frame at the fixed address `https://<app>.<root>/ask.html`,
-ALWAYS (also when the app's own page made the call). For Files:
-replacing, removing and making public are confirmed in Files' own
-`ask.html` (what is replaced, removed or made public, in words; "@A
-wants to …" when another app's page called; two buttons; closing the
-modal is a no). An app with no `ask.html` cannot ask: its plugin is
-declined. The supervisor hands the question to that frame alone and
-takes the answer from it alone; `ask.html` is to be framed by Home
-only. The message shapes are the supervisor's and are not settled:
-nothing of it is built here but the page's mock. WHAT THIS LEAVES of
-the paragraph below: the question is drawn by Files' OWN code, in a
-frame the Files page did not make and cannot reach into from another
-origin's page; whether a Files page that runs hostile code (same
-origin) can reach the dialog's frame is the supervisor's and Home's to
-close (a frame Home makes is not the page's child), and is TO BE SHOWN
-when it is built.
+THE PLUGIN ASKS ITS OWN PAGE NOTHING (`doc/src/specifications/
+app-architecture/client-plugins.md`, "Asking the user": "The user's own
+app acting on its own service asks nothing"; the owner, 2026-12-13: "you
+never have to ask your own app to do something when you are in it").
+Before, replacing, removing and making public were each a `host::ask`
+of the plugin's; a browser's client declines that call, so none of the
+three could be done from a browser. They are gone.
+- **The Files PAGE confirms** replacing (a file put or copied where one
+  is kept), deleting and making public, in its own UI, with the file
+  named, before it calls the plugin: `Ipfs/ui/src/lib/host-files.ts`
+  (the only place in the page that has those calls; each is made after
+  `confirm` answered `true`) and `components/confirm-sheet.tsx`. Its
+  test presses the real sheet over a plugin that records its calls, and
+  was shown failing against: the confirm skipped; the call made before
+  the answer; closing the sheet taken as yes; a folder made public
+  unasked.
+- **A request from ANOTHER app is shown by the app that owns the data,
+  in its own view** (`host::present`, then the owner's `approve.html`
+  in the dock), as Files does for an app's folder
+  (`Ipfs/client-plugin/src/apps.rs`). NO OTHER APP REACHES THE CALLS OF
+  THE HOSTS INTERFACE: each is for the app's own page only (`own_page`).
 
 **What a Files page that runs hostile code can and cannot do** (a preview
 that runs script; it IS the own page, so the gate passes). It can read
 the list and the plain bytes of any file the person could open (part by
 part, through the plugin), store new files, and copy by pin what the
-account may read. It cannot, without the person pressing a question it
-did not draw: replace or remove a kept file, or make one public at the
-person's cost. It cannot get anything signed for a block, a root or a
-level of its choosing, and it holds no session token and no key. It CAN
-share a file with accounts or with anybody signed in, and take that
-back, without a question (nobody else pays, nothing is lost; the readers
-pay for their reads): STATED, and a question there is one line if it is
-wanted. What still leaves the page, if it may talk to anybody, are the
+account may read. IT CAN ALSO replace or remove a kept file, make one
+public at the person's cost, and share one with anybody: the page's own
+confirm is drawn by the page, so code running in the page can press it
+or go round it, and the plugin asks its own page nothing. THIS IS BY
+DESIGN and its cost is stated: nothing drawn by the client stands
+between Files' own page and the person's files at a host. What holds is
+that Files' page runs no foreign script (a preview of a file that runs
+script must not run in the page's own origin). It still cannot get
+anything signed for a block, a root or a level of its choosing beyond
+what those calls do, and it holds no session token and no key. What still leaves the page, if it may talk to anybody, are the
 bytes it could read: that is the page's allowed destinations (`Who may
 call a host`).
 
@@ -858,7 +944,8 @@ file store (`fileAppend`/`fileCommit`/`fileRead`/`fileRemove`/`fileSize`).
 
 ## The host key
 
-A dedicated key: secp256k1, 33 bytes compressed in the `hosts` row
+A dedicated key: P-256, made and kept by the node's vault, 33 bytes
+compressed in the `hosts` row
 (`host_key`), signatures 64 bytes r‖s with low s. Not the account's key (a
 host's account may be held by several people or by no passkey at all) and
 not the node's block-signing key (a host need not produce). One key per
@@ -975,7 +1062,8 @@ walk from Node). It spoke the protocol of before the live set, which no
 host answers. There is no TypeScript signer of root orders and no second
 client: the client of a host is the Rust library, and
 `client/tests/live.rs` against running nodes is the live proof. That walk
-covers today, on the head C++ node: one host's session, blocks, roots,
+covers today, on the head C++ node and on head's Rust node (psinode-rs
+of bytemaster/head be3028db54, 2026-12-13): one host's session, blocks, roots,
 logs, the live set with its repair, the window (two seconds, at a test
 host) and a ranged read of a block. THE SEVEN CASES BELOW WERE LAST SHOWN
 LIVE BY THE REMOVED CLIENT, BEFORE THE LIVE SET; each is the Rust live
@@ -989,17 +1077,20 @@ reach it):
 2. READ LEVELS: a file made public and read with no session, by ranges; a
    file for signed-in accounts and for listed readers, read by another
    account, and refused to one not listed; who is charged for each.
-   SHOWN LIVE 2026-12-13 on the head C++ node (below).
+   SHOWN LIVE 2026-12-13 on the head C++ node and, with who pays as it
+   is now, on head's Rust node (below).
 3. STATEMENTS: the open and a closed month, the digest, the charge
    recomputed from the statement's own numbers and the prices on chain;
    NOT SHOWN LIVE SINCE THE LIVE SET.
 4. WHAT IS LEFT: `Stats` with `owed`, `balance`, `grace`, `left`; reads
    refused at the limit and allowed again.
-   SHOWN LIVE 2026-12-13 on the head C++ node (below).
+   SHOWN LIVE 2026-12-13 on the head C++ node and, with who pays as it
+   is now, on head's Rust node (below).
 5. DEPOSITS: the account's transfer, nothing counted before the cap,
    `setCap`, a claim over the cap and over the balance refused, a claim
    naming the statement's digest, notice and taking back.
-   SHOWN LIVE 2026-12-13 on the head C++ node (below) BUT FOR TWO PARTS,
+   SHOWN LIVE 2026-12-13 on the head C++ node and on head's Rust node
+   (below) BUT FOR TWO PARTS,
    which are NOT SHOWN LIVE SINCE THE LIVE SET: a claim naming a real
    statement's digest (the walk's claims name none), and taking back
    after the notice has run out (the walk shows it refused before).
@@ -1007,15 +1098,18 @@ reach it):
    hour limit, and (with the real coturn) bytes relayed counted in the
    statement;
    NOT SHOWN LIVE SINCE THE LIVE SET.
-7. THE OPERATOR'S DOORS over the node's socket: `/unlock`, `/grace`,
-   `/config`, and that TCP is refused them.
+7. THE OPERATOR'S DOORS over the node's socket: `/grace`, `/config`,
+   and that TCP is refused them.
    NOT SHOWN LIVE SINCE THE LIVE SET.
 (Copying to the device's own folder had no Rust counterpart and went
 with the client: no page used it.)
 
 CASES 2, 4 AND 5, AS SHOWN (`client/tests/live.rs`,
 `read_levels_and_what_is_left_at_a_real_node`, with `XFILES_LEVELS`;
-three new accounts on the head C++ node, over the node's socket). The
+three new accounts, over the node's socket; first on the head C++ node,
+and with the charges below on head's Rust node, psinode-rs of
+bytemaster/head be3028db54: the charges of a signed-in reader of the
+public block were never walked on the C++ node). The
 host's prices are set for the walk to one unit a byte moved and nothing
 for storage, so that what an account owes is EXACTLY the bytes it was
 sent, and each bound is tried one unit under and at it. Each line is one
@@ -1027,14 +1121,19 @@ a wrong host would fail:
 - the listed reader, signed in: the signed-in and the listed block; the
   owner's own 404. An account not listed: the signed-in block; the
   listed one and the owner's own 404;
-- charged: the owner `public_out` 300,100 (the block and the 100 bytes)
-  and no `bytes_out`; the listed reader 600,000; the other 300,000;
+- the account not listed, signed in, reads the PUBLIC block: sent, and
+  charged to IT;
+- charged: the owner `public_out` 300,100 (the block and the 100 bytes,
+  both read with no session) and no `bytes_out`; the listed reader
+  600,000; the other 600,000 (the signed-in block and the public one);
 - an account with no figure of its own has the host's listed
   `credit_limit`; the node's owner sets another (`/grace`, the socket);
 - grace one unit under what is owed: 429 `over-allowance` with
   `X-Files-Owed`, `-Grace`, `-Balance` as computed, no block sent, and
-  `owed` unchanged by the refusal; the owner's PUBLIC block is still
-  sent to that reader (it is the owner's allowance); grace at what is
+  `owed` unchanged by the refusal; the owner's PUBLIC block is refused
+  to that reader the same (it is the reader's own read) with neither
+  account charged, and is sent with no session, charged to the owner;
+  grace at what is
   owed: allowed, and owed grows by the block;
 - a deposit is not counted before the account sets the host a cap
   (`balance` 0, still refused); with the cap, a deposit one unit short
@@ -1050,13 +1149,16 @@ a wrong host would fail:
 NOT IN IT: storage charged over time (the storage price is nothing in
 the walk), and a second app of the account.
 
-FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; the head C++
-node; two new accounts made by the invite page, each with the Files page
+FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; every line below
+first on the head C++ node and then again, all of them, on head's Rust
+node: psinode-rs of bytemaster/head be3028db54 at
+`https://psihosts.localhost:8840`; two new accounts made by the invite page, each with the Files page
 open in Home and the Files plugin of this branch; the walk is
 `files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
 PLAYED: the calls a button of the page would make are made from the
 page's own frame through its own connection to its plugin (the page has
-no button for a host's files yet); the page's question to the dock is
+no button for a host's files yet, so THE PAGE'S OWN CONFIRM IS NOT IN
+THIS WALK: it is tried in `Ipfs/ui`); the page's question to the dock is
 posted by a button the walk puts there, pressed by a real pointer press,
 as Home's "Allow" is; and Home's question to the registry about the
 account's own hosts is answered for a twin account that lists the host
@@ -1066,22 +1168,36 @@ account has no key roots, and `put_begin` answers `no-roots` until then.
 Each line is one a wrong host would fail:
 - a file of 1,000,000 bytes stored: the list at the host names it with
   the id the plugin computed, and its part reads back as the bytes sent;
-- replacing it, removing it, making it public: each `declined` (nobody
-  could be asked); the list, the level and the owner's count of the disk
-  are as they were, and no block left the device;
+- REPLACED by other bytes of the same length: straight after `put_end`
+  the owner's count of the host's disk is what it was after the first
+  store, to the byte (18 files, 3,519,895 bytes, both times): the old
+  block went with that one root update, and nothing more was sent;
 - another account names the file by its ids under a path of its own
   BEFORE it is shared: `not-stored`, and its list does not have it;
-- shared with that account alone (no question), the same call is taken:
-  its device sent the host 890 bytes in three requests for the 1,000,000,
-  the disk grew by 226 bytes, and it reads the same bytes.
-NOT SHOWN FROM A BROWSER: a replacement and a removal carried out (the
-library's own walk at this node shows them); a file larger than one
-block (an unsealed file is one block for now, and only an unsealed file
-is copied by pin).
+- shared with that account alone, the same call is taken: its device
+  sent the host 894 bytes in three requests for the 1,000,000, the disk
+  grew by 230 bytes, and it reads the same bytes;
+- MADE PUBLIC: with no session (the node's socket) the file was refused
+  before (401) and is sent whole after (200, 1,000,000 bytes); taken
+  back, refused again;
+- REMOVED by its owner: gone from the owner's list, the other account's
+  copy still reads and the block is still on the disk; removed there
+  too: the disk is one file and 1,000,165 bytes less, at once.
+NOT SHOWN FROM A BROWSER: a file larger than one block (an unsealed file
+is one block for now, and only an unsealed file is copied by pin).
 A FAULT THE BROWSER FOUND that nothing native had: the Files plugin could
 not state its schema (two types named `Upload`) and never started; every
 call of the page was answered "unreachable". `Ipfs/client-plugin/tests/
 files.rs` now asks the plugin for its schema.
+
+**PLANNED, not this package's now (the app-keys design):** a host checks
+an account's signature against the account's OLDER key roots (key-roots
+`set`, the `sig` root), and stays so: nothing in the new per-app rows
+signs yet. Publishing them will need no press of its own: the
+supervisor will carry key-roots `set` on a transaction the person
+already makes (for Files: saving their hosts), and Home's "Publish my
+keys" row goes then. When per-app signing lands (that design's 9A),
+x-files moves to the statement key and `set` goes away whole.
 
 **What is missing, and is not this package's to build (the supervisor's):**
 
@@ -3590,8 +3706,11 @@ begun is not cut short and never carries other bytes; a release does not
 wait for readers. WHAT THIS DOES NOT SAY: whether the node holds the
 bytes in memory or an open file (either gives this), and nothing about a
 file larger than a block (there is none: a block is at most 1 MiB).
-psinode-rs is said by its builder to send an open file to its end: to be
-looked at the same way when that node is here.
+THE SAME ON THE RUST NODE (psinode-rs of bytemaster/head be3028db54,
+2026-12-13, the same test): the reader had the reply's head when the block
+of 1,040,000 bytes was released and its file removed (the count of files
+on the disk went 7 to 6); all 1,040,000 body bytes then arrived, byte for
+byte, and the connection closed; a reader asking afterwards is refused.
 
 ## Every read writes one row, and what would end that
 
@@ -3654,8 +3773,12 @@ nothing else changes: it is the same door.
   service: x-files of this branch was walked on it (store, ranged read,
   root orders, the repair, freeing after a two-second window; the files
   seen and gone under `<db>/files/x-files/files/`). The Rust node keeps
-  them from bytemaster/head 3589d50cca on (the same layout); x-files on it,
-  ranged reads especially, is still to be walked.
+  them from bytemaster/head 3589d50cca on. x-files was walked on it at
+  be3028db54 (2026-12-13): the same walks, ranged reads and the window
+  included, and the walk from a browser. Its files are under
+  `<node dir>/state/files/x-files/files/<2 characters>/` (`pending/`
+  beside it, empty after the walks), and the number of files there was
+  the host's own count (`GET /config`, `disk.files`) when looked at.
 - x-files' chain tests build the KeyRoots service, which must be on head's
   host forms first (`call_or_abort(sender, service, method, args, flags)`;
   no `get_result_bytes`).
@@ -3686,15 +3809,20 @@ outside the root, so a page reaches it only through Home).
    `psibase install --local -a http://<host>/ --proxy unix:<node dir>/socket --package-source <packages> -y XFiles`
 2. On the chain, the host's account registers in one transaction of four
    actions of `hosts`: `register`, `setListing`, `addDomain`, `setKey`.
-3. On each node, `POST /config` (through the socket) names the account, and
-   `POST /unlock` gives the host's key to the node's memory (again after
-   every start). `GET /whoami` then answers, and the key it names is the one
-   to publish with `setKey`.
-   Both nodes are served over https: `--host <name>.lvh.me --listen
-   https://127.0.0.1:<port> --tls-cert <pem> --tls-key <key>` (the second
-   also `--tls-trustfile <ca.pem>`, to peer with the first), with
-   certificates of a development CA for `<name>.lvh.me` and
-   `*.<name>.lvh.me` (`lvh.me` and every name under it is this machine).
+3. On each node, `POST /config` (through the socket) names the account.
+   With the node's vault open, `GET /config` then shows the host's key
+   (the vault made it), and that is the one to publish with `setKey`;
+   `published` says when the chain has it.
+   The node is served over https only, on loopback, under a name below
+   `.localhost` (`host = psihosts.localhost`, `listen =
+   https://127.0.0.1:<port>`, a `listen` for its socket, `tls-cert`,
+   `tls-key`: all in the node's config file before it starts), with a
+   certificate of a development CA for `<name>.localhost` and
+   `*.<name>.localhost`. (Until 2026-12-13 the names were under `lvh.me`,
+   which an outside name server answers; no longer.) A browser resolves
+   names under `.localhost` to this machine by itself; the system resolver
+   of macOS does not resolve sub-names of `localhost`, so every other
+   client goes through the node's socket.
    The CA is trusted by nothing but the test's own clients: `curl
    --cacert`, node's `NODE_EXTRA_CA_CERTS`, a headless Chromium told the
    certificates' public keys (`--ignore-certificate-errors-spki-list`); it

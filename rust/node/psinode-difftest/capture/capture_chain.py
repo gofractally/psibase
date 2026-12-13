@@ -737,10 +737,13 @@ class Capture:
                         name='fails: claim without proof', fails=True)
         # Code over a limit of the chain's wasm configuration (max_pages is
         # 512): refused when the row is written.
-        big = bytes.fromhex('0061736d01000000' '010a0260017e0060027e7e00' '03030200 01'.replace(' ', '') +
-                            '0504010080 05'.replace(' ', '') +  # memory: min 640 pages
-                            '07120205737461727400000663616c6c65640001' +
-                            '0a070202000b02000b')
+        # (module (memory (export "memory") 640)
+        #  (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024)
+        #  (func (export "start") (param i64))
+        #  (func (export "called") (param i64 i64 i64 i32 i32)))
+        big = bytes.fromhex('0061736d0100000001120360017f017f60017e0060057e7e7e7f7f0003040300010205040100800507'
+                            '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
+                            '656400020a0d0305004180080b02000b02000b')
         self.step('fails: code over max_pages', lambda: a.push_action(
             'bobbycapa', 'setcode', 'setCode',
             {'service': 'bobbycapa', 'vmType': 0, 'vmVersion': 0, 'code': big}), fails=True)
@@ -750,7 +753,7 @@ class Capture:
         each case is one transaction with one action whose data is a script
         of native calls; the action's return value is what the calls
         returned. Run again by the Rust node, the trace must be the same."""
-        wasm = os.path.join(REPO, 'rust', 'node', 'psinode-replay', 'conformance', 'native-conformance.wasm')
+        wasm = os.path.join(REPO, 'rust', 'node', 'conformance', 'native-conformance.wasm')
         with open(wasm, 'rb') as f:
             code = f.read()
         conf = 'conformcap'
@@ -789,9 +792,13 @@ class Capture:
         """A service whose every action is an endless loop (plan T18: the
         watchdog). Nothing calls it here; a follower hook pushes
         transactions to it, which no producer includes."""
-        code = bytes.fromhex('0061736d01000000' '010a0260017e0060027e7e00' '0303020001' '0503010001' +
-                             '07120205737461727400000663616c6c65640001' +
-                             '0a0c0202000b070003400c000b0b')
+        # (module (memory (export "memory") 1)
+        #  (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024)
+        #  (func (export "start") (param i64))
+        #  (func (export "called") (param i64 i64 i64 i32 i32) (loop br 0)))
+        code = bytes.fromhex('0061736d0100000001120360017f017f60017e0060057e7e7e7f7f00030403000102050301000107'
+                             '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
+                             '656400020a120305004180080b02000b070003400c000b0b')
         name = 'loopercap'
         self.step('new account %s' % name,
                   lambda: a.push_action('root', 'accounts', 'newAccount',

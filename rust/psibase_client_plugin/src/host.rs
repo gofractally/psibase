@@ -326,10 +326,210 @@ crate::interface! {
         // without a vault answers "no such method" ----
         /// The secret of each box sealed to the user's key in the asking
         /// plugin's app. Use [`app_decap`].
-        fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Vec<Vec<u8>>;
+        fn app_decap(key: AppKey, expected: Vec<u8>, items: Vec<DecapItem>) -> Vec<Vec<u8>>;
+        /// The public key of the asking plugin's app's plain key under a
+        /// label. Use [`app_pub`].
+        fn app_pub(label: String) -> Vec<u8>;
+        /// The extended public key of the asking plugin's app's extended
+        /// key under a label. Use [`app_xpub`].
+        fn app_xpub(label: String) -> Vec<u8>;
+        /// Has the user's ONE key in the asking plugin's app published,
+        /// with the next transaction they make there. Use [`app_publish`].
+        fn app_publish(kind: u8) -> u8;
         /// A signature for each digest, under the user's signing key in
         /// the asking plugin's app. Use [`app_sign`].
         fn app_sign(expected: Vec<u8>, items: Vec<SignItem>) -> Vec<Vec<u8>>;
+        // ---- the ask (see [`key_ask`]): for the key directory's plugin
+        // ALONE; a host without a vault answers "no such method" ----
+        /// The 49 bytes to put beside a message to `to` in `app`. Use
+        /// [`key_ask`].
+        fn key_ask(to: String, app: String) -> MadeAsk;
+        /// The user's vault's answer to `from`'s ask about `app`. Use
+        /// [`key_answer`].
+        fn key_answer(from: String, app: String, ask: Vec<u8>) -> Vec<u8>;
+        /// What `from`'s answer says. Use [`key_answer_open`].
+        fn key_answer_open(from: String, app: String, ask: Vec<u8>, answer: Vec<u8>) -> OpenedAnswer;
+    }
+}
+
+/// What an answer to an ask says ([`key_answer_open`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OpenedAnswer {
+    /// False: it is not the asked account's answer to an ask of this
+    /// user's about that app (or it is not an answer at all). Then the
+    /// rest is empty.
+    pub opened: bool,
+    /// 1: the app's plain key under `enc` (33 bytes); 2: its extended key
+    /// (65 bytes).
+    pub kind: u8,
+    pub key: Vec<u8>,
+    /// The asked account's published first-contact key (65 bytes) AS THE
+    /// HOST READ IT FROM THE CHAIN, under which the answer opened.
+    pub first_contact: Vec<u8>,
+}
+
+/// An ask the user's vault made ([`key_ask`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MadeAsk {
+    /// `nonce[16] || eph[33]`.
+    pub ask: Vec<u8>,
+    /// The asked account's published first-contact key (65 bytes) AS THE
+    /// HOST READ IT FROM THE CHAIN: the ask is for that key and no other.
+    pub first_contact: Vec<u8>,
+}
+
+/// An ask is `nonce[16] || eph[33]`.
+pub const KEY_ASK_LEN: usize = 49;
+/// An answer is `nonce[16] || box`: a plain key's, or an extended key's.
+pub const KEY_ANSWER_LENS: [usize; 2] = [66, 98];
+
+/// THE ASK (`packages/user/KeyRoots/APP-KEYS-DESIGN.md`, 6C): an account's
+/// privately derived key in an app, learned from the account's own vault
+/// by two values that ride in messages the two people send anyway. THESE
+/// THREE CALLS ARE THE KEY DIRECTORY'S PLUGIN'S ALONE (`key-roots`: the
+/// broker refuses every other caller); an app's plugin calls the
+/// directory's `key_of` and `key_reply` and carries what they give.
+///
+/// `key_ask`: the ask to put beside a message to `to` in `app`, made by
+/// the user's vault for `to`'s published first-contact key. THE HOST
+/// READS THAT KEY FROM THE CHAIN ITSELF and makes the ask's 16 random
+/// bytes itself: neither is the caller's to give. Everything in and out
+/// is public.
+pub fn key_ask(to: &str, app: &str) -> Call<MadeAsk> {
+    api::Proxy(Remote::new(HOST)).key_ask(to.to_string(), app.to_string())
+}
+
+/// THE USER'S VAULT'S ANSWER to an ask about `app`: its own key in `app`
+/// under `enc`, of the kind the app declared on this device (plain where
+/// it declared none), sealed for whoever made the ask. `from` is who the
+/// app says sent it: used only to bound how often the vault is asked.
+/// Nothing of the caller's is sealed or signed. REFUSED (the kind
+/// [`KEY_HELD`]) for an app whose published key the user removed and
+/// holds: the asker then stays on the public child. And refused outside
+/// a call that a page of `app` began: an answer is made when the person
+/// replies there, never when a message arrives.
+pub fn key_answer(from: &str, app: &str, ask: Vec<u8>) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).key_answer(from.to_string(), app.to_string(), ask)
+}
+
+/// The failure kind of [`key_answer`] for an app whose key the user
+/// removed and holds.
+pub const KEY_HELD: &str = "key-held";
+
+/// WHAT `from`'S ANSWER SAYS, opened by the user's vault under `from`'s
+/// published first-contact key as the host reads it from the chain: it
+/// opens only if whoever made it holds the private half of that key's
+/// ask child. `ask`: the ask this device made for (`from`, `app`); an
+/// answer that does not name it is not taken to the vault.
+pub fn key_answer_open(from: &str, app: &str, ask: Vec<u8>, answer: Vec<u8>) -> Call<OpenedAnswer> {
+    api::Proxy(Remote::new(HOST)).key_answer_open(from.to_string(), app.to_string(), ask, answer)
+}
+
+/// WHICH KEY of the user's in the asking plugin's app: see [`app_decap`].
+/// Make one with [`AppKey::plain`], [`AppKey::child`],
+/// [`AppKey::first_contact`] (or [`AppKey::root`], the form before these).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AppKey {
+    /// One of [`app_key`]'s.
+    pub kind: u8,
+    /// The app's own label of the key: 1 to [`MAX_APP_LABEL`] bytes of
+    /// `[a-z0-9][a-z0-9._-]*`; empty where the kind has none.
+    pub label: String,
+    /// For a child: which (not 0). Otherwise 0.
+    pub child: u64,
+}
+
+/// The kinds of an [`AppKey`].
+pub mod app_key {
+    /// The app's child of the account's `enc` KEY ROOT: the form before
+    /// the others. It goes with the root.
+    pub const ROOT: u8 = 0;
+    /// The app's own key under a label: nobody can compute it from
+    /// anything published.
+    pub const PLAIN: u8 = 1;
+    /// A child of the app's own extended key under a label.
+    pub const CHILD: u8 = 2;
+    /// The app's child of the account's first-contact key: what a sender
+    /// seals to before the account ever opened the app.
+    pub const FIRST_CONTACT: u8 = 3;
+    /// The app's own extended key under a label: only for [`super::app_xpub`];
+    /// nothing is sealed to it.
+    pub const EXTENDED: u8 = 4;
+}
+
+impl AppKey {
+    pub fn root() -> AppKey {
+        AppKey::default()
+    }
+    pub fn plain(label: &str) -> AppKey {
+        AppKey {
+            kind: app_key::PLAIN,
+            label: label.to_string(),
+            child: 0,
+        }
+    }
+    pub fn child(label: &str, child: u64) -> AppKey {
+        AppKey {
+            kind: app_key::CHILD,
+            label: label.to_string(),
+            child,
+        }
+    }
+    pub fn first_contact() -> AppKey {
+        AppKey {
+            kind: app_key::FIRST_CONTACT,
+            ..AppKey::default()
+        }
+    }
+    pub fn extended(label: &str) -> AppKey {
+        AppKey {
+            kind: app_key::EXTENDED,
+            label: label.to_string(),
+            child: 0,
+        }
+    }
+}
+
+/// The most bytes of a key's label.
+pub const MAX_APP_LABEL: usize = 32;
+/// The most labels one app's plugin names in a session.
+pub const MAX_APP_LABELS: usize = 32;
+
+/// Whether `label` is one: 1 to [`MAX_APP_LABEL`] bytes of
+/// `[a-z0-9][a-z0-9._-]*` (`psibase_app_keys::is_label`).
+pub fn is_app_label(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    !bytes.is_empty()
+        && bytes.len() <= MAX_APP_LABEL
+        && plain(&bytes[0])
+        && bytes
+            .iter()
+            .all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Why `key` is not a key a box can have been sealed to, in words;
+/// `None`: it is one. Every host holds a request to this (the broker
+/// does, for all of them).
+pub fn app_key_fault(key: &AppKey) -> Option<String> {
+    let label = || {
+        format!("a label is 1 to {MAX_APP_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit")
+    };
+    match key.kind {
+        app_key::ROOT | app_key::FIRST_CONTACT if key.label.is_empty() && key.child == 0 => None,
+        app_key::ROOT | app_key::FIRST_CONTACT => {
+            Some("this kind of key has no label and no child".to_string())
+        }
+        app_key::PLAIN if !is_app_label(&key.label) => Some(label()),
+        app_key::PLAIN if key.child != 0 => Some("a plain key has no child".to_string()),
+        app_key::PLAIN => None,
+        app_key::CHILD if !is_app_label(&key.label) => Some(label()),
+        app_key::CHILD if key.child == 0 => Some("a child is a number that is not 0".to_string()),
+        app_key::CHILD => None,
+        _ => Some(
+            "a key is the app's plain key, a child of its extended key, or its first-contact key"
+                .to_string(),
+        ),
     }
 }
 
@@ -422,8 +622,90 @@ pub fn app_request_fault<'a>(
 /// apart under this page, and nothing that could do this is carried
 /// there); [`crate::kind::OTHER_PASSKEY`]; [`crate::kind::HOST`] for a
 /// malformed item. A terminal answers "no such method".
-pub fn app_decap(expected: Vec<u8>, items: Vec<DecapItem>) -> Call<Vec<Vec<u8>>> {
-    api::Proxy(Remote::new(HOST)).app_decap(expected, items)
+///
+/// `key`: WHICH of the user's keys in this app the boxes were sealed to.
+/// [`AppKey::plain`]: the app's own key under a label, the one it
+/// published ([`app_pub`]). [`AppKey::child`]: a child of the app's own
+/// extended key under a label ([`app_xpub`]). [`AppKey::first_contact`]:
+/// what a sender sealed to before the user ever opened this app (the
+/// app's child of the account's first-contact key, which the account
+/// published once for every app). The vault makes the key for THIS app
+/// only: another app's plugin asking gets another key and a secret that
+/// opens nothing. `expected` is then the public key the box was sealed
+/// to (for a child and for first contact: the child's). A secret is
+/// answered for every well-formed item, whether or not it opens anything.
+pub fn app_decap(key: AppKey, expected: Vec<u8>, items: Vec<DecapItem>) -> Call<Vec<Vec<u8>>> {
+    api::Proxy(Remote::new(HOST)).app_decap(key, expected, items)
+}
+
+/// THE PUBLIC KEY (33 bytes, compressed secp256k1) of the user's own key
+/// in the asking plugin's app under `label`: a key the user's vault
+/// makes from the app's private extension of the account's master, which
+/// NOBODY CAN COMPUTE FROM ANYTHING PUBLISHED. The app publishes it for
+/// others to seal to, or seals to it itself (which needs no publication).
+/// `label`: the app's own name for the key, 1 to [`MAX_APP_LABEL`] bytes
+/// of `[a-z0-9][a-z0-9._-]*`; at most [`MAX_APP_LABELS`] a session. The
+/// failures are [`app_decap`]'s.
+pub fn app_pub(label: &str) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).app_pub(label.to_string())
+}
+
+/// THE EXTENDED PUBLIC KEY (65 bytes: a compressed point, then a chain
+/// code) of the user's extended key in the asking plugin's app under
+/// `label`. Anybody who has it derives its children's public keys
+/// (`psibase_app_keys::child_public`); only the user's vault opens what
+/// is sealed to a child ([`AppKey::child`]). A key under the same label
+/// from [`app_pub`] is another, unrelated key.
+pub fn app_xpub(label: &str) -> Call<Vec<u8>> {
+    api::Proxy(Remote::new(HOST)).app_xpub(label.to_string())
+}
+
+/// What [`app_publish`] answers: what is true of the user's published
+/// key in the app NOW.
+pub mod published {
+    /// The directory holds this vault's key of the kind asked for.
+    pub const PUBLISHED: u8 = 0;
+    /// It will go with the user's next transaction from the app's own
+    /// page. Nothing was sent for it and nothing will be sent alone.
+    pub const PENDING: u8 = 1;
+    /// The directory holds a key that this device's passkey does not
+    /// make. Nothing is published over it.
+    pub const OTHER_PASSKEY: u8 = 2;
+    /// The directory holds this vault's key of the OTHER kind: an app
+    /// has one row. The user removes it first (their account's panel).
+    pub const OTHER_KIND: u8 = 3;
+    /// The vault could not be asked (locked, not on this device, or a
+    /// host that has none): nothing is pending.
+    pub const NO_VAULT: u8 = 4;
+    /// THE USER REMOVED IT (their account's panel) and has not said to
+    /// publish it again: nothing is pending and nothing will be sent
+    /// from this device until they do. Not an error: people who have
+    /// not written to the user in the app reach them by first contact.
+    pub const REMOVED: u8 = 5;
+}
+
+/// The kinds of key an app publishes ([`app_publish`]): the directory's.
+pub mod publish_kind {
+    /// The app's plain key under the label `enc`: what [`AppKey::plain`]
+    /// `("enc")` opens and `app_pub("enc")` says.
+    pub const PLAIN: u8 = 1;
+    /// The app's extended key under the label `enc` (`app_xpub("enc")`):
+    /// senders seal to its children ([`AppKey::child`]).
+    pub const EXTENDED: u8 = 2;
+}
+
+/// HAS THE USER'S KEY IN THE ASKING PLUGIN'S APP PUBLISHED, so that
+/// others can seal to it: ONE key an app and an account, of the `kind`
+/// the app chose ([`publish_kind`]), always under the label `enc`.
+///
+/// NOTHING IS SENT FOR IT. The host adds the publication to the next
+/// transaction the user makes from this app's own page, and the answer
+/// ([`published`]) says what is true now; it never waits. Nothing is
+/// remembered across sessions: a plugin calls this every time it starts.
+/// Only for a call chain the app's own view or the plugin itself began:
+/// a plugin serving another app's request cannot queue a publication.
+pub fn app_publish(kind: u8) -> Call<u8> {
+    api::Proxy(Remote::new(HOST)).app_publish(kind)
 }
 
 /// A signature (64 bytes: r, s; secp256k1, low s) for each digest, under

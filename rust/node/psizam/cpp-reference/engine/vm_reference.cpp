@@ -435,6 +435,10 @@ namespace
       {
          unimplemented("eventsWait", {{region, len}});
       }
+      uint32_t vault(std::uint32_t request, std::uint32_t len)
+      {
+         unimplemented("vault", {{request, len}});
+      }
       std::int64_t readFile(std::uint32_t path, std::uint32_t pathLen, std::uint32_t, std::int32_t)
       {
          unimplemented("readFile", {{path, pathLen}});

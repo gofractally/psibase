@@ -35,6 +35,8 @@ serde_json = "1.0"
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-storage = { path = "../psinode-storage" }
+# The host function `vault` (psinode/VAULT.md)
+psinode-vault = { path = "../psinode-vault" }
 psizam = { path = "../psizam", features = ["engine"] }
 # The `sha256` host function (INDEX-THREADS.md). 0.11, beside the 0.10 of
 # the rest of the node: 0.11 uses the processor's SHA instructions on

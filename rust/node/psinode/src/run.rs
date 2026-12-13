@@ -343,6 +343,70 @@ pub fn create_config_file(database: &Path, template: &Path) {
     }
 }
 
+/// The node's vault (`VAULT.md`): its block-signing key is one of the
+/// node's keys from here on, holding a claim while the vault is unlocked
+/// and none while it is locked or not made.
+///
+/// `PSINODE_DEV_VAULT_SECRET` (64 hex digits), for a development node and
+/// for tests: the vault is made or unlocked from this value at start, with
+/// no passkey. Said in the log every time; a value that does not unlock
+/// the vault that is there stops the node.
+fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(), String> {
+    let Some(vault) = system_context.vault.borrow().clone() else {
+        return Ok(());
+    };
+    if let Ok(text) = std::env::var("PSINODE_DEV_VAULT_SECRET") {
+        // Never on a node that others can reach: a secret in the
+        // environment is not the passkey (it is in the process's
+        // environment for the same user to read, in unit files, in shell
+        // history). Only a node that listens on this machine alone.
+        use psinode_options::listen::{Address, ListenSpec};
+        let local_only = |address: &Address| match address {
+            Address::V4(a) => a[0] == 127,
+            Address::V6(a, _) => *a == std::net::Ipv6Addr::LOCALHOST.octets(),
+        };
+        // A node behind a reverse proxy listens on this machine alone
+        // and is reached by everybody: its host name says so. A name with
+        // a dot that is not under `localhost` is a name others resolve.
+        let hosts = psinode_options::options::AdminOptions::of(&options.service)?.hosts;
+        if let Some(public) = hosts.iter().find(|host| {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            host.contains('.') && host != "localhost" && !host.ends_with(".localhost")
+        }) {
+            return Err(format!(
+                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node whose host is {public} (only localhost, a name under .localhost, or a name without a dot). Unlock the vault with the admin passkey"
+            ));
+        }
+        if let Some(open) = options.listen.iter().find(|spec| match spec {
+            ListenSpec::Http(address, _) | ListenSpec::Https(address, _) => !local_only(address),
+            ListenSpec::Local(_) => false,
+        }) {
+            return Err(format!(
+                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
+            ));
+        }
+        let secret: [u8; 32] = psio::hex::from_hex(text.trim())
+            .ok()
+            .and_then(|bytes: Vec<u8>| bytes.try_into().ok())
+            .ok_or("PSINODE_DEV_VAULT_SECRET is not 64 hex digits")?;
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        match vault.unlock_for_development(&secret)? {
+            psinode_vault::Unlock::Waiting => {
+                return Err("PSINODE_DEV_VAULT_SECRET does not unlock this node's vault".into())
+            }
+            _ => log::warn!(target: "psinode",
+                "DEVELOPMENT: the vault is unlocked from PSINODE_DEV_VAULT_SECRET, without a passkey"),
+        }
+    }
+    options
+        .keys
+        .add(std::sync::Arc::new(psinode_prover::VaultProver::new(
+            vault,
+            psinode_prover::vault::BLOCK_SIGNING,
+        )));
+    Ok(())
+}
+
 /// The keys of `--key`: each must prove its own claim. The node does not
 /// sign yet, so this is all it does with them; a key whose proof its own
 /// claim does not accept would never produce a valid block.
@@ -1176,6 +1240,7 @@ fn run_with(
     psinode_native::state_deltas::refuse_unfinished_join(&settings.database)
         .map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
+    attach_vault(options, &system_context)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
     // the delta set of each checkpoint. Nothing of the node waits for it.

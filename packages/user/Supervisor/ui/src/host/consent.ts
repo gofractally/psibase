@@ -169,10 +169,11 @@
 // (`checked.evidence`); whoever signs compares the transaction it is about
 // to send with them (`whyNotSigned`): action for action, claim for claim,
 // proof for proof, byte for byte.
+import type { OwnKeys } from "./app-keys";
 import { failure } from "./failure";
 import { DOCK_APP } from "./origin";
 import { isShell } from "./shell";
-import { type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, packPublishAccount, packPublishAppKey, type AutoFillKept, NO_ARGUMENTS, type PackedAction, type PackedClaim, accountNumber, actionsOf, claimsOf, methodNumber, packTransaction, setAppPathOf, signedOf, transferOf, autoFillRowOf } from "./transaction";
 
 /**
  * One piece of evidence as the broker hands it on (`Submit.evidence`,
@@ -322,7 +323,15 @@ export type ConsentStores = {
      * evidence.
      */
     verifiers?(app: string): Promise<string[] | undefined>;
+    /**
+     * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (hex): the account's first-contact key, and its plain
+     * and extended keys in `app` under the label the published key is made with (./app-keys.ts `ownKeysOf`). undefined: the
+     * vault could not be asked (locked, not on this device). Asked only for a transaction that ends in a publication
+     * (the suffix, below); a place that has no such reader refuses every publication.
+     */
+    ownKeys?(user: string, app: string): Promise<OwnKeys | undefined>;
 };
+export type { OwnKeys };
 
 export type Checked = {
     branch: "own" | "standing" | "joined" | "app-folder";
@@ -398,6 +407,66 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every(
 const no = (why: string): CheckResult => ({ ok: false, why });
 
 const number = (name: string) => accountNumber(name);
+
+// THE PUBLICATION SUFFIX (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6A). The owner's ruling: a key is
+// published "with something the user is already doing", never by a transaction of its own that nobody asked for. So
+// THE HOST (./host.ts, and nothing else) may add, AFTER the actions the plugins built, one or two actions of
+// `key-roots`: `publishAccount` (the account's first-contact key, where it has none yet), then `publishAppKey` (the
+// user's ONE key for THE PAGE'S APP). `key-roots` stays denied everywhere else, as `vserver` and `tokens` do for fuel.
+//
+// NO COUNT IS CARRIED: a count would be the sender's word. The suffix is FOUND here, from the bytes: every action at
+// the end of the transaction that is `key-roots`' `publishAccount` or `publishAppKey`. It is then held to a PINNED
+// SHAPE, and not by reading its arguments: the one or two actions that may be there are BUILT here, from the page's
+// app and the keys THE USER'S OWN VAULT says now (`stores.ownKeys`), and the WHOLE bytes must be equal. So:
+//   - a key the vault does not make is never published, whoever added the action;
+//   - an app's row is for the page's app and no other; one row, of one of the two kinds;
+//   - what the check accepts is byte for byte what the service will read.
+// The branches below read `rest`, which has neither the prefix nor the suffix: each keeps its rule as it was.
+// Refused with a suffix: nothing else in the transaction; the terminal page; `confirm` (refused for everything).
+// A page of `key-roots` itself has no suffix: its own actions are its own (OWN), whole.
+const KEY_ROOTS_NUMBER = accountNumber(KEY_ROOTS_APP)!;
+const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+const KEY_HEX = /^(?:[0-9a-f]{2})+$/;
+const keyBytes = (hex: string | undefined, length: number): Uint8Array | undefined =>
+    typeof hex === "string" && hex.length === length * 2 && KEY_HEX.test(hex) ? Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16)) : undefined;
+/**
+ * The same question of a transaction as it is handed on, by NAMES (./supervisor.ts, before its rounds): answered by
+ * the one walk below, so that who asks the vault and who checks never read a suffix differently.
+ */
+export const publicationSuffixOf = (actions: readonly { service: string; method: string }[], page: string): number =>
+    publicationSuffix(actions.map((a) => ({ service: accountNumber(a.service), method: methodNumber(a.method) })) as unknown as PackedAction[], page);
+/** How many actions at the end of `actions` are a publication's, for a page of `page`. From the bytes alone. */
+export const publicationSuffix = (actions: PackedAction[], page: string): number => {
+    if (page === KEY_ROOTS_APP) return 0;
+    const methods = [methodNumber(PUBLISH_ACCOUNT), methodNumber(PUBLISH_APP_KEY)];
+    let count = 0;
+    while (count < actions.length && actions[actions.length - 1 - count].service === KEY_ROOTS_NUMBER && methods.includes(actions[actions.length - 1 - count].method)) ++count;
+    return count;
+};
+/** The pinned shape of a publication suffix; a sentence if it does not conform. `own`: the vault's answer. */
+const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | undefined): string | undefined => {
+    if (suffix.length > 2) return "a publication is at most the account's first-contact key and one key of the page's app";
+    // ONLY A LOCKED VAULT is cured by opening it. A vault this page cannot reach (kept apart by the browser, not on
+    // this device, not answering) is a plain refusal: nobody is sent to unlock what unlocking does not help.
+    if (own?.unsaid === "locked") return "vault-locked: your vault is locked on this device: open it with your passkey";
+    if (!own || own.unsaid !== undefined) return "your vault could not say your keys on this device";
+    const app = accountNumber(page);
+    if (app === undefined) return "the page that asked is not an app's";
+    const account = suffix.filter((a) => a.method === methodNumber(PUBLISH_ACCOUNT));
+    const key = suffix.filter((a) => a.method === methodNumber(PUBLISH_APP_KEY));
+    if (account.length > 1 || key.length > 1) return "a publication names a key once";
+    if (account.length === 1 && suffix[0] !== account[0]) return "the account's first-contact key is published before an app's key";
+    if (account.length === 1) {
+        const first = keyBytes(own.firstContact, 65);
+        if (!first || !sameBytes(account[0].data, packPublishAccount(first))) return "the first-contact key in the publication is not the one your vault makes";
+    }
+    if (key.length === 1) {
+        const [plain, extended] = [keyBytes(own.plain, 33), keyBytes(own.extended, 65)];
+        const expected = [plain && packPublishAppKey(app, KEY_PLAIN, plain), extended && packPublishAppKey(app, KEY_EXTENDED, extended)];
+        if (!expected.some((data) => data && sameBytes(key[0].data, data))) return `the key in the publication is not your key in ${page} as your vault makes it`;
+    }
+    return undefined;
+};
 
 /** The pinned shape of a fuel prefix, from the bytes alone; a sentence if it does not conform. */
 const fuelShape = (prefix: PackedAction[], user: bigint, read: AutoFillRead): string | undefined => {
@@ -478,9 +547,13 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         if (actions.some((a) => a.sender !== sender)) return no(`an action sent by another account is not signed as ${user}`);
 
         // FUEL: for what the actions ARE.
-        if (!Number.isInteger(fuel) || fuel < 0 || fuel >= actions.length) return no("the fuel prefix is not a prefix of this transaction");
+        // THE PUBLICATION SUFFIX, found from the bytes (above). What is between the prefix and it is what the plugins built.
+        const published = publicationSuffix(actions, page);
+        if (!Number.isInteger(fuel) || fuel < 0 || fuel + published >= actions.length)
+            return no(published > 0 && Number.isInteger(fuel) && fuel >= 0 && fuel < actions.length ? "a publication rides a transaction the user is making: it is not sent alone" : "the fuel prefix is not a prefix of this transaction");
         const prefix = actions.slice(0, fuel);
-        const rest = actions.slice(fuel);
+        const rest = actions.slice(fuel, actions.length - published);
+        const suffix = actions.slice(actions.length - published);
         if (fuel > 0) {
             const wrong = fuelShape(prefix, sender, await stores.autoFill(user));
             if (wrong) return no(`fuel: ${wrong}`);
@@ -511,6 +584,23 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             if (!dock && evidence.length > 0) return no("evidence: a transaction with evidence is sent from the app's own page, not from the terminal page");
             if (denied(page)) return no(`an action of ${page} is sent from its own page only, not from ${dock ? "the dock" : "the terminal page"}`);
         }
+        // THE PUBLICATION SUFFIX: not from the terminal page (its rule stays the named app's own actions and the fuel
+        // prefix); otherwise the pinned shape, with the keys the user's own vault says now.
+        // THE VAULT IS ASKED LAST: only for a transaction every other rule of its branch has passed (`signed`).
+        if (suffix.length > 0) {
+            if (shell !== undefined && !dock) return no("a publication is not sent from the terminal page");
+            if (!stores.ownKeys) return no("publication: the vault cannot be asked here which keys are the user's");
+            // (More than the two that can be there: refused before the vault is asked.)
+            if (suffix.length > 2) return no(`publication: ${publicationShape(suffix, page, {})}`);
+        }
+        /** The branch's own rules passed: what is left is the suffix's shape, with the vault's answer. */
+        const signed = async (checked: Checked): Promise<CheckResult> => {
+            if (suffix.length > 0) {
+                const wrong = publicationShape(suffix, page, await stores.ownKeys!(user, page));
+                if (wrong) return no(/^vault-locked: /.test(wrong) ? wrong : `publication: ${wrong}`);
+            }
+            return { ok: true, checked };
+        };
         /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
         const sessionOf = (app: string) => (dock ? session : app);
 
@@ -562,14 +652,14 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             }
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
-            return { ok: true, checked: { branch: "joined", actions, evidence: pieces } };
+            return signed({ branch: "joined", actions, evidence: pieces });
         }
 
         if (under === undefined) {
             if (rest.some((a) => a.service !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
-            return { ok: true, checked: { branch: "own", actions, evidence: pieces } };
+            return signed({ branch: "own", actions, evidence: pieces });
         }
 
         // No evidence under a standing permission: it is the app's own transaction's alone.
@@ -584,8 +674,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // themselves, for this app's own folder, is all there is, and a device that never opened Files writes too.)
         const folder = under === FILES_APP && appFolderShape(rest, page) === undefined;
         const entered = (await stores.enteredAs(sessionOf(under))) === user;
-        if (entered && (await stores.vouched(claims.chain, user, under, page))) return { ok: true, checked: { branch: "standing", actions, evidence: [] } };
-        if (folder) return { ok: true, checked: { branch: "app-folder", actions, evidence: [] } };
+        if (entered && (await stores.vouched(claims.chain, user, under, page))) return signed({ branch: "standing", actions, evidence: [] });
+        if (folder) return signed({ branch: "app-folder", actions, evidence: [] });
         if (!entered) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
         return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
     } catch (e) {

@@ -244,6 +244,34 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
         "a query with a hint is not run again"
     );
 
+    // A header is no way around the limit: a request with an Upgrade
+    // header is the node thread's, and its run is cut off at the hint
+    // there too, with the same answer.
+    let upgrade = format!(
+        "GET {QUERY} HTTP/1.1\r\nHost: {}\r\nUpgrade: none\r\n{BUDGET_HEADER}: 0.001\r\n\r\n",
+        host("x-admin")
+    );
+    let to_node = service(status, |s| &s.to_node);
+    let mut timed_out_on_node = 0;
+    let mut sent = 0;
+    while sent < 50 || (timed_out_on_node < 25 && sent < 5000) {
+        sent += 1;
+        stream.write_all(upgrade.as_bytes()).unwrap();
+        let reply = read_reply(&mut stream).unwrap();
+        if reply.status == 500 {
+            assert_eq!(reply.text(), TIMED_OUT);
+            timed_out_on_node += 1;
+        } else {
+            assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
+        }
+    }
+    assert!(
+        timed_out_on_node >= 25,
+        "{timed_out_on_node} of {sent}; {}",
+        status.json()
+    );
+    assert_eq!(service(status, |s| &s.to_node), to_node + sent);
+
     // A hint over the inline budget that the query exceeds on the worker:
     // the timeout, from the worker.
     let worker_timeouts = workers(status, |s| &s.timeouts);

@@ -2011,7 +2011,7 @@ After M1.
   to the same block (stop the producer first) are sent the same corpus of
   requests, built by recording every request the existing Python tests make
   (`test_psibase.py`, `test_sites.py`, `test_query.py`, `test_fetch.py`,
-  `test_proxy.py`, `test_websocket.py`, `test_xadmin.py`, `test_config.py`,
+  `test_proxy.py`, `test_websocket.py`, `test_admin_login.py`, `test_config.py`,
   `test_timer.py`, `test_subjective.py`) plus the UI's GraphQL queries. Compare
   status code, the set of headers excluding `Server` / `Date` and volatile
   ones, and the body bytes; for WebSocket endpoints compare the message

@@ -2566,7 +2566,16 @@ impl Driver {
             // (it started after the sign-in that handed them over) says
             // so, and the plugin is told to sign in through the browser
             // again: no passphrase brings them back.
-            "app_decap" | "app_sign" => {
+            // (`app_pub`, `app_xpub`: the app's own keys. This terminal's vault cannot say them yet, and says so.)
+            // (`app_publish`: this terminal publishes nothing; the browser does, with the user's next transaction there.)
+            "app_publish" => {
+                self.broker.host_reply(
+                    id,
+                    OK,
+                    psio::to_pssz(&psibase_client_plugin::host::published::NO_VAULT),
+                );
+            }
+            "app_decap" | "app_sign" | "app_pub" | "app_xpub" => {
                 let asked = self
                     .broker
                     .app_keys(id)

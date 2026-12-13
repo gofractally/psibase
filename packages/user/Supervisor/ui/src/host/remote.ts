@@ -164,8 +164,8 @@ export const serveHost = (
             refused(): void;
             /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
-            /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts). */
-            appKeys(request: AppKeyRequest): Promise<AppKeySaid>;
+            /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts): of the frame that has the page `channel`, where one is named. */
+            appKeys(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
         },
     ) => Promise<ClientHost>,
     whenGone: (lock: string, run: () => void) => void,
@@ -231,9 +231,11 @@ export const serveHost = (
     // Any frame of the user can ask its vault's frame: all are this origin's, for the same user. A frame that goes
     // before it answered is an answer too ("could not be asked"): the plugin asks again.
     const waitingKeys = new Map<number, { resolve(v: AppKeySaid): void; frame: Connected }>();
-    const appKeys = (request: AppKeyRequest) =>
+    // WITH A PAGE NAMED (the check of a publication, host.ts `stores`): the frame that has that page, as for `submit`,
+    // and no other; if it is gone the answer is "could not be asked", and so is the page's transaction.
+    const appKeys = (request: AppKeyRequest, page?: Channel) =>
         new Promise<AppKeySaid>((resolve) => {
-            const [frame] = frames;
+            const frame = page ? [...frames].find((one) => [...one.channels.values()].includes(page)) : [...frames][0];
             if (!frame) return resolve({ ok: false, code: "unavailable" });
             const n = ++lastSubmit;
             waitingKeys.set(n, { resolve, frame });

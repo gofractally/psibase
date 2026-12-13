@@ -286,3 +286,22 @@ export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
 };
 /** The same arguments packed (what `setAppPathOf` reads). */
 export const packSetAppPath = (a: SetAppPath): Uint8Array => SetAppPathArgs.encodeChecked({ app: a.app, path: a.path, id: a.id });
+
+/**
+ * `key-roots`' two CREATE-ONLY actions (packages/user/KeyRoots/service/src/lib.rs), as the service reads them:
+ * `publishAccount(suite, firstContact)` and `publishAppKey(app, kind, key)`. They are packed HERE and nowhere
+ * parsed: whoever checks one builds the bytes it expects and compares (./consent.ts, the publication suffix).
+ */
+export const KEY_ROOTS_APP = "key-roots";
+export const PUBLISH_ACCOUNT = "publishAccount";
+export const PUBLISH_APP_KEY = "publishAppKey";
+/** The suite of an app's keys and of first contact (rust/psibase_app_keys `APP_KEYS_SUITE`). */
+export const APP_KEYS_SUITE = 2;
+export const KEY_PLAIN = 1;
+export const KEY_EXTENDED = 2;
+const PublishAccountArgs = record(PUBLISH_ACCOUNT, { suite: u8, firstContact: bytes });
+const PublishAppKeyArgs = record(PUBLISH_APP_KEY, { app: account, kind: u8, key: bytes });
+/** `publishAccount`'s arguments for a first-contact key (65 bytes). */
+export const packPublishAccount = (firstContact: Uint8Array): Uint8Array => PublishAccountArgs.encodeChecked({ suite: APP_KEYS_SUITE, firstContact });
+/** `publishAppKey`'s arguments: the app by its number, 1 with a plain key (33 bytes) or 2 with an extended one (65). */
+export const packPublishAppKey = (app: bigint, kind: typeof KEY_PLAIN | typeof KEY_EXTENDED, key: Uint8Array): Uint8Array => PublishAppKeyArgs.encodeChecked({ app, kind, key });

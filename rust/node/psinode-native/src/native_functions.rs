@@ -2550,6 +2550,38 @@ impl Host for NativeFunctions {
         Ok(0)
     }
 
+    /// The node's vault. The caller's account is put before the names it
+    /// gives; x-admin alone has the admin methods. A vault that is locked
+    /// or not there is said in the reply: this fails only for a caller
+    /// that may not ask at all.
+    fn vault(cx: &mut HostContext<'_, Self>, request: Span) -> HostResult<u32> {
+        let tc = tc_of(cx);
+        let (memory, host) = cx.memory_and_host();
+        check_as(
+            db_mode_of(&tc).is_subjective,
+            Cause::Refused,
+            "The vault is only available during subjective execution",
+        )?;
+        check_as(
+            host.is_local(),
+            Cause::Refused,
+            "Service is not allowed to ask the node's vault",
+        )?;
+        let caller = host.code.codeNum.to_string();
+        let admin = caller == "x-admin";
+        let vault = tc.block_context.system_context.vault.borrow().clone();
+        let mut guard = vault
+            .as_ref()
+            .map(|vault| vault.lock().unwrap_or_else(|e| e.into_inner()));
+        let reply = psinode_vault::handle_packed(
+            guard.as_deref_mut(),
+            &caller,
+            admin,
+            memory.slice(request)?,
+        );
+        Ok(host.set_result(reply))
+    }
+
     fn events_region(cx: &mut HostContext<'_, Self>, region: Span) -> HostResult<u32> {
         indexer_of(cx.host())?.register_region((region.ptr, region.len))?;
         Ok(0)

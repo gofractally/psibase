@@ -338,6 +338,8 @@ mod tests {
             enc: vec![2; 33],
             sig: vec![3; 33],
             keeps,
+            key: vec![4; 33],
+            published: 1,
         }
     }
 

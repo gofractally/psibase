@@ -387,6 +387,7 @@ fn hub_config(
             config_path: args.config_path.clone(),
             follower_only: args.follower_only,
             events: events.clone(),
+            vault: system.vault.borrow().clone(),
         },
     );
     // C++ `node.chain().onChangeNextTransaction(...)`: r-transact has

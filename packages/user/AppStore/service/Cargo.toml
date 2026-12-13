@@ -30,6 +30,11 @@ postinstall = [
     # where no list was ever set, so installing the package again leaves the
     # network's own list as it is.
     { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
+    # The events of an account's own changes to its apps, found by the
+    # account (column 1; 0 is the audience): `myAppsStamp` reads the newest
+    # of each (query-service/src/lib.rs).
+    { sender = "appstore", service = "events", method = "addIndex", data = { db = 0, service = "appstore", event = "added", column = 1 } },
+    { sender = "appstore", service = "events", method = "addIndex", data = { db = 0, service = "appstore", event = "shown", column = 1 } },
 ]
 
 [dependencies]

@@ -1059,7 +1059,11 @@ fn read_levels_and_what_is_left_at_a_real_node() {
             "an account not listed, block {n}"
         );
     }
-    // WHO IS CHARGED. A public read: the owner (`public_out`), by the bytes sent. Any other: the reader.
+    // SIGNED IN, THE PUBLIC BLOCK: sent as to anyone, and it is this reader's own read (charged below).
+    let (status, _, body) = read(public, &stranger_token);
+    assert_eq!((status, body == level_block(0)), (200, true));
+    // WHO IS CHARGED. Whoever is signed in: the reader, at every level, the public block too. A public read
+    // with no session: the owner (`public_out`), by the bytes sent.
     let (owner_now, reader_now, stranger_now) = (
         stats(&owner_token),
         stats(&reader_token),
@@ -1071,22 +1075,23 @@ fn read_levels_and_what_is_left_at_a_real_node() {
             owner_now.bytes_out - owner_before.bytes_out
         ),
         (size + 100, 0),
-        "the owner pays for the public reads (the block, and 100 bytes of it), and for nobody's other reads"
+        "the owner pays for the public reads with no session (the block, and 100 bytes of it), and for no read by an account that is signed in, the public block's included"
     );
     assert_eq!(
         (
             reader_now.bytes_out - reader_before.bytes_out,
             reader_now.public_out,
-            stranger_now.bytes_out - stranger_before.bytes_out
+            stranger_now.bytes_out - stranger_before.bytes_out,
+            stranger_now.public_out
         ),
-        (2 * size, 0, size),
-        "each reader pays for what it was sent, and for nothing it was refused"
+        (2 * size, 0, 2 * size, 0),
+        "each reader pays for what it was sent (the other one the public block too), and for nothing it was refused"
     );
     println!(
-        "READ LEVELS: with no session the public block (whole, and bytes 1000-1099 of it) and nothing else (401 x3); the listed reader the signed-in and the listed block, not the owner's own (404); an account not listed the signed-in block only (404 x2). Charged: the owner {} bytes of public reads, the listed reader {}, the other {}.",
+        "READ LEVELS: with no session the public block (whole, and bytes 1000-1099 of it) and nothing else (401 x3); the listed reader the signed-in and the listed block, not the owner's own (404); an account not listed the signed-in block only (404 x2), and the public block as its own read. Charged: the owner {} bytes (the public reads with no session), the listed reader {}, the other {} (the public block among them).",
         size + 100,
         2 * size,
-        size
+        2 * size
     );
 
     // ---- WHAT IS LEFT. The reader has used exactly what it was sent (its sessions and questions move no bytes);
@@ -1122,9 +1127,21 @@ fn read_levels_and_what_is_left_at_a_real_node() {
         owed,
         "a refused read costs nothing"
     );
-    // The owner's public block is the OWNER's allowance: this reader is still sent it.
-    assert_eq!(read(public, &reader_token).0, 200);
-    assert_eq!(stats(&reader_token).owed, owed);
+    // THE PUBLIC BLOCK IS THIS READER'S OWN READ TOO: refused the same, and NOT charged to the owner instead
+    // (or a reader would move its bill to the owner by overdrawing). With no session it is the owner's, and sent.
+    let owners = stats(&owner_token).public_out;
+    let (status, head, _) = read(public, &reader_token);
+    assert_eq!(
+        (status, header(&head, "x-files-state")),
+        (429, OVER_ALLOWANCE.to_string())
+    );
+    assert_eq!(
+        (stats(&reader_token).owed, stats(&owner_token).public_out),
+        (owed, owners),
+        "refused: neither the reader nor the owner is charged"
+    );
+    assert_eq!(read(public, &[]).0, 200);
+    assert_eq!(stats(&owner_token).public_out, owners + size);
     // AT WHAT IS OWED: allowed (the bound is "owes MORE than"); and that read is owed from then on.
     grace(owed);
     assert_eq!(read(signed_in, &reader_token).0, 200);

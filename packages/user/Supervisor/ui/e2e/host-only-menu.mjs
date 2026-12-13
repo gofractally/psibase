@@ -17,8 +17,11 @@
 // service uses the development provider or a stand-in with a page (#login,
 // #approve).
 //
-//   NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
-//   node host-only-menu.mjs <port> [nameA] [nameB]
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
+//   node host-only-menu.mjs <port> [nameA] [nameB] [nameC]
+//
+// (with signin-lib.mjs beside it: the visitor, the steps and the sign-up are
+// the library's).
 //
 // What it holds the menu to, in a page that uses only the host:
 //   - it shows who is signed in, and the other accounts connected to the
@@ -37,248 +40,29 @@
 //     supervisor and names the account all the same.
 //
 // Every step prints "ok" or "FAIL"; the first failure ends the run.
-import { chromium } from "playwright-core";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { S, SIGN_IN, T, browser, carryOn as carry, check, person, rand, results, root, sessionSub as sessionOf, signUp, snap, step, visible, wallet, welcome } from "./signin-lib.mjs";
 
-const S = "https";
-const rand = () =>
-    Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
-// The chain under test is named by whoever runs this: there is no default
-// port, so that a script run without one never reaches a chain it was not
-// meant for.
-const port = process.argv[2];
-if (!/^\d+$/.test(port ?? "")) {
-    console.error("usage: the first argument is the port of the chain under test (there is no default)");
-    process.exit(2);
-}
+// (The first argument, the port of the chain under test, is the library's.)
 const A = process.argv[3] ?? `ha${rand()}1`;
 const B = process.argv[4] ?? `hb${rand()}1`;
 const C = process.argv[5] ?? `hc${rand()}1`;
 // The app whose page is made to use only the host: one that has a client
 // plugin and the shared account menu in its top bar. The wallet.
-const app = process.env.WALLET ?? "tokens";
-// The network's host name: each test network has its own (PSIBASE_HOST).
-const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
-const SIGN_IN = `${S}://supervisor.${root}/sign-in.html`;
-const shots = process.env.SHOTS ?? "/tmp/host-only-menu-shots";
-fs.mkdirSync(shots, { recursive: true });
-const exe =
-    process.env.CHROME ??
-    path.join(
-        os.homedir(),
-        "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64",
-        "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    );
-const browser = await chromium.launch({ executablePath: exe, headless: true });
-
-const person = async (label, hasPrf, userAgent) => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, ...(userAgent ? { userAgent } : {}) });
-    await context.addInitScript(() => {
-        if (!navigator.credentials) return;
-        for (const m of ["get", "create"]) {
-            const orig = navigator.credentials[m].bind(navigator.credentials);
-            navigator.credentials[m] = (o) => {
-                if (o && o.publicKey && o.uiMode !== "immediate")
-                    console.log(
-                        `PASSKEY_PROMPT ${m} allow=${o.publicKey.allowCredentials?.length ?? 0}`,
-                    );
-                return orig(o);
-            };
-        }
-    });
-    const page = await context.newPage();
-    const log = [];
-    const visited = [];
-    page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`));
-    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-    page.on("response", (r) => {
-        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
-    });
-    page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
-    // What has been asked and not answered: when a page stops responding, this is what it waits for.
-    const unanswered = new Map();
-    context.on("request", (r) => unanswered.set(r, { at: Date.now(), what: `${r.method()} ${r.resourceType()} ${r.url().slice(0, 140)}` }));
-    context.on("requestfinished", (r) => unanswered.delete(r));
-    context.on("requestfailed", (r) => unanswered.delete(r));
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: {
-            protocol: "ctap2",
-            ctap2Version: "ctap2_1",
-            transport: "internal",
-            hasResidentKey: true,
-            hasUserVerification: true,
-            isUserVerified: true,
-            hasPrf,
-            hasLargeBlob: true,
-            automaticPresenceSimulation: true,
-        },
-    });
-    return { context, page, log, visited, unanswered, cdp, label, authenticatorId };
-};
-
-let n = 0;
-const results = [];
-const snap = async (p, name) => {
-    const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
-    await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
-    return file;
-};
-const step = async (p, label, fn) => {
-    p.log.length = 0;
-    p.visited.length = 0;
-    try {
-        const out = await fn(p.page);
-        results.push(true);
-        console.log(`ok   ${label}${out ? " — " + out : ""}`);
-    } catch (e) {
-        console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
-        // First, before anything that waits on the page: what it had asked for and not been answered.
-        const now = Date.now();
-        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
-        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
-        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
-        console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
-        const text = await p.page.locator("body").innerText().catch(() => "");
-        console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
-        for (const l of p.log.slice(-25)) console.log("     " + l);
-        console.log(`\n${results.length} passed, 1 failed`);
-        await browser.close();
-        process.exit(1);
-    }
-};
-const check = (ok, what) => {
-    if (!ok) throw new Error(what);
-};
-
-// ------------------------------------------------------------ the chain
-
-const chainId = async (p) =>
-    (await (await p.context.request.get(`${S}://supervisor.${root}/common/chainid`)).json()).toLowerCase();
-const record = async (p, name) => {
-    const r = await p.context.request.post(`${S}://auth-sig.${root}/graphql`, {
-        headers: { "Content-Type": "application/graphql" },
-        data: `{ account(name: "${name}") { state partner owner { seq } active { seq } } }`,
-    });
-    if (!r.ok()) throw new Error("record query " + r.status() + " " + (await r.text()).slice(0, 120));
-    return (await r.json()).data?.account;
-};
-
-// ----------------------------------------------------------- the device
-
-/** The passkeys on the visitor's device, with the account each says it is for. */
-const passkeys = async (p) =>
-    (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials.map(
-        (c) => ({ ...c, says: Buffer.from(c.userHandle ?? "", "base64").toString() }),
-    );
-const prompts = (p) => ({
-    create: p.log.filter((l) => l.includes("PASSKEY_PROMPT create")).length,
-    get: p.log.filter((l) => l.includes("PASSKEY_PROMPT get")).length,
-    // How many of the "get" prompts named the passkey wanted.
-    narrowed: p.log.filter((l) => /PASSKEY_PROMPT get allow=[1-9]/.test(l)).length,
-});
-/** What the browser remembers on the supervisor's origin. */
-const remembered = (p) =>
-    p.page.evaluate(() => ({
-        accounts: JSON.parse(localStorage.getItem("psibase.accounts.v1") ?? "null"),
-        session: !!localStorage.getItem("psibase.guest-session.v1"),
-        passkey: localStorage.getItem("psibase.has-passkey.v1"),
-    }));
-const sessionSub = async (p, host = app) => {
-    const c = (await p.context.cookies(`${S}://${host}.${root}/`)).find((c) => c.name === "__Host-SESSION");
-    if (!c || !c.value) return undefined;
-    return JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub;
-};
-
-// ------------------------------------------------------------- the page
-
-const T = 30000;
-const visible = (page, sel) => page.locator(sel).first().isVisible().catch(() => false);
-const welcome = (page) => page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-const buttonSays = (page, text) =>
-    page.waitForFunction(
-        (want) => document.getElementById("btn-create-label")?.textContent?.trim() === want,
-        text,
-        { timeout: T },
-    );
-const notice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
-/** Going to the app without being signed in: wherever the sign-in page puts them. */
-const toFirstScreenOrStep = async (page) => {
-    await page.goto(`${S}://${app}.${root}/`);
-    await page.waitForSelector("#signin", { timeout: T });
-};
-/** The first screen for someone on their way to the app. */
+const app = wallet;
+// What the library does on the way to an app, with the wallet as the app:
+// signing up is the library's (sign-up page, provider, the invite's page,
+// the vault's window, Home, and on to the wallet: gofractally/psibase#2532).
+// A SIGN-UP ENDS IN ANOTHER WINDOW (the vault's, which goes on to Home): the
+// visitor's page is `p.page` afterwards, not the page the step began with.
+const to = { host: `${app}.${root}` };
+const carryOn = (p, name, options) => carry(p, name, { ...to, ...options });
+const sessionSub = (p) => sessionOf(p, app);
+/** The first screen for someone on their way to the wallet. */
 const toFirstScreen = async (page) => {
     await page.goto(`${S}://${app}.${root}/`);
     await welcome(page);
 };
-/**
- * Carries a sign-up or sign-in on from the first screen's button to the
- * app, doing what a visitor would at each screen, each thing once. Returns
- * what it did.
- */
-const carryOn = async (p, name, { password, host = `${app}.${root}`, creator } = {}) => {
-    const { page } = p;
-    const did = [];
-    const once = async (what, run) => {
-        if (did.includes(what)) return;
-        did.push(what);
-        await run();
-    };
-    const end = Date.now() + 90000;
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
-        const at = new URL(page.url());
-        if (at.host === host && !(await visible(page, "#signin"))) {
-            await page.waitForTimeout(400);
-            if (new URL(page.url()).host === host) return did;
-        }
-        if (await visible(page, "#fb-keep:not([hidden]) #fb-kept")) {
-            // A passkey that gives no secret: its password, shown once.
-            await once("keep-password", async () => {
-                p.password = await page.inputValue("#fb-key");
-                p.keepForm = {
-                    name: await page.inputValue("#fb-keep-name"),
-                    readOnly: await page.locator("#fb-keep-name").evaluate((el) => el.readOnly),
-                    autocomplete: await page.getAttribute("#fb-key", "autocomplete"),
-                };
-                await page.click("#fb-kept");
-            });
-        } else if (await visible(page, "#fb-ask:not([hidden]) #fb-input")) {
-            await once("enter-password", async () => {
-                p.askForm = { name: await page.inputValue("#fb-name") };
-                await page.fill("#fb-input", password ?? p.password ?? "");
-                await page.click('#fb-form button[type="submit"]');
-            });
-        } else if (new URL(page.url()).pathname === "/switch.html" && (await visible(page, "#ask-switch:not([disabled])"))) {
-            // The supervisor's switching page asks before an app is switched to another of its accounts (gofractally/psibase#2390).
-            await once("switch", () => page.click("#ask-switch"));
-        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#providers button"))) {
-            // The sign-up service's own first page: the ways it offers (gofractally/psibase#2390).
-            await once("how", () => page.click("#providers button >> nth=0"));
-        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#form:not([hidden]) #create"))) {
-            // Its second: the username, and the button that goes to the vault for the passkey.
-            await once("name", async () => {
-                if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-                await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
-                await page.click("#create");
-            });
-        } else if (await visible(page, "#acct-providers button")) {
-            await once("provider", () => page.click("#acct-providers button >> nth=0"));
-        } else if (await visible(page, "#login")) {
-            await once("provider-page", async () => {
-                await page.fill("#login", p.handle ?? name);
-                await page.click("#approve");
-            });
-        } else if (creator && (await visible(page, `#acct-list button:has-text("with ${creator}")`))) {
-            await once("creator", () => page.click(`#acct-list button:has-text("with ${creator}")`));
-        }
-        await page.waitForTimeout(300);
-    }
-};
+
 
 // ------------------------------------------------- the two arrangements
 
@@ -428,23 +212,32 @@ await step(a, `${A} signs up on the way to the wallet`, async (page) => {
     await toFirstScreen(page);
     // (The first screen only logs in; an account is made by "Create an account", on the sign-up service's own pages.)
     a.handle = A;
-    await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
-    const did = await carryOn(a, A);
+    const did = await signUp(a, A, to);
     check((await sessionSub(a)) === A, `the wallet's session is ${await sessionSub(a)}`);
     return `did: ${did.join(", ")}`;
 });
 
-await step(a, `${B} is a second account of the same visitor (made through the sign-up service, as every account is), and the wallet is then switched back to ${A}: both are connected to it`, async (page) => {
+await step(a, `${B} is a second account of the same visitor (made through the sign-up service, as every account is), and the wallet is then switched back to ${A}: both are connected to it`, async () => {
+    let page = a.page;
     // (An account is no longer made BY another: the accounts' "Create an account" goes to the sign-up service, which
     // makes an account of its own, with its own passkey.)
     await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
     await page.click('#acct-list button[data-signup="provider"]', { timeout: 30000 });
     a.handle = B;
     await carryOn(a, B);
+    // (The sign-up ended in the vault's window; the page it began in is closed.)
+    page = a.page;
+    // A SIGN-UP THAT BEGAN AT AN APP'S ACCOUNT STEP DOES NOT COME BACK TO THE APP (gofractally/psibase#2532): the new
+    // account is signed in at Home, and the wallet is still entered as the account it had. The visitor chooses the
+    // new account for the wallet as they would any other of this device's.
+    check((await sessionSub(a)) === A, `after ${B} signed up the wallet's session is ${await sessionSub(a)}`);
+    await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
+    await page.click(`text=Continue as ${B}`);
+    await carryOn(a, B, { switching: true });
     check((await sessionSub(a)) === B, `the wallet's session is ${await sessionSub(a)}`);
     await page.goto(`${SIGN_IN}?step=account&app=${app}&path=/`);
     await page.click(`text=Continue as ${A}`);
-    await carryOn(a, A);
+    await carryOn(a, A, { switching: true });
     check((await sessionSub(a)) === A, `the wallet's session is ${await sessionSub(a)}`);
     // The wallet as it is served: a legacy page, whose menu knows both.
     await menuNames(page, A);
@@ -546,13 +339,13 @@ await step(a, `choosing ${B} asks on the switching page, in a window of its own,
 // ============================================== a second tab follows
 
 /**
- * Another tab switches the wallet to `to` and SAYS NOTHING of it in the
+ * Another tab switches the wallet to `toAccount` and SAYS NOTHING of it in the
  * wallet's own storage: a page of the wallet writes there who it shows,
  * and every other tab of the wallet loads again when that changes. In this
  * tab that one line is not written, so a tab that follows the switch
  * learned of it some other way.
  */
-const switchSayingNothing = async (p, to) => {
+const switchSayingNothing = async (p, toAccount) => {
     const other = await tabOf(p, "the tab that switches");
     await other.page.addInitScript((wallet) => {
         if (window.location.host !== wallet) return;
@@ -561,11 +354,11 @@ const switchSayingNothing = async (p, to) => {
             if (key !== "psibase.account-shown.v1") set.call(this, key, value);
         };
     }, walletHost);
-    await other.page.goto(`${SIGN_IN}?step=account&switch=${to}&app=${app}&path=/`).catch(() => {});
-    const did = await carryOn(other, to);
+    await other.page.goto(`${SIGN_IN}?step=account&switch=${toAccount}&app=${app}&path=/`).catch(() => {});
+    const did = await carryOn(other, toAccount, { switching: true });
     // (One press: the switching page asks before it switches.)
     check(did.join() === "switch", `to switch, the visitor had to: ${did.join(", ")}`);
-    check((await sessionSub(p)) === to, `the wallet's session is ${await sessionSub(p)}`);
+    check((await sessionSub(p)) === toAccount, `the wallet's session is ${await sessionSub(p)}`);
     const said = await other.page.evaluate(() => window.localStorage.getItem("psibase.account-shown.v1"));
     await other.page.close();
     return said;
@@ -643,7 +436,7 @@ await step(a, `entered again as ${A}, the page that uses only the host names ${A
 // host's frame answers nothing about who is signed in.
 const SAFARI =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
-const w = await person("W", true, SAFARI);
+const w = await person("W", true, { userAgent: SAFARI });
 await arrange(w.context);
 
 await step(w, `${C} signs up in a browser that says it is Safari`, async (page) => {
@@ -652,8 +445,7 @@ await step(w, `${C} signs up in a browser that says it is Safari`, async (page) 
     await toFirstScreen(page);
     // (The first screen only logs in; an account is made by "Create an account", on the sign-up service's own pages.)
     w.handle = C;
-    await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
-    const did = await carryOn(w, C);
+    const did = await signUp(w, C, to);
     check((await sessionSub(w)) === C, `the wallet's session is ${await sessionSub(w)}`);
     return `did: ${did.join(", ")}`;
 });

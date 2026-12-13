@@ -967,14 +967,15 @@ impl HttpSocket {
     }
 
     /// A reply whose body is part of a file in the node's file store
-    /// (`HttpFileReply`). This node has no file store (plan T29): the
-    /// answer is the C++'s for a file that is not there.
-    fn send_file(&self, data: &[u8], _head: Option<&BlockStamp>) -> Result<()> {
+    /// (`HttpFileReply`). The headers come from the service; the bytes go
+    /// from the file to the connection without passing through a service,
+    /// a piece at a time.
+    fn send_file(&self, data: &[u8], head: Option<&BlockStamp>) -> Result<()> {
         if self.reply_sent() {
             return Ok(());
         }
         type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
-        let file: HttpFileReply =
+        let (reply, service, name, offset, length): HttpFileReply =
             psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
         let fail = |status: u16, message: &str| {
             // The node's own words: no state was read for them
@@ -988,11 +989,40 @@ impl HttpSocket {
                 None,
             )));
         };
-        if file.0.status < 200 || file.0.status > 599 {
+        if reply.status < 200 || reply.status > 599 {
             fail(500, "Invalid status code");
-        } else {
-            fail(404, "The file is not on this node");
+            return Ok(());
         }
+        let store = self
+            .node
+            .upgrade()
+            .and_then(|node| node.system.files.borrow().clone());
+        let Some(file) = store.and_then(|store| store.open(service, name.as_bytes())) else {
+            fail(404, "The file is not on this node");
+            return Ok(());
+        };
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if offset > size || length > size - offset {
+            fail(500, "The file is shorter than expected");
+            return Ok(());
+        }
+        let no_type = reply.contentType.is_empty();
+        let mut response = self.builder.service_reply(
+            HttpReply {
+                body: Vec::new(),
+                ..reply
+            },
+            head,
+        );
+        if no_type {
+            response.headers.erase("Content-Type");
+        }
+        response.file = Some(Box::new(crate::message::FileBody {
+            file: std::sync::Arc::new(file),
+            offset,
+            length,
+        }));
+        self.send_outcome(Outcome::Response(response));
         Ok(())
     }
 
@@ -1797,6 +1827,15 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
         // Runs posted while this request is served are charged to it
         *bc.usage.borrow_mut() = usage_record.clone();
 
+        // The node thread has no budget of its own (`LocalExec::run`
+        // sets a thread's): its run of `serve` gets the same limit from
+        // the watchdog, so that a request is not without one because of
+        // where it runs (one with an Upgrade header runs here).
+        let node_thread_limit = (!node.thread)
+            .then(|| {
+                crate::threads::worker_limit(&node.config.limits, crate::threads::budget_hint(&req))
+            })
+            .flatten();
         let reply = reply.take().expect("not answered yet");
         let socket = HttpSocket::new(node, req, peer, reply);
         socket.base().set_usage(usage_record.clone());
@@ -1816,6 +1855,9 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             let dyn_socket: Rc<dyn Socket> = socket.clone();
             node.sockets
                 .add(&node.writer, &dyn_socket, Some(&tc.owned_sockets), None)?;
+            if let Some(limit) = node_thread_limit {
+                tc.set_watchdog(limit);
+            }
             let action = Action {
                 sender: AccountNumber::default(),
                 service: proxy_service(),
@@ -1826,8 +1868,13 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
                 tc.set_failed();
                 // Stopped at its limit before it answered. (One that had
                 // sent its reply has answered: on the node thread the
-                // reply is on its way by then, as in the C++.)
-                if matches!(e, Error::Timeout) && !socket.reply_sent() {
+                // reply is on its way by then, as in the C++.) A request
+                // the service had kept by then (`deferReply`: its socket
+                // is no longer one that closes with the context) is not
+                // answered here either: it is answered by whoever sends
+                // its reply, as one whose run aborted after it was kept.
+                let kept = !socket.base().auto_closing.get();
+                if matches!(e, Error::Timeout) && !socket.reply_sent() && !kept {
                     node.serve_timed_out.set(true);
                 }
                 *socket.refusal.borrow_mut() = Some(serve_refusal(&e, tc.service_abort.get()));

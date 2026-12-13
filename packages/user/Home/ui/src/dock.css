@@ -301,6 +301,8 @@ body[data-width="narrow"][data-win] #stage { top: calc(var(--top) + 44px); }
 #intro { gap: 6px; color: var(--text); }
 #intro[hidden] { display: none; }
 #intro .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); }
+/* A published key of the account's is not this device's (main.ts `drawTop`): one dot on the account's button. */
+#me .dot.notice { width: 8px; height: 8px; border-radius: 50%; background: var(--warn, #c77700); flex: none; }
 @media (prefers-reduced-motion: no-preference) { #intro .dot { animation: intro-dot 1.6s ease-in-out infinite; } }
 @keyframes intro-dot { 50% { opacity: .35; } }
 .intro-row { display: flex; align-items: center; gap: 4px; }

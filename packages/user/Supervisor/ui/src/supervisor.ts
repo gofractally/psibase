@@ -21,6 +21,7 @@ import { pluginId } from "@psibase/common-lib/messaging/plugin-id";
 
 import { AppInterface } from "./app-interface";
 import type { Checked, HostTransaction, KeyStoreSignature } from "./host/consent";
+import type { OwnKeys } from "./host/app-keys";
 import type { HttpRequest, HttpResponse } from "./host-interface";
 import { CallContext } from "./call-context";
 import { getClientKeyBytes } from "./client-key";
@@ -1316,7 +1317,9 @@ export class Supervisor implements AppInterface {
     // Rejects with why it is not signed; resolves to exactly what may be.
     // `shell`: set for the network's terminal page only (host/shell.ts): then `app` is the app its channel is the
     // view of, and the session that is checked, and asked of the key store, is the terminal page's own.
-    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string): Promise<Checked> {
+    // `own`: the user's keys as their vault said them ONCE, before the first round (`ownKeysOfSubmit`): a round is
+    // inside the transaction's lock, where the vault is not waited for.
+    private async checkHostSubmit(app: string, user: string, transaction: HostTransaction, shell?: string, own?: OwnKeys): Promise<Checked> {
         const [{ checkSubmit, readAutoFill, FUEL_APP }, { idbVouches }, { readSession }, { browserEnv }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
             import("./host/consent"),
             import("./host/vouches"),
@@ -1350,9 +1353,25 @@ export class Supervisor implements AppInterface {
                 return read.ok ? (read.session.user ?? undefined) : undefined;
             },
             vouched: (c, u, service, other) => idbVouches(window.indexedDB).has(c, u, service, other),
+            // The vault's answer of before the first round, for this user and this page's app and nobody else.
+            ownKeys: async (u, other) => (u === user && other === app ? own : undefined),
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: (u) => readAutoFill(u, ask, () => indexedDbBackend(chain, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
         }, shell);
+    }
+
+    // THE USER'S OWN KEYS for the check of a transaction that ENDS IN A PUBLICATION (host/consent.ts, the publication
+    // suffix), asked of the vault's frame as Supervisor's own `host`, for the account the transaction is signed as.
+    // Asked only when the transaction ends in a suffix as the check finds one; undefined otherwise. A vault that
+    // could not say answers its code (`unsaid`), and the check refuses: SHOWN to the person, not retried here. The
+    // host adds a suffix only after this browser's vault said the keys (host/publications.ts), so that is a vault
+    // that was locked or lost in the moment between.
+    private async ownKeysOfSubmit(app: string, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
+        // (Found by the check's own walk, `publicationSuffix`: the two never read a suffix differently.)
+        const { publicationSuffixOf } = await import("./host/consent");
+        if (publicationSuffixOf(transaction.actions, app) === 0) return undefined;
+        const [{ ownKeysOf }, { vaultRequest }] = await Promise.all([import("./host/app-keys"), import("./vault-client")]);
+        return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), app);
     }
 
     // For host/frame.ts only: ONE transaction of `transaction.actions`, as
@@ -1444,6 +1463,8 @@ export class Supervisor implements AppInterface {
                 if (actions.length === 0) throw new Error("host: a transaction with no action");
                 if (transaction.confirm) throw new Error("declined: this needs your confirmation, which this client cannot ask for yet");
                 const { whyNotSigned, signerOutOfBounds } = await import("./host/consent");
+                // (Before the rounds and outside their lock: see `checkHostSubmit`.)
+                const own = await this.ownKeysOfSubmit(app, user, transaction);
                 await this.preload([pluginId("transact", "plugin")]);
                 await this.plugins.instantiateAll();
                 // From here until this submit is over, every round of it
@@ -1506,7 +1527,7 @@ export class Supervisor implements AppInterface {
                             guard.block = 0;
                             guard.floor = 0;
                             guard.made.length = 0;
-                            checked = await this.checkHostSubmit(app, user, transaction, shell);
+                            checked = await this.checkHostSubmit(app, user, transaction, shell, own);
                             // EVIDENCE (the plugin's `submit_with`): the legacy `transact` plugin, which signs here, takes
                             // less than the contract allows (one proof 262,144 bytes; claims and proofs together
                             // 1,048,576: its `add-evidence`). More is refused HERE in the host's words, before the
