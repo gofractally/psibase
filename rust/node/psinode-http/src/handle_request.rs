@@ -1766,6 +1766,51 @@ fn plain_http_redirect(req: &Request, peer: &Peer, builder: &HttpReplyBuilder) -
     Some(res)
 }
 
+/// The node's host names (`--host`), lower case: what a locked node needs
+/// to tell its own front page from the page of an app. Set once, when the
+/// node starts.
+pub static NODE_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Where a locked node sends a browser that asked for its front page: a
+/// request for a document (not a script, an image or a query) at one of the
+/// node's host names or at `www.` under one goes to `x-admin.` under that
+/// name, where an admin signs in. Everything else gets the 503.
+///
+/// The port is the request's own: the page is on the listener that was
+/// asked.
+fn locked_redirect(req: &Request, secure: bool, hosts: &[String]) -> Option<String> {
+    if req.method != "GET" && req.method != "HEAD" {
+        return None;
+    }
+    let text = |name: &str| {
+        req.headers
+            .get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .map(str::to_ascii_lowercase)
+    };
+    // A browser says what a request is for; one that does not (and curl)
+    // says what it accepts.
+    let document = match text("sec-fetch-dest") {
+        Some(dest) => dest == "document",
+        None => text("accept").is_some_and(|accept| accept.contains("text/html")),
+    };
+    if !document {
+        return None;
+    }
+    let (req_host, _) = parse_request_target(req);
+    let name = split_port(&req_host).to_ascii_lowercase();
+    let port = &req_host[split_port(&req_host).len()..];
+    if !port.is_empty() && !(port.starts_with(':') && port[1..].bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let root = hosts
+        .iter()
+        .find(|host| name == **host || name.strip_prefix("www.") == Some(host.as_str()))?;
+    let scheme = if secure { "https" } else { "http" };
+    Some(format!("{scheme}://x-admin.{root}{port}/"))
+}
+
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     node.last_socket.borrow_mut().take();
@@ -1823,8 +1868,22 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
                 .get(..8)
                 .is_some_and(|label| label.eq_ignore_ascii_case("x-admin."))
         {
-            let mut res = builder.error(503, psinode_vault::Gate::CLOSED);
-            res.headers.set("Retry-After", "10");
+            let hosts = NODE_HOSTS.get().map_or(&[][..], |hosts| &hosts[..]);
+            let res = match locked_redirect(&req, peer.secure, hosts) {
+                // Not remembered: the same address is the chain's page
+                // once the node is unlocked.
+                Some(location) => {
+                    let mut res = builder.error(302, psinode_vault::Gate::CLOSED);
+                    res.headers.set("Location", location.as_str());
+                    res.headers.set("Cache-Control", "no-store");
+                    res
+                }
+                None => {
+                    let mut res = builder.error(503, psinode_vault::Gate::CLOSED);
+                    res.headers.set("Retry-After", "10");
+                    res
+                }
+            };
             send_now(res);
             return Ok(());
         }
@@ -2011,6 +2070,67 @@ mod sibling_tests {
             Parsed::Request(r, _) => *r,
             Parsed::NeedMore => panic!("need more"),
         }
+    }
+
+    #[test]
+    fn a_locked_node_sends_its_front_page_to_x_admin() {
+        let hosts = vec!["net.example".to_string()];
+        let ask = |head: &str| {
+            let raw = format!("{head}\r\n\r\n");
+            match parse(raw.as_bytes(), 1024).expect("parses") {
+                Parsed::Request(r, _) => locked_redirect(&r, true, &hosts),
+                Parsed::NeedMore => panic!("need more"),
+            }
+        };
+        let page = "Sec-Fetch-Dest: document";
+        let to = Some("https://x-admin.net.example/".to_string());
+        assert_eq!(
+            ask(&format!("GET / HTTP/1.1\r\nHost: net.example\r\n{page}")),
+            to
+        );
+        assert_eq!(
+            ask(&format!(
+                "GET /a?b HTTP/1.1\r\nHost: WWW.Net.Example\r\n{page}"
+            )),
+            to
+        );
+        assert_eq!(
+            ask(&format!(
+                "GET / HTTP/1.1\r\nHost: www.net.example:8443\r\n{page}"
+            )),
+            Some("https://x-admin.net.example:8443/".to_string())
+        );
+        // (a client that does not say what the request is for)
+        assert_eq!(
+            ask("GET / HTTP/1.1\r\nHost: net.example\r\nAccept: text/html,*/*"),
+            to
+        );
+        // An app's host, another network, a script, a query, a post
+        assert_eq!(
+            ask(&format!(
+                "GET / HTTP/1.1\r\nHost: tokens.net.example\r\n{page}"
+            )),
+            None
+        );
+        assert_eq!(
+            ask(&format!("GET / HTTP/1.1\r\nHost: other.example\r\n{page}")),
+            None
+        );
+        assert_eq!(
+            ask("GET /a.js HTTP/1.1\r\nHost: net.example\r\nSec-Fetch-Dest: script\r\nAccept: text/html"),
+            None
+        );
+        assert_eq!(
+            ask("GET /q HTTP/1.1\r\nHost: net.example\r\nAccept: application/json"),
+            None
+        );
+        assert_eq!(ask("GET / HTTP/1.1\r\nHost: net.example"), None);
+        assert_eq!(
+            ask(&format!(
+                "POST / HTTP/1.1\r\nHost: net.example\r\nContent-Length: 0\r\n{page}"
+            )),
+            None
+        );
     }
 
     #[test]

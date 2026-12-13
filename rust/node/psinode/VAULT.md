@@ -305,7 +305,14 @@ loopback.
 
 Built in psinode-rs: the 503 on every host but x-admin's (any name whose
 first label is `x-admin`: what is served under it is x-admin's), with
-`Retry-After: 10`; no outgoing connection (a service's `socketOpen` fails
+`Retry-After: 10`, except that a request for a document (`GET` or `HEAD`
+with `Sec-Fetch-Dest: document`, or without that header and with
+`text/html` in `Accept`) at one of the node's own host names or at `www.`
+under one is answered `302` to `x-admin.` under that name on the same
+port, with `Cache-Control: no-store` (the owner, 2026-12-13: "the main www
+and psiber.net page should redirect to x-admin in this mode as well"; an
+app's host, a script and a query keep the 503, so nothing half-renders);
+no outgoing connection (a service's `socketOpen` fails
 as a connection that could not be made, so x-peers tries again by its
 timer and connects once the vault is unlocked); and no producer's name
 (the node takes the configured name when the vault is unlocked and gives
