@@ -38,6 +38,7 @@ const PRODUCERS_WASM: &[u8] = include_bytes!("data/producers-service.wasm");
 const AUTH_DELEGATE_WASM: &[u8] = include_bytes!("data/auth-delg-service.wasm");
 const VERIFY_K1_WASM: &[u8] = include_bytes!("data/verify-k1-service.wasm");
 const VERIFY_R1_WASM: &[u8] = include_bytes!("data/verify-r1-service.wasm");
+const AUTH_SIG_WASM: &[u8] = include_bytes!("data/auth-sig-service.wasm");
 const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
@@ -114,6 +115,7 @@ impl Chain {
         };
         if delegate {
             data.services.push(service(account("auth-delg"), 0, AUTH_DELEGATE_WASM.to_vec()));
+            data.services.push(service(account("auth-sig"), 0, AUTH_SIG_WASM.to_vec()));
             data.services.push(service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM.to_vec()));
             data.services.push(service(account("verify-r1"), CodeRow::IS_VERIFY, VERIFY_R1_WASM.to_vec()));
         }
@@ -140,6 +142,15 @@ impl Chain {
             BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), true)
                 .unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
+        bc
+    }
+
+    /// A block at this time (seconds)
+    fn block_at(&self, seconds: i64) -> Rc<BlockContext> {
+        let bc =
+            BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), true)
+                .unwrap();
+        bc.start(Some(psibase::BlockTime::from_ticks(seconds * 1_000_000)), AccountNumber::default(), 0, 0).unwrap();
         bc
     }
 
@@ -1439,4 +1450,271 @@ fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
         // The key is looked at before the signature
         refused_by(name, verify(&HASH, Vec::new(), &curve.high_s), unsupported);
     }
+}
+
+// ---------------------------------------------------------------------
+// auth-sig: accounts controlled by keys, through the Rust transact, with
+// the claims of signed transactions and the Rust verify-k1.
+
+use psibase::services::auth_sig::{AccountState, AuthRecord, ChangeKind, KeySpec, SubjectPublicKeyInfo};
+
+struct Key {
+    signing: k256::ecdsa::SigningKey,
+    spki: Vec<u8>,
+}
+
+fn k1_key(seed: u8) -> Key {
+    let signing = k256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap();
+    let point = signing.verifying_key().to_encoded_point(true);
+    Key { spki: spki(K1_ALGORITHM, point.as_bytes()), signing }
+}
+
+impl Key {
+    fn spec(&self) -> KeySpec {
+        KeySpec::of(SubjectPublicKeyInfo(self.spki.clone()))
+    }
+}
+
+/// A transaction with a claim and a proof for each key
+fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransaction {
+    use k256::ecdsa::signature::hazmat::PrehashSigner;
+    let claims = keys.iter().map(|key| Claim { service: account("verify-k1"), rawData: key.spki.clone().into() }).collect();
+    let transaction = psio::pssz::Nested::new(&Transaction { tapos, actions, claims }).unwrap();
+    let id = psibase::sha256(transaction.bytes());
+    let proofs = keys
+        .iter()
+        .map(|key| {
+            let signature: k256::ecdsa::Signature = key.signing.sign_prehash(&id).unwrap();
+            signature.normalize_s().unwrap_or(signature).to_bytes().to_vec().into()
+        })
+        .collect();
+    SignedTransaction { transaction, proofs, subjectiveData: None }
+}
+
+#[test]
+fn auth_sig_keys_and_the_states_of_an_account() {
+    let (owner, active, active2, owner2, owner3) = (k1_key(1), k1_key(2), k1_key(3), k1_key(4), k1_key(5));
+    const USER: &str = "keyholder";
+    let mut chain = Chain::with_transact("auth-sig", TRANSACT_WASM.to_vec(), true, |bc| {
+        let boot = Tapos { expiration: TimePointSec::from_ticks(3), ..Default::default() };
+        push(
+            bc,
+            boot,
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("alice"), account("auth-any"), NewAccountMode::RequireNew))),
+                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("bob"), account("auth-any"), NewAccountMode::RequireNew))),
+                // alice makes the account, and is its recovery partner
+                action("alice", "auth-sig", "newAccount", psio::to_pssz(&(account(USER), owner.spec(), active.spec()))),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        )
+        .unwrap();
+    });
+
+    // The blocks of this test are a second apart unless it says otherwise
+    let mut now = seconds(status(&chain).head.unwrap().header.time);
+    let mut nonce = 0u32;
+    // One transaction of one action in a block of its own at `now + 1`:
+    // what the action returned, or the refusal
+    let mut run = |chain: &mut Chain, now: &mut i64, act: Action, keys: &[&Key]| -> Result<Vec<u8>, String> {
+        *now += 1;
+        nonce += 1;
+        let bc = chain.block_at(*now);
+        bc.call_start_block().unwrap();
+        let head = status(chain).head.unwrap();
+        let id = &head.blockId;
+        let tapos = Tapos {
+            expiration: TimePointSec::from_ticks(*now + 1 + (nonce % 8) as i64),
+            refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
+            flags: 0,
+            refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+        };
+        let trx = Rc::new(signed_by(tapos, vec![act], keys));
+        // The node's check of each proof: the claim's verify service
+        for i in 0..keys.len() {
+            let (_, verified) = bc.verify_proof(&trx, i, None, &[0; 32]);
+            verified.map_err(|e| e.what()).expect("proof");
+        }
+        let (trace, result, _) = bc.push_shared(trx, true, true);
+        let answer = result.map_err(|e| e.what()).map(|_| {
+            let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+            let results: Vec<Vec<u8>> = if answer.is_empty() { Vec::new() } else { psio::from_pssz(&answer).unwrap() };
+            results.into_iter().next().unwrap_or_default()
+        });
+        chain.finish(bc);
+        answer
+    };
+    let sig = |method: &str, args: Vec<u8>| action(USER, "auth-sig", method, args);
+    let by = |sender: &str, method: &str, args: Vec<u8>| action(sender, "auth-sig", method, args);
+    let ordinary = || action(USER, "accounts", "getAuthOf", psio::to_pssz(&(account(USER),)));
+    let ok: Result<Vec<u8>, String> = Ok(Vec::new());
+    let unauthorized = |method: &str, service: &str| {
+        Err::<Vec<u8>, String>(format!(
+            "service 'transact' aborted with message: Authorization for {USER} -> {service}::{} failed",
+            MethodNumber::from(method)
+        ))
+    };
+    let refused = |text: &str| Err::<Vec<u8>, String>(format!("service 'auth-sig' aborted with message: {text}"));
+    let record = |chain: &mut Chain, now: &mut i64, run: &mut dyn FnMut(&mut Chain, &mut i64, Action, &[&Key]) -> Result<Vec<u8>, String>| -> AuthRecord {
+        let answer = run(chain, now, action("alice", "auth-sig", "getRecord", psio::to_pssz(&(account(USER),))), &[]).unwrap();
+        psio::from_pssz::<Option<AuthRecord>>(&answer).unwrap().unwrap()
+    };
+
+    // NORMAL. The active key: ordinary actions, no control action. No key:
+    // nothing. A key that is not the account's: nothing.
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active]), Ok(psio::to_pssz(&account("auth-sig"))));
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner2]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(
+        run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(active2.spec(),))), &[&active]),
+        unauthorized("setActive", "auth-sig")
+    );
+    // The owner key: everything
+    assert_eq!(run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(active2.spec(),))), &[&owner]), ok);
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active2]), Ok(psio::to_pssz(&account("auth-sig"))));
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.partner, r.pauseSeconds, r.freezeSeconds, r.nextRequestId), (AccountState::Normal, Some(account("alice")), 86_400, 604_800, 1));
+    assert_eq!((r.owner.key.0, r.active.key.0, r.owner.verifier), (owner.spki.clone(), active2.spki.clone(), account("verify-k1")));
+    // A key no verifier takes
+    assert_eq!(
+        run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(KeySpec::of(SubjectPublicKeyInfo(vec![1, 2, 3])),))), &[&owner]),
+        refused("unsupported public key")
+    );
+    let mut wrong_verifier = active.spec();
+    wrong_verifier.verifier = Some(account("verify-r1"));
+    assert_eq!(
+        run(&mut chain, &mut now, sig("setActive", psio::to_pssz(&(wrong_verifier,))), &[&owner]),
+        refused("verifier is not allowed for this type of key")
+    );
+
+    // A CHANGE OF THE OWNER KEY pauses the account; the partner confirms it
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestOwnerChange", psio::to_pssz(&(owner2.spec(), active.spec()))), &[&owner]),
+        ok
+    );
+    let requested = now;
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!(r.state, AccountState::Paused);
+    assert_eq!(r.stateSince.map(|t| t.since_epoch().ticks() as i64), Some(requested));
+    assert_eq!(r.stateUntil.map(|t| t.since_epoch().ticks() as i64), Some(requested + 86_400));
+    assert_eq!(r.pending.as_ref().map(|p| p.kind), Some(ChangeKind::OwnerKeys));
+    // Paused: nothing but freeze, and that with an owner key
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active2]), unauthorized("getAuthOf", "accounts"));
+    // Only the partner
+    assert_eq!(
+        run(&mut chain, &mut now, by("bob", "confirm", psio::to_pssz(&(account(USER),))), &[]),
+        refused("sender is not the recovery partner of this account")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, by("alice", "endPause", psio::to_pssz(&(account(USER),))), &[]),
+        refused("account has a pending change: confirm or reject it")
+    );
+    assert_eq!(run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]), ok);
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.stateSince, r.stateUntil, r.pending.is_none(), r.priorOwners.len()), (AccountState::Normal, None, None, true, 0));
+    assert_eq!((r.owner.key.0, r.active.key.0), (owner2.spki.clone(), active.spki.clone()));
+    assert_eq!(
+        run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]),
+        refused("account has no pending change")
+    );
+    // The replaced key, confirmed away, is nothing
+    assert_eq!(run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner]), unauthorized("freeze", "auth-sig"));
+
+    // A CHANGE NOBODY CONFIRMS takes effect when the pause runs out, and
+    // leaves the replaced key its freeze window
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestOwnerChange", psio::to_pssz(&(owner3.spec(), active.spec()))), &[&owner2]),
+        ok
+    );
+    let until = now + 86_400;
+    now = until + 10;
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.pending.is_none()), (AccountState::Normal, true));
+    assert_eq!(r.owner.key.0, owner3.spki.clone());
+    assert_eq!(r.priorOwners.len(), 1);
+    assert_eq!(r.priorOwners[0].key.0, owner2.spki.clone());
+    assert_eq!(r.priorOwners[0].expires.since_epoch().ticks() as i64, until + 604_800);
+    // The replaced key: pause once, freeze; nothing else
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner2]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(run(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]), ok);
+    assert_eq!(
+        run(&mut chain, &mut now, by("alice", "reject", psio::to_pssz(&(account(USER),))), &[]),
+        refused("account has no pending change")
+    );
+    assert_eq!(run(&mut chain, &mut now, by("alice", "endPause", psio::to_pssz(&(account(USER),))), &[]), ok);
+    assert_eq!(run(&mut chain, &mut now, sig("pause", Vec::new()), &[&owner2]), unauthorized("pause", "auth-sig"));
+    // (the row as stored still has the expired pause's state until written)
+    assert_eq!(run(&mut chain, &mut now, sig("freeze", Vec::new()), &[&owner2]), ok);
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.stateUntil), (AccountState::Frozen, None));
+
+    // FROZEN: an owner key proposes keys, the partner installs them
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&owner3]), unauthorized("getAuthOf", "accounts"));
+    assert_eq!(
+        run(&mut chain, &mut now, sig("proposeRecovery", psio::to_pssz(&(owner.spec(), active2.spec()))), &[&owner2]),
+        Ok(psio::to_pssz(&1u32))
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, sig("proposeRecovery", psio::to_pssz(&(owner2.spec(), active2.spec()))), &[&owner3]),
+        Ok(psio::to_pssz(&2u32))
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, by("alice", "unfreeze", psio::to_pssz(&(account(USER), 7u32))), &[]),
+        refused("recovery request not found")
+    );
+    assert_eq!(run(&mut chain, &mut now, by("alice", "rejectRecovery", psio::to_pssz(&(account(USER), 2u32))), &[]), ok);
+    assert_eq!(
+        run(&mut chain, &mut now, by("bob", "unfreeze", psio::to_pssz(&(account(USER), 1u32))), &[]),
+        refused("sender is not the recovery partner of this account")
+    );
+    assert_eq!(run(&mut chain, &mut now, by("alice", "unfreeze", psio::to_pssz(&(account(USER), 1u32))), &[]), ok);
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.priorOwners.len(), r.nextRequestId), (AccountState::Normal, 0, 3));
+    assert_eq!((r.owner.key.0, r.active.key.0), (owner.spki.clone(), active2.spki.clone()));
+    assert_eq!(run(&mut chain, &mut now, ordinary(), &[&active2]), Ok(psio::to_pssz(&account("auth-sig"))));
+    assert_eq!(
+        run(&mut chain, &mut now, by("alice", "unfreezeWith", psio::to_pssz(&(account(USER), owner.spec(), active.spec()))), &[]),
+        refused("account is not frozen")
+    );
+
+    // The other pending changes and their bounds
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestDelays", psio::to_pssz(&(3_599u32, 86_400u32))), &[&owner]),
+        refused("pause length out of range")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestDelays", psio::to_pssz(&(3_600u32, 86_399u32))), &[&owner]),
+        refused("freeze window out of range")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account(USER)),))), &[&owner]),
+        refused("an account cannot be its own recovery partner")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account("nosuchacct")),))), &[&owner]),
+        refused("recovery partner does not exist")
+    );
+    assert_eq!(run(&mut chain, &mut now, sig("requestDelays", psio::to_pssz(&(3_600u32, 86_400u32))), &[&owner]), ok);
+    assert_eq!(
+        run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account("bob")),))), &[&owner]),
+        unauthorized("requestPartnerChange", "auth-sig")
+    );
+    assert_eq!(run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]), ok);
+    assert_eq!(run(&mut chain, &mut now, sig("requestPartnerChange", psio::to_pssz(&(Some(account("bob")),))), &[&owner]), ok);
+    assert_eq!(run(&mut chain, &mut now, by("alice", "confirm", psio::to_pssz(&(account(USER),))), &[]), ok);
+    let r = record(&mut chain, &mut now, &mut run);
+    assert_eq!((r.state, r.partner, r.pauseSeconds, r.freezeSeconds), (AccountState::Normal, Some(account("bob")), 3_600, 86_400));
+
+    // Not for an account that already uses the service; no record, no say
+    assert_eq!(
+        run(&mut chain, &mut now, sig("setKeys", psio::to_pssz(&(owner.spec(), active.spec()))), &[&owner]),
+        refused("account already uses auth-sig: use setActive or requestOwnerChange")
+    );
+    assert_eq!(
+        run(&mut chain, &mut now, by("alice", "refresh", psio::to_pssz(&(account("bob"),))), &[]),
+        refused("account has no keys")
+    );
 }
