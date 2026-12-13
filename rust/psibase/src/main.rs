@@ -2371,9 +2371,18 @@ async fn apply_packages<
                 let old_manifest =
                     get_installed_manifest(base_url, client, &meta.name, sender).await?;
                 ask_stored(base_url, client, &mut package, files_installed).await?;
+                // A site that leaves `sites` with this upgrade leaves no
+                // setting behind there (psibase::sites_settings_cleanup).
+                let cleanup = psibase::sites_settings_cleanup(
+                    base_url,
+                    client,
+                    &old_manifest,
+                    &package.manifest(),
+                )
+                .await?;
                 // What the old package had and the new one has not is
                 // removed, and the new package installed
-                out.push_all(psibase::package_actions(
+                let mut groups = psibase::package_actions(
                     &mut package,
                     Some((&old_manifest, &meta.name)),
                     Some(&mut uploader),
@@ -2381,7 +2390,13 @@ async fn apply_packages<
                     compression_level,
                     &schemas,
                     &updated_packages,
-                )?)?;
+                )?;
+                // In the transaction that removes the old files: the first.
+                match groups.first_mut() {
+                    Some(first) => first.splice(0..0, cleanup).for_each(drop),
+                    None => groups.push(cleanup),
+                }
+                out.push_all(groups)?;
                 files.push_all(std::mem::take(&mut uploader.actions))?;
                 structure.push_all(std::mem::take(&mut uploader.structure))?;
             }
