@@ -1681,10 +1681,21 @@ this branch). A full build does it; a partial deploy of Home and Supervisor alon
    sealed before; "Publish again" sends nothing, and her next transaction there carries the row.
 No page error on either device.
 
+**Walked after the landing commit was named** (the same chain; a second script, `app-keys-other.mjs`, 13
+steps, all pass). The wrong row is made by a direct action (auth-sig's `initAccount`, which a development
+chain's package accounts take unsigned) that gives a new account an `Account` row with a key its passkey does
+not make:
+7. another account seals to her under that key (first contact) and she CANNOT open it;
+8. her first transaction applies and publishes her app key; Home lists her account's row as "not this device's
+   key" with its sentence, and the account button has the dot and says so;
+9. she presses Remove: one transaction, the row is gone and NOT held, the dot goes; her next transaction
+   publishes her own account key;
+10. the other account seals to her again and is told HER KEY CHANGED, and nothing is sealed; his Home panel
+    lists it under "Keys that changed"; he presses it, it is adopted, the next seal is to her true key, and she
+    opens it. (So the plugin's own-view check, `key-roots/view`, holds in the browser.)
+
 **Not walked; tested in units only.**
-- A row that holds ANOTHER PASSKEY's key (the sentence, its Remove, the dot on the account button).
-- The keys that changed (Home's list through key-roots' own view, `changed_keys` / `adopt_key`), and the
-  assumption they rest on: that the plugin's caller is seen as `key-roots/view`.
+- An APP's row that holds another passkey's key (the account's row is walked, above).
 - The edge of fuel, and its query of the resource service (`userResources`, `newAccountFuel`).
 - A refused publication (skip one transaction; two in a row, a day).
 - `key-roots` itself among the apps refused, and its own page.
@@ -1694,7 +1705,7 @@ No page error on either device.
 - THE BROWSER HOST DECLINES EVERY `ask`. So `review_key` (the question "use the new key?") is answered "no" in a
   browser without the person seeing it. What the person sees meanwhile: the app goes on sealing to the key it
   had, and the changed key waits in Home's panel under "Keys that changed", where they adopt it. That list was
-  BUILT rather than shipping the dead end; it is not walked.
+  BUILT rather than shipping the dead end, and is walked (10, above).
 - THE EDGE OF FUEL IS A RULE OF THUMB. No estimate of a transaction's cost exists anywhere in the platform, so
   "estimate with the suffix" could not be built. What is built: the rows are left off when no refill rides the
   transaction and the balance is under a fifth of a new account's fuel; a balance that cannot be read counts as
