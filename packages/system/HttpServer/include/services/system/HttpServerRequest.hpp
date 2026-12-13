@@ -164,7 +164,8 @@ namespace SystemService::http_detail
    /// text/html, application/xhtml+xml, image/svg+xml and every XML type
    /// (documents, which may carry script), text/javascript and its
    /// aliases, application/wasm, text/css. A type not named here is
-   /// refused, as is a reply with a body and no type.
+   /// refused, as is a reply with a body and no type. (One exception,
+   /// for one kind of request: see isProxiedPictureOnlyType.)
    ///
    /// application/octet-stream is what the binary query formats (PSSZ, a
    /// compiled query's answer) and files of no known kind are sent as,
@@ -198,6 +199,27 @@ namespace SystemService::http_detail
    {
       auto type = mediaTypeOf(contentType);
       return std::ranges::binary_search(proxiedDataTypes, std::string_view{type});
+   }
+
+   /// THE ONE TYPE THAT DEPENDS ON WHO ASKS: image/svg+xml. A raster
+   /// picture (PNG, JPEG, ...) is pixels whatever loads it. A drawing is
+   /// a document: opened as a page, or read by a script and put into
+   /// one, it can carry script and run it on the asking host's origin.
+   /// Drawn by a picture element it runs nothing and loads nothing
+   /// outside itself. So it is delivered only to a request the browser
+   /// itself says is a picture being drawn (`Sec-Fetch-Dest: image`,
+   /// which a page cannot set), and refused to a script's fetch, to a
+   /// navigation, and to a client that says nothing of what it is for.
+   /// (The dock draws the app store's listing icons, which are drawings,
+   /// this way.)
+   inline bool isProxiedPictureRequest(const psibase::HttpRequest& request)
+   {
+      auto dest = request.getHeader("sec-fetch-dest");
+      return dest && *dest == "image";
+   }
+   inline bool isProxiedPictureOnlyType(std::string_view contentType)
+   {
+      return mediaTypeOf(contentType) == "image/svg+xml";
    }
 
    /// What the node says of every reply through `/proxy/`, in place of
