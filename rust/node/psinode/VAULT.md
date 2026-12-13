@@ -1,11 +1,16 @@
 # The node's vault
 
-PROPOSED, 2026-12-13. Nothing here is built. It is the text the admin page
-(psibase-ea), x-files (social-42) and the C++ node (c-a6, selah) build
-against once the owner has read it. Open questions are in section 12.
+PROPOSED, 2026-12-13, second text. Nothing here is built. It is what the
+admin page (psibase-ea), x-files (social-42) and the C++ node (c-a6, selah)
+build against. What is still open is in section 13.
 
-## 0. The owner's rules it follows (2026-12-13, his words)
+## 0. The owner's rules (2026-12-13, his words)
 
+- "the vault on the node should be very similar to the vault service in
+  the browser in the API and features it supports... the only difference
+  is where it lives and its backend... but the overall features of holding
+  keys for apps and local services, importing and exporting to another
+  enclave, and signing and encrypting data with the keys remains."
 - "The intended design is all node-local services use a node-local vault
   which is unlocked by the passkey; if they are getting a private key from
   anywhere else they are doing it wrong."
@@ -14,215 +19,225 @@ against once the owner has read it. Open questions are in section 12.
   by the passkey itself."
 - "no other ports should be open no actions accepted until a key is set."
 - "we can have dev tests that work keyless".
-- A restart needs a manual unlock (gofractally/psibase#2529, Decided).
+- Answered to the first text: a locked node after a restart syncs and
+  serves reads; hardware tokens (PKCS #11) stay as an option; a secret that
+  must be presented to an outside party may be handed to the one service
+  that owns it; an existing producer key is imported once.
 
 Where things stand today, on both nodes: the passkey gates the admin login
 only (#2395). Block-signing keys are written to `<db>/config` in the clear
-(`key = ...`), or live on a PKCS #11 token whose PIN is kept in a
-passphrase-encrypted file (C++ only). x-signup keeps provider secrets in
-the clear in a node-local table. None of that is a vault.
+or live on a PKCS #11 token. x-signup keeps provider secrets in the clear.
 
-## 1. What the vault is
+## 1. One vault, two homes
 
-One object in the node process. It is the only source of private keys and
-secrets for the node itself and for node-local (`x-`) services. A private
-key never leaves it: the vault signs. It has three states:
+The vault is `rust/psibase_vault`: one module, one packed `Request` in and
+one `Reply` out, no imports. In a browser it runs at `vault.<network>`, in
+a terminal as a process of clpsi. On a node it is the SAME module with the
+same methods, linked into the node. What differs is only the home:
 
-| state | meaning |
-|---|---|
-| `none` | no vault was ever made on this node (first start) |
-| `locked` | there is a vault file; nothing in memory can sign or open |
-| `unlocked` | the master key is in memory, since a passkey touch by an enrolled admin |
+| | browser / terminal | node |
+|---|---|---|
+| who may send it a request | the broker's policy | the node: for the admin page, for the node itself, for a node-local service (section 7) |
+| where a key's file is kept | the host's storage | `<db>/vault` |
+| what unlocks | the person's passphrase or passkey | an admin's passkey (sections 2, 3) |
+| whose keys | a person's accounts, and their keys in each app | the node's, and each node-local service's |
 
-A node always starts `none` or `locked`. Only a passkey touch unlocks.
-Locking, or stopping the node, forgets the master key and every key made
-from it.
+A method the node needs and the vault does not have yet is added to the
+module, for both homes (section 5), never to the node alone.
+
+A node's vault has three states: `none` (never made), `locked` (a file,
+nothing in memory), `unlocked` (since a passkey touch by an enrolled
+admin). A node starts `none` or `locked`. Locking or stopping forgets
+everything in memory.
 
 ## 2. From the passkey to the unlock secret (the page's half)
 
-1. The admin passkey is created with the PRF extension (it already is:
-   XAdmin `admin-login.ts`). If the authenticator says PRF is not
-   available, enrolment fails in words: "this security key cannot unlock
-   the node's keys; use another". There is no password fallback.
+1. The admin passkey is created with the PRF extension, as it is today.
+   Some authenticators answer PRF only at a sign-in, so enrolment is a
+   create followed by a sign-in; no PRF result at that sign-in fails
+   enrolment in words: "this security key cannot unlock the node's keys;
+   use another". No password fallback.
 2. At sign-in the page asks for `prf.eval.first = "psibase node vault v1"`
-   and gets 32 bytes, `prf`.
-3. The page never sends `prf`. It sends
-   `U = HKDF-SHA256(ikm = prf, salt = none, info = "psibase node vault unlock v1")`,
-   32 bytes. A logged or leaked request body is then not the passkey's own
-   secret, and the same passkey's PRF stays usable for other things with
-   other salts.
+   and gets 32 bytes, `prf`. It never sends `prf`: it makes
+   `U = HKDF-SHA256(prf, info = "psibase node vault unlock v1")`.
+3. `U` does not travel in the clear either (a node is often behind a
+   proxy that ends TLS). The sign-in challenge the node gives carries a
+   fresh P-256 public key of the node and a nonce; the page sends `U`
+   sealed to it (ECDH, HKDF-SHA256, AES-256-GCM, the nonce in the context).
+   A captured body cannot be read or replayed.
+4. Unlock is part of the sign-in: the passkey's assertion and the sealed
+   `U` arrive together, and the node unlocks only as it verifies that
+   assertion, for that credential, from the admin page's own origin. A
+   session of a chain account, or of another admin, cannot present a `U`.
 
 ## 3. The master key and the admins (the node's half)
 
-- The vault has one master key `M`, 32 random bytes, drawn when the vault
-  is made (the first admin's first unlock). `M` never leaves the process
-  and is never written in the clear.
-- Each admin has a sealing key pair made from their `U`:
-  `sk = HKDF(U, "psibase node vault admin v1")` as a P-256 scalar, `pk` its
-  public key. The vault file keeps, per admin: the passkey's credential id,
-  `pk`, and `M` sealed to `pk` (ephemeral P-256 ECDH, HKDF-SHA256,
-  AES-256-GCM). Opening needs `sk`, which exists only during a passkey
-  touch.
-- Unlock by admin A: the node derives `sk` from `U`, opens A's sealed copy,
-  holds `M`, forgets `U` and `sk`.
-- A second admin B: at B's first sign-in the node records B's `pk`
-  ("waiting"). B cannot unlock yet. When an unlocked admin approves B
-  (one click on the admin page, while the vault is unlocked), the vault
-  seals `M` to B's `pk`. From then on B's touch unlocks. The key itself
-  never leaves the vault at any step.
-- Removing an admin deletes their sealed copy. `M` does not change.
-- If the only admin loses the passkey, `M` is gone and so is everything
-  under it: the node gets a new vault and a new identity, registered again.
-  The admin page says this plainly and recommends a second admin.
+- One master key `M`, 32 random bytes, drawn when the vault is made (the
+  first admin's first sign-in). Never written in the clear.
+- Each admin passkey has a sealing key pair made from its `U`. The vault
+  file keeps, per admin: the credential id, the name it was enrolled with,
+  the public key, and `M` sealed to it. Opening needs the private half,
+  which exists only during that passkey's touch.
+- A second admin: only a credential already enrolled as an admin passkey
+  can be recorded, as "waiting", at its first sign-in. It unlocks nothing
+  until an admin whose passkey is sealed approves it, with a fresh touch of
+  the approver's passkey, while the vault is unlocked: then `M` is sealed
+  to the new one. Never automatically.
+- Approving or removing an admin, importing, exporting, rotating and
+  setting a secret each need a session of a sealed admin's passkey and a
+  fresh touch. A chain account appointed as admin (#2395) administers the
+  node but never the vault.
+- Removing an admin deletes its sealed copy; `M` is unchanged.
+- The only admin's passkey lost: `M` is gone. The node gets a new vault
+  and a new identity. The page says so and asks for a second admin as soon
+  as the vault is made.
 
 ## 4. What is kept in it
 
-Everything is named by a label, `<owner>.<name>`. The owner is `node` or a
-node-local service's account name. A service can only name labels that
-begin with its own name; the node fixes the caller's identity, the service
-cannot claim another.
+Keys and secrets are named `<owner>.<name>`; the owner is `node` or a
+node-local service's account. The node fixes who is asking: a service can
+name only what begins with its own account.
 
-1. **Derived keys.** A signing key is `HKDF(M, "key" | curve | label | epoch)`
-   taken as a scalar of the curve (P-256 or secp256k1). Nothing is stored
-   for it but its epoch (a counter, starting at 0, raised to rotate). It is
-   the same key after every unlock by any admin.
-2. **Derived MAC keys.** `HKDF(M, "mac" | label | epoch)`, 32 bytes.
-3. **Imported keys.** A key that exists already (a chain's current
-   producer key): stored as AES-256-GCM ciphertext under
-   `HKDF(M, "store")`. Imported once, through the admin page.
-4. **Secrets** that cannot be derived because somebody else must hold the
-   same value (an OAuth client secret, the TURN relay's shared secret):
-   stored as ciphertext the same way, set by an admin on the admin page,
-   readable only by the service that owns the label.
+- **Keys the vault makes.** As in the browser, a holder has key roots and
+  its key in each use is derived from them; here the root is `M` and the
+  use is the label and an epoch. Nothing is stored for such a key but its
+  epoch. Rotation is two steps: prepare (the next epoch's public key can
+  be read, so that it can be published) and activate; the current epoch
+  can be read, and a signature can be asked for a named epoch.
+- **Keys taken in** (`seal` with a key's text, as in the browser): an
+  existing producer key. Kept as the module's key file, its passphrase a
+  value made from `M`.
+- **Secrets** somebody else must hold too (an OAuth client secret, a relay
+  secret; text, kept as the bytes typed). Set by an admin; readable by the
+  owning service only.
+- **A key on a hardware token** (PKCS #11) is not in the vault: the token
+  signs. The vault holds the token's PIN as a secret (`node.pkcs11.<token>`),
+  in place of today's passphrase-encrypted file, so a token is unlocked by
+  the same passkey touch.
 
-The node's own labels:
+The node's own: `node.block-signing` (P-256), `node.identity` (P-256;
+peering and signed answers, #2529).
 
-| label | curve | use |
-|---|---|---|
-| `node.block-signing` | P-256 | the producer's block signatures |
-| `node.identity` | P-256 | peering and signed answers (#2529) |
+## 5. The methods
 
-## 5. The vault file
+The module's, as in the browser: `seal`, `open`, `export`, `public`,
+`unlocked`, `spki`, `sign`, `lock`; and, with key roots (on the way to
+head with social-42's key-roots work), `roots-hold`, `roots-held`,
+`roots-forget`, `app-sign`, `app-decap`. On a node the "account" of the
+app methods is the owner of the label and the "app" is the label.
 
-`<db>/vault`, one file, rewritten whole and atomically. It holds: a version;
-the admins (credential id, `pk`, sealed `M` or "waiting"); the epochs;
-the imported keys and the secrets as ciphertext. Nothing in it can sign or
-be read without a passkey touch. It is not chain state, is not synced and
-is not in a snapshot. Deleting it is how an operator starts over.
+- **Sign**: a 32-byte digest in, `r‖s` out, low `s`, deterministic
+  (RFC 6979), P-256 or secp256k1.
+- **Encrypt**: `app-decap` opens what was sealed to the holder's public
+  key in that use; sealing to a public key needs no vault.
+- **Export to another enclave**: `export` wraps a key to the public key of
+  the vault that is to receive it (another node's, or a person's), which
+  takes it in with `seal`. Never a key in the clear on a node. Moving a
+  node, and handing a key to a second node of the same operator, are this.
+
+Added to the module for both homes, because a node-local service needs
+them: `mac` (HMAC-SHA256, or HMAC-SHA1 for a relay credential, under a
+derived MAC key or under the secret stored at the label), `secret` (the
+stored secret, to its owner), `prepare` / `activate` (rotation), `epoch`.
 
 ## 6. What the admin page calls
 
-All under the admin session, as the other `/native/admin` endpoints. The
-bodies of these requests are never logged.
+Under the admin session, bodies never logged.
 
-- `GET /native/admin/vault` →
-  `{"state": "none"|"locked"|"unlocked", "since": <time or null>, "by": <credential id or null>, "admins": [{"id": ..., "state": "sealed"|"waiting"}], "keys": [{"label": ..., "curve": ..., "publicKey": <hex>}], "secrets": [{"label": ..., "set": true}]}`.
-  Keys and secrets are listed only while unlocked. No private half and no
-  secret value is ever in an answer.
-- `POST /native/admin/vault/unlock` `{"admin": <credential id>, "secret": <64 hex of U>}`.
-  `none`: makes the vault with this admin as its first. `locked` and the
-  admin is sealed: unlocks. The admin is unknown: recorded as waiting, and
-  the answer says an unlocked admin must approve. A wrong secret is
-  refused, counted and slowed like a wrong login.
-- `POST /native/admin/vault/lock`.
-- `POST /native/admin/vault/admins/approve` `{"admin": ...}` (unlocked only);
-  `POST /native/admin/vault/admins/remove` `{"admin": ...}`.
-- `POST /native/admin/vault/secrets` `{"label": ..., "value": <hex>}` and
-  `.../secrets/remove` (unlocked only).
-- `POST /native/admin/vault/import` `{"label": "node.block-signing", "rawData": <hex DER>}`
-  (unlocked only).
-- `POST /native/admin/vault/rotate` `{"label": ...}` (unlocked only).
+- `GET /native/admin/vault` → the state (`none` | `locked` | `unlocked`,
+  since when, by whom); the admins (credential id, name, `sealed` or
+  `waiting`); whether THIS session's credential is sealed, waiting or
+  unknown; when it cannot unlock, why, in one sentence; while unlocked,
+  the keys (label, curve, epoch, public key) and the secrets (label, set or
+  not). No private half and no secret value, ever.
+- Sign-in with the sealed `U` (section 2): makes the vault (`none`; the
+  answer says it was MADE), unlocks it, or records the passkey as waiting.
+- `POST /native/admin/vault/lock`; `.../admins/approve`, `.../admins/remove`;
+  `.../secrets` and `.../secrets/remove` (text or hex); `.../import`;
+  `.../export` (to a named public key); `.../prepare` and `.../activate`.
 
-The key endpoints the page has today keep their shapes, on the vault:
-
-- `GET /native/admin/keys`: the claims the node can sign blocks with now
-  (the `node.block-signing` key, and imported ones): empty while locked.
-  The "producer key locked" banner works as it is.
-- `POST /native/admin/keys` with no `device`: answers the claim of
-  `node.block-signing` (unlocked only). Nothing is written to the config
-  file. So a production boot's key step is: sign in, press once, boot with
-  the claim.
-- `keys/devices` answers `[]`; `keys/unlock` and `keys/lock` (device and
-  PIN) are refused: "this node's keys are in its vault".
+The key endpoints of today keep their shapes, on the vault:
+`GET /native/admin/keys` lists the claims the node can sign blocks with
+now (empty while locked); `POST /native/admin/keys` with no `device`
+answers the claim of `node.block-signing` and writes nothing to the config
+file; `keys/devices`, `keys/unlock`, `keys/lock` are the tokens', as now,
+with the PIN kept by the vault.
 
 ## 7. What a node-local service calls
 
-Host functions, importable only by node-local services (the `local` scope
-of `host-api.json`), none of them a database write, all usable on a request
-path. Each answers a small code first so that a service can tell the cases
-apart without aborting: 0 ok, 1 the vault is locked (or none), 2 nothing
-under this label.
+One host function, importable only by node-local services (the `local`
+scope of `host-api.json`): the service hands the vault a `Request` and is
+given the `Reply`, as a page's plugin does through the broker. The node
+puts the caller's account in front of every name, so a service reaches
+only its own. It is never a database write and never aborts: the reply
+says ok, locked (or no vault), or nothing under this name, and the service
+answers its own caller in words (x-signup: sign-up is closed; x-files: 503
+for what needs a signature, reads go on). Public keys are cached by label
+and epoch.
 
-| call | gives |
-|---|---|
-| `vaultState()` | 0 none, 1 locked, 2 unlocked |
-| `vaultPublicKey(label, curve)` | the public key, 33 bytes compressed |
-| `vaultSign(label, curve, digest32)` | 64 bytes `r‖s`, low `s` |
-| `vaultMac(label, alg, bytes)` | HMAC-SHA256 (alg 0) or HMAC-SHA1 (alg 1) under the label's MAC key, or under the secret stored at the label if there is one |
-| `vaultSecret(label)` | the secret's bytes, to the owning service only |
+A service may send: `spki`/`public`, `sign`, `app-sign`, `app-decap`,
+`mac`, `secret`, `epoch`, `unlocked`. Not `seal`, `export`, `lock`, the
+rotation steps or anything of the admins: those are an admin's.
 
-`vaultSecret` is the one call that hands a value out: an OAuth client
-secret has to be sent to the provider, so the service that owns it must be
-able to read it for the length of a run. Keys have no such call.
-
-While locked, a service says so in words a page can show (x-signup:
-sign-up is closed; x-files: 503 for what needs a signature, reads go on).
+x-files: `x-files.host` (secp256k1, signs digests), `x-files.nonce` (MAC),
+`x-files.relay` (a text secret used through `mac` with HMAC-SHA1).
+x-signup: its provider secrets under `x-signup.*`.
 
 ## 8. Before a key is set
 
 A node whose chain is not booted and whose vault is `none` or `locked`
-opens only the admin listener and serves only the setup page: the passkey
-sign-in and the boot step. No other listener, no transaction, no peer. The
-order of a first start is: sign in (the vault is made), boot with the
-vault's block-signing claim as the producer's key, then the listeners
-open. A chain is never left with a producer on `auth-any`.
+opens only the admin listener and serves only the setup page. No other
+listener, no transaction, no peer. First start: sign in (the vault is
+made), boot with the vault's block-signing claim as the producer's key,
+then the listeners open. A chain is never left with a producer on
+`auth-any`.
 
-Keyless is a named development mode, `--dev-keyless`: no vault, the old
-keyless boot, every listener open. Tests and walks ask for it by name; the
-setup page never produces it.
+## 9. Development and tests
 
-## 9. A locked node after a restart (PROPOSED; question 1)
+- `--dev-keyless`: no vault, the keyless boot, every listener open. By
+  name only; the setup page never produces it.
+- `--dev-vault-secret <hex>`: a development node makes and unlocks its
+  vault from this value with no passkey, for headless walks of services
+  that sign. Refused together with a TLS listener on a public address.
+- psitest answers the vault call with a fixed test master, so chain tests
+  of a node-local service sign and open without a node.
 
-It syncs, validates and serves what needs no key. It does not produce (its
-slots are missed), does not sign answers, and local services answer
-"locked" for what needs the vault. The admin page shows it first thing.
+## 10. A locked node after a restart (decided)
 
-## 10. What moves, and what goes
+It syncs, validates and serves what needs no key. It does not produce
+(its slots are missed), does not sign answers, and services answer
+"locked" for what needs the vault. The admin page shows it first. The
+vault stays unlocked when the admin signs out: it must, for blocks.
+
+## 11. What moves
 
 - The producer key: from `key =` in the config file and `--key` to
-  `node.block-signing`. A config file with a key in it stops the node with
-  one line saying how to import it; the option is gone outside
-  `--dev-keyless`.
-- The PKCS #11 path and the passphrase-encrypted `secrets` file: gone
-  (question 2).
-- x-signup's provider secrets: sealed secrets under `x-signup.*`.
-- x-files (not landed): `x-files.host` (secp256k1 signing),
-  `x-files.nonce` (MAC), `x-files.relay` (a sealed secret used through
-  `vaultMac` alg 1).
-- The node's identity of #2529: `node.identity`.
+  `node.block-signing`; an existing key is imported once through the admin
+  page (decided). A config file with a key in it then stops the node with
+  one line saying so.
+- The passphrase-encrypted `secrets` file (token PINs): into the vault.
+- x-signup's provider secrets; x-files' host key (not landed); the node's
+  identity of #2529.
 
-## 11. Order of building (Rust first)
+## 12. Order of building (Rust first)
 
-1. The vault itself, its file, the admin endpoints, the key endpoints on
-   it, the producer signing with it; tests with fixed vectors for every
-   derivation, so the C++ node derives the same keys from the same `U`.
-2. The host functions for node-local services.
-3. Listeners closed until a key is set; `--dev-keyless`.
-4. The config-file key path removed.
+1. The vault on the node: the module linked in, `M` and the admins, the
+   file, the sign-in unlock, the admin endpoints, the key endpoints on it,
+   the producer signing with it. Fixed vectors for every derivation, so
+   the C++ node makes the same keys from the same `U`.
+2. The module's added methods (`mac`, `secret`, rotation) and the host
+   function for node-local services; psitest's test master.
+3. Listeners closed until a key is set; the development options.
+4. The config-file key path removed; token PINs moved.
 
-The admin page's half follows 1; x-signup and x-files follow 2.
+The admin page's half follows 1; x-signup and x-files follow 2. The
+methods of key roots come with social-42's landing; step 1 does not wait
+for it (the node's own two keys need only `sign` and `spki`).
 
-## 12. Open questions for the owner
+## 13. Open
 
-1. A locked node after a restart: serve reads and sync without signing
-   (section 9), or close down to the admin page as at first start?
-2. PKCS #11 tokens: dropped (your sentence reads so), or kept as a second
-   place a key may live?
-3. `vaultSecret` hands a typed secret to the service that owns it (it must
-   send it to the provider). Acceptable, or must the node make the
-   provider call itself?
-4. A second admin: approved explicitly by an unlocked admin (proposed), or
-   sealed automatically the next time any admin unlocks?
-5. An existing chain's producer key in a config file: imported once
-   through the admin page (proposed), or must such a node make a new key
-   and register it on chain?
+1. Export to another enclave: to any public key an admin names, or only
+   to a vault that proves what it is (another node's vault key registered
+   on chain; a person's vault)?
+2. Key agreement for a service (x-files orders), if the owner chooses it:
+   its own label and a method that keeps the shared secret inside.
