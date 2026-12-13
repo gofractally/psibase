@@ -824,6 +824,7 @@ dependencies = [
 name = "chat-cli-view"
 version = "0.29.0"
 dependencies = [
+ "chat-client-api",
  "psibase_client_plugin",
  "psio",
  "ratatui",
