@@ -2,6 +2,7 @@
 #include <psibase/serveSite.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
+#include <services/system/HttpServer.hpp>
 #include <services/system/VirtualServer.hpp>
 #include <services/user/Invite.hpp>
 #include <services/user/Tokens.hpp>
@@ -132,8 +133,13 @@ namespace UserService
          /// Answers this service's pql requests
          static constexpr auto pqlService = AccountNumber("invite+2");
 
-         auto serveSys(HttpRequest request) -> std::optional<HttpReply>
+         auto serveSys(HttpRequest                  request,
+                       std::optional<std::int32_t>  socket,
+                       std::optional<AccountNumber> user) -> std::optional<HttpReply>
          {
+            // Who is signed in is http-server's word, and nobody else's.
+            if (getSender() != SystemService::HttpServer::service)
+               user.reset();
             // The Rust service on `invite+2` (packages/user/Invite/query-service)
             // answers two things for `invite`'s host. The pql door (`POST /pql`,
             // `GET /pql-schema`): pql is served by `psibase::serve_pql`, which
@@ -146,8 +152,10 @@ namespace UserService
             {
                if (!Native::tables(KvMode::read).open<CodeTable>().get(pqlService))
                   return std::nullopt;
+               // With who is signed in: one of its queries (`consumed`) is
+               // answered to the inviter alone.
                return Actor<ServerInterface>{service, pqlService}.serveSys(std::move(request),
-                                                                           std::nullopt, std::nullopt);
+                                                                           std::nullopt, user);
             }
 
             if (auto result = serveSimpleUI<Invite, false>(request))
@@ -170,7 +178,7 @@ namespace UserService
             return std::nullopt;
          }
       };
-      PSIO_REFLECT(RInvite, method(serveSys, request))
+      PSIO_REFLECT(RInvite, method(serveSys, request, socket, user))
       PSIBASE_REFLECT_TABLES(RInvite)
    }  // namespace InviteNs
 }  // namespace UserService
