@@ -56,7 +56,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { gatherWith } from "./relay-test";
 import { type HostIce, type TestVerdict, NO_HOST_ICE, RELAYS_DEFAULT, WHAT_IT_MEANS, addRelay, iceOf, kindOf, testVerdict } from "./relays";
-import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront } from "./desk";
+import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -297,6 +297,19 @@ const ownProvider = () => `${here.protocol}//${here.host.slice(here.host.indexOf
  * shared. Until then the answer is "none, and nothing failed". The one place it will be asked.
  */
 const hostIce = async (): Promise<HostIce> => NO_HOST_ICE;
+/** An app's page is loaded behind what is in front, for what the dock holds for it (the introducer's `wake`). */
+function wakeApp(app: string): void {
+    if (!peerReady() || !inDock(app) || frames.has(app)) return;
+    // (As any frame: not before the account's settings were read.)
+    if (!settingsGate.open) {
+        const as = who;
+        return void settingsGate.run(() => void (who === as && wakeApp(app)));
+    }
+    const route = desk.routes[app];
+    frameFor(app, route && !isWelcomeRoute(route) ? route : "/");
+    draw();
+}
+
 const CONTACTS_APP = "contacts";
 const peer = peerRouter({
     who: () => (peerReady() ? who : null),
@@ -357,12 +370,7 @@ const peer = peerRouter({
     },
     // THE APP'S PAGE IS LOADED BEHIND WHAT IS IN FRONT: nothing the person is looking at moves. It is one of the
     // account's apps, at its first page (or where it was), and it is brought forward only by the person.
-    wake: (app) => {
-        if (!peerReady() || !inDock(app) || frames.has(app)) return;
-        const route = desk.routes[app];
-        frameFor(app, route && !isWelcomeRoute(route) ? route : "/");
-        draw();
-    },
+    wake: (app) => wakeApp(app),
     changed: () => {
         if (panel === "intro" && peer.held().length === 0) closePanel();
         drawTop();
@@ -439,6 +447,15 @@ const show = (app: string, path: string | undefined, push: boolean) => {
     if (apart !== undefined) {
         save();
         return draw();
+    }
+    // NOT BEFORE THE ACCOUNT'S SETTINGS WERE READ (desk.ts `frameGate`): the frame is made with what the account lets
+    // the app have, and a frame made from this device's defaults would lack it until the app's next opening. The
+    // app is in front and has its address meanwhile; its page comes when the read has settled.
+    if (!frames.has(app) && !settingsGate.open) {
+        const as = who;
+        save();
+        draw();
+        return void settingsGate.run(() => void (who === as && active === app && show(app, path, false)));
     }
     const loaded = frames.has(app);
     // THE APP'S PAGE IS LOADED AT ONCE, as the dock's account: no round, no press, whoever the app's own host is
@@ -1175,6 +1192,8 @@ let settings: Settings<HomeSettings> | undefined;
 const SETTINGS_NAME = "preferences";
 /** Whether the settings on this page are the account's file's (read, and nothing here unwritten). Until then: the device's copy. */
 let synced = false;
+/** No app's frame is made for an account before its settings file was first read (desk.ts `frameGate`). */
+const settingsGate = frameGate();
 let syncing = false;
 let syncedAt = 0;
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1207,6 +1226,8 @@ const syncSettings = () => {
         .then((done) => {
             syncing = false;
             if (settings !== mine) return;
+            // (The first read has settled, whichever way: the frames that waited for it are made now.)
+            settingsGate.lift();
             const now = done && !mine.unwritten;
             if (now !== synced) {
                 synced = now;
@@ -1231,6 +1252,7 @@ const tellPreferences = () => {
 /** The account changed (or nobody is signed in): its settings, and its preferences in front for every page. */
 const takeSettings = () => {
     settings = undefined;
+    settingsGate.reset();
     if (!who) return void keepPreferences(null);
     const as = who;
     const key = settingsKeyOf(who);
@@ -1514,8 +1536,21 @@ const drawPanels = () => {
         if (section.dataset.html === holder.innerHTML) continue;
         const focused = section.contains(document.activeElement) ? (document.activeElement as HTMLElement) : undefined;
         const key = focused ? ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${focused.getAttribute(name) ?? ""}`).join("|") : "";
+        // WHAT THE PERSON HAS TYPED STAYS (the form of "Connections"): the panel is drawn anew whenever what it says
+        // changes, which may be while they type (the settings file was read or written meanwhile), and a field's
+        // text is not in what was compared. Field by field, by its id; the one that had the keyboard has it again.
+        const typed = [...section.querySelectorAll<HTMLInputElement>("input[id]")].map((field) => ({ id: field.id, value: field.value, had: field === document.activeElement, from: field.selectionStart, to: field.selectionEnd }));
         section.dataset.html = holder.innerHTML;
         section.replaceChildren(...holder.childNodes);
+        for (const was of typed) {
+            const field = section.querySelector<HTMLInputElement>(`input[id="${was.id}"]`);
+            if (!field) continue;
+            field.value = was.value;
+            if (was.had) {
+                field.focus({ preventScroll: true });
+                if (was.from !== null && was.to !== null) field.setSelectionRange(was.from, was.to);
+            }
+        }
         if (key) [...section.querySelectorAll<HTMLElement>("button, a")].find((b) => ["data-open", "data-do", "data-star", "data-switch"].map((name) => `${name}=${b.getAttribute(name) ?? ""}`).join("|") === key)?.focus({ preventScroll: true });
     }
 };
@@ -1640,6 +1675,8 @@ document.addEventListener("click", (event) => {
             // (Said in the row itself, which is not drawn again: what was typed stays for the correction.)
             if (!added.ok) return void ($("relay-error").textContent = added.why);
             setRelays(added.relays);
+            // (Taken: the form is empty for the next one.)
+            for (const id of ["relay-url", "relay-user", "relay-pass"]) $<HTMLInputElement>(id).value = "";
             return drawPanels();
         }
         case "relay-on":

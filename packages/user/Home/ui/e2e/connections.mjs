@@ -181,7 +181,14 @@ try {
     await press(a, "relay-on", SILENT);
     must((await rows(a))[2].on === false, "a server switched off stays in the list");
     await press(a, "relay-first-own");
+    // WHAT IS BEING TYPED STAYS when the panel is drawn anew under it (here: by the press on the switch; the same
+    // happens when the settings file is read or written while the person types).
+    await a.page.fill("#relay-url", "turn:half-typed.example.com");
+    await a.page.fill("#relay-user", "half");
     await press(a, "relay-only");
+    must((await a.page.inputValue("#relay-url")) === "turn:half-typed.example.com" && (await a.page.inputValue("#relay-user")) === "half", "what was typed in the form is still there after the panel was drawn again", `${await a.page.inputValue("#relay-url")} / ${await a.page.inputValue("#relay-user")}`);
+    await a.page.fill("#relay-url", "");
+    await a.page.fill("#relay-user", "");
     must((await a.page.getAttribute("#relay-only", "aria-checked")) === "true" && (await a.page.textContent("#relay-only small")).startsWith("Your address is never shown to the other side"), "relay only: on, and what it means is said");
     const after = await iceOfApp(a, "chat");
     must(JSON.stringify(after.stun) === JSON.stringify([STUN]) && after.turn.length === 1 && after.relayOnly === true, "an app is handed only what is switched on, and relay only", JSON.stringify({ stun: after.stun, relayOnly: after.relayOnly }));

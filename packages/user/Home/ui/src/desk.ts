@@ -351,6 +351,55 @@ export const MEDIA_DEFAULT: readonly string[] = [];
 export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => settings?.media?.[app] ?? MEDIA_DEFAULT.includes(app);
 /** What a frame of `app` is allowed (its `allow` attribute): the clipboard, and the camera and microphone where the account lets it. */
 export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
+/**
+ * NO APP FRAME BEFORE THE ACCOUNT'S SETTINGS WERE READ. A frame is made with what the account allows it (the camera
+ * and microphone: `frameAllow`), and that cannot be changed on a frame that lives. On a device that has just signed
+ * in, the settings are still the defaults until the account's file is read: a frame made by then would lack what
+ * the account allowed, until the app's next opening. So what would make a frame WAITS (`run`) until the first read
+ * of the file has settled, whichever way (`lift`): read, no file, or not readable now (the device's copy stands,
+ * as everywhere). `reset`: another account, nothing of the one before runs. A read that never settles must not keep
+ * every app away: the dock lifts the gate itself after `SETTINGS_WAIT_MS` from the first frame that waited.
+ */
+export const SETTINGS_WAIT_MS = 5000;
+export interface FrameGate {
+    readonly open: boolean;
+    /** Runs `make` now if the settings were read; otherwise once, in the order asked, when they are. */
+    run(make: () => void): void;
+    lift(): void;
+    reset(): void;
+}
+export const frameGate = (later: (run: () => void, ms: number) => unknown = (run, ms) => setTimeout(run, ms), cancel: (timer: unknown) => void = (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>)): FrameGate => {
+    let open = false;
+    let waiting: (() => void)[] = [];
+    let timer: unknown;
+    const gate: FrameGate = {
+        get open() {
+            return open;
+        },
+        run(make) {
+            if (open) return make();
+            waiting.push(make);
+            timer ??= later(() => gate.lift(), SETTINGS_WAIT_MS);
+        },
+        lift() {
+            if (timer !== undefined) cancel(timer);
+            timer = undefined;
+            if (open) return;
+            open = true;
+            const all = waiting;
+            waiting = [];
+            for (const make of all) make();
+        },
+        reset() {
+            if (timer !== undefined) cancel(timer);
+            timer = undefined;
+            open = false;
+            waiting = [];
+        },
+    };
+    return gate;
+};
+
 /** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
 export const REACH_DEFAULT: readonly string[] = [];
 /** The most apps the setting names. */

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, deviceCopy, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
+import { HOME_SETTINGS, SETTINGS_WAIT_MS, frameGate, deviceCopy, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -444,5 +444,56 @@ describe("the device's copy of the settings", () => {
         const text = JSON.stringify({ v: 1, at: 5, seen: "abc", values: { appearance: "dark" } });
         expect(deviceCopy(text)).toBe(text);
         expect(deviceCopy("not json")).toBe("not json");
+    });
+});
+
+describe("no app frame before the account's settings were read (frameGate)", () => {
+    const clock = () => {
+        const timers: { run: () => void; ms: number; live: boolean }[] = [];
+        return { timers, later: (run: () => void, ms: number) => timers[timers.push({ run, ms, live: true }) - 1], cancel: (timer: unknown) => void ((timer as { live: boolean }).live = false) };
+    };
+    it("what would make a frame waits for the read, runs once in the order asked when it settles, and at once after", () => {
+        const { later, cancel, timers } = clock();
+        const gate = frameGate(later, cancel);
+        const made: string[] = [];
+        gate.run(() => made.push("chat"));
+        gate.run(() => made.push("wallet"));
+        // THE ORDER: nothing is made while the settings are still this device's defaults.
+        expect(gate.open).toBe(false);
+        expect(made).toEqual([]);
+        gate.lift();
+        expect(made).toEqual(["chat", "wallet"]);
+        expect(timers.every((timer) => !timer.live)).toBe(true);
+        // A second settling (the read on coming back to the page) makes nothing twice.
+        gate.lift();
+        expect(made).toEqual(["chat", "wallet"]);
+        gate.run(() => made.push("files"));
+        expect(made).toEqual(["chat", "wallet", "files"]);
+    });
+    it("another account: nothing that waited for the one before is made, and its own frames wait for its own read", () => {
+        const { later, cancel } = clock();
+        const gate = frameGate(later, cancel);
+        const made: string[] = [];
+        gate.run(() => made.push("alice's chat"));
+        gate.reset();
+        gate.lift();
+        expect(made).toEqual([]);
+        gate.reset();
+        expect(gate.open).toBe(false);
+        gate.run(() => made.push("bob's chat"));
+        expect(made).toEqual([]);
+        gate.lift();
+        expect(made).toEqual(["bob's chat"]);
+    });
+    it("a read that never settles does not keep every app away: one clock, from the first frame that waited", () => {
+        const { later, cancel, timers } = clock();
+        const gate = frameGate(later, cancel);
+        const made: string[] = [];
+        gate.run(() => made.push("chat"));
+        gate.run(() => made.push("wallet"));
+        expect(timers.map((timer) => timer.ms)).toEqual([SETTINGS_WAIT_MS]);
+        timers[0].run();
+        expect(made).toEqual(["chat", "wallet"]);
+        expect(gate.open).toBe(true);
     });
 });
