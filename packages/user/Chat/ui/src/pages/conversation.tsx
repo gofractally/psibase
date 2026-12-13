@@ -71,7 +71,7 @@ const Route = ({ info, user }: { info: ConvInfo; user: string }) => {
     if (!info.direct) return null;
     const relayed = info.members.some((m) => m.account !== user && rtc.route(m.account) === "relayed");
     return (
-        <span className="route" data-testid="route" title={relayed ? "Sent through a relay, sealed: no transaction" : "Sent straight to their device: no transaction"}>
+        <span className="route" data-testid="route" data-route={relayed ? "relayed" : "direct"} title={relayed ? "Sent through a relay, sealed: no transaction" : "Sent straight to their device: no transaction"}>
             {relayed ? "Relayed" : "Direct"}
         </span>
     );
