@@ -28,6 +28,14 @@
 .x-btn { display: block; width: 100%; min-height: 44px; margin-top: auto; padding: 8px 14px; border: 0; border-radius: 10px; background: var(--acc); color: var(--on-acc); font: inherit; font-weight: 600; cursor: pointer; }
 .x-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .x .x-steps { margin-bottom: 10px; }
+/* WHAT ELSE A PERSON MAY MEET (how.ts, `notes`): under the steps, or under "Already installed". Each is a line of its
+   own with a rule at its side; none is a step, so none is numbered. */
+.x .x-notes { margin: 0 0 10px; padding: 0; list-style: none; }
+.x .x-notes li { margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); color: var(--dim); font-size: 14px; line-height: 1.4; }
+.x .x-notes li::before { content: none; }
+.x .x-done + .x-notes { margin: 10px 0 0; }
+.x[data-way="open"] .x-done { align-items: flex-start; }
+.x[data-way="open"] .x-plain { color: var(--text); margin-top: 6px; }
 
 /* WHY THE BROWSER HAS NOT OFFERED (how.ts `whyOf`): the result, then the page's checks. A check's state is its mark
    (✓ ✕ ?) and its colour both. */
@@ -35,7 +43,7 @@
 .x-why:first-child { margin: 0 0 12px; padding: 0 0 12px; border-top: 0; border-bottom: 1px solid var(--line); }
 .x .x-why p { margin: 0 0 8px; color: var(--dim); font-size: 14px; line-height: 1.4; }
 .x .x-why .x-verdict { color: var(--text); }
-.x-why[data-verdict="ours"] .x-verdict, .x-why[data-verdict="installed"] .x-verdict { font-weight: 600; }
+.x-why[data-verdict="ours"] .x-verdict { font-weight: 600; }
 .x .x-why ul { margin: 0 0 8px; padding: 0; list-style: none; }
 .x .x-why li { display: flex; gap: 8px; margin: 3px 0; padding: 0; color: var(--dim); font-size: 14px; line-height: 1.4; }
 .x .x-why li::before { content: none; }
@@ -96,9 +104,9 @@
 @keyframes x-ring { from { transform: scale(.6); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
 
 /* A phone's sizes (the dock's "narrow", and the ways page's own rule for the same width). */
-body[data-width="narrow"] .x .x-head, body[data-width="narrow"] .x .x-steps li, body[data-width="narrow"] .x .x-plain, body[data-width="narrow"] .x .x-why p, body[data-width="narrow"] .x .x-why li { font-size: 15px; }
+body[data-width="narrow"] .x .x-head, body[data-width="narrow"] .x .x-steps li, body[data-width="narrow"] .x .x-plain, body[data-width="narrow"] .x .x-why p, body[data-width="narrow"] .x .x-why li, body[data-width="narrow"] .x .x-notes li { font-size: 15px; }
 body[data-width="narrow"] .x-btn { font-size: 17px; }
-@media (max-width: 700px) { html.ways .x .x-head, html.ways .x .x-steps li, html.ways .x .x-plain, html.ways .x .x-why p, html.ways .x .x-why li { font-size: 15px; } html.ways .x-btn { font-size: 17px; } }
+@media (max-width: 700px) { html.ways .x .x-head, html.ways .x .x-steps li, html.ways .x .x-plain, html.ways .x .x-why p, html.ways .x .x-why li, html.ways .x .x-notes li { font-size: 15px; } html.ways .x-btn { font-size: 17px; } }
 
 /* REDUCED MOTION: nothing cycles and nothing pulses. The scenes are stills, numbered as the steps are. */
 @media (prefers-reduced-motion: reduce) {

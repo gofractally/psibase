@@ -4,16 +4,21 @@
 // A Chromium browser offers its install question (`beforeinstallprompt`) when it finds the page installable and
 // nothing holds the offer back. The page can check most of what makes it installable, and it says the result as a
 // short list with a plain verdict:
-//   - `installed`: the browser says it is installed already (`navigator.getInstalledRelatedApps`, which answers for
-//     the dock because its manifest names itself in `related_applications`);
 //   - `ours`: a check FAILED that is the network's to get right (the address is not secure, the manifest, the
 //     worker). Said as OUR FAULT, not the person's;
 //   - `clear`: every check passed, so the cause is one the page cannot see. The possible ones are named, and none
 //     is claimed.
 // What cannot be checked truthfully is not guessed: a private window is LISTED as a possible cause, never detected.
 //
+// THAT IT IS INSTALLED ALREADY IS NOT A VERDICT HERE. Where the browser says so, no steps and no diagnosis are shown
+// at all (pwa-core.ts, the way `open`; README, decision 44). A diagnosis is made only where the browser did NOT say
+// so, and an empty answer of `navigator.getInstalledRelatedApps()` is no word that it is not installed (a private
+// window answers empty, so does Chrome on a computer before 140, and so does any browser for a manifest that does
+// not name the app by its id). So "installed already" is the FIRST of the causes the page cannot see, with what the
+// person then finds in the menu ("Open in …" where "Install …" would be), and it is never ruled out.
+//
 // This file draws nothing and reads nothing of the browser.
-import { type Browser, browserName, chromeLabels } from "./pwa-core";
+import { type Browser, ALREADY_IN_MENU, browserName, chromeLabels } from "./pwa-core";
 
 /** One icon of the manifest, and whether its file came (null: not asked for). */
 export interface IconFact {
@@ -51,11 +56,9 @@ export interface Facts {
         /** A request of this page was answered through it (it has a fetch handler); null: could not be told. */
         answers: boolean | null;
     };
-    /** The browser's answer about the installed app: it is installed; it is not, as far as it says; it does not say. */
-    related: "installed" | "none" | "unknown";
 }
 
-export type CheckId = "secure" | "manifest" | "worker" | "installed";
+export type CheckId = "secure" | "manifest" | "worker";
 export interface Check {
     id: CheckId;
     /** `pass`; `fail` (ours to fix); `unknown` (could not be told, or is not a fault). */
@@ -64,7 +67,7 @@ export interface Check {
 }
 
 export interface Diagnosis {
-    verdict: "installed" | "ours" | "clear";
+    verdict: "ours" | "clear";
     /** The plain result. */
     headline: string;
     checks: Check[];
@@ -100,23 +103,6 @@ export const manifestProblems = (manifest: Facts["manifest"]): string[] => {
     return problems;
 };
 
-/** Where an installed web app is found on a device, said for the person. */
-export const whereInstalled = (browser: Browser, app: string): string => {
-    const open = browser.family === "chrome" && browser.os !== "android" ? ` In Chrome, the “${chromeLabels(browser, app).open}” button at the right end of the address bar opens it from this tab.` : "";
-    switch (browser.os) {
-        case "android":
-            return "your home screen or your list of apps.";
-        case "mac":
-            return `Launchpad or Spotlight${browser.family === "chrome" ? " (Chrome keeps it in the folder “Chrome Apps” of your Applications)" : ""}.${open}`;
-        case "windows":
-            return `the Start menu.${open}`;
-        case "chromeos":
-            return `the Launcher.${open}`;
-        default:
-            return `your applications menu.${open}`;
-    }
-};
-
 export const diagnose = (facts: Facts, at: { browser: Browser; network: string; provider: string; app?: string }): Diagnosis => {
     const named = browserName(at.browser);
     const Named = named.charAt(0).toUpperCase() + named.slice(1);
@@ -137,20 +123,7 @@ export const diagnose = (facts: Facts, at: { browser: Browser; network: string; 
                 : worker.answers === false
                   ? { id: "worker", state: "fail", text: "Service worker: in control, but it does not answer this page’s requests" }
                   : { id: "worker", state: "pass", text: worker.answers ? "Service worker: registered, in control, and answering this page’s requests" : "Service worker: registered and in control" },
-        facts.related === "installed"
-            ? { id: "installed", state: "unknown", text: "Already installed: yes, the browser says so" }
-            : facts.related === "none"
-              ? { id: "installed", state: "pass", text: "Already installed: not as far as the browser says" }
-              : { id: "installed", state: "unknown", text: "Already installed: this browser does not say" },
     ];
-    if (facts.related === "installed")
-        return {
-            verdict: "installed",
-            headline: `It is already installed on this device: open it from ${whereInstalled(at.browser, app)}`,
-            checks,
-            causes: [],
-            todo: "This tab keeps working beside it. A browser does not offer to install what is installed.",
-        };
     if (checks.some((check) => check.state === "fail")) {
         const any = at.browser.family === "chrome" && at.browser.os !== "android" ? ` You can still try the menu, as shown above: Chrome installs any page with “${chromeLabels(at.browser, app).anyPage}”.` : "";
         return {
@@ -166,9 +139,9 @@ export const diagnose = (facts: Facts, at: { browser: Browser; network: string; 
         headline: `Everything this page can check is in order: ${named} can install ${at.network}. It has not offered to, which leaves causes this page cannot see:`,
         checks,
         causes: [
+            `It is installed already, and ${named} did not tell this page: ${ALREADY_IN_MENU.charAt(0).toLowerCase()}${ALREADY_IN_MENU.slice(1)}`,
             `You closed its offer before: ${Named} then holds the offer back for a while.`,
             `This is a private window: ${named} installs nothing from one. A page cannot tell that it is in one.`,
-            ...(facts.related === "unknown" ? ["It is installed already: this browser does not tell a page."] : []),
             `${Named} has not decided yet: it offers a little after the page has loaded.`,
         ],
         todo: "What to do: install it from the menu, as shown above. That works whenever these checks pass, except in a private window.",

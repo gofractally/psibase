@@ -12,11 +12,15 @@
 //   - WHERE A BROWSER THAT COULD OFFER HAS NOT (the way `menu`), the example shows that browser's own menu, and
 //     under it WHY IT HAS NOT OFFERED: the page's own checks and a plain result (install.ts finds, install-core.ts
 //     concludes). A failure that is the network's is said as the network's.
+//   - WHERE THE APP IS INSTALLED ALREADY AND THIS IS A TAB (the way `open`), no steps are shown: that it is installed,
+//     and how to open it. The browser is asked that (`navigator.getInstalledRelatedApps()`) when this file loads and
+//     whenever the answer may have changed, so the example is the right one when it is first drawn. Where the
+//     browser does not say, the steps carry the branch in words (`notes`). README, decision 44.
 //
 // What a reader hears: the stage is one picture whose text is the steps, and the steps follow as a list. Nothing is
 // said by colour alone (the step that is on is also heavier and marked `aria-current`; the entry to press is also
 // heavier and ringed).
-import { gather } from "./install";
+import { gather, relatedNow } from "./install";
 import { type Diagnosis, type Facts, diagnose } from "./install-core";
 import { type Example, type Way, browserName, browserOf, exampleOf, shellKeptOf, wayOf } from "./pwa-core";
 import { networkOf, providerOf } from "./ways-core";
@@ -41,6 +45,20 @@ window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
     question = event as InstallQuestion;
     changed();
+});
+/** The browser's word that the app is installed on this device for this address (install.ts `relatedNow`). */
+let installedHere = false;
+const askInstalled = () =>
+    void relatedNow().then((said) => {
+        const now = said === "installed";
+        if (now === installedHere) return;
+        installedHere = now;
+        changed();
+    });
+askInstalled();
+// (It may have been installed or removed while this tab was not looked at.)
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") askInstalled();
 });
 window.addEventListener("appinstalled", () => {
     question = undefined;
@@ -77,6 +95,8 @@ const findAgain = () => {
 };
 navigator.serviceWorker?.addEventListener("controllerchange", () => {
     findAgain();
+    // (The worker writes the app's id into the manifest, without which a browser on a computer does not answer.)
+    askInstalled();
     // (What only the worker gives is said only while it holds the shell: `shellKept`.)
     changed();
 });
@@ -87,13 +107,18 @@ export const shellKept = () => shellKeptOf({ build: typeof __HOME_WORKER__ === "
 
 export const installing = {
     /** How this browser installs, now. */
-    way: (): Way => (installedNow ? "installed" : wayOf({ ...deviceNow(), standalone: standalone(), canPrompt: !!question })),
+    way: (): Way => wayOf({ ...deviceNow(), standalone: standalone(), canPrompt: !!question, installedHere: installedNow || installedHere }),
     /** This is the installed app, or the browser said a moment ago that it was installed from here. */
     installed: () => installedNow || standalone(),
     /** The example for this browser and device. */
     example: (network: string): Example => exampleOf(installing.way(), network, { ...deviceNow(), standalone: standalone() }, facts?.manifest.name || undefined),
     /** Why the browser has not offered, where that is worked out for this example; undefined: not found yet, or not asked. */
     why: (network: string): Diagnosis | undefined => (facts ? diagnose(facts, { browser: browserOf(deviceNow()), network, provider: providerOf(networkOf(location.hostname)) }) : undefined),
+    /** The manifest the browser reads was changed (the worker now sends the network's name and the app's id): the browser is asked again whether it is installed. */
+    manifestChanged() {
+        findAgain();
+        askInstalled();
+    },
     /** Asks the browser's own question, if it offered one. */
     async ask() {
         const ask = question;
@@ -284,6 +309,15 @@ export const howTo = (network: string, heading: "h3" | "h4" = "h3"): HTMLElement
         made.append(box("x-done", el("b", "", "✓"), box("", el(heading, "x-head", example.title), el("p", "x-plain", example.text ?? ""))));
         return made;
     }
+    if (example.kind === "open") {
+        // (THE NAME A NEW INSTALL WOULD HAVE is the manifest's, read here as for the steps.)
+        void find();
+        made.append(
+            box("x-done", el("b", "", "✓"), box("", el(heading, "x-head", example.title), el("p", "x-plain", example.text ?? ""))),
+            ...(example.notes?.length ? [el("ul", "x-notes", ...example.notes.map((note) => el("li", "", note)))] : []),
+        );
+        return made;
+    }
     if (example.kind === "plain") {
         made.append(el(heading, "x-head", example.title), el("p", "x-plain", example.text ?? ""));
         return made;
@@ -297,7 +331,11 @@ export const howTo = (network: string, heading: "h3" | "h4" = "h3"): HTMLElement
     stage.setAttribute("aria-label", example.steps.join(" "));
     const steps = el("ol", "x-steps", ...example.steps.map((step) => el("li", "", step)));
     made.append(el(heading, "x-head", `How to install: ${example.title}`), stage, steps);
+    // (What else a person may meet there: it is installed already; an entry that is not the install.)
+    if (example.notes?.length) made.append(el("ul", "x-notes", ...example.notes.map((note) => el("li", "", note))));
     show(stage, 0);
+    // (The name in the steps is the manifest's as served: read for every example, not only a diagnosed one.)
+    void find();
     if (example.button) {
         const button = el("button", "x-btn", example.button);
         button.type = "button";
@@ -305,10 +343,9 @@ export const howTo = (network: string, heading: "h3" | "h4" = "h3"): HTMLElement
         made.append(button);
     }
     if (example.diagnosed) {
-        void find();
         const found = installing.why(network);
         const why = whyOf(found, browserName(browserOf(deviceNow())), heading);
-        // (What is already installed, or broken on the network's side, is said BEFORE the steps: they are then beside the point.)
+        // (What is broken on the network's side is said BEFORE the steps: they are then beside the point.)
         if (found && found.verdict !== "clear") made.insertBefore(why, made.firstChild);
         else made.append(why);
     }

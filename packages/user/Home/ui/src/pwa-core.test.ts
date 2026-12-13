@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { APPLY_WINDOW_MS, BAR_GAP, IMPROVE, INSTALLED_NAMES, INSTALL_TITLES, KEEPS_TITLE, type Keeps, LEVELS, type Level, PWA_NOTE, type Way, WAYS_BUILD, browserOf, canInstall, chromeLabels, exampleOf, fitBar, improveAt, installTitle, installedGains, isIos, keepsOf, lastOf, levelName, levelOf, nextLevel, OFFLINE_GAIN, onComputer, placeOf, resumeAt, sheetStays, shellKeptOf, takesOverNow, wayOf } from "./pwa-core";
+import { APPLY_WINDOW_MS, BAR_GAP, IMPROVE, INSTALLED_NAMES, INSTALL_TITLES, KEEPS_TITLE, type Keeps, LEVELS, type Level, PWA_NOTE, type Way, WAYS_BUILD, browserOf, ALREADY_IN_MENU, canInstall, chromeLabels, exampleOf, installedCard, showsHow, whereInstalled, fitBar, improveAt, installTitle, installedGains, isIos, keepsOf, lastOf, levelName, levelOf, nextLevel, OFFLINE_GAIN, onComputer, placeOf, resumeAt, sheetStays, shellKeptOf, takesOverNow, wayOf } from "./pwa-core";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 const IPHONE_CHROME = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1";
@@ -21,13 +21,19 @@ const CHROME_WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/53
 const OPERA = `${CHROME_WINDOWS} OPR/116.0.0.0`;
 const EDGE_ANDROID = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 EdgA/131.0.0.0";
 const IPAD = { userAgent: MAC_SAFARI, maxTouchPoints: 5 };
-const dev = (userAgent: string, more: Partial<{ maxTouchPoints: number; standalone: boolean; canPrompt: boolean; brands: string[]; brave: boolean }> = {}) => ({ userAgent, maxTouchPoints: 0, standalone: false, canPrompt: false, ...more });
-const ALL_WAYS: Way[] = ["installed", "prompt", "android", "ios", "mac-safari", "menu", "cannot", "unoffered"];
+const dev = (userAgent: string, more: Partial<{ maxTouchPoints: number; standalone: boolean; canPrompt: boolean; installedHere: boolean; brands: string[]; brave: boolean }> = {}) => ({ userAgent, maxTouchPoints: 0, standalone: false, canPrompt: false, ...more });
+const ALL_WAYS: Way[] = ["installed", "open", "prompt", "android", "ios", "mac-safari", "menu", "cannot", "unoffered"];
 
 describe("how this browser installs a site: the browser's own words first, the user agent only for which example", () => {
     // THE MATRIX: a user agent, what the browser itself said, and the way.
     const matrix: [string, string, Parameters<typeof dev>[1], Way][] = [
         ["an iPhone, in the installed app, whatever else is true", IPHONE, { standalone: true, canPrompt: true }, "installed"],
+        // ALREADY INSTALLED, IN A TAB: the browser's word, before every way of installing.
+        ["Chrome on a computer, a tab, and the browser says it is installed already", CHROME, { installedHere: true }, "open"],
+        ["the same, though the browser offered its question too: what is installed is not installed again", CHROME, { installedHere: true, canPrompt: true }, "open"],
+        ["Edge on a computer, installed already", EDGE, { installedHere: true }, "open"],
+        ["Chrome on Android, installed already", ANDROID, { installedHere: true }, "open"],
+        ["the installed app itself is the installed app, whatever else the browser says", CHROME, { standalone: true, installedHere: true }, "installed"],
         ["Chrome on a computer that offered its question", CHROME, { canPrompt: true }, "prompt"],
         ["Edge on a computer that offered its question", EDGE, { canPrompt: true }, "prompt"],
         ["Chrome on a computer that has not offered: its menu is shown", CHROME, {}, "menu"],
@@ -60,6 +66,8 @@ describe("how this browser installs a site: the browser's own words first, the u
     });
     it("a row to install stands in Settings only where the dock can install or show how", () => {
         expect(ALL_WAYS.filter(canInstall)).toEqual(["prompt", "android", "ios", "mac-safari", "menu"]);
+        // (And where it is installed already and this is a tab: the row then says how to open it.)
+        expect(ALL_WAYS.filter(showsHow)).toEqual(["open", "prompt", "android", "ios", "mac-safari", "menu"]);
     });
 });
 
@@ -274,7 +282,89 @@ describe("the example of how to install", () => {
     });
     it("the name in Chrome's entry is the one the browser will show: the manifest's, where the page has read it", () => {
         expect(exampleOf("menu", "psinet.example", { userAgent: CHROME_159, standalone: false, maxTouchPoints: 0 }, "Psinet").menu!.path[1]).toBe("Install Psinet…");
-        expect(chromeLabels({ major: 159, os: "mac" }, "Psinet")).toMatchObject({ install: "Install Psinet…", question: "Install app?", open: "Open in Psinet" });
+        expect(chromeLabels({ major: 159, os: "mac" }, "Psinet")).toMatchObject({ install: "Install Psinet…", question: "Install app?" });
+        // THE NAME IN EVERY STEP IS THAT ONE, whatever the network is called elsewhere: the button, the entries, where it is opened from.
+        const dev = { userAgent: CHROME_159, standalone: false, maxTouchPoints: 0 };
+        for (const [way, ua] of [["prompt", CHROME_159], ["android", ANDROID], ["ios", IPHONE], ["mac-safari", MAC_SAFARI], ["menu", CHROME_159], ["menu", EDGE], ["menu", ANDROID], ["menu", OPERA]] as const) {
+            const example = exampleOf(way, "psinet.example", { ...dev, userAgent: ua }, "Psinet");
+            const said = [...example.steps, example.button ?? "", ...(example.menu?.path ?? [])].join(" ");
+            expect(said, `${way} ${ua}`).toContain("Psinet");
+            expect(said, `${way} ${ua}`).not.toContain("psinet.example");
+        }
+    });
+
+    // ALREADY INSTALLED (README, decision 44; the owner, 2026-12-12, in Chrome on a Mac: the menu had "Open in network"
+    // and no "Install Psinet…").
+    const CHROME_OPEN =
+        "Fractally is already installed on this device, so Chrome has no “Install …” for it here. To open it, press the open-in-app icon at the right end of the address bar; or open the ⋮ menu at the top right, choose “Cast, save, and share” (without Cast it says “Save and Share”), then “Open in …”. Chrome names the app there as it was installed.";
+    it("ALREADY INSTALLED, in a tab of Chrome on a computer: NO INSTALL STEPS; that it is installed, and how to open it in Chrome's own labels", () => {
+        const example = exampleOf("open", "Fractally", { userAgent: CHROME_159, standalone: false, maxTouchPoints: 0 }, "Psinet");
+        expect(example).toMatchObject({ way: "open", kind: "open", title: "Already installed", steps: [] });
+        expect(example.button).toBeUndefined();
+        expect(example.menu).toBeUndefined();
+        expect(example.diagnosed).toBeUndefined();
+        expect(example.text).toBe(CHROME_OPEN);
+        expect(example.notes).toEqual([
+            "It is also in Launchpad or Spotlight (Chrome keeps it in the folder “Chrome Apps” of your Applications).",
+            "Is it there under an earlier name? Chrome keeps the name an app was installed under until it reads the app’s details again. To have the name it has now (Psinet) at once: open the installed app, open its ⋮ menu and choose “Uninstall …”, then install it again from this page. What it has stored on this device stays, unless you tick “Also delete data from Chrome (…)” when Chrome asks.",
+            "“Create shortcut…” in the same menu is not the app: it makes a shortcut to this page, like a bookmark. Do not press it instead.",
+        ]);
+    });
+    it("THE NAME IT WAS INSTALLED UNDER IS NOT KNOWN AND NEVER GUESSED: the browser's entries for an installed app are written with “…”, never with a name", () => {
+        for (const ua of [CHROME_159, CHROME, CHROME_WINDOWS, EDGE, OPERA, ANDROID, SAMSUNG]) {
+            const example = exampleOf("open", "Fractally", { userAgent: ua, standalone: false, maxTouchPoints: 0 }, "Psinet");
+            const said = [example.text, ...(example.notes ?? [])].join(" ");
+            expect(said, ua).not.toMatch(/Open in (Fractally|Psinet)|Uninstall (Fractally|Psinet)|Open (Fractally|Psinet)/);
+            // (The name of today is said once, as the name a NEW install gets, where the note of an earlier name stands.)
+            expect((said.match(/Psinet/g) ?? []).length, ua).toBe(1);
+            expect(said, ua).toMatch(/the name it has now \(Psinet\)/);
+            expect(example.steps, ua).toEqual([]);
+        }
+        const labels = chromeLabels({ major: 159, os: "mac" }, "Psinet");
+        expect([labels.openIn, labels.uninstall, labels.alsoDelete, labels.shortcut]).toEqual(["Open in …", "Uninstall …", "Also delete data from Chrome (…)", "Create shortcut…"]);
+        expect(chromeLabels({ major: 131, os: "mac" }, "Psinet").shortcut).toBe("Create Shortcut…");
+    });
+    it("already installed, in the other browsers that can say so: Edge by its Apps menu, another Chromium by where to look, Android from the home screen", () => {
+        const of = (ua: string, more: object = {}) => exampleOf("open", "Fractally", { userAgent: ua, standalone: false, maxTouchPoints: 0, ...more }, "Psinet");
+        expect(of(EDGE).text).toBe("Fractally is already installed on this device, so Edge has no “Install …” for it here. To open it, open the ··· menu at the top right (“Settings and more”), choose “Apps”, then “Open in …”. “Manage apps”, in the same place, lists what is installed.");
+        expect(of(EDGE).notes![0]).toBe("It is also in the Start menu.");
+        expect(of(EDGE).notes![1]).toMatch(/Edge keeps the name an app was installed under.*uninstall it \(“Apps”, “Manage apps”, then the app’s own “Uninstall”\), then install it again from this page\. What it has stored on this device stays, unless you choose to clear its data when Edge asks\./);
+        expect(of(OPERA).text).toBe("Fractally is already installed on this device, so the browser has no “Install …” for it here. To open it, look in the browser’s menu, where “Install …” would be, for “Open in …”.");
+        expect(of(ANDROID).text).toBe("Fractally is already installed on this phone, so there is nothing to install. Open it from your home screen or your list of apps. In Chrome’s ⋮ menu, “Open …” with its name stands where “Add to Home screen” would be.");
+        expect(of(ANDROID).notes).toHaveLength(1);
+        expect(of(SAMSUNG).text).toBe("Fractally is already installed on this phone, so there is nothing to install. Open it from your home screen or your list of apps.");
+        // (No browser but a Chromium one says so to a page; if another ever does, the little that holds anywhere.)
+        expect(of(MAC_SAFARI).text).toBe("Fractally is already installed on this device, so there is nothing to install. Open it from your Dock.");
+        expect(of(IPHONE, { maxTouchPoints: 5 }).text).toBe("Fractally is already installed on this iPhone, so there is nothing to install. Open it from your Home Screen.");
+        expect(whereInstalled({ family: "chrome", os: "linux", major: 159 })).toBe("your applications menu");
+        expect(whereInstalled({ family: "chrome", os: "chromeos", major: 159 })).toBe("the Launcher");
+    });
+    it("WHERE THE BROWSER DOES NOT SAY, THE STEPS CARRY THE BRANCH in plain words: the menu then says “Open in …”, and that is the one to choose", () => {
+        expect(ALREADY_IN_MENU).toBe("If the menu says “Open in …” instead of “Install …”, it is already installed: choose that.");
+        const notes = (way: Way, ua: string, more: object = {}) => exampleOf(way, "Fractally", { userAgent: ua, standalone: false, maxTouchPoints: 0, ...more }).notes ?? [];
+        expect(notes("menu", CHROME_159)).toEqual([
+            ALREADY_IN_MENU,
+            "“Create shortcut…” in the same menu is not the install: it makes a shortcut to this page, like a bookmark, with no window of its own (unless its box has “Open as window” and you tick it). Do not press it instead.",
+        ]);
+        expect(notes("menu", CHROME)[1]).toMatch(/^“Create Shortcut…”/);
+        expect(notes("menu", EDGE)).toEqual(["If “Apps” says “Open in …” instead of “Install …”, it is already installed: choose that. (“Manage apps”, in the same place, lists what is installed.)"]);
+        expect(notes("menu", OPERA)).toEqual([ALREADY_IN_MENU]);
+        expect(notes("menu", CHROME, { brave: true })).toEqual([ALREADY_IN_MENU]);
+        expect(notes("menu", ANDROID)).toEqual(["If the menu says “Open …” with the app’s name instead of “Add to Home screen”, it is already installed: choose that."]);
+        for (const ua of [SAMSUNG, FIREFOX_ANDROID, EDGE_ANDROID]) expect(notes("menu", ua), ua).toEqual(["If it is already on your home screen, it is installed: open it from there."]);
+        expect(notes("mac-safari", MAC_SAFARI)).toEqual(["If Safari shows “Open in …” at the top of the page, or it is in your Dock already, it is installed: open that."]);
+        expect(notes("ios", IPHONE, { maxTouchPoints: 5 })).toEqual(["If it is already on your Home Screen, it is installed: open it from there. Adding it again makes a second icon, signed in apart."]);
+        // (A browser that OFFERED its question has it not installed: no branch.)
+        expect(notes("prompt", CHROME_159)).toEqual([]);
+        expect(notes("android", ANDROID)).toEqual([]);
+        // (A browser the page does not know is told the same in its one line.)
+        expect(exampleOf("unoffered", "Fractally", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) SomethingElse/1.0", standalone: false, maxTouchPoints: 0 }).text).toMatch(/if it says “Open in …” there instead, it is already installed: choose that/);
+    });
+    it("the sheet's card and the row in Settings do not say “Install” of what is installed", () => {
+        const mac = { userAgent: CHROME_159, maxTouchPoints: 0 };
+        expect(installedCard("menu", mac, "Psinet")).toEqual({ title: "Install as an app", tag: "Next step", row: "Psinet as an app of its own, a progressive web app: how" });
+        expect(installedCard("open", mac, "Psinet")).toEqual({ title: "Installed as an app", tag: "Already on this device", row: "Psinet is already installed here: how to open it" });
+        expect(installedCard("open", { userAgent: ANDROID, maxTouchPoints: 5 }, "Psinet").title).toBe("Installed to Home Screen");
     });
     it("Edge: its own menu, Apps, and the entry", () => {
         const example = of("menu", EDGE);
@@ -299,9 +389,10 @@ describe("the example of how to install", () => {
             expect(example.steps[1]).toMatch(/^Look for “Install Fractally…” or “Install page as app…”/);
         }
     });
-    it("installed: said; and a tab it was just installed from is not called the installed app", () => {
+    it("installed: said; and a tab it was just installed from is not called the installed app (it is the way `open`)", () => {
         expect(of("installed", CHROME, true)).toMatchObject({ kind: "done", text: "You are using the installed app." });
-        expect(of("installed", CHROME, false).text).toMatch(/is installed on this device/);
+        expect(wayOf(dev(CHROME, { installedHere: true }))).toBe("open");
+        expect(of("open", CHROME).kind).toBe("open");
     });
     it("every way has an example, and one with steps has three", () => {
         for (const way of ALL_WAYS) {
@@ -319,7 +410,7 @@ describe("the example of how to install", () => {
         const index = fs.readFileSync(path.join(here, "../index.html"), "utf8");
         for (const [name, text] of [...others.map((name): [string, string] => [name, fs.readFileSync(path.join(here, name), "utf8")]), ["index.html", index] as [string, string]]) {
             // (how.ts draws the entries of the browsers' menus, which carry the same names; a STEP is a sentence.)
-            for (const step of ["Tap the Share", "Choose “Add to", "File menu", "sign in once, with", "sign in there once", "when the browser asks", "from your Home Screen", "from the Dock", "save, and share", "Save and Share", "page as app", "then “Install"]) expect(text.includes(step), `${name}: ${step}`).toBe(false);
+            for (const step of ["Tap the Share", "Choose “Add to", "File menu", "sign in once, with", "sign in there once", "when the browser asks", "from your Home Screen", "from the Dock", "save, and share", "Save and Share", "page as app", "then “Install", "“Open in …”", "already installed: choose that", "Create shortcut…”", "Uninstall …"]) expect(text.includes(step), `${name}: ${step}`).toBe(false);
         }
     });
 });

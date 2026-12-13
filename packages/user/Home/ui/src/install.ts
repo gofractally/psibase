@@ -3,7 +3,8 @@
 //   - the manifest is asked for as the browser asks for it, read, and its two icons asked for;
 //   - the worker: the registration, whether it controls this page, and whether it ANSWERED the manifest's request
 //     (the browser's own timing of that request says when a worker took it);
-//   - installed already: the browser's answer (`navigator.getInstalledRelatedApps`).
+// WHETHER IT IS INSTALLED ALREADY is asked apart (`relatedNow`), and by how.ts for every example, not only where a
+// diagnosis is made: its answer chooses the example itself (pwa-core.ts, the way `open`).
 import { type Facts, type IconFact, ICON_SIZES, iconOf } from "./install-core";
 
 type Related = { platform?: string };
@@ -85,7 +86,19 @@ const workerFacts = async (): Promise<Omit<Facts["worker"], "answers">> => {
     return { supported: true, registered: !!made, controlling: !!workers.controller };
 };
 
-const relatedFacts = async (): Promise<Facts["related"]> => {
+/**
+ * THE BROWSER'S ANSWER ABOUT THE INSTALLED APP: `navigator.getInstalledRelatedApps()`, which answers with the apps the
+ * page's manifest names in `related_applications` that are installed. `installed`: it named a web app. `none`: it
+ * answered, with none. `unknown`: it has no such question (Safari, Firefox), or the question failed.
+ *
+ * `none` IS NOT "NOT INSTALLED" (README, decision 44, with the lines of Chromium's source this is from):
+ *   - Chrome and Edge ON A COMPUTER answer for a web app from version 140 only, and ONLY for an entry that carries the
+ *     app's `id` as a whole address (`https://<host>/`); an entry with a `url` alone is passed over. The dock's worker
+ *     writes that `id` in (sw-core.ts `personalise`), so a page the worker does not control yet gets `none`;
+ *   - a private window always answers empty;
+ *   - on Android the entry is matched by the manifest's address, which the installed app may have under another query.
+ */
+export const relatedNow = async (): Promise<"installed" | "none" | "unknown"> => {
     const ask = (navigator as { getInstalledRelatedApps?: () => Promise<Related[]> }).getInstalledRelatedApps;
     if (typeof ask !== "function") return "unknown";
     try {
@@ -98,6 +111,6 @@ const relatedFacts = async (): Promise<Facts["related"]> => {
 /** Everything, found now. (The worker first: the manifest's request is then timed under it.) */
 export const gather = async (): Promise<Facts> => {
     const worker = await workerFacts();
-    const [{ manifest, answered }, related] = await Promise.all([manifestFacts(), relatedFacts()]);
-    return { secure: window.isSecureContext, manifest, worker: { ...worker, answers: worker.controlling ? answered : null }, related };
+    const { manifest, answered } = await manifestFacts();
+    return { secure: window.isSecureContext, manifest, worker: { ...worker, answers: worker.controlling ? answered : null } };
 };

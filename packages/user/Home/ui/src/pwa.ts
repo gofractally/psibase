@@ -27,7 +27,7 @@ import { account, preferences } from "@psibase/common-lib/account";
 import { brand } from "./brand";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept, standalone } from "./how";
-import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, canInstall, fitBar, improveAt, installTitle, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, takesOverNow } from "./pwa-core";
+import { type Level, IMPROVE, LAST_KEY, PWA_NOTE, SESSION_KEY, WAYS_BUILD, fitBar, improveAt, installedCard, installedGains, keepsOf, lastOf, levelOf, onComputer, resumeAt, sheetStays, showsHow, takesOverNow } from "./pwa-core";
 import "./pwa.css";
 import { APP, MODES, NOT_BUILT, hereOf, networkOf, say } from "./ways-core";
 
@@ -213,6 +213,7 @@ const drawSheet = () => {
     const computer = onComputer({ width: widthNow(), userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
     const example = installing.example(at.network);
     const device = deviceNow();
+    const card = installedCard(example.way, device, at.network);
     const keeps = keepsOf(device);
     // (What only the worker gives, opening with no network, is said only where it holds the shell.)
     const gains = installedGains(shellKept());
@@ -239,9 +240,9 @@ const drawSheet = () => {
             el(
                 "section",
                 { class: "up-card first", id: "improve-installed", "aria-labelledby": "improve-installed-head" },
-                ...(now === "web" ? [el("span", { class: "up-tag" }, "Next step")] : []),
+                ...(now === "web" ? [el("span", { class: "up-tag" }, card.tag)] : []),
                 // (The title is the device's own name for it; the technical name is a quiet note beside it, never in it.)
-                el("div", { class: "up-title" }, el("h3", { id: "improve-installed-head" }, installTitle(device)), el("small", { class: "up-note" }, PWA_NOTE)),
+                el("div", { class: "up-title" }, el("h3", { id: "improve-installed-head" }, card.title), el("small", { class: "up-note" }, PWA_NOTE)),
                 // (THE FIRST REASON FIRST, said for this browser: what a tab forgets and the installed app keeps.)
                 el("ul", { id: "improve-gains" }, el("li", { class: "up-lead" }, el("b", {}, keeps.title), " ", keeps.text), ...gains.map((gain) => el("li", gain.lesser ? { class: "up-lesser" } : {}, gain.text))),
                 howTo(at.network, "h4"),
@@ -503,6 +504,7 @@ if (import.meta.env.PROD && WORKER && "serviceWorker" in navigator) {
         if (told?.type !== "meta-kept") return;
         const link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
         if (link) link.href = `/manifest.webmanifest?m=${Date.now().toString(36)}`;
+        installing.manifestChanged();
     });
     void workers.register("/sw.js", { scope: "/", updateViaCache: "none" }).then(
         (made) => {
@@ -622,8 +624,9 @@ export const pwa = {
             ];
         const by = installing.way();
         const rows: Node[] = [];
-        if (canInstall(by)) {
-            rows.push(row("how", installTitle(deviceNow()), `${at.network} as an app of its own, a ${PWA_NOTE}: how`, { id: "pwa-install", "aria-expanded": String(how) }));
+        if (showsHow(by)) {
+            const card = installedCard(by, deviceNow(), at.network);
+            rows.push(row("how", card.title, card.row, { id: "pwa-install", "aria-expanded": String(how) }));
             if (how) rows.push(howTo(at.network, "h4"));
         }
         if (by === "installed") rows.push(row("reload", "Reload", `Loads ${at.network} and every open app again`, { id: "pwa-reload" }));

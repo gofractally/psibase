@@ -8,7 +8,7 @@
 import { brand } from "./brand";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept } from "./how";
-import { type Level, type LevelSeen, installedGains, keepsOf, levelOf, nextLevel } from "./pwa-core";
+import { type Level, type LevelSeen, installedCard, installedGains, keepsOf, levelOf, nextLevel } from "./pwa-core";
 import { type Claims, type Mode, type WayId, APP, COLUMNS, COMPARE, COMPARE_NOTE, INSTALLED_NOTE, LEAD, MODES, NOT_BUILT, UNCHECKED_NOTE, columnName, networkOf, say, titleOf, titleOfWay, uncheckedHere, way } from "./ways-core";
 import "./ways.css";
 
@@ -31,6 +31,7 @@ const next = () => el("p", { class: "w-next" }, "The next step up");
 
 let seenNow: LevelSeen;
 let scrolled = false;
+let drawnOpen = false;
 /** The parts of the page that are drawn again by themselves. */
 const again: { installed?: () => void; download?: () => void } = {};
 const draw = (seen: LevelSeen) => {
@@ -45,8 +46,17 @@ const draw = (seen: LevelSeen) => {
     const marks = (id: Level | "state"): Record<string, string> => (using === id ? { "data-now": "" } : above === id ? { "data-next": "" } : {});
     document.title = titleOf(network);
     // (The installed card is called what installing is called on this device, with the technical name small beside it.)
+    // IN A TAB OF A BROWSER THAT HAS IT INSTALLED ALREADY (pwa-core.ts, the way `open`; README, decision 44) the card
+    // is the installed app's by its name and is marked as on this device already, not as the next step.
+    const there = using === "web" && installing.way() === "open" ? installedCard("open", device, network) : undefined;
     const card = (id: WayId, ...more: Child[]) =>
-        el("section", { class: "w-card", id: `way-${id}`, ...marks(id) }, el("h2", {}, titleOfWay(id, device), ...(id === "installed" ? [" ", el("small", { class: "w-pwa" }, INSTALLED_NOTE)] : [])), ...tags(id), ...more);
+        el(
+            "section",
+            { class: "w-card", id: `way-${id}`, ...marks(id) },
+            el("h2", {}, id === "installed" && there ? there.title : titleOfWay(id, device), ...(id === "installed" ? [" ", el("small", { class: "w-pwa" }, INSTALLED_NOTE)] : [])),
+            ...(id === "installed" && there ? [el("p", { class: "w-next" }, there.tag)] : tags(id)),
+            ...more,
+        );
     // HOW IT IS INSTALLED, shown for this browser and device beside what is gained (how.ts: the one example, the
     // dock's sheet and Settings show the same). In the desktop app there is nothing to install from: no example.
     // (THE FIRST REASON FIRST, said for this browser: what a tab forgets and the installed app keeps. pwa-core.ts.)
@@ -65,6 +75,8 @@ const draw = (seen: LevelSeen) => {
     const installed = makeInstalled();
     // ONLY THE PART THAT CHANGED IS DRAWN AGAIN (the browser offered its install question a moment after the load;
     // the list of downloads came): the page under the reader's eyes stays where it is.
+    // (Its title and mark are the way's too: the whole page is drawn when the way became or stopped being `open`.)
+    drawnOpen = !!there;
     again.installed = () => document.getElementById("way-installed")?.replaceWith(makeInstalled());
     again.download = () => document.getElementById("get-downloads")?.replaceWith(downloadBlock({ id: "get", build: { href: "#way-build", words: APP.how } }));
     const mode = (m: Mode) =>
@@ -123,7 +135,7 @@ fetch(location.pathname, { method: "HEAD", cache: "no-store" })
 // (The browser offered its install question, or the app was installed: the example is another.)
 installing.onChange(() => {
     // (Installed from this very page: the level is another, and so are the marks of every card. Else the one card.)
-    if (installing.installed() !== seenNow.standalone) return draw({ ...seenNow, standalone: installing.installed() });
+    if (installing.installed() !== seenNow.standalone || (installing.way() === "open") !== drawnOpen) return draw({ ...seenNow, standalone: installing.installed() });
     again.installed?.();
 });
 // (The list of downloads came, or the network's own name did.)
