@@ -19,6 +19,8 @@ HttpServer = "0.29.0"
 # Files: the site is the folder `site` of the `chat` account's files.
 Ipfs = "0.29.0"
 Transact = "0.29.0"
+# The chain's secp256k1 signature service: a link join's signature is checked by it.
+VerifyK1 = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

@@ -40,6 +40,8 @@ psibase-user-workspace-hack.workspace = true
 [dev-dependencies]
 chat-pkg = { path = "..", version = "0.29.0" }
 event-wire = { path = "../../EventWire", version = "0.29.0" }
+# A link's key, to sign a join with in the tests (the service itself checks through `verify-k1`).
+k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 # The client plugin's query text and answer reading are compiled into the
 # tests from its source (tests.rs); the plugin itself imports its host.
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }

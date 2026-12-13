@@ -12,3 +12,5 @@ crate-type = ["rlib"]
 [dependencies]
 psio.workspace = true
 event-wire = { path = "../../EventWire", version = "0.29.0" }
+# The digest a link join's signature is over (`link_join_digest`).
+sha2 = { version = "0.10", default-features = false }

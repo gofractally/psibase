@@ -809,6 +809,7 @@ dependencies = [
  "chat-pkg",
  "chat-wire",
  "event-wire",
+ "k256",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_client_plugin",
@@ -881,6 +882,7 @@ version = "0.29.0"
 dependencies = [
  "event-wire",
  "psio",
+ "sha2",
 ]
 
 [[package]]
