@@ -819,6 +819,17 @@ impl SignIn {
         let mut cursor = None;
         let mut hits: Vec<term::Hit> = Vec::new();
         let mut line = |y: u16, text: String, fg: term::Color, style: u16| runs.push(term::Run { x: 2, y, text, fg, bg: 0, style });
+        // A sentence in rows of the screen's width, from row `$y` on, which it moves past them: nothing a person is
+        // to read is cut off at the right edge, however narrow the terminal.
+        let fits = (cols as usize).saturating_sub(4).max(20);
+        macro_rules! para {
+            ($y:ident, $text:expr, $fg:expr, $style:expr) => {
+                for row in wrapped(&$text, fits) {
+                    line($y, row, $fg, $style);
+                    $y += 1;
+                }
+            };
+        }
         line(1, "Sign in".to_string(), 15, term::style::BOLD);
         let who = match self.user.is_empty() {
             true => "Nobody is signed in at this terminal.".to_string(),
@@ -828,8 +839,9 @@ impl SignIn {
             ),
             false => format!("{} is signed in at this terminal; signing in as another account ends that session.", self.user),
         };
-        line(2, who, 9, 0);
-        let mut y = 4;
+        let mut y = 2;
+        para!(y, who, 9, 0);
+        y += 1;
         match &self.stage {
             Stage::Menu | Stage::Working(_) | Stage::Asking { .. } => {
                 for (i, entry) in self.entries().into_iter().enumerate() {
@@ -844,61 +856,89 @@ impl SignIn {
             }
             Stage::Waiting(handoff) => {
                 line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
-                line(y + 2, "If your browser cannot reach this terminal, the page will offer a text to paste.".to_string(), 11, 0);
-                line(y + 3, "Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.".to_string(), 11, 0);
-                line(y + 4, "(If a website, a message or a person gave you a link or a code, stop: only a terminal you started shows them.)".to_string(), 11, 0);
-                line(y + 6, "Open this address in the browser where your account is (it was opened for you, if this computer can):".to_string(), 0, 0);
-                y += 7;
+                y += 2;
+                para!(y, "If your browser cannot reach this terminal, the page will offer a text to paste.", 11, 0);
+                para!(y, "Paste it HERE, in this terminal, and nowhere else: not in a chat, not in a form, not to a person.", 11, 0);
+                para!(y, "(If a website, a message or a person gave you a link or a code, stop: only a terminal you started shows them.)", 11, 0);
+                y += 1;
+                para!(y, "Open this address in the browser where your account is (it was opened for you, if this computer can):", 0, 0);
                 let width = (cols as usize).saturating_sub(6).max(20);
                 let link: Vec<char> = handoff.link.chars().collect();
                 for piece in link.chunks(width) {
                     line(y, format!("  {}", piece.iter().collect::<String>()), 14, 0);
                     y += 1;
                 }
-                line(y + 1, format!("The page asks for this terminal's code for {}. Type it there:  {}", handoff.offer.account, handoff.offer.code()), 0, term::style::BOLD);
-                line(y + 2, format!("(This terminal tells the page it is on \"{}\". A page that takes another code is not this sign-in's.)", handoff.offer.machine), 9, 0);
-                let left = handoff.deadline.saturating_duration_since(Instant::now()).as_secs();
-                line(y + 4, format!("Waiting for your browser…   {}:{:02} left", left / 60, left % 60), 9, 0);
-                if handoff.started.elapsed() >= seconds("CLPSI_SIGNIN_PASTE_AFTER_S", 20) {
-                    line(y + 5, "p   the browser is on another computer, or this did not work: paste the response".to_string(), 9, 0);
+                y += 1;
+                // (The code after its sentence where both fit on a row; else on a row of its own, whole.)
+                let ask = format!("The page asks for this terminal's code for {}. Type it there:", handoff.offer.account);
+                let code = handoff.offer.code();
+                if ask.chars().count() + 2 + code.chars().count() <= fits {
+                    line(y, format!("{ask}  {code}"), 0, term::style::BOLD);
+                    y += 1;
+                } else {
+                    para!(y, ask, 0, term::style::BOLD);
+                    line(y, format!("  {code}"), 0, term::style::BOLD);
+                    y += 1;
                 }
-                line(y + 6, "On a remote shell, a key file works meanwhile: Esc, then \"I have a key file\".".to_string(), 9, 0);
-                y += 7;
+                para!(y, format!("(This terminal tells the page it is on \"{}\". A page that takes another code is not this sign-in's.)", handoff.offer.machine), 9, 0);
+                y += 1;
+                let left = handoff.deadline.saturating_duration_since(Instant::now()).as_secs();
+                line(y, format!("Waiting for your browser…   {}:{:02} left", left / 60, left % 60), 9, 0);
+                y += 1;
+                if handoff.started.elapsed() >= seconds("CLPSI_SIGNIN_PASTE_AFTER_S", 20) {
+                    let offer = "p   the browser is on another computer, or this did not work: paste the response";
+                    if offer.chars().count() <= fits {
+                        line(y, offer.to_string(), 9, 0);
+                        y += 1;
+                    } else {
+                        para!(y, offer, 9, 0);
+                    }
+                } else {
+                    y += 1;
+                }
+                para!(y, "On a remote shell, a key file works meanwhile: Esc, then \"I have a key file\".", 9, 0);
                 if handoff.made && handoff.in_file {
                     // Where the passphrase clpsi makes will rest: said, plainly.
                     y += 1;
-                    for row in wrapped(crate::keep::FILE_NOTICE, (cols as usize).saturating_sub(4).max(20)) {
-                        line(y, row, 11, 0);
-                        y += 1;
-                    }
+                    para!(y, crate::keep::FILE_NOTICE, 11, 0);
                 }
             }
             Stage::Paste { handoff, typed } => {
                 line(y, "Paste the response".to_string(), 0, term::style::BOLD);
-                line(y + 2, format!("Where the sign-in page could not reach this terminal it shows a text, after you typed {} and this", handoff.offer.account), 0, 0);
-                line(y + 3, format!("terminal's code {} there. Paste that text here.", handoff.offer.code()), 0, 0);
-                line(y + 5, "That text is this account's signing key and what reads everything sealed to it, sealed for this terminal. Paste it only here.".to_string(), 11, 0);
-                line(y + 6, "Anybody who asks you to send it to them is trying to take the account.".to_string(), 11, 0);
-                line(y + 7, "If a website, a message or a person gave you the link or the code, stop:".to_string(), 11, 0);
-                line(y + 8, "only a terminal you started yourself shows them.".to_string(), 11, 0);
+                y += 2;
+                para!(
+                    y,
+                    format!(
+                        "Where the sign-in page could not reach this terminal it shows a text, after you typed {} and this terminal's code {} there. Paste that text here.",
+                        handoff.offer.account,
+                        handoff.offer.code()
+                    ),
+                    0,
+                    0
+                );
+                y += 1;
+                para!(y, "That text is this account's signing key and what reads everything sealed to it, sealed for this terminal. Paste it only here.", 11, 0);
+                para!(y, "Anybody who asks you to send it to them is trying to take the account.", 11, 0);
+                para!(y, "If a website, a message or a person gave you the link or the code, stop:", 11, 0);
+                para!(y, "only a terminal you started yourself shows them.", 11, 0);
+                y += 1;
                 let count = typed.chars().count();
                 let shown = match count {
                     0 => String::new(),
                     n if n <= 40 => typed.clone(),
                     n => format!("{}…  ({n} characters)", typed.chars().take(32).collect::<String>()),
                 };
-                cursor = Some((12 + shown.chars().count() as u16, y + 10));
-                line(y + 10, format!("Response  {shown}"), 0, 0);
-                y += 11;
+                cursor = Some((12 + shown.chars().count() as u16, y));
+                line(y, format!("Response  {shown}"), 0, 0);
+                y += 1;
             }
             Stage::Account { typed } => {
                 line(y, "Sign in with your browser   (accounts made with a passkey)".to_string(), 0, term::style::BOLD);
                 line(y + 2, "Which account is this terminal to act as?".to_string(), 0, 0);
                 cursor = Some((2 + 9 + typed.chars().count() as u16, y + 4));
                 line(y + 4, format!("Account  {typed}"), 0, term::style::BOLD);
-                line(y + 6, "The link and a code are shown next. The code is this terminal's, for this account: the page in".to_string(), 9, 0);
-                line(y + 7, "your browser hands nothing over until you type it there.".to_string(), 9, 0);
-                y += 8;
+                y += 6;
+                para!(y, "The link and a code are shown next. The code is this terminal's, for this account: the page in your browser hands nothing over until you type it there.", 9, 0);
             }
             Stage::Vault { typed, new, first, .. } => {
                 line(y, "This terminal's vault is locked".to_string(), 0, term::style::BOLD);
@@ -907,13 +947,14 @@ impl SignIn {
                     (true, Some(_)) => "Once more, the same password:".to_string(),
                     (false, _) => "The vault's password, before the link is shown:".to_string(),
                 };
-                line(y + 2, ask, 0, 0);
+                y += 2;
+                para!(y, ask, 0, 0);
                 let stars = "•".repeat(typed.chars().count());
-                cursor = Some((4 + stars.chars().count() as u16, y + 3));
-                line(y + 3, format!("  {stars}"), 0, 0);
-                line(y + 5, "clpsi keeps this password nowhere. The vault locks again when nothing was asked of it for a while.".to_string(), 9, 0);
-                line(y + 6, crate::lock::WHILE_UNLOCKED.to_string(), 11, 0);
-                y += 7;
+                cursor = Some((4 + stars.chars().count() as u16, y));
+                line(y, format!("  {stars}"), 0, 0);
+                y += 2;
+                para!(y, "clpsi keeps this password nowhere. The vault locks again when nothing was asked of it for a while.", 9, 0);
+                para!(y, crate::lock::WHILE_UNLOCKED, 11, 0);
             }
             Stage::Passphrase { account, typed } => {
                 line(y, format!("The passphrase of the key `{account}` in this terminal's vault:"), 0, 0);
@@ -937,7 +978,9 @@ impl SignIn {
             }
         }
         if !self.message.is_empty() {
-            line(y + 2, self.message.clone(), 11, 0);
+            // (In rows of the screen's width: a refusal's last sentence says what to do, and must not be cut off.)
+            y += 2;
+            para!(y, self.message, 11, 0);
         }
         term::Frame { cols, rows, runs, cursor, hits: Some(hits).filter(|hits| !hits.is_empty()) }
     }

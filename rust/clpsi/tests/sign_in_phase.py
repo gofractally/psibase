@@ -150,6 +150,8 @@ def c10_browser_sign_in(t, alice):
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
           'the terminal is signed in as dora at once, her key in its vault')
     check(refused(port, sealed, nonce), 'a second request after the first: nobody listens any more')
+    # (Her own PSI: the account accepts the token and claims the welcome payment, as every new account does.)
+    dora.claim_welcome()
     receipt = dora.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'from the browser', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with the handed-off secp256k1 key is applied')
     dora.clpsi('logout')
@@ -178,7 +180,7 @@ def c10_browser_sign_in(t, alice):
     check('Not signed in' in got[2], 'a record with the signing key alone (no key roots): no sign-in record, nothing is taken in')
     result, got = run('until:different_versions dump', lambda link, code: post(link, code, v=1))
     check('Not signed in' in got[2] and 'Update the older one' in ' '.join(result.stdout.split()),
-          'a record of another version: the terminal says the page and clpsi are of different versions')
+          'a record of another version: the terminal says the page and clpsi are of different versions, and what to do, on a screen 120 wide (the sentence is longer than a row)')
     check('nobody' in dora.clpsi('whoami'), 'none of these signed anything in')
 
     # 3. No POST: the paste, after the code. (The one-time key is fixed for
@@ -186,16 +188,14 @@ def c10_browser_sign_in(t, alice):
     fixed = dict(CLPSI_TEST_SIGN_IN='1', CLPSI_SIGNIN_TEST_KEY='11' * 32, CLPSI_SIGNIN_TEST_NONCE=page.b64(bytes(range(16))),
                  CLPSI_SIGNIN_PASTE_AFTER_S='0')
     public_key = page.encode(page.mul(int('11' * 32, 16), page.G))
-    while True:
-        pasted = page.seal_record(public_key, bytes(range(16)), chain, name, 'secp256k1', wif, int(time.time()) + 300)
-        if '_' not in pasted:      # the headless keys write a space as _
-            break
+    # (`exact:` types the text as it is: `text:` writes a `_` as a space, and a sealed record has them.)
+    pasted = page.seal_record(public_key, bytes(range(16)), chain, name, 'secp256k1', wif, int(time.time()) + 300)
     seen = {}
 
     def keep(link, code):
         key, port, nonce, machine = page.parse_link(link)
         seen.update(port=port, code=code, computed=page.code_of(key, nonce, port, machine, name))
-    result, _ = run('wait:1200 dump p until:Paste_the_response dump text:' + pasted + ' Enter wait:30000', keep, **fixed)
+    result, _ = run('wait:1200 dump p until:Paste_the_response dump exact:' + pasted + ' Enter wait:30000', keep, **fixed)
     parts = result.stdout.split('----\n')
     show('S2. the paste, offered after a while', parts[1])
     show('S3. the paste screen', parts[2])
@@ -314,10 +314,10 @@ def c10_browser_sign_in(t, alice):
         check(set_active(third_public).returncode == 0, 'the key is replaced once more, in the browser')
         third_wif = open(holder.home + '/third.wif').read().strip()
         result, got = run('wait:30000', lambda link, code: post(link, code, key=third_wif),
-                          to='until:key_was_replaced Enter until:If_it_asks_for_a_code dump ')
+                          to='until:key_was_replaced Enter until:Which_account Enter until:Type_it_there dump ')
         third = kept()
         check(got and got[1] == 200 and 'signed in as ' + name in result.stderr and third and third not in (first, second) and third not in written(result),
-              'signed in, the key replaced: the sign-in screen shows the link at once there too, and the new key\'s passphrase is kept (a new one, shown nowhere)')
+              'signed in, the key replaced: the sign-in screen shows the link at once there too, and the new key\'s passphrase is kept (a new one, shown nowhere)' + ' ' + result.stderr.strip()[-160:])
         if not os.environ.get('CLPSI_PRIVATE'):
             check('the passphrase lent to the broker process is kept now' in open(dora.home + '/dev.log', errors='replace').read(),
                   'through the broker process: it put the key under the passphrase the terminal lent it, and the TERMINAL kept it (the broker process writes nothing)')
@@ -342,7 +342,7 @@ def c10_browser_sign_in(t, alice):
             def switched(to):
                 t.lock_keys(dora.env)
                 result = subprocess.run([t.CLPSI, *dora.node, *dora.dev, 'open', '--dev', 'www=' + t.APPS + '/www', '--headless', '--size', '120x30', '--keys',
-                                         'until:signs_in_as_another s until:its_key_is_in_this_terminal Down Enter wait:30000'],
+                                         'until:s_another_account s until:its_key_is_in_this_terminal Down Enter wait:30000'],
                                         env=dora.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
                 return ('signed in as ' + to in result.stderr and to + ' on' in dora.clpsi('whoami') and 'The passphrase of the key' not in result.stdout
                         and made not in result.stdout + result.stderr and (kept() or '-') not in result.stdout + result.stderr), result.stderr.strip()[-120:]
@@ -371,4 +371,4 @@ def c10_browser_sign_in(t, alice):
         check(sent.returncode == 0 and kept() is None and not os.listdir(kept_dir), 'the user\'s own passphrase opens it, and with one given nothing is kept')
     finally:
         dora.env = given
-        subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+        t.stop_vault(dora.env)

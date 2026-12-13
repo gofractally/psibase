@@ -396,8 +396,17 @@ K. GUESSING OFFLINE: `vault.lock` gives a guesser the salt and the lock's public
    its length, 8 characters. A common password falls in hours.
 L. THE CODE IS NO SECRET: a person who started no sign-in, is given a link AND a code, and then pastes the
    page's text back to whoever gave them is phished as before.
-M. `wallet_test.py`'s later phases and `pty_test.py`'s later stages had not been run with a locked vault when
-   this was written (they stopped earlier for causes of their own).
+M. `wallet_test.py` RUNS TO ITS END with the locked vault (one run on a fresh chain, every phase, C10 =
+   `sign_in_phase.py` among them; two checks of C14 need a kept older build and are skipped in words). What
+   stopped it before were causes of its own, most of them the driver's (stale since the modules moved to
+   `client/`, `cli/`, since the welcome payment is claimed by the account, and since the sign-in screen
+   changed). ONE WAS THE PRODUCT'S: the sign-in screen cut a sentence at the terminal's right edge (the paste
+   screen lost "Paste it only here.", the other-version refusal lost "Update the older one."): it wraps what
+   it says to the width now (`signin.rs` `frame`), and the driver's checks at 120 columns are what catch a
+   sentence cut there. The driver's own two rules are checked in its vault phase, each by a planted fault: the
+   test-home guard (a guard that does not follow a link out of the temporary directory starts a vault there:
+   caught, with the homes named) and the stop by the vault's own pid (a stop that only asks leaves the process:
+   caught). `pty_test.py` and `exchange_test.py`: see the landing note.
 
 TESTS, each by a planted fault (the owner's rule: a test that no fault of the implementation can fail shows
 nothing). Each fault below was put into the code with the operations unchanged, the named test seen to fail,

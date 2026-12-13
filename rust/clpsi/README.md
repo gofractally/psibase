@@ -191,7 +191,7 @@ message (rows of the wallet's lists).
 
 `--keys` is keys and waits, separated by spaces: a key (`a`, `:`, `Enter`,
 `Esc`, `Tab`, `Up`, `Down`, `Space`, ...), `text:alice` (the characters;
-`_` is a space), `wait:500` (ms), `Ctrl-G`, `click:X,Y` (a press of the pointer at a cell), `clickon:TEXT` (a press where the screen first shows it), `until:TEXT` / `gone:TEXT` (wait, at most
+`_` is a space), `exact:TEXT` (each character as written: a `_` is a `_`), `wait:500` (ms), `Ctrl-G`, `click:X,Y` (a press of the pointer at a cell), `clickon:TEXT` (a press where the screen first shows it), `until:TEXT` / `gone:TEXT` (wait, at most
 30 s, until the screen shows / no longer shows it), `dump` (write the screen
 now, then a line `----`), `colours` (write where the reserved colour is).
 The final screen is always written.

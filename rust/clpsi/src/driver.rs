@@ -1783,6 +1783,13 @@ impl Driver {
                     _ => (a.request, None),
                 };
                 self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)), told: 0, compiled });
+                // (For tests: a query swapped for one the service does not have goes as text, and its answer is the
+                // service's own, read by the plugin, not by what the plugin's query was compiled with.)
+                if self.break_queries.get(&call.app).map_or(false, |left| *left > 0) {
+                    if let Some(entry) = self.subs.get_mut(&sub) {
+                        entry.compiled = None;
+                    }
+                }
                 let command = subscription(sub, &call.app, request, self.break_queries.get_mut(&call.app))?;
                 if let Some(entry) = self.subs.get_mut(&sub) {
                     entry.command = Some(command.clone());
