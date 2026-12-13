@@ -3071,6 +3071,8 @@ pub mod service {
             .range((id.clone(), 0, none, none)..(id.clone(), 2, none, none))
             .take(COPY_LOOKS)
             .any(|pin| {
+                // (`is_live` is a second guard: a pin that is not live is always kept with `open` 2
+                // (`Pin::kept`) and so is not among these rows at all. No test can fail on this clause alone.)
                 pin.is_live()
                     && match pin.read {
                         wire::read::PUBLIC | wire::read::SIGNED_IN => true,
@@ -3416,9 +3418,10 @@ pub mod service {
     }
 
     /// How many due rows one request reads at most to find the accounts to bring to now.
-    /// NOT TESTED, and said so: the bound changes how much one request reads, never what is freed or charged
-    /// (rows past it are found by the next request, and each account is charged to its block's own time
-    /// whenever it is found); a test could only count rows read in one request, which is this number.
+    /// The bound changes how much one request reads, never what is freed or charged (rows past it are found
+    /// by the next request, and each account is charged to its block's own time whenever it is found).
+    /// Tried by `the_window_frees_what_was_never_adopted`: an app due after 65 rows of another is freed by
+    /// the second request, and of ten apps due at once eight (`SWEEP`) go at the first.
     const DUE_LOOKS: usize = 64;
 
     /// FILES LEFT BY A REQUEST THAT DID NOT GET TO REMOVE THEM (the node stopped after the write that let a

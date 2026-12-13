@@ -3113,30 +3113,86 @@ fn the_window_frees_what_was_never_adopted(
                 .unwrap();
         config["disk"]["files"].as_u64().unwrap()
     };
-    let orphan = vec![0x79u8; 1_500];
+    // TEN blocks of bob's alone, so that what is left is MORE than one request removes (`SWEEP`): the files
+    // that were left are then SEEN left, by the count after the first request that looks for them.
+    let orphans: Vec<Vec<u8>> = (0..10u8).map(|n| vec![0x80 + n; 1_500]).collect();
     let had = files();
-    let (status, at) = store(&orphan, &bob);
-    assert_eq!((status, files()), (201, had + 1));
+    let mut last = 0;
+    for orphan in &orphans {
+        let (status, at) = store(orphan, &bob);
+        assert_eq!(status, 201);
+        last = at.free_at_ms;
+    }
+    assert_eq!((had, files()), (2, 12));
     assert_eq!(
-        config(r#"{"account":"hosta","test_stop_before_free":true}"#).status,
+        config(r#"{"account":"hosta","window_ms":3000,"test_window":true,"test_stop_before_free":true}"#).status,
         200
     );
-    wait_until(at.free_at_ms + 100);
-    // (This request frees bob's pin, the block's last: and "stops" before the file goes.)
-    assert_eq!(read(&orphan, &bob), 404);
-    // Any request at all, by anybody, finds the block that waits and removes its file: here the very
-    // question of how many files there are. (Before, the file stayed for ever: nothing looked for it.)
-    // (The block stored again just above went at the same time, its two pins with it: both files were left,
-    // and both are removed. What stays is the one block a root adopted.)
+    wait_until(last + 100);
+    // (This request frees every pin that is due, the last pin of eleven blocks: bob's ten, and the block
+    // stored again just above, whose two pins go at the same time. And it "stops" before any file goes.)
+    assert_eq!(read(&orphans[0], &bob), 404);
+    // ELEVEN FILES WERE LEFT, with no pin. Any request at all, by anybody, finds blocks that wait and removes
+    // their files, `SWEEP` of them a request: here the very question of how many files there are. After the
+    // first, three of the eleven are still there (and the one block a root adopted); after the second, none.
+    // (A host that removed the files at once in spite of the stop shows 1 at the first; one that never
+    // looks for what was left shows 12; one that removes all that is left in one request shows 1.)
     assert_eq!(
-        (had, files()),
-        (2, 1),
-        "the next request removed the files that were left"
+        (files(), files(), files()),
+        (1 + 11 - crate::SWEEP as u64, 1, 1),
+        "what was left is removed, a bounded number at a request"
     );
     assert_eq!(stats(&bob).blocks, 0);
     assert_eq!(
-        config(r#"{"account":"hosta","test_stop_before_free":false}"#).status,
+        config(r#"{"account":"hosta","window_ms":3000,"test_window":true,"test_stop_before_free":false}"#).status,
         200
+    );
+
+    // ---- THE HOST FREES WHAT IS DUE A BOUNDED NUMBER AT A REQUEST (S2 of the live-set review): the accounts
+    // (in their apps) brought to now by one request are at most `SWEEP`, and the rows of due blocks one
+    // request reads to find them at most 64. What is past that goes at the next request.
+    let session = |app: &str, nonce: u8| {
+        let reply = open_in(&chain, &vault, &key, BOB, app, nonce);
+        assert_eq!(reply.status, 200, "{}", says(&reply));
+        psio::from_pssz::<wire::SessionAnswer>(&reply.body)
+            .unwrap()
+            .token
+    };
+    // (a) Ten apps of bob's, a block each, all due.
+    let apps: Vec<Vec<u8>> = (0..10u8)
+        .map(|n| session(&format!("due{}", (b'a' + n) as char), 40 + n))
+        .collect();
+    for (n, app) in apps.iter().enumerate() {
+        let (status, at) = store(&vec![0xa0 + n as u8; 700], app);
+        assert_eq!(status, 201);
+        last = at.free_at_ms;
+    }
+    assert_eq!(files(), 11);
+    wait_until(last + 100);
+    // (A request removes the files of what it freed AFTER it answered: its own answer still counts them.)
+    assert_eq!(
+        (files(), files(), files()),
+        (11, 1 + 10 - crate::SWEEP as u64, 1),
+        "eight apps' blocks at the first request, the rest at the next"
+    );
+    // (b) One app with 65 due blocks, and another whose one block is due after them: the first request reads
+    // 64 rows, all of the first app (whose blocks all go), and does not come to the second.
+    assert_eq!(
+        config(r#"{"account":"hosta","window_ms":8000,"test_window":true}"#).status,
+        200
+    );
+    let (many, after) = (session("many", 60), session("after", 61));
+    for n in 0..65u16 {
+        assert_eq!(store(&vec![0xb0; 300 + n as usize], &many).0, 201);
+    }
+    wait_until(wall() + 5);
+    let (status, at) = store(&[0xb1; 200], &after);
+    assert_eq!((status, files()), (201, 1 + 66));
+    wait_until(at.free_at_ms + 100);
+    assert_eq!(
+        (files(), files(), files()),
+        (67, 2, 1),
+        "the app past the rows one request reads is found by the next"
     );
     Ok(())
 }
