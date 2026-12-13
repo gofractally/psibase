@@ -26,7 +26,8 @@ interface admin {
         /// The service's own words, with no service name before them.
         text: string,
         /// The failing action's abort bytes, typed by its service's
-        /// schema; for the node's cause, one byte: the node's cause code.
+        /// schema; for the node's cause, four bytes: the node's cause code
+        /// as a u32, low byte first.
         bytes: list<u8>,
     }
 

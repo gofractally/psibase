@@ -18,7 +18,9 @@
 //! ran: the transaction's id and the TOP-LEVEL action that failed (all
 //! three members absent for a failure outside an action: authorization,
 //! expiry, a duplicate). `bytes`: the top-level service's abort bytes as
-//! they are; for the node's cause ONE byte, the node's cause code.
+//! they are; for the node's cause FOUR bytes, the node's cause code as a
+//! u32, low byte first. `method` is the lower-case text of the method's
+//! number ("newaccount"): shown as given.
 //! `text`: for a service the bytes as UTF-8 (plain text is the bare
 //! words: no service name before them, no index byte); for the node its
 //! text, or the cause's name. The bytes are hex in this object and
@@ -135,12 +137,11 @@ impl PushRefusal {
         })
     }
 
-    /// The node's code, for a refusal whose cause is the node: its ONE
-    /// byte (section 16). (Up to four are read, low byte first: the
-    /// table, host-api.json, calls the code a u32.)
+    /// The node's code, for a refusal whose cause is the node: a u32,
+    /// low byte first (section 16).
     pub fn node_cause(&self) -> Option<u32> {
-        match (self.cause, self.bytes.len()) {
-            (Cause::Node, 1..=4) => Some(self.bytes.iter().rev().fold(0, |code, byte| code << 8 | *byte as u32)),
+        match (self.cause, <[u8; 4]>::try_from(self.bytes.as_slice())) {
+            (Cause::Node, Ok(code)) => Some(u32::from_le_bytes(code)),
             _ => None,
         }
     }
@@ -205,15 +206,15 @@ mod tests {
     }
 
     #[test]
-    fn two_a_node_cause_is_one_byte_and_may_name_no_action() {
+    fn two_a_node_cause_is_a_u32_and_may_name_no_action() {
         let id = "ab".repeat(32);
-        let body = format!(r#"{{"cause":"node","error":{{"trxId":"{id}","actionIndex":0,"service":"trade","method":"take","bytes":"01"}},"text":"timeout"}}"#);
+        let body = format!(r#"{{"cause":"node","error":{{"trxId":"{id}","actionIndex":0,"service":"trade","method":"take","bytes":"01000000"}},"text":"timeout"}}"#);
         let refusal = PushRefusal::read(&body).unwrap();
-        assert_eq!((refusal.cause, refusal.node_cause(), refusal.bytes.as_slice()), (Cause::Node, Some(1), &[1u8][..]));
+        assert_eq!((refusal.cause, refusal.node_cause(), refusal.bytes.as_slice()), (Cause::Node, Some(1), &[1u8, 0, 0, 0][..]));
         assert_eq!(refusal.words(), "The transaction took too long to run.");
         assert_eq!(refusal.step().as_deref(), Some("action 1 (trade::take)"));
         // Outside an action: the three members are absent.
-        let outside = PushRefusal::read(&format!(r#"{{"cause":"node","error":{{"trxId":"{id}","bytes":"0c"}},"text":"node"}}"#)).unwrap();
+        let outside = PushRefusal::read(&format!(r#"{{"cause":"node","error":{{"trxId":"{id}","bytes":"0c000000"}},"text":"node"}}"#)).unwrap();
         assert_eq!((outside.node_cause(), outside.step()), (Some(12), None));
     }
 
@@ -271,11 +272,11 @@ mod tests {
 
     #[test]
     fn the_nodes_cause_is_the_sentence_of_its_code() {
-        let timeout = PushRefusal::read(&answer("node", CREDIT, "01", "timeout")).unwrap();
+        let timeout = PushRefusal::read(&answer("node", CREDIT, "01000000", "timeout")).unwrap();
         assert_eq!(timeout.node_cause(), Some(1));
         assert_eq!(timeout.words(), "The transaction took too long to run.");
         // A code this build does not know: the node's text.
-        let new = PushRefusal::read(&answer("node", CREDIT, "e7", "something new")).unwrap();
+        let new = PushRefusal::read(&answer("node", CREDIT, "e7000000", "something new")).unwrap();
         assert_eq!(new.node_cause(), Some(231));
         assert_eq!(new.words(), "something new");
         // Every code of the table, in order.
@@ -294,5 +295,52 @@ mod tests {
         ] {
             assert!(PushRefusal::read(body).is_err(), "{body}");
         }
+    }
+
+    // THE BODIES RTRANSACT REALLY GAVE on the Rust tester (the C++ RTransact
+    // of facceabd4c; its builder's report 0135, section 2), verbatim. The
+    // same fixtures are in common-lib's push-refusal.test.mjs.
+    const REAL_ABORT: &str = r#"{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}"#;
+    const REAL_NODE: &str = r#"{"cause":"node","error":{"trxId":"a53465ce787260e30eb5dddb7d6fd3a885abcb3167dc11a95d9c4e8879f54c1c","actionIndex":1,"service":"alice","method":"nop","bytes":"0a000000"},"text":"unknown service account: alice"}"#;
+    const REAL_SEQUENCE: &str = r#"{"cause":"service","error":{"trxId":"cff91f2a6cddd6aeb1026305e5bf00cc44ca150edf593b1e83f504f96e59a22a","actionIndex":null,"service":null,"method":null,"bytes":"7472616e73616374696f6e2073657175656e6365203439206973206e6f742061626f766520746865206c617374206f6620616c6963652c2035393a2074686973206f722061206c61746572207472616e73616374696f6e206f6620746865206163636f756e7420776173206170706c696564"},"text":"transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied"}"#;
+    const REAL_PROOFS: &str = r#"{"cause":"service","error":{"trxId":"def61367323d408456c7e7cb34b9e3f3ee83fd8c344317d86f837e5ed6763391","actionIndex":null,"service":null,"method":null,"bytes":"70726f6f667320616e6420636c61696d73206d75737420686176652073616d652073697a65"},"text":"proofs and claims must have same size"}"#;
+    /// A failed trial (status 200); of its trace, which the report cut, only the end is here.
+    const REAL_TRIAL: &str = r#"{"level":"speculative","outcome":"trial_failed","id":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","head":{"number":38,"id":"00000026d571afdcd6216b2cc17dc35a1eb0ee6eb53b5e62237f26717553f863"},"block":null,"trace":{"actionTraces":[],"error":"account already exists","cause":0},"error":"account already exists","refusal":{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}}"#;
+    const REAL_DUPLICATE: &str = r#"{"level":"speculative","outcome":"trial_failed","id":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","head":null,"block":null,"trace":null,"error":"duplicate transaction","refusal":{"cause":"service","error":{"trxId":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","actionIndex":null,"service":null,"method":null,"bytes":"6475706c6963617465207472616e73616374696f6e"},"text":"duplicate transaction"}}"#;
+    /// The reply of REAL_DUPLICATE packed, as the C++ RTransact's maker gave it (321 bytes).
+    const REAL_DUPLICATE_PACKED: &str = "20000000200000002b00000037000000770000007700000077000000770000008d00000073706563756c6174697665747269616c5f6661696c656461306131613261336134613561366137613861396161616261636164616561666230623162326233623462356236623762386239626162626263626462656266016475706c6963617465207472616e73616374696f6e0c0000000c0000001300000097000000736572766963651400000014000000540000005400000055000000560000006130613161326133613461356136613761386139616161626163616461656166623062316232623362346235623662376238623962616262626362646265626600003634373537303663363936333631373436353230373437323631366537333631363337343639366636656475706c6963617465207472616e73616374696f6e";
+
+    #[test]
+    fn the_real_bodies_of_a_status_500_are_read() {
+        let abort = PushRefusal::read(REAL_ABORT).unwrap();
+        assert_eq!((abort.words().as_str(), abort.step().as_deref(), abort.trx_id.len()), ("account already exists", Some("action 2 (accounts::newaccount)"), 32));
+        assert_eq!(abort.bytes, b"account already exists");
+        // The node's code: a u32, low byte first.
+        let node = PushRefusal::read(REAL_NODE).unwrap();
+        assert_eq!((node.bytes.as_slice(), node.node_cause(), node.text.as_str()), (&[10u8, 0, 0, 0][..], Some(10), "unknown service account: alice"));
+        assert_eq!(node.words(), "The transaction calls a service that has no code, or an entry its code does not have.");
+        assert_eq!(node.step().as_deref(), Some("action 2 (alice::nop)"));
+        // RTransact's own: the members of the action are null.
+        let sequence = PushRefusal::read(REAL_SEQUENCE).unwrap();
+        assert_eq!((sequence.cause, sequence.step()), (Cause::Service, None));
+        assert_eq!(sequence.words(), "transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied");
+        assert_eq!(sequence.bytes, sequence.text.as_bytes());
+        assert_eq!(PushRefusal::read(REAL_PROOFS).unwrap().words(), "proofs and claims must have same size");
+    }
+
+    #[test]
+    fn the_real_replies_of_a_failed_trial_are_read_in_json_and_packed() {
+        let trial: crate::node::PushReply = serde_json::from_str(REAL_TRIAL).unwrap();
+        assert_eq!(PushRefusal::of(trial.refusal.unwrap()).unwrap(), PushRefusal::read(REAL_ABORT).unwrap());
+        let duplicate: crate::node::PushReply = serde_json::from_str(REAL_DUPLICATE).unwrap();
+        assert!(duplicate.head.is_none() && duplicate.trace.is_none());
+        let read = PushRefusal::of(duplicate.refusal.unwrap()).unwrap();
+        assert_eq!((read.words().as_str(), read.step(), read.trx_id[0]), ("duplicate transaction", None, 0xa0));
+        // The same reply packed, byte for byte what RTransact's maker wrote.
+        let bytes = from_hex(REAL_DUPLICATE_PACKED, "fixture").unwrap();
+        assert_eq!(bytes.len(), 321);
+        let packed: crate::node::PushReply = psio::from_pssz(&bytes).unwrap();
+        assert_eq!((packed.level.as_str(), packed.outcome.as_str(), packed.error.as_deref()), ("speculative", "trial_failed", Some("duplicate transaction")));
+        assert_eq!(PushRefusal::of(packed.refusal.unwrap()).unwrap(), read);
     }
 }

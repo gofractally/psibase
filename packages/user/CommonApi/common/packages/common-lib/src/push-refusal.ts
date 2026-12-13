@@ -14,10 +14,13 @@
 // `cause` says who refused: a service (its own abort), or the node (time,
 // stack, memory, a trap...). `error` is Transact's statement of what it was
 // running: the transaction's id, and the top-level action that failed (its
-// index, service and method; all three absent for a failure outside an
-// action: authorization, expiry, a duplicate). `bytes` are the top-level
-// service's abort bytes as they are; for the node's cause ONE byte, the
-// node's cause code. `text`: for a service the bytes as UTF-8 (plain text
+// index, service and method; all three null or absent for a failure
+// outside an action: authorization, expiry, a duplicate; also when the
+// node kept no calls, when a signature check failed, and for a held push
+// refused by the first check). `method` is the lower-case text of the
+// method's number ("newaccount"): shown as given. `bytes` are the top-level
+// service's abort bytes as they are; for the node's cause FOUR bytes, the
+// node's cause code as a u32, low byte first. `text`: for a service the bytes as UTF-8 (plain text
 // is the bare words: no service name before them, no index byte); for the
 // node its text, or the cause's name.
 //
@@ -34,7 +37,7 @@ export type PushRefusal = {
     actionIndex?: number;
     service?: string;
     method?: string;
-    /** The abort bytes of the failing action, or the node's cause code (one byte). */
+    /** The abort bytes of the failing action, or the node's cause code (a u32, low byte first). */
     bytes: Uint8Array;
     /** The service's own words. */
     text: string;
@@ -118,11 +121,10 @@ export const refusalOfReply = (reply: { refusal?: unknown } | null | undefined):
 
 /**
  * The node's code of a refusal whose cause is the node; undefined for a
- * service's. ONE byte (section 16). (Up to four are read, low byte first:
- * the table, host-api.json, calls the code a u32.)
+ * service's. A u32, low byte first: four bytes (section 16).
  */
 export const nodeCauseOf = (refusal: PushRefusal): number | undefined => {
-    if (refusal.cause !== "node" || refusal.bytes.length < 1 || refusal.bytes.length > 4) return undefined;
+    if (refusal.cause !== "node" || refusal.bytes.length !== 4) return undefined;
     return refusal.bytes.reduceRight((code, byte) => code * 256 + byte, 0);
 };
 

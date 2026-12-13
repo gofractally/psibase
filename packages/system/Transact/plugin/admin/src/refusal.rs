@@ -18,7 +18,9 @@
 //! ran: the transaction's id and the TOP-LEVEL action that failed (all
 //! three members absent for a failure outside an action: authorization,
 //! expiry, a duplicate). `bytes`: the top-level service's abort bytes as
-//! they are; for the node's cause, ONE byte, the node's cause code.
+//! they are; for the node's cause FOUR bytes, the node's cause code as a
+//! u32, low byte first. `method` is the lower-case text of the method's
+//! number ("newaccount"): shown as given.
 //! `text`: for a service the bytes as UTF-8 (plain text is the bare
 //! words: no service name before them, no index byte); for the node its
 //! text, or the cause's name.
@@ -166,10 +168,10 @@ mod tests {
 
     #[test]
     fn the_nodes_cause_carries_its_code() {
-        let refusal = Refusal::read(&answer("node", r#","actionIndex":0,"service":"trade","method":"take""#, "01", "timeout")).unwrap();
+        let refusal = Refusal::read(&answer("node", r#","actionIndex":0,"service":"trade","method":"take""#, "01000000", "timeout")).unwrap();
         assert_eq!(refusal.cause, Cause::Node);
-        // One byte: the node's cause code.
-        assert_eq!(refusal.bytes, vec![1]);
+        // The node's cause code: a u32, low byte first.
+        assert_eq!(refusal.bytes, vec![1, 0, 0, 0]);
         assert_eq!(refusal.words(), "timeout");
     }
 
@@ -208,5 +210,43 @@ mod tests {
         ] {
             assert!(Refusal::read(body).is_err(), "{body}");
         }
+    }
+
+    // THE BODIES RTRANSACT REALLY GAVE on the Rust tester (the C++ RTransact
+    // of facceabd4c; its builder's report 0135, section 2), verbatim. The
+    // same fixtures are in common-lib's push-refusal.test.mjs.
+    const REAL_ABORT: &str = r#"{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}"#;
+    const REAL_NODE: &str = r#"{"cause":"node","error":{"trxId":"a53465ce787260e30eb5dddb7d6fd3a885abcb3167dc11a95d9c4e8879f54c1c","actionIndex":1,"service":"alice","method":"nop","bytes":"0a000000"},"text":"unknown service account: alice"}"#;
+    const REAL_SEQUENCE: &str = r#"{"cause":"service","error":{"trxId":"cff91f2a6cddd6aeb1026305e5bf00cc44ca150edf593b1e83f504f96e59a22a","actionIndex":null,"service":null,"method":null,"bytes":"7472616e73616374696f6e2073657175656e6365203439206973206e6f742061626f766520746865206c617374206f6620616c6963652c2035393a2074686973206f722061206c61746572207472616e73616374696f6e206f6620746865206163636f756e7420776173206170706c696564"},"text":"transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied"}"#;
+    const REAL_PROOFS: &str = r#"{"cause":"service","error":{"trxId":"def61367323d408456c7e7cb34b9e3f3ee83fd8c344317d86f837e5ed6763391","actionIndex":null,"service":null,"method":null,"bytes":"70726f6f667320616e6420636c61696d73206d75737420686176652073616d652073697a65"},"text":"proofs and claims must have same size"}"#;
+    /// A failed trial (status 200); of its trace, which the report cut, only the end is here.
+    const REAL_TRIAL: &str = r#"{"level":"speculative","outcome":"trial_failed","id":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","head":{"number":38,"id":"00000026d571afdcd6216b2cc17dc35a1eb0ee6eb53b5e62237f26717553f863"},"block":null,"trace":{"actionTraces":[],"error":"account already exists","cause":0},"error":"account already exists","refusal":{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}}"#;
+    const REAL_DUPLICATE: &str = r#"{"level":"speculative","outcome":"trial_failed","id":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","head":null,"block":null,"trace":null,"error":"duplicate transaction","refusal":{"cause":"service","error":{"trxId":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","actionIndex":null,"service":null,"method":null,"bytes":"6475706c6963617465207472616e73616374696f6e"},"text":"duplicate transaction"}}"#;
+
+    #[test]
+    fn the_real_bodies_of_a_status_500_are_read() {
+        let abort = Refusal::read(REAL_ABORT).unwrap();
+        assert_eq!((abort.cause, abort.action_index, abort.service.as_deref(), abort.method.as_deref()), (Cause::Service, Some(1), Some("accounts"), Some("newaccount")));
+        assert_eq!((abort.words().as_str(), abort.bytes.as_slice(), abort.trx_id.len()), ("account already exists", &b"account already exists"[..], 32));
+        // The node's code: a u32, low byte first. Its text is what this
+        // plugin says; the supervisor puts the sentence of the code there.
+        let node = Refusal::read(REAL_NODE).unwrap();
+        assert_eq!((node.cause, node.bytes.as_slice(), node.words().as_str()), (Cause::Node, &[10u8, 0, 0, 0][..], "unknown service account: alice"));
+        // RTransact's own: the members of the action are null.
+        let sequence = Refusal::read(REAL_SEQUENCE).unwrap();
+        assert_eq!((sequence.action_index, sequence.service.clone(), sequence.method.clone()), (None, None, None));
+        assert!(crate::replay::is_sequence_refusal(&sequence.text), "{}", sequence.text);
+        assert_eq!(sequence.bytes, sequence.text.as_bytes());
+        assert_eq!(Refusal::read(REAL_PROOFS).unwrap().words(), "proofs and claims must have same size");
+    }
+
+    #[test]
+    fn the_real_replies_of_a_failed_trial_are_read() {
+        let trial: crate::helpers::PushReply = serde_json::from_str(REAL_TRIAL).unwrap();
+        assert_eq!(Refusal::of(trial.refusal.unwrap()).unwrap(), Refusal::read(REAL_ABORT).unwrap());
+        let duplicate: crate::helpers::PushReply = serde_json::from_str(REAL_DUPLICATE).unwrap();
+        assert!(duplicate.trace.is_none());
+        let refusal = Refusal::of(duplicate.refusal.unwrap()).unwrap();
+        assert_eq!((refusal.words().as_str(), refusal.action_index, refusal.trx_id[0]), ("duplicate transaction", None, 0xa0));
     }
 }

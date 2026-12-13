@@ -3309,7 +3309,7 @@ pub(crate) mod tests {
         assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
         assert_eq!(applied, None);
         // The node's own cause: the sentence of its code.
-        let (result, _) = outcome_of(Ok(refused(credit, "node", "01", "timeout")), "ab".into(), key);
+        let (result, _) = outcome_of(Ok(refused(credit, "node", "01000000", "timeout")), "ab".into(), key);
         assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "The transaction took too long to run.".to_string()));
         // Outside an action: Transact's refusal of the key, and the payer's fuel.
         let (result, _) = outcome_of(Ok(refused("", "service", "00", "Authorization for alice -> auth-sig failed")), "ab".into(), key);

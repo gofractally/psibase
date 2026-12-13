@@ -48,10 +48,10 @@ test("a failure outside an action names none", () => {
 });
 
 test("the node's cause: the sentence of its code; an unknown code shows the node's text", () => {
-    const timeout = readPushRefusal(answer({ cause: "node", text: "timeout" }, { bytes: "01" }));
+    const timeout = readPushRefusal(answer({ cause: "node", text: "timeout" }, { bytes: "01000000" }));
     assert.equal(nodeCauseOf(timeout), 1);
     assert.equal(refusalWords(timeout), NODE_CAUSES[1].words);
-    const unknown = readPushRefusal(answer({ cause: "node", text: "something new" }, { bytes: "e7" }));
+    const unknown = readPushRefusal(answer({ cause: "node", text: "something new" }, { bytes: "e7000000" }));
     assert.equal(nodeCauseOf(unknown), 231);
     assert.equal(refusalWords(unknown), "something new");
     // Every code of the table (doc/consensus/host-api.json) has a sentence.
@@ -86,7 +86,7 @@ test("only a status 500 is a refusal", async () => {
 // THE FOUR ANSWERS of doc/consensus/host-api.md, section 16, as RTransact is
 // to send them, member for member.
 const ONE = `{"cause":"service","error":{"trxId":"${ID}","actionIndex":1,"service":"tokens","method":"transfer","bytes":"${hex("insufficient balance")}"},"text":"insufficient balance"}`;
-const TWO = `{"cause":"node","error":{"trxId":"${ID}","actionIndex":0,"service":"trade","method":"take","bytes":"01"},"text":"timeout"}`;
+const TWO = `{"cause":"node","error":{"trxId":"${ID}","actionIndex":0,"service":"trade","method":"take","bytes":"01000000"},"text":"timeout"}`;
 const THREE = `{"cause":"service","error":{"trxId":"${ID}","bytes":"${hex("duplicate transaction")}"},"text":"duplicate transaction"}`;
 
 test("(1) a service's abort in the second top-level action", () => {
@@ -97,12 +97,12 @@ test("(1) a service's abort in the second top-level action", () => {
     assert.equal(refusalStep(refusal), "action 2 (tokens::transfer)");
 });
 
-test("(2) a node cause: one byte, the code; outside an action it names none", () => {
+test("(2) a node cause: the code as a u32, low byte first; outside an action it names none", () => {
     const refusal = readPushRefusal(TWO);
-    assert.deepEqual([refusal.cause, nodeCauseOf(refusal), refusal.bytes.length], ["node", 1, 1]);
+    assert.deepEqual([refusal.cause, nodeCauseOf(refusal), refusal.bytes.length], ["node", 1, 4]);
     assert.equal(refusalWords(refusal), NODE_CAUSES[1].words);
     assert.equal(refusalStep(refusal), "action 1 (trade::take)");
-    const outside = readPushRefusal(`{"cause":"node","error":{"trxId":"${ID}","bytes":"0c"},"text":"node"}`);
+    const outside = readPushRefusal(`{"cause":"node","error":{"trxId":"${ID}","bytes":"0c000000"},"text":"node"}`);
     assert.deepEqual([nodeCauseOf(outside), refusalStep(outside), "actionIndex" in outside], [12, undefined, false]);
 });
 
@@ -129,4 +129,50 @@ test("(4) a failed trial: status 200, a PushReply, and the same object as its `r
 
 test("hex is read in either case", () => {
     assert.deepEqual(readPushRefusal(ONE.replace(ID, ID.toUpperCase())).trxId, readPushRefusal(ONE).trxId);
+});
+
+// THE BODIES RTRANSACT REALLY GAVE on the Rust tester (the C++ RTransact of
+// facceabd4c; its builder's report 0135, section 2), verbatim. The same
+// fixtures are in the transact plugin's refusal.rs and clpsi's refusal.rs.
+const REAL_ABORT = `{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}`;
+const REAL_NODE = `{"cause":"node","error":{"trxId":"a53465ce787260e30eb5dddb7d6fd3a885abcb3167dc11a95d9c4e8879f54c1c","actionIndex":1,"service":"alice","method":"nop","bytes":"0a000000"},"text":"unknown service account: alice"}`;
+const REAL_SEQUENCE = `{"cause":"service","error":{"trxId":"cff91f2a6cddd6aeb1026305e5bf00cc44ca150edf593b1e83f504f96e59a22a","actionIndex":null,"service":null,"method":null,"bytes":"7472616e73616374696f6e2073657175656e6365203439206973206e6f742061626f766520746865206c617374206f6620616c6963652c2035393a2074686973206f722061206c61746572207472616e73616374696f6e206f6620746865206163636f756e7420776173206170706c696564"},"text":"transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied"}`;
+const REAL_PROOFS = `{"cause":"service","error":{"trxId":"def61367323d408456c7e7cb34b9e3f3ee83fd8c344317d86f837e5ed6763391","actionIndex":null,"service":null,"method":null,"bytes":"70726f6f667320616e6420636c61696d73206d75737420686176652073616d652073697a65"},"text":"proofs and claims must have same size"}`;
+// A failed trial (status 200); of its trace, which the report cut, only the end is here.
+const REAL_TRIAL = `{"level":"speculative","outcome":"trial_failed","id":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","head":{"number":38,"id":"00000026d571afdcd6216b2cc17dc35a1eb0ee6eb53b5e62237f26717553f863"},"block":null,"trace":{"actionTraces":[],"error":"account already exists","cause":0},"error":"account already exists","refusal":${REAL_ABORT}}`;
+const REAL_PASSED_END = `{"level":"speculative","outcome":"ok","id":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","error":null,"refusal":null}`;
+const REAL_DUPLICATE = `{"level":"speculative","outcome":"trial_failed","id":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","head":null,"block":null,"trace":null,"error":"duplicate transaction","refusal":{"cause":"service","error":{"trxId":"a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf","actionIndex":null,"service":null,"method":null,"bytes":"6475706c6963617465207472616e73616374696f6e"},"text":"duplicate transaction"}}`;
+
+test("real (1): a service's abort in the second action; the method is shown as the node gives it", () => {
+    const refusal = readPushRefusal(REAL_ABORT);
+    assert.equal(refusalWords(refusal), "account already exists");
+    assert.equal(refusalStep(refusal), "action 2 (accounts::newaccount)");
+    assert.equal(new TextDecoder().decode(refusal.bytes), "account already exists");
+    assert.equal(refusal.trxId.length, 32);
+});
+
+test("real (2): a node cause, its code four bytes low byte first", () => {
+    const refusal = readPushRefusal(REAL_NODE);
+    assert.deepEqual([...refusal.bytes], [10, 0, 0, 0]);
+    assert.equal(nodeCauseOf(refusal), 10);
+    assert.equal(refusalWords(refusal), NODE_CAUSES[10].words);
+    assert.equal(refusal.text, "unknown service account: alice");
+    assert.equal(refusalStep(refusal), "action 2 (alice::nop)");
+});
+
+test("real (3): RTransact's own refusals (status 500): null members are no action", async () => {
+    const sequence = await refusalOfResponse(new Response(REAL_SEQUENCE, { status: 500, headers: { "Content-Type": "application/json" } }));
+    assert.deepEqual([sequence.cause, sequence.actionIndex, sequence.service, sequence.method, refusalStep(sequence)], ["service", undefined, undefined, undefined, undefined]);
+    assert.equal(refusalWords(sequence), "transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied");
+    assert.equal(new TextDecoder().decode(sequence.bytes), sequence.text);
+    const proofs = readPushRefusal(REAL_PROOFS);
+    assert.deepEqual([refusalWords(proofs), refusalStep(proofs)], ["proofs and claims must have same size", undefined]);
+});
+
+test("real (4): a failed trial, a passed one, and a duplicate (status 200)", () => {
+    assert.deepEqual(refusalOfReply(JSON.parse(REAL_TRIAL)), readPushRefusal(REAL_ABORT));
+    assert.equal(refusalOfReply(JSON.parse(REAL_PASSED_END)), undefined);
+    const duplicate = refusalOfReply(JSON.parse(REAL_DUPLICATE));
+    assert.deepEqual([duplicate.cause, refusalWords(duplicate), refusalStep(duplicate)], ["service", "duplicate transaction", undefined]);
+    assert.equal(duplicate.trxId[0], 0xa0);
 });
