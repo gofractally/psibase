@@ -1336,7 +1336,12 @@ account's key.
 BUILT (`xfiles_client::page_files`, exported by the Files plugin's
 `ipfs.hosts` through `hosts_interface!("ipfs.hosts", files)`; only the
 Files app's own page may call; `client/tests/page_files.rs` against the
-played host, the requests leaving by `host::outside`): `files(domain)`,
+played host, the requests leaving by `host::outside`): `mine()` (the
+hosts the signed-in account chose, in its order, one line `{account, name,
+domain}` for each domain a host claims; read from the Hosts registry on the
+person's own node, no host contacted; an account on the list that is no
+longer a registered host, a row answered under another account's name and
+a claim that is no domain have no line), `files(domain)`,
 `put_begin(domain, path, size, sealed)`, `put_part(upload, index, bytes)`,
 `put_end(upload)`, `put_abort(upload)`, `get_part(domain, path, index)`,
 `remove(domain, path)`, `copy(domain, entry)`, `share(domain, path, read,
@@ -1346,12 +1351,29 @@ time; an upload lives in the plugin's memory, so one that is cut off
 begins again (`have` is always 0; what it had stored the host frees after
 its window); an unsealed file is one block (1,040,000 bytes) at most; a
 file over 2,040 parts is refused in `put_begin` with the sentence below;
-the person is asked (by the client) before a file of the same name is
-replaced, in `put_begin`, and before a removal; `copy` is a copy by pin
+the plugin asks its own page nothing: THE PAGE asks the person before a
+file of the same name is replaced, before a removal and before a file or
+folder is made public (`Ipfs/ui/src/lib/host-files.ts`, the one place the
+page makes those calls from); `copy` is a copy by pin
 of an UNSEALED file whose entry the page hands over, with no bytes sent.
+
+THE FILES PAGE SHOWS A HOST'S FILES (`Ipfs/ui/src/components/host-view.tsx`,
+wired into `app.tsx`; tried in `host-view.test.tsx` over a played plugin
+and a played dock, and drawn over dummy hooks by `mockups/shipped.html`):
+under "Kept at your hosts" each host of `mine()`; a press shows that host's
+files in place of the network's. Before anything is asked of the plugin
+the page asks the dock whether Files may reach the domain
+(`dock.hosts.allow(domain)`), and Home asks the person only on their press
+of "Allow <domain>". A file's row says whether it is sealed and, apart from
+that, who the host hands it to; Download, Replace… (at the same name,
+sealed or not as the file there is), Share… (the four levels; public is
+asked once more), Delete (asked first); "Upload files" seals unless the
+person unticks the box. NOT IN THE PAGE YET, because nothing answers them:
+what the account has used and paid at the host, "Pay ahead", choosing
+one's hosts (`hosts.setMyHosts` has no page), a folder's own level, a
+folder to upload into (an upload is named at the top), copy by pin.
 NOT BUILT: resume, parts in any order or several at once, `stat`,
-`copy`/`move` between places with `job`, a sealed copy, and any button
-in the Files page that calls these. The page-facing signing methods of before (`tree_root`, `host_open`
+`copy`/`move` between places with `job`, a sealed copy. The page-facing signing methods of before (`tree_root`, `host_open`
 …) are removed.
 
 Files' page reaches no host for a file's bytes today. The direction

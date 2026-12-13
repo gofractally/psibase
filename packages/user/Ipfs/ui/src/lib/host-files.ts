@@ -12,7 +12,7 @@
 // Nothing else in the page has these methods: `HostsPlugin` is not the
 // page's `FilesPlugin`, and what this module gives out (`HostFiles`) has
 // no call that skips the question.
-import { toHex } from "@psibase/host-stores";
+import { fromHex, toHex } from "@psibase/host-stores";
 
 export type HostFile = {
     path: string;
@@ -27,9 +27,14 @@ export type HostFile = {
     readers: string[];
 };
 export type Put = { cid: string; parts: number };
+/** One of the hosts the account chose (the registry's list of the account, in its order), with a domain it claims. */
+export type MyHost = { account: string; name: string; domain: string };
+/** What is stored: bytes at hand, or a file of the person's device, read a part at a time. */
+export type Bytes = Uint8Array | Blob;
 export const READ = { ALONE: 0, PUBLIC: 1, SIGNED_IN: 2, LIST: 3 } as const;
 
 type Calls = {
+    mine: { args: Record<string, never>; result: MyHost[] };
     files: { args: { domain: string }; result: HostFile[] };
     put_begin: { args: { domain: string; path: string; size: number; sealed: boolean }; result: { upload: number | string; part_size: number; have: number } };
     put_part: { args: { upload: number | string; index: number; bytes: string }; result: boolean };
@@ -65,8 +70,8 @@ export const isUnder = (file: string, path: string) => file === path || file.sta
 
 export interface HostFiles {
     list(): Promise<HostFile[]>;
-    /** Stores `bytes` at `path`. Asked first if a file is kept there. */
-    put(path: string, bytes: Uint8Array, sealed: boolean): Promise<Put>;
+    /** Stores `bytes` at `path`. Asked first if a file is kept there. `sent`: how many bytes the plugin has taken. */
+    put(path: string, bytes: Bytes, sealed: boolean, sent?: (bytes: number) => void): Promise<Put>;
     part(path: string, index: number): Promise<string>;
     /** Asked first, always. */
     remove(path: string): Promise<void>;
@@ -75,6 +80,46 @@ export interface HostFiles {
     /** Asked first if `read` is public. */
     share(path: string, read: number, readers: string[]): Promise<number>;
 }
+
+const lengthOf = (bytes: Bytes) => (bytes instanceof Uint8Array ? bytes.length : bytes.size);
+const partOf = async (bytes: Bytes, from: number, to: number) =>
+    bytes instanceof Uint8Array ? bytes.subarray(from, to) : new Uint8Array(await bytes.slice(from, to).arrayBuffer());
+
+/** The hosts the signed-in account chose: read by the plugin from the registry on the person's own node. */
+export const myHosts = (plugin: HostsPlugin) => plugin.call("mine", {});
+
+/** A file's bytes, part by part (each checked by the plugin, and opened where sealed). */
+export const readFile = async (store: Pick<HostFiles, "part">, file: HostFile, got?: (parts: number) => void): Promise<Uint8Array[]> => {
+    const parts: Uint8Array[] = [];
+    for (let index = 0; index < file.parts.length; index++) {
+        parts.push(fromHex(await store.part(file.path, index)));
+        got?.(index + 1);
+    }
+    return parts;
+};
+
+/** Who the host hands the file to, in the list's words. */
+export const whoReads = (file: Pick<HostFile, "read" | "readers">): string =>
+    file.read === READ.PUBLIC
+        ? "Public"
+        : file.read === READ.SIGNED_IN
+          ? "Anyone signed in"
+          : file.read === READ.LIST && file.readers.length > 0
+            ? file.readers.map((reader) => `@${reader}`).join(", ")
+            : "Only you";
+
+/** The accounts typed into "People you name": lower case, no "@", each once, in the order typed. */
+export const readersOf = (typed: string): string[] => [...new Set(typed.split(/[\s,]+/).map((name) => name.replace(/^@/, "").toLowerCase()).filter((name) => name))];
+
+/** The folders the files are in (every folder on the way to each), sorted. */
+export const foldersOf = (files: Pick<HostFile, "path">[]): string[] => {
+    const folders = new Set<string>();
+    for (const { path } of files) {
+        const names = path.split("/");
+        for (let depth = 1; depth < names.length; depth++) folders.add(names.slice(0, depth).join("/"));
+    }
+    return [...folders].sort();
+};
 
 export const hostFiles = (plugin: HostsPlugin, domain: string, confirm: Confirm): HostFiles => {
     const list = () => plugin.call("files", { domain });
@@ -87,13 +132,15 @@ export const hostFiles = (plugin: HostsPlugin, domain: string, confirm: Confirm)
     };
     return {
         list,
-        put: async (path, bytes, sealed) => {
-            await replacing(path, bytes.length);
-            const begun = await plugin.call("put_begin", { domain, path, size: bytes.length, sealed });
+        put: async (path, bytes, sealed, sent) => {
+            const size = lengthOf(bytes);
+            await replacing(path, size);
+            const begun = await plugin.call("put_begin", { domain, path, size, sealed });
             try {
-                for (let index = 0, from = 0; from < bytes.length || index === 0; index++, from += begun.part_size) {
-                    await plugin.call("put_part", { upload: begun.upload, index, bytes: toHex(bytes.subarray(from, from + begun.part_size)) });
-                    if (bytes.length === 0) break;
+                for (let index = 0, from = 0; from < size || index === 0; index++, from += begun.part_size) {
+                    await plugin.call("put_part", { upload: begun.upload, index, bytes: toHex(await partOf(bytes, from, from + begun.part_size)) });
+                    sent?.(Math.min(size, from + begun.part_size));
+                    if (size === 0) break;
                 }
                 return await plugin.call("put_end", { upload: begun.upload });
             } catch (e) {

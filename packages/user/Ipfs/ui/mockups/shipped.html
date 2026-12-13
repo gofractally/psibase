@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- THE SHIPPED FILES PAGE OVER DUMMY HOOKS (src/mock/shipped.tsx): the real page and the real view of a host's
+     files, with a plugin and a dock that are played. For pictures and for trying the page without a chain:
+         yarn vite --host 127.0.0.1 --port <a port of your own>     then /mockups/shipped.html
+     ?allowed=0  Home has not been told that Files may reach the host
+     ?keys=none  the account has published no keys: the host's list is refused
+     ?empty=1    nothing is kept at the host
+     Dark / Auto / Light is the person's setting, read by the page as it is shipped; with none set here it is
+     Auto, so the device decides (the pictures are taken on a dark and on a light device).
+     NOT IN THE BUILD: the build's pages are index.html and approve.html. -->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Files (the shipped page over dummy hooks)</title>
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/mock/shipped.tsx"></script>
+    </body>
+</html>
