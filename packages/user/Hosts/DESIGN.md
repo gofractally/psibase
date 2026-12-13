@@ -1,0 +1,345 @@
+# Hosts: design notes
+
+What is built is described where it is built: the service (`service/src/lib.rs`),
+the node's endpoint (`packages/local/XFiles/XFILES.md`). This note holds the two
+designs that are **not** built (A: receipts and settlement; B: a host becomes a
+producer), the proposals for packages that are other people's, and the decisions
+that are the owner's to make. Names: package `Hosts`, service `hosts`, queries
+`hosts+1` (crate `r-hosts`). #2331 calls the service `provider`; it is this one.
+
+---
+
+## A. Receipts and settlement (design only)
+
+### Where it starts: #2331's prepaid one-way account
+
+#2331 has: an account **deposits** on chain into a balance held between it and
+one host; the host **records use on its own node** and prices it at its posted
+prices; when what is owed reaches the deposit the host **claims** it; the account
+cannot take a deposit back at will, it **closes** with a notice period; credit up
+to the host's stated limit before any deposit. A claim there is the host's own
+word (#2331 §7.1 leaves "how far a claim is trusted" open).
+
+The owner's words now: *"OpenTransactions style triple signed receipts over the
+root update. When the provider bills you they provide the latest receipt to the
+network. The network becomes the settlement layer, the … receipts become the
+lightning updates."*
+
+**What this changes and what it keeps.** The deposit, the one-way rule, closing
+with notice, the credit limit and the posted prices of #2331 stay as they are.
+What is **replaced** is the claim: a host no longer claims on its own word. It
+presents the latest receipt, which the account signed, and the chain computes
+what may be taken. That answers §7.1: a claim is trusted exactly as far as the
+account's own signature goes, plus storage time the chain computes itself.
+
+### My reading of "triple signed" — TO CONFIRM
+
+In OpenTransactions a receipt is the server's signature over the client's signed
+request, and each new one carries the agreed balance, so the last receipt alone
+proves the state and no history is needed. Three signatures:
+
+1. **The account signs the request**: the root update (the new root, the next
+   sequence number, the bytes it says it keeps, the time, the digest of the
+   update before). *Built in v1* (`x-files.Root.v1`, the account's key in the app).
+2. **The host signs the receipt** over (1) plus the terms it applies: its own
+   measure of the bytes stored, its time, the price in force, and the
+   **cumulative charge** up to that moment. *The counter-signature is built in v1
+   (`RootAck`), without the price and the charge.*
+3. **The account signs its acceptance of (2)**: "I agree that as of sequence N
+   the cumulative charge is C and the price is P." This is what makes the
+   receipt usable against the account on chain.
+
+So: account → host → account, over one growing record. The order matters: the
+host never holds a signature of the account over a charge the account has not
+seen, and the account never holds a host receipt it has not accepted without
+that being visible (the host refuses the next update until (3) for the last one
+arrives: one update may be outstanding, never two).
+
+The other reading, which I did **not** take: the three signers are the account,
+the host and the **network** (a producer or the chain notarising each update).
+That would put every update on chain, which is what receipts exist to avoid.
+**Owner: which is meant?**
+
+### The receipt
+
+```
+Receipt {
+  chain_id, account, app, host, domain,
+  sequence,            // of the root update it closes
+  root,                // content id of the tree
+  bytes,               // stored, as the host measures (the account sees its own figure in the update)
+  time_ms,             // the host's time of this receipt
+  price,               // per GB for thirty days, in the token's smallest unit, in force from time_ms
+  charged,             // CUMULATIVE, from the opening of the channel to time_ms
+  previous,            // digest of the receipt before
+  account_request_sig, host_sig, account_accept_sig
+}
+```
+
+`charged(N) = charged(N−1) + bytes(N−1) × price(N−1) × (time(N) − time(N−1))`
+`/ (GB × 30 days)`, plus traffic and processing since the last receipt where the
+host charges for them (stated as separate terms in the receipt so the account
+can check each). Both sides compute it; a receipt whose arithmetic is wrong is
+not signed by the other.
+
+### Storage accrues while the person is away
+
+Storage costs money every hour whether or not the person signs anything. So the
+chain, not a signature, covers the time after the last receipt:
+
+`claimable at T = charged + bytes × price × (T − time_ms) / (GB × 30 days)`
+
+computed **by the chain at claim time** from the fields of the last receipt.
+The account agreed to `bytes` and `price` in that receipt; it agreed to nothing
+later, and nothing later is needed. A host that raises its price must get a new
+receipt signed at the new price; until then the old price accrues (this
+overrides #2331's "a change applies at once" for storage already under a
+receipt — **flag**). Traffic and processing do not accrue this way: they are
+only what a receipt says.
+
+### On chain
+
+- **Channel** = #2331's deposit: (account, host, app) → `deposit`, `claimed`
+  (cumulative, like `charged`), `closing_at` (0 or a time), and the digest and
+  sequence of the last receipt presented.
+- **To bill**, the host presents the latest receipt. The chain checks the three
+  signatures (the host's against `hosts.host_key`, the account's against its key
+  roots: both readable by a contract), that `sequence` is not below the one last
+  presented, computes `claimable at now`, and moves
+  `min(claimable, deposit) − claimed` to the host. One transaction, whatever the
+  number of updates since the last claim.
+- **Dispute window.** A host could present receipt N when N+k exists with fewer
+  bytes (the person deleted files). So a claim is **pending** for a window (a
+  day is my proposal; **flag**) during which the account, or anybody for it,
+  presents a receipt with a higher sequence; the chain then recomputes from that
+  one. A higher sequence always wins; the host loses nothing it was owed. Past
+  the window the claim settles. (The account's client does this by itself when
+  it sees a pending claim below the receipt it holds.)
+- **A host vanishes.** The account asks to close (#2331): after the notice
+  period the remainder returns, less what the last presented receipt lets the
+  chain compute up to the moment closing was asked. The files are gone unless
+  the person kept them elsewhere; that is what a second location is for.
+- **A person stops paying.** `claimable` reaches the deposit; the host has the
+  credit limit of #2331 on top, recorded only by the host. Past it the host
+  stops serving all but reads for a grace period, then deletes. Its last signed
+  receipt bounds what it could ever claim.
+- **Freed storage.** The rule "the credit goes to the deleter" is for chain
+  state. A host's storage is rented by time: deleting stops the accrual from the
+  next receipt, and there is nothing to credit. (No "refund to the payer"
+  anywhere.)
+
+### What x-files v1 already records
+
+The whole last `RootAck` for each (account, app): the statement with its
+sequence, `previous`, bytes, files and time; the account's signature; the host's
+time, measured bytes and signature; and byte-milliseconds stored in the month.
+Adding receipts adds fields to the host's part (price, cumulative charge) and
+the third signature. No stored row has to be rewritten: the chain of `previous`
+digests carries on from the update that is there.
+
+### Open (the owner's)
+
+1. Which reading of "triple signed".
+2. Whether a price change needs the account's signature for storage already
+   kept (above), or applies at once as #2331 says.
+3. The dispute window's length; whether a host sets its own notice period (#2331 §7.8).
+4. Whether traffic and processing are charged at all for files, or only storage.
+5. One channel per (account, host), or per app as the trees are.
+6. Whether a channel is #2325's escrow (#2331 §7.7).
+
+Where a proof would slot in for a light client: today a client reads the host's
+row and an account's roots as an ordinary query from its own network node and
+trusts that node. A client that does not would ask the same two rows with a
+proof against a block header it has verified (the relay's `merkle` service
+gives such proofs for the bridge); nothing in the records above changes.
+
+---
+
+## B. A host becomes a producer (design only)
+
+The owner's words: *"Each host can ask to become a Producer and the Producers
+must each vote on a host, 2/3+ of Producers who vote on a Host allow it to
+become a producer; when the host accepts the nomination; then the consensus set
+grows."*
+
+### What the chain has today (`packages/system/Producers`)
+
+- The set is changed only by actions sent by the account `producers` itself:
+  `setProducers(list)`, `setConsensus(cft|bft, list)`, `addProducer(name)`,
+  `removeProducer(name)`, `setMaxProds(n)` (default 13). `producers` is owned by
+  `producers+3` (strong): `floor(n/2)+1` of the producers under CFT,
+  `floor(2n/3)+1` under BFT. In practice a staged transaction the producers
+  accept. On a development chain every account takes anything: there, anyone
+  can change the set.
+- A producer must first be a **candidate** with a **proven key**
+  (`regCandidate(endpoint, claim, proof)`: a signature by the block-signing key
+  over the account and the claim). `addProducer` takes the key as registered
+  when it runs, and adds to the set as it is then, so two open proposals do not
+  undo each other. `setProducers` replaces the whole list and is the wrong tool.
+- The change takes effect through the joint-consensus mechanism: both the old
+  and the new set must commit the block that carries it.
+
+### What is built (counting only)
+
+`hosts.askProduce()` (a registered host that is not a producer; opens a
+seven-day window), `hosts.voteHost(host, admit)` (a current producer; replaces
+its earlier vote), `hosts.acceptNom()` (the host, once the count admits it),
+`hosts.withdraw()`. `admission::tally` is the arithmetic, with tests. **Nothing
+here calls `producers`.** After `acceptNom` the row says "accepted", and the
+producers add the host with `producers.addProducer` as they do today.
+
+### How it could be done safely
+
+Step by step, each a transaction:
+
+1. The host **registers as a candidate** in `producers` with its block-signing
+   key and its proof (exists). `askProduce` should refuse a host that has not
+   (not built: one read of `producers`' candidate table).
+2. `askProduce`. Producers vote in `hosts`.
+3. When the count admits and the host accepts, `hosts` calls
+   `producers.addProducer(host)`. For that, `producers` must accept `hosts` as a
+   sender for **that one action** (a change in `Producers`: today it requires
+   its own account). That is the whole of the new trust: a bug in `hosts`'
+   counting becomes a way into the consensus set.
+
+### What is missing, with a proposal for each — TO DECIDE
+
+1. **Participation.** "2/3+ of producers who vote" with no floor lets one voter
+   admit a host. *Proposed and built into the count:* at the close, at least
+   `floor(2n/3)+1` of the current producers must have voted, **and** more than
+   two thirds of those who voted said yes. Decided early only when no later
+   vote could change it (yes > 2n/3 of all; or no ≥ n/3 of all). With 13
+   producers: 9 must vote and 7 of 9 must say yes. This is close to "2/3 of all"
+   on purpose: the set that admits should be at least the set that could have
+   voted the same change through `producers+3` under BFT.
+   "2/3+" is read as *more than* two thirds (#2331 §2b says the same).
+2. **Whose vote counts.** A vote counts only while its account is a producer
+   (built: counted against the set at the moment of counting). The set can
+   change during a window; the count uses the set at acceptance.
+3. **Window.** Seven days (built, a constant). Asking again starts over.
+4. **Removal.** Nothing is built. Proposed: the same vote in reverse
+   (`askRemove(host)` by any producer, same quorum, no acceptance needed), plus
+   the host leaving by itself. `removeProducer` exists. A host that unregisters
+   from `hosts` while a producer should be refused until it has left the set.
+5. **Key registration.** As (1) above: candidate first. Under aggregated
+   finality (#2399) also `regFinality`.
+6. **Thresholds as the set grows.** CFT tolerates `floor((n−1)/2)` crashed
+   producers and **no** dishonest one: growing a CFT set by admission by vote is
+   safe only among parties that trust each other not to equivocate. BFT needs
+   `n ≥ 3f+1`; going from 3 to 4 raises f from 0 to 1, from 6 to 7 raises it to
+   2. A chain meant to admit strangers must be BFT **before** it admits the
+   first one; the switch (`setConsensus`) is a decision of the existing set and
+   is not automated here. `maxProds` (13) caps the set: an admitted host beyond
+   it must be refused at `askProduce`, or a seat must be freed first.
+7. **Rate.** One admission at a time: a second `addProducer` while a change of
+   set is pending should wait (Producers checks `consensus.next`).
+
+### Risks
+
+- **Capture.** A third of the producers can block any admission; two thirds can
+  admit anyone, including accounts they control, until they hold any threshold.
+  That is true of `setProducers` today; a vote makes it easier to do politely.
+- **Liveness.** Each admitted producer that then goes offline lowers the margin.
+  Under BFT with n = 4 one offline producer leaves no slack.
+- **Sybil hosts.** A host account is cheap; a listing proves nothing about an
+  independent operator (the owner's own comment on #2331). The vote is the only
+  gate, which is why the participation floor matters.
+- **A wrong count.** If `hosts` is given the right to call `addProducer`, its
+  code becomes consensus-critical: it should then be a system package with the
+  review that implies, or the last step should stay a staged transaction.
+
+**No consensus set was changed in building or testing this.** The chain tests
+check that the set is the same before and after (`asking_to_produce`).
+
+---
+
+## An account's hosts, and the counts
+
+Each account has one public ordered list (`hosts.setMyHosts`, at most 5,
+registered hosts only, none twice). Each host has `listed` (accounts that list
+it) and `primary` (accounts whose first it is), adjusted in the same action, so
+they are exact.
+
+- **A host that unregisters: lazy.** Lists are not rewritten (it would take one
+  write for each account that lists it, paid by the host that leaves, or left
+  undone). Counts are kept by name and count lists, so they stay exact; queries
+  leave an account that is no host out of lists and rankings; the next change
+  of a list cannot keep it. A host that registers again finds the lists that
+  still name it. Cost at unregistering: nothing beyond its own rows.
+- **The counts are per account, and accounts are cheap.** Anyone can make
+  accounts and list a host. Nothing weights a vote today. What the tree has
+  that could: the fuel an account has bought (`vserver`), an invite chain
+  (`invite`: who invited whom), a deposit with the host (part A: an account
+  with a funded channel is a paying customer), Favor's good will. A deposit
+  with the host is the natural one. **Not built.**
+- **Relation to "my host list is kept in local storage".** My reading, to
+  confirm: the public list is the person's hosts for Files' roots too, on every
+  device; a device may add **extras** kept only in that browser's storage (a
+  host used on this device without declaring it publicly). A new device knows
+  the public list and not the extras. This differs from the standing rule that
+  settings live in Files, sealed: the owner asked for local storage here.
+
+---
+
+## Proposals for packages that are not mine
+
+### 1. A shared reviews crate (AppStore and Hosts)
+
+`packages/user/Reviews` (a library crate, no service): what
+`Hosts/service/src/reviews.rs` is now, unchanged — `MAX_STARS`,
+`MAX_REVIEW_CHARS`, `review_char_ok`, `review_text_ok`, `review_text_typed`,
+`stars_ok`, `Bars` (five counters; `count`, `discount`, `reviews`, `sum`,
+`tenths`), `average_says`. Rows stay in each service (a table belongs to one
+service): `Rating { subject, one..five }` and `Review { subject, account,
+stars, time, text }` keyed (subject, account) and (subject, time, account) —
+AppStore's are the same bytes with the field named `app`. Query shapes are
+AppStore's: `rating(x) { reviews tenths average bars }`,
+`reviews(x, first, after) { reviews { account name stars time text }
+hasNextPage endCursor }`, `myReview(x)`. AppStore's change: replace its own
+copies of those functions by the crate's and `Rating`'s methods by `Bars`.
+One difference to keep per service: **who may review** (AppStore: an account
+that has the app; Hosts: any account but the host itself, until deposits exist).
+
+### 2. Files' site policy (`_csp` of the Files site)
+
+The Files page talks directly to hosts under the network's own root. Its `_csp`
+needs, in `connect-src`: `'self' *.{{root}}`. Exactly:
+
+```
+connect-src 'self' *.{{root}};
+```
+
+`{{root}}` is replaced by the node with the root the page is served under. This
+is wider than what the page uses: every account's site is `<account>.{{root}}`.
+A narrower line is not expressible for hosts that have their own sub-domains
+(`x-files.eu.{{root}}`), but for the network's own node it is:
+`connect-src 'self' x-files.{{root}}`. **Proposal:** ship the narrow line
+(`'self' x-files.{{root}}`), and treat every other host, even one under the
+root, as an outside domain that goes through the dock. Residual risk with the
+wide line: a script injected into the Files page could reach any account's
+service under the root; with the narrow line it reaches only x-files. The
+page's own check (the name is in `hosts` and passed whoami + challenge) is the
+same either way, and is not what stops injected script.
+
+### 3. Profiles: show and edit the list; retire "preferred provider"
+
+- Profiles' page shows "Hosts" on a profile: `hosts+1 { hostsOf(account) }`,
+  each as its listing's name, linking to `hosts.<root>/host/<account>`. On the
+  person's own profile, "Edit" opens `hosts.<root>/mine` (the list is edited
+  where its rows are; Profiles sends no action).
+- The single "preferred provider" ORIGIN field in Profiles is replaced by "the
+  first item of the account's list in `hosts`" → that host's first **verified**
+  domain. Changes: **Profiles** drops the field and its action; **Chat**
+  (introductions) and **x-intro**'s client read `hostsOf(peer)[0]`, then
+  `host(account).domains`, verify the domain (whoami + challenge) and use
+  `x-intro.<domain>`; the dock's introducer setting (Home) reads the same.
+  One source, and a host that is not verified is never used for introductions.
+
+### 4. Home: approval of outside domains — built on this branch
+
+See the commits under `packages/user/Home/ui/src` and common-lib's dock API
+(listed in the report). The rule: an app asks; **Home draws the sheet in its
+own words**; the setting is per app and per domain, kept by Home with its other
+per-app settings, listed and removable in Home's settings; the app cannot
+grant itself. Enforcement: an app's page has no policy that reaches an outside
+domain, so the request can only be made by Home, which checks its list.
