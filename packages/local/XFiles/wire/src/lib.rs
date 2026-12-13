@@ -63,7 +63,16 @@ pub mod feature {
     /// for one file, so that a plain `src` plays it), `sealed-readers` (a sealed file's key boxed to each listed reader),
     /// `trial` and `sponsored` (a host giving bytes away to readers who
     /// are not signed in).
-    pub const RESERVED: &[&str] = &["receipts", "mirror", "host-keys", "charge", "ticket", "sealed-readers", "trial", "sponsored"];
+    pub const RESERVED: &[&str] = &[
+        "receipts",
+        "mirror",
+        "host-keys",
+        "charge",
+        "ticket",
+        "sealed-readers",
+        "trial",
+        "sponsored",
+    ];
 }
 /// What begins the bytes a host signs under a statement of use.
 pub const STATEMENT_TAG: &[u8] = b"psibase/x-files/statement/v1";
@@ -173,7 +182,13 @@ pub fn tree_fault(tree: &Tree) -> Option<&'static str> {
     }
     let mut last: Option<&str> = None;
     for file in &tree.files {
-        if file.path.is_empty() || file.path.len() > 1024 || file.path.split('/').any(|name| name.is_empty() || name == "." || name == "..") {
+        if file.path.is_empty()
+            || file.path.len() > 1024
+            || file
+                .path
+                .split('/')
+                .any(|name| name.is_empty() || name == "." || name == "..")
+        {
             return Some("a path that is not one");
         }
         if last.is_some_and(|last| last >= file.path.as_str()) {
@@ -593,8 +608,16 @@ pub const PRICE_MONTH_MS: u128 = 30 * 86_400_000;
 /// relay). `cpu_price` (per second of handling) is in the statement and
 /// NOT charged in v1: this version does not measure that time.
 pub fn charge_of(statement: &Statement) -> u64 {
-    let moved = statement.bytes_in as u128 + statement.bytes_out as u128 + statement.public_out as u128 + statement.relay_bytes as u128;
-    charge(statement.byte_ms, moved, statement.storage_price, statement.net_price)
+    let moved = statement.bytes_in as u128
+        + statement.bytes_out as u128
+        + statement.public_out as u128
+        + statement.relay_bytes as u128;
+    charge(
+        statement.byte_ms,
+        moved,
+        statement.storage_price,
+        statement.net_price,
+    )
 }
 
 /// The same, from the numbers: byte-milliseconds kept and bytes moved.
@@ -612,7 +635,14 @@ pub fn statement_digest(statement: &Statement) -> [u8; 32] {
 /// A statement as a client takes one: signed by the key ON CHAIN for the
 /// host it names, about this account and app, with the charge its own
 /// numbers give.
-pub fn check_statement(signed: &SignedStatement, host: &str, domain: &str, account: &str, app: &str, host_key: &[u8]) -> Result<(), &'static str> {
+pub fn check_statement(
+    signed: &SignedStatement,
+    host: &str,
+    domain: &str,
+    account: &str,
+    app: &str,
+    host_key: &[u8],
+) -> Result<(), &'static str> {
     let s = &signed.statement;
     if s.host != host || s.domain != domain || s.account != account || s.app != app {
         return Err("a statement about somebody else");
@@ -742,7 +772,18 @@ pub struct Dropped {
 /// session's account and app, for this host at this name, signed by the
 /// account's key in the app under the order's own label.
 #[allow(clippy::too_many_arguments)]
-pub fn check_order(named: (&str, &str, &str, &str), me: &str, domain: &str, account: &str, app: &str, chain_id: &[u8; 32], app_sig_key: &[u8; 33], label: &[u8], digest: &[u8; 32], signature: &[u8]) -> Result<(), &'static str> {
+pub fn check_order(
+    named: (&str, &str, &str, &str),
+    me: &str,
+    domain: &str,
+    account: &str,
+    app: &str,
+    chain_id: &[u8; 32],
+    app_sig_key: &[u8; 33],
+    label: &[u8],
+    digest: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), &'static str> {
     let (of_account, of_app, of_host, of_domain) = named;
     if of_host != me || of_domain != domain {
         return Err("this order is for another host");
@@ -750,8 +791,20 @@ pub fn check_order(named: (&str, &str, &str, &str), me: &str, domain: &str, acco
     if of_account != account || of_app != app {
         return Err("this order is another account's");
     }
-    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else { return Err("not an account and an app") };
-    if !keys::verify_for(app_sig_key, &keys::Scope { chain_id: *chain_id, account, app }, label, digest, signature) {
+    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else {
+        return Err("not an account and an app");
+    };
+    if !keys::verify_for(
+        app_sig_key,
+        &keys::Scope {
+            chain_id: *chain_id,
+            account,
+            app,
+        },
+        label,
+        digest,
+        signature,
+    ) {
         return Err("the order is not signed by this account's key in this app");
     }
     Ok(())
@@ -799,7 +852,8 @@ pub fn ice_user(username: &str) -> Option<(String, String)> {
     let (expires, who) = username.split_once(':')?;
     expires.parse::<u64>().ok()?;
     let (account, app) = who.split_once('.')?;
-    (number_of(account).is_some() && number_of(app).is_some()).then(|| (account.to_string(), app.to_string()))
+    (number_of(account).is_some() && number_of(app).is_some())
+        .then(|| (account.to_string(), app.to_string()))
 }
 
 /// The password for a relay user name: base64 of HMAC-SHA1 of the name
@@ -841,7 +895,12 @@ pub fn hmac_sha1(key: &[u8], bytes: &[u8]) -> [u8; 20] {
 // nonce is taken ONCE is a row written when a session is made, which only
 // an account's signature causes.
 
-fn nonce_tag(mac: &impl Fn(&[u8]) -> Option<[u8; 32]>, seconds: &[u8], salt: &[u8], domain: &str) -> Option<[u8; 8]> {
+fn nonce_tag(
+    mac: &impl Fn(&[u8]) -> Option<[u8; 32]>,
+    seconds: &[u8],
+    salt: &[u8],
+    domain: &str,
+) -> Option<[u8; 8]> {
     let mut message = b"x-files.nonce.v1".to_vec();
     message.extend_from_slice(seconds);
     message.extend_from_slice(salt);
@@ -852,7 +911,12 @@ fn nonce_tag(mac: &impl Fn(&[u8]) -> Option<[u8; 32]>, seconds: &[u8], salt: &[u
 }
 
 /// The nonce a challenge at `domain` is answered with at `now_ms`. None: `mac` made nothing (the vault is locked).
-pub fn host_nonce(mac: impl Fn(&[u8]) -> Option<[u8; 32]>, domain: &str, now_ms: u64, salt: [u8; 4]) -> Option<[u8; 16]> {
+pub fn host_nonce(
+    mac: impl Fn(&[u8]) -> Option<[u8; 32]>,
+    domain: &str,
+    now_ms: u64,
+    salt: [u8; 4],
+) -> Option<[u8; 16]> {
     let seconds = ((now_ms / 1000) as u32).to_be_bytes();
     let mut nonce = [0u8; 16];
     nonce[..4].copy_from_slice(&seconds);
@@ -863,14 +927,25 @@ pub fn host_nonce(mac: impl Fn(&[u8]) -> Option<[u8; 32]>, domain: &str, now_ms:
 
 /// Whether `nonce` is one this host gave at `domain` and it is not older
 /// than [`NONCE_MS`] (nor from later than now, beyond a second's rounding).
-pub fn host_nonce_live(mac: impl Fn(&[u8]) -> Option<[u8; 32]>, domain: &str, nonce: &[u8], now_ms: u64) -> bool {
+pub fn host_nonce_live(
+    mac: impl Fn(&[u8]) -> Option<[u8; 32]>,
+    domain: &str,
+    nonce: &[u8],
+    now_ms: u64,
+) -> bool {
     if nonce.len() != 16 {
         return false;
     }
     let made_ms = u32::from_be_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]) as u64 * 1000;
-    let Some(tag) = nonce_tag(&mac, &nonce[..4], &nonce[4..8], domain) else { return false };
+    let Some(tag) = nonce_tag(&mac, &nonce[..4], &nonce[4..8], domain) else {
+        return false;
+    };
     // (Compared in full whatever the tag: nothing is learnt from how long this takes that 8 bytes would hide.)
-    let same = tag.iter().zip(&nonce[8..]).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
+    let same = tag
+        .iter()
+        .zip(&nonce[8..])
+        .fold(0u8, |d, (a, b)| d | (a ^ b))
+        == 0;
     same && made_ms <= now_ms.saturating_add(1000) && now_ms.saturating_sub(made_ms) <= NONCE_MS
 }
 
@@ -915,15 +990,27 @@ pub mod keep {
     /// Removal, step 1: the row to write, if this removal may go on.
     pub fn begin(row: Option<Kept>, now_ms: u64) -> Option<Kept> {
         match row {
-            None => Some(Kept { pins: 0, removing_ms: now_ms }),
-            Some(row) if row.pins == 0 && row.removing_ms == 0 => Some(Kept { pins: 0, removing_ms: now_ms }),
+            None => Some(Kept {
+                pins: 0,
+                removing_ms: now_ms,
+            }),
+            Some(row) if row.pins == 0 && row.removing_ms == 0 => Some(Kept {
+                pins: 0,
+                removing_ms: now_ms,
+            }),
             Some(_) => None,
         }
     }
 
     /// A removal begun at `seen_ms` and not ended: the row to write, if this request is the one that ends it.
     pub fn take_over(row: Option<Kept>, seen_ms: u64, now_ms: u64) -> Option<Kept> {
-        row.filter(|row| row.pins == 0 && row.removing_ms == seen_ms && seen_ms != 0 && now_ms != seen_ms).map(|_| Kept { pins: 0, removing_ms: now_ms })
+        row.filter(|row| {
+            row.pins == 0 && row.removing_ms == seen_ms && seen_ms != 0 && now_ms != seen_ms
+        })
+        .map(|_| Kept {
+            pins: 0,
+            removing_ms: now_ms,
+        })
     }
 
     /// Removal, step 3: whether the row goes (it is still the removal begun at `mine_ms`).
@@ -935,8 +1022,14 @@ pub mod keep {
     pub fn pin(row: Option<Kept>) -> Option<Kept> {
         match row {
             Some(row) if row.removing_ms != 0 => None,
-            Some(row) => Some(Kept { pins: row.pins + 1, removing_ms: 0 }),
-            None => Some(Kept { pins: 1, removing_ms: 0 }),
+            Some(row) => Some(Kept {
+                pins: row.pins + 1,
+                removing_ms: 0,
+            }),
+            None => Some(Kept {
+                pins: 1,
+                removing_ms: 0,
+            }),
         }
     }
 
@@ -954,11 +1047,15 @@ pub mod keep {
 /// ranges, another unit): the whole is meant. `Err`: it asks for bytes
 /// that are not there (416).
 pub fn range_of(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()> {
-    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else { return Ok(None) };
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+        return Ok(None);
+    };
     if spec.contains(',') {
         return Ok(None);
     }
-    let Some((first, last)) = spec.split_once('-') else { return Ok(None) };
+    let Some((first, last)) = spec.split_once('-') else {
+        return Ok(None);
+    };
     let number = |text: &str| -> Result<Option<u64>, ()> {
         let text = text.trim();
         if text.is_empty() {
@@ -969,7 +1066,9 @@ pub fn range_of(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, (
         }
         text.parse().map(Some).map_err(|_| ())
     };
-    let (Ok(first), Ok(last)) = (number(first), number(last)) else { return Ok(None) };
+    let (Ok(first), Ok(last)) = (number(first), number(last)) else {
+        return Ok(None);
+    };
     match (first, last) {
         (None, None) => Ok(None),
         // The last n bytes.
@@ -977,7 +1076,10 @@ pub fn range_of(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, (
         (None, Some(n)) => Ok(Some((size - n.min(size), n.min(size)))),
         (Some(first), _) if first >= size => Err(()),
         (Some(first), Some(last)) if last < first => Ok(None),
-        (Some(first), last) => Ok(Some((first, last.map_or(size - 1, |l| l.min(size - 1)) - first + 1))),
+        (Some(first), last) => Ok(Some((
+            first,
+            last.map_or(size - 1, |l| l.min(size - 1)) - first + 1,
+        ))),
     }
 }
 
@@ -1001,7 +1103,10 @@ pub fn file_links(node: &[u8]) -> Option<Vec<Vec<u8>>> {
         }
         None
     }
-    fn fields<'a>(bytes: &'a [u8], mut each: impl FnMut(u64, &'a [u8]) -> Option<()>) -> Option<()> {
+    fn fields<'a>(
+        bytes: &'a [u8],
+        mut each: impl FnMut(u64, &'a [u8]) -> Option<()>,
+    ) -> Option<()> {
         let mut at = 0;
         while at < bytes.len() {
             let tag = varint(bytes, &mut at)?;
@@ -1043,8 +1148,25 @@ pub fn file_links(node: &[u8]) -> Option<Vec<Vec<u8>>> {
 /// `?type=`); anything else is `application/octet-stream`. NEVER one a
 /// browser runs as a page or a script.
 pub fn public_type(asked: Option<&str>) -> &'static str {
-    const KNOWN: &[&str] = &["video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/webm", "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "text/plain", "text/vtt", "application/pdf"];
-    asked.and_then(|asked| KNOWN.iter().find(|known| **known == asked).copied()).unwrap_or("application/octet-stream")
+    const KNOWN: &[&str] = &[
+        "video/mp4",
+        "video/webm",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/webm",
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "image/avif",
+        "text/plain",
+        "text/vtt",
+        "application/pdf",
+    ];
+    asked
+        .and_then(|asked| KNOWN.iter().find(|known| **known == asked).copied())
+        .unwrap_or("application/octet-stream")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -1077,7 +1199,12 @@ pub fn cid_bytes(codec: u8, digest: &[u8; 32]) -> Vec<u8> {
 
 /// The codec and digest of a content id this profile has; None otherwise.
 pub fn cid_parts(cid: &[u8]) -> Option<(u8, [u8; 32])> {
-    if cid.len() != 36 || cid[0] != 1 || (cid[1] != CODEC_RAW && cid[1] != CODEC_DAG_PB) || cid[2] != 0x12 || cid[3] != 0x20 {
+    if cid.len() != 36
+        || cid[0] != 1
+        || (cid[1] != CODEC_RAW && cid[1] != CODEC_DAG_PB)
+        || cid[2] != 0x12
+        || cid[3] != 0x20
+    {
         return None;
     }
     Some((cid[1], cid[4..].try_into().ok()?))
@@ -1125,14 +1252,29 @@ pub fn cid_from_text(text: &str) -> Option<Vec<u8>> {
 
 pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes.iter().flat_map(|b| [DIGITS[(b >> 4) as usize] as char, DIGITS[(b & 15) as usize] as char]).collect()
+    bytes
+        .iter()
+        .flat_map(|b| {
+            [
+                DIGITS[(b >> 4) as usize] as char,
+                DIGITS[(b & 15) as usize] as char,
+            ]
+        })
+        .collect()
 }
 
 pub fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if text.len() % 2 != 0
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
 }
 
 // ---- what is signed --------------------------------------------------------
@@ -1170,7 +1312,15 @@ pub fn root_digest(root: &Root) -> [u8; 32] {
 
 /// What the host's signature of an update it took is over.
 pub fn ack_digest(root: &Root, signature: &[u8], host_time_ms: u64, host_bytes: u64) -> [u8; 32] {
-    tagged(ACK_TAG, &[&psio::to_pssz(root), signature, &host_time_ms.to_le_bytes(), &host_bytes.to_le_bytes()])
+    tagged(
+        ACK_TAG,
+        &[
+            &psio::to_pssz(root),
+            signature,
+            &host_time_ms.to_le_bytes(),
+            &host_bytes.to_le_bytes(),
+        ],
+    )
 }
 
 // ---- the host's key --------------------------------------------------------
@@ -1178,7 +1328,11 @@ pub fn ack_digest(root: &Root, signature: &[u8], host_time_ms: u64, host_bytes: 
 /// The public key (33 bytes) of a host secret; None: not a secret.
 pub fn host_public(secret: &[u8]) -> Option<[u8; 33]> {
     let key = k256::ecdsa::SigningKey::from_slice(secret).ok()?;
-    key.verifying_key().to_encoded_point(true).as_bytes().try_into().ok()
+    key.verifying_key()
+        .to_encoded_point(true)
+        .as_bytes()
+        .try_into()
+        .ok()
 }
 
 /// r‖s, 64 bytes, low s, RFC 6979.
@@ -1195,7 +1349,12 @@ pub fn host_verify(key: &[u8], digest: &[u8; 32], signature: &[u8]) -> bool {
     if key.len() != 33 || signature.len() != 64 {
         return false;
     }
-    let (Ok(key), Ok(signature)) = (k256::ecdsa::VerifyingKey::from_sec1_bytes(key), k256::ecdsa::Signature::from_slice(signature)) else { return false };
+    let (Ok(key), Ok(signature)) = (
+        k256::ecdsa::VerifyingKey::from_sec1_bytes(key),
+        k256::ecdsa::Signature::from_slice(signature),
+    ) else {
+        return false;
+    };
     signature.normalize_s().is_none() && key.verify_prehash(digest, &signature).is_ok()
 }
 
@@ -1203,7 +1362,11 @@ pub fn host_verify(key: &[u8], digest: &[u8; 32], signature: &[u8]) -> bool {
 
 /// An account's or an app's number; None for what is not a name.
 pub fn number_of(name: &str) -> Option<u64> {
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
         return None;
     }
     Some(psibase_names::account_number_from_str(name)).filter(|n| *n != 0)
@@ -1214,7 +1377,14 @@ pub fn number_of(name: &str) -> Option<u64> {
 /// read them from its own network node, never from the host. `nonce`:
 /// what the client sent. Why not, in words; `Ok` only when the node at
 /// the domain holds that key now.
-pub fn check_challenge(answer: &ChallengeAnswer, host: &str, domain: &str, key: &[u8], nonce: &[u8], now_ms: u64) -> Result<(), &'static str> {
+pub fn check_challenge(
+    answer: &ChallengeAnswer,
+    host: &str,
+    domain: &str,
+    key: &[u8],
+    nonce: &[u8],
+    now_ms: u64,
+) -> Result<(), &'static str> {
     let signed = &answer.signed;
     if key.len() != 33 {
         return Err("this host has published no key");
@@ -1245,20 +1415,39 @@ pub fn check_challenge(answer: &ChallengeAnswer, host: &str, domain: &str, key: 
 /// the account this node is and the domain the request came to.
 /// `app_sig_key`: the account's signing key in `session.app`, derived
 /// from the roots the chain has for it.
-pub fn check_session(request: &SessionRequest, me: &str, domain: &str, chain_id: &[u8; 32], app_sig_key: &[u8; 33], now_ms: u64) -> Result<(), &'static str> {
+pub fn check_session(
+    request: &SessionRequest,
+    me: &str,
+    domain: &str,
+    chain_id: &[u8; 32],
+    app_sig_key: &[u8; 33],
+    now_ms: u64,
+) -> Result<(), &'static str> {
     let s = &request.session;
     if s.host != me || s.domain != domain {
         return Err("this statement is for another host");
     }
-    let (Some(account), Some(app)) = (number_of(&s.account), number_of(&s.app)) else { return Err("not an account and an app") };
+    let (Some(account), Some(app)) = (number_of(&s.account), number_of(&s.app)) else {
+        return Err("not an account and an app");
+    };
     if s.expires_ms <= now_ms {
         return Err("this statement has expired");
     }
     if s.expires_ms - now_ms > MAX_SESSION_MS + CLOCK_SKEW_MS {
         return Err("a session lasts at most an hour");
     }
-    let scope = keys::Scope { chain_id: *chain_id, account, app };
-    if !keys::verify_for(app_sig_key, &scope, context::SESSION, &session_digest(s), &request.signature) {
+    let scope = keys::Scope {
+        chain_id: *chain_id,
+        account,
+        app,
+    };
+    if !keys::verify_for(
+        app_sig_key,
+        &scope,
+        context::SESSION,
+        &session_digest(s),
+        &request.signature,
+    ) {
         return Err("the statement is not signed by this account's key in this app");
     }
     Ok(())
@@ -1266,7 +1455,16 @@ pub fn check_session(request: &SessionRequest, me: &str, domain: &str, chain_id:
 
 /// THE HOST'S CHECK OF A ROOT UPDATE against the last one it took
 /// (`last`: its statement; None: there is none).
-pub fn check_root(update: &RootUpdate, last: Option<&Root>, me: &str, domain: &str, account: &str, app: &str, chain_id: &[u8; 32], app_sig_key: &[u8; 33]) -> Result<(), &'static str> {
+pub fn check_root(
+    update: &RootUpdate,
+    last: Option<&Root>,
+    me: &str,
+    domain: &str,
+    account: &str,
+    app: &str,
+    chain_id: &[u8; 32],
+    app_sig_key: &[u8; 33],
+) -> Result<(), &'static str> {
     let r = &update.root;
     if r.host != me || r.domain != domain {
         return Err("this update is for another host");
@@ -1287,9 +1485,21 @@ pub fn check_root(update: &RootUpdate, last: Option<&Root>, me: &str, domain: &s
     if r.previous != previous {
         return Err("this update does not follow the last one: read the root again");
     }
-    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else { return Err("not an account and an app") };
-    let scope = keys::Scope { chain_id: *chain_id, account, app };
-    if !keys::verify_for(app_sig_key, &scope, context::ROOT, &root_digest(r), &update.signature) {
+    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else {
+        return Err("not an account and an app");
+    };
+    let scope = keys::Scope {
+        chain_id: *chain_id,
+        account,
+        app,
+    };
+    if !keys::verify_for(
+        app_sig_key,
+        &scope,
+        context::ROOT,
+        &root_digest(r),
+        &update.signature,
+    ) {
         return Err("the update is not signed by this account's key in this app");
     }
     Ok(())
@@ -1302,7 +1512,11 @@ pub fn check_ack(ack: &RootAck, sent: &RootUpdate, key: &[u8]) -> Result<(), &'s
     if ack.root != sent.root || ack.signature != sent.signature {
         return Err("the host answered for another update");
     }
-    if !host_verify(key, &ack_digest(&ack.root, &ack.signature, ack.host_time_ms, ack.host_bytes), &ack.host_signature) {
+    if !host_verify(
+        key,
+        &ack_digest(&ack.root, &ack.signature, ack.host_time_ms, ack.host_bytes),
+        &ack.host_signature,
+    ) {
         return Err("the host's signature of the update is not by the key it published");
     }
     Ok(())
@@ -1312,17 +1526,42 @@ pub fn check_ack(ack: &RootAck, sent: &RootUpdate, key: &[u8]) -> Result<(), &'s
 /// both signatures, and that it is this account's, in this app, at this
 /// host. So neither the host nor anybody between can hand back a root
 /// the account never signed.
-pub fn check_stored_root(ack: &RootAck, host: &str, domain: &str, account: &str, app: &str, chain_id: &[u8; 32], app_sig_key: &[u8; 33], key: &[u8]) -> Result<(), &'static str> {
+pub fn check_stored_root(
+    ack: &RootAck,
+    host: &str,
+    domain: &str,
+    account: &str,
+    app: &str,
+    chain_id: &[u8; 32],
+    app_sig_key: &[u8; 33],
+    key: &[u8],
+) -> Result<(), &'static str> {
     let r = &ack.root;
     if r.host != host || r.domain != domain || r.account != account || r.app != app {
         return Err("the host answered with another account's root");
     }
-    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else { return Err("not an account and an app") };
-    let scope = keys::Scope { chain_id: *chain_id, account, app };
-    if !keys::verify_for(app_sig_key, &scope, context::ROOT, &root_digest(r), &ack.signature) {
+    let (Some(account), Some(app)) = (number_of(account), number_of(app)) else {
+        return Err("not an account and an app");
+    };
+    let scope = keys::Scope {
+        chain_id: *chain_id,
+        account,
+        app,
+    };
+    if !keys::verify_for(
+        app_sig_key,
+        &scope,
+        context::ROOT,
+        &root_digest(r),
+        &ack.signature,
+    ) {
         return Err("the root the host answered is not signed by this account");
     }
-    if !host_verify(key, &ack_digest(r, &ack.signature, ack.host_time_ms, ack.host_bytes), &ack.host_signature) {
+    if !host_verify(
+        key,
+        &ack_digest(r, &ack.signature, ack.host_time_ms, ack.host_bytes),
+        &ack.host_signature,
+    ) {
         return Err("the host's signature of the root is not by the key it published");
     }
     Ok(())

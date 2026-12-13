@@ -30,7 +30,10 @@ pub mod kind {
 /// another failure. (The platform's own kinds are `Error::kind`'s; these
 /// are the store's, which the platform does not know.)
 pub fn word(error: &Error) -> &str {
-    error.message().split_once(": ").map_or("", |(word, _)| word)
+    error
+        .message()
+        .split_once(": ")
+        .map_or("", |(word, _)| word)
 }
 
 /// How many times a refused root move is merged and asked again.
@@ -54,12 +57,21 @@ pub struct Outside;
 
 impl Transport for Outside {
     async fn send(&self, domain: &str, asked: wire::Enveloped) -> Result<wire::EnvelopedAnswer> {
-        let request = OutsideRequest { method: "POST".into(), path: format!("{}/as", wire::PATH), content_type: "application/octet-stream".into(), body: psio::to_pssz(&asked) };
+        let request = OutsideRequest {
+            method: "POST".into(),
+            path: format!("{}/as", wire::PATH),
+            content_type: "application/octet-stream".into(),
+            body: psio::to_pssz(&asked),
+        };
         let answer = host::outside(format!("{}.{domain}", wire::SERVICE), request).await?;
         if answer.status != 200 {
-            return Err(Error::new(format!("the node at {domain} does not take enveloped requests ({})", answer.status)));
+            return Err(Error::new(format!(
+                "the node at {domain} does not take enveloped requests ({})",
+                answer.status
+            )));
         }
-        psio::from_pssz(&answer.body).map_err(|_| Error::new(format!("the node at {domain} answered something else")))
+        psio::from_pssz(&answer.body)
+            .map_err(|_| Error::new(format!("the node at {domain} answered something else")))
     }
 }
 
@@ -129,35 +141,88 @@ impl<T: Transport> Store<T> {
     /// chain, then the person's signature in this app (the vault's).
     pub async fn open(domain: &str, transport: T) -> Result<Store<T>> {
         let hello = host_hello(domain.to_string()).await?;
-        let ask = |path: &str, body: Vec<u8>| wire::Enveloped { method: "POST".into(), path: path.into(), body, ..Default::default() };
-        let answer = transport.send(domain, ask("/challenge", hello.body)).await?;
+        let ask = |path: &str, body: Vec<u8>| wire::Enveloped {
+            method: "POST".into(),
+            path: path.into(),
+            body,
+            ..Default::default()
+        };
+        let answer = transport
+            .send(domain, ask("/challenge", hello.body))
+            .await?;
         if answer.status != 200 {
             return Err(fault(domain, "asking who it is", &answer));
         }
         let opening = host_open(domain.to_string(), answer.body).await?;
         if opening.state != state::OK {
-            return Err(Error::of(if opening.state == state::NOT_VERIFIED { kind::NOT_VERIFIED } else { opening.state.as_str() }, opening.why));
+            return Err(Error::of(
+                if opening.state == state::NOT_VERIFIED {
+                    kind::NOT_VERIFIED
+                } else {
+                    opening.state.as_str()
+                },
+                opening.why,
+            ));
         }
-        let answer = transport.send(domain, ask("/session", opening.body)).await?;
+        let answer = transport
+            .send(domain, ask("/session", opening.body))
+            .await?;
         if answer.status != 200 {
             return Err(fault(domain, "opening a session", &answer));
         }
-        let session: wire::SessionAnswer = psio::from_pssz(&answer.body).map_err(|_| Error::new("the node's session is not one"))?;
-        Ok(Store { domain: domain.to_string(), host: opening.host, transport, token: session.token, last: RootNow::default(), read: false, garbage: Vec::new(), drop_at: 1 })
+        let session: wire::SessionAnswer = psio::from_pssz(&answer.body)
+            .map_err(|_| Error::new("the node's session is not one"))?;
+        Ok(Store {
+            domain: domain.to_string(),
+            host: opening.host,
+            transport,
+            token: session.token,
+            last: RootNow::default(),
+            read: false,
+            garbage: Vec::new(),
+            drop_at: 1,
+        })
     }
 
-    async fn call(&self, method: &str, path: String, body: Vec<u8>, range: String) -> Result<wire::EnvelopedAnswer> {
-        self.transport.send(&self.domain, wire::Enveloped { token: self.token.clone(), method: method.into(), path, range, json: false, body }).await
+    async fn call(
+        &self,
+        method: &str,
+        path: String,
+        body: Vec<u8>,
+        range: String,
+    ) -> Result<wire::EnvelopedAnswer> {
+        self.transport
+            .send(
+                &self.domain,
+                wire::Enveloped {
+                    token: self.token.clone(),
+                    method: method.into(),
+                    path,
+                    range,
+                    json: false,
+                    body,
+                },
+            )
+            .await
     }
 
     /// Stores a block (opaque bytes): its content id. `files-full` where
     /// the host takes no more.
     pub async fn put(&self, block: &[u8]) -> Result<Vec<u8>> {
         if block.len() > MAX_BLOCK {
-            return Err(Error::new("a block from a plugin is at most 1,040,000 bytes"));
+            return Err(Error::new(
+                "a block from a plugin is at most 1,040,000 bytes",
+            ));
         }
         let cid = wire::cid_bytes(0x55, &wire::sha256(block));
-        let answer = self.call("POST", format!("/block/{}", wire::cid_text(&cid)), block.to_vec(), String::new()).await?;
+        let answer = self
+            .call(
+                "POST",
+                format!("/block/{}", wire::cid_text(&cid)),
+                block.to_vec(),
+                String::new(),
+            )
+            .await?;
         if answer.status != 200 && answer.status != 201 {
             return Err(fault(&self.domain, "storing a block", &answer));
         }
@@ -166,12 +231,25 @@ impl<T: Transport> Store<T> {
 
     /// A block, whole, checked to be the bytes its id names.
     pub async fn get(&self, cid: &[u8]) -> Result<Vec<u8>> {
-        let answer = self.call("GET", format!("/block/{}", wire::cid_text(cid)), Vec::new(), String::new()).await?;
+        let answer = self
+            .call(
+                "GET",
+                format!("/block/{}", wire::cid_text(cid)),
+                Vec::new(),
+                String::new(),
+            )
+            .await?;
         if answer.status != 200 {
             return Err(fault(&self.domain, "reading a block", &answer));
         }
         if wire::cid_bytes(0x55, &wire::sha256(&answer.body)) != cid {
-            return Err(Error::of(kind::NOT_VERIFIED, format!("{} answered bytes that are not the block asked for", self.domain)));
+            return Err(Error::of(
+                kind::NOT_VERIFIED,
+                format!(
+                    "{} answered bytes that are not the block asked for",
+                    self.domain
+                ),
+            ));
         }
         Ok(answer.body)
     }
@@ -180,7 +258,14 @@ impl<T: Transport> Store<T> {
     /// checked against the id (a part cannot be): the app's seal is what
     /// tells, where the app seals parts on their own.
     pub async fn get_range(&self, cid: &[u8], first: u64, last: u64) -> Result<(Vec<u8>, u64)> {
-        let answer = self.call("GET", format!("/block/{}", wire::cid_text(cid)), Vec::new(), format!("bytes={first}-{last}")).await?;
+        let answer = self
+            .call(
+                "GET",
+                format!("/block/{}", wire::cid_text(cid)),
+                Vec::new(),
+                format!("bytes={first}-{last}"),
+            )
+            .await?;
         if answer.status != 206 && answer.status != 200 {
             return Err(fault(&self.domain, "reading part of a block", &answer));
         }
@@ -220,7 +305,9 @@ impl<T: Transport> Store<T> {
         while !self.garbage.is_empty() {
             let batch: Vec<Vec<u8>> = self.garbage.iter().take(wire::LIST_PAGE).cloned().collect();
             let order = sign_drop(self.domain.clone(), self.last.sequence, batch.clone()).await?;
-            let answer = self.call("POST", "/drop".into(), order, String::new()).await?;
+            let answer = self
+                .call("POST", "/drop".into(), order, String::new())
+                .await?;
             if answer.status == 409 {
                 self.read = false;
                 return Ok(gone);
@@ -236,7 +323,9 @@ impl<T: Transport> Store<T> {
 
     /// The root the host holds now, both signatures checked.
     pub async fn root(&mut self) -> Result<RootNow> {
-        let answer = self.call("GET", "/root".into(), Vec::new(), String::new()).await?;
+        let answer = self
+            .call("GET", "/root".into(), Vec::new(), String::new())
+            .await?;
         self.last = match answer.status {
             404 => {
                 // "No root here" is believed only where this device never saw one (the plugin's own table).
@@ -252,9 +341,19 @@ impl<T: Transport> Store<T> {
                     return Err(Error::of(kind::WENT_BACK, seen.why));
                 }
                 if seen.state != state::OK {
-                    return Err(Error::of(kind::NOT_VERIFIED, format!("{} answered a root that does not check: {}", self.domain, seen.why)));
+                    return Err(Error::of(
+                        kind::NOT_VERIFIED,
+                        format!(
+                            "{} answered a root that does not check: {}",
+                            self.domain, seen.why
+                        ),
+                    ));
                 }
-                RootNow { root: seen.root, sequence: seen.sequence, ack: answer.body }
+                RootNow {
+                    root: seen.root,
+                    sequence: seen.sequence,
+                    ack: answer.body,
+                }
             }
             _ => return Err(fault(&self.domain, "reading the root", &answer)),
         };
@@ -275,7 +374,15 @@ impl<T: Transport> Store<T> {
         if !self.read {
             self.root().await?;
         }
-        let update = match host_root(self.domain.clone(), self.last.ack.clone(), root.to_vec(), bytes, files).await {
+        let update = match host_root(
+            self.domain.clone(),
+            self.last.ack.clone(),
+            root.to_vec(),
+            bytes,
+            files,
+        )
+        .await
+        {
             Ok(update) => update,
             // (This device has seen a later root than this store read: as if the host had refused it.)
             Err(error) if word(&error) == state::STALE => {
@@ -284,7 +391,9 @@ impl<T: Transport> Store<T> {
             }
             Err(error) => return Err(error),
         };
-        let answer = self.call("POST", "/root".into(), update.clone(), String::new()).await?;
+        let answer = self
+            .call("POST", "/root".into(), update.clone(), String::new())
+            .await?;
         if answer.status == 409 {
             self.read = false;
             return Ok(Moved::Stale);
@@ -294,21 +403,36 @@ impl<T: Transport> Store<T> {
         }
         let seen = host_seen(self.domain.clone(), update, answer.body.clone()).await?;
         if seen.state != state::OK {
-            return Err(Error::of(kind::NOT_VERIFIED, format!("{} did not confirm the root: {}", self.domain, seen.why)));
+            return Err(Error::of(
+                kind::NOT_VERIFIED,
+                format!("{} did not confirm the root: {}", self.domain, seen.why),
+            ));
         }
-        self.last = RootNow { root: seen.root, sequence: seen.sequence, ack: answer.body };
+        self.last = RootNow {
+            root: seen.root,
+            sequence: seen.sequence,
+            ack: answer.body,
+        };
         Ok(Moved::Taken(self.last.clone()))
     }
 
     /// What is used and what may be: asked BEFORE a write.
     pub async fn room(&self) -> Result<Room> {
-        let answer = self.call("GET", "/stats".into(), Vec::new(), String::new()).await?;
+        let answer = self
+            .call("GET", "/stats".into(), Vec::new(), String::new())
+            .await?;
         if answer.status != 200 {
             return Err(fault(&self.domain, "reading the numbers", &answer));
         }
-        let s: wire::Stats = psio::from_pssz(&answer.body).map_err(|_| Error::new("the node's numbers are not numbers"))?;
+        let s: wire::Stats = psio::from_pssz(&answer.body)
+            .map_err(|_| Error::new("the node's numbers are not numbers"))?;
         let may = s.balance.unwrap_or(0).saturating_add(s.grace);
-        Ok(Room { used: s.bytes, quota: s.quota, left: may.saturating_sub(s.owed), unlimited: s.unlimited })
+        Ok(Room {
+            used: s.bytes,
+            quota: s.quota,
+            left: may.saturating_sub(s.owed),
+            unlimited: s.unlimited,
+        })
     }
 }
 
@@ -359,7 +483,18 @@ impl<T: Transport, S: Seal> Logs<T, S> {
     pub fn new(store: Store<T>, seal: S, device: &str, close_at: usize) -> Self {
         let mut store = store;
         store.drop_at = DROP_AT;
-        Logs { store, seal, device: device.to_string(), close_at, manifest: Manifest { version: logs::VERSION, ..Manifest::default() }, open: Vec::new(), opened: false }
+        Logs {
+            store,
+            seal,
+            device: device.to_string(),
+            close_at,
+            manifest: Manifest {
+                version: logs::VERSION,
+                ..Manifest::default()
+            },
+            open: Vec::new(),
+            opened: false,
+        }
     }
 
     /// READS THE ROOT AND ITS MANIFEST, against what this device has seen
@@ -368,15 +503,32 @@ impl<T: Transport, S: Seal> Logs<T, S> {
     pub async fn refresh(&mut self, memory: &mut Memory) -> Result<RootNow> {
         let now = self.store.root().await?;
         let manifest = if now.root.is_empty() {
-            Manifest { version: logs::VERSION, ..Manifest::default() }
+            Manifest {
+                version: logs::VERSION,
+                ..Manifest::default()
+            }
         } else {
-            let plain = self.seal.open(&logs::manifest_place(now.sequence), &self.store.get(&now.root).await?)?;
-            psio::from_pssz::<Manifest>(&plain).ok().filter(|m| m.version == logs::VERSION).ok_or_else(|| Error::of(kind::NOT_VERIFIED, "the top block is not this app's manifest"))?
+            let plain = self.seal.open(
+                &logs::manifest_place(now.sequence),
+                &self.store.get(&now.root).await?,
+            )?;
+            psio::from_pssz::<Manifest>(&plain)
+                .ok()
+                .filter(|m| m.version == logs::VERSION)
+                .ok_or_else(|| {
+                    Error::of(
+                        kind::NOT_VERIFIED,
+                        "the top block is not this app's manifest",
+                    )
+                })?
         };
-        logs::remember(memory, now.sequence, &manifest).map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
+        logs::remember(memory, now.sequence, &manifest)
+            .map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
         // What waits to be dropped is looked at again against THIS root: whatever it names stays.
         let named = logs::named(&manifest);
-        self.store.garbage.retain(|cid| !named.contains(cid) && *cid != now.root);
+        self.store
+            .garbage
+            .retain(|cid| !named.contains(cid) && *cid != now.root);
         self.manifest = manifest;
         Ok(now)
     }
@@ -392,30 +544,54 @@ impl<T: Transport, S: Seal> Logs<T, S> {
     }
 
     fn mine(&self) -> Log {
-        self.manifest.logs.iter().find(|l| l.device == self.device).cloned().unwrap_or(Log { device: self.device.clone(), ..Log::default() })
+        self.manifest
+            .logs
+            .iter()
+            .find(|l| l.device == self.device)
+            .cloned()
+            .unwrap_or(Log {
+                device: self.device.clone(),
+                ..Log::default()
+            })
     }
 
     /// The records of one segment of a log: `index` among its closed
     /// segments, or `closed.len()` for the open one.
     pub async fn segment(&self, device: &str, index: usize) -> Result<Vec<Vec<u8>>> {
-        let Some(log) = self.manifest.logs.iter().find(|l| l.device == device) else { return Ok(Vec::new()) };
+        let Some(log) = self.manifest.logs.iter().find(|l| l.device == device) else {
+            return Ok(Vec::new());
+        };
         let (id, count) = match log.closed.get(index) {
             Some(segment) => (segment.id.clone(), segment.records),
-            None if index == log.closed.len() && !log.open.is_empty() => (log.open.clone(), log.open_records),
+            None if index == log.closed.len() && !log.open.is_empty() => {
+                (log.open.clone(), log.open_records)
+            }
             None => return Ok(Vec::new()),
         };
-        let plain = self.seal.open(&logs::segment_place(device, index), &self.store.get(&id).await?)?;
-        logs::unframe(&plain, count).ok_or_else(|| Error::of(kind::NOT_VERIFIED, "a segment that is not its records"))
+        let plain = self.seal.open(
+            &logs::segment_place(device, index),
+            &self.store.get(&id).await?,
+        )?;
+        logs::unframe(&plain, count)
+            .ok_or_else(|| Error::of(kind::NOT_VERIFIED, "a segment that is not its records"))
     }
 
     /// A log's records from record number `from` on, NEWEST SEGMENT FIRST
     /// (each segment's records in their order): `(first record's number,
     /// records)` for each segment that holds any.
     pub async fn since(&self, device: &str, from: u64) -> Result<Vec<(u64, Vec<Vec<u8>>)>> {
-        let Some(log) = self.manifest.logs.iter().find(|l| l.device == device) else { return Ok(Vec::new()) };
+        let Some(log) = self.manifest.logs.iter().find(|l| l.device == device) else {
+            return Ok(Vec::new());
+        };
         let mut starts = Vec::new();
         let mut at = 0u64;
-        for (index, count) in log.closed.iter().map(|s| s.records).chain((!log.open.is_empty()).then_some(log.open_records)).enumerate() {
+        for (index, count) in log
+            .closed
+            .iter()
+            .map(|s| s.records)
+            .chain((!log.open.is_empty()).then_some(log.open_records))
+            .enumerate()
+        {
             if at + count as u64 > from {
                 starts.push((index, at));
             }
@@ -425,7 +601,10 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         for (index, start) in starts.into_iter().rev() {
             let records = self.segment(device, index).await?;
             let skip = from.saturating_sub(start) as usize;
-            out.push((start + skip as u64, records.into_iter().skip(skip).collect()));
+            out.push((
+                start + skip as u64,
+                records.into_iter().skip(skip).collect(),
+            ));
         }
         Ok(out)
     }
@@ -437,7 +616,13 @@ impl<T: Transport, S: Seal> Logs<T, S> {
     /// asked again. Then what nothing names any more is deleted.
     /// `extra`: the app's new extra entry and the blocks it names (stored
     /// by the app already), or None to leave it.
-    pub async fn append(&mut self, records: Vec<Vec<u8>>, extra: Extra, memory: &mut Memory, holds: impl Fn(&[u8], &[u8]) -> bool) -> Result<Appended> {
+    pub async fn append(
+        &mut self,
+        records: Vec<Vec<u8>>,
+        extra: Extra,
+        memory: &mut Memory,
+        holds: impl Fn(&[u8], &[u8]) -> bool,
+    ) -> Result<Appended> {
         let had = self.opened.then_some(self.open.len());
         let out = self.append_once(records, extra, memory, holds).await;
         if out.is_err() {
@@ -451,13 +636,23 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         out
     }
 
-    async fn append_once(&mut self, records: Vec<Vec<u8>>, extra: Extra, memory: &mut Memory, holds: impl Fn(&[u8], &[u8]) -> bool) -> Result<Appended> {
+    async fn append_once(
+        &mut self,
+        records: Vec<Vec<u8>>,
+        extra: Extra,
+        memory: &mut Memory,
+        holds: impl Fn(&[u8], &[u8]) -> bool,
+    ) -> Result<Appended> {
         if !self.store.read {
             self.refresh(memory).await?;
         }
         let mut log = self.mine();
         if !self.opened {
-            self.open = if log.open.is_empty() { Vec::new() } else { self.segment(&self.device.clone(), log.closed.len()).await? };
+            self.open = if log.open.is_empty() {
+                Vec::new()
+            } else {
+                self.segment(&self.device.clone(), log.closed.len()).await?
+            };
             self.opened = true;
         }
         let was_open = log.open.clone();
@@ -465,9 +660,22 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         let index = log.closed.len();
         let run = logs::frame(&self.open);
         let closes = run.len() >= self.close_at;
-        let id = if self.open.is_empty() { Vec::new() } else { self.store.put(&self.seal.seal(&logs::segment_place(&self.device, index), &run)?).await? };
+        let id = if self.open.is_empty() {
+            Vec::new()
+        } else {
+            self.store
+                .put(
+                    &self
+                        .seal
+                        .seal(&logs::segment_place(&self.device, index), &run)?,
+                )
+                .await?
+        };
         if closes {
-            log.closed.push(Segment { id, records: self.open.len() as u32 });
+            log.closed.push(Segment {
+                id,
+                records: self.open.len() as u32,
+            });
             log.open = Vec::new();
             log.open_records = 0;
         } else {
@@ -484,13 +692,30 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         let before = self.manifest.clone();
         let mut old_top = self.store.last.root.clone();
         for _ in 0..TRIES {
-            let united = logs::unite(&mine, &self.manifest, &self.device, &holds).map_err(|d| Error::of(kind::WENT_BACK, format!("the log of {} is not the one this device read", d.0)))?;
+            let united = logs::unite(&mine, &self.manifest, &self.device, &holds).map_err(|d| {
+                Error::of(
+                    kind::WENT_BACK,
+                    format!("the log of {} is not the one this device read", d.0),
+                )
+            })?;
             let sequence = self.store.last.sequence + 1;
-            let top = self.store.put(&self.seal.seal(&logs::manifest_place(sequence), &psio::to_pssz(&united))?).await?;
+            let top = self
+                .store
+                .put(
+                    &self
+                        .seal
+                        .seal(&logs::manifest_place(sequence), &psio::to_pssz(&united))?,
+                )
+                .await?;
             let bytes = 0;
-            match self.store.move_root(&top, bytes, united.logs.len() as u32).await? {
+            match self
+                .store
+                .move_root(&top, bytes, united.logs.len() as u32)
+                .await?
+            {
                 Moved::Taken(now) => {
-                    logs::remember(memory, now.sequence, &united).map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
+                    logs::remember(memory, now.sequence, &united)
+                        .map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
                     // What nothing names any more: the open segment's earlier copy, the earlier top block, a replaced extra.
                     let mut gone = logs::dropped(&before, &united);
                     gone.extend(logs::dropped(&self.manifest, &united));
@@ -508,12 +733,21 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                     if closes {
                         let _ = self.store.flush().await;
                     }
-                    let records = united.logs.iter().find(|l| l.device == self.device).map_or(0, Log::records);
+                    let records = united
+                        .logs
+                        .iter()
+                        .find(|l| l.device == self.device)
+                        .map_or(0, Log::records);
                     self.manifest = united;
                     if closes {
                         self.open.clear();
                     }
-                    return Ok(Appended { sequence: now.sequence, ack: now.ack, records, closed: closes });
+                    return Ok(Appended {
+                        sequence: now.sequence,
+                        ack: now.ack,
+                        records,
+                        closed: closes,
+                    });
                 }
                 Moved::Stale => {
                     // Another device moved the root: its manifest is read and united with this change; this try's top block goes.
@@ -523,6 +757,9 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                 }
             }
         }
-        Err(Error::of(kind::BUSY, "other devices kept writing: try again"))
+        Err(Error::of(
+            kind::BUSY,
+            "other devices kept writing: try again",
+        ))
     }
 }

@@ -211,7 +211,6 @@ pub struct Statement {
 /// The most keys one `seal_keys` or `open_keys` handles.
 pub const MAX_KEYS: usize = 256;
 
-
 /// The interface, under the exporting app's own name: in the app's api
 /// crate, `xfiles_client_api::hosts_interface!("<app>.hosts");` makes
 /// `Api`, `ApiHandler`, `api_dispatch` and `api::Tag` there.

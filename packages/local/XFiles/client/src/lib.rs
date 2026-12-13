@@ -26,17 +26,17 @@ pub mod files;
 pub mod logs;
 pub mod store;
 
-pub use xfiles_client_api as api;
 pub use api::RootSeen;
 use api::{state, FileKey, Hello, HostFile, Opening, Seen, Statement, TreeRoot, MAX_KEYS};
-use psibase_client_plugin::table::Table;
 use hosts_client_api as registry;
 use key_roots_client_api::{self as roots, keys, NoKeys};
 use psibase_client_plugin::host::{self, DecapItem, SignItem};
+use psibase_client_plugin::table::Table;
 use psibase_client_plugin::{envelope, kind, rt, Remote};
 pub use psibase_client_plugin::{Error, Result};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+pub use xfiles_client_api as api;
 use xfiles_wire as wire;
 
 /// How long a statement the plugin signs opens a session for.
@@ -63,8 +63,13 @@ thread_local! {
 /// THE GATE FILES USES, and the one to use unless there is a reason: the
 /// app's own page, on a chain of calls its own page started.
 pub fn own_page() -> Result<()> {
-    if host::origin() != host::service() || !envelope::is_view(&host::sender()) || envelope::app_of(&host::sender()) != host::service() {
-        return Err(Error::new("own page only: files at a host are handled by the app's own page"));
+    if host::origin() != host::service()
+        || !envelope::is_view(&host::sender())
+        || envelope::app_of(&host::sender()) != host::service()
+    {
+        return Err(Error::new(
+            "own page only: files at a host are handled by the app's own page",
+        ));
     }
     Ok(())
 }
@@ -94,12 +99,21 @@ fn random() -> Result<[u8; 32]> {
 fn random() -> Result<[u8; 32]> {
     use std::io::Read;
     let mut out = [0u8; 32];
-    std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut out)).map_err(|_| Error::new("no randomness"))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut out))
+        .map_err(|_| Error::new("no randomness"))?;
     Ok(out)
 }
 
 fn domain_ok(domain: &str) -> Result<()> {
-    let label = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let label = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
     if domain.len() > 253 || domain.split('.').count() < 2 || !domain.split('.').all(label) {
         return Err(Error::new("not a domain a host can register"));
     }
@@ -112,32 +126,70 @@ fn chain() -> Result<[u8; 32]> {
 
 /// The signed-in account's keys in this app, or the typed reason there are none.
 async fn own_keys(user: &str) -> Result<core::result::Result<roots::AppKeys, NoKeys>> {
-    let mut entries = roots::api::Proxy(Remote::new(roots::SERVICE)).roots_of(vec![user.to_string()]).await?;
-    let entry = entries.pop().ok_or_else(|| Error::new("the key roots directory answered nothing"))?;
+    let mut entries = roots::api::Proxy(Remote::new(roots::SERVICE))
+        .roots_of(vec![user.to_string()])
+        .await?;
+    let entry = entries
+        .pop()
+        .ok_or_else(|| Error::new("the key roots directory answered nothing"))?;
     Ok(entry.keys(&host::service(), &chain()?))
 }
 
 fn vault_state(error: &Error) -> Option<&'static str> {
-    [kind::VAULT_LOCKED, kind::VAULT_APART, kind::OTHER_PASSKEY].into_iter().find(|k| error.kind() == *k)
+    [kind::VAULT_LOCKED, kind::VAULT_APART, kind::OTHER_PASSKEY]
+        .into_iter()
+        .find(|k| error.kind() == *k)
 }
 
 fn refused(why: impl Into<String>) -> Opening {
-    Opening { state: state::NOT_VERIFIED.into(), why: why.into(), ..Opening::default() }
+    Opening {
+        state: state::NOT_VERIFIED.into(),
+        why: why.into(),
+        ..Opening::default()
+    }
 }
 
 fn verified(user: &str, domain: &str) -> Result<Verified> {
-    STATE.with(|s| s.borrow().verified.get(&(user.to_string(), domain.to_string())).cloned()).ok_or_else(|| Error::new("this host has not been verified in this session: open it first"))
+    STATE
+        .with(|s| {
+            s.borrow()
+                .verified
+                .get(&(user.to_string(), domain.to_string()))
+                .cloned()
+        })
+        .ok_or_else(|| Error::new("this host has not been verified in this session: open it first"))
 }
 
 fn unseen(why: impl Into<String>) -> Seen {
-    Seen { state: state::NOT_VERIFIED.into(), why: why.into(), ..Seen::default() }
+    Seen {
+        state: state::NOT_VERIFIED.into(),
+        why: why.into(),
+        ..Seen::default()
+    }
 }
 
 /// A root the host answered, checked: this account's, in this app, at
 /// this host and domain, with both signatures.
-fn checked(ack: &[u8], user: &str, domain: &str, at: &Verified, mine: &roots::AppKeys) -> core::result::Result<wire::RootAck, String> {
-    let ack: wire::RootAck = psio::from_pssz(ack).map_err(|_| "the host's answer is not a root".to_string())?;
-    wire::check_stored_root(&ack, &at.host, domain, user, &host::service(), &mine.scope.chain_id, &mine.sig, &at.key).map_err(str::to_string)?;
+fn checked(
+    ack: &[u8],
+    user: &str,
+    domain: &str,
+    at: &Verified,
+    mine: &roots::AppKeys,
+) -> core::result::Result<wire::RootAck, String> {
+    let ack: wire::RootAck =
+        psio::from_pssz(ack).map_err(|_| "the host's answer is not a root".to_string())?;
+    wire::check_stored_root(
+        &ack,
+        &at.host,
+        domain,
+        user,
+        &host::service(),
+        &mine.scope.chain_id,
+        &mine.sig,
+        &at.key,
+    )
+    .map_err(str::to_string)?;
     Ok(ack)
 }
 
@@ -148,16 +200,21 @@ pub async fn host_hello(domain: String) -> Result<Hello> {
     let now = rt::now_ms();
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.asked.retain(|_, (_, at)| now.saturating_sub(*at) <= wire::NONCE_MS);
+        s.asked
+            .retain(|_, (_, at)| now.saturating_sub(*at) <= wire::NONCE_MS);
         s.asked.insert((user, domain.clone()), (nonce.clone(), now));
     });
-    Ok(Hello { body: psio::to_pssz(&wire::Challenge { nonce, domain }) })
+    Ok(Hello {
+        body: psio::to_pssz(&wire::Challenge { nonce, domain }),
+    })
 }
 
 pub async fn host_listed(domain: String) -> Result<Vec<String>> {
     user()?;
     domain_ok(&domain)?;
-    registry::api::Proxy(Remote::new(registry::SERVICE)).claimants(domain).await
+    registry::api::Proxy(Remote::new(registry::SERVICE))
+        .claimants(domain)
+        .await
 }
 
 pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
@@ -166,21 +223,29 @@ pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
     let now = rt::now_ms();
     // The nonce is taken whatever follows: an answer is tried once.
     let asked = STATE.with(|s| s.borrow_mut().asked.remove(&(user.clone(), domain.clone())));
-    let Some((nonce, at)) = asked.filter(|(_, at)| now.saturating_sub(*at) <= wire::NONCE_MS) else {
+    let Some((nonce, at)) = asked.filter(|(_, at)| now.saturating_sub(*at) <= wire::NONCE_MS)
+    else {
         return Ok(refused("no question is open for this domain: ask again"));
     };
     let _ = at;
-    let Ok(answer) = psio::from_pssz::<wire::ChallengeAnswer>(&answer) else { return Ok(refused("the node's answer is not one")) };
+    let Ok(answer) = psio::from_pssz::<wire::ChallengeAnswer>(&answer) else {
+        return Ok(refused("the node's answer is not one"));
+    };
     // WHO THE CHAIN SAYS THIS IS: the row of the account the node names, read through the person's own node.
     let claimed = answer.signed.account.clone();
     if roots::number_of(&claimed).is_none() {
         return Ok(refused("the node names no account"));
     }
-    let Some(row) = registry::api::Proxy(Remote::new(registry::SERVICE)).host(claimed.clone()).await? else {
+    let Some(row) = registry::api::Proxy(Remote::new(registry::SERVICE))
+        .host(claimed.clone())
+        .await?
+    else {
         return Ok(refused(format!("{claimed} is not a registered host")));
     };
     if row.account != claimed || !row.domains.iter().any(|d| *d == domain) {
-        return Ok(refused(format!("the Hosts registry does not list {domain} for {claimed}")));
+        return Ok(refused(format!(
+            "the Hosts registry does not list {domain} for {claimed}"
+        )));
     }
     if let Err(why) = wire::check_challenge(&answer, &claimed, &domain, &row.key, &nonce, now) {
         return Ok(refused(why));
@@ -188,47 +253,105 @@ pub async fn host_open(domain: String, answer: Vec<u8>) -> Result<Opening> {
     // Verified. Only now is anything of the person's signed for it.
     let mine = match own_keys(&user).await? {
         Ok(mine) => mine,
-        Err(NoKeys::NoRoots) => return Ok(Opening { state: state::NO_ROOTS.into(), why: "this account has published no key roots".into(), host: claimed, ..Opening::default() }),
+        Err(NoKeys::NoRoots) => {
+            return Ok(Opening {
+                state: state::NO_ROOTS.into(),
+                why: "this account has published no key roots".into(),
+                host: claimed,
+                ..Opening::default()
+            })
+        }
         Err(no) => return Err(Error::new(format!("{no}"))),
     };
-    let session = wire::Session { host: claimed.clone(), domain: domain.clone(), account: user.clone(), app: host::service(), expires_ms: now + SESSION_MS, host_nonce: answer.signed.host_nonce.clone() };
-    let item = SignItem { digest: wire::session_digest(&session).to_vec(), context: wire::context::SESSION.to_vec() };
+    let session = wire::Session {
+        host: claimed.clone(),
+        domain: domain.clone(),
+        account: user.clone(),
+        app: host::service(),
+        expires_ms: now + SESSION_MS,
+        host_nonce: answer.signed.host_nonce.clone(),
+    };
+    let item = SignItem {
+        digest: wire::session_digest(&session).to_vec(),
+        context: wire::context::SESSION.to_vec(),
+    };
     let signature = match host::app_sign(mine.sig.to_vec(), vec![item]).await {
         Ok(mut signatures) if signatures.len() == 1 => signatures.remove(0),
         Ok(_) => return Err(Error::new("the vault answered something else")),
         Err(error) => match vault_state(&error) {
-            Some(kind) => return Ok(Opening { state: state::NO_VAULT.into(), why: kind.into(), host: claimed, ..Opening::default() }),
+            Some(kind) => {
+                return Ok(Opening {
+                    state: state::NO_VAULT.into(),
+                    why: kind.into(),
+                    host: claimed,
+                    ..Opening::default()
+                })
+            }
             None => return Err(error),
         },
     };
-    STATE.with(|s| s.borrow_mut().verified.insert((user, domain), Verified { host: claimed.clone(), key: row.key.clone() }));
-    Ok(Opening { state: state::OK.into(), why: String::new(), host: claimed, expires_ms: session.expires_ms, body: psio::to_pssz(&wire::SessionRequest { session, signature }) })
+    STATE.with(|s| {
+        s.borrow_mut().verified.insert(
+            (user, domain),
+            Verified {
+                host: claimed.clone(),
+                key: row.key.clone(),
+            },
+        )
+    });
+    Ok(Opening {
+        state: state::OK.into(),
+        why: String::new(),
+        host: claimed,
+        expires_ms: session.expires_ms,
+        body: psio::to_pssz(&wire::SessionRequest { session, signature }),
+    })
 }
 
 /// The last root sequence this device saw this host hold for the account.
 pub async fn remembered(user: &str, domain: &str) -> Result<u64> {
-    Ok(Table::<RootSeen>::new().get(&(user.to_string(), domain.to_string())).await?.map_or(0, |row| row.sequence))
+    Ok(Table::<RootSeen>::new()
+        .get(&(user.to_string(), domain.to_string()))
+        .await?
+        .map_or(0, |row| row.sequence))
 }
 
 fn stale(domain: &str) -> Error {
-    Error::of(state::STALE, format!("this device has seen a later root from {domain} than the one given: read it again"))
+    Error::of(
+        state::STALE,
+        format!(
+            "this device has seen a later root from {domain} than the one given: read it again"
+        ),
+    )
 }
 
 fn went_back(domain: &str, seen: u64, now: u64) -> Error {
-    let says = if now == 0 { "says you keep nothing there".to_string() } else { format!("answers update {now}") };
+    let says = if now == 0 {
+        "says you keep nothing there".to_string()
+    } else {
+        format!("answers update {now}")
+    };
     Error::of(state::WENT_BACK, format!("{domain} {says}, and this device has seen update {seen} from it: the host went back, and nothing is signed on top of that"))
 }
 
 /// IN-PLUGIN (an app's own plugin code; no page reaches it): a signed
 /// update of the root to `root`, whatever block that is. A page gets a
 /// root signed only through `page::tree_root`.
-pub async fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64, files: u32) -> Result<Vec<u8>> {
+pub async fn host_root(
+    domain: String,
+    last: Vec<u8>,
+    root: Vec<u8>,
+    bytes: u64,
+    files: u32,
+) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
     if !root.is_empty() && wire::cid_parts(&root).is_none() {
         return Err(Error::new("the root is not a content id"));
     }
-    let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+    let mine = own_keys(&user)
+        .await?
+        .map_err(|no| Error::new(format!("{no}")))?;
     let before = remembered(&user, &domain).await?;
     let (sequence, previous) = if last.is_empty() {
         // NEVER A SECOND "FIRST" ROOT, and never a second update N: what the caller holds must be the latest this
@@ -243,27 +366,60 @@ pub async fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64,
         if last.root.sequence < before {
             return Err(stale(&domain));
         }
-        (last.root.sequence + 1, wire::root_digest(&last.root).to_vec())
+        (
+            last.root.sequence + 1,
+            wire::root_digest(&last.root).to_vec(),
+        )
     };
-    let record = wire::Root { account: user, app: host::service(), host: at.host, domain, root, sequence, bytes, files, time_ms: rt::now_ms(), previous };
-    let item = SignItem { digest: wire::root_digest(&record).to_vec(), context: wire::context::ROOT.to_vec() };
+    let record = wire::Root {
+        account: user,
+        app: host::service(),
+        host: at.host,
+        domain,
+        root,
+        sequence,
+        bytes,
+        files,
+        time_ms: rt::now_ms(),
+        previous,
+    };
+    let item = SignItem {
+        digest: wire::root_digest(&record).to_vec(),
+        context: wire::context::ROOT.to_vec(),
+    };
     let mut signatures = host::app_sign(mine.sig.to_vec(), vec![item]).await?;
     if signatures.len() != 1 {
         return Err(Error::new("the vault answered something else"));
     }
-    Ok(psio::to_pssz(&wire::RootUpdate { root: record, signature: signatures.remove(0) }))
+    Ok(psio::to_pssz(&wire::RootUpdate {
+        root: record,
+        signature: signatures.remove(0),
+    }))
 }
 
 pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Seen> {
     let user = user()?;
     let at = verified(&user, &domain)?;
     let before = remembered(&user, &domain).await?;
-    let back = |now: u64| Seen { state: state::WENT_BACK.into(), why: went_back(&domain, before, now).to_string(), ..Seen::default() };
+    let back = |now: u64| Seen {
+        state: state::WENT_BACK.into(),
+        why: went_back(&domain, before, now).to_string(),
+        ..Seen::default()
+    };
     if ack.is_empty() && sent.is_empty() {
         // "You have no root here": so only where this device never saw one.
-        return Ok(if before > 0 { back(0) } else { Seen { state: state::OK.into(), ..Seen::default() } });
+        return Ok(if before > 0 {
+            back(0)
+        } else {
+            Seen {
+                state: state::OK.into(),
+                ..Seen::default()
+            }
+        });
     }
-    let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+    let mine = own_keys(&user)
+        .await?
+        .map_err(|no| Error::new(format!("{no}")))?;
     let ack = match checked(&ack, &user, &domain, &at, &mine) {
         Ok(ack) => ack,
         Err(why) => return Ok(unseen(why)),
@@ -272,16 +428,34 @@ pub async fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Result<Se
         return Ok(back(ack.root.sequence));
     }
     if !sent.is_empty() {
-        let Ok(sent) = psio::from_pssz::<wire::RootUpdate>(&sent) else { return Ok(unseen("not the update that was sent")) };
+        let Ok(sent) = psio::from_pssz::<wire::RootUpdate>(&sent) else {
+            return Ok(unseen("not the update that was sent"));
+        };
         if let Err(why) = wire::check_ack(&ack, &sent, &at.key) {
             return Ok(unseen(why));
         }
     }
     let r = ack.root;
     if r.sequence > before {
-        Table::<RootSeen>::new().put(&RootSeen { user, domain, sequence: r.sequence }).await?;
+        Table::<RootSeen>::new()
+            .put(&RootSeen {
+                user,
+                domain,
+                sequence: r.sequence,
+            })
+            .await?;
     }
-    Ok(Seen { state: state::OK.into(), why: String::new(), root: r.root, sequence: r.sequence, bytes: r.bytes, files: r.files, time_ms: r.time_ms, host_time_ms: ack.host_time_ms, host_bytes: ack.host_bytes })
+    Ok(Seen {
+        state: state::OK.into(),
+        why: String::new(),
+        root: r.root,
+        sequence: r.sequence,
+        bytes: r.bytes,
+        files: r.files,
+        time_ms: r.time_ms,
+        host_time_ms: ack.host_time_ms,
+        host_bytes: ack.host_bytes,
+    })
 }
 
 pub async fn seal_keys(count: u32) -> Result<Option<Vec<FileKey>>> {
@@ -297,8 +471,13 @@ pub async fn seal_keys(count: u32) -> Result<Option<Vec<FileKey>>> {
     let mut out = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let key = random()?;
-        let sealed = mine.seal(wire::context::FILE_KEY, &key, &random()?).map_err(|no| Error::new(format!("{no}")))?;
-        out.push(FileKey { key: key.to_vec(), sealed });
+        let sealed = mine
+            .seal(wire::context::FILE_KEY, &key, &random()?)
+            .map_err(|no| Error::new(format!("{no}")))?;
+        out.push(FileKey {
+            key: key.to_vec(),
+            sealed,
+        });
     }
     Ok(Some(out))
 }
@@ -313,8 +492,13 @@ pub async fn seal_key(key: [u8; 32]) -> Result<Option<FileKey>> {
         Err(NoKeys::NoRoots) => return Ok(None),
         Err(no) => return Err(Error::new(format!("{no}"))),
     };
-    let sealed = mine.seal(wire::context::FILE_KEY, &key, &random()?).map_err(|no| Error::new(format!("{no}")))?;
-    Ok(Some(FileKey { key: key.to_vec(), sealed }))
+    let sealed = mine
+        .seal(wire::context::FILE_KEY, &key, &random()?)
+        .map_err(|no| Error::new(format!("{no}")))?;
+    Ok(Some(FileKey {
+        key: key.to_vec(),
+        sealed,
+    }))
 }
 
 pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
@@ -322,15 +506,34 @@ pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
     if sealed.is_empty() || sealed.len() > MAX_KEYS {
         return Err(Error::new(format!("1 to {MAX_KEYS} boxes at a time")));
     }
-    let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+    let mine = own_keys(&user)
+        .await?
+        .map_err(|no| Error::new(format!("{no}")))?;
     // What is not a box is left out of what the vault is asked, and answered empty.
-    let boxes: Vec<Option<([u8; 33], &[u8])>> = sealed.iter().map(|s| keys::split_sealed(s).ok()).collect();
-    let items: Vec<DecapItem> = boxes.iter().flatten().map(|(eph, _)| DecapItem { eph: eph.to_vec(), context: wire::context::FILE_KEY.to_vec() }).collect();
-    let mut secrets = if items.is_empty() { Vec::new() } else { host::app_decap(mine.enc.to_vec(), items).await? }.into_iter();
+    let boxes: Vec<Option<([u8; 33], &[u8])>> =
+        sealed.iter().map(|s| keys::split_sealed(s).ok()).collect();
+    let items: Vec<DecapItem> = boxes
+        .iter()
+        .flatten()
+        .map(|(eph, _)| DecapItem {
+            eph: eph.to_vec(),
+            context: wire::context::FILE_KEY.to_vec(),
+        })
+        .collect();
+    let mut secrets = if items.is_empty() {
+        Vec::new()
+    } else {
+        host::app_decap(mine.enc.to_vec(), items).await?
+    }
+    .into_iter();
     Ok(boxes
         .iter()
         .map(|b| match b {
-            Some((_, boxed)) => secrets.next().and_then(|secret| roots::open_box(&secret, wire::context::FILE_KEY, boxed)).filter(|key| key.len() == 32).unwrap_or_default(),
+            Some((_, boxed)) => secrets
+                .next()
+                .and_then(|secret| roots::open_box(&secret, wire::context::FILE_KEY, boxed))
+                .filter(|key| key.len() == 32)
+                .unwrap_or_default(),
             None => Vec::new(),
         })
         .collect())
@@ -338,9 +541,22 @@ pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
 
 pub async fn tree_seal(files: Vec<HostFile>) -> Result<Option<Vec<u8>>> {
     let user = user()?;
-    let mut files: Vec<wire::TreeFile> = files.into_iter().map(|f| wire::TreeFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect();
+    let mut files: Vec<wire::TreeFile> = files
+        .into_iter()
+        .map(|f| wire::TreeFile {
+            path: f.path,
+            size: f.size,
+            cid: f.cid,
+            sealed_key: f.sealed_key,
+            parts: f.parts,
+            time_ms: f.time_ms,
+        })
+        .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    let tree = wire::Tree { version: wire::VERSION, files };
+    let tree = wire::Tree {
+        version: wire::VERSION,
+        files,
+    };
     if let Some(fault) = wire::tree_fault(&tree) {
         return Err(Error::new(fault));
     }
@@ -349,29 +565,72 @@ pub async fn tree_seal(files: Vec<HostFile>) -> Result<Option<Vec<u8>>> {
         Err(NoKeys::NoRoots) => return Ok(None),
         Err(no) => return Err(Error::new(format!("{no}"))),
     };
-    let sealed = mine.seal(wire::context::TREE, &psio::to_pssz(&tree), &random()?).map_err(|no| Error::new(format!("{no}")))?;
+    let sealed = mine
+        .seal(wire::context::TREE, &psio::to_pssz(&tree), &random()?)
+        .map_err(|no| Error::new(format!("{no}")))?;
     if sealed.len() > wire::MAX_BLOCK {
-        return Err(Error::new("too many files for one host in this version: the list of them is over 1 MiB"));
+        return Err(Error::new(
+            "too many files for one host in this version: the list of them is over 1 MiB",
+        ));
     }
     Ok(Some(sealed))
 }
 
 pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
     let user = user()?;
-    let Ok((eph, boxed)) = keys::split_sealed(&block) else { return Ok(None) };
-    let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
-    let mut secrets = host::app_decap(mine.enc.to_vec(), vec![DecapItem { eph: eph.to_vec(), context: wire::context::TREE.to_vec() }]).await?;
-    let Some(plain) = secrets.pop().and_then(|secret| roots::open_box(&secret, wire::context::TREE, boxed)) else { return Ok(None) };
-    let Ok(tree) = psio::from_pssz::<wire::Tree>(&plain) else { return Ok(None) };
+    let Ok((eph, boxed)) = keys::split_sealed(&block) else {
+        return Ok(None);
+    };
+    let mine = own_keys(&user)
+        .await?
+        .map_err(|no| Error::new(format!("{no}")))?;
+    let mut secrets = host::app_decap(
+        mine.enc.to_vec(),
+        vec![DecapItem {
+            eph: eph.to_vec(),
+            context: wire::context::TREE.to_vec(),
+        }],
+    )
+    .await?;
+    let Some(plain) = secrets
+        .pop()
+        .and_then(|secret| roots::open_box(&secret, wire::context::TREE, boxed))
+    else {
+        return Ok(None);
+    };
+    let Ok(tree) = psio::from_pssz::<wire::Tree>(&plain) else {
+        return Ok(None);
+    };
     if wire::tree_fault(&tree).is_some() {
         return Ok(None);
     }
-    Ok(Some(tree.files.into_iter().map(|f| HostFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect()))
+    Ok(Some(
+        tree.files
+            .into_iter()
+            .map(|f| HostFile {
+                path: f.path,
+                size: f.size,
+                cid: f.cid,
+                sealed_key: f.sealed_key,
+                parts: f.parts,
+                time_ms: f.time_ms,
+            })
+            .collect(),
+    ))
 }
 
 async fn sign_order(user: &str, label: &[u8], digest: [u8; 32]) -> Result<Vec<u8>> {
-    let mine = own_keys(user).await?.map_err(|no| Error::new(format!("{no}")))?;
-    let mut signatures = host::app_sign(mine.sig.to_vec(), vec![SignItem { digest: digest.to_vec(), context: label.to_vec() }]).await?;
+    let mine = own_keys(user)
+        .await?
+        .map_err(|no| Error::new(format!("{no}")))?;
+    let mut signatures = host::app_sign(
+        mine.sig.to_vec(),
+        vec![SignItem {
+            digest: digest.to_vec(),
+            context: label.to_vec(),
+        }],
+    )
+    .await?;
     if signatures.len() != 1 {
         return Err(Error::new("the vault answered something else"));
     }
@@ -395,7 +654,13 @@ fn later_than_the_last(now_ms: u64) -> u64 {
 /// IN-PLUGIN: the account's signed word for who may read these blocks
 /// (`SignedPermit` bytes). No question is asked here: the app's own
 /// plugin code decides. A page reaches only `page::permit_body`.
-pub async fn sign_permit(domain: String, sequence: u64, cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
+pub async fn sign_permit(
+    domain: String,
+    sequence: u64,
+    cids: Vec<Vec<u8>>,
+    read: u8,
+    readers: Vec<String>,
+) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
     if cids.len() > wire::LIST_PAGE {
@@ -405,15 +670,35 @@ pub async fn sign_permit(domain: String, sequence: u64, cids: Vec<Vec<u8>>, read
         return Err(Error::new("not a content id"));
     }
     if !wire::read::known(read) {
-        return Err(Error::new("who may read is 1 (anyone), 2 (anyone signed in) or 3 (a list)"));
+        return Err(Error::new(
+            "who may read is 1 (anyone), 2 (anyone signed in) or 3 (a list)",
+        ));
     }
-    if readers.len() > wire::read::MAX_READERS || (read != wire::read::LIST && !readers.is_empty()) {
-        return Err(Error::new("a list is at most 64 accounts, and only the list level has one"));
+    if readers.len() > wire::read::MAX_READERS || (read != wire::read::LIST && !readers.is_empty())
+    {
+        return Err(Error::new(
+            "a list is at most 64 accounts, and only the list level has one",
+        ));
     }
-    if readers.iter().any(|reader| roots::number_of(reader).is_none()) {
+    if readers
+        .iter()
+        .any(|reader| roots::number_of(reader).is_none())
+    {
         return Err(Error::new("not an account"));
     }
-    let order = wire::PermitOrder { account: user.clone(), app: host::service(), host: at.host, domain, sequence, time_ms: later_than_the_last(rt::now_ms()), permit: wire::Permit { cids, read, readers } };
+    let order = wire::PermitOrder {
+        account: user.clone(),
+        app: host::service(),
+        host: at.host,
+        domain,
+        sequence,
+        time_ms: later_than_the_last(rt::now_ms()),
+        permit: wire::Permit {
+            cids,
+            read,
+            readers,
+        },
+    };
     let signature = sign_order(&user, wire::context::PERMIT, wire::permit_digest(&order)).await?;
     Ok(psio::to_pssz(&wire::SignedPermit { order, signature }))
 }
@@ -430,7 +715,15 @@ pub async fn sign_drop(domain: String, sequence: u64, cids: Vec<Vec<u8>>) -> Res
     if cids.len() > wire::LIST_PAGE || cids.iter().any(|cid| wire::cid_parts(cid).is_none()) {
         return Err(Error::new("at most 1,000 content ids at a time"));
     }
-    let drop = wire::Drop { account: user.clone(), app: host::service(), host: at.host, domain, sequence, cids, time_ms: rt::now_ms() };
+    let drop = wire::Drop {
+        account: user.clone(),
+        app: host::service(),
+        host: at.host,
+        domain,
+        sequence,
+        cids,
+        time_ms: rt::now_ms(),
+    };
     let signature = sign_order(&user, wire::context::DROP, wire::drop_digest(&drop)).await?;
     Ok(psio::to_pssz(&wire::SignedDrop { drop, signature }))
 }
@@ -438,15 +731,25 @@ pub async fn sign_drop(domain: String, sequence: u64, cids: Vec<Vec<u8>>) -> Res
 /// The files that were kept and that `new` no longer keeps: a path of
 /// `old` whose content (its content id) no file of `new` has.
 pub fn lost<'a>(old: &'a [HostFile], new: &[HostFile]) -> Vec<&'a HostFile> {
-    old.iter().filter(|was| was.size > 0 && !new.iter().any(|is| is.cid == was.cid)).collect()
+    old.iter()
+        .filter(|was| was.size > 0 && !new.iter().any(|is| is.cid == was.cid))
+        .collect()
 }
 
 pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> {
     let user = user()?;
     let at = verified(&user, &domain)?;
-    let no = |why: &str| Statement { state: state::NOT_VERIFIED.into(), why: why.into(), ..Default::default() };
-    let Ok(signed) = psio::from_pssz::<wire::SignedStatement>(&body) else { return Ok(no("the host's answer is not a statement")) };
-    if let Err(why) = wire::check_statement(&signed, &at.host, &domain, &user, &host::service(), &at.key) {
+    let no = |why: &str| Statement {
+        state: state::NOT_VERIFIED.into(),
+        why: why.into(),
+        ..Default::default()
+    };
+    let Ok(signed) = psio::from_pssz::<wire::SignedStatement>(&body) else {
+        return Ok(no("the host's answer is not a statement"));
+    };
+    if let Err(why) =
+        wire::check_statement(&signed, &at.host, &domain, &user, &host::service(), &at.key)
+    {
         return Ok(no(why));
     }
     let s = signed.statement;
@@ -515,7 +818,14 @@ pub mod page {
 
     /// The person's answer to a question the client draws. Their "no" is a failure of kind `declined`.
     async fn press(title: String, text: String, yes: &str) -> Result<()> {
-        if host::ask(host::Question { title, text, choices: vec![yes.to_string(), "Cancel".to_string()] }).await? != 0 {
+        if host::ask(host::Question {
+            title,
+            text,
+            choices: vec![yes.to_string(), "Cancel".to_string()],
+        })
+        .await?
+            != 0
+        {
             return Err(Error::of(kind::DECLINED, "you did not approve it"));
         }
         Ok(())
@@ -545,7 +855,9 @@ pub mod page {
             }
             return Ok((0, Vec::new()));
         }
-        let mine = own_keys(&user).await?.map_err(|no| Error::new(format!("{no}")))?;
+        let mine = own_keys(&user)
+            .await?
+            .map_err(|no| Error::new(format!("{no}")))?;
         let ack = checked(last, &user, domain, &at, &mine).map_err(Error::new)?;
         if ack.root.sequence < before {
             return Err(stale(domain));
@@ -556,7 +868,9 @@ pub mod page {
         if wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(tree)) != ack.root.root {
             return Err(Error::new("this is not the list the root names"));
         }
-        let files = super::tree_open(tree.to_vec()).await?.ok_or_else(|| Error::new("the root names a list that is not this account's"))?;
+        let files = super::tree_open(tree.to_vec())
+            .await?
+            .ok_or_else(|| Error::new("the root names a list that is not this account's"))?;
         Ok((ack.root.sequence, files))
     }
 
@@ -592,14 +906,20 @@ pub mod page {
     pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
         own_page()?;
         if sealed.len() != 1 {
-            return Err(Error::new("one file's key at a time: the file being opened"));
+            return Err(Error::new(
+                "one file's key at a time: the file being opened",
+            ));
         }
         let user = user()?;
         let now = rt::now_ms();
         let over = OPENED.with(|o| {
             let mut o = o.borrow_mut();
             let mine = o.entry(user.clone()).or_default();
-            while mine.at.front().is_some_and(|at| now.saturating_sub(*at) > OPEN_WINDOW_MS) {
+            while mine
+                .at
+                .front()
+                .is_some_and(|at| now.saturating_sub(*at) > OPEN_WINDOW_MS)
+            {
                 mine.at.pop_front();
             }
             mine.at.len() >= OPEN_FREELY && now.saturating_sub(mine.allowed) > OPEN_WINDOW_MS
@@ -614,40 +934,97 @@ pub mod page {
         Ok(keys)
     }
 
-    pub async fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<HostFile>) -> Result<Option<TreeRoot>> {
+    pub async fn tree_root(
+        domain: String,
+        last: Vec<u8>,
+        tree: Vec<u8>,
+        files: Vec<HostFile>,
+    ) -> Result<Option<TreeRoot>> {
         own_page()?;
         let (_, old) = current(&domain, &last, &tree).await?;
         let gone = lost(&old, &files);
         if !gone.is_empty() {
-            let replaced = gone.iter().all(|was| files.iter().any(|is| is.path == was.path));
-            let (title, yes) = if replaced { (format!("Replace at {domain}?"), "Replace") } else { (format!("Delete from {domain}?"), "Delete") };
-            press(title, format!("{} will no longer be kept at {domain}: {}. This cannot be undone.", if gone.len() == 1 { "This file" } else { "These files" }, names(&gone)), yes).await?;
+            let replaced = gone
+                .iter()
+                .all(|was| files.iter().any(|is| is.path == was.path));
+            let (title, yes) = if replaced {
+                (format!("Replace at {domain}?"), "Replace")
+            } else {
+                (format!("Delete from {domain}?"), "Delete")
+            };
+            press(
+                title,
+                format!(
+                    "{} will no longer be kept at {domain}: {}. This cannot be undone.",
+                    if gone.len() == 1 {
+                        "This file"
+                    } else {
+                        "These files"
+                    },
+                    names(&gone)
+                ),
+                yes,
+            )
+            .await?;
         }
-        let Some(block) = super::tree_seal(files.clone()).await? else { return Ok(None) };
+        let Some(block) = super::tree_seal(files.clone()).await? else {
+            return Ok(None);
+        };
         let root = wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&block));
-        let update = super::host_root(domain, last, root, files.iter().map(|f| f.size).sum(), files.len() as u32).await?;
+        let update = super::host_root(
+            domain,
+            last,
+            root,
+            files.iter().map(|f| f.size).sum(),
+            files.len() as u32,
+        )
+        .await?;
         Ok(Some(TreeRoot { block, update }))
     }
 
-    pub async fn drop_body(domain: String, last: Vec<u8>, tree: Vec<u8>, cids: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    pub async fn drop_body(
+        domain: String,
+        last: Vec<u8>,
+        tree: Vec<u8>,
+        cids: Vec<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
         own_page()?;
         let (sequence, files) = current(&domain, &last, &tree).await?;
-        let named = |cid: &Vec<u8>| files.iter().any(|f| f.parts.contains(cid) || wire::cid_from_text(&f.cid).as_ref() == Some(cid));
+        let named = |cid: &Vec<u8>| {
+            files
+                .iter()
+                .any(|f| f.parts.contains(cid) || wire::cid_from_text(&f.cid).as_ref() == Some(cid))
+        };
         if cids.iter().any(named) {
-            return Err(Error::new("a block the list of files names is not dropped: the file is deleted first"));
+            return Err(Error::new(
+                "a block the list of files names is not dropped: the file is deleted first",
+            ));
         }
         // (The list's own block is the root's: the host would refuse to lose it, and the plugin does not sign it.)
-        if !tree.is_empty() && cids.contains(&wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&tree))) {
+        if !tree.is_empty()
+            && cids.contains(&wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(&tree)))
+        {
             return Err(Error::new("the list of files itself is not dropped"));
         }
         super::sign_drop(domain, sequence, cids).await
     }
 
-    pub async fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
+    pub async fn permit_body(
+        domain: String,
+        last: Vec<u8>,
+        tree: Vec<u8>,
+        path: String,
+        read: u8,
+        readers: Vec<String>,
+    ) -> Result<Vec<u8>> {
         own_page()?;
         let (sequence, files) = current(&domain, &last, &tree).await?;
-        let file = files.iter().find(|f| f.path == path).ok_or_else(|| Error::new(format!("{path} is not in your files at {domain}")))?;
-        let cid = wire::cid_from_text(&file.cid).ok_or_else(|| Error::new("the file's content id is not one"))?;
+        let file = files
+            .iter()
+            .find(|f| f.path == path)
+            .ok_or_else(|| Error::new(format!("{path} is not in your files at {domain}")))?;
+        let cid = wire::cid_from_text(&file.cid)
+            .ok_or_else(|| Error::new("the file's content id is not one"))?;
         if read == wire::read::PUBLIC {
             let at = verified(&user()?, &domain)?;
             press(format!("Make {path} public?"), format!("Anyone, with no sign-in, will be able to read {path} ({} bytes) from {} at {domain}. YOU PAY {} for every read by anybody, for as long as it stays public.", file.size, at.host, at.host), "Make public").await?;

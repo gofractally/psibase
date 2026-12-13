@@ -68,19 +68,34 @@ pub fn manifest_place(sequence: u64) -> Vec<u8> {
 }
 
 fn longer<'a>(a: &'a Log, b: &'a Log) -> Result<&'a Log, Diverged> {
-    let (short, long) = if a.closed.len() <= b.closed.len() { (a, b) } else { (b, a) };
+    let (short, long) = if a.closed.len() <= b.closed.len() {
+        (a, b)
+    } else {
+        (b, a)
+    };
     if long.closed[..short.closed.len()] != short.closed[..] {
         return Err(Diverged(a.device.clone()));
     }
     // The same closed segments: the one with more records in its open segment is the later.
-    Ok(if a.closed.len() == b.closed.len() && a.open_records >= b.open_records { a } else { long })
+    Ok(
+        if a.closed.len() == b.closed.len() && a.open_records >= b.open_records {
+            a
+        } else {
+            long
+        },
+    )
 }
 
 /// THE UNION of what this device is about to write (`mine`) and what the
 /// host holds (`theirs`). `me`: this device; its log is taken from `mine`
 /// (nobody else writes it). Every other log: the longer of the two. The
 /// extra entry: `holds(mine, theirs)` says whether mine does.
-pub fn unite(mine: &Manifest, theirs: &Manifest, me: &str, holds: impl Fn(&[u8], &[u8]) -> bool) -> Result<Manifest, Diverged> {
+pub fn unite(
+    mine: &Manifest,
+    theirs: &Manifest,
+    me: &str,
+    holds: impl Fn(&[u8], &[u8]) -> bool,
+) -> Result<Manifest, Diverged> {
     let mut logs: Vec<Log> = Vec::new();
     for log in mine.logs.iter().chain(theirs.logs.iter()) {
         match logs.iter_mut().find(|l| l.device == log.device) {
@@ -93,14 +108,33 @@ pub fn unite(mine: &Manifest, theirs: &Manifest, me: &str, holds: impl Fn(&[u8],
         }
     }
     logs.sort_by(|a, b| a.device.cmp(&b.device));
-    let mine_holds = theirs.extra.is_empty() || (!mine.extra.is_empty() && holds(&mine.extra, &theirs.extra));
-    let (extra, extra_blocks) = if mine_holds { (mine.extra.clone(), mine.extra_blocks.clone()) } else { (theirs.extra.clone(), theirs.extra_blocks.clone()) };
-    Ok(Manifest { version: VERSION, logs, extra, extra_blocks })
+    let mine_holds =
+        theirs.extra.is_empty() || (!mine.extra.is_empty() && holds(&mine.extra, &theirs.extra));
+    let (extra, extra_blocks) = if mine_holds {
+        (mine.extra.clone(), mine.extra_blocks.clone())
+    } else {
+        (theirs.extra.clone(), theirs.extra_blocks.clone())
+    };
+    Ok(Manifest {
+        version: VERSION,
+        logs,
+        extra,
+        extra_blocks,
+    })
 }
 
 /// Every block a manifest names.
 pub fn named(manifest: &Manifest) -> Vec<Vec<u8>> {
-    let mut out: Vec<Vec<u8>> = manifest.logs.iter().flat_map(|l| l.closed.iter().map(|s| s.id.clone()).chain((!l.open.is_empty()).then(|| l.open.clone()))).collect();
+    let mut out: Vec<Vec<u8>> = manifest
+        .logs
+        .iter()
+        .flat_map(|l| {
+            l.closed
+                .iter()
+                .map(|s| s.id.clone())
+                .chain((!l.open.is_empty()).then(|| l.open.clone()))
+        })
+        .collect();
     out.extend(manifest.extra_blocks.iter().cloned());
     out
 }
@@ -109,7 +143,10 @@ pub fn named(manifest: &Manifest) -> Vec<Vec<u8>> {
 /// after the root has moved to `new`.
 pub fn dropped(old: &Manifest, new: &Manifest) -> Vec<Vec<u8>> {
     let kept = named(new);
-    named(old).into_iter().filter(|id| !kept.contains(id)).collect()
+    named(old)
+        .into_iter()
+        .filter(|id| !kept.contains(id))
+        .collect()
 }
 
 /// WHAT A DEVICE REMEMBERS of an (host, account, app): kept by the app in
@@ -130,16 +167,33 @@ pub struct WentBack(pub String);
 /// Takes a root into the memory, or refuses it.
 pub fn remember(memory: &mut Memory, sequence: u64, manifest: &Manifest) -> Result<(), WentBack> {
     if sequence < memory.sequence {
-        return Err(WentBack(format!("the host answered root {sequence}; this device has seen {}", memory.sequence)));
+        return Err(WentBack(format!(
+            "the host answered root {sequence}; this device has seen {}",
+            memory.sequence
+        )));
     }
     for seen in &memory.logs {
         let now = manifest.logs.iter().find(|l| l.device == seen.device);
-        if !now.is_some_and(|now| now.closed.len() >= seen.closed.len() && now.closed[..seen.closed.len()] == seen.closed[..]) {
-            return Err(WentBack(format!("the log of {} lost a closed segment", seen.device)));
+        if !now.is_some_and(|now| {
+            now.closed.len() >= seen.closed.len()
+                && now.closed[..seen.closed.len()] == seen.closed[..]
+        }) {
+            return Err(WentBack(format!(
+                "the log of {} lost a closed segment",
+                seen.device
+            )));
         }
     }
     memory.sequence = sequence;
-    memory.logs = manifest.logs.iter().map(|l| Log { device: l.device.clone(), closed: l.closed.clone(), ..Log::default() }).collect();
+    memory.logs = manifest
+        .logs
+        .iter()
+        .map(|l| Log {
+            device: l.device.clone(),
+            closed: l.closed.clone(),
+            ..Log::default()
+        })
+        .collect();
     Ok(())
 }
 
