@@ -936,6 +936,33 @@ impl Chain {
         Ok(())
     }
 
+    /// Stores the site of a package that is on the chain already and keeps
+    /// its site in Files (`site-store = "files"`). A test chain is booted
+    /// WITHOUT the pages of its packages, and `install` installs only what
+    /// is not there: a test that looks at the pages of a package the chain
+    /// was booted with (the file store's own, say) stores them with this.
+    /// The actions are those a boot with pages sends for that package, by
+    /// the site's own account.
+    pub fn install_site<R: PackageRegistry>(
+        &self,
+        reg: &R,
+        package: &str,
+    ) -> Result<(), anyhow::Error> {
+        let info = reg
+            .index()?
+            .into_iter()
+            .find(|info| info.name == package)
+            .ok_or_else(|| anyhow!("There is no package {package}"))?;
+        let mut package = block_on(reg.get_by_info(&info))?;
+        let mut actions = vec![];
+        package.store_site(&mut actions, None)?;
+        let mut builder = TransactionBuilder::new(1024 * 1024, |actions| Ok(actions));
+        builder.set_label(format!("Storing the site of {}", package.name()));
+        builder.push_all(actions)?;
+        self.push_transactions(builder.finish()?)?;
+        Ok(())
+    }
+
     pub fn http(&self, request: &HttpRequest) -> Result<HttpReply, anyhow::Error> {
         let packed_request = psio::to_pssz(&request);
         let fd = unsafe {
