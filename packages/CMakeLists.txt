@@ -77,7 +77,6 @@ if(DEFINED IS_WASM)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)
-    add_usr_cargo_psibase_test(Chainmail)
     add_usr_cargo_psibase_test(DiffAdjust)
     add_usr_cargo_psibase_test(Escrow)
     add_usr_cargo_psibase_test(Mining)

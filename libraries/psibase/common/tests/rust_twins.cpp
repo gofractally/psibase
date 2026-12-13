@@ -704,8 +704,8 @@ namespace
       // and the Rust view mirrors it); the second is implemented in Rust and
       // mirrored by a C++ header (the Rust view is checked against the
       // header, which was renamed to the Rust service's names). Not here:
-      // brotli-svc, chainmail and subgroups, whose C++ headers are not on
-      // this target's include path.
+      // brotli-svc and subgroups, whose C++ headers are not on this target's
+      // include path.
       f.interfaceNames<SystemService::Accounts>("accounts");
       f.interfaceNames<SystemService::AuthAny>("auth-any");
       f.interfaceNames<SystemService::AuthDelegate>("auth-delg");
