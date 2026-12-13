@@ -23,14 +23,15 @@ pub mod tables {
     use psibase::{AccountNumber, Checksum256};
 
     /// Which account this node is, and the PUBLIC half of the key it signs
-    /// with. Set by the node's administrator (`POST /config`, `POST
-    /// /unlock`). NO SECRET IS IN ANY ROW ON DISK: see `Held`.
+    /// with, as the node's vault last said it. Set by the node's operator
+    /// (`POST /config`). NO SECRET IS IN ANY ROW OF THIS SERVICE ON DISK,
+    /// and this service's own code holds none: `service::vault`.
     #[table(name = "ConfigTable", index = 0, db = "Subjective")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Config {
         pub account: AccountNumber,
-        /// The host's public key (33 bytes) as last unlocked; empty until
-        /// the first unlock.
+        /// The host's public key (33 bytes) as the vault last said it;
+        /// empty until the vault was first open.
         pub key: Vec<u8>,
         /// The most bytes one (account, app) may store here.
         pub quota: u64,
@@ -43,12 +44,10 @@ pub mod tables {
         fn pk(&self) {}
     }
 
-    /// THE HOST'S SECRETS, IN THE NODE'S MEMORY ONLY (the session
-    /// database: not preserved when the node exits, never written to its
-    /// disk): the key it signs with and the secret it shares with its
-    /// relay. Given by the node's operator each time the node starts
-    /// (`POST /unlock`); until then the node signs nothing and says
-    /// `locked`.
+    /// THE ROW OF THE STAND-IN FOR THE NODE'S VAULT (`service::vault`), and
+    /// of nothing else: in the node's memory only (the session database:
+    /// gone when the node exits, never on its disk). IT GOES when the
+    /// node's vault exists; no other code of this service reads it.
     #[table(name = "HeldTable", index = 12, db = "Session")]
     #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Held {
@@ -547,9 +546,112 @@ pub mod service {
         ConfigTable::read().get_index_pk().get(&())
     }
 
-    /// The host's secrets, if its operator gave them since the node started.
-    fn held() -> Option<Held> {
-        HeldTable::read().get_index_pk().get(&()).filter(|held| held.secret.len() == 32)
+    // ---- the node's vault, as this service uses it --------------------------
+    //
+    // THE OWNER'S RULE: a node-local service holds no private key and no raw
+    // secret. Keys belong to the node's vault, which the administrator's
+    // passkey unlocks; the vault signs and MACs, by label, and says when it
+    // is locked. Every use of a secret in this service goes through the five
+    // functions of `vault` below and through nothing else.
+    //
+    // THE NODE HAS NO VAULT YET. What is behind those five functions today
+    // is a STAND-IN, the part marked so inside the module: a row in the
+    // node's memory that the operator fills at `POST /unlock` and empties at
+    // `POST /lock`. It is not a second way beside the vault and nothing is
+    // to be kept of it: THE DAY THE NODE'S VAULT OFFERS `sign`, `mac`,
+    // `public_key` and `locked` to a local service, the marked part, the
+    // `Held` row and the doors `/unlock` and `/lock` are deleted and the five
+    // functions call the vault. Nothing else in this file changes.
+    mod vault {
+        use super::wire;
+
+        /// The host's signing key (secp256k1): challenges, root
+        /// counter-signatures, statements. Its public half is the key the
+        /// host publishes on chain (`hosts.setKey`).
+        pub const HOST: &str = "x-files.host";
+        /// The key the host's nonces are tagged with (HMAC-SHA256). Derived; known to nobody else.
+        pub const NONCE: &str = "x-files.nonce";
+        /// The secret the host shares with its relay (the relay's `static-auth-secret`): HMAC-SHA1, the relay
+        /// scheme's own. The one secret here that cannot only be derived: the relay must be given the same.
+        pub const RELAY: &str = "x-files.relay";
+
+        /// WHAT THE HOST SIGNS, and nothing else is ever signed with its key: a statement of one of these
+        /// kinds, each with its own tag in what is hashed (`wire::challenge_digest`, `ack_digest`,
+        /// `statement_digest`: sha256 of the tag and the length-prefixed pssz parts).
+        pub enum Statement<'a> {
+            /// "I am this account, at this domain, now, in answer to your nonce."
+            Challenge(&'a wire::ChallengeSigned),
+            /// "I took this root update of yours, at this time, holding this many bytes for you."
+            RootAck { root: &'a wire::Root, signature: &'a [u8], host_time_ms: u64, host_bytes: u64 },
+            /// "This is what you used here in this month, and what it costs."
+            Month(&'a wire::Statement),
+        }
+        impl Statement<'_> {
+            fn digest(&self) -> [u8; 32] {
+                match self {
+                    Statement::Challenge(signed) => wire::challenge_digest(signed),
+                    Statement::RootAck { root, signature, host_time_ms, host_bytes } => wire::ack_digest(root, signature, *host_time_ms, *host_bytes),
+                    Statement::Month(statement) => wire::statement_digest(statement),
+                }
+            }
+        }
+
+        /// The vault is locked: nothing below signs or MACs until the node's administrator unlocks it.
+        pub fn locked() -> bool {
+            stand_in::held().is_none()
+        }
+
+        /// The public key of a signing label (33 bytes).
+        pub fn public_key(label: &str) -> Option<[u8; 33]> {
+            wire::host_public(&stand_in::key(label)?)
+        }
+
+        /// The signature of `statement` under a signing label: r‖s, low s.
+        pub fn sign(label: &str, statement: &Statement) -> Option<Vec<u8>> {
+            wire::host_sign(&stand_in::key(label)?, &statement.digest())
+        }
+
+        /// HMAC-SHA256 of `bytes` under a MAC label.
+        pub fn mac(label: &str, bytes: &[u8]) -> Option<[u8; 32]> {
+            Some(wire::hmac_sha256(&stand_in::key(label)?, bytes))
+        }
+
+        /// HMAC-SHA1 of `bytes` under a MAC label (the relay's scheme). None also where the label has no secret.
+        pub fn mac_sha1(label: &str, bytes: &[u8]) -> Option<[u8; 20]> {
+            Some(wire::hmac_sha1(&stand_in::key(label)?, bytes))
+        }
+
+        /// ---- THE STAND-IN (see above): deleted when the node's vault exists. ----
+        pub mod stand_in {
+            use super::{wire, HOST, NONCE, RELAY};
+            use crate::tables::{Held, HeldTable};
+            use psibase::*;
+
+            pub(super) fn held() -> Option<Held> {
+                HeldTable::read().get_index_pk().get(&()).filter(|held| held.secret.len() == 32)
+            }
+
+            /// The secret under a label, from what the operator gave.
+            pub(super) fn key(label: &str) -> Option<Vec<u8>> {
+                let held = held()?;
+                match label {
+                    HOST => Some(held.secret),
+                    NONCE => Some(wire::hmac_sha256(&held.secret, b"x-files.stand-in.nonce").to_vec()),
+                    RELAY => (!held.relay_secret.is_empty()).then(|| held.relay_secret.into_bytes()),
+                    _ => None,
+                }
+            }
+
+            /// `POST /unlock`: the operator's hand in place of the vault's unlock. Call inside a transaction.
+            pub fn fill(secret: &[u8], relay_secret: &str) {
+                HeldTable::new().put(&Held { secret: secret.to_vec(), relay_secret: relay_secret.to_string() }).unwrap();
+            }
+
+            /// `POST /lock`. Call inside a transaction.
+            pub fn empty() {
+                HeldTable::new().erase(&());
+            }
+        }
     }
 
     /// A chain service's table, read at the head block. This service is
@@ -848,26 +950,25 @@ pub mod service {
             "quota": config.as_ref().map(|c| c.quota).unwrap_or(DEFAULT_QUOTA),
             "relay": config.as_ref().map(|c| c.relay_urls.clone()).unwrap_or_default(),
             // Whether the key is in the node's memory now. (No secret is ever answered.)
-            "locked": held().is_none(),
+            "locked": vault::locked(),
         });
         Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.to_string().into_bytes().into(), headers: cors() })
     }
 
-    /// `POST /unlock`, `POST /lock`: THE HOST'S KEY IS GIVEN TO THE NODE'S
-    /// MEMORY by its operator, each time the node starts, and taken out of
-    /// it. It is never made here and never written to the node's disk:
-    /// where it comes from is the operator's side (the node set-up derives
-    /// it at the administrator's unlock). The node keeps the public half,
-    /// and afterwards takes only the secret of that key (`"replace":
-    /// true` says the host changes its key: the operator then publishes
-    /// the new one on chain).
+    /// `POST /unlock`, `POST /lock`: THE DOORS OF THE VAULT'S STAND-IN
+    /// (`vault`), which go with it. Until the node has a vault, its operator
+    /// gives the host's key to the node's memory here each time the node
+    /// starts, and takes it out. It is never made here and never written
+    /// to the node's disk. The node keeps the public half, and afterwards
+    /// takes only the secret of that key (`"replace": true` says the host
+    /// changes its key: the operator then publishes the new one on chain).
     fn serve_unlock(request: &HttpRequest, lock: bool) -> Option<HttpReply> {
         if request.method != "POST" {
             return text(405, "POST");
         }
         if lock {
             subjective_tx! {
-                HeldTable::new().erase(&());
+                vault::stand_in::empty();
             }
             return text(200, "locked");
         }
@@ -895,7 +996,7 @@ pub mod service {
             if config.key != public {
                 ConfigTable::new().put(&Config { key: public.to_vec(), ..config.clone() }).unwrap();
             }
-            HeldTable::new().put(&Held { secret: secret.clone(), relay_secret: given.relay_secret.clone().unwrap_or_default() }).unwrap();
+            vault::stand_in::fill(&secret, given.relay_secret.as_deref().unwrap_or_default());
         }
         let body = serde_json::json!({ "key": wire::hex(&public), "locked": false });
         Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.to_string().into_bytes().into(), headers: cors() })
@@ -1001,7 +1102,9 @@ pub mod service {
         if !my_domains(config.account).contains(&asked.domain) {
             return text(403, "this host has not registered this domain");
         }
-        let Some(held) = held() else { return unready(LOCKED) };
+        if vault::locked() {
+            return unready(LOCKED);
+        }
         let second = now / 1000;
         let mut over = false;
         subjective_tx! {
@@ -1017,9 +1120,9 @@ pub mod service {
             reply.headers.push(HttpHeader::new("Retry-After", "1"));
             return Some(reply);
         }
-        let host_nonce = wire::host_nonce(&wire::nonce_key(&held.secret), &asked.domain, now, random::<4>());
+        let Some(host_nonce) = wire::host_nonce(|bytes| vault::mac(vault::NONCE, bytes), &asked.domain, now, random::<4>()) else { return unready(LOCKED) };
         let signed = wire::ChallengeSigned { account: config.account.to_string(), domain: asked.domain, time_ms: now, nonce: asked.nonce, host_nonce: host_nonce.to_vec() };
-        let Some(signature) = wire::host_sign(&held.secret, &wire::challenge_digest(&signed)) else { return text(500, "this node could not sign") };
+        let Some(signature) = vault::sign(vault::HOST, &vault::Statement::Challenge(&signed)) else { return unready(LOCKED) };
         packed(&wire::ChallengeAnswer { signed, signature })
     }
 
@@ -1038,9 +1141,11 @@ pub mod service {
             Err(why) => return unready(why),
         };
         let Some(domain) = domain_of(request) else { return text(400, "not a domain of x-files") };
-        let Some(held) = held() else { return unready(LOCKED) };
+        if vault::locked() {
+            return unready(LOCKED);
+        }
         let s = &asked.session;
-        if !wire::host_nonce_live(&wire::nonce_key(&held.secret), &domain, &s.host_nonce, now) {
+        if !wire::host_nonce_live(|bytes| vault::mac(vault::NONCE, bytes), &domain, &s.host_nonce, now) {
             return text(403, NOT_FRESH);
         }
         let nonce_id = id_of(&s.host_nonce);
@@ -1178,8 +1283,7 @@ pub mod service {
 
     fn signed(config: &Config, mut statement: wire::Statement) -> Option<HttpReply> {
         statement.charge = wire::charge_of(&statement);
-        let Some(held) = held() else { return unready(LOCKED) };
-        let Some(host_signature) = wire::host_sign(&held.secret, &wire::statement_digest(&statement)) else { return text(500, "this node could not sign") };
+        let Some(host_signature) = vault::sign(vault::HOST, &vault::Statement::Month(&statement)) else { return unready(LOCKED) };
         packed(&wire::SignedStatement { statement, host_signature })
     }
 
@@ -1271,7 +1375,10 @@ pub mod service {
         if urls.is_empty() {
             return refused(404, wire::state::NO_RELAY, "this host runs no relay");
         }
-        let Some(secret) = held().map(|h| h.relay_secret).filter(|s| !s.is_empty()) else { return unready(LOCKED) };
+        // (Locked, or its operator gave the vault no secret for the relay: no credential is made.)
+        if vault::mac_sha1(vault::RELAY, b"").is_none() {
+            return unready(LOCKED);
+        }
         let owes = owed(&usage(who, now));
         if owes.over() {
             return over_allowance(owes);
@@ -1297,7 +1404,7 @@ pub mod service {
         }
         let expires_ms = now + wire::ICE_MS;
         let username = wire::ice_username(expires_ms, &who.account.to_string(), &who.app.to_string());
-        let credential = wire::ice_credential(secret.as_bytes(), &username);
+        let Some(credential) = vault::mac_sha1(vault::RELAY, username.as_bytes()).map(|mac| wire::ice_credential_of(&mac)) else { return unready(LOCKED) };
         packed(&wire::Ice { urls, username, credential, expires_ms: expires_ms / 1000 * 1000, refresh_ms: wire::ICE_REFRESH_MS })
     }
 
@@ -1748,14 +1855,16 @@ pub mod service {
                 return text(409, "store the root's block first");
             }
         }
-        let Some(secret) = held().map(|h| h.secret) else { return unready(LOCKED) };
+        if vault::locked() {
+            return unready(LOCKED);
+        }
         let mut answer: Result<wire::RootAck, &'static str> = Err("not taken");
         subjective_tx! {
             let table = RootTable::new();
             let last = table.get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok());
             answer = wire::check_root(&update, last.as_ref().map(|a| &a.root), &config.account.to_string(), &domain, &who.account.to_string(), &who.app.to_string(), &head.chain_id, &key).and_then(|_| {
                 let row = usage(who, now);
-                let host_signature = wire::host_sign(&secret, &wire::ack_digest(&update.root, &update.signature, now, row.bytes)).ok_or("this node could not sign")?;
+                let host_signature = vault::sign(vault::HOST, &vault::Statement::RootAck { root: &update.root, signature: &update.signature, host_time_ms: now, host_bytes: row.bytes }).ok_or("this node could not sign")?;
                 Ok(wire::RootAck { root: update.root.clone(), signature: update.signature.clone(), host_time_ms: now, host_bytes: row.bytes, host_signature })
             });
             if let Ok(ack) = &answer {

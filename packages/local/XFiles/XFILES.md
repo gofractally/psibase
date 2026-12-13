@@ -423,45 +423,48 @@ Whoever configures it cannot read the host's key (no door returns a
 secret), and naming another account gains nothing without that account's
 `setKey` on chain; it can stop the host from being verified.
 
-### The host's key is never on the node's disk
+### The host's key belongs to the node's vault, not to this service
 
-The key a host signs with (challenges, the counter-signature of every root,
-monthly statements) and the secret it shares with its relay are **in the
-node's memory only**: the service's `Held` row is in the node's *session*
-database, which is not preserved when the node exits and is never written to
-its disk. A copy of the node's data directory holds the host's **public** key
-and nothing that signs.
+**The owner's rule:** every node-local service uses the node's vault, which
+the administrator's passkey unlocks; a service that gets a private key from
+anywhere else is doing it wrong. So `x-files` holds no private key and no raw
+secret. Everything it does with one goes through five functions and nothing
+else (`service::vault` in `service/src/lib.rs`):
 
-- The key is **not made on the node**. Its operator gives it:
-  `POST /unlock {"secret": "<32 bytes, hex>", "relay_secret": "<the relay's
-  shared secret>" (if it runs one)}` → `{key, locked: false}`. `POST /lock`
-  takes it out of memory.
-- **After every start the node is locked** until its operator unlocks it. A
-  locked node answers `/whoami`, reads and writes of blocks, and refuses
-  what needs a signature (`/challenge`, `POST /root`, `/statement`, `/ice`)
-  with 503 and `X-Files-State: locked`. So no new session opens and no root
-  moves until it is unlocked; sessions open before go on reading.
+| function | label | used for |
+|---|---|---|
+| `locked()` | | whether the vault is open: a locked host answers what needs no secret and refuses the rest |
+| `public_key(label)` | `x-files.host` | the key the host publishes on chain (`hosts.setKey`) and shows at `/whoami` |
+| `sign(label, statement)` | `x-files.host` | secp256k1, r‖s with low s, over one of THREE kinds of statement and nothing else: the answer to a challenge (`ChallengeSigned`), the counter-signature of a root update (`RootAck`), a month's statement (`Statement`). Each has its own tag in what is hashed |
+| `mac(label, bytes)` | `x-files.nonce` | HMAC-SHA256: the tag in the host's nonce (so a challenge costs no row) |
+| `mac_sha1(label, bytes)` | `x-files.relay` | HMAC-SHA1 of a relay user name: the relay credential (the relay scheme's own hash). The one secret that cannot only be derived, since the relay is configured with the same one |
+
+**The node has no vault yet.** Behind those five functions today is a
+STAND-IN, marked as such in the code: a row in the node's *session* database
+(memory only; gone when the node exits, never on its disk), which the
+operator fills at `POST /unlock {"secret": "<32 bytes, hex>", "relay_secret":
+"<the relay's shared secret>" (if it runs one)}` → `{key, locked: false}` and
+empties at `POST /lock`. It is not a second way kept beside the vault: **the
+day the node's vault offers `sign`, `mac`, `public_key` and `locked` to a
+local service, the stand-in, its row (`Held`) and the doors `/unlock` and
+`/lock` are deleted, and the five functions call the vault.** Nothing else of
+this service or of what crosses to a client changes. No scheme for where the
+32 bytes are kept between starts is made here: that is the vault's.
+
+What holds with the stand-in and will hold with the vault:
+
+- A copy of the node's data directory holds the host's **public** key and
+  nothing that signs.
+- **After every start the node is locked** until it is unlocked. A locked
+  node answers `/ping`, `/whoami`, and for sessions already open the reads
+  and writes of blocks; it refuses what needs a secret (`/challenge`,
+  `/session`, `POST /root`, `/statement`, `/ice`) with 503 and
+  `X-Files-State: locked`. So no new session opens and no root moves until it
+  is unlocked.
 - The node remembers the public half of the key it was first given and
   afterwards refuses another (403), unless the operator says the host
   changes its key (`"replace": true`; the operator then publishes the new
   key on chain with `hosts.setKey`).
-
-**What this is and is not.** It is the smallest step that keeps the key off
-the disk. The intended source of the key is the node set-up's administrator
-unlock (the node's key derived from the administrator's passkey, held in
-memory): **the node has no such path today**. What it has: producer keys
-given through `/native/admin/keys` (kept in the node's configuration) or in a
-PKCS #11 device whose PIN is kept in the node's passphrase-encrypted
-`secrets` file (`/native/admin/keys/unlock`); neither is offered to a
-service, and neither derives from a passkey. What is missing, exactly: (1)
-the administrator's sign-in giving the node a secret derived from the
-passkey (PRF) and the node holding it in memory; (2) a call by which a local
-service asks the node to sign with a key derived from it, so that the secret
-never enters the service's rows at all, in memory or otherwise. When that
-exists, `/unlock` goes away and `Held` with it; nothing else of this surface
-changes (the public key and every signature are the same). Until then
-**where the operator keeps the 32 bytes between starts is the operator's
-side** and no scheme for it is made here.
 
 ### The node's owner
 
@@ -482,9 +485,7 @@ is: a person, or an app's own account, which pays for what it lets everyone
 read.
 
 `POST /relay-usage {"entries": [{"id", "username", "bytes"}]}` →
-`{counted, counted_before, not_ours}`. The first `POST` makes the node's key (random, made on the node,
-never leaves it; it is the node's key, no person's). The owner then publishes
-it: `hosts.setKey(key)`.
+`{counted, counted_before, not_ours}`.
 
 ## Storing is bound as reading is (feature `write-bound`)
 

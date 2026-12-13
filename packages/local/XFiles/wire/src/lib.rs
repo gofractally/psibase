@@ -793,11 +793,22 @@ pub fn ice_user(username: &str) -> Option<(String, String)> {
 /// The password for a relay user name: base64 of HMAC-SHA1 of the name
 /// under the shared secret (the scheme's own choice of hash).
 pub fn ice_credential(secret: &[u8], username: &str) -> String {
+    ice_credential_of(&hmac_sha1(secret, username.as_bytes()))
+}
+
+/// The same, from the MAC itself: a host's own code is handed the MAC by
+/// the node's vault and never the secret.
+pub fn ice_credential_of(mac: &[u8; 20]) -> String {
     use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(mac)
+}
+
+/// HMAC-SHA1: the relay scheme's own choice of hash, used for nothing else.
+pub fn hmac_sha1(key: &[u8], bytes: &[u8]) -> [u8; 20] {
     use hmac::Mac;
-    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(secret).expect("any length of key");
-    mac.update(username.as_bytes());
-    base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(key).expect("any length of key");
+    mac.update(bytes);
+    mac.finalize().into_bytes().into()
 }
 
 // ---- the host's nonce ------------------------------------------------------
@@ -807,54 +818,56 @@ pub fn ice_credential(secret: &[u8], username: &str) -> String {
 // made and carry a tag only this host can make (its key is in its memory).
 //
 //     seconds (4, big endian) | salt (4, random) | tag (8)
-//     tag = HMAC-SHA256(nonce key, "x-files.nonce.v1" | seconds | salt | domain)[..8]
-//     nonce key = sha256("x-files.nonce-key.v1" | the host's secret)
+//     tag = mac("x-files.nonce.v1" | seconds | salt | domain)[..8]
 //
-// The host checks the tag and the age with one hash and no read, BEFORE it
-// reads anything or checks any signature. The tag is not what makes a
-// session the account's (its signature over the statement is); it is what
-// lets the host throw away, for a hash, a statement that answers no
-// challenge of its own. That a nonce is taken ONCE is a row written when a
-// session is made, which only an account's signature causes.
+// `mac` is HMAC-SHA256 under a key that never leaves the node's vault: this
+// code is handed the function, not the key. The host checks the tag and the
+// age with one MAC and no read, BEFORE it reads anything or checks any
+// signature. The tag is not what makes a session the account's (its
+// signature over the statement is); it is what lets the host throw away,
+// for a hash, a statement that answers no challenge of its own. That a
+// nonce is taken ONCE is a row written when a session is made, which only
+// an account's signature causes.
 
-/// The key the host's nonces are tagged with, from its secret.
-pub fn nonce_key(secret: &[u8]) -> [u8; 32] {
-    tagged(b"x-files.nonce-key.v1", &[secret])
-}
-
-fn nonce_tag(key: &[u8; 32], seconds: &[u8], salt: &[u8], domain: &str) -> [u8; 8] {
-    use hmac::Mac;
-    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("any length of key");
-    mac.update(b"x-files.nonce.v1");
-    mac.update(seconds);
-    mac.update(salt);
-    mac.update(domain.as_bytes());
+fn nonce_tag(mac: &impl Fn(&[u8]) -> Option<[u8; 32]>, seconds: &[u8], salt: &[u8], domain: &str) -> Option<[u8; 8]> {
+    let mut message = b"x-files.nonce.v1".to_vec();
+    message.extend_from_slice(seconds);
+    message.extend_from_slice(salt);
+    message.extend_from_slice(domain.as_bytes());
     let mut tag = [0u8; 8];
-    tag.copy_from_slice(&mac.finalize().into_bytes()[..8]);
-    tag
+    tag.copy_from_slice(&mac(&message)?[..8]);
+    Some(tag)
 }
 
-/// The nonce a challenge at `domain` is answered with at `now_ms`.
-pub fn host_nonce(key: &[u8; 32], domain: &str, now_ms: u64, salt: [u8; 4]) -> [u8; 16] {
+/// The nonce a challenge at `domain` is answered with at `now_ms`. None: `mac` made nothing (the vault is locked).
+pub fn host_nonce(mac: impl Fn(&[u8]) -> Option<[u8; 32]>, domain: &str, now_ms: u64, salt: [u8; 4]) -> Option<[u8; 16]> {
     let seconds = ((now_ms / 1000) as u32).to_be_bytes();
     let mut nonce = [0u8; 16];
     nonce[..4].copy_from_slice(&seconds);
     nonce[4..8].copy_from_slice(&salt);
-    nonce[8..].copy_from_slice(&nonce_tag(key, &seconds, &salt, domain));
-    nonce
+    nonce[8..].copy_from_slice(&nonce_tag(&mac, &seconds, &salt, domain)?);
+    Some(nonce)
 }
 
 /// Whether `nonce` is one this host gave at `domain` and it is not older
 /// than [`NONCE_MS`] (nor from later than now, beyond a second's rounding).
-pub fn host_nonce_live(key: &[u8; 32], domain: &str, nonce: &[u8], now_ms: u64) -> bool {
+pub fn host_nonce_live(mac: impl Fn(&[u8]) -> Option<[u8; 32]>, domain: &str, nonce: &[u8], now_ms: u64) -> bool {
     if nonce.len() != 16 {
         return false;
     }
     let made_ms = u32::from_be_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]) as u64 * 1000;
+    let Some(tag) = nonce_tag(&mac, &nonce[..4], &nonce[4..8], domain) else { return false };
     // (Compared in full whatever the tag: nothing is learnt from how long this takes that 8 bytes would hide.)
-    let tag = nonce_tag(key, &nonce[..4], &nonce[4..8], domain);
     let same = tag.iter().zip(&nonce[8..]).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
     same && made_ms <= now_ms.saturating_add(1000) && now_ms.saturating_sub(made_ms) <= NONCE_MS
+}
+
+/// HMAC-SHA256 (what a vault's `mac` is).
+pub fn hmac_sha256(key: &[u8], bytes: &[u8]) -> [u8; 32] {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("any length of key");
+    mac.update(bytes);
+    mac.finalize().into_bytes().into()
 }
 
 // ---- keeping a block's file while anybody pins it ---------------------------

@@ -167,24 +167,27 @@ fn records_cross_as_they_were_packed() {
 /// made, and only the host's key makes its tag.
 #[test]
 fn a_host_nonce_is_checked_with_one_hash_and_no_row() {
-    let key = nonce_key(&[7u8; 32]);
-    let nonce = host_nonce(&key, "a.example", NOW, [1, 2, 3, 4]);
-    assert!(host_nonce_live(&key, "a.example", &nonce, NOW));
-    assert!(host_nonce_live(&key, "a.example", &nonce, NOW + NONCE_MS));
+    let mac = |bytes: &[u8]| Some(hmac_sha256(&[7u8; 32], bytes));
+    let nonce = host_nonce(mac, "a.example", NOW, [1, 2, 3, 4]).unwrap();
+    assert!(host_nonce_live(mac, "a.example", &nonce, NOW));
+    assert!(host_nonce_live(mac, "a.example", &nonce, NOW + NONCE_MS));
     // Too old; from the future; for another domain; another host's; changed anywhere; not 16 bytes.
-    assert!(!host_nonce_live(&key, "a.example", &nonce, NOW + NONCE_MS + 1000));
-    assert!(!host_nonce_live(&key, "a.example", &nonce, NOW - 5000));
-    assert!(!host_nonce_live(&key, "b.example", &nonce, NOW));
-    assert!(!host_nonce_live(&nonce_key(&[8u8; 32]), "a.example", &nonce, NOW));
+    assert!(!host_nonce_live(mac, "a.example", &nonce, NOW + NONCE_MS + 1000));
+    assert!(!host_nonce_live(mac, "a.example", &nonce, NOW - 5000));
+    assert!(!host_nonce_live(mac, "b.example", &nonce, NOW));
+    assert!(!host_nonce_live(|bytes: &[u8]| Some(hmac_sha256(&[8u8; 32], bytes)), "a.example", &nonce, NOW));
     for at in 0..16 {
         let mut other = nonce;
         other[at] ^= 1;
-        assert!(!host_nonce_live(&key, "a.example", &other, NOW), "byte {at}");
+        assert!(!host_nonce_live(mac, "a.example", &other, NOW), "byte {at}");
     }
-    assert!(!host_nonce_live(&key, "a.example", &nonce[..15], NOW));
-    assert!(!host_nonce_live(&key, "a.example", &[0u8; 16], NOW));
+    assert!(!host_nonce_live(mac, "a.example", &nonce[..15], NOW));
+    assert!(!host_nonce_live(mac, "a.example", &[0u8; 16], NOW));
     // Two challenges in the same second differ by their salt.
-    assert_ne!(host_nonce(&key, "a.example", NOW, [1, 2, 3, 5]), nonce);
+    assert_ne!(host_nonce(mac, "a.example", NOW, [1, 2, 3, 5]).unwrap(), nonce);
+    // A LOCKED VAULT makes no nonce and takes none.
+    let locked = |_: &[u8]| None;
+    assert!(host_nonce(locked, "a.example", NOW, [1, 2, 3, 4]).is_none() && !host_nonce_live(locked, "a.example", &nonce, NOW));
 }
 
 #[test]

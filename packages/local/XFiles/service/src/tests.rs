@@ -851,3 +851,19 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!(ask(&chain, AT, "GET", &format!("/statement?period={}", s.period), vec![], &alice).status, 200);
     Ok(())
 }
+
+/// THE OWNER'S RULE, held to the source: this service uses a secret only inside `service::vault`. Outside it
+/// nothing reads the stand-in's row, signs, or MACs.
+#[test]
+fn no_secret_is_used_outside_the_vault() {
+    let source = include_str!("lib.rs");
+    let from = source.find("    mod vault {").expect("the vault");
+    let to = from + source[from..].find("\n    }\n").expect("its end");
+    let outside = format!("{}{}", &source[..from], &source[to..]);
+    for word in ["host_sign(", "hmac_sha256(", "hmac_sha1(", "ice_credential(", "HeldTable::", "stand_in::held", "stand_in::key"] {
+        assert!(!outside.contains(word), "{word} outside the vault");
+        assert!(source[from..to].contains(word) || word == "ice_credential(", "{word} is the vault's");
+    }
+    // The stand-in's two doors are the only callers of its filling and emptying.
+    assert_eq!((outside.matches("stand_in::fill(").count(), outside.matches("stand_in::empty(").count()), (1, 1));
+}
