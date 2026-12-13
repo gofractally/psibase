@@ -106,8 +106,13 @@ add_library(wasm-base INTERFACE)
 target_compile_options(wasm-base INTERFACE ${WASM_FEATURES} -fno-exceptions -DCOMPILING_WASM -mthread-model single -O3)
 target_link_options(wasm-base INTERFACE ${WASM_FEATURES} -B${ROOT_SOURCE_DIR}/libraries/psibase/sdk/psibase- -Wl,--strip-all -O3 -L${ROOT_BINARY_DIR}/wasm/deps/lib)
 
+# The console is a debug import (doc/consensus/host-api.md, section 6): a
+# service built in debug writes to it, one built in release generates nothing
+# for console output and does not import it. PSIBASE_DEBUG_CONSOLE is what the
+# SDK's sources ask; a target of a node-local service, which may log on any
+# chain, can define it for its release build as well.
 add_library(wasm-base-debug INTERFACE)
-target_compile_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -fno-exceptions -DCOMPILING_WASM -mthread-model single -ggdb)
+target_compile_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -fno-exceptions -DCOMPILING_WASM -DPSIBASE_DEBUG_CONSOLE -mthread-model single -ggdb)
 target_link_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -ggdb -L${ROOT_BINARY_DIR}/wasm/deps/lib)
 
 # No path of this machine in what is compiled.

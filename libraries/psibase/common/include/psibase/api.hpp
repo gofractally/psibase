@@ -1,6 +1,7 @@
 #pragma once
 
 #include <psibase/AccountNumber.hpp>
+#include <psibase/MethodNumber.hpp>
 #include <psibase/RpcFwd.hpp>
 #include <psibase/block.hpp>
 #include <psibase/check.hpp>
@@ -11,12 +12,30 @@
 #include <psio/mutable_view.hpp>
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
+
+#include <algorithm>
+#include <cstring>
+#include <optional>
 #include <span>
+#include <vector>
 
 #ifdef COMPILING_WASM
 #define PSIBASE_NATIVE(x) [[clang::import_name(#x)]]
 #else
 #define PSIBASE_NATIVE(x)
+#endif
+
+// THE CONSOLE (doc/consensus/host-api.md, section 6). `writeConsole` is a
+// debug import: code that imports it is refused on a chain whose debug
+// status is not set. So wasm built in release generates nothing for console
+// output and does not declare the import; wasm built in debug
+// (PSIBASE_DEBUG_CONSOLE, which the debug build of the SDK defines for all
+// that link it) and the tester's own programs have it. The two builds differ
+// in nothing else.
+#if !defined(COMPILING_WASM) || defined(PSIBASE_DEBUG_CONSOLE) || defined(COMPILING_TESTS)
+#define PSIBASE_HAS_CONSOLE 1
+#else
+#define PSIBASE_HAS_CONSOLE 0
 #endif
 
 namespace psibase
@@ -98,48 +117,67 @@ namespace psibase
    // with other libraries.
    namespace raw
    {
-      /// Copy `min(destSize, resultSize - offset)` bytes from
-      /// `result + offset` into `dest` and return `resultSize`
+      // THE DESTINATION RULE (doc/consensus/host-api.md, section 1). Every
+      // call that answers with bytes takes `(dest, destSize)`, `destSize`
+      // signed:
+      // - `destSize > 0`: the caller's own buffer. At most `destSize` bytes
+      //   are written at `dest`, the rest of the buffer is left as it was,
+      //   and the call returns the answer's FULL size.
+      // - `destSize <= 0`: the node asks the instance's export
+      //   `psibase_alloc` for exactly the bytes it writes (`dest` must be
+      //   0; `-destSize` is a cap, 0 is none) and returns
+      //   `(size << 32) | pointer`.
+      // The SDK itself uses the first form only: see `psibase_alloc`
+      // (service/src/arguments.cpp) for where the bytes of the second go
+      // in a service.
+
+      /// The remainder of the last answer of the current action that is not
+      /// a database's and did not fit the destination it was given (a return
+      /// value, handles, a file)
       ///
-      /// If `offset >= resultSize`, then skip the copy.
-      ///
-      /// Other functions set or clear result. `getResult`, [getKey], and
-      /// [writeConsole] are the only raw functions which leave the current
-      /// result and key intact.
+      /// Copies from `offset` by the destination rule and returns the
+      /// answer's full size. Database reads neither set nor clear it.
       PSIBASE_NATIVE(getResult)
-      uint32_t getResult(const char* dest, uint32_t destSize, uint32_t offset);
+      std::int64_t getResult(char* dest, std::int32_t destSize, std::uint32_t offset);
 
-      /// Copy `min(destSize, key_size)` bytes of the most-recent key into
-      /// dest and return `key_size`
-      ///
-      /// Other functions set or clear the key. [getResult], `getKey`, and
-      /// [writeConsole] are the only raw functions which leave the current
-      /// result and key intact.
-      PSIBASE_NATIVE(getKey) uint32_t getKey(const char* dest, uint32_t destSize);
-
+#if PSIBASE_HAS_CONSOLE
       /// Write `message` to console
       ///
-      /// Message should be UTF8.
+      /// Message should be UTF8. A DEBUG import: code that imports it is
+      /// refused on a chain whose debug status is not set (a node-local
+      /// service may import it on any chain). Not declared in a release
+      /// build: use [psibase::writeConsole], which is nothing there.
       PSIBASE_NATIVE(writeConsole) void writeConsole(const char* message, uint32_t len);
+#endif
 
-      /// Store the currently-executing action into result and return the result size
+      /// Calls `method` of `service` as `sender`, with the packed arguments
+      /// `args`
       ///
-      /// The result contains a packed [Action]; use [getResult] to get it.
+      /// Returns the size of the callee's return value, which is written by
+      /// the destination rule; what did not fit is [getResult]'s.
       ///
-      /// If the service, while handling action A, calls itself with action B:
-      /// * Before the call to B, `getCurrentAction()` returns A.
-      /// * After the call to B, `getCurrentAction()` returns B.
-      /// * After B returns, `getCurrentAction()` returns A.
+      /// If the callee aborted, returns `-size - 1`, `size` being the size
+      /// of the bytes it aborted with; they are written in place of a
+      /// return value. The transaction can then no longer succeed. All the
+      /// caller may still do is abort itself, with bytes of its own or with
+      /// the callee's: any other host call (but a UI event) and a return
+      /// end the transaction at once with the node's own cause.
       ///
-      /// Note: The above only applies if the service uses [call]. [Actor] uses [call].
-      PSIBASE_NATIVE(getCurrentAction) uint32_t getCurrentAction();
-
-      /// Call a service, store the return value into result, and return the result size
+      /// A `sender` other than the calling service is refused unless the
+      /// caller is privileged.
       ///
-      /// `action` must contain a packed [Action].
-      ///
-      /// Use [getResult] to get result.
-      PSIBASE_NATIVE(call) uint32_t call(const char* action, uint32_t len, CallFlags flags);
+      /// The callee may call back into this service while the call runs:
+      /// `dest` must not be a buffer that an entry of this service would
+      /// write to.
+      PSIBASE_NATIVE(call)
+      std::int64_t call(std::uint64_t sender,
+                        std::uint64_t service,
+                        std::uint64_t method,
+                        const char*   args,
+                        std::uint32_t argsLen,
+                        CallFlags     flags,
+                        char*         dest,
+                        std::int32_t  destSize);
 
       /// Set the return value of the currently-executing action
       PSIBASE_NATIVE(setRetval) void setRetval(const char* retval, uint32_t len);
@@ -194,10 +232,10 @@ namespace psibase
 
       /// Loads handles from the caller or the last callee.
       ///
-      /// The result is a PSSZ-packed `vector<KvHandle>`. Handles are
-      /// scoped to a single service, and their representation in this
-      /// service is not the same as the representation in the service
-      /// that provided them.
+      /// The answer is a PSSZ-packed `vector<KvHandle>`, written by the
+      /// destination rule; the call returns its size. Handles are scoped to
+      /// a single service, and their representation in this service is not
+      /// the same as the representation in the service that provided them.
       ///
       /// This function clears the import set. Subsequent calls will
       /// return an empty list.
@@ -205,60 +243,96 @@ namespace psibase
       /// The maximum number of handles that a service can have open
       /// simultaneously is `WasmConfigRow::maxHandles`. If the limit
       /// is exceeded, this function will abort.
-      ///
-      /// Use [getResult] to get result.
-      PSIBASE_NATIVE(importHandles) uint32_t importHandles();
+      PSIBASE_NATIVE(importHandles)
+      std::int64_t importHandles(char* dest, std::int32_t destSize);
 
       /// Set a key-value pair
       ///
-      /// If key already exists, then replace the existing value.
+      /// `flags`: 0 any; 1 insert only; 2 update only. Returns the size of
+      /// the value that was there, -1 if there was no row, or -2 where the
+      /// node cannot say (a database the service may write but not read;
+      /// `flags` must then be 0). Nothing is written when `flags` forbids
+      /// it: insert only and a size `>= 0`, update only and -1.
       PSIBASE_NATIVE(kvPut)
-      void kvPut(KvHandle    db,
-                 const char* key,
-                 uint32_t    keyLen,
-                 const char* value,
-                 uint32_t    valueLen);
+      std::int64_t kvPut(KvHandle      db,
+                         const char*   key,
+                         std::uint32_t keyLen,
+                         const char*   value,
+                         std::uint32_t valueLen,
+                         std::uint32_t flags);
 
       /// Remove a key-value pair if it exists
       PSIBASE_NATIVE(kvRemove) void kvRemove(KvHandle db, const char* key, uint32_t keyLen);
 
-      /// Get a key-value pair, if any
+      /// Remove the rows [kvScan] would return for the same range and
+      /// flags, in that order, at most `maxRows` of them
       ///
-      /// If key exists, then sets result to value and returns size. If key does not
-      /// exist, returns `-1` and clears result. Use [getResult] to get result.
-      PSIBASE_NATIVE(kvGet) uint32_t kvGet(KvHandle db, const char* key, uint32_t keyLen);
+      /// `maxRows` 0 aborts; one call removes at most 1,024 rows. Returns
+      /// `(more << 32) | removed`.
+      PSIBASE_NATIVE(kvRemoveRange)
+      std::int64_t kvRemoveRange(KvHandle      db,
+                                 const char*   lower,
+                                 std::uint32_t lowerLen,
+                                 const char*   upper,
+                                 std::uint32_t upperLen,
+                                 std::uint32_t flags,
+                                 std::uint32_t maxRows);
 
-      /// Get the first key-value pair which is greater than or equal to the provided
-      /// key
+      /// Get a value
       ///
-      /// If one is found, and the first `matchKeySize` bytes of the found key
-      /// matches the provided key, then sets result to value and returns size. Also
-      /// sets key. Otherwise returns `-1` and clears result. Use [getResult] to get
-      /// result and [getKey] to get found key.
-      PSIBASE_NATIVE(kvGreaterEqual)
-      uint32_t kvGreaterEqual(KvHandle db, const char* key, uint32_t keyLen, uint32_t matchKeySize);
+      /// Returns the value's FULL size, or -1 if there is no row. Copies
+      /// `min(size - offset, destSize)` bytes of it from `offset`, by the
+      /// destination rule; an `offset` at or beyond the size copies
+      /// nothing. Every call is a fresh lookup: the node keeps nothing of
+      /// a row between calls.
+      PSIBASE_NATIVE(kvGet)
+      std::int64_t kvGet(KvHandle      db,
+                         const char*   key,
+                         std::uint32_t keyLen,
+                         char*         dest,
+                         std::int32_t  destSize,
+                         std::uint32_t offset);
 
-      /// Get the key-value pair immediately-before provided key
+      /// The rows of `[lower, upper)`, in order
       ///
-      /// If one is found, and the first `matchKeySize` bytes of the found key
-      /// matches the provided key, then sets result to value and returns size.
-      /// Also sets key. Otherwise returns `-1` and clears result. Use [getResult]
-      /// to get result and [getKey] to get found key.
-      PSIBASE_NATIVE(kvLessThan)
-      uint32_t kvLessThan(KvHandle db, const char* key, uint32_t keyLen, uint32_t matchKeySize);
-
-      /// Get the maximum key-value pair which has key as a prefix
+      /// The bounds and the keys returned are relative to the handle's
+      /// prefix. An empty `upper` is the end of the handle's keys.
       ///
-      /// If one is found, then sets result to value and returns size. Also sets key.
-      /// Otherwise returns `-1` and clears result. Use [getResult] to get result
-      /// and [getKey] to get found key.
-      PSIBASE_NATIVE(kvMax) uint32_t kvMax(KvHandle db, const char* key, uint32_t keyLen);
+      /// `flags`: bit 0 reverse (from the end of the range down); bit 1
+      /// `lower` excluded; bit 2 `upper` included.
+      ///
+      /// `maxRows`: 0 aborts; more than 64 is taken as 64. `maxValue`: each
+      /// value is returned as its first `min(size, maxValue)` bytes; 0 asks
+      /// for keys only.
+      ///
+      /// The answer is one packed `ScanResult` ([ScanResultView] reads it),
+      /// written by the destination rule; the call returns its size. Whole
+      /// rows only: a row is in iff the result with it fits `destSize`.
+      /// `more` is set whenever `maxRows` or the room stopped the scan, and
+      /// `need` is then the size that holds the rows returned and the row
+      /// that did not fit. A `destSize` below 17 aborts.
+      ///
+      /// To go on: forward, `lower` = the last key with bit 1; in reverse,
+      /// `upper` = the last key without bit 2.
+      PSIBASE_NATIVE(kvScan)
+      std::int64_t kvScan(KvHandle      db,
+                          const char*   lower,
+                          std::uint32_t lowerLen,
+                          const char*   upper,
+                          std::uint32_t upperLen,
+                          std::uint32_t flags,
+                          char*         dest,
+                          std::int32_t  destSize,
+                          std::uint32_t maxRows,
+                          std::uint32_t maxValue);
 
       /// What this execution has stored and freed so far
       ///
-      /// Sets result to a packed [StorageUsage] (32 bytes) and returns its
-      /// size. Use [getResult] to get it. Privileged services only.
-      PSIBASE_NATIVE(kvGetStorageUsage) uint32_t kvGetStorageUsage();
+      /// The answer is a packed [StorageUsage] (32 bytes), written by the
+      /// destination rule; the call returns its size. Privileged services
+      /// only.
+      PSIBASE_NATIVE(kvGetStorageUsage)
+      std::int64_t kvGetStorageUsage(char* dest, std::int32_t destSize);
 
       /// Gets the current value of a clock in nanoseconds.
       ///
@@ -360,11 +434,15 @@ namespace psibase
       PSIBASE_NATIVE(socketSetFlags)
       std::int32_t socketSetFlags(std::int32_t fd, SocketFlags mask, SocketFlags value);
 
-      /// Sets result to the contents of the file and returns the size.
+      /// The contents of a file, written by the destination rule
       ///
-      /// Returns -1 if the file cannot be opened for any reason
+      /// Returns the file's size, or -1 if the file cannot be opened for
+      /// any reason.
       PSIBASE_NATIVE(readFile)
-      std::uint32_t readFile(const char* name, std::uint32_t len);
+      std::int64_t readFile(const char*   name,
+                            std::uint32_t len,
+                            char*         dest,
+                            std::int32_t  destSize);
 
       /// Emits an event (gofractally/psibase#2311). `kind` is an
       /// [EventKind]; `event` is a packed [UiEvent].
@@ -474,66 +552,215 @@ namespace psibase
       /// Removes a committed file, or (`pending` non-zero) one being written.
       PSIBASE_NATIVE(fileRemove)
       std::int32_t fileRemove(const char* name, uint32_t nameLen, uint32_t pending);
-      /// Sets result to the size of the file as 8 little-endian bytes and
-      /// returns 8. Returns -1 if there is no such file.
+      /// The size of a committed file, or (`pending` non-zero) of one being
+      /// written. Returns -1 if there is no such file.
       PSIBASE_NATIVE(fileSize)
-      uint32_t fileSize(const char* name, uint32_t nameLen, uint32_t pending);
-      /// Sets result to at most `length` bytes of a committed file from
-      /// `offset` and returns their number. Returns -1 if there is no such
-      /// file. One call returns at most 8 MiB.
+      std::int64_t fileSize(const char* name, uint32_t nameLen, uint32_t pending);
+      /// Bytes of a committed file from `offset`, written by the
+      /// destination rule: the room of the destination is the length asked
+      /// for, and one call returns at most 8 MiB. Returns their number, or
+      /// -1 if there is no such file.
       PSIBASE_NATIVE(fileRead)
-      uint32_t fileRead(const char* name, uint32_t nameLen, uint64_t offset, uint32_t length);
+      std::int64_t fileRead(const char*   name,
+                            uint32_t      nameLen,
+                            uint64_t      offset,
+                            char*         dest,
+                            std::int32_t  destSize);
    }  // namespace raw
 
-   /// Get result
-   ///
-   /// Other functions set result.
-   std::vector<char> getResult();
+   namespace internal
+   {
+      // ONE BUFFER FOR WHAT THE NODE ANSWERS. `free` does nothing in a
+      // service linked the default way (service/src/simple_malloc.cpp), so
+      // the SDK does not ask the node to allocate an answer and does not
+      // allocate one itself for each read: every read that is over before
+      // anything else can run (a point read, a scan; not `call`, which the
+      // callee can re-enter) is written into this one buffer of the
+      // instance and copied from there to where the caller keeps it. It
+      // grows only when an answer says what it needs (`need` of a scan);
+      // it never shrinks. What is in it is good until the next such read.
+      inline constexpr std::uint32_t answerBufferSize = 1024;
+      inline char                    firstAnswerBuffer[answerBufferSize];
+      inline char*                   answerBuffer   = firstAnswerBuffer;
+      inline std::uint32_t           answerCapacity = answerBufferSize;
 
-   /// Get result when size is known
-   ///
-   /// Other functions set result.
-   ///
-   /// Caution: this does not verify size.
-   std::vector<char> getResult(uint32_t size);
+      inline std::span<char> answerRoom()
+      {
+         return {answerBuffer, answerCapacity};
+      }
 
-   /// Get key
-   ///
-   /// Other functions set the key.
-   std::vector<char> getKey();
+      /// Makes the buffer hold `need` bytes. The old one is not given back
+      /// (it may be the first, which is not the heap's): sizes double so
+      /// that what is left behind is less than what is in use.
+      inline void growAnswerRoom(std::uint32_t need)
+      {
+         auto capacity = answerCapacity;
+         while (capacity < need)
+            capacity *= 2;
+         answerBuffer   = new char[capacity];
+         answerCapacity = capacity;
+      }
 
-   /// Get the currently-executing action
+      /// The action an entry of this instance is running: what the node
+      /// entered `called` with. One for each entry that has not returned
+      /// (a service may be called while it is calling), innermost first.
+      struct RunningAction
+      {
+         AccountNumber         sender;
+         AccountNumber         service;
+         MethodNumber          method;
+         std::span<const char> args;
+         const RunningAction*  outer;
+      };
+      inline const RunningAction* running = nullptr;
+   }  // namespace internal
+
+   /// The remainder of the last answer of the current action that is not a
+   /// database's, from `offset`
+   ///
+   /// A return value, handles or a file that did not fit the destination
+   /// it was given. Database reads have none.
+   inline std::vector<char> getResult(std::uint32_t size, std::uint32_t offset = 0)
+   {
+      std::vector<char> result(size);
+      if (size)
+         raw::getResult(result.data(), size, offset);
+      return result;
+   }
+
+   /// The whole of the last answer of the current action that is not a
+   /// database's
+   inline std::vector<char> getResult()
+   {
+      char first[64];
+      auto size = static_cast<std::uint32_t>(raw::getResult(first, sizeof(first), 0));
+      std::vector<char> result(size);
+      std::memcpy(result.data(), first, std::min<std::size_t>(size, sizeof(first)));
+      if (size > sizeof(first))
+         raw::getResult(result.data() + sizeof(first), size - sizeof(first), sizeof(first));
+      return result;
+   }
+
+   /// Get the currently-executing action.
    ///
    /// This function unpacks the data into the [Action] struct. For large
    /// data, [getCurrentActionView] can be more efficient.
    ///
-   /// If the service, while handling action A, calls itself with action B:
+   /// The node keeps no copy of an action: this is what the SDK's dispatch
+   /// was entered with (`called`). If the service, while handling action A,
+   /// calls itself with action B:
    /// * Before the call to B, `getCurrentAction()` returns A.
-   /// * After the call to B, `getCurrentAction()` returns B.
+   /// * While B runs, `getCurrentAction()` returns B.
    /// * After B returns, `getCurrentAction()` returns A.
-   ///
-   /// Note: The above only applies if the service uses [call]. [Actor] uses [call].
    Action getCurrentAction();
 
-   /// Get the currently-executing action
+   /// Get the currently-executing action.
    ///
-   /// This function creates a view, which can save time for large data. For small
-   /// data, [getCurrentAction] can be more efficient.
-   ///
-   /// If the service, while handling action A, calls itself with action B:
-   /// * Before the call to B, `getCurrentAction()` returns A.
-   /// * After the call to B, `getCurrentAction()` returns B.
-   /// * After B returns, `getCurrentAction()` returns A.
-   ///
-   /// Note: The above only applies if the service uses [call]. [Actor] uses [call].
+   /// This function packs the action into one buffer and returns a view of
+   /// it. See [getCurrentAction].
    psio::shared_pssz<Action> getCurrentActionView();
 
-   /// Get the currently-executing action, packed, in a buffer of the caller
+   /// Get the currently-executing action, packed.
    ///
    /// Like [getCurrentActionView], but the caller owns the bytes: a service
-   /// that forwards the action may overwrite its fixed-size members in place
-   /// (`psio::as_mutable_view`) instead of packing it again.
+   /// that passes the action on can rewrite it in place
+   /// (`psio::as_mutable_view`) instead of unpacking and repacking it.
    psio::pssz_buffer<Action> getCurrentActionPacked();
+
+   /// The packed arguments of the currently-executing action
+   ///
+   /// The bytes the node placed for this entry. They are good until the
+   /// action returns.
+   inline std::span<const char> getCurrentArgs()
+   {
+      return internal::running ? internal::running->args : std::span<const char>{};
+   }
+
+   /// Calls a service: the one call under every other call of the SDK
+   ///
+   /// Returns what [raw::call] returns: the size of the return value, of
+   /// which the first `dest.size()` bytes are in `dest` (the rest is
+   /// [getResult]'s), or `-size - 1` if the callee aborted, with the bytes
+   /// it aborted with in `dest`. `dest` must not be empty.
+   ///
+   /// After an abort the service can only abort: see [raw::call]. This
+   /// puts back what an entry of this service that never returned has left
+   /// behind (its stack, its arguments, the action it was running), so
+   /// that the caller has the room to word its own abort.
+   std::int64_t callInto(AccountNumber         sender,
+                         AccountNumber         service,
+                         MethodNumber          method,
+                         std::span<const char> args,
+                         CallFlags             flags,
+                         std::span<char>       dest);
+
+   /// What a service does, by default, when a service it called aborts.
+   /// `false`: it aborts with no bytes of its own, so nothing of what
+   /// happened below is passed up by a service that did not choose to.
+   /// `true` (the SDK and the service built with PSIBASE_PASS_ABORT_ON):
+   /// it aborts with the callee's bytes, unchanged.
+   ///
+   /// The twin of the Rust SDK's `PASS_ABORT_ON` (feature `pass-abort-on`,
+   /// rust/psibase/src/native.rs): one default for both SDKs until the
+   /// rule is decided. The Rust SDK passes all of the bytes; this one
+   /// passes what the call's destination holds, which is all of them up to
+   /// `passedAbortSize`: after an abort no host call can read the rest.
+#ifdef PSIBASE_PASS_ABORT_ON
+   inline constexpr bool passAbortOn = true;
+#else
+   inline constexpr bool passAbortOn = false;
+#endif
+   /// The destination of a call whose return value is not wanted is this
+   /// large when [passAbortOn], for the bytes of an abort
+   inline constexpr std::uint32_t passedAbortSize = 256;
+
+   /// Calls a service that must return: if it aborted, this service aborts
+   /// too, by [passAbortOn] with the callee's bytes or with none
+   ///
+   /// Every call the SDK makes for a service goes through here; a service
+   /// that wants to say something about the failure uses [callInto] and
+   /// reads the error.
+   ///
+   /// Returns the size of the return value: see [callInto].
+   inline std::uint32_t callOrAbort(AccountNumber         sender,
+                                    AccountNumber         service,
+                                    MethodNumber          method,
+                                    std::span<const char> args,
+                                    CallFlags             flags,
+                                    std::span<char>       dest)
+   {
+      auto size = callInto(sender, service, method, args, flags, dest);
+      if (size < 0) [[unlikely]]
+      {
+         if (passAbortOn)
+         {
+            auto errorSize = static_cast<std::uint64_t>(-(size + 1));
+            raw::abortMessage(dest.data(), static_cast<std::uint32_t>(
+                                               std::min<std::uint64_t>(errorSize, dest.size())));
+         }
+         raw::abortMessage(nullptr, 0);
+      }
+      return static_cast<std::uint32_t>(size);
+   }
+
+   /// Calls a service and returns its return value
+   ///
+   /// If the callee aborted, this service aborts too: see [callOrAbort].
+   std::vector<char> call(AccountNumber         sender,
+                          AccountNumber         service,
+                          MethodNumber          method,
+                          std::span<const char> args,
+                          CallFlags             flags = CallFlags::none);
+
+   /// Calls a service that returns nothing, or whose return value is not
+   /// wanted
+   ///
+   /// If the callee aborted, this service aborts too: see [callOrAbort].
+   void callIgnoringResult(AccountNumber         sender,
+                           AccountNumber         service,
+                           MethodNumber          method,
+                           std::span<const char> args,
+                           CallFlags             flags = CallFlags::none);
 
    /// Call a service and return its result
    std::vector<char> call(const Action& action, CallFlags flags = CallFlags::none);
@@ -630,27 +857,51 @@ namespace psibase
    /// is exceeded, this function will abort.
    inline std::vector<KvHandle> importHandles()
    {
-      auto size = raw::importHandles();
-      if (size == -1)
-         return {};
-      return psio::from_pssz<std::vector<KvHandle>>(getResult(size));
+      // A packed list of handles is 4 bytes for each
+      char first[64 * sizeof(KvHandle)];
+      auto size = static_cast<std::uint32_t>(raw::importHandles(first, sizeof(first)));
+      if (size <= sizeof(first))
+         return psio::from_pssz<std::vector<KvHandle>>(std::span<const char>{first, size});
+      std::vector<char> packed(size);
+      std::memcpy(packed.data(), first, sizeof(first));
+      raw::getResult(packed.data() + sizeof(first), size - sizeof(first), sizeof(first));
+      return psio::from_pssz<std::vector<KvHandle>>(std::span<const char>{packed});
    }
+
+   /// `flags` of [raw::kvPut]
+   inline constexpr std::uint32_t putInsertOnly = 1;
+   inline constexpr std::uint32_t putUpdateOnly = 2;
+
+   /// What [raw::kvPut] found where it wrote, or did not write
+   struct PutWas
+   {
+      std::int64_t answer;
+      /// A row was there
+      bool existed() const { return answer >= 0; }
+      /// No row was there
+      bool absent() const { return answer == -1; }
+      /// The node cannot say (a database the service may write but not read)
+      bool unknown() const { return answer == -2; }
+   };
 
    /// Set a key-value pair
    ///
    /// If key already exists, then replace the existing value.
-   inline void kvPutRaw(KvHandle db, std::span<const char> key, std::span<const char> value)
+   inline PutWas kvPutRaw(KvHandle              db,
+                          std::span<const char> key,
+                          std::span<const char> value,
+                          std::uint32_t         flags = 0)
    {
-      raw::kvPut(db, key.data(), key.size(), value.data(), value.size());
+      return {raw::kvPut(db, key.data(), key.size(), value.data(), value.size(), flags)};
    }
 
    /// Set a key-value pair
    ///
    /// If key already exists, then replace the existing value.
    template <typename K, NotOptional V>
-   void kvPut(KvHandle db, const K& key, const V& value)
+   PutWas kvPut(KvHandle db, const K& key, const V& value)
    {
-      kvPutRaw(db, psio::encode(psio::key{}, key), psio::to_pssz(value));
+      return kvPutRaw(db, psio::encode(psio::key{}, key), psio::to_pssz(value));
    }
 
    /// Remove a key-value pair if it exists
@@ -666,13 +917,42 @@ namespace psibase
       kvRemoveRaw(db, psio::encode(psio::key{}, key));
    }
 
+   /// `flags` of [raw::kvScan] and [raw::kvRemoveRange]
+   inline constexpr std::uint32_t scanReverse       = 1;
+   inline constexpr std::uint32_t scanLowerExcluded = 2;
+   inline constexpr std::uint32_t scanUpperIncluded = 4;
+
+   /// What [kvRemoveRangeRaw] did
+   struct RangeRemoved
+   {
+      std::uint32_t removed;  ///< The rows removed by this call
+      bool          more;     ///< The range has rows left
+   };
+
+   /// Remove the rows of `[lower, upper)`, at most `maxRows` of them and at
+   /// most 1,024 a call; `flags` as [raw::kvScan]'s
+   inline RangeRemoved kvRemoveRangeRaw(KvHandle              db,
+                                        std::span<const char> lower,
+                                        std::span<const char> upper,
+                                        std::uint32_t         flags   = 0,
+                                        std::uint32_t         maxRows = 1024)
+   {
+      auto answer = raw::kvRemoveRange(db, lower.data(), lower.size(), upper.data(), upper.size(),
+                                       flags, maxRows);
+      return {static_cast<std::uint32_t>(answer), (answer >> 32) != 0};
+   }
+
    /// Get size of stored value, if any
+   ///
+   /// Nothing of the value is copied.
    inline std::optional<uint32_t> kvGetSizeRaw(KvHandle db, std::span<const char> key)
    {
-      auto size = raw::kvGet(db, key.data(), key.size());
-      if (size == -1)
+      // An offset beyond every value: the size is returned, no byte is copied
+      char nothing;
+      auto size = raw::kvGet(db, key.data(), key.size(), &nothing, 1, 0xffff'ffffu);
+      if (size < 0)
          return std::nullopt;
-      return size;
+      return static_cast<std::uint32_t>(size);
    }
 
    /// Get size of stored value, if any
@@ -682,16 +962,45 @@ namespace psibase
       return kvGetSizeRaw(db, psio::encode(psio::key{}, key));
    }
 
-   /// Get a key-value pair, if any
-   inline std::optional<std::vector<char>> kvGetRaw(KvHandle db, std::span<const char> key)
+   /// Get a value into a container the caller keeps (a `std::vector<char>`)
+   ///
+   /// Returns false, and leaves `value` as it was, if there is no row.
+   /// `key` must not be the bytes of `value`.
+   ///
+   /// One read for a value that fits the SDK's answer buffer (see
+   /// `internal::answerBuffer`); the rest of a longer one is read straight
+   /// into `value` by a second.
+   template <typename C>
+   bool kvGetInto(KvHandle db, std::span<const char> key, C& value)
    {
-      auto size = raw::kvGet(db, key.data(), key.size());
-      if (size == -1)
-         return std::nullopt;
-      return getResult(size);
+      auto room = internal::answerRoom();
+      auto size = raw::kvGet(db, key.data(), key.size(), room.data(), room.size(), 0);
+      if (size < 0)
+         return false;
+      value.resize(size);
+      if (static_cast<std::uint64_t>(size) <= room.size())
+      {
+         std::memcpy(value.data(), room.data(), size);
+      }
+      else
+      {
+         std::memcpy(value.data(), room.data(), room.size());
+         raw::kvGet(db, key.data(), key.size(), reinterpret_cast<char*>(value.data()) + room.size(),
+                    size - room.size(), room.size());
+      }
+      return true;
    }
 
-   /// Get a key-value pair, if any
+   /// Get a value, if any
+   inline std::optional<std::vector<char>> kvGetRaw(KvHandle db, std::span<const char> key)
+   {
+      std::optional<std::vector<char>> result{std::in_place};
+      if (!kvGetInto(db, key, *result))
+         result.reset();
+      return result;
+   }
+
+   /// Get a value, if any
    template <typename V, typename K>
    inline std::optional<V> kvGet(KvHandle db, const K& key)
    {
@@ -712,26 +1021,241 @@ namespace psibase
       return {};
    }
 
-   /// Get the first key-value pair which is greater than or equal to `key`
+   /// A reader of what [raw::kvScan] wrote: one packed `ScanResult`
    ///
-   /// If one is found, and the first `matchKeySize` bytes of the found key
-   /// matches the provided key, then returns the value. Use [getKey] to
-   /// get the found key.
-   inline std::optional<std::vector<char>> kvGreaterEqualRaw(KvHandle           db,
-                                                             std::span<const char> key,
-                                                             uint32_t           matchKeySize)
+   /// ```
+   /// ScanResult   (definitionWillNotChange)
+   ///    more       : bool
+   ///    need       : u32
+   ///    valueSizes : BoundedList<u32, 64>                     the TRUE size of each value
+   ///    keys       : BoundedList<BoundedBytes<128>, 64>       without the handle's prefix
+   ///    values     : BoundedList<BoundedBytes<15728640>, 64>  no element when maxValue is 0
+   /// ```
+   ///
+   /// The bytes are the node's own packing
+   /// (doc/consensus/host-api-vectors/scan-result.json); nothing is copied
+   /// and nothing is checked here. A view is good as long as the bytes are.
+   class ScanResultView
    {
-      auto size = raw::kvGreaterEqual(db, key.data(), key.size(), matchKeySize);
-      if (size == -1)
-         return std::nullopt;
-      return getResult(size);
+     public:
+      /// The bytes of a result with no rows
+      static constexpr std::uint32_t fixedSize = 17;
+
+      ScanResultView() = default;
+      explicit ScanResultView(std::span<const char> packed) : packed(packed) {}
+
+      /// The row limit or the room stopped the scan; false when the range is done
+      bool more() const { return packed[0] != 0; }
+      /// When a row did not fit: the size that holds the rows returned and that row
+      std::uint32_t need() const { return u32(1); }
+      /// The number of rows
+      std::uint32_t size() const { return (u32(9) - u32(5)) / 4; }
+      bool          empty() const { return size() == 0; }
+      /// Whether the rows have values (false for a scan that asked for keys only)
+      bool hasValues() const { return u32(13) != packed.size(); }
+      /// The true size of row `i`'s value, whatever was copied of it
+      std::uint32_t valueSize(std::uint32_t i) const { return u32(u32(5) + 4 * i); }
+      /// Row `i`'s key, without the handle's prefix
+      std::span<const char> key(std::uint32_t i) const
+      {
+         auto base  = u32(9);
+         auto begin = u16(base + 2 * i);
+         auto end   = i + 1 < size() ? u16(base + 2 * (i + 1)) : u32(13) - base;
+         return packed.subspan(base + begin, end - begin);
+      }
+      /// Row `i`'s value: its first `min(valueSize(i), maxValue)` bytes
+      std::span<const char> value(std::uint32_t i) const
+      {
+         auto base  = u32(13);
+         auto begin = u32(base + 4 * i);
+         auto end   = i + 1 < size() ? u32(base + 4 * (i + 1))
+                                     : static_cast<std::uint32_t>(packed.size()) - base;
+         return packed.subspan(base + begin, end - begin);
+      }
+      std::span<const char> bytes() const { return packed; }
+
+     private:
+      std::uint32_t u32(std::uint32_t pos) const
+      {
+         std::uint32_t result;
+         std::memcpy(&result, packed.data() + pos, sizeof(result));
+         return result;
+      }
+      std::uint16_t u16(std::uint32_t pos) const
+      {
+         std::uint16_t result;
+         std::memcpy(&result, packed.data() + pos, sizeof(result));
+         return result;
+      }
+      std::span<const char> packed;
+   };
+
+   /// [raw::kvScan] into the SDK's answer buffer
+   ///
+   /// The view returned reads that buffer: it is good until the next read
+   /// the SDK makes (see `internal::answerBuffer`), so take what is to be
+   /// kept out of it first. If not even the first row fits the buffer, the
+   /// buffer grows to what the node says it needs and the scan is made
+   /// again: a result with `more()` set always has a row.
+   inline ScanResultView kvScanRaw(KvHandle              db,
+                                   std::span<const char> lower,
+                                   std::span<const char> upper,
+                                   std::uint32_t         flags,
+                                   std::uint32_t         maxRows,
+                                   std::uint32_t         maxValue)
+   {
+      for (;;)
+      {
+         auto room = internal::answerRoom();
+         auto size = raw::kvScan(db, lower.data(), lower.size(), upper.data(), upper.size(), flags,
+                                 room.data(), room.size(), maxRows, maxValue);
+         ScanResultView result{std::span<const char>{room.data(), static_cast<std::size_t>(size)}};
+         if (!result.empty() || !result.more() || result.need() <= room.size())
+            return result;
+         internal::growAnswerRoom(result.need());
+      }
    }
 
-   /// Get the first key-value pair which is greater than or equal to `key`
+   /// A row a search found, in the SDK's answer buffer: see [kvScanRaw] for
+   /// how long it is good
+   struct KvRowView
+   {
+      std::span<const char> key;        ///< Without the handle's prefix
+      std::span<const char> value;      ///< Empty if the search asked for no values
+      std::uint32_t         valueSize;  ///< The value's true size
+   };
+
+   namespace internal
+   {
+      /// The first key after every key that starts with `prefix`, written
+      /// to `out` (which holds `prefix.size()` bytes): the end of the range
+      /// of those keys. Empty, which is no bound, when there is no such key.
+      inline std::span<const char> prefixEnd(std::span<const char> prefix, char* out)
+      {
+         auto size = prefix.size();
+         while (size > 0 && static_cast<unsigned char>(prefix[size - 1]) == 0xff)
+            --size;
+         if (size == 0)
+            return {};
+         std::memcpy(out, prefix.data(), size);
+         ++out[size - 1];
+         return {out, size};
+      }
+
+      /// Room for a bound that is no longer than a key may be
+      struct KeyRoom
+      {
+         explicit KeyRoom(std::size_t size) : data(size <= sizeof(fixed) ? fixed : new char[size])
+         {
+         }
+         char  fixed[128];
+         char* data;
+      };
+
+      inline std::optional<KvRowView> oneRow(KvHandle              db,
+                                             std::span<const char> lower,
+                                             std::span<const char> upper,
+                                             std::uint32_t         flags,
+                                             std::uint32_t         maxValue)
+      {
+         auto found = kvScanRaw(db, lower, upper, flags, 1, maxValue);
+         if (found.empty())
+            return std::nullopt;
+         return KvRowView{found.key(0),
+                          found.hasValues() ? found.value(0) : std::span<const char>{},
+                          found.valueSize(0)};
+      }
+   }  // namespace internal
+
+   /// The first row of `[lower, upper)`; an empty `upper` is no bound
+   ///
+   /// `maxValue` as [raw::kvScan]'s: 0 for the key and the value's size
+   /// alone.
+   inline std::optional<KvRowView> kvFirstRaw(KvHandle              db,
+                                              std::span<const char> lower,
+                                              std::span<const char> upper,
+                                              std::uint32_t         maxValue = 0xffff'ffffu)
+   {
+      return internal::oneRow(db, lower, upper, 0, maxValue);
+   }
+
+   /// The last row of `[lower, upper)`; an empty `upper` is no bound
+   inline std::optional<KvRowView> kvLastRaw(KvHandle              db,
+                                             std::span<const char> lower,
+                                             std::span<const char> upper,
+                                             std::uint32_t         maxValue = 0xffff'ffffu)
+   {
+      return internal::oneRow(db, lower, upper, scanReverse, maxValue);
+   }
+
+   /// The first row at or after `key` whose key starts with the first
+   /// `matchKeySize` bytes of `key`
+   ///
+   /// `afterKey`: the first row AFTER `key` instead.
+   inline std::optional<KvRowView> kvGreaterEqualRow(KvHandle              db,
+                                                     std::span<const char> key,
+                                                     std::uint32_t         matchKeySize,
+                                                     std::uint32_t maxValue = 0xffff'ffffu,
+                                                     bool          afterKey = false)
+   {
+      check(matchKeySize <= key.size(), "matchKeySize is larger than key");
+      internal::KeyRoom room{matchKeySize};
+      auto              upper = internal::prefixEnd(key.first(matchKeySize), room.data);
+      return internal::oneRow(db, key, upper, afterKey ? scanLowerExcluded : 0, maxValue);
+   }
+
+   /// The last row before `key` whose key starts with the first
+   /// `matchKeySize` bytes of `key`
+   inline std::optional<KvRowView> kvLessThanRow(KvHandle              db,
+                                                 std::span<const char> key,
+                                                 std::uint32_t         matchKeySize,
+                                                 std::uint32_t         maxValue = 0xffff'ffffu)
+   {
+      check(matchKeySize <= key.size(), "matchKeySize is larger than key");
+      // Nothing is before the empty key (and an empty upper bound is none)
+      if (key.empty())
+         return std::nullopt;
+      return internal::oneRow(db, key.first(matchKeySize), key, scanReverse, maxValue);
+   }
+
+   /// The last row whose key starts with `key`
+   inline std::optional<KvRowView> kvMaxRow(KvHandle              db,
+                                            std::span<const char> key,
+                                            std::uint32_t         maxValue = 0xffff'ffffu)
+   {
+      internal::KeyRoom room{key.size()};
+      auto              upper = internal::prefixEnd(key, room.data);
+      return internal::oneRow(db, key, upper, scanReverse, maxValue);
+   }
+
+   namespace internal
+   {
+      inline std::optional<std::vector<char>> valueOf(const std::optional<KvRowView>& row)
+      {
+         if (!row)
+            return std::nullopt;
+         return std::vector<char>(row->value.begin(), row->value.end());
+      }
+   }  // namespace internal
+
+   /// Get the first key-value pair which is greater than or equal to the provided
+   /// key
    ///
    /// If one is found, and the first `matchKeySize` bytes of the found key
-   /// matches the provided key, then returns the value. Use [getKey] to
-   /// get the found key.
+   /// matches the provided key, then returns the value. [kvGreaterEqualRow]
+   /// gives the key as well.
+   inline std::optional<std::vector<char>> kvGreaterEqualRaw(KvHandle              db,
+                                                             std::span<const char> key,
+                                                             uint32_t              matchKeySize)
+   {
+      return internal::valueOf(kvGreaterEqualRow(db, key, matchKeySize));
+   }
+
+   /// Get the first key-value pair which is greater than or equal to the provided
+   /// key
+   ///
+   /// If one is found, and the first `matchKeySize` bytes of the found key
+   /// matches the provided key, then returns the value.
    template <typename V, typename K>
    inline std::optional<V> kvGreaterEqual(KvHandle db, const K& key, uint32_t matchKeySize)
    {
@@ -745,23 +1269,19 @@ namespace psibase
    /// Get the key-value pair immediately-before provided key
    ///
    /// If one is found, and the first `matchKeySize` bytes of the found key
-   /// matches the provided key, then returns the value. Use [getKey] to
-   /// get the found key.
-   inline std::optional<std::vector<char>> kvLessThanRaw(KvHandle           db,
+   /// matches the provided key, then returns the value. [kvLessThanRow]
+   /// gives the key as well.
+   inline std::optional<std::vector<char>> kvLessThanRaw(KvHandle              db,
                                                          std::span<const char> key,
-                                                         uint32_t           matchKeySize)
+                                                         uint32_t              matchKeySize)
    {
-      auto size = raw::kvLessThan(db, key.data(), key.size(), matchKeySize);
-      if (size == -1)
-         return std::nullopt;
-      return getResult(size);
+      return internal::valueOf(kvLessThanRow(db, key, matchKeySize));
    }
 
    /// Get the key-value pair immediately-before provided key
    ///
    /// If one is found, and the first `matchKeySize` bytes of the found key
-   /// matches the provided key, then returns the value. Use [getKey] to
-   /// get the found key.
+   /// matches the provided key, then returns the value.
    template <typename V, typename K>
    inline std::optional<V> kvLessThan(KvHandle db, const K& key, uint32_t matchKeySize)
    {
@@ -772,35 +1292,30 @@ namespace psibase
       return psio::from_pssz<V>(psio::trusted{*v});
    }
 
-   /// What this execution has stored and freed so far, in billed bytes
-   ///
-   /// The node counts every write of the databases `service` and `native`
-   /// (one pair) and of `writeOnly` (a second pair) as it is made; the
-   /// numbers start at zero with the execution and only grow. A row is
-   /// counted as [storageCost] of its key's and its value's size: one
-   /// fixed function, the same on every chain. Privileged services only.
+   /// What the writes of the current execution have added to and removed
+   /// from the billed databases so far. Privileged services only (the
+   /// transaction service reads it before and after a transaction's
+   /// actions). See doc/consensus/storage-billing.md.
    inline StorageUsage getStorageUsage()
    {
-      auto size = raw::kvGetStorageUsage();
-      return psio::from_pssz<StorageUsage>(getResult(size));
+      char packed[32];
+      auto size = raw::kvGetStorageUsage(packed, sizeof(packed));
+      check(size == sizeof(packed), "kvGetStorageUsage: not a StorageUsage");
+      return psio::from_pssz<StorageUsage>(std::span<const char>{packed});
    }
 
    /// Get the maximum key-value pair which has key as a prefix
    ///
-   /// If one is found, then returns the value. Use [getKey] to
-   /// get the found key.
+   /// If one is found, then returns the value. [kvMaxRow] gives the key as
+   /// well.
    inline std::optional<std::vector<char>> kvMaxRaw(KvHandle db, std::span<const char> key)
    {
-      auto size = raw::kvMax(db, key.data(), key.size());
-      if (size == -1)
-         return std::nullopt;
-      return getResult(size);
+      return internal::valueOf(kvMaxRow(db, key));
    }
 
    /// Get the maximum key-value pair which has key as a prefix
    ///
-   /// If one is found, then returns the value. Use [getKey] to
-   /// get the found key.
+   /// If one is found, then returns the value.
    template <typename V, typename K>
    inline std::optional<V> kvMax(KvHandle db, const K& key)
    {
@@ -813,10 +1328,13 @@ namespace psibase
 
    /// Write `message` to console
    ///
-   /// Message should be UTF8.
-   inline void writeConsole(const std::string_view& sv)
+   /// Message should be UTF8. Nothing in a service built in release: see
+   /// PSIBASE_HAS_CONSOLE.
+   inline void writeConsole([[maybe_unused]] const std::string_view& sv)
    {
+#if PSIBASE_HAS_CONSOLE
       raw::writeConsole(sv.data(), sv.size());
+#endif
    }
 
    using raw::abortSubjective;
@@ -955,29 +1473,18 @@ namespace psibase
       return 0;
    }
 
-   /// Calls a service and returns the size of its result, for [getResult].
-   ///
-   /// Where the node gives an abort to the caller, `raw::call` returns
-   /// `-size(error) - 1` for a call that aborted (gofractally/psibase#2311):
-   /// the transaction is failed, and all the caller can still do is abort
-   /// with an error of its own. This does that, with no error: nothing of
-   /// what happened below is passed up by a service that did not choose to.
-   /// Every call in the SDK goes through here. A service that wants to say
-   /// something about the failure uses `raw::call` and reads the error.
-   inline std::uint32_t callOrAbort(const char* action, std::uint32_t len, CallFlags flags)
-   {
-      auto size = raw::call(action, len, flags);
-      if (static_cast<std::int32_t>(size) < 0) [[unlikely]]
-         raw::abortMessage(nullptr, 0);
-      return size;
-   }
-
+   /// The contents of a file, if it can be opened
    inline std::optional<std::vector<char>> readFile(std::string_view path)
    {
-      auto sz = raw::readFile(path.data(), path.size());
-      if (sz == -1)
+      auto room = internal::answerRoom();
+      auto size = raw::readFile(path.data(), path.size(), room.data(), room.size());
+      if (size < 0)
          return std::nullopt;
-      return getResult(sz);
+      std::vector<char> result(size);
+      std::memcpy(result.data(), room.data(), std::min<std::uint64_t>(size, room.size()));
+      if (static_cast<std::uint64_t>(size) > room.size())
+         raw::getResult(result.data() + room.size(), size - room.size(), room.size());
+      return result;
    }
 }  // namespace psibase
 

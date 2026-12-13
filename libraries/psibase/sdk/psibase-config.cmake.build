@@ -100,6 +100,7 @@ function(add_libs suffix)
         -Wl,--stack-first
         -Wl,--entry,start
         -Wl,--export=called
+        -Wl,--export=psibase_alloc
         -Wl,-z,stack-size=8192
         -Wl,--no-merge-data-segments
         -nostdlib

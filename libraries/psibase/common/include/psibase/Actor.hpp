@@ -123,36 +123,67 @@ namespace psibase
 
    namespace detail
    {
-      [[noreturn]] inline void badResult(std::span<const char> packed_action)
+      [[noreturn]] inline void badResult(MethodNumber method)
       {
-         psio::pssz_view<Action> action{packed_action};
-         auto                    method_name = action.method().unpack().str();
-         abortMessage(std::string("value returned from ") + method_name +
+         abortMessage(std::string("value returned from ") + method.str() +
                       " was not serialized as expected");
+      }
+
+      /// The handles the last callee exported, as the node packed them
+      inline psio::shared_pssz<std::vector<KvHandle>> importedHandles()
+      {
+         char first[64 * sizeof(KvHandle)];
+         auto size = static_cast<std::uint32_t>(raw::importHandles(first, sizeof(first)));
+         std::vector<char> packed(size);
+         std::memcpy(packed.data(), first, std::min<std::size_t>(size, sizeof(first)));
+         if (size > sizeof(first))
+            raw::getResult(packed.data() + sizeof(first), size - sizeof(first), sizeof(first));
+         // The host wrote the handles
+         return psio::shared_pssz<std::vector<KvHandle>>::unchecked(std::move(packed));
       }
    }  // namespace detail
 
-   /// Calls a service with a packed [Action] and returns its packed result
+   /// Calls a service and returns its packed result
    ///
    /// `R` is the type of the result as it is packed. The bytes the callee
    /// returned are validated as an `R`. This is the call for an action that
    /// has no declaration here; a call of a reflected method goes through
    /// `callPacked<T, I>`, which reads the result as the method declares it.
    template <typename R>
-   auto callPacked(std::span<const char> packed_action, CallFlags flags = CallFlags::none)
+   auto callPacked(AccountNumber         sender,
+                   AccountNumber         service,
+                   MethodNumber          method,
+                   std::span<const char> args,
+                   CallFlags             flags = CallFlags::none)
    {
-      auto result_size = callOrAbort(packed_action.data(), packed_action.size(), flags);
-      if constexpr (not std::is_same_v<void, R>)
+      if constexpr (std::is_same_v<void, R>)
       {
-         auto bytes = getResult(result_size);
+         callIgnoringResult(sender, service, method, args, flags);
+      }
+      else
+      {
+         auto bytes = call(sender, service, method, args, flags);
          if (!psio::validate_pssz<R>(bytes).ok())
-            detail::badResult(packed_action);
+            detail::badResult(method);
          return psio::shared_pssz<R>::unchecked(std::move(bytes));
       }
    }
 
-   /// Calls method `I` of the service `T` with a packed [Action] and returns
-   /// its packed result
+   /// Calls a service with a packed [Action] and returns its packed result
+   ///
+   /// See `callPacked<R>(sender, service, method, args)`.
+   template <typename R>
+   auto callPacked(std::span<const char> packed_action, CallFlags flags = CallFlags::none)
+   {
+      check(psio::validate_strict<Action>(psio::pssz{}, packed_action).ok(),
+            "invalid action format");
+      psio::pssz_view<Action> action{packed_action};
+      return callPacked<R>(action.sender().unpack(), action.service().unpack(),
+                           action.method().unpack(), action.rawData(), flags);
+   }
+
+   /// Calls method `I` of the service `T` with its packed arguments and
+   /// returns its packed result
    ///
    /// The bytes the callee returned are validated as the result of the
    /// method: the type its `returns(...)` describes
@@ -163,59 +194,65 @@ namespace psibase
    /// reads the result's own widths. A result that carries table handles
    /// (`psibaseExport`) is what it exports, with the handles beside it.
    template <typename T, std::size_t I>
-   auto callPacked(std::span<const char> packed_action, CallFlags flags = CallFlags::none)
+   auto callPacked(AccountNumber         sender,
+                   AccountNumber         service,
+                   MethodNumber          method,
+                   std::span<const char> args,
+                   CallFlags             flags = CallFlags::none)
    {
-      using R          = psio::method_result_t<T, I>;
-      auto result_size = callOrAbort(packed_action.data(), packed_action.size(), flags);
-      if constexpr (not std::is_void_v<R>)
+      using R = psio::method_result_t<T, I>;
+      if constexpr (std::is_void_v<R>)
       {
-         auto bytes = getResult(result_size);
+         callIgnoringResult(sender, service, method, args, flags);
+      }
+      else
+      {
+         auto bytes = call(sender, service, method, args, flags);
          if constexpr (hasExport<R>)
          {
             if (!psio::validate_pssz<exportType<R>>(bytes).ok())
-               detail::badResult(packed_action);
-            auto handles_size = raw::importHandles();
-            // The host wrote the handles
-            auto handles =
-                psio::shared_pssz<std::vector<KvHandle>>::unchecked(getResult(handles_size));
+               detail::badResult(method);
             return ImportView<R>{psio::shared_pssz<exportType<R>>::unchecked(std::move(bytes)),
-                                 std::move(handles)};
+                                 detail::importedHandles()};
          }
          else
          {
             if (!psio::validate_method_result<T, I>(bytes).ok())
-               detail::badResult(packed_action);
+               detail::badResult(method);
             using Format = typename psio::method_result_view<T, I>::format_type;
             return psio::buffer<R, Format, psio::storage::shared>::unchecked(std::move(bytes));
          }
       }
    }
 
-   /// Calls method `I` of the service `T` with a packed [Action] and returns
-   /// its result
+   /// Calls method `I` of the service `T` with its packed arguments and
+   /// returns its result
    ///
    /// The bytes the callee returned are validated and decoded as the result
    /// of the method, with everything its `returns(...)` states
    /// (`psio::decode_method_result`).
    template <typename T, std::size_t I>
-   psio::method_result_t<T, I> callUnpacked(std::span<const char> packed_action,
+   psio::method_result_t<T, I> callUnpacked(AccountNumber         sender,
+                                            AccountNumber         service,
+                                            MethodNumber          method,
+                                            std::span<const char> args,
                                             CallFlags             flags = CallFlags::none)
    {
       using R = psio::method_result_t<T, I>;
       if constexpr (std::is_void_v<R>)
       {
-         callOrAbort(packed_action.data(), packed_action.size(), flags);
+         callIgnoringResult(sender, service, method, args, flags);
       }
       else if constexpr (hasExport<R>)
       {
-         return callPacked<T, I>(packed_action, flags).unpack();
+         return callPacked<T, I>(sender, service, method, args, flags).unpack();
       }
       else
       {
-         auto bytes = getResult(callOrAbort(packed_action.data(), packed_action.size(), flags));
+         auto bytes = call(sender, service, method, args, flags);
          R    result{};
          if (!psio::decode_method_result<T, I>(bytes, result).ok())
-            detail::badResult(packed_action);
+            detail::badResult(method);
          return result;
       }
    }
@@ -223,7 +260,7 @@ namespace psibase
    template <typename T>
    auto callPacked(const Action& a, CallFlags flags = CallFlags::none)
    {
-      return callPacked<T>(psio::to_pssz(a), flags);
+      return callPacked<T>(a.sender, a.service, a.method, a.rawData, flags);
    }
 
    template <typename T>
@@ -277,9 +314,12 @@ namespace psibase
       template <std::size_t I, auto MemberPtr, typename... Args>
       auto call(Args&&... args) const
       {
-         auto act = ActionViewProxy(sender, receiver)
-                        .call<I, MemberPtr, Args...>(std::forward<Args>(args)...);
-         return psibase::callPacked<MethodClass<MemberPtr>, I>(act.bytes(), flags);
+         // The arguments alone are packed: the node takes the three words
+         // beside them, and no [Action] is made.
+         using Class = MethodClass<MemberPtr>;
+         auto packed = psio::method_args_to_pssz<Class, I>(std::forward<Args>(args)...);
+         return psibase::callPacked<Class, I>(sender, receiver, methodNumber<I, MemberPtr>, packed,
+                                              flags);
       }
    };
 
@@ -297,9 +337,10 @@ namespace psibase
       template <std::size_t I, auto MemberPtr, typename... Args>
       auto call(Args&&... args) const
       {
-         auto act          = ActionViewProxy(sender, receiver)
-                                 .call<I, MemberPtr, Args...>(std::forward<Args>(args)...);
-         return psibase::callUnpacked<MethodClass<MemberPtr>, I>(act.bytes(), flags);
+         using Class = MethodClass<MemberPtr>;
+         auto packed = psio::method_args_to_pssz<Class, I>(std::forward<Args>(args)...);
+         return psibase::callUnpacked<Class, I>(sender, receiver, methodNumber<I, MemberPtr>,
+                                                packed, flags);
       }
    };
 

@@ -94,6 +94,8 @@ function(add suffix)
 
         add_library(psibase-service-base${suffix})
         target_sources(psibase-service-base${suffix} PRIVATE
+            service/src/arguments.cpp
+            service/src/callInto.cpp
             service/src/intrinsic.cpp
             service/src/Service.cpp
             service/src/Table.cpp
@@ -104,6 +106,7 @@ function(add suffix)
             -Wl,--stack-first
             -Wl,--entry,start
             -Wl,--export=called
+            -Wl,--export=psibase_alloc
             -Wl,-z,stack-size=8192
             -Wl,--no-merge-data-segments
             -nostdlib
