@@ -422,11 +422,20 @@ export const withRing = (settings: Pick<HomeSettings, "reach" | "ring"> | undefi
 export const withReach = (settings: Pick<HomeSettings, "reach" | "ring"> | undefined, app: string, on: boolean): Pick<HomeSettings, "reach" | "ring"> =>
     on || !settings?.ring?.[app] ? { reach: { ...settings?.reach, [app]: on } } : { reach: { ...settings?.reach, [app]: false }, ring: { ...settings.ring, [app]: false } };
 /**
- * WHAT IS LEFT OF THE GRANTS FOR THE APPS THE ACCOUNT STILL HAS IN ITS DOCK. An app taken out of the dock has no row
- * in Settings any more: its grants (ring, reach, camera and microphone) must not stay behind for it to come back
- * to. The dock does not write the settings file by itself (that is a transaction nobody asked for): the grants of
- * an app that is gone do nothing while it is gone (`main.ts`: ring and reach are for apps in the dock), and are
- * dropped from the file with the NEXT thing the person changes in Settings.
+ * A GRANT HOLDS ONLY FOR AN APP THAT IS IN THE ACCOUNT'S DOCK NOW, AND THAT IS ENFORCED WHERE A GRANT IS USED
+ * (ring, reach, the camera and microphone; spending limits when they come): every use reads the settings THROUGH
+ * `grantsOf(settings, has)`, which leaves out the apps `has` does not name. So an entry that lingers in the file
+ * for an app the person took out of the dock is only garbage: it does nothing, for a frame opened by address
+ * either, and it is dropped from the file with the next thing the person changes in Settings. The dock does not
+ * write the file by itself: that would be a transaction nobody asked for.
+ *
+ * PUT BACK INTO THE DOCK, AN APP STARTS WITH NO GRANTS: taking it out was the person's "no". The device remembers
+ * which apps it saw taken out while they still had entries (`removedNow`; kept on the device, by account) and
+ * `has` leaves those out too, until the next write of the settings has dropped their entries.
+ * THE LIMIT: that memory is this device's. Another device of the account goes by its own dock list: while the app
+ * is out of the dock it gives it nothing; but if the app was taken out AND put back before that device next asked
+ * the store, and before any device wrote the settings, that device never saw it gone and the lingering entries
+ * hold there again.
  */
 export const grantsOf = (settings: Pick<HomeSettings, "reach" | "ring" | "media"> | undefined, has: (app: string) => boolean): Pick<HomeSettings, "reach" | "ring" | "media"> => {
     const kept = (all: Record<string, boolean> | undefined) => (all ? Object.fromEntries(Object.entries(all).filter(([app]) => has(app))) : undefined);
@@ -436,6 +445,37 @@ export const grantsOf = (settings: Pick<HomeSettings, "reach" | "ring" | "media"
         if (now && Object.keys(now).some((app) => !has(app))) out[key] = kept(now);
     }
     return out;
+};
+/**
+ * THE APPS THIS DEVICE SAW TAKEN OUT OF THE DOCK WHILE THEY STILL HAD A GRANT'S ENTRY (above). `removed`: what it
+ * remembered; `inDock`: the dock as the store said it (not given: the store has not answered, and nothing is
+ * added). An app stays remembered for as long as an entry of it is in the settings, in the dock again or not.
+ */
+export const removedNow = (removed: readonly string[], settings: Pick<HomeSettings, "reach" | "ring" | "media"> | undefined, inDock?: (app: string) => boolean): string[] => {
+    const entered = new Set([...Object.keys(settings?.reach ?? {}), ...Object.keys(settings?.ring ?? {}), ...Object.keys(settings?.media ?? {})]);
+    return [...entered].filter((app) => removed.includes(app) || (inDock !== undefined && !inDock(app))).sort();
+};
+/** The key of the device's memory of that, and what is kept under it: account → apps. */
+export const REMOVED_KEY = "home.removed";
+export const keptRemoved = (text: string | null, account: string): string[] => {
+    try {
+        const list = (JSON.parse(text ?? "null") as Record<string, unknown> | null)?.[account];
+        return Array.isArray(list) ? list.filter(isApp).slice(0, MAX_REACH) : [];
+    } catch {
+        return [];
+    }
+};
+export const keepRemoved = (text: string | null, account: string, removed: readonly string[]): string => {
+    let all: Record<string, unknown> = {};
+    try {
+        const had = JSON.parse(text ?? "null") as Record<string, unknown> | null;
+        if (had && typeof had === "object" && !Array.isArray(had)) all = had;
+    } catch {
+        // Nothing kept.
+    }
+    if (removed.length) all[account] = [...removed];
+    else delete all[account];
+    return JSON.stringify(all);
 };
 const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;

@@ -396,6 +396,17 @@ of it (AES-256-GCM, bound to the account, the app and the name; pjson too).
 `seal` / `open` of bytes; `SettingsFile`: `read` / `write` of the file).
 Reading asks the person nothing, ever.
 
+AN OLDER FILE PUT BACK IS NOT USED (`settings.older`). The file's bytes are
+public and its path is the user's to write, so any transaction the person
+approves could put an older copy back, and with it what they had since taken
+away (a grant, a limit). The reader remembers, on the device, the `at` of
+the last file it saw or wrote; a file below that is refused: `load()`
+resolves `false`, the device's copy stands, `older` is `true`, and nothing
+is written until the person changes something (that change replaces the
+file). SAY SO where the person looks at the settings ("An older copy of your
+settings was found in your files and not used."). The limit: a device with
+no memory (new, or cleared) takes what is there.
+
 HOW IT IS DONE (built 2026-12-11), and what an app writes:
 
 ```ts
@@ -560,9 +571,11 @@ const ice = await dock.peer.iceServers();   // { stun, turn[{…, from: "host" |
   still rings). The bar takes no press for a moment after it comes up, and neither do the switches when the
   Settings came up at your `dock.settings()`: you chose the moment. `await dock.ring.allowed()` says whether you
   have the grant: where you have not, say so plainly and offer `dock.settings()`. The bar carries the person's one
-  press that takes the grant away (reach stays, and the bar says so). An app the person takes out of their dock
-  rings no more and reaches nobody while closed, and its grants are dropped from their settings with the next thing
-  they change there. With no dock tab open at all nothing rings: that needs the browser's notifications, which are
+  press that takes the grant away (reach stays, and the bar says so). A GRANT HOLDS ONLY WHILE THE APP IS IN THE
+  PERSON'S DOCK, and that is checked wherever a grant is used: taken out, your app rings no more, reaches nobody
+  while closed, and a frame of it opened by its address may not ask for the camera or microphone, whatever the
+  settings file still says (what lingers there goes with the next thing they change). Put back, it starts with no
+  grants: taking it out was the person's "no". With no dock tab open at all nothing rings: that needs the browser's notifications, which are
   not built. Where the dock's page never had a press from the person the browser gives it no sound: the bar and the
   tab's title are all there is.
 - **The camera and microphone** are the same: no app's frame may ask for them until the account turns the app on

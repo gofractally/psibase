@@ -1,7 +1,7 @@
 // The dock's ring (ring.ts): who may ring, what is taken of a ring, one at a time, the time, the rate.
 import { describe, expect, it } from "vitest";
 
-import { grantsOf, mayReachClosed, mayRing, withReach, withRing, cleanSettings } from "./desk";
+import { frameAllow, grantsOf, keepRemoved, keptRemoved, mayReachClosed, mayRing, mayUseMedia, removedNow, withReach, withRing, cleanSettings } from "./desk";
 import { RING_MAX, RING_MAX_FROM, RING_MS, RING_OFF_SAID, RING_WINDOW_MS, pressHold, ringRouter, ringSaid, ringTitle } from "./ring";
 
 const dock = (more: { allowed?: string[] } = {}) => {
@@ -69,6 +69,58 @@ describe("an app taken out of the dock (desk.ts grantsOf)", () => {
         const written = { ...drop, ...withRing({ ...got, ...drop }, "chat", true) };
         expect(written).toEqual({ ring: { chat: true }, reach: { chat: true } });
         expect(mayRing(written, "gone")).toBe(false);
+    });
+});
+
+describe("a grant holds only for an app in the dock now, where it is USED (desk.ts)", () => {
+    type Grants = { ring?: Record<string, boolean>; reach?: Record<string, boolean>; media?: Record<string, boolean> };
+    const file: Grants = { ring: { chat: true, gone: true }, reach: { chat: true, gone: true }, media: { chat: true, gone: true } };
+    /** The settings as a use reads them: main.ts `grants()`. */
+    const read = (settings: Grants, has: (app: string) => boolean): Grants => ({ ...settings, ...grantsOf(settings, has) });
+    it("an app taken out of the dock has nothing, whatever the file still says: not the ring, not reach, not the camera and microphone of a frame opened by address", () => {
+        const now = read(file, (app) => app === "chat");
+        expect([mayRing(now, "gone"), mayReachClosed(now, "gone"), mayUseMedia(now, "gone")]).toEqual([false, false, false]);
+        expect(frameAllow(now, "gone")).toBe("clipboard-write");
+        // An app that is in the dock keeps what it was given.
+        expect([mayRing(now, "chat"), mayReachClosed(now, "chat"), mayUseMedia(now, "chat")]).toEqual([true, true, true]);
+        expect(frameAllow(now, "chat")).toBe("clipboard-write; camera; microphone");
+    });
+    it("PUT BACK, an app starts with no grants: the device remembers it was taken out until its entries are gone from the settings", () => {
+        // The store says the dock without it: remembered.
+        let removed = removedNow([], file, (app) => app === "chat");
+        expect(removed).toEqual(["gone"]);
+        // Put back: in the dock again, and still remembered (its entries are still in the file).
+        const back = () => true;
+        removed = removedNow(removed, file, back);
+        expect(removed).toEqual(["gone"]);
+        const has = (app: string) => back() && !removed.includes(app);
+        const now = read(file, has);
+        expect([mayRing(now, "gone"), mayReachClosed(now, "gone"), mayUseMedia(now, "gone")]).toEqual([false, false, false]);
+        // The person's next change in Settings drops its entries (here they turn the ring on for it: their word, now).
+        const drop = grantsOf(file, has);
+        const written = { ...file, ...drop, ...withRing({ ...file, ...drop }, "gone", true) };
+        expect(written.media).toEqual({ chat: true });
+        // (main.ts forgets what it remembered with that write: the entries it stood for are gone.)
+        removed = removedNow([], written, back);
+        expect(removed).toEqual([]);
+        expect(mayRing(read(written, (app) => back() && !removed.includes(app)), "gone")).toBe(true);
+        expect(mayUseMedia(read(written, () => true), "gone")).toBe(false);
+    });
+    it("nothing is remembered before the store has said the dock, and an app with no entry is never remembered", () => {
+        expect(removedNow([], file)).toEqual([]);
+        expect(removedNow(["gone", "never"], file)).toEqual(["gone"]);
+        expect(removedNow([], { ring: {}, reach: {} }, () => false)).toEqual([]);
+        // Entries dropped by a write (here or on another device): forgotten.
+        expect(removedNow(["gone"], { ring: { chat: true } }, () => true)).toEqual([]);
+    });
+    it("what is remembered is kept on the device by account, and read back clean", () => {
+        let text = keepRemoved(null, "alice", ["gone"]);
+        text = keepRemoved(text, "bob", ["mail"]);
+        expect(keptRemoved(text, "alice")).toEqual(["gone"]);
+        expect(keptRemoved(keepRemoved(text, "alice", []), "alice")).toEqual([]);
+        expect(keptRemoved(keepRemoved(text, "alice", []), "bob")).toEqual(["mail"]);
+        expect(keptRemoved("not json", "alice")).toEqual([]);
+        expect(keptRemoved(JSON.stringify({ alice: ["ok", 7, "Not An App!"] }), "alice")).toEqual(["ok"]);
     });
 });
 

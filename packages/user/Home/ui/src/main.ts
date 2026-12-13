@@ -58,7 +58,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { gatherWith } from "./relay-test";
 import { type HostIce, type TestVerdict, NO_HOST_ICE, RELAYS_DEFAULT, WHAT_IT_MEANS, addRelay, iceOf, kindOf, testVerdict } from "./relays";
-import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, grantsOf, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate, mayRing, withRing, withReach } from "./desk";
+import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, grantsOf, removedNow, REMOVED_KEY, keptRemoved, keepRemoved, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate, mayRing, withRing, withReach } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -245,7 +245,7 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
     // (The camera and microphone only for an app the account lets have them: desk.ts `frameAllow`. Read as the frame
     // is made: a change of the setting holds from the next time the app's frame is made.)
-    frame.setAttribute("allow", frameAllow(settings?.get(), app));
+    frame.setAttribute("allow", frameAllow(grants(), app));
     frame.dataset.app = app;
     // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO (dock.css): a page takes the person's scheme as its library starts,
     // which is when it says hello, and until then its box could be the other scheme's inside this shell.
@@ -322,7 +322,7 @@ const peer = peerRouter({
     },
     serves: (app) => apart === undefined && isListed(app),
     // (Only an app in the account's own dock: one it removed, or never added, reaches nobody while closed.)
-    reachClosed: () => (peerReady() ? apps.map((a) => a.app).filter((app) => mayReachClosed(settings?.get(), app)) : []),
+    reachClosed: () => (peerReady() ? apps.map((a) => a.app).filter((app) => mayReachClosed(grants(), app)) : []),
     // THE STUN AND TURN SERVERS A DIRECT CONNECTION MAY TRY: the host's and the person's own, merged (relays.ts).
     ice: async () => iceOf(settings?.get().relays, await hostIce()),
     // THE ACCOUNT'S CONTACTS are on its device, kept by the Contacts app's plugin: asked as that app's view, through
@@ -657,6 +657,10 @@ const readDock = async (): Promise<boolean> => {
         noteCards(cards);
         apps = dockOf(cards, CANDIDATES);
         dockRead = true;
+        // (An app that is gone from the dock with a grant's entry still in the settings is remembered as taken out,
+        // and a frame of it made with the camera and microphone is made again without.)
+        noteRemoved();
+        narrowFrames();
         // (The account's apps are known: the dock is present for those that may reach it while closed.)
         peer.sync();
         try {
@@ -1203,7 +1207,59 @@ const SETTINGS_NAME = "preferences";
 let synced = false;
 /** No app's frame is made for an account before its settings file was first read (desk.ts `frameGate`). */
 const settingsGate = frameGate();
+/**
+ * THE APPS THIS DEVICE SAW TAKEN OUT OF THE DOCK while they still had a grant's entry (desk.ts `removedNow`): put
+ * back, they start with no grants. Kept on the device, by account.
+ */
+let removed: string[] = [];
+/** Whether a grant can hold for `app` now: it is in the account's dock, and was not taken out of it since its entries were written. */
+const hasGrants = (app: string) => inDock(app) && !removed.includes(app);
+/**
+ * THE SETTINGS AS EVERY USE OF A GRANT READS THEM (ring, reach, the camera and microphone): without the entries of
+ * apps a grant cannot hold for now (desk.ts `grantsOf`). ENFORCED HERE, AT THE READ; what lingers in the file is
+ * dropped with the person's next change. (The dock's list is known before any app's frame is made: `show` waits
+ * for it, `appsRead`, as it waits for the settings.)
+ */
+const grants = (): HomeSettings | undefined => {
+    const got = settings?.get();
+    return got ? { ...got, ...grantsOf(got, hasGrants) } : undefined;
+};
+/** What is remembered of removals is brought up to date: when the store said the dock, and when the settings changed. */
+const noteRemoved = () => {
+    if (!who || !settings) return;
+    const next = removedNow(removed, settings.get(), dockRead ? inDock : undefined);
+    if (JSON.stringify(next) === JSON.stringify(removed)) return;
+    const gone = next.filter((app) => !removed.includes(app));
+    removed = next;
+    try {
+        localStorage.setItem(REMOVED_KEY, keepRemoved(localStorage.getItem(REMOVED_KEY), who, removed));
+    } catch {
+        // Not kept: this page still goes by it.
+    }
+    for (const app of gone) rings.revoked(app);
+    if (gone.length) {
+        narrowFrames();
+        peer.sync();
+    }
+};
+/**
+ * A FRAME THAT WAS MADE WITH MORE THAN ITS APP MAY HAVE NOW (the camera and microphone, for an app the store has
+ * since said is no longer in the dock: the frame was made from the device's copy of the dock's list) is taken
+ * away, and made again where it was in front: what a frame is allowed cannot be changed on a frame that lives.
+ */
+function narrowFrames(): void {
+    for (const [app, frame] of [...frames]) {
+        const had = frame.getAttribute("allow") ?? "";
+        if (had === frameAllow(grants(), app) || !had.includes("camera")) continue;
+        forget(frame);
+        frame.remove();
+        frames.delete(app);
+        if (active === app) show(app, desk.routes[app], false);
+    }
+}
 let syncing = false;
+/** What the Settings last said of an older copy of the file (settings.ts `older`). */
+let olderSaid = false;
 let syncedAt = 0;
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 const fromHex = (text: string) => {
@@ -1238,8 +1294,9 @@ const syncSettings = () => {
             // (The first read has settled, whichever way: the frames that waited for it are made now.)
             settingsGate.lift();
             const now = done && !mine.unwritten;
-            if (now !== synced) {
+            if (now !== synced || mine.older !== olderSaid) {
                 synced = now;
+                olderSaid = mine.older;
                 drawPanels();
             }
         });
@@ -1320,12 +1377,15 @@ const takeSettings = () => {
     }));
     synced = false;
     syncedAt = 0;
+    removed = keptRemoved(localStorage.getItem(REMOVED_KEY), as);
     // (The file said otherwise than this device had: taken as a choice made here is.)
     mine.subscribe((now) => {
         if (settings !== mine || who !== as) return;
         if (now.favourites !== undefined) desk.favs = now.favourites;
         keepPreferences(as, { appearance: now.appearance });
         tellPreferences();
+        // (An app whose entries are gone from the settings need not be remembered as taken out any more.)
+        noteRemoved();
         // (Which apps may reach the account while closed may have come from its file.)
         peer.sync();
         draw();
@@ -1341,7 +1401,7 @@ const takeSettings = () => {
 /** The person chose how things look. */
 const choose = (appearance: Appearance) => {
     if (!who || !settings) return;
-    settings.set({ appearance });
+    settings.set({ ...grantsNow().drop, appearance });
     keepPreferences(who, { appearance });
     tellPreferences();
     drawPanels();
@@ -1458,6 +1518,8 @@ const mePanel = (): (Node | string)[] => {
             el("button", { class: "item", type: "button", id: "me-connections", "data-do": "me-connections" }, el("div", {}, "Connections", el("small", {}, connectionsLine()))),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
+            // (common-lib settings.ts, `older`: a file older than one this device had seen was put back, and was refused.)
+            ...(settings?.older ? [el("p", { class: "said", id: "me-older" }, "An older copy of your settings was found in your files and not used.")] : []),
         ];
     const rest = account.accounts.filter((name) => name !== who);
     const line = fuelLine();
@@ -1526,13 +1588,24 @@ const settingsAsked = () => {
  */
 const grantsNow = () => {
     const got = settings!.get();
-    const drop = dockRead ? grantsOf(got, inDock) : {};
+    if (!dockRead) return { now: got, drop: {} };
+    const drop = grantsOf(got, hasGrants);
+    // (THEIR ENTRIES GO WITH THIS WRITE, so nothing is left to remember them by: an app that was put back is, from
+    // this change on, an app like any other, and the press that follows may give it a grant again.)
+    if (removed.length) {
+        removed = [];
+        try {
+            localStorage.setItem(REMOVED_KEY, keepRemoved(localStorage.getItem(REMOVED_KEY), who!, removed));
+        } catch {
+            // Not kept.
+        }
+    }
     return { now: { ...got, ...drop }, drop };
 };
 
 /** "MAY REACH ME WHEN CLOSED", for each app that could: those the account decided and those whose page asked to be present (no app is on by default). */
 const reachRows = (): Node[] => {
-    const now = settings?.get();
+    const now = grants();
     const named = [...new Set([...REACH_DEFAULT, ...Object.keys(now?.reach ?? {}), ...peer.seen()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
@@ -1547,7 +1620,7 @@ const reachRows = (): Node[] => {
 
 /** "MAY RING YOU", for the same apps: off for every app until the account says so. */
 const ringRows = (): Node[] => {
-    const now = settings?.get();
+    const now = grants();
     const named = [...new Set([...Object.keys(now?.ring ?? {}), ...Object.keys(now?.reach ?? {}), ...peer.seen()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
@@ -1573,7 +1646,7 @@ const rings = ringRouter<PageId>({
     // (ONLY THE APP'S OWN FRAME, made by the dock for an app that is IN THE ACCOUNT'S DOCK: an app the person took
     // out of it has no row in Settings to turn off, so it does not ring, whatever the file still says; signed in;
     // this device's supervisor is the account's; and the person gave the grant.)
-    allowed: (app) => !!who && apart === undefined && inDock(app) && mayRing(settings?.get(), app),
+    allowed: (app) => !!who && apart === undefined && hasGrants(app) && mayRing(grants(), app),
     shown: (id) => {
         const page = pages.get(id);
         return !!page && shownNow(page);
@@ -1638,7 +1711,7 @@ const plainName = (name: string) => name.replace(/[\p{Cc}\p{Cf}"“”]/gu, "").
  * to be present at the introducer (an app that reaches people is the kind that calls). No app is on by default.
  */
 const mediaRows = (): Node[] => {
-    const now = settings?.get();
+    const now = grants();
     const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {}), ...peer.seen()])].filter(inDock).sort();
     if (!named.length) return [];
     return [
@@ -1740,7 +1813,7 @@ document.addEventListener("click", (event) => {
         toggleFavourite(desk, t.dataset.star, apps.map((a) => a.app));
         save();
         // (The list is one of the account's settings: the settings keep it.)
-        settings?.set({ favourites: desk.favs });
+        if (settings) settings.set({ ...grantsNow().drop, favourites: desk.favs });
         return drawPanels();
     }
     // ANOTHER ACCOUNT OF THIS DEVICE: the network's own round, at the top, which comes back TO THIS ADDRESS. The dock
@@ -1773,7 +1846,7 @@ document.addEventListener("click", (event) => {
             const { now, drop } = grantsNow();
             // (Off also stops it ringing: without being reached nothing arrives to ring for. desk.ts `withReach`.)
             settings.set({ ...drop, ...withReach(now, app, !mayReachClosed(now, app)) });
-            if (!mayRing(settings.get(), app)) rings.revoked(app);
+            if (!mayRing(grants(), app)) rings.revoked(app);
             peer.sync();
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="reach"][data-app="${app}"]`)?.focus();
@@ -1785,7 +1858,7 @@ document.addEventListener("click", (event) => {
             if (!who || !settings || !app || !isApp(app) || switchHold.holds()) return;
             const { now, drop } = grantsNow();
             settings.set({ ...drop, ...withRing(now, app, !mayRing(now, app)) });
-            if (!mayRing(settings.get(), app)) rings.revoked(app);
+            if (!mayRing(grants(), app)) rings.revoked(app);
             peer.sync();
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="ring"][data-app="${app}"]`)?.focus();
@@ -2317,6 +2390,7 @@ const start = (account_: string | null) => {
     pending = undefined;
     // (The dock's list is the account's own: nothing of the last account's stays.)
     apps = [];
+    removed = [];
     appsRead = false;
     dockRead = false;
     storeKnown.clear();
@@ -2572,7 +2646,7 @@ const onDevice = (user: string) => {
     fuelNow: () => (carry ? carry.ask(FUEL_APP, "fuel") : Promise.resolve(null)),
     /** The introducer: what is held for apps that are not open, which apps may reach the account while closed, and what the account's connection has cost so far. */
     get peer() {
-        return { held: peer.held(), reach: apps.map((a) => a.app).filter((app) => mayReachClosed(settings?.get(), app)), seen: peer.seen(), cost: peer.cost() ?? null };
+        return { held: peer.held(), reach: apps.map((a) => a.app).filter((app) => mayReachClosed(grants(), app)), seen: peer.seen(), cost: peer.cost() ?? null };
     },
     /** The settings file read again now (as coming back to the page does). */
     syncSettings: () => syncSettings(),
