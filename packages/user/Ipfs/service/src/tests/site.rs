@@ -357,6 +357,13 @@ fn an_apps_own_server_answers_first_and_where_it_has_no_answer_the_files_of_its_
         assert_eq!((reply.status, reply.contentType.as_str(), body(&reply).as_str()), (404, "application/json", r#"{"error":"no such order"}"#));
         assert_eq!((header(&reply, VERSION).as_str(), header(&reply, "Content-Security-Policy").as_str()), ("", ""));
     }
+    // So is every other answer of the server: a redirect, an empty 200, a 304, and its answer to HEAD.
+    for (method, target, status) in [("GET", "/api/moved", 302), ("GET", "/api/empty", 200), ("GET", "/api/same", 304), ("HEAD", "/api", 200), ("HEAD", "/api/order/7", 404)] {
+        let reply = ask(&chain, "site-app", method, target, &[]);
+        assert_eq!((reply.status, header(&reply, VERSION).as_str()), (status, ""), "{method} {target}");
+    }
+    assert_eq!(header(&get(&chain, "site-app", "/api/moved"), "Location"), "/api");
+    assert_eq!(body(&get(&chain, "site-app", "/api/empty")), "");
     // A file the folder names is that file, with the FOLDER'S headers (its `_csp`, its version, its tag).
     for (target, text, kind) in [("/js/app.js", "three()", "text/javascript"), ("/plugin.wasm", "\0asm three", "application/wasm"), ("/", "<p>app three</p>", "text/html"), ("/index.html", "<p>app three</p>", "text/html"), ("/docs/", "<p>docs</p>", "text/html")] {
         let reply = page(&chain, "site-app", target);
@@ -688,7 +695,7 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
     let library = site_id(&chain, account!("common-api"), "/site");
     // An account with a site that holds a `common` folder of its own, an account with a server, and one with nothing.
     publish(&chain, alice, "/site", &[("index.html", b"<p>alice</p>"), ("common/common-lib.js", b"alices()"), ("common/x.js", b"never()")]);
-    for host in ["alice", "site-app", "bob", "common-api", "ipfs"] {
+    for host in ["alice", "site-app", "bob", "common-api", "ipfs", "vault", "supervisor", "home"] {
         let reply = get(&chain, host, "/common/common-lib.js");
         assert_eq!((reply.status, reply.contentType.as_str()), (200, "text/javascript"), "{host}");
         assert_eq!(header(&reply, VERSION), library, "{host}: the library's folder, whoever's host");
@@ -701,7 +708,17 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
         let reply = page(&chain, host, "/common/zz/route");
         assert_eq!(reply.status, 404, "{host}");
         assert!(!body(&reply).contains("Nothing here yet"), "{host}: {}", body(&reply));
+        assert!(body(&reply).contains("was not found"), "{host}: {}", body(&reply));
+        // None of that page's headers either: not its policy, no version of the library's folder.
+        assert_eq!((header(&reply, "Content-Security-Policy").as_str(), header(&reply, VERSION).as_str(), header(&reply, "Vary").as_str()), ("", "", ""), "{host}");
     }
+    // AN ACCOUNT THAT HAS `sites` AS ITS REGISTERED SERVER (the installer registers it for a package that dropped
+    // its own server) and its site in Files: `sites` is step 2, not "the app's server", so its "nothing" falls
+    // through to the folder as a SITE (alice's index, and not the "Nothing here yet" page).
+    psibase::services::http_server::Wrapper::push_from(&chain, alice).registerServer(account!("sites")).get()?;
+    chain.finish_block();
+    let reply = page(&chain, "alice", "/");
+    assert_eq!((reply.status, body(&reply).as_str()), (200, "<p>alice</p>"));
     // The settings of the library's folder are not served.
     assert_eq!(get(&chain, "alice", "/_csp-paths").status, 404);
     // A PAGE LOAD THAT NOTHING ANSWERS: the library's "Nothing here yet" page, 404, with that page's own policy. WHEN
