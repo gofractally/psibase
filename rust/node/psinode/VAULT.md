@@ -152,6 +152,20 @@ name only what begins with its own account.
 The node's own: `node.block-signing` (P-256), `node.identity` (P-256;
 peering and signed answers, #2529).
 
+The node signs blocks with `node.block-signing` alone: the epoch that
+signs, and the prepared one while a key change is under way (that is the
+"several keys at once" of a key change). A key taken in at that label may
+be P-256 or secp256k1. A second block key under another label is not
+planned; say if a producer needs one.
+
+Not in the vault, and why: the TLS listener's private key (`tls-key`)
+stays a file. The listener must be up before any passkey can be touched,
+and that key signs nothing of the chain.
+
+A signature of a key the vault holds is deterministic (RFC 6979). A
+token's need not be, so nothing may be built on a producer's signature
+being reproducible.
+
 ## 5. The methods
 
 The module's, as in the browser: `seal`, `open`, `export`, `public`,
@@ -298,11 +312,32 @@ vault stays unlocked when the admin signs out: it must, for blocks.
 
 - The producer key: from `key =` in the config file and `--key` to
   `node.block-signing`; an existing key is imported once through the admin
-  page (decided). A config file with a key in it then stops the node with
-  one line saying so.
+  page (decided). The order for a node that has `key =` today:
+  1. the new node starts with the key in its config file as before and
+     signs with it (both ways exist for this one step);
+  2. an admin signs in, which makes the vault, and imports the key at
+     `node.block-signing` (the node offers the key of its config file; the
+     admin does not type it);
+  3. the node rewrites the config file without the key and signs from the
+     vault; the claim is the same, so the chain sees nothing.
+  After the release that does this, a config file with a key in it stops
+  the node with one line saying so.
 - The passphrase-encrypted `secrets` file (token PINs): into the vault.
+  `--passphrase-file` and `PSIBASE_PASSPHRASE` go with it: a node no
+  longer unlocks its tokens by itself at start. After a restart a token
+  is locked until a passkey touch, as every other key of the node.
 - x-signup's provider secrets; x-files' host key (not landed); the node's
   identity of #2529.
+- XKeys (`packages/local/XKeys`): it keeps private keys in its node-local
+  table for the services that call it (`newKey`, `signTx`; x-signup's
+  inviter key). By the owner's rule those are keys "from anywhere else".
+  They move to labels of the calling service (`<caller>.<name>`), with
+  XKeys as a service that asks the vault, or it goes and its callers ask
+  the vault themselves. Not decided which; psibase-ea owns the package.
+
+`POST /native/admin/keys/prove` while the vault is locked: as today for a
+key the node does not hold, 404 with the reason, the reason being that
+the node's vault is locked.
 
 ## 12. Order of building (Rust first)
 
@@ -331,3 +366,25 @@ for it (the node's own two keys need only `sign` and `spki`).
    on chain; a person's vault)?
 2. Key agreement for a service (x-files orders), if the owner chooses it:
    its own label and a method that keeps the shared secret inside.
+3. Which listeners are open before a key is set (section 8). Neither node
+   has "an admin listener": every listener answers every host. Proposed:
+   the listeners the operator configured open as configured, and until a
+   key is set the node answers on them only x-admin's host (the setup
+   page and the sign-in), 503 for every other host, and opens no peer. A
+   passkey needs https or localhost in the browser, so first sign-in is
+   over the node's TLS listener or a tunnel to loopback; nothing new to
+   build for it.
+4. A node that only follows a chain never needs a key. Section 8 as
+   written would keep it from its peers until somebody signs in. Proposed
+   reading of the owner's sentence (it was about a keyless BOOT leaving a
+   producer on `auth-any`): section 8 holds for a node that is to boot a
+   chain or is configured as a producer; a node with no producer name
+   syncs and serves without a vault, as today. The owner's to confirm.
+5. The development secret's refusals when `listen` or `host` change while
+   the node runs (`PUT /config`). Proposed: while a development unlock
+   lasts, a change over HTTP that would make the node public is refused
+   with the words of the start refusal. Not built.
+6. How the C++ node gets its vault: it links this crate behind a small C
+   interface (bytes in, bytes out) rather than a second implementation of
+   key handling. One static library for all of the node's Rust is the
+   build question that goes with it.
