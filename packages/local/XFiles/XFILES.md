@@ -789,6 +789,78 @@ allows them), so nothing that works is lost.
    this path is proven in tests against a played host and not against a
    running node.
 
+### The dock's call to the supervisor's outside list (PROPOSED to the supervisor; not built)
+
+What the dock needs of the supervisor, said once so that both sides build to
+it. It is on the dock's own channels only: messages of the dock's top page
+(`home.<network>`) to the supervisor's frame with `channel: "dock/<app>"`,
+the same envelope as the dock's `call` today (`{ type:
+"CLIENT_PLUGIN_REQUEST", channel, action, id, … }`, answered `{ type:
+"CLIENT_PLUGIN_MESSAGE", channel, action: "reply", id, … }`). No page's
+channel can have that name, no plugin has a host call for any of this.
+
+A LINE is the triple the platform's list already keeps, all strings:
+
+| member | what | form |
+|---|---|---|
+| `app` | the page's app: the app the person is in | an account name, as `outside-store.ts` checks it (lower case, at most 18) |
+| `via` | the plugin's app that makes the request; for an app's own plugin the same as `app` | the same |
+| `host` | the exact host the request goes to | `x-files.<domain>`: lower case, `<domain>` as the Hosts registry keeps one (two labels or more of letters, digits, `-`); NO port, no path, no scheme. For a host of files the dock never writes another form. (The platform's list also takes `:port`; the dock does not use it.) |
+
+Three actions. `channel` is `dock/<app>` and names the SAME app as the
+line's `app` (the supervisor refuses a line for another app than its
+channel's):
+
+| action | the dock sends | answered | 
+|---|---|---|
+| `outside-list` | `{ id }` | `{ id, ok: true, lines: [{ app, via, host, at }] }`: this channel's app's lines for who is signed in, `at` the time it was added (ms) |
+| `outside-add` | `{ id, app, via, host, asked: { app, via, host, shown_ms } }` | `{ id, ok: true }`; said again for a line that is there: the same, nothing changes |
+| `outside-remove` | `{ id, app, via, host }` | `{ id, ok: true }`; for a line that is not there: the same |
+
+`asked` in an add is the question the person answered, as the dock drew it:
+the same triple, and how long the question had been on the screen when
+"Allow" was pressed (`shown_ms`). The supervisor refuses an add whose
+`asked` is not the same triple as the line.
+
+Refusals are `{ id, ok: false, why: "<word>" }`, nothing changed:
+
+| `why` | when |
+|---|---|
+| `not-the-dock` | the message is not from the top page of the network's dock, or the channel is not a `dock/…` one |
+| `not-signed-in` | nobody is signed in at the supervisor, or not who the dock says |
+| `not-this-app` | the line's `app` is not the channel's app, or the supervisor has no page of that app open under this dock (the app is not one the person can be looking at) |
+| `not-a-line` | `app`, `via` or `host` is not of the form above, or `asked` differs from the line |
+| `too-soon` | `shown_ms` is under 1200: the question was not up long enough to have been read |
+| `full` | more than 16 hosts for one `(app, via)` |
+
+**The press, and what proves it.** The dock sends `outside-add` only from
+the handler of a trusted click on "Allow" in its own bar, in the same turn.
+That question came up only because (1) the dock's own top page read
+`navigator.userActivation.isActive` as true when the app asked (a press in
+the app's frame sets it for the pages above; a script cannot), (2) the app
+was the one in front, (3) the Hosts registry had the domain, (4) the person
+had not refused it before; and its buttons take no press for 1200 ms after
+it appears. WHAT THE SUPERVISOR CAN CHECK OF THIS ITSELF: where the message
+came from (`event.origin` the dock's, `event.source` its top window), the
+channel, the form of the line, that it has a page of that app, `asked`, and
+`shown_ms`. WHAT IT CANNOT: the press. A press in the dock's page does not
+give the supervisor's frame an activation of its own (a browser passes one
+up to the pages above a frame and to same-origin frames below, not down to
+a frame of another origin), so the press is the dock's word. If the
+supervisor is to hold the press itself and not take the dock's word, the
+"Allow" button has to be drawn in a frame of the supervisor's own origin
+(as the vault's approval is): the same three actions then stand, with `add`
+sent by that frame. Chromium is where the press reading was written for;
+it is not yet run in a browser at all (see "Trying it"), and not looked at
+in Safari or Firefox.
+
+**What the dock does with the answers.** `ok` to an add: it tells the app
+`host-allowed`. Any refusal: it tells the app `allowed: false` and says the
+`why` in its own words; nothing is kept. Settings lists `outside-list` of
+each app and removes with `outside-remove`. A "Don't allow" is the dock's
+own to keep (`hostsRefused` in the account's settings): the supervisor's
+list has only what is allowed.
+
 **What the browser enforces, and what code enforces.** The browser: no page
 but `/outside.html` connects to a host. Code, in one place: `/outside.html`
 checks the list. Code, before a line is on the list: the dock's question

@@ -29,6 +29,9 @@ export type Live = {
     stores(): Store[];
 };
 
+// TO BE REMOVED, with nothing kept beside the one path (packages/local/XFiles/XFILES.md, "Reaching a host: one
+// path, enforced in one place"): WHEN the dock can write the supervisor's outside list AND the supervisor's
+// /outside.html can be run on a development network. Nothing new is to be built on it.
 /**
  * A HOST OUTSIDE THE NETWORK IS ASKED BY THE DOCK, for a domain the person approved for this app there
  * (`dock.hosts`). What the dock would not do is told as the seam tells it: `NotAllowed` "not-approved".

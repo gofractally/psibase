@@ -107,6 +107,10 @@ export const cleanApproved = (value: unknown, isApp: (name: string) => boolean):
     );
 };
 
+// TO BE REMOVED, with nothing kept beside the one path (XFILES.md, "Reaching a host: one path, enforced in one
+// place"): WHEN the dock can write the supervisor's outside list (a call on the dock's own channel) AND the
+// supervisor's /outside.html can be run on a development network. From then a request to a host is made by that
+// page alone, for a plugin (`host::outside`), and everything below this line goes, and `Approved` as the allowlist with it (the supervisor's list replaces it). Nothing new is to be built on it.
 /** One request an app asks the dock to make. */
 export type HostRequest = { domain: string; method: "GET" | "POST"; path: string; token?: string; json: boolean; body?: ArrayBuffer; range?: string };
 

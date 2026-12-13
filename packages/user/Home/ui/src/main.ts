@@ -2053,6 +2053,10 @@ const askHost = (app: string, m: HostAsked) => {
                 draw();
             });
     }
+    // TO BE REMOVED, with nothing kept beside the one path (XFILES.md, "Reaching a host: one path, enforced in one
+    // place"): WHEN the dock can write the supervisor's outside list (a call on the dock's own channel) AND the
+    // supervisor's /outside.html can be run on a development network. From then a request to a host is made by that
+    // page alone, for a plugin (`host::outside`), and this goes. Nothing new is to be built on it.
     if (m.op !== "fetch") return refuse("refused", "not something the dock does");
     const request = hostRequest(m, here);
     if (typeof request === "string") return refuse("refused", request);

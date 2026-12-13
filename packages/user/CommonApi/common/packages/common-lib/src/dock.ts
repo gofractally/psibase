@@ -1011,6 +1011,9 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
          * resolves with their answer. `ask: false`: what the account's settings say now; nothing is shown.
          */
         allow: (domain: string, options: { ask?: boolean } = {}): Promise<boolean> => ask<boolean>({ op: "allow", domain, ask: options.ask === true }, (waiting, resolve) => (waiting.allowed = resolve)),
+        // TO BE REMOVED, with nothing kept beside the one path (packages/local/XFiles/XFILES.md, "Reaching a host: one
+        // path, enforced in one place"): WHEN the dock can write the supervisor's outside list AND the supervisor's
+        // /outside.html can be run on a development network. Nothing new is to be built on it.
         /** ONE REQUEST TO `https://x-files.<domain>`, made by the dock. Rejects with `HostRefused` (see `HostRefusal`). */
         fetch: (domain: string, request: HostAsk): Promise<HostReply> => {
             // The bytes are handed over as a buffer of exactly their length.

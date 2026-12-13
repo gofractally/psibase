@@ -154,6 +154,10 @@ export const DOORS = "/v1";
 /** A door's address at a host, as a transport asks for it. */
 export const doorPath = (path: string): string => `${DOORS}${path}`;
 
+// TO BE REMOVED, with nothing kept beside the one path (XFILES.md, "Reaching a host: one path, enforced in one
+// place"): WHEN the dock can write the supervisor's outside list (a call on the dock's own channel) AND the
+// supervisor's /outside.html can be run on a development network. From then a request to a host is made by that
+// page alone, for a plugin (`host::outside`), and this goes. Nothing new is to be built on it.
 export const directTransport =
     (scheme: string, port: string, fetcher: typeof fetch = fetch): Transport =>
     async (domain, request) => {
