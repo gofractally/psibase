@@ -1295,6 +1295,22 @@ it, each with what it needs.
   every frame and starts again as the account signed in now.
 - **An app that cannot open here** is said so without blaming the browser,
   unless the browser really says nothing of who asks. No round is offered.
+- **A slot shows only a page that said hello from the app's own origin**
+  (`ui/src/slot.ts`). The dock sets a frame's address once and cannot read
+  where the frame goes after that, another origin included (the sign-in
+  page lets the dock frame it). So nothing of a frame is drawn, and no
+  press or key reaches it, until a document of the app's origin has said
+  hello in it; and at every later `load` of the frame that came with no
+  hello the slot is covered at once, with "<App>'s page left for another
+  page." and "Reload <App>", until a hello from the app's origin. A page
+  that never says hello is never shown (before 2026-12-13 it was shown
+  under the note when the wait ran out). Two limits: the cover comes at the
+  frame's `load`, the first thing the browser tells the dock, so the other
+  page can be on screen from its first paint until its `load`; and a page of
+  the app's own origin that says a second hello and then leaves is taken as
+  greeted (closing either needs a word in the page's library or the node,
+  not the dock). The approval window's frame (`#ask`) is not under this
+  rule.
 
 ## Not done
 

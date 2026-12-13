@@ -54,6 +54,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
+import { type Slot, leftWords, slotHello, slotLoaded, slotMade, slotWaited } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
@@ -179,6 +180,32 @@ const silent = new Set<string>();
 /** The apps whose page, in its frame, has said hello since it last loaded. */
 const greeted = new Map<string, number>();
 /**
+ * WHAT EACH SLOT MAY SHOW (slot.ts): nothing of a frame until a document of the app's own origin has said hello in
+ * it, and nothing again from the moment the frame loads a document that says none. `left`: the apps whose page went
+ * elsewhere after it had come up; the dock's cover is over their place, with the press that loads the app anew.
+ */
+const slots = new Map<string, Slot>();
+/** A window of the dock's is over the stage (`underAsking`): everything under it is inert meanwhile. */
+let underAsk = false;
+const left = new Set<string>();
+/** The rule's word for a frame, put on the frame and the stage. THE ONE PLACE a frame becomes visible or pressable. */
+const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
+    if (frames.get(app) !== frame) return;
+    slots.set(app, slot);
+    // (Not drawn, dock.css; and `inert`: no press, no key, and the focus leaves a document that had it.)
+    if (slot.cover) frame.dataset.waiting = "1";
+    else delete frame.dataset.waiting;
+    frame.toggleAttribute("inert", !!slot.cover || underAsk);
+    // (The keys were in the document that is now covered: they come back to the dock.)
+    if (slot.cover && document.activeElement === frame) frame.blur();
+    const was = `${silent.has(app)}${left.has(app)}`;
+    if (slot.cover === "silent") silent.add(app);
+    else silent.delete(app);
+    if (slot.cover === "left") left.add(app);
+    else left.delete(app);
+    if (app === active && was !== `${silent.has(app)}${left.has(app)}`) draw();
+};
+/**
  * How long a frame's document may be loaded without a word before the dock says the app cannot open here. A host
  * that refuses the dock (a browser that does not say which page asks: desk.ts `whyNotShown`), an app whose policy
  * does not let the dock frame it, or a node from before 2026-12-10 that sends a frame without a session at the
@@ -228,26 +255,30 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     // is made: a change of the setting holds from the next time the app's frame is made.)
     frame.setAttribute("allow", frameAllow(settings?.get(), app));
     frame.dataset.app = app;
-    // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO (dock.css): a page takes the person's scheme as its library starts,
-    // which is when it says hello, and until then its box could be the other scheme's inside this shell.
-    // The stage behind it is the dock's own ground. (A page that never says hello is shown as it is, with the
-    // dock's note over it, when the wait runs out.)
+    // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO (dock.css; slot.ts): a page takes the person's scheme as its library
+    // starts, which is when it says hello, and until then its box could be the other scheme's inside this shell;
+    // and a document that says no hello is one the dock knows nothing of, under this app's name.
+    // The stage behind it is the dock's own ground. (A page that never says hello is never shown: the dock's note
+    // is what is there when the wait runs out.)
     frame.dataset.waiting = "1";
+    frame.toggleAttribute("inert", true);
     frame.title = appOf(app)?.name ?? app;
     frame.src = `${originOf(app, here)}${path}`;
     pages.set(nextPage++, { app, frame });
     frame.addEventListener("load", () => {
-        // (A page says hello as its script starts, which is BEFORE its `load`: a hello just heard is this document's.)
-        const loadedAt = Date.now();
+        // EVERY LOAD, the first and each one after (the page moved itself, or was loaded again): covered AT ONCE if
+        // the page had come up and this document said no hello (slot.ts). Only the first load waits before the
+        // dock says anything, and shows nothing of the frame meanwhile either.
+        if (frames.get(app) !== frame) return;
+        slotIs(app, frame, slotLoaded(slots.get(app) ?? slotMade()));
         setTimeout(() => {
-            if (frames.get(app) !== frame || (greeted.get(app) ?? 0) > loadedAt - 10_000 || silent.has(app)) return;
-            silent.add(app);
-            delete frame.dataset.waiting;
-            if (app === active) draw();
+            const slot = slots.get(app);
+            if (slot) slotIs(app, frame, slotWaited(slot));
         }, HELLO_WAIT_MS);
     });
     $("stage").append(frame);
     frames.set(app, frame);
+    slots.set(app, slotMade());
     return frame;
 };
 
@@ -346,6 +377,8 @@ const unloadAll = () => {
     heights.clear();
     silent.clear();
     greeted.clear();
+    slots.clear();
+    left.clear();
 };
 
 // ---------------------------------------------------------------------
@@ -579,7 +612,11 @@ const draw = () => {
     // An app whose page did not come up in its frame: said by the dock, over its place.
     const note = $("note");
     const mute = active !== undefined && silent.has(active);
-    note.hidden = !mute;
+    const gone = active !== undefined && left.has(active);
+    note.hidden = !mute && !gone;
+    // (THE COVER: the dock's own ground over the whole place of an app nothing of whose frame may be shown; the
+    // note is on it. The frame under it is not drawn and takes no press, and this is what a press there meets.)
+    $("cover").hidden = !mute && !gone;
     // THIS DEVICE'S SUPERVISOR IS NOT ENTERED AS THE DOCK'S ACCOUNT: said over the whole stage, whichever app or
     // none is in front, with the press that makes it so. Nothing else is offered there meanwhile.
     if (who && apart !== undefined) {
@@ -595,6 +632,13 @@ const draw = () => {
     // THE APP'S PAGE DID NOT COME UP HERE: said in words, with the one thing that works. There is no button for a
     // round: none exists any more, and one that led back to the same thing never helped. Where this browser does
     // not say which page asks (desk.ts `whyNotShown`), that is said, because the person can change it.
+    // THE APP'S PAGE WENT ELSEWHERE after it had come up (slot.ts `left`): said, with the press that loads the app
+    // anew at the place the dock last had of it. What the frame holds now is not shown and not named: the dock
+    // does not know it.
+    if (gone && active) {
+        const words = leftWords(known?.name ?? active);
+        note.replaceChildren(el("p", {}, words.said), el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "slot-reload" }, words.press)));
+    }
     if (mute && active) {
         const name = known?.name ?? active;
         const why = whyNotShown({ saidWhoAsked: $<HTMLIFrameElement>("opener").contentWindow?.saidWhoAsked });
@@ -708,6 +752,8 @@ const dropGone = () => {
         heights.delete(app);
         greeted.delete(app);
         silent.delete(app);
+        slots.delete(app);
+        left.delete(app);
     }
     save();
     if (front) {
@@ -961,12 +1007,14 @@ const dropWelcomePage = (app: string) => {
     titles.delete(app);
     heights.delete(app);
     greeted.delete(app);
+    slots.delete(app);
+    left.delete(app);
     closed(desk, app);
 };
 
-/** The frame of an app whose page did not come up (`silent`) is taken away, so that showing the app makes it anew. */
+/** The frame of an app whose page did not come up (`silent`), or went elsewhere (`left`), is taken away, so that showing the app makes it anew. */
 const tryAgain = (app: string) => {
-    if (!silent.has(app)) return;
+    if (!silent.has(app) && !left.has(app)) return;
     const frame = frames.get(app);
     if (frame) {
         forget(frame);
@@ -975,6 +1023,8 @@ const tryAgain = (app: string) => {
     }
     greeted.delete(app);
     silent.delete(app);
+    slots.delete(app);
+    left.delete(app);
 };
 
 /** The itinerary is over (done, or left): nothing of it is kept, and no app stays at its welcome page. */
@@ -2069,6 +2119,13 @@ document.addEventListener("click", (event) => {
             return show(KEYS_APP, undefined, true);
         case "sign-out":
             return void account.signOut();
+        case "slot-reload": {
+            // (The person's own press on the dock's cover: the frame is made anew, at the place the dock has.)
+            if (!active || !left.has(active)) return;
+            const app = active;
+            tryAgain(app);
+            return show(app, desk.routes[app], false, undefined, "pressed");
+        }
     }
 });
 
@@ -2102,9 +2159,9 @@ window.addEventListener("message", (event: MessageEvent) => {
     switch (m.type) {
         case "hello":
             greeted.set(app, Date.now());
-            delete page.frame.dataset.waiting;
-            // (Said after the wait ran out, by a slow page: the page is there after all.)
-            if (silent.delete(app) && app === active) draw();
+            // (A DOCUMENT OF THE APP'S OWN ORIGIN IS IN THE FRAME: the one thing that shows a slot, slot.ts. Said
+            // after the wait ran out by a slow page, or after the page had left: it is there after all.)
+            slotIs(app, page.frame, slotHello(slots.get(app) ?? slotMade(), event.origin, originOf(app, here)));
             // (THE LOOK: the account's preferences, which every page under the bar takes from this word; `scheme` is
             // what they come to here, for a page built against the library from before them.)
             tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme });
@@ -2355,7 +2412,9 @@ const ask = (asked: Asked) => {
  */
 let keysWere: HTMLElement | null = null;
 const underAsking = (on: boolean) => {
-    for (const child of $("stage").children) if (child.id !== "ask") child.toggleAttribute("inert", on);
+    underAsk = on;
+    // (A frame the dock covers stays inert when the window goes: `slotIs`.)
+    for (const child of $("stage").children) if (child.id !== "ask") child.toggleAttribute("inert", on || (child instanceof HTMLIFrameElement && !!child.dataset.waiting));
     if (on) {
         keysWere = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
         $("ask").querySelector<HTMLElement>("header")?.focus({ preventScroll: true });
@@ -2848,6 +2907,10 @@ const onDevice = (user: string) => {
     /** The apps whose page did not come up in its frame. (`others`: always empty since 2026-12-10; it was who each app's own host was entered as, for the round per app that is gone.) */
     get silent() {
         return [...silent];
+    },
+    /** The apps whose page went elsewhere after it had come up: covered (slot.ts). */
+    get left() {
+        return [...left];
     },
     get others() {
         return {};

@@ -76,7 +76,18 @@ await context.addInitScript(
             window.heard = [];
             window.ready = true;
         };
-        const start = () => run().catch((e) => console.error("harness:", e));
+        // (THE PRESS THAT TAKES THE PAGE AWAY, for the step "an app's page that leaves": any page can do this to
+        // its own frame, and the sign-in page lets the dock's host frame it.)
+        const leave = () => {
+            if (!window.location.hostname.startsWith(`${shop}.`)) return;
+            const press = document.createElement("button");
+            press.id = "leave";
+            press.textContent = "Account & keys";
+            press.style.cssText = "position:fixed;left:40px;top:120px;padding:12px 18px;font-size:16px";
+            press.addEventListener("click", () => window.location.assign(`${window.location.origin.replace(`//${shop}.`, "//supervisor.")}/sign-in.html?step=manage`));
+            document.body.append(press);
+        };
+        const start = () => (leave(), run().catch((e) => console.error("harness:", e)));
         if (document.body) start();
         else document.addEventListener("DOMContentLoaded", start);
     },
@@ -749,6 +760,107 @@ await step(p, "declined on the wallet's page: it comes down and the shop hears \
     const result = await bought();
     check(result.ok && result.value === "declined" && pushes.length === from, `the shop's call: ${JSON.stringify(result)}; pushed ${pushes.length - from}`);
     await page.waitForSelector("#ask", { state: "hidden", timeout: T });
+});
+
+/** What is on top at a point of the dock's tab, and what the dock says of the slots. */
+const topAt = (x, y) =>
+    page.evaluate(([x, y]) => {
+        const at = document.elementFromPoint(x, y);
+        return { tag: at?.tagName ?? "", id: at?.id ?? "", inCover: !!at?.closest("#cover, #note"), left: window.__home.left, silent: window.__home.silent, cover: !document.getElementById("cover").hidden, note: document.getElementById("note").hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " ").trim() };
+    }, [x, y]);
+await step(p, `AN APP'S PAGE THAT LEAVES FOR ANOTHER ORIGIN IS NOT SHOWN UNDER THE APP'S NAME: ${SHOP}'s page, on a press, takes its own frame to the supervisor's sign-in.html?step=manage; the slot is covered AT the frame's load, nothing of that page is drawn, a press where its button is meets the dock's cover, no key reaches it, a hello from that page lifts nothing; "Reload" brings ${SHOP}'s own page back; and a page that loads ITSELF again is not covered`, async () => {
+    const shop = frameOf(page, SHOP);
+    const before = await topAt(60, 200);
+    check(!before.cover && before.left.length === 0 && before.tag === "IFRAME", `before the press the dock has ${JSON.stringify(before)}`);
+    // (THE PAGE'S OWN MOVE TO ITS OWN ORIGIN, first: loaded again, it says hello, and is never covered.)
+    const again = page.waitForEvent("framenavigated", { predicate: (f) => f === shop, timeout: T });
+    await shop.evaluate(() => window.location.reload());
+    await again;
+    for (const end = Date.now() + T; !(await shop.evaluate(() => window.ready === true).catch(() => false)); await page.waitForTimeout(100)) if (Date.now() > end) throw new Error(`${SHOP}'s page did not start again after loading itself anew`);
+    await shop.waitForLoadState("load");
+    await page.waitForTimeout(400);
+    const own = await topAt(60, 200);
+    check(!own.cover && own.left.length === 0 && own.silent.length === 0 && own.tag === "IFRAME", `after ${SHOP}'s page loaded itself again the dock has ${JSON.stringify(own)}`);
+
+    // THE PRESS. The frame is the same window; its document becomes the supervisor's.
+    const away = `${originOf("supervisor")}/sign-in.html`;
+    const went = page.waitForEvent("framenavigated", { predicate: (f) => f === shop && f.url().startsWith(away), timeout: T });
+    await shop.locator("#leave").click();
+    await went;
+    await shop.waitForLoadState("load");
+    const loadedAt = Date.now();
+    // AT ONCE: within the time the browser needs to hand the dock the frame's `load`, not after a wait.
+    let covered;
+    for (const end = loadedAt + 600; !(covered = await topAt(60, 200)).cover && Date.now() < end; ) await page.waitForTimeout(25);
+    const took = Date.now() - loadedAt;
+    check(covered.cover && covered.left.includes(SHOP), `${took} ms after the frame's load the slot of ${SHOP} is NOT covered, and what it holds is ${shop.url()}: ${JSON.stringify(covered)}`);
+    check(/left for another page/.test(covered.note) && !covered.note.includes("supervisor") && !/sign/i.test(covered.note), `the dock's note says: "${covered.note}"`);
+    check((await dockState(page)).active === SHOP && new URL(page.url()).pathname.startsWith(`/@${SHOP}`), `the dock is at ${page.url()}`);
+
+    // NOTHING OF THAT PAGE IS DRAWN OR PRESSABLE. Every button and field of it, where it lies on the tab: the
+    // dock's cover is what is on top there, and the browser does not draw the element.
+    const parts = shop.locator("button, a[href], input, select, [role=button]");
+    await parts.first().waitFor({ state: "attached", timeout: T }).catch(() => undefined);
+    const boxes = [];
+    for (const part of await parts.all()) {
+        const box = await part.boundingBox().catch(() => null);
+        if (box && box.width > 0 && box.height > 0) boxes.push({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    }
+    // (And the middle of the frame, whatever lies there.)
+    const frameBox = await page.locator(`#stage > iframe[data-app="${SHOP}"]`).boundingBox();
+    check(frameBox && frameBox.width > 200 && frameBox.height > 200, `the frame's box is ${JSON.stringify(frameBox)}`);
+    boxes.push({ x: frameBox.x + frameBox.width / 2, y: frameBox.y + frameBox.height / 2 });
+    check(boxes.length > 1, `the sign-in page in the frame has no button or field to test a press on: ${(await shop.locator("body").innerText().catch(() => "")).slice(0, 200)}`);
+    // (Not drawn: the frame's own box is not rendered, by the dock's style, and is inert. A document cannot make
+    // itself visible inside a box its parent does not draw.)
+    const drawn = await page.evaluate((app) => {
+        const frame = document.querySelector(`#stage > iframe[data-app="${app}"]`);
+        return { visibility: getComputedStyle(frame).visibility, inert: frame.inert, waiting: frame.dataset.waiting ?? "" };
+    }, SHOP);
+    check(drawn.visibility === "hidden" && drawn.inert === true, `the frame that holds the sign-in page is ${JSON.stringify(drawn)}`);
+    await shop.evaluate(() => {
+        window.__reached = [];
+        for (const kind of ["pointerdown", "mousedown", "click", "keydown", "focusin"]) window.addEventListener(kind, (e) => window.__reached.push(e.type), true);
+    });
+    for (const b of boxes) {
+        const at = await topAt(b.x, b.y);
+        check(at.inCover, `at (${Math.round(b.x)}, ${Math.round(b.y)}), where the sign-in page has a control, the top element is <${at.tag} id="${at.id}">, not the dock's cover`);
+        await page.mouse.click(b.x, b.y);
+    }
+    // (The keys: Tab from the dock's own press walks the dock, never into the covered frame.)
+    await page.locator('#note [data-do="slot-reload"]').focus();
+    for (let i = 0; i < 12; i++) await page.keyboard.press("Tab");
+    await page.keyboard.type("x");
+    check(await page.evaluate(() => !(document.activeElement instanceof HTMLIFrameElement)), "the keys are in a frame after Tab from the dock's note");
+    const reached = await shop.evaluate(() => ({ events: window.__reached, focused: document.hasFocus() }));
+    check(reached.events.length === 0 && !reached.focused, `the covered page was reached: ${JSON.stringify(reached)}`);
+    check(shop.url().startsWith(away) && (await dockState(page)).active === SHOP, `after the presses the frame is at ${shop.url()}`);
+
+    // A HELLO FROM THAT PAGE (the supervisor's origin, in the app's own frame) lifts nothing.
+    await shop.evaluate(() => window.parent.postMessage({ dock: 1, type: "hello" }, "*"));
+    await page.waitForTimeout(500);
+    const still = await topAt(frameBox.x + frameBox.width / 2, frameBox.y + frameBox.height / 2);
+    check(still.cover && still.inCover && still.left.includes(SHOP), `after a hello from the supervisor's origin in ${SHOP}'s frame the dock has ${JSON.stringify(still)}`);
+
+    // THE COVERED SLOT, wide and narrow, light and dark.
+    for (const [name, size, scheme] of [["wide-light", { width: 1280, height: 900 }, "light"], ["wide-dark", { width: 1280, height: 900 }, "dark"], ["narrow-light", { width: 390, height: 844 }, "light"], ["narrow-dark", { width: 390, height: 844 }, "dark"]]) {
+        await page.setViewportSize(size);
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.waitForTimeout(300);
+        const s = await page.evaluate(() => ({ cover: !document.getElementById("cover").hidden, note: getComputedStyle(document.getElementById("note")).display !== "none" && !document.getElementById("note").hidden }));
+        check(s.cover && s.note, `${name}: the cover and its note are ${JSON.stringify(s)}`);
+        await shot(`slot-left-${name}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.emulateMedia({ colorScheme: null });
+
+    // "RELOAD": the app's own page again, at the place the dock had, shown.
+    await page.locator('#note [data-do="slot-reload"]').click();
+    for (const end = Date.now() + T; !(await frameOf(page, SHOP)?.evaluate(() => window.ready === true).catch(() => false)); await page.waitForTimeout(100)) if (Date.now() > end) throw new Error(`${SHOP}'s page did not come back after "Reload": the frames are ${page.frames().map((f) => f.url()).join(", ")}`);
+    const back = await topAt(60, 200);
+    check(!back.cover && back.left.length === 0 && back.tag === "IFRAME" && new URL(frameOf(page, SHOP).url()).pathname === HARNESS, `after "Reload" the dock has ${JSON.stringify(back)} and the frame is at ${frameOf(page, SHOP)?.url()}`);
+    check(!page.frames().some((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(away)), "a frame of the dock's is still at the sign-in page");
+    return `covered ${took} ms after the frame's load; ${boxes.length - 1} controls of the sign-in page tested, none drawn, the cover on top at each; the note: "${covered.note}"`;
 });
 
 /** A second call of the shop's, beside the first: `window.also` holds what became of it. */

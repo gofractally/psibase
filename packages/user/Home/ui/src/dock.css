@@ -249,6 +249,7 @@ body[data-width="narrow"] .hint { font-size: 14px; }
 
 /* ---- the dock's notes over the stage: each hangs from under the bar ---- */
 @keyframes drop { from { transform: translateY(-100%); } to { transform: none; } }
+#cover { position: absolute; inset: 0; z-index: 4; background: var(--bg); }
 #note { position: absolute; left: 50%; top: 0; z-index: 5; width: min(520px, 100%); margin-left: max(-260px, -50%); padding: 14px 16px; border-radius: 0 0 14px 14px; background: var(--card); border: 1px solid var(--line); border-top: 0;
     box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px; animation: drop .18s ease-out; }
 #note p { margin: 0; font-weight: 600; }
