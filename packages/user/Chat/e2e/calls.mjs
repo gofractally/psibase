@@ -621,7 +621,7 @@ try {
         return `the bar: "${bar}"; meanwhile +${m.inAudioPackets} audio packets received`;
     });
     await step(`K1: ${alice} hangs up: the call ends on both, the camera and microphone are released, and BOTH conversations have the line "Video call, <how long>" with its time`, async () => {
-        await at(A, "call-show").click().catch(() => undefined);
+        if (await has(A, "call-show")) await at(A, "call-show").click();
         const talked = Math.round((Date.now() - measured.up) / 1000);
         await at(A, "call-end").click();
         const saidA = await ended(A, "");
