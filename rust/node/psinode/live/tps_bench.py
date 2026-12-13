@@ -9,7 +9,7 @@ Rust `psinode-rs`, as the single producer of a fresh dev chain.
 What one `run` does (the same for both nodes; ../PERF.md has the numbers):
 
   1. starts the node in a new directory: the same config file, the same
-     command line (`-p prod --p2p`, a unix socket and a loopback TCP port,
+     command line (`-p prod --p2p`, a unix socket and no TCP port,
      `--usage-metering off --ui-events off`, which the Rust node has not got),
      each with its own cache of compiled services, kept between runs;
   2. `psibase boot -p prod`: the dev chain (DevDefault), from the packages of
@@ -123,12 +123,14 @@ class Node:
         os.makedirs(self.dir)
         self.socketpath = os.path.join(self.dir, 'socket')
         self.logpath = os.path.join(self.dir, 'log')
-        self.port = free_port()
-        self.url = 'http://psibase.localhost:%d/' % self.port
+        # The node listens on its socket only: nothing is served over plain
+        # HTTP on a port (rust/node/psinode/VAULT.md, section 8). The URL
+        # names the host; every client goes to the socket.
+        self.url = 'http://psibase.localhost/'
         with open(os.path.join(self.dir, 'config'), 'x') as f:
             f.write(CONFIG % (bench.args.service_threads, LOG_FILTER, LOG_FORMAT))
         exe = bench.psinode_rs if kind == 'rust' else os.path.join(bench.build, 'psinode')
-        argv = [exe, self.dir, '-l', self.socketpath, '-l', '127.0.0.1:%d' % self.port]
+        argv = [exe, self.dir, '-l', self.socketpath]
         if kind == 'rust':
             argv.append('--insecure-test-mode')
         if producer:
@@ -379,7 +381,7 @@ class Bench:
     # ---- the load -----------------------------------------------------------
 
     def load_argv(self, node, extra):
-        return [self.load_tool, '-a', node.url, '--connect', '127.0.0.1:%d' % node.port] + extra
+        return [self.load_tool, '-a', node.url, '--unix', node.socketpath] + extra
 
     def run_load(self, node, extra, seconds):
         """Runs psibase-load; returns (its JSON, its CPU seconds user+system, wall)."""
