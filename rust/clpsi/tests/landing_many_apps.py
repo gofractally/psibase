@@ -9,12 +9,17 @@ What is checked, each on what the screen shows:
           (rust/psibase_client_plugin/apps.txt), then the apps it does not
           name by their account's name
   number  an app past the ninth is opened by its two digits; "1" waits for
-          a second digit, says so, and opens app 1 when none comes; a
-          digit no longer number begins with opens at once
+          a second digit, says so, and opens app 1 when none comes (the
+          client wakes the view: `wake` and `tick`); another key in
+          between and nothing opens; a digit no longer number begins with
+          opens at once
   press   a press on the row of the last app opens it
   scroll  on a terminal of 80x24 the list scrolls with the selection: the
           selected app is on the screen at every step down to the last,
-          Enter opens it, and "o signs out" is on the screen all the way
+          Enter opens it, and "o signs out" is on the screen all the way;
+          the client's bar names signing out and quitting, cut nowhere
+  home    clpsi's OWN home screen (shown when www has no view for a
+          terminal) follows the same rules: order, numbers, scrolling
 
 It makes nothing on the chain and no account: the user is whoever is
 signed in in $CLPSI_HOME, which must be given (never the user's own
@@ -86,11 +91,11 @@ def check(ok, what, shown=''):
         print(shown)
 
 
-def headless(keys, size, new_broker=False):
+def headless(keys, size, new_broker=False, dev=None):
     """The screens `dump` wrote and the last one; None if a wait ran out."""
     if new_broker:
         subprocess.run([CLPSI, *NODE, 'broker', 'stop'], env=ENV, capture_output=True)
-    result = subprocess.run([CLPSI, *NODE, *DEV, 'open', '--headless', '--size', size, '--keys', keys],
+    result = subprocess.run([CLPSI, *NODE, *(dev or DEV), 'open', '--headless', '--size', size, '--keys', keys],
                             env=ENV, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:
         print('      clpsi (%s): %s' % (keys, result.stderr.strip()[-300:]))
@@ -98,7 +103,7 @@ def headless(keys, size, new_broker=False):
     return result.stdout.split('----\n')
 
 
-ROW = re.compile(r'^[▸ ] +(\d+)  (.*?)(?:  +open, live in the background)?\s*$')
+ROW = re.compile(r'^ *[▸ ] +(\d+)  (.*?)(?:  +open, live in the background)?\s*$')
 
 
 def apps_of(screen):
@@ -142,7 +147,8 @@ def number(names):
     second = ACCOUNT.get(names[1], names[1])
     keys = ('until:Your_apps wait:1500 {d1} until:{a1}_│ dump F1 until:Your_apps {d2} until:{a2}_│ dump '
             'F1 until:Your_apps 1 until:Enter_opens_Wallet dump until:tokens_│ dump '
-            'F1 until:Your_apps 1 Enter until:tokens_│ dump F1 until:Your_apps 2 until:{a3}_│ dump').format(
+            'F1 until:Your_apps 1 Enter until:tokens_│ dump F1 until:Your_apps 2 until:{a3}_│ dump '
+            'F1 until:Your_apps 1 until:Enter_opens_Wallet Down wait:2500 dump').format(
                 d1=' '.join(str(n1)), a1=a1, d2=' '.join(str(n2)), a2=a2, a3=second)
     parts = headless(keys, '120x60')
     if parts is None:
@@ -155,6 +161,8 @@ def number(names):
     check(in_front(parts[3]) == 'tokens', 'and with no second digit the wallet opens', parts[3])
     check(in_front(parts[4]) == 'tokens', '1 and Enter opens the wallet without the wait', parts[4])
     check(in_front(parts[5]) == second, '2 begins no longer number: it opens at once (%s)' % second, parts[5])
+    check(in_front(parts[6]) == 'www' and '▸  2  ' in parts[6] and 'Enter opens' not in parts[6],
+          '1 and then Down: nothing opens after the wait, the selection moved on', parts[6])
 
 
 def press(names):
@@ -183,7 +191,35 @@ def scroll(names):
     check('↑ more above' in steps[-1] and '%d to %d of %d' % (apps_of(steps[-1])[0][0], count, count) in steps[-1],
           'at the last app the page says which apps are shown and that there are more above', steps[-1])
     check(in_front(parts[count]) == names[-1], 'Enter opens the last app (%s)' % names[-1], parts[count])
+    bar = steps[0].splitlines()[-1]
+    check('o sign out   q quit' in bar and '…' not in bar, 'the client\'s bar names signing out and quitting whole at 80 columns: %r' % bar.strip())
     return steps
+
+
+def own_home(names):
+    print('home: clpsi\'s own home screen (www without a view for a terminal) follows the same rules')
+    import tempfile
+    empty = tempfile.mkdtemp(prefix='clpsi-www-no-view-')
+    dev = ['--dev', 'www=' + empty] + DEV[2:]
+    count = len(names)
+    late = [(i + 1, name) for i, name in enumerate(names) if i >= 9 and name not in LISTED and name != 'future']
+    (n1, a1) = late[0]
+    parts = headless('until:Your_apps wait:1500 dump ' + 'Down ' * (count - 1) + 'dump Enter until:%s_│ dump '
+                     'F1 until:Your_apps %s until:%s_│ dump F1 until:Your_apps 1 wait:300 dump until:tokens_│ dump' % (
+                         names[-1], ' '.join(str(n1)), a1), '80x12', new_broker=True, dev=dev)
+    os.rmdir(empty)
+    if parts is None:
+        return check(False, 'clpsi\'s own home: down to the last app, Enter, a two-digit number, 1 and the wait (a wait ran out)')
+    check(in_front(parts[0]) == 'home' or 'Accounts: signed in' in parts[0], 'www has no view: the home screen is clpsi\'s own', parts[0])
+    shown = [name for _, name in apps_of(parts[0])]
+    check(shown == names[:len(shown)] and 0 < len(shown) < count and '↓ more below' in parts[0],
+          'the same order, and at 80x12 the first %d of %d with "more below"' % (len(shown), count), parts[0])
+    check(('▸ %2d  %s' % (count, names[-1])) in parts[1] and '↑ more above' in parts[1] and 'Accounts: signed in' in parts[1],
+          'down to the last app: it is on the screen, and the accounts under the list still are', parts[1])
+    check(in_front(parts[2]) == names[-1], 'Enter opens it', parts[2])
+    check(in_front(parts[3]) == a1, 'typing %d opens app %d, %s' % (n1, n1, a1), parts[3])
+    check('1: Enter opens Wallet' in parts[4] and in_front(parts[4]) != 'tokens', '1 alone waits and says so', parts[4])
+    check(in_front(parts[5]) == 'tokens', 'and with no second digit the wallet opens', parts[5])
 
 
 def main():
@@ -192,6 +228,7 @@ def main():
         number(names)
         press(names)
         steps = scroll(names)
+        own_home(names)
         if steps and '--show' in sys.argv:
             print('\n80x24, as opened:\n' + steps[0] + '\n80x24, at the last app:\n' + steps[-1])
     print('%d checks, %d failed' % (checks, failed))

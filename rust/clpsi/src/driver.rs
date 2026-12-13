@@ -216,6 +216,13 @@ pub enum Msg {
     },
     /// A transfer being finished on another network ([`crate::across`]).
     Across(crate::across::Event),
+    /// The moment a view asked to be woken at ([`Driver::wake`]): the
+    /// terminal, the view's app, and which of its wakes this was.
+    Wake {
+        seat: SeatId,
+        app: String,
+        turn: u64,
+    },
 }
 
 /// An installed package, as the chain's `packages` service records it
@@ -1001,6 +1008,10 @@ pub struct Terminal {
     pub key_replaced: bool,
     /// The plugins' events since this terminal last asked: for its notice.
     heard: Vec<psibase_broker::Outside>,
+    /// The one pending wake of each view here ([`Driver::wake`]): which it
+    /// is, and its timer.
+    wakes: HashMap<String, (u64, tokio::task::AbortHandle)>,
+    wake_turn: u64,
     pub quit: bool,
     /// The user asked to be somebody else (`Some(None)`: nobody): the
     /// session ends and another begins. One user per broker.
@@ -1480,9 +1491,53 @@ impl Driver {
         }
     }
 
+    /// A VIEW'S ONE TIMER (`term::screen::Api::wake`): `app`'s view on
+    /// the terminal `seat` is told `tick` once, `ms` from now. (`app`
+    /// empty: the terminal's own home screen, which is told nothing: the
+    /// driver's step ends then, and the terminal looks at its clock.)
+    ///
+    /// NO VIEW CAN SPIN THE TERMINAL WITH IT. A view has one pending wake
+    /// and one timer: asking again replaces both, and 0 takes them back.
+    /// It is never sooner than `WAKE_SOONEST_MS` (a view that asks again
+    /// at every tick is told at most twenty times a second) nor later
+    /// than `WAKE_LATEST_MS`. A key to the view takes its wake back
+    /// ([`Driver::tell_view`]), so no tick follows a key it was set before.
+    /// A tick is only ever the answer to a wake: nothing repeats by itself.
+    pub fn wake(&mut self, seat: SeatId, app: &str, ms: u32) {
+        let tx = self.tx.clone();
+        let Some(terminal) = self.terminals.get_mut(&seat) else {
+            return;
+        };
+        if let Some((_, timer)) = terminal.wakes.remove(app) {
+            timer.abort();
+        }
+        if ms == 0 {
+            return;
+        }
+        terminal.wake_turn += 1;
+        let turn = terminal.wake_turn;
+        let ms = ms.clamp(term::WAKE_SOONEST_MS, term::WAKE_LATEST_MS);
+        let woken = app.to_string();
+        let timer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ms as u64)).await;
+            let _ = tx.send(Msg::Wake {
+                seat,
+                app: woken,
+                turn,
+            });
+        });
+        terminal
+            .wakes
+            .insert(app.to_string(), (turn, timer.abort_handle()));
+    }
+
     /// A message to `app`'s view on the terminal `seat`, from the host
     /// itself: a key, a press, its size, what to present.
     pub fn tell_view(&mut self, seat: SeatId, app: &str, method: &str, body: Vec<u8>) {
+        // A key takes the view's pending wake back: what it waited for was typed.
+        if method == "key" {
+            self.wake(seat, app, 0);
+        }
         match self.views.as_mut() {
             Some(views) => views.notify(seat, app, method, body),
             None => self.broker.notify(
@@ -1761,6 +1816,19 @@ impl Driver {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
+            // A view's wake is due, if it is still the one it waits for.
+            Msg::Wake { seat, app, turn } => {
+                let due = self.terminals.get_mut(&seat).is_some_and(|terminal| {
+                    let due = terminal.wakes.get(&app).is_some_and(|(t, _)| *t == turn);
+                    if due {
+                        terminal.wakes.remove(&app);
+                    }
+                    due
+                });
+                if due && !app.is_empty() {
+                    self.tell_view(seat, &app, term::TICK, psio::to_pssz(&()));
+                }
+            }
             Msg::Done { id, result } => match result {
                 Ok(body) => self.broker.host_reply(id, OK, body),
                 Err(error) => {
@@ -2082,6 +2150,13 @@ impl Driver {
             "quit" => {
                 terminal.view_done = Some(app.to_string());
                 Ok(())
+            }
+            "wake" => {
+                let ms = psio::from_pssz::<screen::wake>(body).map(|a| a.ms);
+                if let Ok(ms) = ms {
+                    self.wake(seat, app, ms);
+                }
+                return Ok(vec![]);
             }
             // The bytes of a file the user named, for a view (which has
             // no file system): a plain file of bounded size, nothing else.

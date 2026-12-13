@@ -160,7 +160,8 @@ apps, through the headless mode, against a node that is already running and
 a scratch `$CLPSI_HOME` with a signed-in user: the apps' order (the same in
 every run, the one list's), every app opened by its number, a press on a row
 past the ninth, and at 80x24 the list scrolling with the selection while
-"o signs out" stays on the screen. See its header. Not wired into ctest.
+"o signs out" stays on the screen; and clpsi's own home screen (www without
+a view) by the same rules. See its header. Not wired into ctest.
 
 `pty_test.py` is the only test of what a person uses: `clpsi open` on a tty. It
 runs each clpsi in a pseudo-terminal of its own (Python's `os.openpty`, `termios`,
@@ -400,6 +401,17 @@ same with the client's services (`term::ask_client()`): `identity()` (who,
 where, who else could be), `switch_to(account)`, `sign_out()`; and
 `file(path)`, the bytes of a file the user named (a view has no file
 system; at most 512 KiB, plain files only).
+
+A view has no clock and may not wait in a call. Its one timer is the
+client's: `term::client().wake(ms)`, and the client says `tick` to it once,
+about `ms` later (`term::TICK`). A view has one pending wake (the next
+replaces it, 0 takes it back), the user's next key to the view takes it
+back, and it is never sooner than 50 ms nor later than 60 s: a view that
+asks again at every tick is told at most twenty times a second and holds
+one sleeping timer, so it cannot spin the terminal. The landing page uses it
+for a typed number that a longer one begins with ("1" of eleven apps waits
+0.9 s for a second digit; `term::numbered` has the rule, and clpsi's own
+home screen follows the same one).
 
 ## What a failure is
 

@@ -142,6 +142,184 @@ pub mod view {
     }
 }
 
+/// What the client says to a view that asked to be woken
+/// ([`screen::Api::wake`]): a message from the host with this method and
+/// no arguments. A view that uses the timer takes it in its `dispatch`,
+/// before `view::api_dispatch` (which a view without one need not change).
+pub const TICK: &str = "tick";
+/// The soonest and the latest a view is woken, whatever it asks for.
+pub const WAKE_SOONEST_MS: u32 = 50;
+pub const WAKE_LATEST_MS: u32 = 60_000;
+
+/// A LIST WHOSE ROWS ARE NUMBERED, however many there are: what a typed
+/// digit means, and where the list is scrolled to. One rule for every
+/// screen that numbers rows (the landing page's view, clpsi's own home).
+pub mod numbered {
+    /// How long a number that a longer one begins with waits for its next
+    /// digit before it is taken as it is (Enter takes it at once).
+    pub const WAIT_MS: u32 = 900;
+
+    /// What a key means for the list.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Meant {
+        /// Open this row (its place in the list, from 0) now.
+        Open(usize),
+        /// This row's number was typed, and a longer number begins the
+        /// same way: it is selected, and opened after [`WAIT_MS`] with
+        /// nothing typed, or at Enter.
+        Wait(usize),
+        Nothing,
+    }
+
+    /// The digit `d` typed after the digits in `typed`, in a list of
+    /// `count` rows. A number no longer one begins with opens at once
+    /// ("2" of eleven; any digit of nine rows or fewer); one that a longer
+    /// one begins with waits ("1" of eleven: 10 and 11 begin so).
+    fn digit(typed: &mut String, d: char, count: usize) -> Meant {
+        let number = |text: &str| {
+            text.parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1 && *n <= count)
+        };
+        let both = format!("{typed}{d}");
+        // Not a row's number after what was typed: the digit begins a new one.
+        let text = match number(&both) {
+            Some(_) => both,
+            None => d.to_string(),
+        };
+        typed.clear();
+        match number(&text) {
+            Some(n) if n * 10 > count => Meant::Open(n - 1),
+            Some(n) => {
+                *typed = text;
+                Meant::Wait(n - 1)
+            }
+            None => Meant::Nothing,
+        }
+    }
+
+    /// What the key `code` means: a digit; or `row:<place>`, the word a
+    /// row's region stands for (a press anywhere on the row). Any other
+    /// key ends what was typed of a number.
+    pub fn meant(typed: &mut String, code: &str, count: usize) -> Meant {
+        if let Some(place) = code.strip_prefix("row:") {
+            typed.clear();
+            return match place.parse::<usize>() {
+                Ok(i) if i < count => Meant::Open(i),
+                _ => Meant::Nothing,
+            };
+        }
+        let mut chars = code.chars();
+        match (chars.next(), chars.next()) {
+            (Some(d), None) if d.is_ascii_digit() => digit(typed, d, count),
+            _ => {
+                typed.clear();
+                Meant::Nothing
+            }
+        }
+    }
+
+    /// What the screen says while a number waits: `typed` was typed, and
+    /// it is the number of the row called `name`.
+    pub fn waiting(typed: &str, name: &str, count: usize) -> String {
+        format!("{typed}: Enter opens {name}; or type the next digit (up to {count}).")
+    }
+
+    /// The first line shown of a list of `total` lines in `height` lines,
+    /// so that the lines `start..start + len` (the selected row) are
+    /// shown: `offset` if they are already, else moved by as little as
+    /// shows them. A row longer than the room shows from its first line.
+    pub fn scrolled(offset: usize, start: usize, len: usize, total: usize, height: usize) -> usize {
+        let offset = offset.min(total.saturating_sub(height));
+        if start < offset {
+            start
+        } else if start + len > offset + height {
+            (start + len).saturating_sub(height).min(start)
+        } else {
+            offset
+        }
+    }
+
+    /// What a heading says of a list that is not shown whole: which rows
+    /// are (from 0), and whether there are more lines above and below.
+    pub fn shown(first: usize, last: usize, count: usize, above: bool, below: bool) -> String {
+        let mut note = format!("{} to {} of {}", first + 1, last + 1, count);
+        if above {
+            note.push_str("   ↑ more above");
+        }
+        if below {
+            note.push_str("   ↓ more below");
+        }
+        note
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn type_all(keys: &str, count: usize) -> Vec<Meant> {
+            let mut typed = String::new();
+            keys.chars()
+                .map(|d| meant(&mut typed, &d.to_string(), count))
+                .collect()
+        }
+
+        #[test]
+        fn every_row_of_eleven_is_opened_by_its_number() {
+            // Nine rows or fewer: a digit opens at once, as it always did.
+            assert_eq!(type_all("1", 9), [Meant::Open(0)]);
+            assert_eq!(type_all("9", 9), [Meant::Open(8)]);
+            // Eleven: 1 could become 10 or 11, so it waits; the second digit opens.
+            assert_eq!(type_all("10", 11), [Meant::Wait(0), Meant::Open(9)]);
+            assert_eq!(type_all("11", 11), [Meant::Wait(0), Meant::Open(10)]);
+            // 2 to 9 begin no longer number: at once.
+            for n in 2..=9 {
+                assert_eq!(type_all(&n.to_string(), 11), [Meant::Open(n - 1)]);
+            }
+            // 12 is no row of eleven: the 2 is a number of its own.
+            assert_eq!(type_all("12", 11), [Meant::Wait(0), Meant::Open(1)]);
+            // 0 alone, and a number past the last, are nothing.
+            assert_eq!(type_all("0", 11), [Meant::Nothing]);
+            assert_eq!(type_all("5", 4), [Meant::Nothing]);
+            // A key that is not a digit ends what was typed.
+            let mut typed = String::new();
+            assert_eq!(meant(&mut typed, "1", 11), Meant::Wait(0));
+            assert_eq!(typed, "1");
+            assert_eq!(meant(&mut typed, "Down", 11), Meant::Nothing);
+            assert_eq!(typed, "");
+            assert_eq!(meant(&mut typed, "0", 11), Meant::Nothing);
+            // Every row of 25 is reached by typing its number.
+            for n in 1..=25usize {
+                let last = type_all(&n.to_string(), 25).pop();
+                assert!(
+                    matches!(last, Some(Meant::Open(i)) | Some(Meant::Wait(i)) if i == n - 1),
+                    "{n}: {last:?}"
+                );
+            }
+            // A press on a row is that row, whatever was typed.
+            let mut typed = "1".to_string();
+            assert_eq!(meant(&mut typed, "row:10", 11), Meant::Open(10));
+            assert_eq!(typed, "");
+            assert_eq!(meant(&mut typed, "row:11", 11), Meant::Nothing);
+        }
+
+        #[test]
+        fn a_list_is_scrolled_by_as_little_as_shows_the_selected_row() {
+            // Shown already: not moved.
+            assert_eq!(scrolled(2, 4, 1, 20, 5), 2);
+            // Below the window: its last line is the window's last.
+            assert_eq!(scrolled(2, 9, 2, 20, 5), 6);
+            // Above: its first line is the window's first.
+            assert_eq!(scrolled(6, 3, 2, 20, 5), 3);
+            // A row longer than the room: from its first line.
+            assert_eq!(scrolled(0, 8, 7, 20, 5), 8);
+            // A list that got shorter, or a window that got taller.
+            assert_eq!(scrolled(15, 3, 1, 6, 5), 1);
+            assert_eq!(scrolled(4, 0, 1, 3, 5), 0);
+        }
+    }
+}
+
 pub mod screen {
     use super::*;
     crate::interface! {
@@ -153,6 +331,19 @@ pub mod screen {
             fn hint(text: String);
             /// The view is done; the client leaves it.
             fn quit();
+            /// WAKE ME: the client says [`TICK`] to this view once, about
+            /// `ms` milliseconds from now. A view has no clock and may not
+            /// wait in a call; this is its one timer (how long a typed
+            /// "1" waits for a second digit, say). 0 takes it back.
+            ///
+            /// What a client holds a view to: ONE pending wake for a view
+            /// (the next replaces it); the user's next key to the view
+            /// takes it back, so a tick never arrives after a key it was
+            /// set before; never sooner than [`WAKE_SOONEST_MS`] and never
+            /// later than [`WAKE_LATEST_MS`]. A view that asks again at
+            /// every tick is therefore told at most twenty times a second
+            /// and costs one sleeping timer: it cannot spin the terminal.
+            fn wake(ms: u32);
 
             // ---- requests: use [`ask_client`] ----
             /// The bytes of a file the user named (a path as they typed

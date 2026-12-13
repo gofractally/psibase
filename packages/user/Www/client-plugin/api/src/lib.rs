@@ -64,9 +64,6 @@ pub const CANDIDATES: &[&str] = &[
     "cli",
 ];
 
-/// The longest [`Api::pause`].
-pub const LONGEST_PAUSE_MS: u32 = 5_000;
-
 /// A candidate as the landing page shows it.
 pub fn candidate(app: &str) -> NetworkApp {
     let known = psibase_client_plugin::apps::of(app);
@@ -95,11 +92,6 @@ interface! {
         /// signed in: nobody signed in, none. Asked of the network once in
         /// a session, at the first call.
         fn apps(page: Page) -> Connection<NetworkApp>;
-        /// Replies after `ms` milliseconds (at most [`LONGEST_PAUSE_MS`]).
-        /// For the landing page's own view, which has no clock: how long
-        /// it waits for the second digit of an app's number. One reply;
-        /// nothing is polled with it.
-        fn pause(ms: u32);
     }
 }
 

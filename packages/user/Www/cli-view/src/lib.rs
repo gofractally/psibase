@@ -20,7 +20,10 @@
 //! `switch_to`): a view draws no sign-in and sees no key.
 
 use psibase_client_plugin::term::{
-    self, view::ApiHandler as ViewHandler, AppEntry, Identity, Key, Mouse, Screen,
+    self,
+    numbered::{self, meant, scrolled, Meant},
+    view::ApiHandler as ViewHandler,
+    AppEntry, Identity, Key, Mouse, Screen,
 };
 use psibase_client_plugin::{self as pcp, host, Page, Remote, Result, Watcher};
 use ratatui::layout::Rect;
@@ -37,9 +40,6 @@ enum Row {
     App(usize),
 }
 
-/// How long a number that could still become a longer one waits for its
-/// next digit before it is taken as it is (Enter takes it at once).
-const DIGIT_WAIT_MS: u32 = 900;
 /// The rows PageUp and PageDown move by.
 const PAGE: usize = 5;
 
@@ -65,9 +65,6 @@ struct Home {
     /// The digits of an app's number typed so far, while a longer number
     /// is still possible ("1" of eleven apps).
     typed: String,
-    /// Counts what was typed: a wait that ends after something else was
-    /// typed does nothing.
-    typed_turn: u32,
     /// The first line of the list that is shown (the list scrolls; what
     /// is above and below it does not).
     offset: usize,
@@ -92,85 +89,8 @@ fn plugin() -> api::api::Proxy<Remote> {
 /// which the web landing page and the dock read too), then the apps that
 /// list does not name, by their account's name. It does not depend on the
 /// order the client gives them in, so it is the same in every run.
-fn ordered(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
-    let place = |name: &str| pcp::apps::all().position(|app| app.account == name);
-    apps.sort_by(|a, b| {
-        let key = |app: &AppEntry| (place(&app.name).unwrap_or(usize::MAX), app.name.clone());
-        key(a).cmp(&key(b))
-    });
-    apps
-}
-
-/// What a key means for the list of apps.
-#[derive(Debug, PartialEq)]
-enum Meant {
-    /// Open this app (its place in the list) now.
-    Open(usize),
-    /// This app's number was typed, and a longer number begins the same
-    /// way: it is selected, and opened after a short wait or at Enter.
-    Wait(usize),
-    Nothing,
-}
-
-/// A digit typed, after the digits in `typed`, with `count` apps. A number
-/// no longer one can begin with opens at once ("2" of eleven; any digit of
-/// nine or fewer); one that can waits ("1" of eleven: 10 and 11 begin so).
-fn digit(typed: &mut String, d: char, count: usize) -> Meant {
-    let number = |text: &str| {
-        text.parse::<usize>()
-            .ok()
-            .filter(|n| *n >= 1 && *n <= count)
-    };
-    let both = format!("{typed}{d}");
-    // Not a number of an app after what was typed: the digit begins a new one.
-    let text = match number(&both) {
-        Some(_) => both,
-        None => d.to_string(),
-    };
-    typed.clear();
-    match number(&text) {
-        Some(n) if n * 10 > count => Meant::Open(n - 1),
-        Some(n) => {
-            *typed = text;
-            Meant::Wait(n - 1)
-        }
-        None => Meant::Nothing,
-    }
-}
-
-/// A key's code for the list of apps: a digit, or the word a row's region
-/// stands for (`app:<place>`: a press anywhere on the app's card).
-fn meant(typed: &mut String, code: &str, count: usize) -> Meant {
-    if let Some(place) = code.strip_prefix("app:") {
-        typed.clear();
-        return match place.parse::<usize>() {
-            Ok(i) if i < count => Meant::Open(i),
-            _ => Meant::Nothing,
-        };
-    }
-    let mut chars = code.chars();
-    match (chars.next(), chars.next()) {
-        (Some(d), None) if d.is_ascii_digit() => digit(typed, d, count),
-        _ => {
-            typed.clear();
-            Meant::Nothing
-        }
-    }
-}
-
-/// The first line shown of a list of `total` lines in `height` lines, so
-/// that the lines `start..start + len` (the selected card) are shown:
-/// `offset` if they are already, else moved by as little as shows them. A
-/// card longer than the room shows from its first line.
-fn scrolled(offset: usize, start: usize, len: usize, total: usize, height: usize) -> usize {
-    let offset = offset.min(total.saturating_sub(height));
-    if start < offset {
-        start
-    } else if start + len > offset + height {
-        (start + len).saturating_sub(height).min(start)
-    } else {
-        offset
-    }
+fn ordered(apps: Vec<AppEntry>) -> Vec<AppEntry> {
+    pcp::apps::in_order(apps, |app| app.name.as_str())
 }
 
 /// `text` in lines of at most `width` characters, cut between words.
@@ -214,10 +134,17 @@ impl Home {
         rows.extend((0..self.apps.len()).map(Row::App));
         rows
     }
-    fn hint(&self) -> &'static str {
-        match self.signed_in() {
-            true => "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit",
-            false => "↑↓ and Enter: choose   s sign in   q quit",
+    /// The keys, for the client's bar, in as many words as a region of
+    /// `cols` has room for beside the client's own corner: a hint that
+    /// does not fit would be cut.
+    fn hint(&self, cols: u16) -> &'static str {
+        match (self.signed_in(), cols) {
+            (true, 100..) => {
+                "↑↓ Enter, or a number: open an app   s another account   o sign out   q quit"
+            }
+            (true, 78..) => "↑↓ Enter or a number: open   s account   o sign out   q quit",
+            (true, _) => "↑↓ Enter: open   s   o sign out   q quit",
+            (false, _) => "↑↓ and Enter: choose   s sign in   q quit",
         }
     }
     fn card(&self, app: &str) -> Option<&api::AppCard> {
@@ -457,18 +384,13 @@ impl Home {
             if total > height && !cards.is_empty() {
                 let first = cards.iter().position(shown);
                 let last = cards.iter().rposition(shown);
-                let mut note = match (first, last) {
-                    (Some(first), Some(last)) => {
-                        format!("   {} to {} of {}", first + 1, last + 1, cards.len())
-                    }
+                let note = match (first, last) {
+                    (Some(first), Some(last)) => format!(
+                        "   {}",
+                        numbered::shown(first, last, cards.len(), offset > 0, offset < most)
+                    ),
                     _ => format!("   {} apps", cards.len()),
                 };
-                if offset > 0 {
-                    note.push_str("   ↑ more above");
-                }
-                if offset < most {
-                    note.push_str("   ↓ more below");
-                }
                 spans.push(Span::styled(note, dim));
             }
             lines.push(Line::from(spans));
@@ -486,7 +408,7 @@ impl Home {
                         cols,
                         (to - from) as u16,
                     ),
-                    format!("app:{i}"),
+                    format!("row:{i}"),
                 ));
             }
         }
@@ -577,7 +499,7 @@ async fn load() -> Result<()> {
         h.live = network.live;
         h.selected = h.selected.min(h.rows().len().saturating_sub(1));
     });
-    term::client().hint(with(|h| h.hint()).to_string());
+    term::client().hint(with(|h| h.hint(h.size.0)).to_string());
     redraw();
     plugin().watch(names).await?;
     load_cards().await;
@@ -590,23 +512,19 @@ async fn load() -> Result<()> {
     Ok(())
 }
 
-/// A number was typed that a longer one begins with: it is taken as it is
-/// when nothing else was typed for a moment.
-fn wait_for_more(place: usize) {
-    let turn = with(|h| h.typed_turn);
-    pcp::spawn(async move {
-        // (A view has no clock of its own: its plugin has the host's.)
-        plugin().pause(DIGIT_WAIT_MS).await?;
-        if with(|h| h.typed_turn == turn && !h.typed.is_empty()) {
-            with(|h| {
-                h.typed.clear();
-                h.message.clear();
-            });
-            act(Row::App(place));
-            redraw();
-        }
-        Ok(())
+/// The moment a typed number waited for its next digit is over
+/// ([`term::TICK`], which the view asked for with `wake`): it is taken as
+/// it is. (Any key in between took the wake back, and what was typed.)
+fn tick() {
+    let waited = with(|h| {
+        let place = std::mem::take(&mut h.typed).parse::<usize>().ok()?;
+        h.message.clear();
+        (1..=h.apps.len()).contains(&place).then(|| place - 1)
     });
+    if let Some(place) = waited {
+        act(Row::App(place));
+        redraw();
+    }
 }
 
 fn act(row: Row) {
@@ -653,7 +571,6 @@ impl ViewHandler for View {
         // What was typed of a number ends with any key that is not a digit.
         let (count, means) = with(|h| {
             h.message.clear();
-            h.typed_turn = h.typed_turn.wrapping_add(1);
             let count = h.apps.len();
             (count, meant(&mut h.typed, code, count))
         });
@@ -665,13 +582,10 @@ impl ViewHandler for View {
             (_, Meant::Wait(place)) => {
                 with(|h| {
                     h.select_app(place);
-                    h.message = format!(
-                        "{}: Enter opens {}; or type the next digit (up to {count}).",
-                        h.typed,
-                        h.title(&h.apps[place].name)
-                    );
+                    h.message = numbered::waiting(&h.typed, &h.title(&h.apps[place].name), count);
                 });
-                wait_for_more(place);
+                // (A view has no clock: the client wakes it, once.)
+                term::client().wake(numbered::WAIT_MS);
             }
             // (Esc does nothing here: this is where Esc leads to. q leaves clpsi.)
             ("q", _) => term::client().quit(),
@@ -742,7 +656,10 @@ psibase_client_plugin::export! {
     interfaces: [],
     tables: [],
     dispatch: |m: pcp::Incoming| async move {
-        if m.from == pcp::envelope::HOST {
+        if m.from == pcp::envelope::HOST && m.method == term::TICK {
+            tick();
+            Ok(Vec::new())
+        } else if m.from == pcp::envelope::HOST {
             term::view::api_dispatch(&View, &m.method, &m.body).await
         } else {
             api::events::api_dispatch(&View, &m.method, &m.body).await
@@ -838,43 +755,21 @@ mod tests {
     }
 
     #[test]
-    fn every_app_of_eleven_is_opened_by_its_number() {
-        let type_all = |keys: &str, count: usize| {
-            let mut typed = String::new();
-            keys.chars()
-                .map(|d| meant(&mut typed, &d.to_string(), count))
-                .collect::<Vec<_>>()
-        };
-        // Nine apps or fewer: a digit opens at once, as it always did.
-        assert_eq!(type_all("1", 9), [Meant::Open(0)]);
-        assert_eq!(type_all("9", 9), [Meant::Open(8)]);
-        // Eleven: 1 could become 10 or 11, so it waits; the second digit opens.
-        assert_eq!(type_all("10", 11), [Meant::Wait(0), Meant::Open(9)]);
-        assert_eq!(type_all("11", 11), [Meant::Wait(0), Meant::Open(10)]);
-        // 2 to 9 begin no longer number: at once.
-        for n in 2..=9 {
-            assert_eq!(type_all(&n.to_string(), 11), [Meant::Open(n - 1)]);
-        }
-        // 12 is no app of eleven: the 2 is a number of its own.
-        assert_eq!(type_all("12", 11), [Meant::Wait(0), Meant::Open(1)]);
-        // 0 alone, and a number past the last, are nothing.
-        assert_eq!(type_all("0", 11), [Meant::Nothing]);
-        assert_eq!(type_all("5", 4), [Meant::Nothing]);
-        // A key that is not a digit ends what was typed.
-        let mut typed = String::new();
-        assert_eq!(meant(&mut typed, "1", 11), Meant::Wait(0));
-        assert_eq!(typed, "1");
-        assert_eq!(meant(&mut typed, "Down", 11), Meant::Nothing);
-        assert_eq!(typed, "");
-        assert_eq!(meant(&mut typed, "0", 11), Meant::Nothing);
-        // Every app of 25 is reached by typing its number.
-        for n in 1..=25usize {
-            let last = type_all(&n.to_string(), 25).pop();
+    fn the_hint_names_signing_out_and_quitting_whole_at_every_width() {
+        let h = home(&ELEVEN);
+        // What the client's bar leaves a hint beside its own corner
+        // (" Ctrl-C leaves", and the margins): the region's width less 17.
+        for cols in [60u16, 78, 80, 99, 100, 120, 200] {
+            let hint = h.hint(cols);
+            assert!(hint.chars().count() + 17 <= cols as usize, "{cols}: {hint}");
             assert!(
-                matches!(last, Some(Meant::Open(i)) | Some(Meant::Wait(i)) if i == n - 1),
-                "{n}: {last:?}"
+                hint.contains("o sign out") && hint.ends_with("q quit"),
+                "{cols}: {hint}"
             );
         }
+        assert!(
+            h.hint(120).contains("or a number: open an app") && h.hint(80).contains("or a number")
+        );
     }
 
     #[test]
