@@ -24,6 +24,7 @@ function(add suffix)
 
     service(AbortService "${suffix}" src/AbortService.cpp)
     service(Recurse "${suffix}" src/Recurse.cpp)
+    service(AskRegion "${suffix}" src/AskRegion.cpp)
     service(EmitEvents "${suffix}" src/EmitEvents.cpp)
     service(RemoveCode "${suffix}" src/RemoveCode.cpp)
     service(SubjectiveDb "${suffix}" src/SubjectiveDb.cpp)

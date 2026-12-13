@@ -1,6 +1,7 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <services/system/Transact.hpp>
+#include <services/test/AskRegion.hpp>
 #include <services/test/TestExport.hpp>
 #include <services/test/TestImport.hpp>
 #include <services/test/TestKV.hpp>
@@ -97,4 +98,33 @@ TEST_CASE("Tester socket cleanup")
    auto row2   = t.kvGreaterEqual<SocketRow>(DbId::nativeSession, minKey, len);
    REQUIRE(row2.has_value());
    CHECK(row2->fd == row1->fd);
+}
+
+// THE ARGUMENTS REGION (libraries/psibase/service/src/arguments.cpp) keeps
+// sizes in 32 bits, and what it needs for a piece is more than the size the
+// node asks for: rounded up, the mark before it, what a chunk made for it
+// adds. So a size within a few kilobytes of 4 GiB is refused, and does not
+// come out as a small piece. No node asks for one, since no memory holds it;
+// a service that asks its own export does.
+TEST_CASE("psibase_alloc refuses a size that 32 bits cannot count")
+{
+   DefaultTestChain t;
+   t.addService(AskRegion::service, "AskRegion.wasm");
+   transactor<AskRegion> region{AskRegion::service, AskRegion::service};
+   auto                  ask = [&](std::uint32_t size)
+   { return t.pushTransaction(t.makeTransaction({region.ask(size)})); };
+
+   // What a node asks for: a few bytes, and a piece that needs a chunk of
+   // its own.
+   expect(ask(1));
+   expect(ask(1024 * 1024));
+
+   for (std::uint32_t size : {0xffffffffu, 0xfffffff9u, 0xfffffff8u, 0xfffff000u})
+   {
+      INFO("size: " << size);
+      expect(ask(size), "service exceeded its memory limit");
+   }
+
+   // The refusals left the chain usable.
+   expect(ask(2));
 }
