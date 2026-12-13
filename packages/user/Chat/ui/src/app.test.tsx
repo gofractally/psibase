@@ -19,7 +19,8 @@ import { THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
 import { PENDING_MS } from "@/keys";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, Hex } from "@/plugin";
-import type { CallMedia, Rtc } from "@/rtc/types";
+import { NO_MEDIA } from "@/rtc/media";
+import { type CallMedia, type MediaRefusal, MediaRefused, type Rtc } from "@/rtc/types";
 import { DAY, FakePlugin, NOON, hex16, pictureHash } from "@/test/fake-plugin";
 
 import { App, type Router, routes } from "./app";
@@ -44,29 +45,35 @@ const fakeRtc = (plugin: FakePlugin) => {
     const listeners = new Set<() => void>();
     /** How the channel to an account travels, as a test says. */
     const routes = new Map<string, "direct" | "relayed">();
-    const of = (call: Hex) => media.get(call) ?? { muted: false, camera: false, route: null };
+    const of = (call: Hex): CallMedia => media.get(call) ?? NO_MEDIA;
     const set = (call: Hex, patch: Partial<CallMedia>) => {
         media.set(call, { ...of(call), ...patch });
         listeners.forEach((l) => l());
     };
+    /** What the microphone and the camera answer, as a test says: a refusal, typed. */
+    const refuses: { kind?: MediaRefusal } = {};
+    const asked = (video: boolean) => {
+        if (refuses.kind) throw new MediaRefused(refuses.kind, video);
+    };
     const rtc: Rtc = {
         start: () => () => undefined,
-        startCall: (conv, video) => (pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
-        accept: async (call) => void pressed.push(`accept ${call}`),
+        startCall: async (conv, video) => (asked(video), pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
+        accept: async (call, video) => (asked(video), void pressed.push(`accept ${call} ${video ? "video" : "audio"}`)),
         decline: async (call) => void pressed.push(`decline ${call}`),
         hangup: async (call) => void pressed.push(`hangup ${call}`),
         setMuted: (call, muted) => (pressed.push(`muted ${muted}`), set(call, { muted })),
-        setCamera: (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
+        setCamera: async (call, camera) => (camera && asked(true), pressed.push(`camera ${camera}`), set(call, { camera })),
+        switchCamera: async () => void pressed.push("flip"),
+        setOutput: (call, output) => (pressed.push(`output ${output}`), set(call, { output })),
         media: of,
         route: (account) => routes.get(account) ?? null,
         subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
-        attach: (call) => (pressed.push(`attach ${call}`), () => undefined),
     };
     const routed = (account: string, route: "direct" | "relayed") => {
         routes.set(account, route);
         listeners.forEach((l) => l());
     };
-    return { rtc, pressed, set, routed };
+    return { rtc, pressed, set, routed, refuses };
 };
 
 let root: Root;
@@ -78,17 +85,17 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
+type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn>; refuses: { kind?: MediaRefusal } };
 const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
-    const { rtc, pressed, set, routed } = fakeRtc(plugin);
+    const { rtc, pressed, set, routed, refuses } = fakeRtc(plugin);
     const signIn = vi.fn();
     await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
     await settle();
-    return { pressed, setMedia: set, routed, signIn };
+    return { pressed, setMedia: set, routed, signIn, refuses };
 };
 
 const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -466,15 +473,15 @@ describe("a conversation", () => {
         expect(find("typing")).toBeNull();
     });
 
-    it("draws the conversation's own lines: a group's changes, a missed call, changed safety info", async () => {
+    it("draws the conversation's own lines: a group's changes, a call, changed safety info", async () => {
         const plugin = alice().group(3, "Garden", ["alice", "bob", "carol"], "bob");
         plugin.say(3, "bob", "Garden", NOON - 9000, { kind: "group", note: "created" });
         plugin.say(3, "bob", "carol erin", NOON - 8000, { kind: "group", note: "added" });
         plugin.say(3, "bob", "erin", NOON - 7000, { kind: "group", note: "removed" });
         plugin.say(3, "carol", "", NOON - 6000, { kind: "group", note: "left" });
         plugin.say(3, "alice", "Allotment", NOON - 5000, { kind: "group", note: "renamed" });
-        plugin.say(3, "bob", "", NOON - 4000, { kind: "missed", note: "video" });
-        plugin.say(3, "alice", "", NOON - 3000, { kind: "missed", note: "" });
+        plugin.say(3, "bob", "video 0", NOON - 4000, { kind: "call", note: "missed" });
+        plugin.say(3, "alice", "voice 0", NOON - 3000, { kind: "call", note: "no-answer" });
         plugin.say(3, "carol", "", NOON - 2000, { kind: "safety" });
         await show(plugin, `/c/${hex16(3)}`);
         const lines = all("system-line");
@@ -484,7 +491,7 @@ describe("a conversation", () => {
             "@bob removed @erin",
             "@carol left the group",
             "You named the group “Allotment”",
-            "Missed video call from @bob",
+            "Missed video call",
             "No answer to your call",
             "The safety info of @carol changed",
         ]);
@@ -1084,19 +1091,43 @@ describe("a group", () => {
 // ------------------------------------------------------------------- calls
 
 describe("a call", () => {
-    const ring = (more: Partial<CallLine> = {}): CallLine => ({ call: hex16(0xc1), conv: hex16(1), from: "bob", video: true, state: "ringing-in", reason: "", verified: false, peers: [{ account: "bob", cid: "c1", verified: false }], ...more });
+    const CALL = hex16(0xc1);
+    const bobLeg = (more: Partial<CallLine["peers"][number]> = {}) => ({ account: "bob", device: hex16(0xd1), leg: "l1", state: "connecting" as const, verified: false, audio: true, video: true, ...more });
+    const ring = (more: Partial<CallLine> = {}): CallLine => ({
+        call: CALL,
+        conv: hex16(1),
+        group: false,
+        from: "bob",
+        outgoing: false,
+        video: true,
+        state: "ringing-in",
+        reason: "",
+        verified: false,
+        at_ms: NOON,
+        active_ms: 0,
+        audio: true,
+        camera: true,
+        peers: [bobLeg({ state: "ringing" })],
+        ...more,
+    });
+    const tell = (plugin: FakePlugin, more: Partial<CallLine> = {}) => say(() => plugin.emit("call", { info: ring(more) }));
+    const stream = () => new MediaStream();
 
-    it("is started by the buttons of the conversation, through the carriers' module", async () => {
+    it("is started by the buttons of the conversation, through the carriers' module, and is its own screen with the controls named", async () => {
         const plugin = talking();
         const { pressed } = await show(plugin, `/c/${hex16(1)}`);
         await press(find("call-audio"));
         expect(pressed).toContain("start audio");
         expect(plugin.made("call_start")).toEqual([{ conv: hex16(1), video: false }]);
-        expect(find("call")!.dataset.state).toBe("ringing-out");
-        expect(text(find("call"))).toContain("Calling…");
-        await press(find("call-video"));
-        expect(plugin.made("call_start")[1]).toEqual({ conv: hex16(1), video: true });
-        expect(all("call")).toHaveLength(2);
+        const screen = find("call")!;
+        expect(screen.dataset.state).toBe("ringing-out");
+        expect(text(find("call-said"))).toBe("Calling…");
+        expect(accountsIn(find("call")!.querySelector(".call-title"))).toEqual(["bob"]);
+        expect(Array.from(screen.querySelectorAll(".call-word"), (w) => w.textContent)).toEqual(["Mute", "Camera on", "Cancel"]);
+        // (One call at a time: the buttons wait.)
+        expect(find<HTMLButtonElement>("call-video")!.disabled).toBe(true);
+        // It is drawn over the conversation's pane, and nowhere in a bar of the dock's.
+        expect(screen.parentElement!.className).toBe("call-over");
     });
 
     it("says the plugin's words when a call cannot be started, and goes on when typing cannot be told", async () => {
@@ -1112,63 +1143,247 @@ describe("a call", () => {
         expect(find("composer-error")).toBeNull();
     });
 
-    it("rings with Accept and Decline, then shows Mute, Camera and Hang up, pressed on the module", async () => {
+    it.each([
+        ["blocked", true, "Chat may not use the microphone and the camera here", "In Home, open Settings and turn Chat on under “May use the camera and microphone”"],
+        ["denied", false, "The browser did not let Chat use the microphone", "site settings"],
+        ["none", false, "No microphone was found", "Connect one"],
+        ["in-use", true, "Chat could not read the microphone and the camera", "Another app may be using it"],
+        ["unsupported", true, "This browser cannot make calls here", "WebRTC"],
+        ["no-relay", false, "This call cannot connect", "Relay only is on in Settings and there is no relay server: this call cannot connect."],
+    ] as const)("where the microphone or the camera cannot be had (%s) says so on a typed screen, with how to allow it, and starts no call", async (kind, video, title, how) => {
         const plugin = talking();
-        const { pressed } = await show(plugin);
-        await say(() => plugin.emit("call", ring()));
-        const bar = () => find("call")!;
-        expect(text(bar())).toContain("Incoming video call");
-        expect(accountsIn(bar())).toEqual(["bob"]);
-        expect(pressed).toContain(`attach ${hex16(0xc1)}`);
-        expect(button("Hang up", bar())).toBeUndefined();
-        await press(button("Accept", bar()));
-        expect(pressed).toContain(`accept ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
-        expect(all("call")).toHaveLength(1);
-        expect(button("Accept", bar())).toBeUndefined();
-        await press(button("Mute", bar()));
-        expect(pressed).toContain("muted true");
-        expect(button("Unmute", bar())).toBeTruthy();
-        await press(button("Camera on", bar()));
-        expect(pressed).toContain("camera true");
-        expect(button("Camera off", bar())).toBeTruthy();
-        await press(button("Hang up", bar()));
-        expect(pressed).toContain(`hangup ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ state: "ended", reason: "you hung up" })));
-        expect(text(bar())).toContain("Call ended");
-        expect(text(bar())).toContain("you hung up");
-        await press(labelled("Dismiss", bar()));
+        const { refuses, pressed } = await show(plugin, `/c/${hex16(1)}`);
+        refuses.kind = kind;
+        await press(find(video ? "call-video" : "call-audio"));
+        const screen = find("media-refused")!;
+        expect(screen.dataset.kind).toBe(kind);
+        expect(text(screen.querySelector("h2"))).toBe(title);
+        expect(text(screen)).toContain(how);
+        expect(text(screen)).toContain("No call was started, and nothing was sent.");
+        // NO HALF-STARTED CALL: the plugin was told nothing, and no call is drawn.
+        expect(plugin.made("call_start")).toEqual([]);
+        expect(pressed).toEqual([]);
         expect(find("call")).toBeNull();
+        expect(find("conversation-error")).toBeNull();
+        await press(find("media-refused-ok"));
+        expect(find("media-refused")).toBeNull();
     });
 
-    it("declines a call that rings, and a voice call has no camera button", async () => {
+    it("a call that rings stays ringing when the microphone is refused at Accept", async () => {
+        const plugin = talking();
+        const { refuses, pressed } = await show(plugin);
+        await tell(plugin);
+        refuses.kind = "denied";
+        await press(find("call-accept"));
+        expect(find("media-refused")!.dataset.kind).toBe("denied");
+        expect(find("call-incoming")).toBeTruthy();
+        expect(pressed).toEqual([]);
+    });
+
+    it("rings as a sheet with who calls, Accept, Audio only and Decline; then the call's screen with Mute, Camera and End, pressed on the module", async () => {
         const plugin = talking();
         const { pressed } = await show(plugin);
-        await say(() => plugin.emit("call", ring({ video: false })));
-        expect(text(find("call"))).toContain("Incoming call");
-        await press(button("Decline", find("call")!));
-        expect(pressed).toContain(`decline ${hex16(0xc1)}`);
-        await say(() => plugin.emit("call", ring({ video: false, state: "active" })));
-        expect(button("Camera on", find("call")!)).toBeUndefined();
-        expect(button("Mute", find("call")!)).toBeTruthy();
+        await tell(plugin);
+        const sheet = find("call-incoming")!;
+        expect(sheet.getAttribute("role")).toBe("alertdialog");
+        expect(text(sheet)).toContain("Incoming video call");
+        expect(accountsIn(sheet)).toEqual(["bob"]);
+        expect(Array.from(sheet.querySelectorAll(".call-word"), (w) => w.textContent)).toEqual(["Decline", "Audio only", "Accept"]);
+        expect(find("call")).toBeNull();
+        await press(find("call-accept"));
+        expect(pressed).toContain(`accept ${CALL} video`);
+        await tell(plugin, { state: "connecting", peers: [bobLeg()] });
+        expect(find("call-incoming")).toBeNull();
+        expect(text(find("call-said"))).toBe("Connecting…");
+        await tell(plugin, { state: "active", active_ms: NOON - 192_000, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(all("call")).toHaveLength(1);
+        expect(text(find("call-said"))).toBe("3:12");
+        await press(find("call-mute"));
+        expect(pressed).toContain("muted true");
+        expect(find("call-mute")!.getAttribute("aria-label")).toBe("Unmute");
+        expect(find("call-mute")!.getAttribute("aria-pressed")).toBe("true");
+        await press(find("call-camera"));
+        expect(pressed).toContain("camera true");
+        expect(find("call-camera")!.getAttribute("aria-label")).toBe("Camera off");
+        await press(find("call-end"));
+        expect(pressed).toContain(`hangup ${CALL}`);
+        await tell(plugin, { state: "ended", reason: "" });
+        expect(find("call")).toBeNull();
+        expect(text(find("call-ended"))).toBe("Call ended");
+        await press(labelled("Dismiss", find("call-ended")!));
+        expect(find("call-ended")).toBeNull();
+    });
+
+    it("accepts a video call with the microphone only, and declines", async () => {
+        const plugin = talking();
+        const { pressed } = await show(plugin);
+        await tell(plugin);
+        await press(find("call-accept-audio"));
+        expect(pressed).toContain(`accept ${CALL} audio`);
+        await tell(plugin, { video: false });
+        expect(text(find("call-incoming"))).toContain("Incoming call");
+        expect(find("call-accept-audio")).toBeNull();
+        await press(find("call-decline"));
+        expect(pressed).toContain(`decline ${CALL}`);
+    });
+
+    it.each([
+        ["answered-elsewhere", "Answered on another device"],
+        ["declined-elsewhere", "Declined on another device"],
+        ["missed", "Missed call from @bob"],
+        ["declined", "Declined"],
+        ["busy", "Busy: they are in another call"],
+        ["no-answer", "No answer"],
+        ["cancelled", "Call cancelled"],
+        ["unverified", "Call ended: the connection was not between the keys the accounts signed. Nothing was sent or played."],
+    ])("says how a call ended (%s)", async (reason, said) => {
+        const plugin = talking();
+        await show(plugin);
+        await tell(plugin);
+        await tell(plugin, { state: "ended", reason });
+        expect(find("call-incoming")).toBeNull();
+        expect(find("call-ended")!.dataset.reason).toBe(reason);
+        expect(text(find("call-ended"))).toBe(said);
     });
 
     it("says verified only from the plugin's flag, and direct or relayed only from the module", async () => {
         const plugin = talking();
         const { setMedia } = await show(plugin);
-        await say(() => plugin.emit("call", ring({ state: "active" })));
+        await tell(plugin, { state: "active", active_ms: NOON });
         expect(find("call-verified")).toBeNull();
         expect(find("call-route")).toBeNull();
         // The module knowing the route says nothing about who is at the other end.
-        await say(() => setMedia(hex16(0xc1), { route: "direct" }));
-        expect(text(find("call-route"))).toBe("direct");
+        await say(() => setMedia(CALL, { route: "direct" }));
+        expect(text(find("call-route"))).toBe("Direct");
         expect(find("call-verified")).toBeNull();
-        await say(() => plugin.emit("call", ring({ state: "active", verified: true })));
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true });
         expect(text(find("call-verified"))).toBe("verified");
-        await say(() => setMedia(hex16(0xc1), { route: "relayed" }));
-        expect(text(find("call-route"))).toBe("relayed");
-        await say(() => plugin.emit("call", ring({ state: "active", verified: false })));
+        await say(() => setMedia(CALL, { route: "relayed" }));
+        expect(text(find("call-route"))).toBe("Via a relay");
+        await say(() => setMedia(CALL, { relayFrom: "host" }));
+        expect(text(find("call-route"))).toBe("Via your host's relay");
+        await say(() => setMedia(CALL, { relayFrom: "own" }));
+        expect(text(find("call-route"))).toBe("Via your own relay server");
+        // No relay at all is said in plain words only where the module says the host failed and there is none.
+        expect(find("call-no-relay")).toBeNull();
+        await say(() => setMedia(CALL, { relay: "host-unreachable" }));
+        expect(text(find("call-no-relay"))).toBe("No relay available: this call works only where the two devices can reach each other directly, such as on the same network.");
+        await tell(plugin, { state: "active", active_ms: NOON, verified: false });
         expect(find("call-verified")).toBeNull();
+    });
+
+    it("shows a picture only of a verified connection that sends one, plays the sound apart from the screen, and this device's camera small", async () => {
+        const plugin = talking();
+        const { setMedia } = await show(plugin);
+        const theirs = stream();
+        await tell(plugin, { state: "connecting", peers: [bobLeg()] });
+        expect(find("call-tile")!.dataset.picture).toBe("0");
+        expect(find("call-remote")).toBeNull();
+        expect(find("call-sound")).toBeNull();
+        expect(find("call-self")).toBeNull();
+        // (The module hands a stream over only for a verified connection: the screen draws what it is handed.)
+        await say(() => setMedia(CALL, { remote: [{ leg: "l1", account: "bob", stream: theirs }], self: stream(), camera: true }));
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(find("call-tile")!.dataset.picture).toBe("1");
+        expect((find("call-remote") as HTMLVideoElement).srcObject).toBe(theirs);
+        expect((find("call-remote") as HTMLVideoElement).muted).toBe(true);
+        expect(find("call-sound")!.tagName).toBe("AUDIO");
+        expect((find("call-sound") as HTMLAudioElement).srcObject).toBe(theirs);
+        expect(find("call-self")).toBeTruthy();
+        // Their camera off: the face again, the sound still.
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true, peers: [bobLeg({ state: "active", verified: true, video: false, audio: false })] });
+        expect(find("call-tile")!.dataset.picture).toBe("0");
+        expect(labelled("muted", find("call-tile")!)).toBeTruthy();
+        expect(find("call-sound")).toBeTruthy();
+    });
+
+    it("offers to flip the camera only with more than one, and where the sound goes only where the browser lets a page choose", async () => {
+        const plugin = talking();
+        const { setMedia, pressed } = await show(plugin);
+        await tell(plugin, { state: "active", active_ms: NOON, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(find("call-flip")).toBeNull();
+        expect(find("call-output")).toBeNull();
+        expect(text(find("call-no-output"))).toContain("This browser does not let a page choose between speaker and earpiece");
+        await say(() => setMedia(CALL, { camera: true, cameras: 1 }));
+        expect(find("call-flip")).toBeNull();
+        await say(() => setMedia(CALL, { cameras: 2, outputs: [{ id: "a", label: "Speaker" }, { id: "b", label: "Headset" }], output: "a" }));
+        expect(find("call-no-output")).toBeNull();
+        await press(find("call-flip"));
+        expect(pressed).toContain("flip");
+        expect(find("call-output")!.getAttribute("aria-label")).toBe("Speaker");
+        await press(find("call-output"));
+        expect(pressed).toContain("output b");
+        expect(find("call-output")!.getAttribute("aria-label")).toBe("Headset");
+    });
+
+    it("becomes a bar that leads back when another conversation is looked at, and the sound goes on", async () => {
+        const plugin = talking();
+        const { setMedia, pressed } = await show(plugin, `/c/${hex16(1)}`);
+        await say(() => setMedia(CALL, { remote: [{ leg: "l1", account: "bob", stream: stream() }] }));
+        await tell(plugin, { state: "active", active_ms: NOON - 7000, verified: true, peers: [bobLeg({ state: "active", verified: true })] });
+        expect(find("call")).toBeTruthy();
+        expect(find("call-mini")).toBeNull();
+        const sound = find("call-sound");
+        await say(() => router.navigate(`/c/${hex16(2)}`));
+        expect(find("call")).toBeNull();
+        const bar = find("call-mini")!;
+        expect(text(bar)).toContain("@bob");
+        expect(text(find("call-said"))).toBe("0:07");
+        expect(find("call-verified")).toBeTruthy();
+        // (The same element plays: it was not made again.)
+        expect(find("call-sound")).toBe(sound);
+        await press(find("call-mute"));
+        expect(pressed).toContain("muted true");
+        await press(find("call-show"));
+        expect(find("call")).toBeTruthy();
+        expect(find("call-mini")).toBeNull();
+        await press(find("call-hide"));
+        expect(find("call-mini")).toBeTruthy();
+        await press(find("call-end"));
+        expect(pressed).toContain(`hangup ${CALL}`);
+    });
+
+    it("draws everybody of a group call, says a group is too large for one, and offers to join one that is on", async () => {
+        const plugin = talking().group(4, "Choir", ["alice", "bob", "carol", "dave", "erin"]);
+        const { pressed } = await show(plugin, `/c/${hex16(4)}`);
+        await press(find("call-audio"));
+        expect(text(find("conversation-error"))).toBe("Group calls are limited to 4 people, and this group has 5.");
+        expect(pressed).toEqual([]);
+        plugin.callOn.add(hex16(3));
+        await say(() => router.navigate(`/c/${hex16(3)}`));
+        expect(text(find("call-on"))).toContain("A call is on in this group.");
+        await press(find("call-join"));
+        expect(plugin.made("call_start")).toEqual([{ conv: hex16(3), video: false }]);
+        const two = [bobLeg({ state: "active", verified: true }), { ...bobLeg(), account: "carol", leg: "l2" }];
+        await say(() => plugin.emit("call", { info: ring({ call: plugin.made("call_start").length ? hex16(0xca12) : CALL, conv: hex16(3), group: true, outgoing: true, from: "alice", state: "active", active_ms: NOON, peers: two }) }));
+        expect(all("call-tile").map((t) => t.dataset.account)).toEqual(["bob", "carol"]);
+        expect(find("call")!.dataset.parties).toBe("3");
+        expect(text(find("call")!.querySelector(".call-title b"))).toBe("Garden");
+        expect(Array.from(find("call")!.querySelectorAll(".call-word"), (w) => w.textContent).at(-1)).toBe("Leave");
+        expect(find("call-on")).toBeNull();
+    });
+
+    it("writes a call's line in the conversation: how long, missed, declined, no answer", async () => {
+        const plugin = talking();
+        plugin.say(1, "alice", "video 192", NOON - 900, { kind: "call", note: "answered" });
+        plugin.say(1, "bob", "voice 45", NOON - 800, { kind: "call", note: "answered" });
+        plugin.say(1, "bob", "voice 0", NOON - 700, { kind: "call", note: "missed" });
+        plugin.say(1, "bob", "voice 0", NOON - 600, { kind: "call", note: "declined" });
+        plugin.say(1, "alice", "video 0", NOON - 500, { kind: "call", note: "no-answer" });
+        plugin.say(1, "alice", "voice 0", NOON - 400, { kind: "call", note: "cancelled" });
+        plugin.say(1, "alice", "voice 0", NOON - 300, { kind: "call", note: "busy" });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(all("call-line").map((l) => [l.dataset.outcome, text(l)])).toEqual([
+            ["answered", "Video call, 3 min 12 s"],
+            ["answered", "Call, 45 s"],
+            ["missed", "Missed call"],
+            ["declined", "Declined call"],
+            ["no-answer", "No answer to your video call"],
+            ["cancelled", "Cancelled call"],
+            ["busy", "Busy: your call was not taken"],
+        ]);
+        // (Each with its time.)
+        expect(all("call-line").every((l) => /\d\d:\d\d$/.test(text(l.closest("[data-testid=system-line]"))))).toBe(true);
     });
 });
 

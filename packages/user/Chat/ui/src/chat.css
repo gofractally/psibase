@@ -1241,40 +1241,363 @@ button.person:disabled,
     padding: 8px 12px;
 }
 
-/* ------------------------------------------------------------ a call */
+/* ------------------------------------------------------------ a call (components/calls.tsx)
+   The call's own screen is dark in both schemes, as a picture's surround is; everything else of a call (the bar,
+   the sheets, the lines) takes the person's scheme. What is pressed is 44 px at least: the round controls are 56. */
 .calls {
     flex: none;
-    border-bottom: 1px solid var(--border);
-    background: var(--card);
 }
-.call {
-    padding: 8px 12px;
+.call-sound {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
 }
-.call-line {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
+.panes {
+    position: relative;
 }
-.call-who {
-    display: inline-flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 6px;
-}
-.call-stage:empty {
+.call-over:empty {
     display: none;
 }
-.call-stage {
+.call-over {
+    position: absolute;
+    z-index: 20;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    left: 340px;
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 8px;
 }
-.call-stage video {
-    max-height: 40dvh;
-    border-radius: 10px;
+.call-screen {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: oklch(0.16 0.01 250);
+    color: oklch(0.97 0 0);
+}
+.call-screen .account {
+    color: inherit;
+}
+.call-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+}
+.call-top .icon-btn {
+    min-height: 44px;
+    width: 44px;
+}
+.call-top .icon-btn:hover,
+.call-screen .call-control:hover .call-round {
+    background: oklch(1 0 0 / 0.22);
+}
+.call-title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    font-size: 17px;
+    line-height: 1.25;
+}
+.call-title b {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+.call-said {
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+}
+.call-badges {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    min-width: 44px;
+}
+.call-screen .badge {
+    color: inherit;
+    background: oklch(1 0 0 / 0.14);
+}
+.call-screen .badge.ok {
+    color: oklch(0.85 0.14 160);
+}
+.call-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    gap: 6px;
+    padding: 0 8px;
+    grid-template-columns: 1fr;
+}
+.call-stage[data-count="2"] {
+    grid-template-columns: 1fr 1fr;
+}
+.call-stage[data-count="3"] {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+}
+.call-tile {
+    position: relative;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    overflow: hidden;
+    border-radius: 14px;
+    background: oklch(0.22 0.01 250);
+}
+.call-picture {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
     background: #000;
+}
+.call-picture.off {
+    display: none;
+}
+.call-tile-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 15px;
+}
+.call-tile[data-picture="1"] .call-tile-name {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: oklch(0 0 0 / 0.5);
+    font-size: 13px;
+}
+.call-tile-name svg {
+    width: 14px;
+    height: 14px;
+}
+.call-self {
+    position: absolute;
+    right: 18px;
+    bottom: 12px;
+    width: min(28%, 180px);
+    aspect-ratio: 3 / 4;
+    object-fit: cover;
+    border-radius: 12px;
+    border: 1px solid oklch(1 0 0 / 0.25);
+    background: #000;
+    transform: scaleX(-1);
+    box-shadow: 0 4px 18px oklch(0 0 0 / 0.4);
+}
+.call-note {
+    padding: 8px 20px 0;
+    text-align: center;
+    font-size: 12px;
+    opacity: 0.7;
+}
+.call-screen .error {
+    color: oklch(0.8 0.15 25);
+    padding: 6px 16px 0;
+}
+.call-controls {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 22px;
+    padding: 16px 12px calc(18px + env(safe-area-inset-bottom));
+}
+.call-control {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 64px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.call-control:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+.call-round {
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: oklch(1 0 0 / 0.14);
+    color: oklch(0.98 0 0);
+}
+.call-round svg {
+    width: 24px;
+    height: 24px;
+}
+.call-control[aria-pressed="true"] .call-round {
+    background: oklch(0.98 0 0);
+    color: oklch(0.2 0 0);
+}
+.call-control[data-tone="end"] .call-round {
+    background: oklch(0.58 0.22 27);
+    color: #fff;
+}
+.call-control[data-tone="accept"] .call-round {
+    background: oklch(0.6 0.17 150);
+    color: #fff;
+}
+.call-word {
+    max-width: 84px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.call-control:focus-visible .call-round {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+/* (The bar that leads back to the call: the call's green, in both schemes.) */
+.call-mini {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px 0 0;
+    min-height: 44px;
+    background: oklch(0.5 0.14 150);
+    color: #fff;
+}
+.call-mini-back {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 14px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font-size: 15px;
+    text-align: left;
+    cursor: pointer;
+}
+.call-mini-back .account {
+    color: inherit;
+}
+.call-mini-back b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.call-mini-back span {
+    font-variant-numeric: tabular-nums;
+}
+.call-mini svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+}
+.call-mini .icon-btn {
+    min-height: 44px;
+    width: 44px;
+    color: inherit;
+}
+.call-mini .icon-btn:hover {
+    background: oklch(1 0 0 / 0.18);
+}
+.call-mini .icon-btn[aria-pressed="true"] {
+    background: #fff;
+    color: oklch(0.3 0.1 150);
+}
+.call-mini-end {
+    background: oklch(0.58 0.22 27);
+    border-radius: 50%;
+}
+.call-ended {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 6px 4px 14px;
+    min-height: 44px;
+    border-bottom: 1px solid var(--border);
+    background: var(--muted);
+    font-size: 14px;
+}
+.call-ended > svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+}
+
+/* (The sheets: it rings here; the microphone or the camera could not be had.) */
+.call-incoming,
+.call-refused {
+    position: fixed;
+    z-index: 40;
+    top: 14px;
+    right: 14px;
+    width: min(380px, calc(100vw - 28px));
+    padding: 18px;
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    background: var(--popover);
+    color: var(--popover-foreground);
+    box-shadow: 0 12px 40px oklch(0 0 0 / 0.28);
+}
+.call-incoming-who {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+.call-incoming-name {
+    font-size: 20px;
+    font-weight: 600;
+}
+.call-incoming .call-controls {
+    padding: 18px 0 0;
+    gap: 28px;
+}
+.call-incoming .call-round {
+    background: var(--muted);
+    color: var(--foreground);
+}
+.call-refused {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    font-size: 15px;
+    line-height: 1.4;
+}
+.call-refused > svg {
+    width: 28px;
+    height: 28px;
+    color: var(--destructive);
+}
+.call-refused h2 {
+    font-size: 18px;
+    font-weight: 600;
+}
+.call-refused .btn {
+    align-self: flex-end;
+    min-height: 44px;
+    min-width: 88px;
+    font-size: 15px;
 }
 
 /* ------------------------------------------------------------ a phone (the dock's "narrow")
@@ -1284,6 +1607,39 @@ button.person:disabled,
     .side {
         width: 100%;
         border-right: 0;
+    }
+    /* (A call takes the whole frame, clear of the device's own strips; the sheets come up from the bottom.) */
+    .call-over {
+        position: fixed;
+        inset: 0;
+    }
+    .call-screen {
+        padding-top: env(safe-area-inset-top);
+        padding-left: env(safe-area-inset-left);
+        padding-right: env(safe-area-inset-right);
+    }
+    .call-stage[data-count="2"] {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr 1fr;
+    }
+    .call-controls {
+        gap: 14px;
+    }
+    .call-incoming,
+    .call-refused {
+        top: auto;
+        left: 8px;
+        right: 8px;
+        bottom: calc(8px + env(safe-area-inset-bottom));
+        width: auto;
+        font-size: 17px;
+    }
+    .call-incoming .call-controls {
+        gap: 36px;
+    }
+    .call-ended,
+    .call-mini-back {
+        font-size: 17px;
     }
     .chat {
         padding-left: env(safe-area-inset-left);

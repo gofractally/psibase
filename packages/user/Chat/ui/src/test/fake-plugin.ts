@@ -49,6 +49,8 @@ export class FakePlugin implements ChatPlugin {
     online = new Set<string>();
     /** The accounts a verified direct channel is open to. */
     direct = new Set<string>();
+    /** The groups a call is on in that this device is not in. */
+    callOn = new Set<string>();
     /** Contacts' own: nicknames (lower case) only Contacts knows -> the account. */
     book = new Map<string, string>();
     /** Whether Contacts lets Chat look names up; "ask": it would ask the person first. */
@@ -257,7 +259,7 @@ export class FakePlugin implements ChatPlugin {
                     );
                 case "conversation": {
                     const c = this.conv(a.conv);
-                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)) } satisfies ConvInfo;
+                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)), call_on: this.callOn.has(c.conv) } satisfies ConvInfo;
                 }
                 case "messages": {
                     const c = this.conv(a.conv);
@@ -459,7 +461,7 @@ export class FakePlugin implements ChatPlugin {
                     if (!this.built) throw new Error("not built yet");
                     const s = args as Methods["call_start"]["args"];
                     const call = hex16(0xca11 + this.nextCall++);
-                    this.emit("call", { call, conv: s.conv, from: this.user, video: s.video, state: "ringing-out", reason: "", verified: false, peers: [] });
+                    this.emit("call", { info: { call, conv: s.conv, group: this.conv(s.conv).group, from: this.user, outgoing: true, video: s.video, state: "ringing-out", reason: "", verified: false, at_ms: this.now, active_ms: 0, audio: true, camera: s.video, peers: [] } });
                     return call;
                 }
                 case "call_accept":

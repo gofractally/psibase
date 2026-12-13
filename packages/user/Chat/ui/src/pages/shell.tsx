@@ -8,14 +8,18 @@
 // the way back is the conversation's own first button (a PWA has no
 // browser Back).
 //
+// A CALL (components/calls.tsx) is a bar above the panes while something
+// else is looked at, and its own screen over the conversation's pane.
+//
 // INSIDE THE DOCK NO BAR IS DRAWN HERE: the one bar is the dock's (the
 // network, which app, the account). On a page of its own a thin line says
 // which app this is and who is signed in (lib/own-chrome.ts).
 import { MessageCircle, MessageSquarePlus, UsersRound } from "lucide-react";
+import { useState } from "react";
 import { Link, Outlet, useLocation } from "react-router-dom";
 
 import { Account } from "@/components/account";
-import { CallBar } from "@/components/call-bar";
+import { Calls } from "@/components/calls";
 import { useChat, useConversations } from "@/hooks/use-chat";
 import { ownHeader } from "@/lib/own-chrome";
 import { ConversationList } from "@/pages/list";
@@ -24,6 +28,8 @@ export const Shell = () => {
     const { narrow, user, ownTab, behind } = useChat();
     const { pathname } = useLocation();
     const list = useConversations();
+    /** Where a call's own screen is drawn: over the conversation's pane (a phone: over the whole frame). */
+    const [over, setOver] = useState<HTMLElement | null>(null);
     const atList = pathname === "/";
     const inConversation = pathname.startsWith("/c/");
     const unread = list.lines.reduce((n, line) => n + (line.request ? 0 : line.unread), 0);
@@ -42,8 +48,9 @@ export const Shell = () => {
                     {behind}
                 </p>
             )}
-            <CallBar />
+            <Calls over={over} />
             <div className="panes">
+                <div className="call-over" ref={setOver} />
                 {(!narrow || atList) && (
                     <aside className="side" data-testid="pane-list">
                         <div className="side-top">

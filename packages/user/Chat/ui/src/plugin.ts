@@ -8,7 +8,7 @@
 // ../../DESIGN.md, "The client plugin's API", which that file follows). A
 // changed method, record or event is a change here, and where the compiler
 // then points. The carriers' half of the API (`rtc_*`, `intro_state`,
-// `presence`, `call_sdp`) is in ./rtc/types.ts: the components never call it.
+// `presence`, `call_local`, ...) is in ./rtc/types.ts: the components never call it.
 //
 // How a value is spelled in JSON: a record's members as the Rust names them
 // (snake case), a connection's own members in camel case (`pageInfo`),
@@ -18,6 +18,8 @@
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import type { CallMethods, RtcEvents, RtcMethods } from "@/rtc/types";
+
+export type { CallLine, CallPeer, CallState } from "@/rtc/types";
 
 // ------------------------------------------------------------- connections
 
@@ -126,6 +128,8 @@ export type ConvInfo = {
     picture: string | null;
     /** EVERY other member has a verified direct channel to this device now: what is written goes over it, with no transaction. */
     direct: boolean;
+    /** A group call is on here, as far as this device knows, that it is not in: the call button joins it. */
+    call_on: boolean;
 };
 
 /** A connection to another device, for a view that tells of them. */
@@ -146,7 +150,10 @@ export type Channel = {
     verified_ms: Ms;
 };
 
-export type MessageKind = "text" | "missed" | "group" | "safety";
+/** How many accounts a group call holds (chat-core `wire::MAX_CALL_PARTIES`: a mesh, every device sends to every other). */
+export const MAX_CALL_PARTIES = 4;
+
+export type MessageKind = "text" | "call" | "group" | "safety";
 export type MessageState = "sending" | "waiting" | "sent" | "delivered" | "read" | "failed";
 
 export type Reaction = { emoji: string; by: string[] };
@@ -169,7 +176,9 @@ export type MessageLine = {
      *   kind "group":  what was done: "created" | "added" | "removed" | "left" | "renamed" | "picture"; `from` did it,
      *                  and `text` is what it was done to (the group's name, or the accounts, separated by spaces; for
      *                  "picture" the new picture's hash, or "" where the picture was taken away);
-     *   kind "missed": "video" or "voice";
+     *   kind "call":   what became of the call `from` made, for this account: "answered" | "missed" | "declined" |
+     *                  "no-answer" | "cancelled" | "busy"; `text` is "video" or "voice", a space, and the seconds it
+     *                  was talked for (0 unless answered);
      *   kind "safety": the keys of `from` changed;
      *   state "failed" or "waiting": why, in the plugin's (or the host's) words. "waiting": the recipient has no chat
      *                  key yet (sent the first time it opens Chat; fails after 30 days), or it is too large for the mailbox.
@@ -204,19 +213,6 @@ export type OutAttachment = { name: string; mime: string; bytes: Hex };
 export type OutPicture = { mime: string; bytes: Hex };
 /** A group's picture as the plugin has it: `hash` is the SHA-256 of `bytes`, which it checked against the group's signed log. */
 export type GroupPicture = { hash: string; mime: string; bytes: Hex };
-
-export type CallState = "ringing-out" | "ringing-in" | "connecting" | "active" | "ended";
-export type CallLine = {
-    call: Hex;
-    conv: Hex;
-    from: string;
-    video: boolean;
-    state: CallState;
-    reason: string;
-    /** Every peer's binding of the call to its key in Chat verified: the only thing "verified" is ever said from. */
-    verified: boolean;
-    peers: { account: string; cid: string; verified: boolean }[];
-};
 
 // ----------------------------------------------------------------- methods
 
@@ -310,7 +306,6 @@ export type Events = {
     typing: { conv: Hex; account: string; on: boolean };
     /** What `status()` answers changed: ask again. */
     status: Record<string, never>;
-    call: CallLine;
     /** Send this through `dock.peer`. */
     peer_send: PeerOut;
     /** What `knocks()` answers changed. */

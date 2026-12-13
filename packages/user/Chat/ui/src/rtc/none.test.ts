@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 
 import { FakePlugin, hex16 } from "@/test/fake-plugin";
 
+import { NO_MEDIA } from "./media";
 import { noRtc } from "./none";
+import { MediaRefused } from "./types";
 
 describe("the rtc module with no carrier", () => {
     it("says the introducer is not reachable, and answers a request for a connection with `rtc_failed`", async () => {
@@ -20,23 +22,20 @@ describe("the rtc module with no carrier", () => {
         expect(plugin.made("rtc_failed")).toHaveLength(2);
     });
 
-    it("passes the call buttons to the plugin and keeps what was pressed of the media, with no route to say", async () => {
+    it("makes no call: the buttons say, typed, that this browser cannot, and the plugin is not told; a call that rings can be declined", async () => {
         const plugin = new FakePlugin("alice").dm(1, "bob");
         const rtc = noRtc();
-        await expect(rtc.startCall(hex16(1), true)).rejects.toThrow("Chat is still starting.");
         rtc.start(plugin, "alice");
-        const call = await rtc.startCall(hex16(1), true);
-        expect(plugin.made("call_start")).toEqual([{ conv: hex16(1), video: true }]);
-        await rtc.accept(call);
-        await rtc.decline(call);
-        await rtc.hangup(call);
-        expect(plugin.calls.slice(-3).map((c) => [c.method, c.args])).toEqual([["call_accept", { call }], ["call_decline", { call }], ["call_hangup", { call }]]);
-        let told = 0;
-        rtc.subscribe(() => told++);
-        expect(rtc.media(call)).toEqual({ muted: false, camera: false, route: null });
-        rtc.setMuted(call, true);
-        rtc.setCamera(call, true);
-        expect(rtc.media(call)).toEqual({ muted: true, camera: true, route: null });
-        expect(told).toBe(2);
+        const refused = await rtc.startCall(hex16(1), true).catch((e) => e);
+        expect(refused).toBeInstanceOf(MediaRefused);
+        expect([refused.kind, refused.video]).toEqual(["unsupported", true]);
+        expect((await rtc.accept(hex16(7), false).catch((e) => e)).kind).toBe("unsupported");
+        expect(plugin.made("call_start")).toEqual([]);
+        expect(plugin.made("call_accept")).toEqual([]);
+        await rtc.decline(hex16(7));
+        await rtc.hangup(hex16(7));
+        expect(plugin.calls.slice(-2).map((c) => [c.method, c.args])).toEqual([["call_decline", { call: hex16(7) }], ["call_hangup", { call: hex16(7) }]]);
+        expect(rtc.media(hex16(7))).toEqual(NO_MEDIA);
+        expect(rtc.route("bob")).toBeNull();
     });
 });

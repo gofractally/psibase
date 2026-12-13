@@ -9,6 +9,7 @@ import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App, routes } from "@/app";
+import { NO_MEDIA } from "@/rtc/media";
 import type { Rtc } from "@/rtc/types";
 import { FakePlugin } from "@/test/fake-plugin";
 
@@ -21,11 +22,12 @@ const rtc: Rtc = {
     decline: async () => undefined,
     hangup: async () => undefined,
     setMuted: () => undefined,
-    setCamera: () => undefined,
-    media: () => ({ muted: false, camera: false, route: null }),
+    setCamera: async () => undefined,
+    switchCamera: async () => undefined,
+    setOutput: () => undefined,
+    media: () => NO_MEDIA,
     route: () => null,
     subscribe: () => () => undefined,
-    attach: () => () => undefined,
 };
 
 let root: Root;

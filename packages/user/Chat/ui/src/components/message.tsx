@@ -5,14 +5,14 @@
 //
 // The text is drawn as the characters it is: nothing in it is a link, a
 // picture or an account's name, whatever it looks like.
-import { CornerUpLeft, Download, MoreHorizontal, PhoneMissed, RotateCw, ShieldAlert, SmilePlus, Trash2 } from "lucide-react";
+import { CornerUpLeft, Download, MoreHorizontal, PhoneIncoming, PhoneMissed, PhoneOff, PhoneOutgoing, RotateCw, ShieldAlert, SmilePlus, Trash2 } from "lucide-react";
 import { Fragment, memo, useState } from "react";
 
 import { Account } from "@/components/account";
 import { blobUrl, useBlobUrl } from "@/hooks/use-blob";
 import { useChat } from "@/hooks/use-chat";
 import { isPicture } from "@/lib/attachments";
-import { clock, sizeOf } from "@/lib/format";
+import { clock, lasted, sizeOf } from "@/lib/format";
 import { type AttachmentLine, type ChatPlugin, type Hex, type MessageLine, type MessageState, fromHex, ms, why } from "@/plugin";
 
 /** The reactions offered: a small fixed set of plain Unicode characters. */
@@ -78,16 +78,44 @@ const Accounts = ({ names }: { names: string[] }) => (
     </>
 );
 
+/**
+ * WHAT A CALL'S LINE SAYS: what became of it for this account (`note`), and of one that was answered how long it
+ * was talked for (`text`: "video" or "voice", a space, the seconds). The line's time is when it rang.
+ */
+export const callSaid = (line: Pick<MessageLine, "note" | "text" | "mine">): { said: string; missed: boolean } => {
+    const [kind, secs] = line.text.split(" ");
+    const call = kind === "video" ? "video call" : "call";
+    const Call = kind === "video" ? "Video call" : "Call";
+    switch (line.note) {
+        case "answered":
+            return { said: `${Call}, ${lasted(Number(secs) || 0)}`, missed: false };
+        case "missed":
+            return { said: `Missed ${call}`, missed: true };
+        case "declined":
+            return { said: `Declined ${call}`, missed: false };
+        case "no-answer":
+            return { said: `No answer to your ${call}`, missed: false };
+        case "busy":
+            return { said: `Busy: your ${call} was not taken`, missed: false };
+        case "cancelled":
+            return { said: `Cancelled ${call}`, missed: false };
+        default:
+            return { said: Call, missed: false };
+    }
+};
+
 /** A line of the conversation's own. (What `note` and `text` mean for each kind: ../plugin.ts `MessageLine.note`.) */
 const SystemLine = ({ line }: { line: MessageLine }) => {
     const who = line.mine ? "You" : <Account name={line.from} />;
     let said: React.ReactNode;
-    if (line.kind === "missed")
+    if (line.kind === "call") {
+        const { said: words, missed } = callSaid(line);
         said = (
-            <>
-                <PhoneMissed aria-hidden /> {line.mine ? `No answer to your ${line.note === "video" ? "video call" : "call"}` : <>Missed {line.note === "video" ? "video call" : "call"} from {who}</>}
-            </>
+            <span data-testid="call-line" data-outcome={line.note}>
+                {missed ? <PhoneMissed aria-hidden /> : line.note !== "answered" ? <PhoneOff aria-hidden /> : line.mine ? <PhoneOutgoing aria-hidden /> : <PhoneIncoming aria-hidden />} {words}
+            </span>
         );
+    }
     else if (line.kind === "safety")
         said = (
             <>
