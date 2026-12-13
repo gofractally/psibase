@@ -3,7 +3,7 @@
 //! changed key that is shown and not adopted. The vectors are the vault's
 //! (`rust/psibase_app_keys/vectors/app-keys.json`).
 
-use key_roots_client_api::{adopted, decide, fingerprint, first_contact_key, key_state, keys, AccountRead, KeyOf, NoKeys, Remembered};
+use key_roots_client_api::{adopted, adopted_app, decide, decide_app, fingerprint, first_contact_key, key_kind, key_state, keys, AccountRead, KeyOf, NoKeys, Remembered, RememberedApp};
 use key_roots_client_plugin::{account_query, changed_question, read_account};
 
 fn hex(bytes: &[u8]) -> String {
@@ -23,7 +23,7 @@ fn published(case: usize) -> (String, Vec<u8>) {
     (case["account"].as_str().unwrap().to_string(), unhex(case["first_contact"].as_str().unwrap()))
 }
 fn row(first_contact: &[u8], block: u32) -> AccountRead {
-    AccountRead { state: key_state::KEY, suite: keys::APP_KEYS_SUITE, first_contact: first_contact.to_vec(), block }
+    AccountRead { state: key_state::KEY, suite: keys::APP_KEYS_SUITE, first_contact: first_contact.to_vec(), block, ..AccountRead::default() }
 }
 
 #[test]
@@ -70,7 +70,7 @@ fn a_changed_key_is_answered_with_no_key_and_is_not_remembered() {
     let (_, another) = published(1);
     let held = Remembered { account: alice.clone(), first_contact: first.clone(), block: 41 };
     let (answer, remember) = decide(&alice, "chat", &row(&another, 500), Some(&held)).unwrap();
-    assert_eq!(answer, KeyOf { account: alice.clone(), app: "chat".into(), state: key_state::CHANGED, key: vec![], first_contact: another.clone(), block: 500, was: first.clone() });
+    assert_eq!(answer, KeyOf { account: alice.clone(), app: "chat".into(), state: key_state::CHANGED, key: vec![], kind: 0, changed: 1, first_contact: another.clone(), block: 500, was: first.clone() });
     // NOT ADOPTED: nothing is written, so the next read says the same; and nothing seals to either key.
     assert_eq!(remember, None);
     assert_eq!(answer.seal(&[8; 32], b"note/1", b"hello", &[9; 32]), Err(NoKeys::NoRoots));
@@ -123,21 +123,114 @@ fn a_row_that_is_not_a_key_is_an_error_and_never_a_key() {
     assert_eq!(adopted(&alice, &AccountRead { state: key_state::NO_KEYS, ..AccountRead::default() }), None);
 }
 
+/// (kind, key) of the app's row as the vectors' first case has it for `chat`: the plain key, the extended one.
+fn chat_rows() -> (serde_json::Value, Vec<u8>, Vec<u8>) {
+    let file = vectors();
+    let label = file["cases"][0]["apps"][0]["labels"][0].clone();
+    assert_eq!((file["cases"][0]["apps"][0]["app"].as_str(), label["label"].as_str()), (Some("chat"), Some("enc")));
+    let (plain, extended) = (unhex(label["plain"]["public"].as_str().unwrap()), unhex(label["extended_public"].as_str().unwrap()));
+    (file, plain, extended)
+}
+
+#[test]
+fn the_apps_published_row_comes_before_the_child_and_seals_as_the_vault_opens() {
+    let (file, plain, extended) = chat_rows();
+    let case = &file["cases"][0];
+    let label = &case["apps"][0]["labels"][0];
+    let of = |name: &str| unhex(case[name].as_str().unwrap());
+    let (alice, first) = published(0);
+    let chain: [u8; 32] = of("chain_id").try_into().unwrap();
+    let ephemeral: [u8; 32] = of("ephemeral").try_into().unwrap();
+    let with = |kind: u8, key: &[u8], block: u32| AccountRead { kind, key: key.to_vec(), ..row(&first, block) };
+    let base = |read: &AccountRead| decide(&alice, "chat", read, None).unwrap().0;
+
+    // A PLAIN row: its key, said as plain, remembered with its block; and the bytes are the vault's.
+    let read = with(key_kind::PLAIN, &plain, 30);
+    let (answer, remember) = decide_app(base(&read), &read, None).unwrap();
+    assert_eq!((answer.state, answer.kind, &answer.key, answer.block), (key_state::KEY, key_kind::PLAIN, &plain, 30));
+    assert_ne!(answer.key, first_contact_key(&first, "chat").unwrap());
+    assert_eq!(remember, Some(RememberedApp { account: alice.clone(), app: "chat".into(), kind: 1, key: plain.clone(), block: 30 }));
+    assert_eq!(hex(&answer.seal(&chain, &of("context"), &of("plaintext"), &ephemeral).unwrap()), label["plain"]["sealed"].as_str().unwrap());
+    assert_eq!(answer.seal_child(1, &chain, &of("context"), &of("plaintext"), &ephemeral), Err(NoKeys::Invalid));
+
+    // AN EXTENDED row: boxes go to its children, never to itself.
+    let read = with(key_kind::EXTENDED, &extended, 31);
+    let (answer, _) = decide_app(base(&read), &read, None).unwrap();
+    assert_eq!((answer.state, answer.kind, &answer.key), (key_state::KEY, key_kind::EXTENDED, &extended));
+    assert_eq!(answer.seal(&chain, &of("context"), &of("plaintext"), &ephemeral), Err(NoKeys::Invalid));
+    for child in label["children"].as_array().unwrap() {
+        let selector: u64 = child["selector"].as_str().unwrap().parse().unwrap();
+        assert_eq!(hex(&answer.seal_child(selector, &chain, &of("context"), &of("plaintext"), &ephemeral).unwrap()), child["sealed"].as_str().unwrap());
+    }
+    assert_eq!(answer.seal_child(0, &chain, &of("context"), &of("plaintext"), &ephemeral), Err(NoKeys::Invalid));
+
+    // NO ROW: the child, and nothing of a row is remembered.
+    let read = row(&first, 32);
+    let (answer, remember) = decide_app(base(&read), &read, None).unwrap();
+    assert_eq!((answer.kind, answer.key.clone(), remember), (key_kind::FIRST_CONTACT, first_contact_key(&first, "chat").unwrap().to_vec(), None));
+}
+
+#[test]
+fn an_apps_row_that_changes_is_answered_with_no_key_and_a_removed_one_falls_back_to_the_child() {
+    let (_, plain, extended) = chat_rows();
+    let (alice, first) = published(0);
+    let with = |kind: u8, key: &[u8], block: u32| AccountRead { kind, key: key.to_vec(), ..row(&first, block) };
+    let base = |read: &AccountRead| decide(&alice, "chat", read, None).unwrap().0;
+    let held = RememberedApp { account: alice.clone(), app: "chat".into(), kind: 1, key: plain.clone(), block: 30 };
+    // The same row again: used, with the block it was first read at; nothing written.
+    let read = with(1, &plain, 90);
+    let (answer, remember) = decide_app(base(&read), &read, Some(&held)).unwrap();
+    assert_eq!((answer.state, answer.block, remember), (key_state::KEY, 30, None));
+    // ANOTHER KEY (here: another kind's): no key, the old one said, nothing remembered; nothing seals.
+    let read = with(2, &extended, 91);
+    let (answer, remember) = decide_app(base(&read), &read, Some(&held)).unwrap();
+    assert_eq!((answer.state, answer.changed, answer.key.len(), &answer.was, remember), (key_state::CHANGED, 2, 0, &plain, None));
+    assert!(answer.seal(&[8; 32], b"n", b"x", &[9; 32]).is_err() && answer.seal_child(1, &[8; 32], b"n", b"x", &[9; 32]).is_err());
+    // The person chose it: remembered, and used.
+    let chosen = adopted_app(&alice, "chat", &read).unwrap();
+    assert_eq!(decide_app(base(&read), &read, Some(&chosen)).unwrap().0.state, key_state::KEY);
+    // REMOVED: the child; what is remembered stays, so the same row again is the same and another is a change.
+    let gone = row(&first, 92);
+    let (answer, remember) = decide_app(base(&gone), &gone, Some(&held)).unwrap();
+    assert_eq!((answer.state, answer.kind, remember), (key_state::KEY, key_kind::FIRST_CONTACT, None));
+    // A row that is not a key of its kind is an error, never a key; and the account's own states come first.
+    assert_eq!(decide_app(base(&gone), &with(1, &extended, 1), None), Err(NoKeys::BadRoots));
+    assert_eq!(decide_app(base(&gone), &with(2, &plain, 1), None), Err(NoKeys::BadRoots));
+    assert_eq!(decide_app(base(&gone), &with(3, &plain, 1), None), Err(NoKeys::BadRoots));
+    assert_eq!(adopted_app(&alice, "chat", &with(1, &extended, 1)), None);
+    let (_, another) = published(1);
+    let account_held = Remembered { account: alice.clone(), first_contact: another, block: 1 };
+    let read = with(1, &plain, 93);
+    let changed = decide(&alice, "chat", &read, Some(&account_held)).unwrap().0;
+    assert_eq!(decide_app(changed.clone(), &read, None).unwrap(), (changed, None));
+}
+
 #[test]
 fn the_directorys_answer_is_read_exactly() {
+    let (_, plain, extended) = chat_rows();
     let (alice, first) = published(0);
-    assert_eq!(account_query("alice").unwrap(), "query { account(account: \"alice\") { account state suite firstContact } }");
-    assert!(account_query("al\"ice").is_err());
-    let answer = |state: &str, suite: u32, key: &str| format!(r#"{{"data":{{"account":{{"account":"{alice}","state":"{state}","suite":{suite},"firstContact":"{key}"}}}}}}"#);
-    assert_eq!(read_account(&alice, &answer("first-contact", 2, &hex(&first)), 12).unwrap(), row(&first, 12));
-    assert_eq!(read_account(&alice, &answer("no-keys", 0, ""), 12).unwrap(), AccountRead { state: key_state::NO_KEYS, block: 12, ..AccountRead::default() });
-    assert_eq!(read_account(&alice, &answer("no-account", 0, ""), 12).unwrap(), AccountRead { state: key_state::NO_ACCOUNT, block: 12, ..AccountRead::default() });
-    // About another account, a state with the wrong company, a key of another length, no answer at all.
-    assert!(read_account("bob", &answer("first-contact", 2, &hex(&first)), 12).is_err());
-    assert!(read_account(&alice, &answer("no-keys", 2, &hex(&first)), 12).is_err());
-    assert!(read_account(&alice, &answer("first-contact", 2, ""), 12).is_err());
-    assert!(read_account(&alice, &answer("first-contact", 2, &hex(&first[..64])), 12).is_err());
-    assert!(read_account(&alice, &answer("key", 2, &hex(&first)), 12).is_err());
+    assert_eq!(account_query("alice", "chat").unwrap(), "query { keysOf(accounts: [\"alice\"], app: \"chat\") { account state kind key firstContact } }");
+    assert!(account_query("al\"ice", "chat").is_err() && account_query("alice", "Ch at").is_err());
+    let answer = |state: &str, kind: u32, key: &str, first: &str| format!(r#"{{"data":{{"keysOf":[{{"account":"{alice}","state":"{state}","kind":{kind},"key":"{key}","firstContact":"{first}"}}]}}}}"#);
+    let f = hex(&first);
+    assert_eq!(read_account(&alice, &answer("first-contact", 0, "", &f), 12).unwrap(), row(&first, 12));
+    assert_eq!(read_account(&alice, &answer("key", 1, &hex(&plain), &f), 12).unwrap(), AccountRead { kind: 1, key: plain.clone(), ..row(&first, 12) });
+    assert_eq!(read_account(&alice, &answer("key", 2, &hex(&extended), &f), 12).unwrap(), AccountRead { kind: 2, key: extended.clone(), ..row(&first, 12) });
+    let none = |state: u8| AccountRead { state, block: 12, ..AccountRead::default() };
+    assert_eq!(read_account(&alice, &answer("no-keys", 0, "", ""), 12).unwrap(), none(key_state::NO_KEYS));
+    assert_eq!(read_account(&alice, &answer("no-account", 0, "", ""), 12).unwrap(), none(key_state::NO_ACCOUNT));
+    // AN APP'S ROW OF AN ACCOUNT WITH NO ROW OF ITS OWN: no keys (the account's row is the root).
+    assert_eq!(read_account(&alice, &answer("key", 1, &hex(&plain), ""), 12).unwrap(), none(key_state::NO_KEYS));
+    // About another account, a state with the wrong company, keys of other lengths, two entries, no answer.
+    assert!(read_account("bob", &answer("first-contact", 0, "", &f), 12).is_err());
+    assert!(read_account(&alice, &answer("no-keys", 0, "", &f), 12).is_err());
+    assert!(read_account(&alice, &answer("first-contact", 0, "", ""), 12).is_err());
+    assert!(read_account(&alice, &answer("first-contact", 1, &hex(&plain), &f), 12).is_err());
+    assert!(read_account(&alice, &answer("first-contact", 0, "", &hex(&first[..64])), 12).is_err());
+    assert!(read_account(&alice, &answer("key", 1, &hex(&extended), &f), 12).is_err());
+    assert!(read_account(&alice, &answer("key", 2, &hex(&plain), &f), 12).is_err());
+    assert!(read_account(&alice, &answer("key", 0, "", &f), 12).is_err());
+    assert!(read_account(&alice, r#"{"data":{"keysOf":[]}}"#, 12).is_err());
     assert!(read_account(&alice, "{}", 12).is_err());
     let refused = read_account(&alice, r#"{"errors":[{"message":"permission denied: the key roots are read by a signed-in account"}]}"#, 12).unwrap_err();
     assert_eq!(refused.kind(), psibase_client_plugin::kind::NOT_SIGNED_IN);
@@ -147,8 +240,9 @@ fn the_directorys_answer_is_read_exactly() {
 fn the_question_about_a_changed_key_changes_nothing_by_its_first_choice() {
     let (alice, first) = published(0);
     let (_, another) = published(1);
-    let question = changed_question(&alice, &first, &another);
+    let question = changed_question(&alice, "", &first, &another);
     assert_eq!(question.choices, ["Do not use the new key", "Use the new key"]);
+    assert!(question.title.starts_with("alice's key has changed") && changed_question(&alice, "chat", &first, &another).title.starts_with("alice's key in chat has changed"));
     assert!(question.text.contains(&fingerprint(&first)) && question.text.contains(&fingerprint(&another)));
     assert_ne!(fingerprint(&first), fingerprint(&another));
     assert_eq!(fingerprint(&first).len(), 19);

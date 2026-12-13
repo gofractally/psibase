@@ -177,6 +177,19 @@ pub mod key_state {
     pub const CHANGED: u8 = 4;
 }
 
+/// Which key [`KeyOf::key`] is.
+pub mod key_kind {
+    /// The app's child of the account's first-contact key: opened with
+    /// `host::AppKey::first_contact()`.
+    pub const FIRST_CONTACT: u8 = 0;
+    /// The app's published plain key: `host::AppKey::plain("enc")`.
+    pub const PLAIN: u8 = 1;
+    /// The app's published extended key (65 bytes): a box is sealed to
+    /// one of its children ([`KeyOf::seal_child`](super::KeyOf)), opened
+    /// with `host::AppKey::child("enc", selector)`.
+    pub const EXTENDED: u8 = 2;
+}
+
 /// What to seal to for an account in an app ([`Api::key_of`](api)).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct KeyOf {
@@ -184,18 +197,25 @@ pub struct KeyOf {
     pub app: String,
     /// One of [`key_state`].
     pub state: u8,
-    /// 33 bytes when `state` is [`key_state::KEY`]: the account's
-    /// first-contact key's child for the app. Its vault opens what is
-    /// sealed to it with `host::AppKey::first_contact()`. Otherwise empty.
+    /// When `state` is [`key_state::KEY`], by `kind`: THE APP'S PUBLISHED
+    /// ROW where the account has one (33 bytes, a plain key; or 65, an
+    /// extended key whose children are sealed to), else the account's
+    /// first-contact key's child for the app (33 bytes). Otherwise empty.
     pub key: Vec<u8>,
+    /// One of [`key_kind`]: which key `key` is, and so how the account's
+    /// vault opens what is sealed to it.
+    pub kind: u8,
+    /// [`key_state::CHANGED`] only: 1, the account's published key
+    /// changed; 2, its key in the app did.
+    pub changed: u8,
     /// The account's published first-contact extended key (65 bytes) the
     /// chain holds now; empty where it holds none.
     pub first_contact: Vec<u8>,
     /// The block this device first read that published key at (0: the
     /// node did not say).
     pub block: u32,
-    /// [`key_state::CHANGED`] only: the published key this device used
-    /// before (65 bytes).
+    /// [`key_state::CHANGED`] only: the key this device used before (the
+    /// account's, 65 bytes; or the app's row's).
     pub was: Vec<u8>,
 }
 
@@ -207,8 +227,24 @@ pub struct AccountRead {
     pub state: u8,
     pub suite: u8,
     pub first_contact: Vec<u8>,
+    /// The app's own row: its kind ([`key_kind::PLAIN`] or
+    /// [`key_kind::EXTENDED`]; 0: the app has no row) and its key.
+    pub kind: u8,
+    pub key: Vec<u8>,
     pub block: u32,
 }
+
+/// What this device remembers of an account's row in an app: the key it
+/// has used, and the block it first read it at.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RememberedApp {
+    pub account: String,
+    pub app: String,
+    pub kind: u8,
+    pub key: Vec<u8>,
+    pub block: u32,
+}
+psibase_client_plugin::table!(RememberedApp as "AppKey", persistent, (String, String), |row| (row.account.clone(), row.app.clone()));
 
 /// What this device remembers of an account: the published key it has
 /// used for it, and the block it first read that key at.
@@ -258,8 +294,46 @@ pub fn decide(account: &str, app: &str, read: &AccountRead, remembered: Option<&
     match remembered {
         None => Ok((said(read.block), Some(Remembered { account: account.into(), first_contact: read.first_contact.clone(), block: read.block }))),
         Some(held) if held.first_contact == read.first_contact => Ok((said(held.block), None)),
-        Some(held) => Ok((KeyOf { first_contact: read.first_contact.clone(), block: read.block, was: held.first_contact.clone(), ..none(key_state::CHANGED) }, None)),
+        Some(held) => Ok((KeyOf { first_contact: read.first_contact.clone(), block: read.block, was: held.first_contact.clone(), changed: 1, ..none(key_state::CHANGED) }, None)),
     }
+}
+
+/// THE APP'S ROW BEFORE THE CHILD: `base` is [`decide`]'s answer (the
+/// account's row and the child). Where the account's row gave a key and
+/// THE APP HAS A PUBLISHED ROW, the row's key is the answer: one this
+/// device has not used before is used and remembered; the one remembered
+/// is used; ANOTHER is [`key_state::CHANGED`] with no key, and nothing is
+/// remembered anew. An app with no row (never published, or removed):
+/// the child, and what is remembered of a row stays for the next one.
+pub fn decide_app(base: KeyOf, read: &AccountRead, remembered: Option<&RememberedApp>) -> Result<(KeyOf, Option<RememberedApp>), NoKeys> {
+    if base.state != key_state::KEY || read.kind == 0 {
+        return Ok((base, None));
+    }
+    let good = match read.kind {
+        key_kind::PLAIN => keys::is_public_key(&read.key),
+        key_kind::EXTENDED => keys::Xpub::decode(&read.key).is_ok(),
+        _ => false,
+    };
+    if !good {
+        return Err(NoKeys::BadRoots);
+    }
+    let said = |block: u32| KeyOf { key: read.key.clone(), kind: read.kind, block, ..base.clone() };
+    match remembered {
+        None => Ok((said(read.block), Some(RememberedApp { account: base.account.clone(), app: base.app.clone(), kind: read.kind, key: read.key.clone(), block: read.block }))),
+        Some(held) if held.kind == read.kind && held.key == read.key => Ok((said(held.block), None)),
+        Some(held) => Ok((KeyOf { state: key_state::CHANGED, key: Vec::new(), kind: read.kind, changed: 2, block: read.block, was: held.key.clone(), ..base }, None)),
+    }
+}
+
+/// What the device remembers once THE PERSON has said to use the
+/// account's changed key in the app: the row the chain holds now.
+pub fn adopted_app(account: &str, app: &str, read: &AccountRead) -> Option<RememberedApp> {
+    let good = match read.kind {
+        key_kind::PLAIN => keys::is_public_key(&read.key),
+        key_kind::EXTENDED => keys::Xpub::decode(&read.key).is_ok(),
+        _ => false,
+    };
+    good.then(|| RememberedApp { account: account.into(), app: app.into(), kind: read.kind, key: read.key.clone(), block: read.block })
 }
 
 /// What the device remembers once THE PERSON has said to use the
@@ -287,7 +361,24 @@ impl KeyOf {
             key_state::NO_ACCOUNT => return Err(NoKeys::NoAccount),
             _ => return Err(NoKeys::NoRoots),
         }
+        // (An extended key is not sealed to itself: `seal_child`.)
+        if self.kind == key_kind::EXTENDED {
+            return Err(NoKeys::Invalid);
+        }
         let key: [u8; 33] = self.key[..].try_into().map_err(|_| NoKeys::BadRoots)?;
+        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else { return Err(NoKeys::Invalid) };
+        keys::seal_to(&key, &keys::Scope { chain_id: *chain, account, app }, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
+    }
+
+    /// The same, to THE CHILD `selector` (a number that is not 0: the
+    /// app's own, a room's) of the account's published EXTENDED key in
+    /// the app. Only where `kind` is [`key_kind::EXTENDED`].
+    pub fn seal_child(&self, selector: u64, chain: &[u8; 32], context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>, NoKeys> {
+        if self.state != key_state::KEY || self.kind != key_kind::EXTENDED {
+            return Err(NoKeys::Invalid);
+        }
+        let parent = keys::Xpub::decode(&self.key).map_err(|_| NoKeys::BadRoots)?;
+        let key = keys::child_public(&parent, selector).map_err(|_| NoKeys::Invalid)?;
         let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else { return Err(NoKeys::Invalid) };
         keys::seal_to(&key, &keys::Scope { chain_id: *chain, account, app }, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
     }
@@ -324,20 +415,22 @@ interface! {
         fn roots_of(accounts: Vec<String>) -> Vec<Entry>;
 
         /// WHAT TO SEAL TO for `account` in `app`: the one way a plugin
-        /// learns an account's key. Today: the app's child of the
-        /// account's published first-contact key, which needs nobody
-        /// online and no row of the app's. The device remembers the
-        /// published key it used; one that differs is answered
+        /// learns an account's key. THE APP'S PUBLISHED ROW where the
+        /// account has one; otherwise the app's child of the account's
+        /// published first-contact key, which needs nobody online and no
+        /// row of the app's. The device remembers the published keys it
+        /// used (the account's, the app's); one that differs is answered
         /// [`key_state::CHANGED`] with no key. For ANY app's plugin, as
         /// the signed-in account; asks nobody anything.
         fn key_of(account: String, app: String) -> KeyOf;
 
-        /// THE PERSON IS SHOWN that `account`'s published key changed (the
-        /// client's own question, with both fingerprints) and chooses.
+        /// THE PERSON IS SHOWN that `account`'s published key changed (its
+        /// own, or its key in `app`: the client's own question, with both
+        /// fingerprints) and chooses.
         /// True: they said to use the new key, and it is the one
         /// remembered from now on. False: they did not, or nothing had
         /// changed. A client that cannot ask answers its own refusal, and
         /// nothing is adopted: no plugin can adopt a key by itself.
-        fn review_key(account: String) -> bool;
+        fn review_key(account: String, app: String) -> bool;
     }
 }
