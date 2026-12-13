@@ -73,6 +73,7 @@ if (!ownSourcesOnly) {
     // (which versions of which dependencies are installed).
     for (const shared of [
         'vite.shared.ts',
+        'ui-loop/vite.ts',
         'tsconfig.json',
         'tsconfig.app.json',
         'tsconfig.base.json',

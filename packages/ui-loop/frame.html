@@ -1,0 +1,151 @@
+<!doctype html>
+<!--
+    THE DOCK'S STAND-IN (packages/user/UI-LOOP.md): what an app's dummy server shows at /__loop.
+    A box the size of a phone or a desk, the dock's bar drawn across its top (only what the dock knows: the network,
+    the app that is open, notifications, the account), and the app's page in a frame under it, as Home frames it.
+    Outside the box, a panel for whoever is looking: which screen, which scenario, the width, Dark / Auto / Light.
+    Nothing here is Home's code: it is a picture of the bar, for judging a page where it will sit.
+    The one piece of the dock that answers: the sheet Home draws from the top when a page asks to contact a host
+    outside the network (shared-ui/lib/dummy-dock.ts asks; this page answers).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>UI loop</title>
+<script>
+// The person's choice, where the library's own script looks for it: the network's cookie (here: this server's).
+(() => {
+    const look = new URLSearchParams(location.search).get("look") || "auto";
+    document.cookie = "psibase-preferences=" + encodeURIComponent(JSON.stringify({ now: "alice", of: { alice: { appearance: look } } })) + "; path=/; SameSite=Lax";
+})();
+</script>
+<script src="/common/preferences.js"></script>
+<style>
+:root { --bg:#0b0d12; --bar:#151923; --line:#262c3a; --text:#e8eaf0; --dim:#8b93a7; --hi:#1e2433; --acc:#7c8cff; --on-acc:#0b0d12; --track:#2a3142; --desk:#05060a; }
+@media (prefers-color-scheme: light) { :root { --bg:#f4f5f8; --bar:#fff; --line:#d5d9e3; --text:#14171f; --dim:#566074; --hi:#e8ebf3; --acc:#3a4bd1; --on-acc:#fff; --track:#d3d8e2; --desk:#c9ccd6; } }
+* { box-sizing:border-box; }
+html, body { margin:0; height:100%; }
+body { font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--desk); color:var(--text); display:flex; flex-direction:column; }
+button, select { font:inherit; color:inherit; }
+/* THE PANEL: not part of what is judged. */
+#panel { flex:none; display:flex; gap:10px 16px; flex-wrap:wrap; align-items:center; padding:8px 12px; background:#1b1b1f; color:#e6e6ea; border-bottom:2px dashed #6b6b78; font:12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace; }
+#panel b { color:#ffd479; font-weight:600; }
+#panel label { display:flex; gap:6px; align-items:center; }
+#panel select, #panel a, #panel .seg button { background:#2a2a31; color:#e6e6ea; border:1px solid #4a4a55; border-radius:6px; height:28px; padding:0 8px; text-decoration:none; display:inline-flex; align-items:center; cursor:pointer; }
+#panel .seg { display:flex; } #panel .seg button { border-radius:0; margin-left:-1px; } #panel .seg button:first-child { border-radius:6px 0 0 6px; margin-left:0; } #panel .seg button:last-child { border-radius:0 6px 6px 0; }
+#panel .seg button.on { background:#ffd479; color:#1b1b1f; border-color:#ffd479; }
+#panel .grow { flex:1; }
+#stage { flex:1; min-height:0; display:grid; place-items:center; overflow:auto; padding:16px; }
+body.bare #panel { display:none; } body.bare #stage { padding:0; }
+/* THE BOX: a phone, a desk, or all the room there is. */
+#device { display:flex; flex-direction:column; background:var(--bar); border:1px solid var(--line); border-radius:14px; overflow:hidden; position:relative; box-shadow:0 20px 60px #0008; }
+body[data-width="narrow"] #device { width:390px; height:844px; }
+body[data-width="wide"] #device { width:1280px; height:800px; }
+body[data-width="fill"] #device, body.bare #device { width:100%; height:100%; border:0; border-radius:0; box-shadow:none; }
+/* THE BAR, as dock.css draws it: 44 pt. */
+#top { flex:none; height:44px; display:flex; align-items:center; gap:6px; padding:0 10px; background:var(--bar); border-bottom:1px solid var(--line); font-size:14px; }
+body[data-width="narrow"] #top { font-size:17px; }
+#top .b { display:flex; align-items:center; gap:8px; height:36px; padding:0 8px; border-radius:9px; background:none; border:0; white-space:nowrap; }
+#top .mark, #top .avatar { flex:none; width:22px; height:22px; border-radius:6px; display:grid; place-items:center; font-size:12px; font-weight:700; color:#fff; background:hsl(var(--h,232) 55% 42%); }
+#top .avatar { border-radius:50%; } #top .grow { flex:1; } #top .dim { color:var(--dim); }
+body[data-width="narrow"] #top .name { display:none; }
+body.nodock #top { display:none; }
+#app { flex:1; min-height:0; width:100%; border:0; background:var(--bg); display:block; }
+/* HOME'S OWN SHEET: from under the bar, down. */
+#ask { position:absolute; inset:44px 0 0 0; background:#0008; display:none; z-index:5; } #ask.open { display:block; }
+#ask .sheet { margin:0 auto; max-width:520px; background:var(--bar); border:1px solid var(--line); border-top:0; border-radius:0 0 14px 14px; padding:16px 20px; box-shadow:0 12px 30px #0007; font-size:14px; }
+body[data-width="narrow"] #ask .sheet { font-size:16px; }
+#ask .by { font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--dim); }
+#ask h2 { margin:4px 0 6px; font-size:18px; } #ask p { color:var(--dim); margin:6px 0; }
+#ask .acts { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+#ask button { height:44px; padding:0 16px; border:1px solid var(--line); border-radius:22px; background:none; cursor:pointer; }
+#ask button.pri { background:var(--acc); color:var(--on-acc); border-color:var(--acc); font-weight:600; }
+</style>
+</head>
+<body>
+<div id="panel">
+    <b id="which"></b>
+    <label>screen <select id="screen"></select></label>
+    <label>scenario <select id="scenario"></select></label>
+    <span class="seg" id="width"><button data-v="narrow">phone 390</button><button data-v="wide">desk 1280</button><button data-v="fill">fill</button></span>
+    <span class="seg" id="look"><button data-v="dark">Dark</button><button data-v="auto">Auto</button><button data-v="light">Light</button></span>
+    <span class="grow"></span>
+    <span>dummy data · no chain</span>
+    <a id="alone" target="_blank" rel="noopener">page alone ↗</a>
+</div>
+<div id="stage">
+    <div id="device">
+        <div id="top">
+            <span class="b"><span class="mark" style="--h:232">P</span><span class="name">Psinet</span><span class="dim">▾</span></span>
+            <span class="b"><span class="mark" id="appmark" style="--h:160"></span><span id="apptitle"></span></span>
+            <span class="grow"></span>
+            <span class="b" title="Notifications">🔔</span>
+            <span class="b"><span class="avatar" style="--h:20">A</span><span class="name">alice</span></span>
+        </div>
+        <iframe id="app" title="The app's page"></iframe>
+        <div id="ask"><div class="sheet"><div class="by">Psinet asks · not the app</div><h2 id="askq"></h2><p id="ask1"></p><p id="ask2"></p><div class="acts"><button id="askno">Don't allow</button><button class="pri" id="askyes">Allow</button></div></div></div>
+    </div>
+</div>
+<script>
+const LOOP = "__LOOP__";
+const $ = (id) => document.getElementById(id);
+const q = new URLSearchParams(location.search);
+const screens = LOOP.screens;
+const state = {
+    screen: screens.some((s) => s.id === q.get("screen")) ? q.get("screen") : screens[0].id,
+    scenario: q.get("scenario") || "",
+    width: ["narrow", "wide", "fill"].includes(q.get("width")) ? q.get("width") : "wide",
+    look: ["dark", "auto", "light"].includes(q.get("look")) ? q.get("look") : "auto",
+};
+const bare = q.get("bare") === "1";
+const screen = () => screens.find((s) => s.id === state.screen);
+if (!screen().scenarios.includes(state.scenario)) state.scenario = screen().scenarios[0];
+document.body.dataset.width = state.width;
+document.body.classList.toggle("bare", bare);
+document.body.classList.toggle("nodock", !LOOP.dock);
+document.title = `${LOOP.title} · ${screen().title} · ${state.scenario}`;
+$("which").textContent = LOOP.title;
+$("appmark").textContent = LOOP.title[0];
+$("apptitle").textContent = LOOP.title;
+// The page's address: the screen's place in it, and the scenario for its dummy data.
+const pageUrl = () => {
+    const place = screen().path || "";
+    const hash = place.includes("#") ? place.slice(place.indexOf("#")) : "";
+    const before = place.includes("#") ? place.slice(0, place.indexOf("#")) : place;
+    const [pathname, query] = before.split("?");
+    const params = new URLSearchParams(query || "");
+    params.set("scenario", state.scenario);
+    // (A page narrower than 700 px is a phone to the dock; the page is told the width class as the dock tells it.)
+    return `${pathname || "/"}?${params}${hash}`;
+};
+const address = () => `/__loop?${new URLSearchParams({ ...state, ...(bare ? { bare: "1" } : {}) })}`;
+const show = () => { $("app").src = pageUrl(); $("alone").href = pageUrl(); history.replaceState(null, "", address()); document.title = `${LOOP.title} · ${screen().title} · ${state.scenario}`; };
+const fill = () => {
+    $("screen").innerHTML = screens.map((s) => `<option value="${s.id}" ${s.id === state.screen ? "selected" : ""}>${s.title}</option>`).join("");
+    $("scenario").innerHTML = screen().scenarios.map((s) => `<option ${s === state.scenario ? "selected" : ""}>${s}</option>`).join("");
+    for (const key of ["width", "look"]) for (const b of $(key).children) b.classList.toggle("on", b.dataset.v === state[key]);
+};
+$("screen").onchange = (e) => { state.screen = e.target.value; if (!screen().scenarios.includes(state.scenario)) state.scenario = screen().scenarios[0]; fill(); shut(false); show(); };
+$("scenario").onchange = (e) => { state.scenario = e.target.value; shut(false); show(); };
+// (The width and the look are the box's and the device's: the whole stand-in is drawn again.)
+for (const key of ["width", "look"]) $(key).onclick = (e) => { const v = e.target.dataset.v; if (!v) return; state[key] = v; location.replace(address()); };
+// HOME'S SHEET. A page's dummy layer asks (`ui-loop:ask`); the answer goes back to it. The words are Home's.
+let asking = null;
+const shut = (allowed) => { $("ask").classList.remove("open"); if (asking) asking.source.postMessage({ type: "ui-loop:answer", id: asking.id, allowed }, "*"); asking = null; };
+const ask = (domain, from) => {
+    asking = from;
+    $("askq").textContent = `Allow ${LOOP.title} to contact ${domain}?`;
+    $("ask1").textContent = `${domain} is outside Psinet. If you allow it, ${LOOP.title} can send that host anything it knows about you here, and the host learns which network you came from and your internet address.`;
+    $("ask2").textContent = `You can take this back in Settings → Apps → ${LOOP.title}.`;
+    $("ask").classList.add("open");
+};
+addEventListener("message", (e) => { if (e.source === $("app").contentWindow && e.data && e.data.type === "ui-loop:ask" && typeof e.data.domain === "string") ask(e.data.domain, { source: e.source, id: e.data.id }); });
+$("askno").onclick = () => shut(false);
+$("askyes").onclick = () => shut(true);
+fill();
+show();
+if (screen().ask) ask(screen().ask, null);
+</script>
+</body>
+</html>
