@@ -289,9 +289,12 @@ const peerReady = () => !!who && !!carry && apart === undefined && device === wh
 /** This network's own origin (the dock's host less its first label): the provider an account that names none is asked at. */
 const ownProvider = () => `${here.protocol}//${here.host.slice(here.host.indexOf(".") + 1)}`;
 /**
- * WHAT THE PERSON'S HOST OFFERS (its STUN, its TURN with short-lived credentials for this account). NO HOST HAS THAT
- * DOOR YET (common-lib `ICE_SERVERS_LIVE` is false; `/v1/ice` of the host's node, whose contract decides what is
- * written here): nothing is asked, and the answer is "none, and nothing failed". The one place it will be asked.
+ * WHAT THE PERSON'S HOST OFFERS: a relay's addresses and an hour's credential for this account (the door
+ * `GET /v1/ice` of the host's x-files, `HostStore.ice()` of the store library; relays.ts `HostIce`). The hosts of
+ * the person's list that offer a relay are asked in order, and the first that answers is the one.
+ * NOT ASKED TODAY (common-lib `ICE_SERVERS_LIVE` is false): the door needs a host session, and only the Files
+ * plugin can open one, for the app `ipfs`; the dock cannot open one for itself until the hosts' session module is
+ * shared. Until then the answer is "none, and nothing failed". The one place it will be asked.
  */
 const hostIce = async (): Promise<HostIce> => NO_HOST_ICE;
 const CONTACTS_APP = "contacts";

@@ -262,7 +262,7 @@ describe("who may reach the account", () => {
 
     it("the servers a direct connection may try are said to an app of the dock, and to nobody while signed out", async () => {
         const { alice } = pair();
-        alice.state.ice = { stun: ["stun:stun.example.com"], turn: [{ urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "own" }], relayOnly: true, hostFailure: null };
+        alice.state.ice = { stun: ["stun:stun.example.com"], turn: [{ urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, refreshAt: 0, from: "own" }], relayOnly: true, hostFailure: null };
         // (Asked without being present: it is the dock's answer, not the introducer's.)
         alice.say(1, "chat", { op: "ice", id: 1 });
         await settle();

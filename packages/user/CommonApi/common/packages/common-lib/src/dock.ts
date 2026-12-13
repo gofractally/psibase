@@ -665,6 +665,8 @@ export interface IceServers {
         credential: string;
         /** Seconds since 1970: until when the credential holds. 0: it does not expire (the person's own server). */
         expires: number;
+        /** Seconds since 1970: when to ask `iceServers` again for a fresh one and hand it to the connection (`setConfiguration`). 0: never. */
+        refreshAt: number;
         /** Whose relay it is: the person's host's, or one the person added themselves. */
         from: "host" | "own";
     }[];
@@ -930,7 +932,7 @@ const iceSaid = (value: unknown): IceServers => {
         stun: Array.isArray(said?.stun) ? said.stun.filter(text).slice(0, 16) : [],
         turn: Array.isArray(said?.turn)
             ? said.turn
-                  .filter((t: Partial<Record<keyof Turn, unknown>> | null): t is Turn => !!t && (text(t.urls) || (Array.isArray(t.urls) && t.urls.every(text))) && text(t.username) && text(t.credential) && typeof t.expires === "number" && (t.from === "host" || t.from === "own"))
+                  .filter((t: Partial<Record<keyof Turn, unknown>> | null): t is Turn => !!t && (text(t.urls) || (Array.isArray(t.urls) && t.urls.every(text))) && text(t.username) && text(t.credential) && typeof t.expires === "number" && typeof t.refreshAt === "number" && (t.from === "host" || t.from === "own"))
                   .slice(0, 16)
             : [],
         relayOnly: said?.relayOnly === true,

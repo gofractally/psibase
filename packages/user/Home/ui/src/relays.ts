@@ -124,30 +124,48 @@ export const cleanRelays = (value: unknown): Relays | undefined => {
 export const kindOf = (server: Pick<RelayServer, "url">): RelayKind => (server.url.startsWith("stun:") ? "stun" : "turn");
 
 export type HostFailure = "no-host" | "no-allowance" | "host-unreachable";
-/** What the person's host said of its own servers (its `/v1/ice`); `failure` null: the lists are its answer, or it was not asked. */
-export type HostIce = { stun: string[]; turn: { urls: string | string[]; username: string; credential: string; expires: number }[]; failure: HostFailure | null };
-export const NO_HOST_ICE: HostIce = { stun: [], turn: [], failure: null };
+/**
+ * WHAT THE PERSON'S HOST SAID (its door `GET /v1/ice` of x-files, with a host session; the Hosts work's
+ * XFILES.md, "The relay"; the store library's `HostStore.ice()`): ONE entry in the shape a browser takes, or null
+ * where that host runs no relay (404 `no-relay`: a host like any other, the next listed host is asked).
+ * `expiresMs`: when the credential ends (ms since 1970; they last an hour). `refreshMs`: how long before that to
+ * ask again (ten minutes).
+ */
+export type HostEntry = { urls: string[]; username: string; credential: string; expiresMs: number; refreshMs: number };
+/**
+ * The answer of the first listed host that offers a relay, and why there is none:
+ *   "no-host":          no host in the person's list offers a relay;
+ *   "no-allowance":     429 `over-allowance`: this month's transfer at that host is used;
+ *   "host-unreachable": it did not answer, or its challenge was not verified (that host is not used).
+ * (429 `too-often` is no failure: the entry already held is kept.)
+ */
+export type HostIce = { entry: HostEntry | null; failure: HostFailure | null };
+export const NO_HOST_ICE: HostIce = { entry: null, failure: null };
 
 /** What an app is handed (common-lib dock.ts `IceServers`). */
 export type IceAnswer = {
     stun: string[];
-    turn: { urls: string | string[]; username: string; credential: string; expires: number; from: "host" | "own" }[];
+    turn: { urls: string | string[]; username: string; credential: string; expires: number; refreshAt: number; from: "host" | "own" }[];
     relayOnly: boolean;
     hostFailure: HostFailure | null;
 };
 
 /**
- * THE MERGE: the host's servers and the person's own that are switched on, in the order the person chose. The
- * person's own never expire (`expires: 0`). A host that failed takes nothing away from the person's own.
+ * THE MERGE: the host's entry is ADDED to the person's own servers that are switched on, never in their place, in
+ * the order the person chose. The person's own never expire (`expires: 0`, `refreshAt: 0`); the host's entry says
+ * when it ends and when to ask again (seconds since 1970). A host that failed takes nothing away from the
+ * person's own. (The host's entry is one set of addresses with one credential: it is handed over whole, among the
+ * relays; a browser sends a STUN address no credential.)
  */
 export const iceOf = (relays: Relays | undefined, host: HostIce): IceAnswer => {
     const mine = (relays ?? RELAYS_DEFAULT).servers.filter((server) => server.on);
     const ownStun = mine.filter((server) => kindOf(server) === "stun").map((server) => server.url);
-    const ownTurn = mine.filter((server) => kindOf(server) === "turn").map((server) => ({ urls: server.url, username: server.username, credential: server.credential, expires: 0, from: "own" as const }));
-    const hostTurn = host.turn.map((turn) => ({ ...turn, from: "host" as const }));
+    const ownTurn = mine.filter((server) => kindOf(server) === "turn").map((server) => ({ urls: server.url, username: server.username, credential: server.credential, expires: 0, refreshAt: 0, from: "own" as const }));
+    const of = host.entry;
+    const hostTurn = of && of.urls.length ? [{ urls: of.urls, username: of.username, credential: of.credential, expires: Math.floor(of.expiresMs / 1000), refreshAt: Math.floor((of.expiresMs - of.refreshMs) / 1000), from: "host" as const }] : [];
     const ownFirst = relays?.first === "own";
     return {
-        stun: [...new Set(ownFirst ? [...ownStun, ...host.stun] : [...host.stun, ...ownStun])],
+        stun: ownStun,
         turn: ownFirst ? [...ownTurn, ...hostTurn] : [...hostTurn, ...ownTurn],
         relayOnly: relays?.relayOnly === true,
         hostFailure: host.failure,

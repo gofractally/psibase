@@ -200,8 +200,24 @@ the head of a conversation says "Relayed" in place of "Direct" where a server ca
 
 #### The ICE list: two sources, merged by the dock (owner's rulings, 2026-12-12)
 
-RULING 1 (host-run): STUN and TURN are run BY HOSTS, a door of the host's node (`/v1/ice` of x-files, built by the
-Hosts work; its contract is still to come). Chat builds no credential service and names no server.
+RULING 1 (host-run): STUN and TURN are run BY HOSTS, a door of the host's node. Chat builds no credential service
+and names no server. THE CONTRACT (the Hosts work, branch claude/hosts, XFILES.md "The relay"):
+
+- `GET https://x-files.<domain>/v1/ice`, `Authorization: Bearer <host session token>` → `{ urls, username,
+  credential, expires_ms, refresh_ms }`; in the store library `HostStore.ice()` → `{ urls, username, credential,
+  expiresMs, refreshMs } | null`. null / 404 `no-relay`: that host runs no relay, which is normal: the next is asked.
+- WHICH HOST: the hosts of the person's ordered list whose listing offers a relay, in order; the first that
+  answers. Each side of a call uses ITS OWN host's relay.
+- The credential lasts an hour. ASK AGAIN at `expiresMs - refreshMs` (ten minutes before the end) and hand the new
+  entry to the connection (`pc.setConfiguration`). A call already connected through the relay is said not to be cut
+  when its credential ends (only new allocations need a fresh one): TURN behaviour as documented, NOT TESTED,
+  there is no relay on this machine.
+- ERRORS: 429 `over-allowance` → `no-allowance` ("This month's transfer at your host is used: the call goes on
+  without its relay"); 429 `too-often` → keep the credential already held, no failure; the host's challenge not
+  verified, or no answer → that host is not used, `host-unreachable`; no listed host offers a relay → `no-host`.
+- NOT LIVE: the door needs a host session, which today only the Files plugin can open, for the app `ipfs`. The
+  dock cannot open one for itself until the hosts' session module is shared; hosts outside the network's domain
+  are reachable only through Home's approval path (ruling pending). `hostIce` stays "none".
 
 RULING 2: "users should be able to configure/enable public/third-party stun/turn so they are not locked in". So
 the one function, `dock.peer.iceServers()`, gives the MERGE of (1) the person's host's servers and (2) THE PERSON'S
@@ -228,9 +244,11 @@ place it will be asked).
   neither; no server twice; at most 8.
 - TEST: the only time a server is contacted outside a connection: the person's press, a gather with that server
   alone, the result in plain words.
-- WHAT AN APP IS HANDED: `{ stun: string[], turn: [{ urls, username, credential, expires (0: never), from: "host" |
-  "own" }], relayOnly: boolean, hostFailure: null | "no-host" | "no-allowance" | "host-unreachable" }`. A host that
-  fails takes nothing from the person's own servers, so the function no longer rejects for it.
+- WHAT AN APP IS HANDED: `{ stun: string[], turn: [{ urls, username, credential, expires, refreshAt (both seconds
+  since 1970; 0: never), from: "host" | "own" }], relayOnly: boolean, hostFailure: null | "no-host" |
+  "no-allowance" | "host-unreachable" }`. The host's entry (its addresses, one credential) is ADDED to the person's
+  own, never in their place, as one entry among the relays. A host that fails takes nothing from the person's own
+  servers, so the function does not reject for it. The app asks again at the earliest `refreshAt`.
 - THE CALL SCREEN SAYS THE PATH IN USE: direct / via your host's relay / via your own relay server (from the
   candidate pair in use, matched to `from`).
 - OUR RUNS STILL USE NO PUBLIC OR OUTSIDE SERVER: unit tests of the merge and validation, and the walk

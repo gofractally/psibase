@@ -267,10 +267,10 @@ test("peer: the ICE servers are the dock's answer, asked each time, each part ta
         value: {
             stun: ["stun:stun.example.com", 7, "x".repeat(300)],
             turn: [
-                { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "own" },
-                { urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1900000000, from: "host" },
-                { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "elsewhere" },
-                { urls: "turn:relay.example.com", username: "me", expires: 0, from: "own" },
+                { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, refreshAt: 0, from: "own" },
+                { urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1900000000, refreshAt: 1899999400, from: "host" },
+                { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, refreshAt: 0, from: "elsewhere" },
+                { urls: "turn:relay.example.com", username: "me", expires: 0, refreshAt: 0, from: "own" },
                 null,
             ],
             relayOnly: true,
@@ -281,8 +281,8 @@ test("peer: the ICE servers are the dock's answer, asked each time, each part ta
     assert.deepEqual(await second, {
         stun: ["stun:stun.example.com"],
         turn: [
-            { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "own" },
-            { urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1900000000, from: "host" },
+            { urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, refreshAt: 0, from: "own" },
+            { urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1900000000, refreshAt: 1899999400, from: "host" },
         ],
         relayOnly: true,
         hostFailure: "no-allowance",

@@ -104,27 +104,30 @@ describe("what an app is handed", () => {
         first: "host",
         relayOnly: false,
     };
-    const host = { stun: ["stun:host.example.com"], turn: [{ urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1_900_000_000 }], failure: null };
+    // (As the host's door answers: one entry, an hour's credential, asked again ten minutes before its end.)
+    const host = { entry: { urls: ["stun:host.example.com:3478", "turn:host.example.com:3478"], username: "1900000000:alice.chat", credential: "c", expiresMs: 1_900_000_000_000, refreshMs: 600_000 }, failure: null };
 
     it("only the servers that are switched on", () => {
         const said = iceOf(mine, NO_HOST_ICE);
         expect(said.stun).toEqual(["stun:stun.example.com"]);
-        expect(said.turn).toEqual([{ urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, from: "own" }]);
+        expect(said.turn).toEqual([{ urls: "turn:relay.example.com", username: "me", credential: "secret", expires: 0, refreshAt: 0, from: "own" }]);
     });
-    it("the host's first, or the person's own first, as the person chose", () => {
+    it("the host's entry is added to the person's own, first or after them as the person chose", () => {
         const hostFirst = iceOf(mine, host);
-        expect(hostFirst.stun).toEqual(["stun:host.example.com", "stun:stun.example.com"]);
+        expect(hostFirst.stun).toEqual(["stun:stun.example.com"]);
         expect(hostFirst.turn.map((turn) => turn.from)).toEqual(["host", "own"]);
-        expect(hostFirst.turn[0]).toEqual({ urls: ["turn:host.example.com"], username: "u", credential: "c", expires: 1_900_000_000, from: "host" });
+        expect(hostFirst.turn[0]).toEqual({ urls: ["stun:host.example.com:3478", "turn:host.example.com:3478"], username: "1900000000:alice.chat", credential: "c", expires: 1_900_000_000, refreshAt: 1_899_999_400, from: "host" });
         const ownFirst = iceOf({ ...mine, first: "own" }, host);
-        expect(ownFirst.stun).toEqual(["stun:stun.example.com", "stun:host.example.com"]);
         expect(ownFirst.turn.map((turn) => turn.from)).toEqual(["own", "host"]);
+        // (With no server of the person's own: the host's alone.)
+        expect(iceOf(undefined, host).turn.map((turn) => turn.from)).toEqual(["host"]);
     });
-    it("says a server once that both name", () => {
-        expect(iceOf(mine, { ...host, stun: ["stun:stun.example.com"] }).stun).toEqual(["stun:stun.example.com"]);
+    it("a host that runs no relay adds nothing, and that is no failure", () => {
+        expect(iceOf(mine, { entry: null, failure: null }).turn.map((turn) => turn.from)).toEqual(["own"]);
+        expect(iceOf(mine, { entry: { ...host.entry, urls: [] }, failure: null }).turn.length).toBe(1);
     });
     it("the person's own still hold where the host failed, and the failure is said", () => {
-        const said = iceOf(mine, { stun: [], turn: [], failure: "host-unreachable" });
+        const said = iceOf(mine, { entry: null, failure: "host-unreachable" });
         expect(said.hostFailure).toBe("host-unreachable");
         expect(said.turn.length).toBe(1);
     });
