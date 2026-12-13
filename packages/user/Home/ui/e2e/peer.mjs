@@ -378,6 +378,72 @@ try {
         const told = await until("presence refused", async () => ((await isPresent(fa, B)).here === false ? true : undefined), 45000, 500);
         must(told === true, `${A} asks whether ${B} is here for ${APP}: no, as if ${B} were away`);
     }
+    // ---- THE DOCK'S RING (ring.ts), its wiring in the dock's page: who is heard, what is shown, when a press is taken.
+    // (Chat's frame is behind Contacts'. The asking is the walk's own, through the page library, as an app's page asks.)
+    {
+        const fc = appFrame(b, APP);
+        const fo = appFrame(b, OTHER);
+        must(fc && fo && (await b.page.evaluate(() => window.__home.active)) === OTHER, `${B} has ${OTHER} in front and ${APP} behind it`);
+        const bar = b.page.locator("#ring");
+        const allowed = (frame) => frame.evaluate(async () => (await import("/common/common-lib.js")).dock.ring.allowed());
+        const ringNow = (frame, id, kind = "video") => frame.evaluate(async ([id, from, kind]) => (await import("/common/common-lib.js")).dock.ring.start({ id, from, kind }), [id, A, kind]);
+        const ringLater = (frame, id, kind = "video") => frame.evaluate(([id, from, kind]) => void (window.__ring = import("/common/common-lib.js").then((lib) => lib.dock.ring.start({ id, from, kind }))), [id, A, kind]);
+        const held = (id) => b.page.evaluate((id) => document.getElementById(id).classList.contains("hold"), id);
+        const ringSwitch = () => b.page.locator(`#panel-me [data-do="ring"][data-app="${APP}"]`);
+        const flat = (text) => text.replace(/\s+/g, " ").trim();
+        // NO GRANT: nothing rings.
+        must((await allowed(fc)) === false && (await ringNow(fc, "walk-1")) === "not-allowed" && !(await bar.isVisible()), `without the grant ${APP} is told it may not ring, and nothing is shown`);
+        // THE PERSON TURNS IT ON, in Settings they opened themselves (no app asked: the switch takes the press at once).
+        await b.page.click("#me");
+        await b.page.click('#panel-me [data-do="me-settings"]');
+        const row = flat(await ringSwitch().innerText());
+        must(row.startsWith(`@${APP}`), `the row under "May ring you" names the app BY ITS ACCOUNT FIRST`, row);
+        must(flat(await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).innerText()).startsWith(`@${APP}`), `and so does its row under "May reach you when closed"`);
+        must(!(await held("panel-me")), "Settings the person opened take a press at once");
+        await ringSwitch().click();
+        must((await ringSwitch().getAttribute("aria-checked")) === "true", `pressed: ${APP} may ring`);
+        await b.page.keyboard.press("Escape");
+        await sleep(300);
+        // WHO IS HEARD: the app is the frame's. Another app's frame, with no grant of its own, rings for nothing;
+        // a message that is no frame's (the dock's own window, any origin) is not heard at all.
+        must((await allowed(fo)) === false && (await ringNow(fo, "walk-2")) === "not-allowed" && !(await bar.isVisible()), `${OTHER}'s frame, which has no grant, cannot ring (and cannot ring as ${APP})`);
+        await b.page.evaluate((from) => window.postMessage({ dock: 1, type: "ring", op: "start", id: 1, ring: "walk-3", from, kind: "voice" }, "*"), A);
+        await sleep(300);
+        must(!(await bar.isVisible()), "a ring message that comes from no app's frame is not heard");
+        // THE APP BEHIND RINGS: the dock's own bar and title, the app first; no press for a moment.
+        must((await allowed(fc)) === true, `${APP} is told it may ring`);
+        const titleWas = await b.page.title();
+        await ringLater(fc, "walk-4");
+        await until("the dock's bar", () => bar.isVisible(), 5000, 20);
+        const said = flat(await bar.innerText());
+        must(said.startsWith(`@${APP}`) && said.includes(`@${A} is calling, with video. Accept answers without your camera`) && said.includes(`Stop @${APP} ringing`), "the dock's bar: the app by its account first, who it says is calling, and that Accept answers without the camera", said);
+        must((await b.page.title()) === `@${APP}: @${A} is calling`, "the tab's title names the app first", await b.page.title());
+        must(await held("ring"), "the bar is held as it comes up");
+        await b.page.locator('#ring [data-do="ring-accept"]').click();
+        await sleep(150);
+        must((await bar.isVisible()) && (await b.page.evaluate(() => window.__home.active)) === OTHER, "a press on Accept that lands as the bar comes up does nothing");
+        if (out) await b.page.screenshot({ path: `${out}/ring-bar-phone.png` });
+        await until("the bar to take a press", async () => !(await held("ring")), 5000, 50);
+        await b.page.locator('#ring [data-do="ring-decline"]').click();
+        must((await fc.evaluate(() => window.__ring)) === "decline" && !(await bar.isVisible()), `Decline, a moment later: ${APP} is told, and the bar goes`);
+        must((await b.page.title()) === titleWas, "the tab's title is what it was", await b.page.title());
+        // A PAGE THAT IS SHOWN rings for itself: the dock puts no bar over it.
+        await openApp(b, APP);
+        await sleep(300);
+        must((await ringNow(appFrame(b, APP), "walk-5")) === "not-allowed" && !(await bar.isVisible()), `${APP} in front asks: no bar of the dock's over what the person is looking at`);
+        // THE APP IN FRONT ASKS FOR THE DOCK'S SETTINGS (`dock.settings()`): it chose the moment, so the switches
+        // take no press at first.
+        await appFrame(b, APP).evaluate(async () => (await import("/common/common-lib.js")).dock.settings());
+        await until("the dock's Settings", () => ringSwitch().isVisible(), 5000, 20);
+        must(await held("panel-me"), "Settings that came up at an app's asking are held");
+        await ringSwitch().click();
+        await sleep(150);
+        must((await ringSwitch().getAttribute("aria-checked")) === "true", "a press on the app's own switch that lands as they come up changes nothing");
+        await until("the switches to take a press", async () => !(await held("panel-me")), 5000, 50);
+        await ringSwitch().click();
+        must((await ringSwitch().getAttribute("aria-checked")) === "false" && (await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).getAttribute("aria-checked")) === "true", "a moment later the press is taken: ring off, and reach as it was");
+        await b.page.keyboard.press("Escape");
+    }
     console.log("PASS");
 } finally {
     await browser.close();

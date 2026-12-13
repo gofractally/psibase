@@ -1,14 +1,15 @@
 // The dock's ring (ring.ts): who may ring, what is taken of a ring, one at a time, the time, the rate.
 import { describe, expect, it } from "vitest";
 
-import { mayReachClosed, mayRing, withReach, withRing, cleanSettings } from "./desk";
-import { RING_MAX, RING_MS, RING_WINDOW_MS, ringRouter } from "./ring";
+import { grantsOf, mayReachClosed, mayRing, withReach, withRing, cleanSettings } from "./desk";
+import { RING_MAX, RING_MAX_FROM, RING_MS, RING_OFF_SAID, RING_WINDOW_MS, pressHold, ringRouter, ringSaid, ringTitle } from "./ring";
 
 const dock = (more: { allowed?: string[] } = {}) => {
-    const state = { allowed: more.allowed ?? ["chat"], at: 1_000_000, told: [] as { page: number; message: Record<string, unknown> }[], front: [] as string[], changes: 0 };
+    const state = { allowed: more.allowed ?? ["chat"], shown: [] as number[], at: 1_000_000, told: [] as { page: number; message: Record<string, unknown> }[], front: [] as string[], changes: 0 };
     const timers: { run: () => void; at: number; live: boolean }[] = [];
     const router = ringRouter<number>({
         allowed: (app) => state.allowed.includes(app),
+        shown: (page) => state.shown.includes(page),
         tell: (page, message) => void state.told.push({ page, message: message as Record<string, unknown> }),
         front: (app) => void state.front.push(app),
         changed: () => void state.changes++,
@@ -52,6 +53,22 @@ describe("the grant (desk.ts)", () => {
         // A ring that says yes without the reach is no ring (a file written by hand).
         expect(mayRing({ ring: { chat: true }, reach: { chat: false } }, "chat")).toBe(false);
         expect(cleanSettings({ ring: { chat: true, "Not An App": true, mail: "yes" } }).ring).toEqual({ chat: true });
+    });
+});
+
+describe("an app taken out of the dock (desk.ts grantsOf)", () => {
+    it("its grants are dropped with the person's next change, and the others stay as they are", () => {
+        const has = (app: string) => app === "chat";
+        expect(grantsOf({ ring: { chat: true, gone: true }, reach: { chat: true, gone: true }, media: { gone: true } }, has)).toEqual({ ring: { chat: true }, reach: { chat: true }, media: {} });
+        // (Nothing to drop: nothing is said, so nothing more is written.)
+        expect(grantsOf({ ring: { chat: true }, reach: { chat: false } }, has)).toEqual({});
+        expect(grantsOf(undefined, has)).toEqual({});
+        // The press that follows writes both: what was dropped, and what was pressed.
+        const got = { ring: { gone: true }, reach: { gone: true, chat: false } };
+        const drop = grantsOf(got, has);
+        const written = { ...drop, ...withRing({ ...got, ...drop }, "chat", true) };
+        expect(written).toEqual({ ring: { chat: true }, reach: { chat: true } });
+        expect(mayRing(written, "gone")).toBe(false);
     });
 });
 
@@ -116,7 +133,8 @@ describe("the dock rings for an app (ring.ts)", () => {
         expect(router.ringing()?.app).toBe("chat");
         router.decline();
         for (let i = 1; i < RING_MAX; i++) {
-            say(7, "chat", start(10 + i, { ring: `r${i}` }));
+            say(7, "chat", start(10 + i, { ring: `r${i}`, from: `caller${i}` }));
+            expect(router.ringing()?.from).toBe(`caller${i}`);
             router.decline();
         }
         say(7, "chat", start(99, { ring: "again" }));
@@ -146,6 +164,73 @@ describe("the dock rings for an app (ring.ts)", () => {
         router.reset();
         expect(router.ringing()).toBeUndefined();
         expect(state.told).toHaveLength(1);
+    });
+    it("one caller cannot use up what the app is given: a few rings for one account in ten minutes, and the others still ring", () => {
+        const { router, say, answers, pass } = dock();
+        for (let i = 0; i < RING_MAX_FROM; i++) {
+            say(7, "chat", start(i, { ring: `m${i}`, from: "mallory" }));
+            expect(router.ringing()?.from).toBe("mallory");
+            router.decline();
+        }
+        say(7, "chat", start(50, { ring: "m-again", from: "mallory" }));
+        expect(answers(7).at(-1)).toBe("too-often");
+        expect(router.ringing()).toBeUndefined();
+        // (A ring that was refused does not count against anybody.)
+        for (let i = 0; i < RING_MAX - RING_MAX_FROM; i++) {
+            say(7, "chat", start(60 + i, { ring: `o${i}`, from: i % 2 ? "bob" : "carol" }));
+            expect(router.ringing()).toBeTruthy();
+            router.decline();
+        }
+        // The app's own limit still holds for everybody together.
+        say(7, "chat", start(70, { ring: "dave", from: "dave" }));
+        expect(answers(7).at(-1)).toBe("too-often");
+        pass(RING_WINDOW_MS);
+        say(7, "chat", start(71, { ring: "m-later", from: "mallory" }));
+        expect(router.ringing()?.from).toBe("mallory");
+    });
+    it("a page that is shown rings for itself: the dock puts no bar over it", () => {
+        const { router, say, answers, state } = dock();
+        state.shown = [7];
+        say(7, "chat", start(1));
+        expect(answers(7)).toEqual(["not-allowed"]);
+        expect(router.ringing()).toBeUndefined();
+        state.shown = [];
+        say(7, "chat", start(2, { ring: "two" }));
+        expect(router.ringing()?.app).toBe("chat");
+    });
+    it("an approval page rings for nothing, whatever app it is of, and cannot stop another page's ring", () => {
+        const { router, say, answers } = dock();
+        expect(router.from(8, "chat", { dock: 1, type: "ring", op: "allowed", id: 1 }, true)).toBe(true);
+        expect(router.from(8, "chat", { dock: 1, type: "ring", ...start(2) }, true)).toBe(true);
+        expect(answers(8)).toEqual([false, "not-allowed"]);
+        expect(router.ringing()).toBeUndefined();
+        say(7, "chat", start(3));
+        router.from(8, "chat", { dock: 1, type: "ring", op: "stop", ring: "call-1" }, true);
+        expect(router.ringing()?.app).toBe("chat");
+    });
+    it("the tab's title and the bar name the app first: that somebody is calling is the app's word", () => {
+        expect(ringTitle({ app: "chat", from: "alice" })).toBe("@chat: @alice is calling");
+        expect(ringSaid("voice")).toBe(" is calling.");
+        // (Accept from the dock never turns the camera on: the bar says so for a call with video.)
+        expect(ringSaid("video")).toContain("with video. Accept answers without your camera");
+        // "Stop ... ringing" leaves the app reaching the account while closed, and says so.
+        expect(RING_OFF_SAID).toContain("may no longer ring you");
+        expect(RING_OFF_SAID).toContain("may still reach you while it is closed");
+        expect(RING_OFF_SAID).toContain("“May ring you” and “May reach you when closed”");
+    });
+    it("no press is taken for a moment after what an app timed came up", () => {
+        let at = 5_000;
+        const hold = pressHold(1200, () => at);
+        expect(hold.holds()).toBe(false);
+        hold.start();
+        expect(hold.holds()).toBe(true);
+        at += 1199;
+        expect(hold.holds()).toBe(true);
+        at += 1;
+        expect(hold.holds()).toBe(false);
+        hold.start();
+        hold.end();
+        expect(hold.holds()).toBe(false);
     });
     it("what is not a ring's is not taken", () => {
         const { say } = dock();

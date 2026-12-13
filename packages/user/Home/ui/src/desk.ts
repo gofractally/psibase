@@ -421,6 +421,22 @@ export const withRing = (settings: Pick<HomeSettings, "reach" | "ring"> | undefi
 /** The person's press on "May reach you when closed": off also stops the app ringing. */
 export const withReach = (settings: Pick<HomeSettings, "reach" | "ring"> | undefined, app: string, on: boolean): Pick<HomeSettings, "reach" | "ring"> =>
     on || !settings?.ring?.[app] ? { reach: { ...settings?.reach, [app]: on } } : { reach: { ...settings?.reach, [app]: false }, ring: { ...settings.ring, [app]: false } };
+/**
+ * WHAT IS LEFT OF THE GRANTS FOR THE APPS THE ACCOUNT STILL HAS IN ITS DOCK. An app taken out of the dock has no row
+ * in Settings any more: its grants (ring, reach, camera and microphone) must not stay behind for it to come back
+ * to. The dock does not write the settings file by itself (that is a transaction nobody asked for): the grants of
+ * an app that is gone do nothing while it is gone (`main.ts`: ring and reach are for apps in the dock), and are
+ * dropped from the file with the NEXT thing the person changes in Settings.
+ */
+export const grantsOf = (settings: Pick<HomeSettings, "reach" | "ring" | "media"> | undefined, has: (app: string) => boolean): Pick<HomeSettings, "reach" | "ring" | "media"> => {
+    const kept = (all: Record<string, boolean> | undefined) => (all ? Object.fromEntries(Object.entries(all).filter(([app]) => has(app))) : undefined);
+    const out: Pick<HomeSettings, "reach" | "ring" | "media"> = {};
+    for (const key of ["reach", "ring", "media"] as const) {
+        const now = settings?.[key];
+        if (now && Object.keys(now).some((app) => !has(app))) out[key] = kept(now);
+    }
+    return out;
+};
 const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     return Object.fromEntries(

@@ -549,13 +549,22 @@ const ice = await dock.peer.iceServers();   // { stun, turn[{…, from: "host" |
   person's grant ("May ring you" in the dock's Settings: off for every app; turning it on also lets the app reach
   the account while closed) the dock shows A BAR OF ITS OWN over whatever is in front and plays its own sound. The
   bar says your app (its account first), that it says `@from` is calling, and the kind, AND NOTHING ELSE OF YOURS:
-  `from` must be an account name, so say only an account YOUR APP VERIFIED. The answer comes once: `"accept"` (the
-  dock has brought your app to the front: answer the call now), `"decline"`, `"timeout"` (45 s at most, whatever
-  you ask), `"stopped"` (you called `dock.ring.stop(id)`: the caller gave up, another device answered),
-  `"not-allowed"` (no grant, or not well made), `"too-often"` (more than 6 in ten minutes), `"busy"` (the dock is
-  ringing for something else). `await dock.ring.allowed()` says whether you have the grant: where you have not, say
-  so plainly and offer `dock.settings()`. The bar carries the person's one press that takes the grant away. With no
-  dock tab open at all nothing rings: that needs the browser's notifications, which are not built.
+  `from` must be an account name, so say only an account YOUR APP VERIFIED. The tab's title says the same, your
+  app first. The answer comes once: `"accept"` (the dock has brought your app to the front: answer the call now,
+  WITHOUT THE CAMERA, also where the call has video: one press in the dock must not send the person's picture, and
+  the bar tells them so; the camera is turned on by a press in your own page), `"decline"`, `"timeout"` (45 s at
+  most, whatever you ask), `"stopped"` (you called `dock.ring.stop(id)`: the caller gave up, another device
+  answered), `"not-allowed"` (no grant, not well made, your app is not in the account's dock, or your page IS
+  shown: then ring in your page), `"too-often"` (more than 6 in ten minutes for your app, or more than 3 of them
+  for one `from`), `"busy"` (the dock is ringing for something else: ask again a little later while your call
+  still rings). The bar takes no press for a moment after it comes up, and neither do the switches when the
+  Settings came up at your `dock.settings()`: you chose the moment. `await dock.ring.allowed()` says whether you
+  have the grant: where you have not, say so plainly and offer `dock.settings()`. The bar carries the person's one
+  press that takes the grant away (reach stays, and the bar says so). An app the person takes out of their dock
+  rings no more and reaches nobody while closed, and its grants are dropped from their settings with the next thing
+  they change there. With no dock tab open at all nothing rings: that needs the browser's notifications, which are
+  not built. Where the dock's page never had a press from the person the browser gives it no sound: the bar and the
+  tab's title are all there is.
 - **The camera and microphone** are the same: no app's frame may ask for them until the account turns the app on
   under "May use the camera and microphone" in the dock's Settings, and the grant holds from the next time the
   app's frame is made. Before that `getUserMedia` is refused by the frame's policy
