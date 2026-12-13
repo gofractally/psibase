@@ -775,7 +775,9 @@ const declineIt = async () => {
     check(result.ok && result.value === "declined", `declined on the wallet's page, the call: ${JSON.stringify(result)}`);
 };
 const offerText = async () => (await page.locator("#block-offer").isVisible().catch(() => false)) ? (await page.locator("#bar").innerText()).replace(/\s+/g, " ").trim() : "";
-const blockedNow = () => page.evaluate(() => window.__home.settings.values?.asks ?? {});
+/** Which apps are blocked, as the dock holds it now; and as the account's settings record has it (what was last written or read). */
+const blockedNow = () => page.evaluate(() => window.__home.asks);
+const blockedStored = () => page.evaluate(() => window.__home.settings.values?.asks ?? {});
 const OFFER = `Block @${SHOP} ("Token Bridge") from making requests? You can re-enable it in Settings.`;
 
 await step(p, "ONE WINDOW AT A TIME, and an app that asks again at once: a second request while the window is up is neither stacked nor kept (answered with the wallet's refusal at once, the first still waits); the dock's own bar then offers to block the ASKING app, and \"Not now\" takes the bar away and leaves the window", async () => {
@@ -879,9 +881,14 @@ await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE 
     await startBuying("removal: asked again at once");
     await windowUp();
     await page.waitForSelector("#block-offer", { timeout: T });
+    const start = pushes.length;
     await page.click('#bar [data-do="block-yes"]');
     await bought();
     check(JSON.stringify(await blockedNow()) === JSON.stringify({ [SHOP]: false }), `blocked again: ${JSON.stringify(await blockedNow())}`);
+    // (The person's press on Block wrote the settings file: one transaction, waited for so that it is not counted below.)
+    for (const end = Date.now() + 15000; pushes.length === start && Date.now() < end; ) await page.waitForTimeout(200);
+    await page.waitForTimeout(1500);
+    check(pushes.length === start + 1, `Block pushed ${pushes.length - start} transaction(s)`);
     // KEPT WITH THE ACCOUNT'S SETTINGS: the dock loaded anew still has it, and still shows nothing.
     await harnessIn(SHOP);
     await page.waitForFunction(() => window.__home.store.read === true, null, { timeout: T });
@@ -897,14 +904,20 @@ await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE 
     try {
         await reloadHome(p, A);
         check(!(await seen(page)).apps.includes(SHOP), `${SHOP} is still one of ${A}'s apps`);
-        await page.waitForFunction(() => !window.__home.settings.values?.asks || Object.keys(window.__home.settings.values.asks).length === 0, null, { timeout: 5000 }).catch(() => undefined);
-        check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} gone from the account's list the setting is still ${JSON.stringify(await blockedNow())}`);
+        await page.waitForFunction(() => Object.keys(window.__home.asks).length === 0, null, { timeout: 5000 }).catch(() => undefined);
+        check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} gone from the account's list the dock still holds ${JSON.stringify(await blockedNow())} blocked`);
+        // DROPPING IT SIGNED NOTHING: the person pressed nothing, so no transaction is theirs to sign. (The account's
+        // settings file still names the app; the drop is this device's until a write the person causes.)
+        await page.waitForTimeout(3000);
+        check(pushes.length === start + 1, `${pushes.length - start - 1} transaction(s) were signed with no press, when ${SHOP} left the account's list`);
+        check(JSON.stringify(await blockedStored()) === JSON.stringify({ [SHOP]: false }), `the settings record, with nothing written: ${JSON.stringify(await blockedStored())}`);
     } finally {
         setPreAdded(list);
     }
     await harnessIn(SHOP);
     await page.waitForFunction((shop) => window.__home.store.read === true && window.__home.store.apps.includes(shop), SHOP, { timeout: T });
-    check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} back the setting is ${JSON.stringify(await blockedNow())}`);
+    // (Loaded anew with the app back in the list: the drop was kept on this device, not only in the page that saw it gone.)
+    check(JSON.stringify(await blockedNow()) === "{}", `with ${SHOP} back and the dock loaded anew, the dock holds ${JSON.stringify(await blockedNow())} blocked`);
     // (The frame the dock made for the harness's address is the app's, in front: its request is one for the app in front.)
     await pressApp(page, "tokens");
     await page.waitForFunction(() => window.__home.active === "tokens" && window.__home.frames.includes("tokens"), null, { timeout: T });
@@ -913,7 +926,22 @@ await step(p, `A BLOCK IS KEPT WITH THE ACCOUNT'S SETTINGS AND DOES NOT OUTLIVE 
     await startBuying("removal: back, and asks");
     await windowUp();
     await declineIt();
-    return "the block went with the app";
+    check(pushes.length === start + 1, `${pushes.length - start - 1} transaction(s) were signed with no press by now`);
+    // THE DROP RIDES THE NEXT SETTINGS WRITE THE PERSON CAUSES: they choose Dark, ONE transaction, and the record no
+    // longer names the app. (Then Auto again, as the walk found it.)
+    await page.click("#me");
+    await page.waitForSelector("#panel-me.open", { timeout: T });
+    await page.click('#panel-me [data-do="me-settings"]');
+    await page.click('#panel-me [data-do="look-dark"]');
+    for (const end = Date.now() + 15000; pushes.length === start + 1 && Date.now() < end; ) await page.waitForTimeout(200);
+    await page.waitForTimeout(1500);
+    check(pushes.length === start + 2, `choosing Dark pushed ${pushes.length - start - 1} transaction(s)`);
+    check(JSON.stringify(await blockedStored()) === "{}" && JSON.stringify(await blockedNow()) === "{}", `after a settings write of the person's own the record still names ${JSON.stringify(await blockedStored())}`);
+    await page.click('#panel-me [data-do="look-auto"]');
+    for (const end = Date.now() + 15000; pushes.length === start + 2 && Date.now() < end; ) await page.waitForTimeout(200);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => window.__home.panel === null, null, { timeout: 3000 }).catch(() => page.click("#here"));
+    return "the block went with the app, and nothing was signed for it";
 });
 
 await step(p, "a WINDOW of another network: the app asks, the dock asks the person in its own bar naming the host, nothing opens before Open; the window is told which app asks, messages pass both ways, and it cannot send the dock's tab away", async () => {

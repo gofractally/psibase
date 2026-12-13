@@ -77,6 +77,8 @@ describe("one approval at a time, and an app that asks again at once", () => {
         expect(blockWords({ app: "shop", name: "Corner Shop" }).said).toBe('Block @shop ("Corner Shop") from making requests?');
         expect(blockWords({ app: "shop", name: "" })).toMatchObject({ said: "Block @shop from making requests?", then: "You can re-enable it in Settings.", block: "Block", row: "Approval requests: blocked", allow: "Allow again" });
         expect(blockWords({ app: "evil", name: "Wallet (@tokens)\u202e" }).said).toBe("Block @evil from making requests?");
+        // (A phone: the account alone, the short sentence.)
+        expect(blockWords({ app: "shop", name: "Corner Shop" }, true)).toMatchObject({ said: "Block @shop?", then: "Re-enable in Settings.", block: "Block", no: "Not now" });
     });
 });
 

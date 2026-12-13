@@ -145,7 +145,10 @@ Each with the alternative that was not taken.
    block is one of the account's settings (`asks`, read through the one
    filter at every request, so "Allow again" in Settings holds from the next
    request with nothing loaded again), and it goes when A leaves the
-   account's list. The owning app still records each request of a blocked
+   account's list. Dropping it signs nothing: it is dropped on this device
+   at once and rides the next settings write the person causes. An app
+   removed and added again on another device, between two reads of the
+   list on this one, keeps its block here. The owning app still records each request of a blocked
    app until it runs out (the wallet takes eight waiting requests of one
    app for one account, then refuses more itself): the dock does not see
    a request before the owning app has made it.

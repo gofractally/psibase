@@ -297,6 +297,8 @@ body[data-width="narrow"] #ask .ask-x { width: 44px; height: 44px; }
 
 /* (The offer to block an app that asked again at once: the same bar, said while the dock's window is up, so over its dimmed part.) */
 #bar #block-offer b { font-weight: 600; }
+#bar .bar-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--soft); font-size: 22px; line-height: 42px; }
+#bar .bar-x:hover, #bar .bar-x:focus-visible { background: var(--line); color: var(--text); }
 /* (Settings: an app the account blocked, and the press that lets it ask again.) */
 .item.ask-row .act { flex: none; color: var(--acc); font-weight: 600; font-size: 13px; white-space: nowrap; }
 

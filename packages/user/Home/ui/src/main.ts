@@ -54,7 +54,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksKept } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -1723,6 +1723,7 @@ const takeSettings = () => {
     });
     // WHAT THE DESK KEPT BEFORE THERE WERE SETTINGS (the favourites, in `home.desk.v1`) is moved, once.
     if (mine.get().favourites === undefined && desk.favs !== undefined) mine.set({ favourites: desk.favs });
+    readAsksGone(as);
     const now = mine.get();
     if (now.favourites !== undefined) desk.favs = now.favourites;
     keepPreferences(who, { appearance: now.appearance });
@@ -1731,7 +1732,7 @@ const takeSettings = () => {
 /** The person chose how things look. */
 const choose = (appearance: Appearance) => {
     if (!who || !settings) return;
-    settings.set({ appearance });
+    putSettings({ appearance });
     keepPreferences(who, { appearance });
     tellPreferences();
     drawPanels();
@@ -1851,8 +1852,8 @@ const mediaRows = (): Node[] => {
  * ask again. (The dock's settings move to a frame of their own on claude/ui-track; this row goes with the others.)
  */
 const askRows = (): Node[] => {
-    const now = settings?.get();
-    const named = Object.keys(now?.asks ?? {}).filter((app) => !mayAsk(now, app) && inDock(app)).sort();
+    const now = { asks: asksNow() };
+    const named = Object.keys(now.asks ?? {}).filter((app) => !mayAsk(now, app) && inDock(app)).sort();
     if (!named.length) return [];
     return [
         el("div", { class: "rule" }),
@@ -1945,7 +1946,7 @@ document.addEventListener("click", (event) => {
         toggleFavourite(desk, t.dataset.star, apps.map((a) => a.app));
         save();
         // (The list is one of the account's settings: the settings keep it.)
-        settings?.set({ favourites: desk.favs });
+        putSettings({ favourites: desk.favs });
         return drawPanels();
     }
     // ANOTHER ACCOUNT OF THIS DEVICE: the network's own round, at the top, which comes back TO THIS ADDRESS. The dock
@@ -1985,7 +1986,7 @@ document.addEventListener("click", (event) => {
             const app = t.dataset.app;
             if (!who || !settings || !app || !isApp(app)) return;
             const now = settings.get();
-            settings.set({ reach: { ...now.reach, [app]: !mayReachClosed(now, app) } });
+            putSettings({ reach: { ...now.reach, [app]: !mayReachClosed(now, app) } });
             peer.sync();
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="reach"][data-app="${app}"]`)?.focus();
@@ -1995,7 +1996,7 @@ document.addEventListener("click", (event) => {
             const app = t.dataset.app;
             if (!who || !settings || !app || !isApp(app)) return;
             const now = settings.get();
-            settings.set({ media: { ...now.media, [app]: !mayUseMedia(now, app) } });
+            putSettings({ media: { ...now.media, [app]: !mayUseMedia(now, app) } });
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="media"][data-app="${app}"]`)?.focus();
         }
@@ -2036,7 +2037,7 @@ document.addEventListener("click", (event) => {
             const app = offer?.askerApp;
             if (!who || !settings || !app) return;
             offer = undefined;
-            settings.set({ asks: asksBlocking(settings.get().asks, app) });
+            putSettings({ asks: asksBlocking(asksNow(), app) });
             if (asking?.askerApp === app) return endAsking(true);
             return draw();
         }
@@ -2046,7 +2047,7 @@ document.addEventListener("click", (event) => {
         case "asks-allow": {
             const app = t.dataset.app;
             if (!who || !settings || !app || !isApp(app)) return;
-            settings.set({ asks: asksAllowing(settings.get().asks, app) });
+            putSettings({ asks: asksAllowing(asksNow(), app) });
             return drawPanels();
         }
         case "outside-open":
@@ -2282,7 +2283,7 @@ const ask = (asked: Asked) => {
     // read from the settings as they are NOW, at every request: "Allow again" holds from the next request, with
     // nothing loaded again.
     const at = Date.now();
-    const now = { asking: !!asking, active, loaded: (app: string) => frames.has(app), mayShow, mayAsk: (app: string) => mayAsk(settings?.get(), app), last: askedAt.get(asked.askerApp), at };
+    const now = { asking: !!asking, active, loaded: (app: string) => frames.has(app), mayShow, mayAsk: (app: string) => mayAsk({ asks: asksNow() }, app), last: askedAt.get(asked.askerApp), at };
     const ruling = askRuling(asked, now);
     if (ruling.does === "blocked") return void carry?.undecided(asked);
     if (ruling.does !== "no") askedAt.set(asked.askerApp, at);
@@ -2423,11 +2424,50 @@ let refused: { app: string; askerApp: string } | undefined;
 let offer: { askerApp: string } | undefined;
 /** When each app's page last had an approval put up, ended or refused because one was up: this page's memory only. */
 const askedAt = new Map<string, number>();
-/** A block does not outlive the app's removal (desk.ts `asksKept`): called when the account's list was read. */
+/**
+ * A BLOCK DOES NOT OUTLIVE THE APP'S REMOVAL, AND DROPPING IT SIGNS NOTHING. When the account's list was read and a
+ * blocked app is not in it, the block is dropped HERE (this page's memory and a note on this device, `ASKS_GONE_KEY`)
+ * and holds at once (`asksNow`). The account's settings file is not written for it: writing is a transaction of the
+ * account's, and the person pressed nothing. The drop rides the next settings write the person causes
+ * (`putSettings`), and the note is then cleared. (Removed and added again on another device between two reads here:
+ * this device never saw it gone, and the block stays.)
+ */
+const asksGone = new Set<string>();
+const ASKS_GONE_KEY = (account: string) => `home.asks.gone.v1.${account}`;
+const keepAsksGone = () => {
+    if (!who) return;
+    try {
+        if (asksGone.size) localStorage.setItem(ASKS_GONE_KEY(who), JSON.stringify([...asksGone]));
+        else localStorage.removeItem(ASKS_GONE_KEY(who));
+    } catch {
+        // Not kept: the drop holds for this page.
+    }
+};
+/** The note of this device, read when the account's settings are opened. */
+const readAsksGone = (account: string) => {
+    asksGone.clear();
+    try {
+        const kept: unknown = JSON.parse(localStorage.getItem(ASKS_GONE_KEY(account)) ?? "[]");
+        if (Array.isArray(kept)) for (const app of kept) if (isApp(app)) asksGone.add(app);
+    } catch {
+        // Nothing kept.
+    }
+};
+/** Which apps are blocked NOW: the account's setting without the blocks dropped here. */
+const asksNow = (): Record<string, boolean> | undefined => asksWithout(settings?.get().asks, asksGone);
 const dropAsks = () => {
     if (offer && !mayShow(offer.askerApp)) offer = undefined;
-    const kept = settings && asksKept(settings.get().asks, mayShow);
-    if (kept) settings?.set({ asks: kept });
+    const before = asksGone.size;
+    for (const app of Object.keys(settings?.get().asks ?? {})) if (!mayShow(app)) asksGone.add(app);
+    if (asksGone.size !== before) keepAsksGone();
+};
+/** A SETTINGS WRITE THE PERSON CAUSED (a press): what was dropped here rides in it. */
+const putSettings = (values: Partial<HomeSettings>) => {
+    if (!settings) return;
+    const riding = asksGone.size ? { asks: asksNow() ?? {} } : {};
+    asksGone.clear();
+    keepAsksGone();
+    settings.set({ ...riding, ...values });
 };
 /** What an app asked for and the person has not answered yet. */
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
@@ -2445,11 +2485,13 @@ const drawBar = () => {
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
         );
     } else if (offer) {
-        const words = blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" });
+        // (A phone has no room for the sentence: the short one, and "Not now" is a close control of 44.)
+        const narrow = document.body.dataset.width === "narrow";
+        const words = blockWords({ app: offer.askerApp, name: appOf(offer.askerApp)?.name ?? "" }, narrow);
         bar.replaceChildren(
             el("span", { class: "grow", id: "block-offer" }, el("b", {}, words.said), " ", words.then),
             el("button", { class: "press", type: "button", "data-do": "block-yes" }, words.block),
-            el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
+            narrow ? el("button", { class: "bar-x", type: "button", "data-do": "block-no", "aria-label": words.no, title: words.no }, "×") : el("button", { class: "press quiet", type: "button", "data-do": "block-no" }, words.no),
         );
     } else if (refused) {
         const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });
@@ -2868,6 +2910,10 @@ const onDevice = (user: string) => {
         return refused ? { ...refused } : null;
     },
     /** The app the dock's bar offers to block (it asked again at once), or null. */
+    /** Which apps the account has blocked from asking, as the dock holds it now (the setting without what was dropped here). */
+    get asks() {
+        return asksNow() ?? {};
+    },
     get offer() {
         return offer ? { ...offer } : null;
     },

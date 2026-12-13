@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, asksAllowing, asksBlocking, asksKept, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, leftTheList } from "./desk";
+import { HOME_SETTINGS, asksAllowing, asksBlocking, asksWithout, mayAsk, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, leftTheList } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -356,11 +356,12 @@ describe("the account's settings", () => {
     });
     it("a block does not outlive the app's removal", () => {
         const asks = { shop: false, forum: false };
-        expect(asksKept(asks, (app) => app !== "shop")).toEqual({ forum: false });
-        expect(mayAsk({ asks: asksKept(asks, (app) => app !== "shop") }, "shop")).toBe(true);
-        // (Nothing left the list: nothing to write.)
-        expect(asksKept(asks, () => true)).toBeUndefined();
-        expect(asksKept(undefined, () => false)).toBeUndefined();
+        expect(asksWithout(asks, new Set(["shop"]))).toEqual({ forum: false });
+        expect(mayAsk({ asks: asksWithout(asks, new Set(["shop"])) }, "shop")).toBe(true);
+        expect(mayAsk({ asks: asksWithout(asks, new Set(["shop"])) }, "forum")).toBe(false);
+        // (Nothing dropped: the setting as it is.)
+        expect(asksWithout(asks, new Set())).toBe(asks);
+        expect(asksWithout(undefined, new Set(["shop"]))).toBeUndefined();
     });
     it("are auto and no edited list for an account that chose nothing", () => {
         expect(HOME_SETTINGS).toEqual({ appearance: "auto" });

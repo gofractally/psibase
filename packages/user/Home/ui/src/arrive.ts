@@ -110,9 +110,10 @@ export const askRuling = (
  * THE DOCK'S SMALL BAR that offers to block an app that asked again at once, and the row in Settings that lets it
  * ask again. The dock's own words, the account first (`namedApp`); nothing the app said is in them.
  */
-export const blockWords = (asker: { app: string; name: string }): { said: string; then: string; block: string; no: string; row: string; allow: string } => ({
-    said: `Block ${namedApp(asker.app, asker.name)} from making requests?`,
-    then: "You can re-enable it in Settings.",
+export const blockWords = (asker: { app: string; name: string }, narrow = false): { said: string; then: string; block: string; no: string; row: string; allow: string } => ({
+    // (A phone's bar: the account alone and the short sentence, two lines at most beside the buttons.)
+    said: narrow ? `Block @${asker.app}?` : `Block ${namedApp(asker.app, asker.name)} from making requests?`,
+    then: narrow ? "Re-enable in Settings." : "You can re-enable it in Settings.",
     block: "Block",
     no: "Not now",
     row: "Approval requests: blocked",
