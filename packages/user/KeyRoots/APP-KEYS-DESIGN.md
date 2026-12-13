@@ -47,7 +47,8 @@ THE AUTHORS' FILLING, not his words:
 - AN APP'S OWN EXTENDED KEY put to a use ("a wallet's receiving addresses"): his sentence covers asking for one;
   no use of one is his.
 - `app_secret` (a lasting symmetric secret handed to a plugin): nothing of his covers it. **WAITS** (4).
-- The terminal's "encryption root" read as M, and its "active root" as the account's active key. **WAITS** (5).
+- The terminal's "encryption root" read as M, and its "active root" as the account's active key. DECIDED BY THE
+  COORDINATOR AND BUILT (section 3, "M handed to the terminal"); P instead is the owner's to choose (5).
 - Tables, versions, the queries' names, the service's name.
 
 ### The vault's interface (a client plugin's host calls; the app is the broker's stamp, never an argument)
@@ -166,15 +167,55 @@ terminal vault's `Handed` that reads it), so another ruling is a small change. c
 MEMORY ONLY, derives per app, per call, for the app the broker stamps, and has no method that gives M, an extension
 or a private key out. EXPORT IS ALWAYS MASTER-LEVEL MATERIAL: nothing exports one app's extension.
 
-THE EXPORT RULE (the review, 2026-12-13): WHEN M IS HANDED TO THE TERMINAL, NO OPERATION RETURNS A CHILD
-PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row gives the whole
-first-contact root (section 5), so the terminal's vault answers decapsulations and public keys and nothing
-else of them. TODAY THIS HOLDS ONLY BY ABSENCE: the terminal is handed the two old roots and no M, and refuses
-the first-contact kind. The test that exists today
-(`rust/clpsi/src/vaultd.rs` `no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key`) asks
-EVERY operation of the vault process with the roots held and finds no root's or app's private key in any
-answer; when M is handed, the first-contact secret and the children's private keys are added to what it looks
-for.
+THE EXPORT RULE (the review, 2026-12-13): WITH M HANDED TO THE TERMINAL, NO OPERATION RETURNS M, AN
+EXTENSION, A CHILD PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row
+gives the whole first-contact root (section 5), so the terminal's vault answers decapsulations and public keys
+and nothing else of them. IT HOLDS BY A TEST, not by absence
+(`rust/clpsi/src/vaultd.rs` `no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key`): with
+the two roots AND M held, EVERY operation of the vault process is asked, with every kind of key an app can
+name, and no answer holds a root's private key, the app's key under a root, M, the app's extension, its plain
+or extended private key, a child's private key, the first-contact private key, or the app's child of it. The
+module's own test does the same over every member of every reply
+(`rust/psibase_vault/tests/roots.rs`
+`the_master_opens_what_is_sealed_to_an_apps_own_keys_and_to_first_contact_and_is_never_answered`).
+
+**M HANDED TO THE TERMINAL, BUILT** (decided by the coordinator, changeable; the owner may choose P instead):
+- THE PAYLOAD, one place each side. The sealed sign-in record's `roots` has a third member, `master`: M's 32
+  bytes, hex (`Vault/ui/src/cli-login/terminal-roots.ts` makes it from P after the passkey's prompt, with the
+  two older roots; `rust/clpsi/src/handoff.rs` `Roots` and `rust/psibase_vault/src/roots.rs` `Handed` read it).
+  The generation is not carried (0; nothing stores one). REQUIRED ON BOTH SIDES: a page or a clpsi of before
+  does not sign a terminal in with the other, and says so; there is no half hand-off.
+- THE VAULT PROCESS holds M beside the two roots IN ITS MEMORY ONLY (wiped on `lock`, `roots-forget` and at its
+  end; no file, no form to store). A use of a key (`roots::Use`) names WHICH key with the plugin runtime's own
+  selector (kind, label, child); the APP is the broker's stamp, as before. `app-decap` answers a box's secret
+  under: the app's plain key under a label, a child of its extended key, the app's child of the first-contact
+  key, or (the older form) its child of the `enc` root; each derived for the call, used and wiped. `app-pub`
+  answers ONE PUBLIC KEY: the plain key's (33 bytes) or the extended key's (65). clpsi relays these and nothing
+  of another shape (`rust/clpsi/src/appkeys.rs`).
+- NO KEY OF M's SIGNS. `app-sign` is the app's child of the older `sig` root whatever is asked (9A is not built).
+- FIRST CONTACT IS INCLUDED: a terminal with M opens what was sealed to the account in apps it never opened.
+  That is what M means; withholding it would be pretence, since M makes it.
+- WHAT A TERMINAL DOES NOT DO: publish. `app_publish` answers "no vault here" (4) as before, and the account's
+  own row is published from a browser. So a terminal opens what was sealed to keys the account ALREADY
+  published, and first-contact boxes; an account that has only ever used a terminal has no published key. And
+  the ask stays browser-only (6C part 7).
+- WHAT M DOES NOT GIVE, checked against the code: wallets and an app's settings. A service's secret is
+  `V_S = K(V, 4, service)` with V = P, its sub-seeds and the settings key `K(V_S, 6, service)` come from it
+  (`Vault/ui/src/derive.ts`), and M = `K(P, 10, generation)` is one one-way step from P that leads to none of
+  them. So the consent sentence's last clause is true of both.
+- THE CONSENT SENTENCE on the browser's page (`cli-login/page.ts`), as built: "A program on this computer will
+  be able to act as <account> until you replace the account's signing key. It will also be able to read
+  everything sealed to <account> on this network, in every app, including apps you have not opened yet: what
+  was sealed before today and what is sealed later. Replacing the signing key does not take that back. There
+  is no way yet to take this back. It does not get your wallets or your apps' settings."
+- OPEN: HOW READING IS TAKEN BACK. A new passkey makes a new P, so a new M and new published keys; what was
+  sealed to the old keys stays readable by whoever holds the old M, and what moves to the new keys, when, and
+  what the account's contacts see (every key "changed") is not designed. Generation (question 7) is the other
+  lever and is as unspecified. Until one is built and walked the page says there is no way.
+- WALKED: `KeyNotes/e2e/key-roots-terminal.mjs` (the terminal reads the note sealed in the browser to the
+  published key; says the same key as the browser; opens a first-contact note in an app with no published key
+  of the account's; `notes-y` does not open `notes-x`'s; signing and sealing from the terminal; the vault
+  stopped).
 
 ## 4. Who may ask what, and the bounds
 
@@ -853,11 +894,10 @@ trade the owner rules on. Two rules keep the class small:
     made inside one function, handed to the decapsulation, and wiped; no keystore operation answers either
     (`ks/app-decap` answers secrets; `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/child-public` answer
     public keys). HOLDS.
-  - the terminal: its hand-off (`ks/roots`, `hold_roots`) carries the OLD `enc` and `sig` roots only. M is not
-    handed to it yet (section 3: not built), so a terminal has no first-contact key at all today and refuses
-    that kind. HOLDS, by absence. WHEN M IS HANDED (section 3), THE RULE MUST BE KEPT THERE: the terminal's
-    vault process then holds the material that makes every child, and must have, as now, no method that gives
-    M, an extension or a private key out. That hand-off is the one place the root itself leaves a browser.
+  - the terminal: its hand-off (`hold_roots`) carries the old `enc` and `sig` roots AND M (section 3, built).
+    Its vault process holds the material that makes every child and has no method that gives M, an extension
+    or a private key out: it answers decapsulations and public keys. HOLDS, by the export-rule test (section
+    3). That hand-off is the one place the root itself leaves a browser.
   - no plugin is handed a private key by any call (`app_decap`, `app_pub`, `app_xpub`, `app_sign`). HOLDS.
 - AN APP WHOSE DATA SHOULD NOT FALL WITH THAT ROOT USES ITS PRIVATELY DERIVED KEY (`K(E_app, 12 or 13, "enc")`),
   learned by the ask (6.2) and then remembered; the public child is used ONLY UNTIL THE FIRST ANSWER (that is:
@@ -1109,8 +1149,8 @@ answer outside a page's call (`host/key-ask.test.ts`); adopting a differing answ
 host.rs`: the plugin itself against a played host); an app's row published after an answer (`tests/ask.rs`).
 
 NOT BUILT:
-- THE TERMINAL: its vault process holds no master, so it makes and answers no ask. `key_of` there answers as
-  before, with no `ask` (the host has no such call), and `key_reply` returns nothing.
+- THE TERMINAL makes and answers no ask (its vault holds the master since, section 3, but clpsi has none of
+  the three host calls). `key_of` there answers as before, with no `ask`, and `key_reply` returns nothing.
 - The live carrier of part 1 (the introducer's `key-ask` / `key-answer` blobs), and with it the dock's gate.
 - Any app but KeyNotes. Chat and Mail are on other branches.
 - N12 of the second review ("a context beginning `psibase/` is refused to an app's secret call"): THERE IS NO
@@ -1732,7 +1772,9 @@ THE OWNER'S QUESTIONS (the review's nine, being put to him by the coordinator):
 3. A passkey change: what goes in the blob the person keeps (the old M, or the old P).
 4. May a plugin be handed a lasting secret of its own app (`app_secret`)? Or does the vault seal and open the
    app's store.
-5. The terminal: is "the encryption root" M (less than Home), or P (the same as Home)?
+5. The terminal: is "the encryption root" M (less than Home), or P (the same as Home)? BUILT AS M by the
+   coordinator's decision (section 3); P is his to choose instead, and is a change of the one payload.
+5a. NEW: how is a terminal's reading taken back (a new passkey, a generation)? Not designed (section 3).
 6. Is the master for decryption only (the statement key from P beside it)?
 7. Generation: raised when, and then everything of section 2's "not specified".
 8. May a person remove an app's published key?
@@ -1837,12 +1879,12 @@ barred from a statement for ever, because Remove is the ordinary cure for a row 
 and must not cost the account its statement key or the right to have one. THE LAYOUT OF `Account` AND `InitKeys`
 DID NOT MOVE (pins unchanged); only the table is new. STILL OPEN: `initAccount` checks its sender and "no row,
 no tombstone", not that the account was created in the same transaction; whatever calls it must hold to that.
-**The terminal.** A terminal can no longer read a note sealed in the browser until M is handed to it; signing
-in the terminal and sealing FROM the terminal still work. (The terminal's vault refuses the app's own keys in
-words, `rust/clpsi/src/appkeys.rs`; walked: `KeyNotes/e2e/key-roots-terminal.mjs`. Known and wrong meanwhile:
-the terminal view of `notes-x` says "Your account has published no key roots yet" where it means it cannot use
-the app's key. And `auth-sig` pays for `initAccount` as its sender: on a chain where `auth-sig` has no fuel the
-action cannot be sent at all.)
+**The terminal.** AT THE LANDING COMMIT AND IN BATCH A a terminal can no longer read a note sealed in the
+browser until M is handed to it; signing in the terminal and sealing FROM the terminal still work. (The
+terminal's vault refused the app's own keys in words, and its view of `notes-x` wrongly said "Your account has
+published no key roots yet".) THE NEXT PIECE HANDS M OVER (section 3, "M handed to the terminal"): the
+terminal reads again, and the sentence is corrected. And `auth-sig` pays for `initAccount` as its sender: on a
+chain where `auth-sig` has no fuel the action cannot be sent at all.
 
 `initAccount`'s only wall is sender == auth-sig, so it is exactly as strong as the chain's producer keys; on a
 chain booted without a block key anyone can send it. (Read: package accounts are under auth-delegate owned by

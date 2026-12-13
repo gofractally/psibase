@@ -104,6 +104,10 @@ pub mod method {
     /// `bytes`: a packed [`crate::roots::Use`]. Gives the 64-byte
     /// signature of each digest under the account's key in that app.
     pub const APP_SIGN: &str = "app-sign";
+    /// `bytes`: a packed [`crate::roots::Use`] with no items: a kind
+    /// (plain or extended) and a label. Gives (`bytes`) that key's PUBLIC
+    /// key in the app: 33 bytes, or 65.
+    pub const APP_PUB: &str = "app-pub";
     /// Forgets the account's key roots (its signing key stays).
     pub const ROOTS_FORGET: &str = "roots-forget";
 }
@@ -408,6 +412,11 @@ impl Vault {
                 let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`)", roots::fault::NOT_HELD, r.name))?;
                 let asked: roots::Use = psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
                 Ok(Reply { bytes: psio::to_pssz(&held.used(r.method == method::APP_SIGN, &asked)?), ..Reply::default() })
+            }
+            method::APP_PUB => {
+                let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`)", roots::fault::NOT_HELD, r.name))?;
+                let asked: roots::Use = psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
+                Ok(Reply { bytes: held.public_key(&asked)?, ..Reply::default() })
             }
             other => Err(format!("the vault has no `{other}`")),
         }

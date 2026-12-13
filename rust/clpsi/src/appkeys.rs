@@ -7,15 +7,17 @@
 //!                                        bounds, hands it out once
 //! ```
 //!
-//! The account's key roots are in the vault where the user signed this
-//! terminal in through the browser (`crate::signin`, `psibase_vault::roots`).
-//! What comes back to the plugin is what the contract says and nothing
-//! else: a 32-byte secret for each box, or a 64-byte signature for each
-//! digest. A vault that answers anything of another shape is not relayed.
+//! The account's key roots AND ITS APP-KEYS MASTER are in the vault where
+//! the user signed this terminal in through the browser (`crate::signin`,
+//! `psibase_vault::roots`). What comes back to the plugin is what the
+//! contract says and nothing else: a 32-byte secret for each box, a
+//! 64-byte signature for each digest, or (`app_pub`, `app_xpub`) one
+//! PUBLIC key. A vault that answers anything of another shape is not relayed.
 
 use psibase::AccountNumber;
 use psibase_broker::broker::AppKeyCall;
 use psibase_client_plugin::{failure, kind};
+use psibase_app_keys as keys;
 use psibase_vault::roots::{fault, Item, Use};
 
 /// What the vault is asked for a call the broker handed out.
@@ -24,17 +26,21 @@ pub fn asked_of_the_vault(call: &AppKeyCall) -> Result<Use, String> {
     if app == 0 {
         return Err(failure(kind::HOST, format!("`{}` is not an app's account", call.app)));
     }
-    // WHAT THIS TERMINAL'S VAULT CAN USE TODAY: the key under the account's key root, and no other. It is handed
-    // the two roots at a sign-in through the browser; the app's own keys (a label's plain key, a child of its
-    // extended key, first contact) and its public keys come when it is handed the master instead
-    // (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3). Refused in words, never answered with another key.
-    if call.public || call.key != psibase_client_plugin::host::AppKey::root() {
-        return Err(failure(kind::HOST, "this terminal's vault cannot use that key of the app yet: use the app in the browser"));
+    // WHICH KEY is the plugin's to say (the app's own key under a label, a child of its extended key, its
+    // first-contact child, or the key under the account's key root); WHOSE APP is not: that is the broker's
+    // stamp. The vault process derives the key from the master it was handed, for this call, and answers a
+    // box's secret or a public key: never the key (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3).
+    // What signs is the app's child of the `sig` root, and the plugin does not choose it.
+    if call.sign && call.key != psibase_client_plugin::host::AppKey::root() {
+        return Err(failure(kind::HOST, "what signs is not chosen by the plugin"));
     }
     Ok(Use {
         app,
         expected: call.expected.clone(),
         items: call.items.iter().map(|(value, context)| Item { value: value.clone(), context: context.clone() }).collect(),
+        kind: call.key.kind,
+        label: call.key.label.clone(),
+        child: call.key.child,
     })
 }
 
@@ -66,10 +72,29 @@ pub fn answer(call: &AppKeyCall, said: Vec<Vec<u8>>) -> Result<Vec<u8>, String> 
     Ok(psio::to_pssz(&said))
 }
 
+/// The plugin's answer to `app_pub` / `app_xpub` (packed `Vec<u8>`): the
+/// one PUBLIC key the vault said, of the size its kind has. Anything else
+/// is not relayed.
+pub fn public_answer(call: &AppKeyCall, said: Vec<u8>) -> Result<Vec<u8>, String> {
+    use psibase_client_plugin::host::app_key;
+    let size = match call.key.kind {
+        app_key::PLAIN => 33,
+        app_key::EXTENDED => keys::XPUB_LEN,
+        _ => 0,
+    };
+    let is_key = match call.key.kind {
+        app_key::PLAIN => keys::is_public_key(&said),
+        _ => keys::Xpub::decode(&said).is_ok(),
+    };
+    if !call.public || size == 0 || said.len() != size || !is_key {
+        return Err(failure(kind::HOST, "the vault answered what is not a public key of that kind: nothing of it is passed on"));
+    }
+    Ok(psio::to_pssz(&said))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use psibase_app_keys as keys;
     use crate::views::tests::Fake;
     use psibase_broker::broker::{Broker, HostCall};
     use psibase_client_plugin::envelope::Envelope;
@@ -97,7 +122,11 @@ mod tests {
             key_type: "secp256k1".into(),
             private_key: String::new(),
             expires: 0,
-            roots: Some(crate::handoff::Roots { enc: hex(&[enc.key, enc.chain_code].concat()), sig: hex(&[sig.key, sig.chain_code].concat()) }),
+            roots: Some(crate::handoff::Roots {
+                enc: hex(&[enc.key, enc.chain_code].concat()),
+                sig: hex(&[sig.key, sig.chain_code].concat()),
+                master: hex(keys::Master::derive(&[p; 32], &CHAIN, number("alice"), 0).unwrap().bytes()),
+            }),
         };
         let mut vault = Vault::new();
         let taken = vault.handle(&Request { method: method::ROOTS_HOLD.into(), name: "alice".into(), text: record.roots_for_the_vault().unwrap(), ..Request::default() });
@@ -212,11 +241,21 @@ mod tests {
         for said in [vec![], vec![vec![7; 32], vec![7; 32]], vec![vec![7; 64]], vec![vec![7; 31]]] {
             assert!(answer(&call, said).unwrap_err().starts_with("host: "));
         }
-        // The app's own keys and its public keys: this terminal's vault has only the roots' key, and says so.
-        use psibase_client_plugin::host::AppKey;
+        // The app's own keys: the plugin's selector goes to the vault as it is; what signs is not chosen.
+        use psibase_client_plugin::host::{app_key, AppKey};
         assert!(asked_of_the_vault(&call).is_ok());
-        for other in [AppKeyCall { key: AppKey::plain("enc"), ..call.clone() }, AppKeyCall { key: AppKey::first_contact(), ..call.clone() }, AppKeyCall { public: true, key: AppKey::plain("enc"), ..call.clone() }] {
-            assert!(asked_of_the_vault(&other).unwrap_err().starts_with("host: this terminal's vault cannot use that key"));
+        for named in [AppKey::plain("enc"), AppKey::child("room", 5), AppKey::first_contact()] {
+            let asked = asked_of_the_vault(&AppKeyCall { key: named.clone(), ..call.clone() }).unwrap();
+            assert_eq!((asked.kind, &asked.label, asked.child), (named.kind, &named.label, named.child));
+            assert!(asked_of_the_vault(&AppKeyCall { sign: true, key: named, ..call.clone() }).unwrap_err().starts_with("host: what signs is not chosen"));
+        }
+        // A public key: one key of the size its kind has, or nothing is relayed.
+        let public = |kind: u8| AppKeyCall { public: true, key: AppKey { kind, label: "enc".into(), child: 0 }, items: vec![], ..call.clone() };
+        let xpub = enc.public().unwrap().encode().to_vec();
+        assert_eq!(public_answer(&public(app_key::PLAIN), key.to_vec()).unwrap(), psio::to_pssz(&key.to_vec()));
+        assert_eq!(public_answer(&public(app_key::EXTENDED), xpub.clone()).unwrap(), psio::to_pssz(&xpub));
+        for (asked, said) in [(public(app_key::PLAIN), xpub.clone()), (public(app_key::EXTENDED), key.to_vec()), (public(app_key::PLAIN), vec![7; 33]), (public(app_key::PLAIN), vec![]), (public(app_key::FIRST_CONTACT), key.to_vec()), (AppKeyCall { public: false, ..public(app_key::PLAIN) }, key.to_vec())] {
+            assert!(public_answer(&asked, said).unwrap_err().starts_with("host: "));
         }
         assert!(answer(&AppKeyCall { sign: true, ..call.clone() }, vec![vec![7; 32]]).is_err());
         assert!(answer(&AppKeyCall { sign: true, ..call }, vec![vec![7; 64]]).is_ok());

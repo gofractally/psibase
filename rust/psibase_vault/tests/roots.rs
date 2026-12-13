@@ -21,8 +21,13 @@ fn roots(p: u8) -> (keys::Xprv, keys::Xprv, String) {
     let enc = keys::root_private(&[p; 32], &CHAIN, ALICE, keys::KIND_ENC).unwrap();
     let sig = keys::root_private(&[p; 32], &CHAIN, ALICE, keys::KIND_SIG).unwrap();
     let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
-    let text = format!(r#"{{"chain":"{}","account":"{ALICE}","enc":"{}","sig":"{}"}}"#, hex(&CHAIN), whole(&enc), whole(&sig));
+    let text = format!(r#"{{"chain":"{}","account":"{ALICE}","enc":"{}","sig":"{}","master":"{}"}}"#, hex(&CHAIN), whole(&enc), whole(&sig), hex(master(p).bytes()));
     (enc, sig, text)
+}
+
+/// The app-keys master the same vault secret makes.
+fn master(p: u8) -> keys::Master {
+    keys::Master::derive(&[p; 32], &CHAIN, ALICE, 0).unwrap()
 }
 
 fn request(method: &str) -> Request {
@@ -77,7 +82,7 @@ fn the_roots_are_held_in_memory_alone_and_open_what_was_sealed_to_the_accounts_k
     let (enc, sig, text) = roots(1);
     let mut again = Vault::new();
     let (eph, sealed_box) = a_box(&enc, NOTES, b"note/1", b"hello alice", 5);
-    let ask = Use { app: NOTES, expected: vec![], items: vec![Item { value: eph.clone(), context: b"note/1".to_vec() }] };
+    let ask = Use { app: NOTES, expected: vec![], items: vec![Item { value: eph.clone(), context: b"note/1".to_vec() }], ..Use::default() };
     // A vault that was not handed them: not held, and it says so.
     assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::NOT_HELD));
     assert!(!again.handle(&request(method::ROOTS_HELD)).flag);
@@ -107,14 +112,14 @@ fn the_roots_are_held_in_memory_alone_and_open_what_was_sealed_to_the_accounts_k
     assert_eq!(keys::box_open(&secret, b"note/1", &sealed_box).unwrap(), b"hello alice");
     // For another app, or as another kind of message, the same one-time key gives a secret that opens nothing.
     for (app, context) in [(OTHER_APP, &b"note/1"[..]), (NOTES, &b"note/2"[..])] {
-        let other = used(&mut again, method::APP_DECAP, &Use { app, expected: vec![], items: vec![Item { value: eph.clone(), context: context.to_vec() }] }).unwrap();
+        let other = used(&mut again, method::APP_DECAP, &Use { app, expected: vec![], items: vec![Item { value: eph.clone(), context: context.to_vec() }], ..Use::default() }).unwrap();
         assert_ne!(other[0], secrets[0]);
         assert!(keys::box_open(other[0][..].try_into().unwrap(), b"note/1", &sealed_box).is_err());
     }
 
     // A signature: under the account's key in the app as anybody derives it from the public root, for that context.
     let digest = keys::sha256(b"I was here");
-    let signed = used(&mut again, method::APP_SIGN, &Use { app: NOTES, expected: vec![], items: vec![Item { value: digest.to_vec(), context: b"signed-text/1".to_vec() }] }).unwrap();
+    let signed = used(&mut again, method::APP_SIGN, &Use { app: NOTES, expected: vec![], items: vec![Item { value: digest.to_vec(), context: b"signed-text/1".to_vec() }], ..Use::default() }).unwrap();
     let key = keys::app_public(&sig.public().unwrap(), NOTES).unwrap();
     assert_eq!(signed[0].len(), 64);
     assert!(keys::verify_for(&key, &scope(NOTES), b"signed-text/1", &digest, &signed[0]));
@@ -138,14 +143,14 @@ fn the_key_the_asker_expects_is_checked_before_anything_is_done() {
     let item = |value: Vec<u8>| vec![Item { value, context: b"note/1".to_vec() }];
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
     let mine = keys::app_public(&enc.public().unwrap(), NOTES).unwrap().to_vec();
-    assert!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: mine, items: item(eph.clone()) }).is_ok());
+    assert!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: mine, items: item(eph.clone()), ..Use::default() }).is_ok());
     // The chain's roots are of another passkey: said as that, and no secret is made.
     let theirs = keys::app_public(&other_enc.public().unwrap(), NOTES).unwrap().to_vec();
-    assert_eq!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: theirs.clone(), items: item(eph) }).unwrap_err(), fault::OTHER);
+    assert_eq!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: theirs.clone(), items: item(eph), ..Use::default() }).unwrap_err(), fault::OTHER);
     // The signing key in the app is another key than the sealing one: each is checked against its own root.
     let signing = keys::app_public(&sig.public().unwrap(), NOTES).unwrap().to_vec();
-    assert!(used(&mut vault, method::APP_SIGN, &Use { app: NOTES, expected: signing, items: item(vec![9; 32]) }).is_ok());
-    assert_eq!(used(&mut vault, method::APP_SIGN, &Use { app: NOTES, expected: theirs, items: item(vec![9; 32]) }).unwrap_err(), fault::OTHER);
+    assert!(used(&mut vault, method::APP_SIGN, &Use { app: NOTES, expected: signing, items: item(vec![9; 32]), ..Use::default() }).is_ok());
+    assert_eq!(used(&mut vault, method::APP_SIGN, &Use { app: NOTES, expected: theirs, items: item(vec![9; 32]), ..Use::default() }).unwrap_err(), fault::OTHER);
 }
 
 #[test]
@@ -156,10 +161,10 @@ fn one_item_that_is_not_allowed_refuses_the_whole_request() {
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
     let good = Item { value: eph.clone(), context: b"note/1".to_vec() };
     let refused = |vault: &mut Vault, method: &str, items: Vec<Item>| {
-        let error = used(vault, method, &Use { app: NOTES, expected: vec![], items }).unwrap_err();
+        let error = used(vault, method, &Use { app: NOTES, expected: vec![], items, ..Use::default() }).unwrap_err();
         assert!(error.starts_with(fault::BAD), "{error}");
     };
-    assert_eq!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: vec![], items: vec![good.clone(); 256] }).unwrap().len(), 256, "the bound itself is taken");
+    assert_eq!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: vec![], items: vec![good.clone(); 256], ..Use::default() }).unwrap().len(), 256, "the bound itself is taken");
     refused(&mut vault, method::APP_DECAP, vec![]);
     refused(&mut vault, method::APP_DECAP, vec![good.clone(); 257]);
     // Among good ones: an empty context, an oversized one, a key of the wrong length, 33 bytes that are no point.
@@ -178,8 +183,8 @@ fn one_item_that_is_not_allowed_refuses_the_whole_request() {
     refused(&mut vault, method::APP_SIGN, vec![good.clone()]);
     refused(&mut vault, method::APP_DECAP, vec![digest]);
     // No app: nothing.
-    assert!(used(&mut vault, method::APP_DECAP, &Use { app: 0, expected: vec![], items: vec![good.clone()] }).unwrap_err().starts_with(fault::BAD));
-    assert!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: vec![3; 32], items: vec![good] }).unwrap_err().starts_with(fault::BAD));
+    assert!(used(&mut vault, method::APP_DECAP, &Use { app: 0, expected: vec![], items: vec![good.clone()], ..Use::default() }).unwrap_err().starts_with(fault::BAD));
+    assert!(used(&mut vault, method::APP_DECAP, &Use { app: NOTES, expected: vec![3; 32], items: vec![good], ..Use::default() }).unwrap_err().starts_with(fault::BAD));
     // What is not a packed use at all.
     assert!(vault.handle(&Request { bytes: vec![1, 2, 3], ..request(method::APP_DECAP) }).error.unwrap().starts_with(fault::BAD));
 }
@@ -191,7 +196,7 @@ fn no_answer_of_the_vault_holds_a_root_or_an_apps_private_key_and_none_is_a_file
     let mut vault = Vault::new();
     let taken = held(&mut vault, &text);
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
-    let asked = |app: u64, value: Vec<u8>, context: &[u8]| psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value, context: context.to_vec() }] });
+    let asked = |app: u64, value: Vec<u8>, context: &[u8]| psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value, context: context.to_vec() }], ..Use::default() });
     let with = |method: &str, passphrase: &str, text: &str, bytes: Vec<u8>| Request { passphrase: passphrase.into(), text: text.into(), bytes, entropy: vec![9; 60], ..request(method) };
     // Every method there is while the roots are held: the ones that give a SIGNING key out (`export`,
     // in each form) and the ones that make a key's file (`seal`) among them.
@@ -251,9 +256,126 @@ fn what_is_not_key_roots_is_not_taken_in() {
         format!(r#"{{"chain":"{}","account":"{ALICE}","enc":"{zero}","sig":"{zero}"}}"#, hex(&CHAIN)),
         text.replace(r#""sig":""#, r#""sig":"00"#),
         text.replace("{", r#"{"extra":1,"#),
+        // What a page before the master handed over: the two roots alone. Not taken in (no terminal of two halves).
+        format!("{}}}", text.split(r#","master""#).next().unwrap()),
+        // A master that is not 32 bytes.
+        text.replace(r#""master":""#, r#""master":"00"#),
     ] {
         let reply = held(&mut vault, &bad);
         assert!(reply.error.is_some() && reply.bytes.is_empty(), "{bad}");
         assert!(!vault.handle(&request(method::ROOTS_HELD)).flag, "{bad}");
+    }
+}
+
+/// Everything of the master that must never be answered: the master, an app's extension, its plain and
+/// extended private keys, a child's private key, the first-contact private key and its child for an app.
+/// (An extended key's CHAIN CODE is half of its public key, which is answered: the private halves are not.)
+fn master_secrets(p: u8) -> Vec<Vec<u8>> {
+    let m = master(p);
+    let mut all = vec![m.bytes().to_vec()];
+    let first = m.first_contact().unwrap();
+    all.push(first.key.to_vec());
+    for app in [NOTES, OTHER_APP] {
+        let e = m.extension(app).unwrap();
+        all.push(e.bytes().to_vec());
+        all.push(e.plain("enc").unwrap().to_vec());
+        let x = e.extended("room").unwrap();
+        all.push(x.key.to_vec());
+        all.push(keys::child_private(&x, 5).unwrap().to_vec());
+        all.push(keys::child_private(&first, app).unwrap().to_vec());
+    }
+    all
+}
+
+#[test]
+fn the_master_opens_what_is_sealed_to_an_apps_own_keys_and_to_first_contact_and_is_never_answered() {
+    use psibase_vault::roots::key;
+    let (enc, sig, text) = roots(1);
+    let m = master(1);
+    let mut vault = Vault::new();
+    let mut replies = vec![held(&mut vault, &text)];
+    // What senders seal to, each from something PUBLISHED: the app's plain key, a child of its extended key, and
+    // the app's child of the account's first-contact key.
+    let extension = m.extension(NOTES).unwrap();
+    let plain = keys::public_key(&extension.plain("enc").unwrap()).unwrap();
+    let xpub = extension.extended("room").unwrap().public().unwrap();
+    let child = keys::child_public(&xpub, 5).unwrap();
+    let first = keys::child_public(&m.first_contact().unwrap().public().unwrap(), NOTES).unwrap();
+    let sealed = |to: &[u8; 33], n: u8| {
+        let sealed = keys::seal_to(to, &scope(NOTES), b"note/1", b"for alice", &[n; 32]).unwrap();
+        let (eph, rest) = keys::split_sealed(&sealed).unwrap();
+        (eph.to_vec(), rest.to_vec())
+    };
+    let ask = |app: u64, kind: u8, label: &str, child: u64, eph: &[u8], expected: &[u8]| Use { app, expected: expected.to_vec(), items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], kind, label: label.into(), child };
+    let mut decap = |vault: &mut Vault, asked: &Use| {
+        let reply = vault.handle(&Request { bytes: psio::to_pssz(asked), ..request(method::APP_DECAP) });
+        let said = reply.error.clone().map_or_else(|| Ok(psio::from_pssz::<Vec<Vec<u8>>>(&reply.bytes).unwrap()), Err);
+        replies.push(reply);
+        said
+    };
+    let opens = |said: &Result<Vec<Vec<u8>>, String>, boxed: &[u8]| said.as_ref().is_ok_and(|said| keys::box_open(said[0][..].try_into().unwrap(), b"note/1", boxed).is_ok_and(|plain| plain == b"for alice"));
+    for (to, kind, label, which) in [(plain, key::PLAIN, "enc", 0), (child, key::CHILD, "room", 5), (first, key::FIRST_CONTACT, "", 0)] {
+        let (eph, boxed) = sealed(&to, kind + 10);
+        // The key it was sealed to, named: opened. With the public key the asker read from the chain: the same.
+        assert!(opens(&decap(&mut vault, &ask(NOTES, kind, label, which, &eph, &[])), &boxed), "kind {kind}");
+        assert!(opens(&decap(&mut vault, &ask(NOTES, kind, label, which, &eph, &to)), &boxed), "kind {kind}");
+        // ANOTHER APP's key of the same name, another label, another child, the root's key: a secret that opens nothing.
+        assert!(!opens(&decap(&mut vault, &ask(OTHER_APP, kind, label, which, &eph, &[])), &boxed), "kind {kind}");
+        assert!(!opens(&decap(&mut vault, &ask(NOTES, key::ROOT, "", 0, &eph, &[])), &boxed), "kind {kind}");
+        if kind != key::FIRST_CONTACT {
+            assert!(!opens(&decap(&mut vault, &ask(NOTES, kind, "other", which, &eph, &[])), &boxed), "kind {kind}");
+        }
+        if kind == key::CHILD {
+            assert!(!opens(&decap(&mut vault, &ask(NOTES, kind, label, 6, &eph, &[])), &boxed));
+        }
+        // A key the chain holds that is not this master's: said as that, and nothing is opened.
+        assert_eq!(decap(&mut vault, &ask(NOTES, kind, label, which, &eph, &keys::app_public(&enc.public().unwrap(), NOTES).unwrap())).unwrap_err(), fault::OTHER);
+    }
+    // WHAT IS NOT A KEY BOXES ARE SEALED TO: refused, nothing derived.
+    let (eph, _) = sealed(&plain, 3);
+    for (kind, label, which) in [(key::PLAIN, "enc", 1), (key::PLAIN, "", 0), (key::PLAIN, "Not A Label", 0), (key::CHILD, "room", 0), (key::FIRST_CONTACT, "enc", 0), (key::FIRST_CONTACT, "", 1), (key::ROOT, "enc", 0), (key::EXTENDED, "room", 0), (9, "", 0)] {
+        assert!(decap(&mut vault, &ask(NOTES, kind, label, which, &eph, &[])).unwrap_err().starts_with(fault::BAD), "{kind} {label:?} {which}");
+    }
+    // NO KEY OF THE MASTER'S SIGNS: what signs is the app's child of the `sig` root, whatever is asked.
+    for kind in [key::PLAIN, key::CHILD, key::FIRST_CONTACT] {
+        let asked = Use { app: NOTES, items: vec![Item { value: vec![9; 32], context: b"signed-text/1".to_vec() }], kind, label: if kind == key::FIRST_CONTACT { String::new() } else { "enc".into() }, child: (kind == key::CHILD) as u64, ..Use::default() };
+        let reply = vault.handle(&Request { bytes: psio::to_pssz(&asked), ..request(method::APP_SIGN) });
+        assert!(reply.error.as_deref().is_some_and(|error| error.starts_with(fault::BAD)) && reply.bytes.is_empty(), "kind {kind}");
+        replies.push(reply);
+    }
+    // A PUBLIC KEY, and nothing else of it: the plain key's (what the app publishes), the extended key's.
+    let mut public = |vault: &mut Vault, asked: Use| {
+        let reply = vault.handle(&Request { bytes: psio::to_pssz(&asked), ..request(method::APP_PUB) });
+        let said = reply.error.clone().map_or_else(|| Ok(reply.bytes.clone()), Err);
+        replies.push(reply);
+        said
+    };
+    let named = |app: u64, kind: u8, label: &str| Use { app, kind, label: label.into(), ..Use::default() };
+    assert_eq!(public(&mut vault, named(NOTES, key::PLAIN, "enc")).unwrap(), plain);
+    assert_eq!(public(&mut vault, named(NOTES, key::EXTENDED, "room")).unwrap(), xpub.encode());
+    assert_ne!(public(&mut vault, named(OTHER_APP, key::PLAIN, "enc")).unwrap(), plain);
+    for bad in [named(NOTES, key::ROOT, ""), named(NOTES, key::CHILD, "room"), named(NOTES, key::FIRST_CONTACT, ""), named(NOTES, key::PLAIN, ""), named(0, key::PLAIN, "enc"), Use { child: 5, ..named(NOTES, key::EXTENDED, "room") }, Use { expected: plain.to_vec(), ..named(NOTES, key::PLAIN, "enc") }, ask(NOTES, key::PLAIN, "enc", 0, &eph, &[])] {
+        assert!(public(&mut vault, bad.clone()).unwrap_err().starts_with(fault::BAD), "{bad:?}");
+    }
+    // A vault that was handed nothing answers none of it.
+    let reply = Vault::new().handle(&Request { bytes: psio::to_pssz(&named(NOTES, key::PLAIN, "enc")), ..request(method::APP_PUB) });
+    assert!(reply.error.as_deref().is_some_and(|error| error.starts_with(fault::NOT_HELD)));
+    // NOTHING THAT WAS ANSWERED, in any member of any reply, is the master, an extension, or a private key.
+    assert!(replies.len() > 40);
+    let mut never = master_secrets(1);
+    never.extend(secrets(&enc, &sig));
+    for (n, reply) in replies.iter().enumerate() {
+        assert!(reply.file.is_empty(), "reply {n} is a file");
+        for secret in &never {
+            assert!(!holds(reply, secret), "reply {n} holds a secret");
+        }
+    }
+    // After `roots-forget` and after `lock` the master is gone with the roots.
+    for forget in [method::ROOTS_FORGET, method::LOCK] {
+        let mut vault = Vault::new();
+        assert!(held(&mut vault, &text).error.is_none());
+        assert!(vault.handle(&request(forget)).error.is_none());
+        let reply = vault.handle(&Request { bytes: psio::to_pssz(&named(NOTES, key::PLAIN, "enc")), ..request(method::APP_PUB) });
+        assert!(reply.error.as_deref().is_some_and(|error| error.starts_with(fault::NOT_HELD)), "{forget}");
     }
 }

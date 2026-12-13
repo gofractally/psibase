@@ -261,6 +261,10 @@ pub struct Roots {
     pub enc: String,
     /// The root that signs.
     pub sig: String,
+    /// THE APP-KEYS MASTER (32 bytes, hex): what every app's own keys
+    /// and the account's first-contact key come from. For opening what
+    /// was sealed to the account, and nothing else.
+    pub master: String,
 }
 
 impl Record {
@@ -269,7 +273,7 @@ impl Record {
     pub fn roots_for_the_vault(&self) -> Option<String> {
         let roots = self.roots.as_ref()?;
         let account = psibase::AccountNumber::from_exact(&self.account).ok()?.value;
-        Some(serde_json::json!({ "chain": self.chain.to_ascii_lowercase(), "account": account.to_string(), "enc": roots.enc, "sig": roots.sig }).to_string())
+        Some(serde_json::json!({ "chain": self.chain.to_ascii_lowercase(), "account": account.to_string(), "enc": roots.enc, "sig": roots.sig, "master": roots.master }).to_string())
     }
 }
 

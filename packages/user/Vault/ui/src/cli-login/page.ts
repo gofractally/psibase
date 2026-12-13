@@ -393,7 +393,7 @@ const wire = (link: TerminalLink) => {
         const typed = name.value.trim().toLowerCase();
         const who = ACCOUNT_NAME.test(typed) ? typed : "this account";
         $("cl-what").textContent =
-            `A program on this computer will be able to act as ${who} until you replace the account's signing key, and to read what your apps sealed for ${who}, which replacing that key does not take back.`;
+            `A program on this computer will be able to act as ${who} until you replace the account's signing key. It will also be able to read everything sealed to ${who} on this network, in every app, including apps you have not opened yet: what was sealed before today and what is sealed later. Replacing the signing key does not take that back. There is no way yet to take this back. It does not get your wallets or your apps' settings.`;
     };
     name.addEventListener("input", what);
     what();

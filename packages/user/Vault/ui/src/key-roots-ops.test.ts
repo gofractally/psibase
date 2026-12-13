@@ -293,8 +293,11 @@ describe("NEVER A PRIVATE KEY", () => {
         // The same of each app's keys from its extension (app-keys.ts): the master, an extension and every private key
         // are made in session.ts alone, and it exports none of the functions that hold one.
         const makers = all.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "app-keys.ts").filter((f) => /\b(masterFrom|extensionOf|plainPrivate|extendedPrivate|firstContactPrivate|childPrivate)\b/.test(readFileSync(new URL(`./${f}`, import.meta.url), "utf8")));
-        // ask.ts is the one other user: three pure functions over a master it is handed, WHICH session.ts ALONE CALLS.
-        expect(makers.sort()).toEqual(["ask.ts", "session.ts"]);
+        // ask.ts is one other user: three pure functions over a master it is handed, WHICH session.ts ALONE CALLS.
+        // cli-login/terminal-roots.ts is the other: the ONE place the master is written out, with the two roots, in
+        // the record that signs a terminal in. It makes the master and nothing from it.
+        expect(makers.sort()).toEqual(["ask.ts", "cli-login/terminal-roots.ts", "session.ts"]);
+        expect(readFileSync(new URL("./cli-login/terminal-roots.ts", import.meta.url), "utf8")).not.toMatch(/\b(extensionOf|plainPrivate|extendedPrivate|firstContactPrivate|childPrivate)\b/);
         const askers = all.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).filter((f) => /from "\.\/ask"/.test(readFileSync(new URL(`./${f}`, import.meta.url), "utf8")));
         expect(askers).toEqual(["session.ts"]);
         for (const file of ["keystore.ts", "core.ts", "session.ts"]) expect(readFileSync(new URL(`./${file}`, import.meta.url), "utf8")).not.toMatch(/terminal-roots|rootsForTerminal/);

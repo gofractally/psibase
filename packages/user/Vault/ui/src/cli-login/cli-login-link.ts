@@ -112,16 +112,18 @@ export interface HandOff {
     privateKey: string;
     /** After this (seconds since 1970, by the terminal's clock) the terminal refuses it. */
     expires: number;
-    /** The account's key roots (terminal-roots.ts): its key in every app is derived from them. */
+    /** The account's key roots and its app-keys master (terminal-roots.ts): its keys in every app are derived from them. */
     roots: HandedRoots;
 }
 
-/** The account's two ROOT PRIVATE KEYS, each its private key and its chain code: 64 bytes, hex. */
+/** The account's two ROOT PRIVATE KEYS, each its private key and its chain code (64 bytes, hex), and its APP-KEYS MASTER (32 bytes, hex). */
 export interface HandedRoots {
     /** The root things are sealed to. */
     enc: string;
     /** The root that signs. */
     sig: string;
+    /** The app-keys master: what opens everything sealed to the account's published keys, in every app. */
+    master: string;
 }
 
 /** The record's text: JSON, these members, in this order. */
@@ -133,7 +135,7 @@ export const recordText = (handOff: HandOff): string =>
         keyType: "secp256k1",
         privateKey: handOff.privateKey,
         expires: handOff.expires,
-        roots: { enc: handOff.roots.enc, sig: handOff.roots.sig },
+        roots: { enc: handOff.roots.enc, sig: handOff.roots.sig, master: handOff.roots.master },
     });
 
 /**

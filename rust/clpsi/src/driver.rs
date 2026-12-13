@@ -1949,7 +1949,8 @@ impl Driver {
             // (it started after the sign-in that handed them over) says
             // so, and the plugin is told to sign in through the browser
             // again: no passphrase brings them back.
-            // (`app_pub`, `app_xpub`: the app's own keys. This terminal's vault cannot say them yet, and says so.)
+            // (`app_pub`, `app_xpub`: the PUBLIC key of one of the app's own keys, from the master the vault
+            // process was handed with the roots.)
             // (`app_publish`: this terminal publishes nothing; the browser does, with the user's next transaction there.)
             "app_publish" => {
                 self.broker.host_reply(id, OK, psio::to_pssz(&psibase_client_plugin::host::published::NO_VAULT));
@@ -1957,11 +1958,13 @@ impl Driver {
             "app_decap" | "app_sign" | "app_pub" | "app_xpub" => {
                 let asked = self.broker.app_keys(id).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
                 let of_the_vault = crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
-                let said = self.vault.app_keys(&asked.user, asked.sign, &of_the_vault);
-                let answer = said
-                    .map_err(|error| crate::appkeys::refusal(&asked.user, &format!("{error:#}")))
-                    .and_then(|said| crate::appkeys::answer(&asked, said))
-                    .map_err(|why| anyhow!("{why}"))?;
+                let refused = |error: anyhow::Error| crate::appkeys::refusal(&asked.user, &format!("{error:#}"));
+                let answer = if asked.public {
+                    self.vault.app_public(&asked.user, &of_the_vault).map_err(refused).and_then(|said| crate::appkeys::public_answer(&asked, said))
+                } else {
+                    self.vault.app_keys(&asked.user, asked.sign, &of_the_vault).map_err(refused).and_then(|said| crate::appkeys::answer(&asked, said))
+                }
+                .map_err(|why| anyhow!("{why}"))?;
                 self.broker.host_reply(id, OK, answer);
             }
             // A REQUEST TO A HOST OUTSIDE THE NETWORK ([`crate::outside`];

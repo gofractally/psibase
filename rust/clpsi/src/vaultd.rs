@@ -240,8 +240,12 @@ impl Server {
                 Answer { bytes: self.module(Request { text: ask.text.clone(), ..request(method::ROOTS_HOLD) })?.bytes, ..Answer::default() }
             }
             "has_roots" => Answer { flag: self.module(request(method::ROOTS_HELD))?.flag, ..Answer::default() },
-            "app_decap" | "app_sign" => {
-                let method = if ask.op == "app_sign" { method::APP_SIGN } else { method::APP_DECAP };
+            "app_decap" | "app_sign" | "app_pub" => {
+                let method = match ask.op.as_str() {
+                    "app_sign" => method::APP_SIGN,
+                    "app_pub" => method::APP_PUB,
+                    _ => method::APP_DECAP,
+                };
                 // THE APP IS AN ACCOUNT, and nothing else: a number that is no account's name is refused
                 // before the module sees it. So no key is ever derived here for a label that is not an app
                 // (the platform's reserved labels, `psibase/...`, have no number and can have none).
@@ -522,6 +526,12 @@ impl VaultClient {
         let answer = self.ask(Ask { bytes: psio::to_pssz(asked), ..Self::named(if sign { "app_sign" } else { "app_decap" }, name) })?;
         psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
+    /// A PUBLIC key of the account's in one app (its plain key under a
+    /// label, 33 bytes; its extended key, 65). Only for what the broker
+    /// handed out.
+    pub fn app_public(&self, name: &str, asked: &psibase_vault::roots::Use) -> Result<Vec<u8>> {
+        Ok(self.ask(Ask { bytes: psio::to_pssz(asked), ..Self::named("app_pub", name) })?.bytes)
+    }
     pub fn public_key(&self, name: &str) -> Result<String> {
         Ok(self.ask(Self::named("public", name))?.text)
     }
@@ -706,16 +716,17 @@ mod tests {
         let sig = keys::root_private(&[1; 32], &chain, account, keys::KIND_SIG).unwrap();
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
-        let handed = format!(r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}"}}"#, hex(&chain), whole(&enc), whole(&sig));
+        let master = keys::Master::derive(&[1; 32], &chain, account, 0).unwrap();
+        let handed = format!(r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#, hex(&chain), whole(&enc), whole(&sig), hex(master.bytes()));
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
         let secrets = vec![enc.key.to_vec(), enc.chain_code.to_vec(), sig.key.to_vec(), sig.chain_code.to_vec(), keys::app_private(&enc, app).unwrap().to_vec(), keys::app_private(&sig, app).unwrap().to_vec()];
         (handed, secrets, enc)
     }
 
     /// THE EXPORT RULE (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3): no operation of the terminal's
-    /// vault process answers a root's private key or an app's (a child's) private key. Today
-    /// the process holds the two roots; when it is handed the master, the first-contact secret and every
-    /// child private key join `root_secrets` and this test must still pass.
+    /// vault process answers a root's private key, the app-keys master, an app's extension, an app's or a
+    /// child's private key, or the first-contact private key. The process holds the two roots AND THE
+    /// MASTER here, and every operation it has is asked, with every kind of key an app can name.
     #[test]
     fn no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key() {
         use super::{Ask, Module, Server};
@@ -724,14 +735,34 @@ mod tests {
         use psibase_vault::roots::{Item, Use};
         let dir = std::env::temp_dir().join(format!("clpsi-vault-export-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("keys")).unwrap();
-        let (handed, secrets, enc) = root_secrets();
+        let (handed, mut secrets, enc) = root_secrets();
         let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        // What the master makes, none of which is ever answered: itself, the app's extension, its plain and
+        // extended private keys, a child's private key, the first-contact private key and the app's child of it.
+        let master = keys::Master::derive(&[1; 32], &[0xc4; 32], psibase::AccountNumber::from_exact("alice").unwrap().value, 0).unwrap();
+        let (extension, first) = (master.extension(app).unwrap(), master.first_contact().unwrap());
+        let extended = extension.extended("room").unwrap();
+        let of_the_master = vec![
+            master.bytes().to_vec(),
+            extension.bytes().to_vec(),
+            extension.plain("enc").unwrap().to_vec(),
+            extended.key.to_vec(),
+            keys::child_private(&extended, 5).unwrap().to_vec(),
+            first.key.to_vec(),
+            keys::child_private(&first, app).unwrap().to_vec(),
+        ];
+        // (Of the roots: their private keys and the app's two. A chain code is half of a PUBLIC root.)
+        let roots_own = [0usize, 2, 4, 5].map(|n| secrets[n].clone());
+        secrets = roots_own.into_iter().chain(of_the_master).collect();
+        let with_key = |kind: u8, label: &str, child: u64, value: &[u8]| psio::to_pssz(&Use { app, items: vec![Item { value: value.to_vec(), context: b"note/1".to_vec() }], kind, label: label.into(), child, ..Use::default() });
+        let public = |kind: u8, label: &str| psio::to_pssz(&Use { app, kind, label: label.into(), ..Use::default() });
+        use psibase_vault::roots::key;
         let named = |op: &str| Ask { op: op.to_string(), name: "alice".to_string(), ..Ask::default() };
         let scope = keys::Scope { chain_id: [0xc4; 32], account: psibase::AccountNumber::from_exact("alice").unwrap().value, app };
         let sealed = keys::seal_to(&keys::app_public(&enc.public().unwrap(), app).unwrap(), &scope, b"note/1", b"hello", &[5; 32]).unwrap();
         let (eph, _) = keys::split_sealed(&sealed).unwrap();
-        let decap = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }] });
-        let sign = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: vec![7; 32], context: b"signed-text/1".to_vec() }] });
+        let decap = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], ..Use::default() });
+        let sign = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: vec![7; 32], context: b"signed-text/1".to_vec() }], ..Use::default() });
 
         let mut server = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
         // EVERY operation the process has (`handle`), with the roots held; `export` gives the account's
@@ -743,6 +774,12 @@ mod tests {
             named("names"),
             Ask { bytes: decap, ..named("app_decap") },
             Ask { bytes: sign, ..named("app_sign") },
+            // (Each kind of key an app can name, from the master: a box's secret, or a public key.)
+            Ask { bytes: with_key(key::PLAIN, "enc", 0, &eph), ..named("app_decap") },
+            Ask { bytes: with_key(key::CHILD, "room", 5, &eph), ..named("app_decap") },
+            Ask { bytes: with_key(key::FIRST_CONTACT, "", 0, &eph), ..named("app_decap") },
+            Ask { bytes: public(key::PLAIN, "enc"), ..named("app_pub") },
+            Ask { bytes: public(key::EXTENDED, "room"), ..named("app_pub") },
             Ask { passphrase: "correct horse".into(), ..named("opens") },
             Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") },
             Ask { passphrase: "another".into(), ..named("unlock") },
@@ -759,11 +796,15 @@ mod tests {
             let mut said = answer.bytes.clone();
             said.extend_from_slice(answer.text.as_bytes());
             said.extend(answer.names.iter().flat_map(|name| name.bytes()));
-            // (A chain code is half of a PUBLIC root, which `hold_roots` answers: the private keys are what is never said.)
-            for secret in [&secrets[0], &secrets[2], &secrets[4], &secrets[5]] {
+            for secret in &secrets {
                 let hex = secret.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                assert!(!has(&said, secret) && !has(&said, hex.as_bytes()) && !has(&said, hex.to_uppercase().as_bytes()), "{op} answers a private key of the roots");
+                assert!(!has(&said, secret) && !has(&said, hex.as_bytes()) && !has(&said, hex.to_uppercase().as_bytes()), "{op} answers a private key of the roots or of the master");
             }
+        }
+        assert_eq!(secrets.len(), 11);
+        // A key of the master's is refused where it would sign, and where what is asked is not a key boxes are sealed to.
+        for (op, bytes) in [("app_sign", with_key(key::PLAIN, "enc", 0, &[7; 32])), ("app_decap", with_key(key::EXTENDED, "room", 0, &eph)), ("app_pub", with_key(key::PLAIN, "enc", 0, &eph)), ("app_pub", public(key::FIRST_CONTACT, ""))] {
+            assert!(server.handle(Ask { bytes, ..named(op) }).is_err(), "{op}");
         }
         // And there is no operation named for giving one out.
         for none in ["export_roots", "roots", "master", "export_master", "extension", "app_private", "child_private", "first_contact", "first_contact_private", "app_secret"] {
@@ -809,7 +850,7 @@ mod tests {
         let scope = keys::Scope { chain_id: [0xc4; 32], account: psibase::AccountNumber::from_exact("alice").unwrap().value, app };
         let sealed = keys::seal_to(&keys::app_public(&enc.public().unwrap(), app).unwrap(), &scope, b"note/1", b"hello", &[5; 32]).unwrap();
         let (eph, _) = keys::split_sealed(&sealed).unwrap();
-        let asked = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }] });
+        let asked = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], ..Use::default() });
 
         // The sign-in through the browser, as `signin.rs` does it: the key under its passphrase, then the roots.
         let mut server = Server { home: Home(dir.clone()), module: Module::Native(Box::default()) };
@@ -825,7 +866,7 @@ mod tests {
         // that are no name's (a name reads back as another number, or as none).
         for app in [0u64, u64::MAX, u64::MAX - 0xff, 1 << 63] {
             assert!(!super::is_account(app), "{app}");
-            let bytes = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }] });
+            let bytes = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }], ..Use::default() });
             for op in ["app_decap", "app_sign"] {
                 let refused = server.handle(Ask { bytes: bytes.clone(), ..named(op) }).err().map(|error| format!("{error:#}")).unwrap();
                 assert!(refused.starts_with(fault::BAD) && refused.contains("not an account"), "{op} {app}: {refused}");
