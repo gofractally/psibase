@@ -996,6 +996,45 @@ uploads it; the proof's fixture is made exactly that way.
   follows one level down; ASK H4). v1 limit, chosen and a setting of the
   service: 4 hours or 4 GB a video, whichever is first.
 
+### 7.3 A video already prepared (BUILT: the plugin's `upload_*`, the page's Publish screen)
+
+Until a cutter is approved (7.1, Q2), the page publishes a video that is
+ALREADY PREPARED: its files are its blocks (a packed manifest, an init,
+the segments; `fixture/blocks-pssz` is one), each at most 1,040,000
+bytes. No library was fetched for this. The page reads no file's inside:
+it hands each to the plugin.
+
+- `my_hosts()`: the account's own hosts with their domains (the
+  registry's `hosts_of("")`, then each host's row). No host is contacted.
+- `upload_block(host, bytes)`: stores one block at `host`, which must be
+  on the account's own list; a host that is not is asked nothing. The
+  node at the domain must say it is that host. A block that opens as a
+  manifest is noticed. At most 4,096 blocks an upload.
+- `upload_adopt(host, read)`: ONE ROOT ORDER adopts the one manifest
+  stored and exactly the blocks it names (every one must have been
+  stored in this upload; what it does not name is left to the host's
+  window), counts them onto what the account's root already said, and
+  says who may read them: `2` anyone signed in (a share in the order),
+  `3` nobody else yet (no share: a block with none is its owner's
+  alone). `1` (anyone, the owner paying for strangers) is refused here
+  until its bound exists. The root is the newest video's manifest; the
+  earlier videos stay adopted. Answers what the record needs (manifest,
+  length, size, bytes).
+- `upload_cancel(host)`: forgets the draft; the host frees what no root
+  names after its window.
+- then `publish`: the one transaction.
+
+BYTES CROSS FROM THE PAGE TO THE PLUGIN AS A BYTE LIST: the calls'
+parameters are `Vec<u8>`, never a `String` of hex. (MY READING of the
+ruling, said because it could be read more strictly: common-lib's JSON
+form of a byte list is hex text, and the page writes that form with
+`toHex`, as the Files page and this page's settings file do. If the
+ruling means the page must hand over a `Uint8Array`, that is a change in
+common-lib's packing, not here.)
+
+WHAT THIS IS NOT YET: 7.2's root orders as the upload goes (a video of
+more than 4,096 blocks), resume, a thumbnail, a list of readers.
+
 ## 8. Asks of other builders (nothing here edits their areas)
 
 HOST (x-files):
@@ -1208,3 +1247,47 @@ WHAT IT DOES NOT SHOW: the supervisor, vault and plugin in a browser
 (above); a guest; a paid or listed read level on the page; two machines
 or networks; more than two viewers; Safari, Firefox, a phone; seeking;
 the setting turned off during play; upload.
+
+### 10.1 A host is contacted only after Home's yes (BUILT: `ui/src/app.mjs`, `real.mjs`)
+
+A plugin's request to a host goes through the supervisor (`host::outside`),
+which makes it only for a host on the person's list there; a line gets on
+that list only by the person's "Allow" to Home's own question, in Home's
+bar. So before the page starts a player (which is what contacts the
+host), and before it shows Publish:
+
+1. `where_kept(video)` (the record and the registry; no host contacted)
+   says the host's domain;
+2. `dock.hosts.allow(domain, { ask: false })` says what the dock allows
+   now; nothing is shown;
+3. where that is no, NO PLAYER IS STARTED. A card says where the video
+   is kept and that nothing has been asked of that host, with one button.
+   Home is asked (`{ ask: true }`) only inside the person's press on it;
+   Home then asks in its own bar. After the yes the page draws again and
+   plays. After a no it says so. (Home tells the page only yes or no, so
+   the page says Home's rules instead of a reason.)
+
+Standing alone (not in the dock) there is nobody to ask: the player is
+tried and the plugin's own refusal is what the person reads.
+
+### 10.2 WATCHING A VIDEO KEPT AT A HOST THAT IS NOT ON YOUR OWN LIST IS NOT POSSIBLE TODAY
+
+OPEN, THE OWNER'S DECISION. Home puts its question only for a host the
+account itself lists as its own (the registry's `hosts_of`); for any
+other registered host it answers no and draws nothing. So a viewer can
+watch only videos kept at a host that is also one of the viewer's own.
+A channel's video at a host the viewer never chose cannot be played by
+that viewer under the dock, whatever its read level.
+
+This was deliberate in Home, and changing it has two consequences that
+are the owner's to weigh:
+
+- THE VIEWER'S ADDRESS AND ACCOUNT GO TO A HOST THEY DID NOT CHOOSE (a
+  session is opened there in the account's name, from the viewer's
+  network address);
+- A SIGNED-IN READER PAYS THAT HOST for what it reads, so the viewer
+  needs a balance (or credit) at a host they have no dealings with.
+
+Nothing here changes Home or the supervisor. The walk under the dock
+(10.3) therefore shows a viewer and a channel WHO SHARE A HOST.
+

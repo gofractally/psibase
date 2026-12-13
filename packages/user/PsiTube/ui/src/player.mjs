@@ -74,7 +74,18 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
         tell({ played: host.size + shared, peers: shared });
     };
     // THE ONE FUNCTION THAT REACHES THE HOST FOR A BLOCK: the plugin's `block`, checked here again.
-    const block = checkedBlocks(async (cid) => fromHex(await plugin.call("block", { video: id, cid: toHex(cid) })));
+    const checked = checkedBlocks(async (cid) => fromHex(await plugin.call("block", { video: id, cid: toHex(cid) })));
+    // WHY THE LAST BLOCK DID NOT COME is kept for the person: the player's own word for it ("fragLoadError") says nothing
+    // of what the host or the plugin said (no room at the host, not allowed, not the block asked for).
+    let why = "";
+    const block = async (cid) => {
+        try {
+            return await checked(cid);
+        } catch (error) {
+            why = String(error?.message ?? error);
+            throw error;
+        }
+    };
 
     const start = async () => {
         const playing = await plugin.call("play", { video: id, origin: win.location.origin });
@@ -148,7 +159,7 @@ export const player = (plugin, { win = window, seen = () => {} } = {}) => (recor
             const outside = outsideAddresses(hls.p2pEngine.getConfig(), [win.location.origin, tracker]);
             if (outside.length) throw new Error(`the sharing configuration names ${outside.join(", ")}`);
         }
-        hls.on(Hls.Events.ERROR, (_, data) => data.fatal && tell({ fault: `${data.type}: ${data.details}` }));
+        hls.on(Hls.Events.ERROR, (_, data) => data.fatal && tell({ fault: why ? `${why} (${data.details})` : `${data.type}: ${data.details}` }));
         hls.loadSource(playlist);
         hls.attachMedia(video);
     };

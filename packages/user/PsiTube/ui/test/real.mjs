@@ -71,7 +71,8 @@ for (const name of fs.readdirSync(blocks)) {
 }
 if (!manifest) throw new Error("no manifest among the blocks");
 const named = new Map(manifest.named.map((cid) => [hex(cidFromText(cid)), cid]));
-const record = { id: 7, owner: "bob", title: "Harbour at first light", manifest: hex(cidFromText(manifestId)), thumbnail: "", description: "", hosts: ["hosta"], duration_ms: 60000, width: 640, height: 360, bytes: 7521747, read: 2, published: 2000000000 };
+// (BYTES IN A PLUGIN'S ANSWER ARE HEX IN CAPITALS, as the real library carries them: the walk under the dock found the page reading small letters only.)
+const record = { id: 7, owner: "bob", title: "Harbour at first light", manifest: hex(cidFromText(manifestId)).toUpperCase(), thumbnail: "", description: "", hosts: ["hosta"], duration_ms: 60000, width: 640, height: 360, bytes: 7521747, read: 2, published: 2000000000 };
 const total = manifest.segments.length;
 
 // ---- a pass: the host's own, for one of the chain's accounts and this video's manifest ----
@@ -167,7 +168,7 @@ const person = async (name, { lies = new Set(), firstPass = null, unchecked = fa
             asked.blocks.push(args.cid);
             const bytes = Buffer.from(fs.readFileSync(path.join(blocks, cid)));
             if (lies.has(args.cid)) bytes[bytes.length - 1] ^= 1;
-            return hex(bytes);
+            return hex(bytes).toUpperCase();
         }
         if (method === "swarm_pass") return asked.passes++ === 0 && firstPass ? firstPass : pass(name);
         if (method === "settings_read") return asked.file;

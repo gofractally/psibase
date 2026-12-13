@@ -71,6 +71,7 @@ export const SIGN_IN = "Sign in";
  */
 export const REACH = {
     kept: (domain) => `This video is kept at ${domain}.`,
+    will_keep: (domain) => `The video will be kept at ${domain}.`,
     not_yet: "PsiTube has not been allowed to contact that host for your account. Nothing has been asked of it. When you press the button, Home asks you.",
     allow: (domain) => `Allow PsiTube to contact ${domain}`,
     // (Home does not say why to the page: the page says what Home's rules are.)

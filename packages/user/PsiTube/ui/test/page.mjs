@@ -218,7 +218,7 @@ try {
     // The host may not be contacted yet: the asking button stands in Publish's place, and nothing is stored before the yes.
     await r.open("account=alice&reach=no", "#/publish");
     await r.page.waitForSelector(".card.reach");
-    check(!(await r.page.isVisible("#go")) && (await calls(r)).length === 0, "host not allowed: there is no Publish button to press, and nothing was asked");
+    check(!(await r.page.isVisible("#go")) && (await calls(r)).length === 0 && (await r.text()).includes(REACH.will_keep("files.hosta.example")), "host not allowed: there is no Publish button to press, nothing was asked, and the page says where the video would be kept");
     await r.shot("publish-reach-narrow-light");
     await r.page.click(".card.reach button");
     await r.page.waitForSelector("#go:not([hidden])");

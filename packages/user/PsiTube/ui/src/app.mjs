@@ -111,7 +111,7 @@ export const start = (root, hooks) => {
      * The card that stands where a host may not be contacted yet. THE QUESTION IS HOME'S, in its own bar, and it is
      * put only by the person's press: `askReach` is called in the button's own listener and nowhere else.
      */
-    const reachCard = (domain, then) => {
+    const reachCard = (domain, then, says = REACH.kept(domain)) => {
         const said = h("p", { class: "quiet", role: "status", hidden: true });
         const button = h("button", { class: "primary", onclick: async () => {
             button.disabled = true;
@@ -127,7 +127,7 @@ export const start = (root, hooks) => {
             said.hidden = false;
             button.disabled = false;
         } }, REACH.allow(domain));
-        return h("section", { class: "card reach" }, h("p", {}, REACH.kept(domain)), h("p", {}, REACH.not_yet), h("div", { class: "actions" }, button), said);
+        return h("section", { class: "card reach" }, h("p", {}, says), h("p", {}, REACH.not_yet), h("div", { class: "actions" }, button), said);
     };
 
     const video = async (id, mine) => {
@@ -287,7 +287,7 @@ export const start = (root, hooks) => {
             put(reach);
             const may = await hooks.mayReach(at().domain).catch(() => false);
             if (!mine() || n !== asked) return;
-            if (may === false) put(reach, reachCard(at().domain, gate));
+            if (may === false) put(reach, reachCard(at().domain, gate, REACH.will_keep(at().domain)));
             else go.hidden = false;
         };
         host.addEventListener("change", gate);
