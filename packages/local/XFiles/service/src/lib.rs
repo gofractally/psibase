@@ -856,7 +856,7 @@ pub mod service {
             block_ms: head.as_ref().map_or(0, |h| h.block_ms),
             features: {
                 use wire::feature::*;
-                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT].iter().map(|f| f.to_string()).collect();
+                let mut features: Vec<String> = [BLOCKS, ROOTS, PERMISSIONS, RANGE, ALLOWANCE, STATEMENT, ACCOUNT].iter().map(|f| f.to_string()).collect();
                 if config.as_ref().is_some_and(|c| c.relay_urls.is_some()) {
                     features.push(ICE.to_string());
                 }
@@ -963,6 +963,46 @@ pub mod service {
             grace: Some(owed(&row).grace),
             unlimited: owed(&row).unlimited.then_some(true),
             owed: Some(owed(&row).owed),
+        })
+    }
+
+    /// `GET /v1/account`: the account in every app, for a session of any
+    /// of its apps (`wire::AccountUse`).
+    fn serve_account(who: &Who, now: u64) -> Option<HttpReply> {
+        let config = config()?;
+        let mine = my_row(config.account).unwrap_or_default();
+        let apps: Vec<AccountNumber> = UsageTable::read().get_index_pk().range((who.account, AccountNumber::new(0))..).take_while(|r| r.account == who.account).take(64).map(|r| r.app).collect();
+        let apps = apps
+            .into_iter()
+            .map(|app| {
+                let row = usage(&Who { account: who.account, app }, now);
+                wire::AppUse {
+                    app: app.to_string(),
+                    bytes: row.bytes,
+                    blocks: row.blocks,
+                    period: row.period,
+                    bytes_in: row.bytes_in,
+                    bytes_out: row.bytes_out,
+                    public_out: row.public_out.unwrap_or(0),
+                    relay_bytes: row.relay_bytes.unwrap_or(0),
+                    requests: row.requests,
+                    byte_ms: row.byte_ms,
+                    charge: wire::charge(row.byte_ms, moved(&row), mine.storage_price, mine.net_price),
+                }
+            })
+            .collect();
+        let owed = owed(&usage(who, now));
+        packed(&wire::AccountUse {
+            account: who.account.to_string(),
+            apps,
+            storage_price: mine.storage_price,
+            net_price: mine.net_price,
+            quota: config.quota,
+            owed: owed.owed,
+            grace: owed.grace,
+            balance: owed.balance,
+            unlimited: owed.unlimited,
+            block: head(now).map_or(0, |h| h.block),
         })
     }
 
@@ -1465,13 +1505,14 @@ pub mod service {
             _ if path.starts_with("/read/") => return serve_read(&request, &path["/read/".len()..], now),
             _ => {}
         }
-        let known = ["/stats", "/blocks", "/root", "/permission", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/") || path.starts_with("/delete/");
+        let known = ["/stats", "/account", "/blocks", "/root", "/permission", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/") || path.starts_with("/delete/");
         if !known {
             return None;
         }
         let Some(who) = bearer(&request, now) else { return text(401, "open a session first: POST /v1/challenge, then POST /v1/session") };
         match path {
             "/stats" if request.method == "GET" => serve_stats(&who, now),
+            "/account" if request.method == "GET" => serve_account(&who, now),
             "/blocks" if request.method == "GET" => serve_blocks(&request, &who),
             "/root" => serve_root(&request, &who, now),
             "/permission" if request.method == "POST" => serve_permission(&request, &who),

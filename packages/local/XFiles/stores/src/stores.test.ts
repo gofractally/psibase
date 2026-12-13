@@ -372,4 +372,13 @@ describe("copying and moving", () => {
         expect(w.a.requests.filter((r) => r.startsWith("POST /block")).length).toBe(posts);
         expect(await w.device.stat("a.txt")).toBeNull();
     });
+
+    it("shows the account at a host in every app, whichever app asks", async () => {
+        const w = await world();
+        const use = await w.hostA.accountUse();
+        expect(use.apps.map((a) => a.app)).toEqual(["ipfs", "chat"]);
+        expect(use.apps[1].relayBytes).toBe(4096);
+        expect(BigInt(use.left)).toBe(500n + 20000n - BigInt(use.owed));
+        expect([use.balance, use.grace, use.unlimited]).toEqual(["500", "20000", false]);
+    });
 });

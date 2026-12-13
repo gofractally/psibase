@@ -40,6 +40,9 @@ pub mod feature {
     pub const ALLOWANCE: &str = "allowance";
     /// Signed statements of use, month by month.
     pub const STATEMENT: &str = "statement";
+    /// `GET /v1/account`: what the account uses at the host in every app,
+    /// answered to a session of any of its apps.
+    pub const ACCOUNT: &str = "account";
     /// STUN/TURN addresses and short-lived credentials (listed only where
     /// the node's owner configured a relay).
     pub const ICE: &str = "ice";
@@ -293,6 +296,45 @@ pub struct RootAck {
     /// The bytes of the account's blocks in this app, as the host counts.
     pub host_bytes: u64,
     pub host_signature: Vec<u8>,
+}
+
+/// One app's part of `AccountUse`: what the account keeps and has used
+/// under that app in the month `period` (year * 100 + month).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AppUse {
+    pub app: String,
+    pub bytes: u64,
+    pub blocks: u32,
+    pub period: u32,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub public_out: u64,
+    pub relay_bytes: u64,
+    pub requests: u64,
+    pub byte_ms: u128,
+    /// The month so far at the host's prices now.
+    pub charge: u64,
+}
+
+/// `GET /v1/account`: THE ACCOUNT AT THIS HOST, IN EVERY APP (at most 64),
+/// answered to a session of any one of them. Not signed: for showing (the
+/// signed word is each app's statement). It names the apps the account
+/// uses at this host and no file of any.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AccountUse {
+    pub account: String,
+    pub apps: Vec<AppUse>,
+    pub storage_price: u64,
+    pub net_price: u64,
+    /// The most the host keeps for the account in one app.
+    pub quota: u64,
+    /// As in `Stats`: what is used and not drawn for, what may be run up,
+    /// what is paid in advance, whether the administrator carries it.
+    pub owed: u64,
+    pub grace: u64,
+    pub balance: Option<u64>,
+    pub unlimited: bool,
+    pub block: u32,
 }
 
 /// `GET /stats`.

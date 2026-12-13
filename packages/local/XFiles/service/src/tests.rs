@@ -341,6 +341,12 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(stats.root.as_ref().map(|a| a.root.sequence), Some(2));
     assert!(stats.bytes_in >= (one.len() * 2 + 70_000) as u64 && stats.bytes_out == one.len() as u64 && stats.requests > 5, "{stats:?}");
     assert!(stats.period > 202000 && stats.block > 0);
+    // THE ACCOUNT IN EVERY APP, for a session of any one of its apps: the same owed, grace and balance as the stats.
+    let whole: wire::AccountUse = psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &alice).body).unwrap();
+    assert_eq!((whole.account.as_str(), whole.apps.len(), whole.apps[0].app.as_str(), whole.apps[0].bytes, whole.apps[0].blocks), ("alice", 1, APP, stats.bytes, 2));
+    assert_eq!((whole.owed, whole.grace, whole.balance, whole.storage_price), (stats.owed.unwrap(), stats.grace.unwrap(), stats.balance, 3_000));
+    assert!(whole.apps.iter().map(|a| a.charge).sum::<u64>() <= whole.owed + 1);
+    assert_eq!(ask(&chain, AT, "GET", "/account", vec![], &[0u8; 32]).status, 401);
     let his: wire::Stats = psio::from_pssz(&ask(&chain, AT, "GET", "/stats", vec![], &bob).body).unwrap();
     assert_eq!((his.bytes, his.blocks, his.root.is_none()), (one.len() as u64, 1, true));
 

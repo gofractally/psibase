@@ -83,6 +83,11 @@ export type Statement = {
 export type Ice = { urls: string[]; username: string; credential: string; expiresMs: number; refreshMs: number };
 
 /** What the host says it keeps and charges (`Stats`). Prices are the host's row on chain, in the token's smallest unit. */
+/** What one of the account's apps keeps and has used at a host in the month `period` (`AccountUse`). */
+export type AppUse = { app: string; bytes: number; blocks: number; period: number; bytesIn: number; bytesOut: number; publicOut: number; relayBytes: number; requests: number; charge: string };
+/** The account at a host in every app; amounts are digits in the token's smallest unit. `left`: balance + grace - owed. */
+export type AccountUse = { account: string; apps: AppUse[]; storagePrice: string; netPrice: string; quota: number; owed: string; grace: string; balance: string | null; unlimited: boolean; left: string };
+
 export type HostStats = {
     bytes: number;
     blocks: number;
@@ -471,6 +476,42 @@ export class HostStore implements Store {
             unlimited: s.unlimited === true,
             publicOut: num(s.public_out),
             relayBytes: num(s.relay_bytes),
+        };
+    }
+
+    /**
+     * THE ACCOUNT AT THIS HOST IN EVERY APP (`GET /v1/account`, feature "account"): what each of the account's apps
+     * keeps and has used here this month, and the account's owed, grace and balance. Answered to this app's
+     * session whichever app it is: for one page that shows all a person pays a host.
+     */
+    async accountUse(): Promise<AccountUse> {
+        const answer = await this.call("GET", "/account", undefined, true);
+        if (answer.status !== 200) throw refusal(this.domain, answer, "reading the account's numbers");
+        const s = JSON.parse(text(answer.body)) as Record<string, unknown>;
+        const digits = (v: unknown) => String(v ?? "0");
+        const balance = s.balance === null || s.balance === undefined ? null : digits(s.balance);
+        return {
+            account: digits(s.account),
+            apps: (Array.isArray(s.apps) ? (s.apps as Record<string, unknown>[]) : []).map((a) => ({
+                app: digits(a.app),
+                bytes: num(a.bytes),
+                blocks: num(a.blocks),
+                period: num(a.period),
+                bytesIn: num(a.bytes_in),
+                bytesOut: num(a.bytes_out),
+                publicOut: num(a.public_out),
+                relayBytes: num(a.relay_bytes),
+                requests: num(a.requests),
+                charge: digits(a.charge),
+            })),
+            storagePrice: digits(s.storage_price),
+            netPrice: digits(s.net_price),
+            quota: num(s.quota),
+            owed: digits(s.owed),
+            grace: digits(s.grace),
+            balance,
+            unlimited: s.unlimited === true,
+            left: String(max0(BigInt(balance ?? "0") + BigInt(digits(s.grace)) - BigInt(digits(s.owed)))),
         };
     }
 

@@ -66,7 +66,7 @@ preflight) before each.
 Three rules keep v1 itself open:
 
 1. **`/v1/whoami` lists `features`** (`xfiles_wire::feature`): `blocks`,
-   `roots`, `permissions`, `range`, `allowance`, `statement`, and `ice`
+   `roots`, `permissions`, `range`, `allowance`, `statement`, `account`, and `ice`
    where the owner configured a relay. A client uses a door only if its word is
    listed. New doors come with new words; a word is never reused. Reserved
    and not served: `receipts`, `mirror`, `host-keys`, `charge`, `ticket`,
@@ -160,6 +160,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
+| `GET /account` | → `AccountUse { account, apps: [AppUse { app, bytes, blocks, period, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }], storage_price, net_price, quota, owed, grace, balance, unlimited, block }`: THE ACCOUNT AT THIS HOST IN EVERY APP (at most 64), answered to a session of ANY of the account's apps (feature `account`), so that one page shows all an account uses here. It names the apps the account uses at this host and their totals, and no file of any: an app the person opened a session with learns that much about the others. Not signed. |
 | `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance, owed }`. What is left before reads stop is `balance + grace - owed` (`owed`: all the account has used at the host, in every app and month, that the host has not drawn for). Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
 
 ### Large files: in pieces, resumed, and read in part

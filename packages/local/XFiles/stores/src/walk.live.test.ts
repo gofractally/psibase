@@ -195,6 +195,11 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect(hostA.account).toBe(whoami.account);
                 const statsA = await hostA.hostStats();
                 say.push(`${ROOT} says: ${statsA.bytes} bytes in ${statsA.blocks} blocks, quota ${statsA.quota}, storage price ${statsA.storagePrice}`);
+                // The account in every app, asked with this app's session: here the one app, and the same figures.
+                const useA = await hostA.accountUse();
+                expect(useA.apps.map((a) => [a.app, a.bytes, a.blocks])).toEqual([["ipfs", statsA.bytes, statsA.blocks]]);
+                expect([useA.owed, useA.grace, useA.balance]).toEqual([statsA.owed, statsA.grace, statsA.balance]);
+                expect((await seam.send(ROOT, { method: "GET", path: "/whoami", json: true })).status).toBe(200);
                 // The file's sealed parts, the small file's one part, and ONE tree: the tree before it is gone.
                 expect(statsA.blocks).toBe(parts + 1 + 1);
 
