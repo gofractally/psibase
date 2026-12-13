@@ -40,6 +40,10 @@ mod service {
     #[action]
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        serve_pql(&request, &Query)
+        // The pages are the folder `site` of this account's files. An
+        // account's picture (`/avatar/<account>`) is a row of `sites`,
+        // which is asked where this has no answer: the site, which answers
+        // "not found" for every path it does not have, is not asked for one.
+        serve_pql(&request, &Query).or_else(|| if request.path().starts_with("/avatar/") { None } else { serve_site(&request, "site") })
     }
 }
