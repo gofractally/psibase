@@ -1263,6 +1263,270 @@ NOT COVERED: blocks of a root the account no longer has a manifest for
 unless the app is opened; the Files page could offer "remove everything
 of <app> at <host>" as the person's own act. Not designed here.
 
+## The live set: the host frees by itself (PROPOSED; design only, nothing built; it would REPLACE the sweep)
+
+THE OWNER'S QUESTION: "why doesn't the host do proper reference counting
+on each block and auto free when ref goes to 0?" As built it cannot: what
+a root names is sealed, so the host counts only pins per account, and a
+pin goes only by a signed drop that a device may never send. THE ANSWER
+PROPOSED HERE: the account TELLS the host what each root move names and
+no longer names, in the root move itself. The host then knows, for each
+(account, app), which of its blocks are LIVE, without reading anything
+sealed, and frees the rest by itself. The client's sweep, the drop order
+and their doors go; nothing of them is kept beside this.
+
+**What the host keeps.** Each pin (account, app, block) is in one of two
+states:
+
+- STORED: the bytes arrived (`POST /block`), no root move has named the
+  block yet. It has a time after which the host frees it (`free_at_ms`:
+  its storing plus the host's window, 24 hours unless the operator set
+  another; the window is in `/whoami`, and the answer to a store says
+  the block's `free_at_ms`).
+- LIVE: a root move adopted it. It stays until a root move releases it.
+
+and for each (account, app), beside the root: the number of LIVE blocks
+and a 32-byte SET VALUE, the XOR of `sha256(block id)` over the LIVE
+blocks (order does not matter; adding or removing one block is one XOR).
+
+**One signed order.** `POST /root` takes
+`RootOrder { root: Root, adopt: [ids], release: [ids], signature }`. The
+signature is the account's key in the app over ALL of it. `Root` is as
+today (sequence = the one held plus one) with two members added: `blocks`
+(how many blocks the new root names) and `set` (the set value of what it
+names, which the client keeps as it goes: the old value XOR each adopted
+and each released id's hash). The host, in ONE transaction of its
+node-local database, all or nothing:
+
+1. `sequence` is not the next: 409, as today. Nothing is applied.
+2. every id in `adopt` is a STORED block of this (account, app); else 422
+   `not-stored`, with the ids that are not (at most 64), so the client
+   stores those again and signs again. Nothing is applied.
+3. every id in `release` is a LIVE block of this (account, app), and no
+   id is in both lists or twice; else 422 `not-live`. Nothing is applied.
+4. after the change the host's count equals `root.blocks`, its set value
+   equals `root.set`, and the root's own block is LIVE (or the root is
+   empty and nothing is live); else 422 `mismatch`. Nothing is applied.
+5. the adopted become LIVE, the released pins go (with their read level
+   and readers' list), the root moves. The answer is the `RootAck`, which
+   now carries, under the host's signature, `blocks` and `set` as the
+   host has them: THE HOST'S SIGNED WORD ON EXACTLY WHICH SET IT HOLDS
+   for that root.
+
+AT MOST 2,048 ids in an order, `adopt` and `release` together (74 KB;
+2,048 row changes in the one transaction). A file is at most 1,025
+blocks, so any one file and the tree's block fit one order. NO
+CONTINUATION ORDERS: a change larger than that is SEVERAL ROOT MOVES,
+EACH WHOLE IN ITSELF. Uploading a folder moves the root once for each
+batch of files that fits, and each tree on the way names exactly the
+files adopted so far; deleting a large folder moves it once for each
+batch released. A device that stops in the middle leaves a folder partly
+uploaded or partly deleted, which the person sees and which is true, and
+no block that nothing names. (Continuation orders "at the same sequence"
+would need blocks adopted and not yet named, or released and still
+named, for a while: the state this design exists to end.)
+
+**What goes, and when.**
+
+- (a) BETWEEN ROOT MOVE AND DROP THERE IS NOTHING, because there is no
+  drop. A released block's pin goes in the transaction that moves the
+  root. A device that dies after its order was taken leaves nothing; one
+  that dies before leaves STORED blocks, which (b) takes.
+- (b) A STORED BLOCK NOBODY ADOPTED BY ITS TIME IS FREED BY THE HOST.
+  Storing the same block again before then sets its time anew (a slow
+  upload of a large file stores its first blocks again only if it takes
+  longer than the window; storing costs the account `bytes_in`, so
+  holding blocks unnamed this way is paid for and gains nothing). HOW
+  THE HOST DOES IT: this service has no timer; like its sessions and
+  nonces it clears, at each request, a bounded number of the rows whose
+  time has passed, from an index by time over ALL accounts. The account
+  STOPS BEING CHARGED AT `free_at_ms`, not when the row happens to be
+  cleared: the usage row is brought up to that time, not to the time of
+  the request that found it. (If the node gives a local service a timer,
+  the same pass runs on it; nothing else changes.)
+- (c) A PIN THAT GOES TAKES THE BLOCK'S COUNT DOWN, AND AT ZERO THE FILE
+  IS REMOVED AT ONCE, by the rule that stands ("A block's file and its
+  pins": mark, remove the file, remove the row). The count is of pins,
+  STORED or LIVE, of every account and app, plus outbox holds.
+
+**What the host learns that it does not learn today.** Nothing of a new
+kind. Today it sees every store, every drop with its ids, and every root
+move, each with its time and its session (so each device's stores are
+already told apart). What becomes EXACT where it was inferred from
+timing: which stored blocks one root move took up, and which blocks that
+move superseded. For a log it already sees "one block replaced by a
+slightly larger one at each append"; now it is told so in the order.
+Today's library holds a log's superseded blocks back until sixteen wait,
+which blurs that a little; here every release rides its own move, since
+a release held back in a device's memory is the leak again. The host
+also learns nothing new from `blocks` and `set`: both are functions of
+ids it holds. Padding and batching stay the app's.
+
+**Two devices, and merges.** `adopt` and `release` are relative to the
+root the device looked at (sequence N), computed as NAMED(new) less
+NAMED(N) and the reverse. Two devices that both sign N+1: one is taken;
+the other gets 409 and NOTHING of its order is applied, so its blocks
+are still STORED. It reads the new root, merges, computes its lists
+against N+1 and signs N+2: what it still wants it adopts, what the merge
+made needless it leaves to (b). If the winner released a block the loser
+also stored (the same content), the loser's adopt is answered
+`not-stored` with that id and it stores it again. An order whose answer
+was lost: sent again it is 409; the device reads the root, finds its own
+signature there, and is done.
+
+**A lying or buggy client.** Releases a block its root still names: its
+own reads of that block fail (and its readers'); it harmed itself, as a
+client that signs a root for a tree it never stored does today. Adopts a
+block it never stored, or one only ANOTHER account stored: refused,
+`not-stored`, in the same words either way, so the refusal tells nothing
+about other accounts. Says a wrong count or set: refused, `mismatch`.
+So the host's LIVE set cannot drift away from what the roots say without
+an order being refused at once; what a client cannot be kept from is
+signing a tree that does not match the ids it adopted, which only it can
+see and only it suffers.
+
+**Logs.** An append stores the open segment's new block and the new
+manifest and signs: adopt both, release the open segment's block before
+and the manifest before. Sealing the open segment as a tail changes no
+block: the next append adopts a new open block and releases only the
+old manifest. A merge adopts the closed segment and the manifest and
+releases the sixteen tails and the manifest before, in one order. "A
+merge that stops": before the order, one STORED block, which the next
+try adopts (the same id) or (b) frees; after it, nothing is left. The
+room of a superseded block comes back at that append, not sixteen later.
+An append is one request fewer than today's worst case (no drop) and
+about 150 bytes larger. The device's memory against going back is as it
+is.
+
+**Shared blocks and read levels.** Two accounts that keep the same
+unsealed block each have their own pin, state and list; one's release
+does not touch the other's, and the file goes when the last pin does.
+Releasing a block takes its read level and readers' list with it: that
+is the owner deleting what it shared, said by its own signed order.
+`POST /permission` is taken only for LIVE blocks (422 `not-live`): a
+block somebody may read is one a root names. (Today a block with a read
+level other than "the owner alone" is left by the sweep whether a root
+names it or not; that case ends. See the questions.)
+
+**Outbox holds** (designed, not built): a hold is its own count on the
+block, beside pins. A block that is held and not LIVE is not freed by
+(b); when its hold ends and no pin is left, it goes by (c). The live set
+and the holds do not read each other.
+
+**The chain's Files** has no host and no root at a host: nothing of this
+applies there, and what the chain pays a deleter stays the chain's. The
+Files page's idle sweep was only ever for hosts and goes.
+
+**Blocks that are there at the change.** There is no production host.
+The scratch nodes are made anew with the new rows; NO MIGRATION CODE and
+no reading of rows without a state.
+
+**What is removed** (not kept beside the new path):
+
+- the host: `POST /drop`, `SignedDrop`/`Drop`/`Dropped`, `DropSeen`; the
+  `held` and sweep-only members of `GET /blocks`;
+- `wire::sweep` (`candidates`, `due`); the library's `Store::sweep`,
+  `Logs::sweep`, `Files::sweep`, the logs' list of blocks waiting to be
+  dropped and its "sixteen" rule;
+- the plugin interface: `sweep_host`, `kept_blocks`, `drop_body`, and
+  `my_host_domains` (its one use is the sweep; it comes back with the
+  page's host locations if those need it);
+- the Files page: `lib/sweep.ts`, `hooks/use-sweep.ts`, the device's
+  `files.swept.<account>` note; `stores/src/sweep-due.ts`;
+- the test-only TypeScript client's sweep and drop. (That client signs
+  root moves too, so it must either be moved to the new order or go; see
+  the questions.)
+
+**What is added:** `RootOrder` and the two members of `Root` and of
+`RootAck`; the pin's state and `free_at_ms`; the count and set value for
+each (account, app); the refusals `not-stored`, `not-live`, `mismatch`;
+the window in `/whoami` and the operator's setting for it. The library:
+`Store::move_root(root, adopt, release)` and one function that gives the
+two lists and the new set value from two named sets; `Files` and `Logs`
+call it wherever they move a root today. `GET /blocks` stays, answering
+each block's state and `free_at_ms`: an upload cut off reads it to send
+only what is missing, and it is what a repair reads (below).
+
+**Does the sweep have to stay for some case? No. One repair stays, and
+it is not a sweep.** A client whose own idea of the named set is wrong
+(a bug, a device restored from an old backup of its tables) has its
+order refused `mismatch`. It then reads the host's list once and signs
+the order computed against THE HOST'S LIVE SET in place of its
+remembered one: adopt = NAMED(new) less LIVE, release = LIVE less
+NAMED(new). That is the same order through the same door, with no timer,
+no 24-hour rule and no schedule, run only after a refusal. Not covered
+by it, as today: an app the account stopped using, whose live set stays
+and is charged until the person empties it (a root move to the empty
+root that releases everything, by batches; the Files page could offer
+it; not designed here).
+
+**The tests that would prove (a), (b), (c), live, without waiting a
+day.** The service reads the wall clock, and a chain test cannot move
+it; so (b) is proven with the window SET SHORT, not with a moved clock:
+the operator's setting (over the node's socket, as `/config` is) takes
+any window, the test node sets two seconds, and `/whoami` says so.
+
+- (a) live: an append and a merge on a real node; after each order
+  `GET /blocks` lists exactly the new root's blocks, all LIVE, and the
+  superseded ids are answered 404, with no second request made. A lost
+  race (two sessions, same N+1): the loser's blocks are all still
+  STORED and the root and the live set are the winner's. A played kill
+  after the order: a second device finds nothing to clear.
+- (b) live: store three blocks, adopt one, wait past the window, make
+  any request: the two are gone from the list and from `/stats`, and
+  the statement's `byte_ms` for them ends at their `free_at_ms` (two
+  requests at different later times give the same figure). Stored again
+  before the time: kept, with a later time.
+- (c) live: two accounts store the same unsealed block and adopt it; one
+  releases: the other still reads it; the other releases: the read door
+  answers 404 at the next request and the operator's count of files is
+  one less.
+- chain tests (`psitest`): every refusal applies nothing (409, each 422,
+  with the rows compared before and after); 2,048 ids taken and 2,049
+  refused; the set value after any order of adopts and releases equals
+  the XOR recomputed from the list; a permission for a STORED block is
+  refused.
+- library tests against the played host: the lists from two named sets;
+  the repair after a `mismatch`; a folder larger than one order goes in
+  whole moves.
+
+**Questions and holes, for a ruling before any code:**
+
+1. THE WINDOW AS A SETTING. A host could set it so short that a slow
+   upload loses blocks. It is published and a block's own time is in the
+   store's answer, so a client knows; should the library refuse to
+   begin a large upload at a host whose window is under some floor (an
+   hour?), or is the published figure enough?
+2. STORING AGAIN RESETS THE TIME (today's rule is the opposite, for the
+   sweep's sake). It lets an account keep unnamed blocks as long as it
+   keeps sending them, at its own cost. Accepted here; say if not.
+3. A READ LEVEL ONLY FOR LIVE BLOCKS. Does any app today share a block
+   that no root names (an attachment published by its id alone)? If so
+   it must name it in its manifest, or that block needs a hold of its
+   own like the outbox's.
+4. THE SET VALUE IS AN XOR OF HASHES: it is not safe against somebody
+   CHOOSING ids to collide, and need not be: the only party that could
+   is the account, against itself. If the host's signed `set` is later
+   to be evidence for a third party, it wants a stronger set hash; not
+   needed for freeing.
+5. NO TIMER: a host that gets no request clears nothing meanwhile. The
+   charge is right regardless (it ends at `free_at_ms`); the disk is
+   freed at the next request from anybody. Whether a node-local service
+   can be run on a timer is the node side's to say.
+6. `Root` AND `RootAck` CHANGE, so the wire version moves and "What v1
+   records so that receipts need no migration" is rewritten: the scratch
+   hosts are re-made, and nothing signed before is carried over.
+7. THE TEST-ONLY TYPESCRIPT CLIENT signs root moves and would have to
+   learn the order, for tests only. The cheaper end is to cover its
+   seven live cases in the Rust walks first and remove it with this
+   change.
+8. MORE ROOT MOVES FOR LARGE CHANGES: a folder of ten thousand small
+   files is five or more moves where today it is one move and some
+   drops; each is a signature by the app's key (no prompt) and a request.
+9. CHAT AND MAIL use `Logs`: its calls stay as they are but for `sweep`,
+   which they have not begun to call; their builders need only be told
+   not to.
+
 ## Inbox and outbox (DESIGN ONLY; nothing of it is built; for review before any code)
 
 THE OWNER'S DESIGN, in his words: "chain mail would work best if the
