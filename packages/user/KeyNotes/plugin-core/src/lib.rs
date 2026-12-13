@@ -5,13 +5,19 @@
 //! It shows the whole of what an app does with key roots
 //! (`packages/user/KeyRoots/client-plugin/api/src/lib.rs`):
 //!
-//! - `seal_for(to, text)`: reads `to`'s roots from the directory, derives
-//!   `to`'s key IN THIS APP and seals to it. `to` need never have opened
-//!   the app. An account with no roots is ANSWERED AS THAT (`state`), and
-//!   nothing is sealed to anything else.
+//! - `mine()`: has the user's key in this app published
+//!   (`host::app_publish`: it rides the user's next transaction from this
+//!   app's page; nothing is sent for it) and says what the host answered.
+//! - `seal_for(to, text)`: asks the directory's plugin what to seal to for
+//!   `to` IN THIS APP (`key_of`): the app's published key where `to` has
+//!   one, else the app's child of `to`'s first-contact key, so `to` need
+//!   never have opened the app. An account with no published key, or one
+//!   whose key CHANGED, is ANSWERED AS THAT (`state`), and nothing is
+//!   sealed to anything else.
 //! - `inbox()` / `open_given(sealed)`: asks the host for each box's secret
-//!   (`host::app_decap`: the vault uses the user's key in this app; the
-//!   plugin never has it) and opens the box.
+//!   under BOTH of the user's keys a box may have been sealed to (the
+//!   app's own, and the first-contact child: `host::app_decap`; the plugin
+//!   never has a key) and opens the box with the one that opens it.
 //! - `sign(text)` / `verify(account, text, signature)`: the user's
 //!   signature in this app, and anybody's check of one.
 //!
@@ -58,11 +64,13 @@ macro_rules! api {
         use $crate::rt::interface;
         use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
-        /// What became of sealing: `state` is the directory's (1: sealed; 2: the account has published no roots; 3: no such account).
+        /// What became of sealing: `state` is the directory's `key_state` (1: sealed; 2: the account has published no key; 3: no such account; 4: its key changed, and nothing is sealed until the user has reviewed it in their account's panel).
         #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
         pub struct Sealed {
             pub state: u8,
             pub sealed: Vec<u8>,
+            /// Which key it was sealed to (`key_kind`): 0 the first-contact child, 1 the app's published key.
+            pub kind: u8,
         }
 
         /// One note of the inbox: opened (`text`), or why not (`problem`).
@@ -76,7 +84,7 @@ macro_rules! api {
             pub problem: String,
         }
 
-        /// The user's own keys in this app as the directory gives them (`state` as above; empty keys unless 1).
+        /// The user's own keys in this app (`state`: 1 the vault said the key, 2 it did not; `enc` and `sig`: from the account's roots, where it has them).
         #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
         pub struct Mine {
             pub app: String,
@@ -85,6 +93,10 @@ macro_rules! api {
             pub sig: Vec<u8>,
             /// Whether this app keeps notes on the chain (`send`, `inbox`), or only seals and opens what it is given.
             pub keeps: bool,
+            /// The user's key in this app as their vault says it (33 bytes; empty: the vault did not say).
+            pub key: Vec<u8>,
+            /// What the host answered to `app_publish` (`host::published`: 0 published, 1 pending, 2 another passkey's, 3 the other kind, 4 no vault, 5 removed by the user); 255: the host has no such call.
+            pub published: u8,
         }
 
         interface! {
@@ -147,32 +159,39 @@ macro_rules! plugin {
             if text.len() > $crate::MAX_TEXT {
                 return Err(Error::new("a note is at most 1024 bytes"));
             }
-            // THE RECIPIENT'S KEY IN THIS APP, from its published roots. No roots: said, and NOTHING is sealed.
-            let keys = match entry(to).await?.keys(&host::service(), &chain()?) {
-                Ok(keys) => keys,
-                Err(no) => return Ok(Sealed { state: state_of(&no)?, sealed: Vec::new() }),
-            };
+            // WHAT TO SEAL TO for the recipient in this app: the directory's one answer. No key, or a key that
+            // changed: said, and NOTHING is sealed.
+            let key = roots::api::Proxy(Remote::new(roots::SERVICE)).key_of(to.to_string(), host::service()).await?;
+            if key.state != roots::key_state::KEY {
+                return Ok(Sealed { state: key.state, ..Sealed::default() });
+            }
             let ephemeral = $crate::random().ok_or_else(|| Error::new("the host gave no randomness"))?;
-            let sealed = keys.seal(NOTE, text.as_bytes(), &ephemeral).map_err(|no| Error::new(format!("{no}")))?;
-            Ok(Sealed { state: state::ROOTS, sealed })
+            let sealed = key.seal(&chain()?, NOTE, text.as_bytes(), &ephemeral).map_err(|no| Error::new(format!("{no}")))?;
+            Ok(Sealed { state: roots::key_state::KEY, sealed, kind: key.kind })
         }
 
         /// Opens what can be opened of `sealed`, in ONE call of the vault. Each: the text, or why not.
         async fn open(sealed: &[Vec<u8>]) -> Result<Vec<core::result::Result<String, String>>> {
-            let mine = match own().await? {
-                Ok(mine) => mine,
-                Err(no) => return Err(Error::new(format!("your account: {no}"))),
-            };
+            if host::user().is_empty() {
+                return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+            }
             // (What is not a box is left out of the call: a vault refuses a whole call for one bad one-time key.)
             let parts: Vec<_> = sealed.iter().map(|s| keys::split_sealed(s).ok()).collect();
             let items: Vec<DecapItem> = parts.iter().flatten().map(|(eph, _)| DecapItem { eph: eph.to_vec(), context: NOTE.to_vec() }).collect();
-            let mut secrets = if items.is_empty() { Vec::new() } else { host::app_decap(host::AppKey::root(), mine.enc.to_vec(), items).await? }.into_iter();
+            // A BOX WAS SEALED TO ONE OF TWO KEYS OF THE USER'S: the app's own (where it was published when the
+            // sender looked) or the app's child of the first-contact key (where it was not yet). The vault gives
+            // the secret of each box under both; the one that opens it is the one it was sealed to.
+            let (mut own, mut first) = if items.is_empty() {
+                (Vec::new().into_iter(), Vec::new().into_iter())
+            } else {
+                (host::app_decap(host::AppKey::plain("enc"), Vec::new(), items.clone()).await?.into_iter(), host::app_decap(host::AppKey::first_contact(), Vec::new(), items).await?.into_iter())
+            };
             Ok(parts
                 .iter()
                 .map(|part| {
                     let Some((_, boxed)) = part else { return Err("not a sealed note".to_string()) };
-                    let secret = secrets.next().ok_or("the vault answered too few")?;
-                    let text = roots::open_box(&secret, NOTE, boxed).ok_or("not sealed to your key in this app")?;
+                    let (a, b) = (own.next().ok_or("the vault answered too few")?, first.next().ok_or("the vault answered too few")?);
+                    let text = roots::open_box(&a, NOTE, boxed).or_else(|| roots::open_box(&b, NOTE, boxed)).ok_or("not sealed to a key of yours in this app")?;
                     String::from_utf8(text).map_err(|_| "not text".to_string())
                 })
                 .collect())
@@ -185,10 +204,17 @@ macro_rules! plugin {
 
             async fn mine(&self) -> Result<Mine> {
                 let app = host::service();
-                Ok(match own().await? {
-                    Ok(keys) => Mine { app, state: state::ROOTS, enc: keys.enc.to_vec(), sig: keys.sig.to_vec(), keeps: $keeps },
-                    Err(no) => Mine { app, state: state_of(&no)?, keeps: $keeps, ..Mine::default() },
-                })
+                // THE USER'S KEY IN THIS APP IS TO BE PUBLISHED: asked each time the app starts. Nothing is sent
+                // for it; it goes with the user's next transaction from this app's page.
+                let published = host::app_publish(host::publish_kind::PLAIN).await.unwrap_or(255);
+                let key = host::app_pub("enc").await.unwrap_or_default();
+                // (The roots, where the account still has them: only `sign` and `verify` use them.)
+                let (enc, sig) = match own().await {
+                    Ok(Ok(keys)) => (keys.enc.to_vec(), keys.sig.to_vec()),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                // `state`: 1 where the vault said the user's key in this app; 2 where it did not.
+                Ok(Mine { app, state: if key.is_empty() { state::NO_ROOTS } else { state::ROOTS }, enc, sig, keeps: $keeps, key, published })
             }
 
             async fn seal_for(&self, to: String, text: String) -> Result<Sealed> {
@@ -200,7 +226,7 @@ macro_rules! plugin {
                     return Err(Error::new("this app keeps no notes: seal_for and open_given only"));
                 }
                 let sealed = seal(&to, &text).await?;
-                if sealed.state == state::ROOTS {
+                if sealed.state == roots::key_state::KEY {
                     let to = roots::number_of(&to).ok_or_else(|| Error::new("not an account's name"))?;
                     let mut transaction = host::transaction();
                     transaction.add("post", psio::to_pssz(&(to, sealed.sealed.clone())));

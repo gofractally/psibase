@@ -279,7 +279,7 @@ mod tests {
     }
 
     fn mine(state: u8, keeps: bool) -> Mine {
-        Mine { app: "notes-x".into(), state, enc: vec![2; 33], sig: vec![3; 33], keeps }
+        Mine { app: "notes-x".into(), state, enc: vec![2; 33], sig: vec![3; 33], keeps, key: vec![4; 33], published: 1 }
     }
 
     #[test]
