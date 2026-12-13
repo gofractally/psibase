@@ -2087,6 +2087,137 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
         200
     );
     assert_eq!(stats(&alice).bytes, 15_800);
+    // ---- MANY PRIVATE HOLDERS DO NOT HIDE A PUBLIC ONE (S4). One account keeps the block, live and its own
+    // alone, in 64 apps; the pins sort before the owner's, who lets anybody read it. A 65th app of the first
+    // account pins it by id all the same: the look is for a pin that lets the asker read, not at the first 64.
+    assert_eq!(
+        ask(
+            &chain,
+            "x-files.\0",
+            "POST",
+            "/config",
+            br#"{"account":"hosta","quota":1073741824}"#.to_vec(),
+            &[]
+        )
+        .status,
+        200
+    );
+    let (owner, crowd) = if ALICE.value > BOB.value {
+        (ALICE, BOB)
+    } else {
+        (BOB, ALICE)
+    };
+    let popular = vec![0x50u8; 3_000];
+    let in_app = |app: &str, nonce: u8| -> Vec<u8> {
+        let answer = challenge(&chain, &key, nonce);
+        let session = wire::Session {
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            account: crowd.to_string(),
+            app: app.into(),
+            expires_ms: now_ms(&chain) + 30 * 60 * 1000,
+            host_nonce: answer.signed.host_nonce.clone(),
+        };
+        let signature = vault.sign(
+            crowd,
+            app,
+            wire::context::SESSION,
+            &wire::session_digest(&session),
+        );
+        let reply = ask(
+            &chain,
+            AT,
+            "POST",
+            "/session",
+            psio::to_pssz(&wire::SessionRequest { session, signature }),
+            &[],
+        );
+        assert_eq!(reply.status, 200, "{}", says(&reply));
+        psio::from_pssz::<wire::SessionAnswer>(&reply.body)
+            .unwrap()
+            .token
+    };
+    // The first root of the crowd's account in `app`: the one block, adopted (sent, or pinned by its id).
+    let first_root = |app: &str, session: &[u8]| {
+        let ids = vec![raw(&popular)];
+        let root = wire::Root {
+            account: crowd.to_string(),
+            app: app.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            root: ids[0].clone(),
+            sequence: 1,
+            bytes: 0,
+            files: 1,
+            time_ms: now_ms(&chain),
+            previous: vec![0; 32],
+            blocks: 1,
+            set: wire::live::set_of(&ids).unwrap().to_vec(),
+            delta: wire::live::delta_digest(&ids, &[]).to_vec(),
+        };
+        let signature = vault.sign(crowd, app, wire::context::ROOT, &wire::root_digest(&root));
+        ask(
+            &chain,
+            AT,
+            "POST",
+            "/root",
+            psio::to_pssz(&wire::RootOrder {
+                root,
+                adopt: ids,
+                release: vec![],
+                signature,
+            }),
+            session,
+        )
+    };
+    for n in 0..64u8 {
+        let app = format!(
+            "crowd{}{}",
+            (b'a' + n / 26) as char,
+            (b'a' + n % 26) as char
+        );
+        let session = in_app(&app, 100 + n);
+        assert_eq!(
+            ask(
+                &chain,
+                AT,
+                "POST",
+                &format!("/block/{}", cid(&popular)),
+                popular.clone(),
+                &session
+            )
+            .status,
+            201
+        );
+        assert_eq!(first_root(&app, &session).status, 200);
+    }
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&popular)),
+            popular.clone(),
+            session_of(owner)
+        )
+        .status,
+        201
+    );
+    let owners: Vec<&[u8]> = if owner == ALICE {
+        vec![&tree, &open_one, &private, &his, &popular]
+    } else {
+        vec![&his, &open_one, &private, &popular]
+    };
+    assert_eq!(update(owner, &owners, &[&popular], &[]).status, 200);
+    let late = in_app("crowdzz", 200);
+    assert_eq!(
+        state(&first_root("crowdzz", &late)).1,
+        wire::state::NOT_STORED,
+        "64 holders and none lets it be read"
+    );
+    assert_eq!(permit(owner, &[&popular], PUBLIC, &[]), 200);
+    let pinned = first_root("crowdzz", &late);
+    assert_eq!(pinned.status, 200, "{}", says(&pinned));
     Ok(())
 }
 
