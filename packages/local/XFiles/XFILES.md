@@ -681,7 +681,8 @@ until something drops them. NOTHING DOES TODAY: what waits to be dropped
 is in the device's memory only. (The same holds for the open segment's
 superseded copies of a device that goes away.) A sweep of an app's unnamed
 blocks at open (`GET /blocks` against what the manifest names) would end
-it and is not built.
+it and is not built: it is designed in "The sweep of blocks no root
+names", below.
 
 *Why not append at an offset.* The cheaper design for the person is a host
 door that takes "the root before, and these bytes added to this block":
@@ -1020,6 +1021,86 @@ supervisor and plugin twice (each crossing may copy 1 MiB), and so what
 speed an upload reaches against the 40 to 50 MiB/s the TypeScript store
 measures on one machine. If that is poor the cure is the supervisor
 handing the plugin a part by reference, not a larger part.
+
+## The sweep of blocks no root names (DESIGN ONLY; not built; to be built after the Inbox review)
+
+THE GAP IT CLOSES. A device stores blocks, moves the root, and then
+signs the order to drop what the move superseded. What waits to be
+dropped is in that device's memory only. A device that goes away between
+the root move and the drop (a closed tab, a crash, a lost phone) leaves
+blocks at the host that no root names: the old open segment's copies,
+the tails a merge replaced, the manifest before. They cost the account
+room for ever and nothing removes them.
+
+WHO MAY SWEEP: THE ACCOUNT, IN THE APP, AND NOBODY ELSE. A sweep is the
+client's work ending in the account's ordinary signed drop. THE HOST
+NEVER SWEEPS AND CANNOT: what a root names is sealed, and "the host
+never works out what is unnamed now" stays true. Any device of the
+account may do it; it needs nothing of the device that left.
+
+HOW BLOCKS NAMED BY NO ROOT ARE FOUND (by the library, the same in Rust
+and TypeScript):
+
+1. Read the root and the manifest; note the root's sequence.
+2. NAMED = the root's own block, every block the manifest names (for
+   logs: `logs::named`, every device's closed segments, tails and open
+   segment; for files: every file's top block and its parts, through
+   every folder), and whatever the app's one extra entry names (a
+   snapshot).
+3. KEPT = the account's blocks in the app as the host lists them
+   (`GET /v1/blocks`, by pages).
+4. CANDIDATES = KEPT less NAMED, less three things:
+   - BLOCKS STORED A SHORT WHILE AGO. A writer stores a block FIRST and
+     moves the root to name it AFTER; between the two the block is
+     unnamed and must not be taken from under it. The drop's own rule
+     (taken only while the root is still the one looked at) does not
+     cover this: the root has not moved yet. So a candidate must have
+     been stored MORE THAN 24 HOURS ago. This needs one thing new at
+     the host: the pin's row keeps WHEN IT WAS STORED (`stored_ms`, set
+     when the account's pin is made, not changed by storing the same
+     block again), and the list answers it. A writer that stored a block
+     and has not named it within 24 hours has given up; its next try
+     stores it again;
+   - BLOCKS AN OUTBOX PERMISSION HOLDS ("Inbox and outbox", 2): an
+     outbox item is held by its permission and named by no root on
+     purpose. The list says so for each block (`held`), and the sweep
+     leaves them; they go by their own rules;
+   - BLOCKS WITH A READ LEVEL OTHER THAN "the owner alone" (the list
+     answers `read`): somebody was let read them, so they are not
+     leftovers of a root move. The app decides about those, not a sweep.
+5. Sign ONE drop for the candidates (at most `LIST_PAGE` an order) at
+   the sequence of step 1. The host takes it only while that is still
+   the root and only if it is later than the last drop taken; 409:
+   start again from step 1.
+
+WHEN: at open and when idle, never on the send path; at most once a day
+for an app at a host (the library keeps when it last swept in the
+device's own tables); and at once where `room()` says the account is
+near full. One request a page of 1,000 blocks, one signature when there
+is something to drop, none when there is not.
+
+WHAT IT COSTS AND WHO IS CREDITED. The list is the account's own read.
+At a host nothing is paid out for deleting: keeping is charged by the
+month, and from the moment the drop is taken THE ACCOUNT WHOSE SIGNED
+ORDER DELETED THEM (the deleter, who is here also the one who was
+paying) stops being charged for those bytes. The host takes nothing for
+it. (The standing rule's credit to the deleter with a share to everyone
+is the chain's, where storage is bought; it has no counterpart at a
+host, and this text does not invent one.)
+
+WHAT IT MUST NOT DO, and the tests that say so when it is built: drop a
+block stored under 24 hours ago (a writer between store and root move
+keeps its block); drop a block an outbox permission holds; drop anything
+after the root moved (409, nothing dropped); drop a block another
+device's log names (two devices, one sweeping while the other appends);
+and it must drop the leftovers of a merge cut after its root move, which
+is the case it exists for (`client/tests/tails.rs` already makes that
+cut).
+
+NOT COVERED: blocks of a root the account no longer has a manifest for
+(an app it stopped using). Nothing names them and nothing sweeps them
+unless the app is opened; the Files page could offer "remove everything
+of <app> at <host>" as the person's own act. Not designed here.
 
 ## Inbox and outbox (DESIGN ONLY; nothing of it is built; for review before any code)
 
