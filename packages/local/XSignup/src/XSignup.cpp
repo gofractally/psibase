@@ -336,6 +336,135 @@ namespace
              });
    }
 
+   // ------------------------------------------- where the visitor was going
+
+   // The most a destination may be, in bytes of its text.
+   constexpr std::size_t maxNext = 512;
+
+   bool wellFormedUtf8(std::string_view text)
+   {
+      for (std::size_t i = 0; i < text.size();)
+      {
+         unsigned char c    = text[i];
+         std::size_t   more = 0;
+         std::uint32_t code = 0;
+         std::uint32_t least = 0;
+         if (c < 0x80)
+         {
+            ++i;
+            continue;
+         }
+         else if ((c & 0xe0) == 0xc0)
+            more = 1, code = c & 0x1f, least = 0x80;
+         else if ((c & 0xf0) == 0xe0)
+            more = 2, code = c & 0x0f, least = 0x800;
+         else if ((c & 0xf8) == 0xf0)
+            more = 3, code = c & 0x07, least = 0x10000;
+         else
+            return false;
+         if (text.size() - i <= more)
+            return false;
+         for (std::size_t k = 1; k <= more; ++k)
+         {
+            unsigned char next = text[i + k];
+            if ((next & 0xc0) != 0x80)
+               return false;
+            code = code << 6 | (next & 0x3f);
+         }
+         if (code < least || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+            return false;
+         i += more + 1;
+      }
+      return true;
+   }
+
+   // WHERE THE VISITOR WAS GOING has ONE shape: an app's account name, `/`,
+   // and a page in that app. `next` is the text itself (percent decoded
+   // once, by whoever read it out of an address). Anything else is no
+   // destination: this service carries it to Home, which opens it, and what
+   // it carries must not be able to name anything but a page of an app.
+   //
+   //   the app     an account's name as the chain writes one, in lower case:
+   //               letters, digits and hyphens, a letter first. So there is
+   //               no scheme (`:` before the first `/`), host, port or
+   //               userinfo in front
+   //   the page    no `//`, no `\`, no `@`, no `#`, no control character
+   //               (C0, DEL, C1); and no `..` segment in its path, written
+   //               out or as `%2e` (an address made of the text would have
+   //               the browser walk up)
+   //
+   // It is asked when the text is taken (`/begin`) and again when it is
+   // given out (`/arrival`): what is stored is not believed for being stored.
+   bool validNext(std::string_view next)
+   {
+      if (next.empty() || next.size() > maxNext || !wellFormedUtf8(next))
+         return false;
+      auto slash = next.find('/');
+      if (slash == std::string_view::npos || slash == 0)
+         return false;
+      auto app = next.substr(0, slash);
+      if (app[0] < 'a' || app[0] > 'z' || !std::ranges::all_of(app, [](unsigned char c) {
+             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+          }))
+         return false;
+      AccountNumber name{app};
+      if (name == AccountNumber{} || name.str() != app)
+         return false;
+      auto page = next.substr(slash);
+      for (std::size_t i = 0; i < page.size(); ++i)
+      {
+         unsigned char c = page[i];
+         if (c < 0x20 || c == 0x7f || c == '\\' || c == '@' || c == '#')
+            return false;
+         if (c == 0xc2 && i + 1 < page.size() && static_cast<unsigned char>(page[i + 1]) < 0xa0)
+            return false;
+      }
+      if (page.find("//") != std::string_view::npos)
+         return false;
+      auto path = page.substr(1, page.find('?') == std::string_view::npos ? std::string_view::npos
+                                                                         : page.find('?') - 1);
+      while (true)
+      {
+         auto        end = path.find('/');
+         auto        segment = path.substr(0, end);
+         std::string plain;
+         for (std::size_t i = 0; i < segment.size(); ++i)
+            if (segment[i] == '%' && i + 2 < segment.size() && segment[i + 1] == '2' &&
+                (segment[i + 2] == 'e' || segment[i + 2] == 'E'))
+            {
+               plain += '.';
+               i += 2;
+            }
+            else
+               plain += segment[i];
+         if (plain == "..")
+            return false;
+         if (end == std::string_view::npos)
+            break;
+         path.remove_prefix(end + 1);
+      }
+      return true;
+   }
+
+   // A destination as ONE value of a query: every byte but letters, digits,
+   // `-._~` and `/` percent encoded, so that reading the value out of the
+   // address once gives the text back, byte for byte.
+   std::string encodeNext(std::string_view next)
+   {
+      std::string out;
+      for (unsigned char c : next)
+         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+             std::string_view{"-._~/"}.find(c) != std::string_view::npos)
+            out += static_cast<char>(c);
+         else
+         {
+            out += '%';
+            out += "0123456789ABCDEF"[c >> 4];
+            out += "0123456789ABCDEF"[c & 15];
+         }
+      return out;
+   }
+
    // -------------------------------------------------------------- links
 
    // The auth-sig record of `account`, if it is an auth-sig account. Asked
@@ -1129,13 +1258,17 @@ namespace
    // already complete (the development provider, which has none). Without
    // it the ticket is `started`: it is verified when the browser comes back
    // from the provider (ticketVerified).
-   IssuedTicket issueTicket(const std::optional<SignupLink>& link, std::string id = newTicketId())
+   // `next`: where the visitor was going, already found to have the shape.
+   IssuedTicket issueTicket(const std::optional<SignupLink>& link,
+                            std::string                      next,
+                            std::string                      id = newTicketId())
    {
       auto         now    = wallNow();
       auto         secret = newTicketId();
       SignupTicket ticket{.ticket  = std::move(id),
                           .expires = now + ticketTtl,
-                          .browser = sha256Hex(secret)};
+                          .browser = sha256Hex(secret),
+                          .next    = std::move(next)};
       if (link)
       {
          ticket.provider = link->provider;
@@ -1893,10 +2026,11 @@ namespace
          auto invites = XSignup{}.open<SignupInviteTable>();
          if (replaced)
             invites.erase(*replaced);
-         invites.put(SignupInvite{.id   = id,
-                                  .fuel = terms->fuel,
-                                  .gift = terms->gift,
-                                  .look = look});
+         invites.put(SignupInvite{.id     = id,
+                                  .fuel   = terms->fuel,
+                                  .gift   = terms->gift,
+                                  .look   = look,
+                                  .ticket = row.ticket});
       }
       if (!refused.empty())
          return refuse(refused, refused == "not-confirmed"
@@ -2244,7 +2378,9 @@ namespace
    struct BeginRequest
    {
       std::string provider;
-      PSIO_REFLECT(BeginRequest, attr(provider, utf8))
+      // Where the visitor was going: see validNext
+      std::optional<std::string> next;
+      PSIO_REFLECT(BeginRequest, attr(provider, utf8), next)
    };
 
    struct BeginReply
@@ -2268,6 +2404,12 @@ namespace
       auto config = readConfig();
       if (!chainIsBooted() || !config.open)
          return ownError(HttpStatus::forbidden, closedText);
+      // WHERE THE VISITOR WAS GOING is taken here, at the start, and nowhere
+      // later. One that has not the shape is dropped, and nothing is said:
+      // the sign-up is not the worse for a link somebody wrote badly.
+      std::string next;
+      if (body.next && validNext(*body.next))
+         next = std::move(*body.next);
 
       if (body.provider == devProvider)
       {
@@ -2278,7 +2420,7 @@ namespace
          auto id   = newTicketId();
          auto link = linkTicket(devProvider, id, "developer");
          check(link.has_value(), "a new ticket has no account");
-         auto issued = issueTicket(link, id);
+         auto issued = issueTicket(link, std::move(next), id);
          auto reply  = ownJson(BeginReply{issued.row.ticket, std::nullopt});
          reply.headers.push_back(ticketCookie(issued.row, issued.secret));
          return reply;
@@ -2287,7 +2429,7 @@ namespace
       auto provider = findProvider(config, body.provider);
       if (!provider)
          return ownError(HttpStatus::notFound, "Unknown sign-in provider.");
-      auto  issued = issueTicket(std::nullopt);
+      auto  issued = issueTicket(std::nullopt, std::move(next));
       auto& ticket = issued.row;
       // The provider's answer is taken only from the browser that began
       // here: it is given a secret in a cookie, and the round trip keeps
@@ -2474,6 +2616,68 @@ namespace
       // For the time the ticket has left: none, for one that has expired.
       page->headers.push_back(ticketCookie(*row, row->expires <= wallNow() ? "" : *secret));
       return page;
+   }
+
+   struct ArrivalQuery
+   {
+      std::string invite;
+      PSIO_REFLECT(ArrivalQuery, attr(invite, utf8))
+   };
+
+   struct ArrivalReply
+   {
+      std::optional<std::string> next;
+      PSIO_REFLECT(ArrivalReply, attr(next, utf8))
+   };
+
+   // GET /arrival?invite=<address>: what this service adds to the arrival
+   // of the account an invite makes, for the invite's own page, which
+   // writes the arrival's address.
+   //
+   // NOTHING IN AN INVITE'S LINK DECIDES IT. The destination is what the
+   // sign-up that made the invite was begun with: it is kept here, with the
+   // ticket, found by the invite's id (SignupInvite::ticket), and told to
+   // the browser that shows that ticket's cookie and to no other. An invite
+   // somebody else made, or made by a sign-up in another browser, has none
+   // here whatever its link says. The text is checked again as it leaves,
+   // and encoded as the one query value it is written as.
+   HttpReply serveArrival(const HttpRequest& req)
+   {
+      auto origin = originOf(req, Invite::service);
+      if (!origin)
+         return ownError(HttpStatus::forbidden, "Only the invite's own page asks this.");
+      if (req.method != "GET")
+         return HttpReply::methodNotAllowed(req);
+      ArrivalReply told;
+      auto         address = req.query<ArrivalQuery>().invite;
+      std::uint64_t id     = 0;
+      bool          shaped = !address.empty() && address.size() <= 7;
+      for (unsigned char c : address)
+         if (c >= '0' && c <= '9')
+            id = id * 36 + (c - '0');
+         else if (c >= 'a' && c <= 'z')
+            id = id * 36 + (c - 'a' + 10);
+         else
+            shaped = false;
+      if (shaped && id != 0 && id <= 0xffffffffu)
+      {
+         std::optional<SignupInvite> made;
+         PSIBASE_SUBJECTIVE_TX
+         {
+            made = XSignup{}.open<SignupInviteTable>().get(static_cast<std::uint32_t>(id));
+         }
+         std::optional<SignupTicket> row;
+         if (made && validTicketId(made->ticket))
+            row = readTicket(made->ticket);
+         if (row && row->invite == static_cast<std::uint32_t>(id) && row->expires > wallNow() &&
+             holderSecret(req, *row) && validNext(row->next))
+            told.next = encodeNext(row->next);
+      }
+      auto reply = ownJson(told);
+      reply.headers.push_back({"Access-Control-Allow-Origin", *origin});
+      reply.headers.push_back({"Access-Control-Allow-Credentials", "true"});
+      reply.headers.push_back({"Vary", "Origin"});
+      return reply;
    }
 
    Offered offeredNow(const SignupConfig& config)
@@ -2960,6 +3164,8 @@ auto XSignup::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
       return serveTicketInfo(request);
    if (request.method != "OPTIONS" && target == "/invite")
       return serveInvite(request, *socket);
+   if (request.method != "OPTIONS" && target == "/arrival")
+      return serveArrival(request);
    if (request.method == "OPTIONS")
       return HttpReply{.headers = cors(request)};
 

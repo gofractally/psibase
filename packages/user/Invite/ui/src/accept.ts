@@ -21,10 +21,14 @@
 //     for it) is signed by the vault with the account's own key and sent
 //     from here. Then the vault's window goes on to Home as the account.
 //
-// Every request is to this page's own host. Nothing here is markup made
+// Every request is to this page's own host, but one: the node's sign-up
+// service is asked what the arrival carries for an invite IT made (where
+// the person was going before they signed up: arrival.ts). Nothing of
+// that is read from this page's own address. Nothing here is markup made
 // of the record: every word of it is set as text.
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
+import { arrivalPath, askNext } from "./arrival";
 import { NOT_IN_TIME, type Node, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
@@ -149,6 +153,9 @@ const OVER: { [state: string]: [string, string] } = {
     cancelled: ["invited you", "This invitation was cancelled. Ask for a new one."],
 };
 
+/** Where the person was going, as the sign-up service gave it for this invite; nothing until it has answered, or if it gave none. */
+let next: string | undefined;
+
 const start = async () => {
     if (record.state === "unknown" || !record.state) return over("No such invitation", "This link does not lead to an invitation. Check that you have all of it.");
     if (record.state !== "open") return over(...OVER[record.state] ?? ["invited you", "This invitation cannot be used."]);
@@ -161,6 +168,8 @@ const start = async () => {
 
     head(`has invited you to ${record.network}`);
     main.append(rows());
+    // (Asked while the person chooses a name; the page does not wait for it.)
+    void askNext(hostOf("x-signup"), record.id).then((told) => (next = told));
 
     const form = el("form");
     form.noValidate = true;
@@ -254,7 +263,7 @@ const start = async () => {
             do: "invite",
             account: name,
             app: "home",
-            path: `/?${new URLSearchParams({ welcome: record.inviter, invite: record.id })}`,
+            path: arrivalPath(record.inviter, record.id, next),
             return: `${location.origin}${location.pathname}`,
         })}`;
         const opened = window.open(vault, "_blank");
@@ -389,7 +398,7 @@ const arrived = (name: string, there: boolean) => {
     line.append("Welcome, ", el("b", `@${name}`));
     main.append(line, el("p", there ? `Your account is made. ${record.network} is open in the other window; this one can be closed.` : "Your account is made. Sign in with the passkey you just made.", "lede"));
     const home = el("a", `Go to ${record.network}`, "button primary");
-    home.href = `${hostOf("home")}/?${new URLSearchParams({ welcome: record.inviter, invite: record.id })}`;
+    home.href = `${hostOf("home")}${arrivalPath(record.inviter, record.id, next)}`;
     main.append(home);
 };
 
