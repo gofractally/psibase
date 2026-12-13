@@ -26,25 +26,60 @@ const exe =
 export const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
 export const T = 60000;
 
+/**
+ * What a page of a visitor is given: this suite's ears on it, and the device's passkeys (a virtual passkey device is
+ * one page's). `from`: another page's passkey device, whose passkeys this one is to have too.
+ */
+const equip = async (p, page, from) => {
+    page.on("console", (m) => p.log.push(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
+    page.on("pageerror", (e) => p.log.push(`[pageerror] ${e.message.slice(0, 300)}`));
+    page.on("response", (r) => {
+        if (r.status() >= 400) p.log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`);
+    });
+    page.on("requestfailed", (r) => p.log.push(`[failed] ${r.url().slice(0, 160)} ${r.failure()?.errorText}`));
+    page.on("framenavigated", (f) => p.navigations.push({ top: f === page.mainFrame(), depth: depthOf(f), url: f.url() }));
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
+    });
+    if (from)
+        for (const credential of (await from.cdp.send("WebAuthn.getCredentials", { authenticatorId: from.authenticatorId })).credentials)
+            await cdp.send("WebAuthn.addCredential", { authenticatorId, credential });
+    return { cdp, authenticatorId };
+};
+
+/**
+ * THE PAGE A VISITOR IS ON, under one name for the whole walk. A sign-up moves the visitor to another window (the
+ * vault's, which ends in Home: every new account enters by an invite, gofractally/psibase#2532), and a walk holds
+ * `page` from before that. So `p.page` is a stand-in that passes everything on to the window the visitor is on now;
+ * `carryOn` moves it. (A listener a walk put on the page itself with `page.on` stays with the window it was put on.)
+ */
+const MOVE = Symbol("the visitor goes on in another window");
+const NOW = Symbol("the window the visitor is on");
+const following = (first) => {
+    let now = first;
+    return new Proxy(
+        {},
+        {
+            get: (_, key) => {
+                if (key === MOVE) return (to) => void (now = to);
+                if (key === NOW) return now;
+                const value = now[key];
+                return typeof value === "function" ? value.bind(now) : value;
+            },
+        },
+    );
+};
+
 /** One visitor: a browser profile, one page, the passkeys of one device, and everything the page and its frames said. */
 export const person = async (viewport = { width: 1280, height: 900 }) => {
     const context = await browser.newContext({ viewport });
-    const page = await context.newPage();
-    const log = [];
-    const navigations = [];
-    page.on("console", (m) => log.push(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
-    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-    page.on("response", (r) => {
-        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`);
-    });
-    page.on("requestfailed", (r) => log.push(`[failed] ${r.url().slice(0, 160)} ${r.failure()?.errorText}`));
-    page.on("framenavigated", (f) => navigations.push({ top: f === page.mainFrame(), depth: depthOf(f), url: f.url() }));
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
-    });
-    return { context, page, log, navigations };
+    const first = await context.newPage();
+    const p = { context, log: [], navigations: [] };
+    Object.assign(p, await equip(p, first));
+    p.page = following(first);
+    return p;
 };
 const depthOf = (f) => {
     let d = 0;
@@ -89,13 +124,19 @@ const hostOf = (page) => new URL(page.url()).host;
 /**
  * Whatever the sign-in pages and the development provider show is answered until `until()` holds: a new name is
  * signed up; "Continue as <name>" is pressed where the network asks which account an app is opened as.
+ *
+ * A SIGN-UP: the sign-up service makes an invite, and the name is chosen on the invite's own page. Its button opens
+ * the vault's window for the passkey, and the visitor goes on in THAT window: it ends in Home, signed in, at
+ * /?welcome=<inviter>&invite=<id>. `p.page` follows them there (see `following`), the invite's page is closed, and
+ * where they arrived is kept as `p.arrived`. `to`: where the visitor then goes, as the account they now are.
  */
-export const carryOn = async (p, name, until, ms = 90000) => {
+export const carryOn = async (p, name, until, ms = 90000, to) => {
     const { page } = p;
     const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
     const end = Date.now() + ms;
     const did = [];
-    let started = false, approved = false, created = false, how = false, named = false, kept = false, continued = 0, switched = 0;
+    let started = false, approved = false, created = false, how = false, named = false, kept = false, landed = false, continued = 0, switched = 0;
+    let invitePage;
     while (!(await until().catch(() => false))) {
         if (Date.now() > end) throw new Error(`the round did not end (did: ${did.join(", ") || "nothing"})`);
         const signup = hostOf(page).startsWith("x-signup.");
@@ -126,12 +167,29 @@ export const carryOn = async (p, name, until, ms = 90000) => {
         } else if (!how && signup && (await visible("#providers button"))) {
             await page.click("#providers button >> nth=0");
             how = true;
-        } else if (!named && signup && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
+        } else if (!named && hostOf(page).startsWith("invite.") && (await visible("form #name:not([disabled])"))) {
+            // The invite's own page: the name, and the button that opens the vault's window for the passkey.
+            await page.fill("#name", name);
+            await page.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+            const context = page.context();
+            const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), page.click('form button[type="submit"]')]);
+            invitePage = page[NOW] ?? page;
+            const had = p.cdp ? { cdp: p.cdp, authenticatorId: p.authenticatorId } : undefined;
+            Object.assign(p, await equip({ log: p.log ?? [], navigations: p.navigations ?? [] }, vault, had));
+            // (A walk that gave a bare page and no visitor: the visitor's page is the window from here on.)
+            if (page[MOVE]) page[MOVE](vault);
+            else p.page = vault;
             named = true;
             did.push(`made the account ${name}`);
+        } else if (named && !landed && hostOf(p.page) === `home.${root}` && !new URL(p.page.url()).pathname.startsWith("/common/enter")) {
+            // The sign-up landed in Home. The invite's page, which says the account is made, is closed.
+            landed = true;
+            p.arrived = p.page.url();
+            await invitePage?.close().catch(() => {});
+            if (to) await p.page.goto(to);
+        } else if (named && hostOf(p.page).startsWith("vault.") && (await p.page.locator("#act:not([hidden])").isVisible().catch(() => false))) {
+            // (A passkey asked for before this window had the device, or without a press: the page offers the press.)
+            await p.page.click("#act").catch(() => {});
         } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
             await page.click("#fb-kept");
             kept = true;
@@ -147,7 +205,9 @@ export const signUpAtWww = async (p, name) => {
     await page.goto(`${WWW}/`);
     await page.locator("[data-sign-in]").first().click();
     await page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
-    await carryOn(p, name, async () => hostOf(page) === `www.${root}`);
+    // (The sign-up ends in Home; the visitor then goes back to the landing page, as the account they now are.)
+    p.arrived = undefined;
+    await carryOn(p, name, async () => p.arrived !== undefined && hostOf(page) === `www.${root}`, 90000, `${WWW}/`);
     await page.waitForFunction(() => document.documentElement.dataset.view === "home", null, { timeout: T });
     await page.waitForSelector(`#account-button[data-user="${name}"]`, { timeout: T });
 };

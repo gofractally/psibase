@@ -194,6 +194,14 @@ namespace psibase
       uint32_t eventsRegion(std::uint32_t region, std::uint32_t len);
       uint32_t eventsWait(std::uint32_t region, std::uint32_t len, std::uint32_t consumed);
 
+      // The node's vault (doc/consensus/host-api.md, section 17): a
+      // node-local service hands the node a packed vault request
+      // (psibase/vault.hpp); the packed reply is the call's result
+      // (getResult) and its size is returned. It fails only for a caller
+      // that may not ask at all. This node has no vault yet, and every
+      // reply says so.
+      uint32_t vault(std::uint32_t request, std::uint32_t len);
+
       // The file's bytes, by the destination rule; -1 if it cannot be read
       std::int64_t readFile(std::uint32_t path,
                             std::uint32_t pathLen,

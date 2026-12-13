@@ -29,6 +29,16 @@ pub fn asked_of_the_vault(call: &AppKeyCall) -> Result<Use, String> {
             format!("`{}` is not an app's account", call.app),
         ));
     }
+    // WHAT THIS TERMINAL'S VAULT CAN USE TODAY: the key under the account's key root, and no other. It is handed
+    // the two roots at a sign-in through the browser; the app's own keys (a label's plain key, a child of its
+    // extended key, first contact) and its public keys come when it is handed the master instead
+    // (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3). Refused in words, never answered with another key.
+    if call.public || call.key != psibase_client_plugin::host::AppKey::root() {
+        return Err(failure(
+            kind::HOST,
+            "this terminal's vault cannot use that key of the app yet: use the app in the browser",
+        ));
+    }
     Ok(Use {
         app,
         expected: call.expected.clone(),
@@ -164,7 +174,7 @@ mod tests {
             to: "host".into(),
             method: "app_decap".into(),
             request: 1,
-            body: psio::to_pssz(&(expected, items)),
+            body: psio::to_pssz(&(psibase_client_plugin::host::AppKey::root(), expected, items)),
             ..Envelope::default()
         }
     }
@@ -335,6 +345,8 @@ mod tests {
             user: "alice".into(),
             app: "notes-x".into(),
             sign: false,
+            public: false,
+            key: psibase_client_plugin::host::AppKey::root(),
             expected: vec![],
             items: vec![(key.to_vec(), b"note/1".to_vec())],
         };
@@ -346,6 +358,28 @@ mod tests {
             vec![vec![7; 31]],
         ] {
             assert!(answer(&call, said).unwrap_err().starts_with("host: "));
+        }
+        // The app's own keys and its public keys: this terminal's vault has only the roots' key, and says so.
+        use psibase_client_plugin::host::AppKey;
+        assert!(asked_of_the_vault(&call).is_ok());
+        for other in [
+            AppKeyCall {
+                key: AppKey::plain("enc"),
+                ..call.clone()
+            },
+            AppKeyCall {
+                key: AppKey::first_contact(),
+                ..call.clone()
+            },
+            AppKeyCall {
+                public: true,
+                key: AppKey::plain("enc"),
+                ..call.clone()
+            },
+        ] {
+            assert!(asked_of_the_vault(&other)
+                .unwrap_err()
+                .starts_with("host: this terminal's vault cannot use that key"));
         }
         assert!(answer(
             &AppKeyCall {

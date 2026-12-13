@@ -71,7 +71,8 @@
    X(fileRead)                          \
    X(socketSubscribe)                   \
    X(eventsRegion)                      \
-   X(eventsWait)
+   X(eventsWait)                        \
+   X(vault)
 
 // Everything an engine registers
 #define PSIBASE_ALL_HOST_FUNCTIONS(X) \

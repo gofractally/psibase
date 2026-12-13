@@ -28,6 +28,7 @@
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/indexRequests.hpp>
+#include <psibase/vault.hpp>
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
 #include <psibase/VmEngine.hpp>
@@ -2058,6 +2059,366 @@ TEST_CASE("The host function sha256 gives the digests both nodes are held to")
    CHECK_THROWS(run(hashing({}, empty, 2 * 65536 - 31)));
 }
 
+// The host function `vault` (doc/consensus/host-api.md, section 17) on a
+// node that has no vault: the bytes are the ones the Rust node's test
+// the_reply_of_a_node_without_a_vault holds psinode-vault to
+// (rust/node/psinode-vault/src/tests.rs), and the words of the three
+// refusals are those of its native_functions.rs.
+//
+// No service that a node admits reaches a refusal: code that imports
+// `vault` is stored for a node-local service only, a node-local service is
+// loaded in subjective execution only, and an index thread runs a chain's
+// services. They are held here by calling the function as a service of each
+// kind would.
+TEST_CASE("The vault of a node that has none: the reply says so, and who may not ask is refused")
+{
+   auto unhexed = [](std::string_view text)
+   {
+      auto digit = [](char c) -> int { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      std::vector<char> result;
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         result.push_back(static_cast<char>(digit(text[i]) << 4 | digit(text[i + 1])));
+      return result;
+   };
+   auto hexed = [](std::span<const char> bytes)
+   {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           result;
+      for (unsigned char byte : bytes)
+      {
+         result += digits[byte >> 4];
+         result += digits[byte & 15];
+      }
+      return result;
+   };
+   // The request `spki` of the name `host`, and the two replies
+   const std::string_view request =
+       "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374";
+   const std::string_view noVault =
+       "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420"
+       "796574";
+   const std::string_view notARequest =
+       "11000000110000002c0000002c0000002c00000000016e6f742061207265717565737420746f207468652076"
+       "61756c74";
+   // A reply that says nothing, and one of the replies to a method that is
+   // not a service's to ask (the Rust node's bytes for `public`)
+   const std::string_view nothingSaid = "11000000110000001200000012000000120000000000";
+   const std::string_view publicIsNotAServices =
+       "110000001100000047000000470000004700000000017075626c6963206973206e6f742061206d6574686f64"
+       "20612073657276696365206d61792061736b206f6620746865207661756c74";
+   // (the types pack to them)
+   CHECK(hexed(psio::to_pssz(psibase::VaultRequest{.method = "spki", .name = "host"})) == request);
+   CHECK(hexed(psio::to_pssz(psibase::VaultReply{.error = std::string(psibase::vaultNoVault)})) ==
+         noVault);
+   CHECK(hexed(psio::to_pssz(
+             psibase::VaultReply{.error = std::string(psibase::vaultNotARequest)})) == notARequest);
+   CHECK(hexed(psio::to_pssz(psibase::VaultReply{})) == nothingSaid);
+   // What a service that asks `method` is told when the method is not one
+   // of a service's
+   auto notAServices = [&](std::string_view method)
+   {
+      return hexed(psio::to_pssz(psibase::VaultReply{
+          .error = std::string(method) + std::string(psibase::vaultNotAServicesMethod)}));
+   };
+   CHECK(notAServices("public") == publicIsNotAServices);
+
+   NativeService fixture;
+   const auto    local = psibase::ExecutionContext::isLocal;
+   // The call as a service with `flags` makes it in `mode`: the reply in
+   // hex, or the failure
+   struct Outcome
+   {
+      std::string                   reply;
+      std::uint32_t                 size = 0;
+      std::optional<psibase::Cause> cause;
+      std::string                   error;
+   };
+   auto ask = [&](psibase::DbMode mode, std::uint64_t flags, std::span<const char> bytes,
+                  psibase::AccountNumber caller = {})
+   {
+      if (caller == psibase::AccountNumber{})
+         caller = fixture.service;
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, mode};
+      auto                        action = fixture.action();
+      psibase::ActionTrace        trace;
+      psibase::ActionContext      context{transaction, action, trace};
+      HostOfATest                 host{
+          {fixture.block.db, transaction, mode, {.codeNum = caller, .flags = flags}, &context}};
+      Outcome result;
+      try
+      {
+         result.size  = host.vault(bytes);
+         result.reply = hexed(host.result_value);
+      }
+      catch (const psibase::Failure& failure)
+      {
+         result.cause = failure.cause;
+         result.error = failure.what();
+      }
+      return result;
+   };
+   const auto rpc = psibase::DbMode::rpc();
+
+   // A node-local service, in the two subjective modes, privileged or not
+   for (auto mode : {psibase::DbMode::rpc(), psibase::DbMode::callback()})
+      for (auto flags : {local, local | psibase::CodeRow::isPrivileged})
+      {
+         const auto answered = ask(mode, flags, unhexed(request));
+         CHECK(!answered.cause);
+         CHECK(answered.reply == noVault);
+         // What is returned is the size of the result
+         CHECK(answered.size == noVault.size() / 2);
+      }
+   // What a request asks decides the answer, as on the Rust node before a
+   // vault is made; the other members do not
+   auto asking = [](std::string_view method)
+   {
+      return psio::to_pssz(psibase::VaultRequest{.method     = std::string(method),
+                                                 .name       = "any.name",
+                                                 .passphrase = "zz",
+                                                 .text       = "x",
+                                                 .bytes      = std::vector<char>(5, 'd'),
+                                                 .file       = {'f'},
+                                                 .entropy    = {'e'}});
+   };
+   const auto xAdmin = psibase::AccountNumber{"x-admin"};
+   // Whether it is unlocked: it is not, and that is no error. For any caller
+   for (auto caller : {fixture.service, xAdmin})
+   {
+      const auto answered = ask(rpc, local, asking("unlocked"), caller);
+      CHECK(!answered.cause);
+      CHECK(answered.reply == nothingSaid);
+      CHECK(answered.size == nothingSaid.size() / 2);
+   }
+   // What needs the vault: there is none. For any caller
+   for (const char* method : {"spki", "sign", "mac", "secret", "epoch"})
+      for (auto caller : {fixture.service, xAdmin})
+      {
+         INFO(method);
+         CHECK(ask(rpc, local, asking(method), caller).reply == noVault);
+      }
+   // What is not a service's to ask: the methods of an admin, those of the
+   // vault module that the node does not give a service, and what is no
+   // method at all. A service is told so, by the method's name
+   const char* const others[] = {"public",
+                                 "seal",
+                                 "open",
+                                 "app-sign",
+                                 "app-decap",
+                                 "challenge",
+                                 "unlock",
+                                 "state",
+                                 "lock",
+                                 "approve",
+                                 "remove-admin",
+                                 "set-secret",
+                                 "remove-secret",
+                                 "import",
+                                 "export",
+                                 "prepare",
+                                 "activate",
+                                 "no such method",
+                                 "",
+                                 "UNLOCKED",
+                                 "unlocked ",
+                                 "\xc3\xa9\xc3\xa8"};
+   for (const char* method : others)
+   {
+      INFO(method);
+      const auto answered = ask(rpc, local, asking(method));
+      CHECK(!answered.cause);
+      CHECK(answered.reply == notAServices(method));
+      CHECK(answered.size == answered.reply.size() / 2);
+      // x-admin asks the same of a node that cannot make a vault yet
+      CHECK(ask(rpc, local, asking(method), xAdmin).reply == noVault);
+   }
+   CHECK(ask(rpc, local, asking("public")).reply == publicIsNotAServices);
+   {
+      // The whole method is in the reply, however long
+      const std::string long300(300, 'm');
+      CHECK(ask(rpc, local, asking(long300)).reply == notAServices(long300));
+   }
+
+   // Bytes that are no request are told that; the call does not fail. Which
+   // bytes are one, and what each is answered: these 25 were given to the
+   // Rust node's psinode-vault (a vault in the state "none", asked by a
+   // service) and it answers each with the bytes expected here.
+   enum class Told
+   {
+      notARequest,
+      noVault,
+      nothing,
+      notAServices,  // (of the method "")
+   };
+   struct Bytes
+   {
+      const char*      what;
+      std::string_view hex;
+      Told             told;
+   };
+   const Bytes cases[] = {
+       {"no bytes", "", Told::notARequest},
+       {"three bytes", "010203", Told::notARequest},
+       {"the request", request, Told::noVault},
+       {"a reply", noVault, Told::notARequest},
+       {"a reply with no error", "11000000110000001200000012000000120000000000", Told::notARequest},
+       {"the request without its last byte",
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f73",
+        Told::notARequest},
+       {"method not UTF-8",
+        "1c0000001c000000200000002400000024000000240000002400000024000000ff706b69686f7374",
+        Told::notARequest},
+       {"name not UTF-8",
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69ff6f7374",
+        Told::notARequest},
+       {"passphrase not UTF-8",
+        "1c0000001c00000020000000240000002500000025000000250000002500000073706b69686f7374"
+        "ff",
+        Told::notARequest},
+       {"text not UTF-8",
+        "1c0000001c00000020000000240000002400000025000000250000002500000073706b69686f7374"
+        "ff",
+        Told::notARequest},
+       {"bytes of one byte ff",
+        "1c0000001c00000020000000240000002400000024000000250000002500000073706b69686f7374"
+        "ff",
+        Told::noVault},
+       {"an offset before the one before it",
+        "1c0000001c00000020000000240000002000000024000000240000002400000073706b69686f7374",
+        Told::notARequest},
+       {"an offset past the end",
+        "1c0000001c00000020000000240000002400000024000000240000002800000073706b69686f7374",
+        Told::notARequest},
+       // (what follows the name is the last member's: its end is the end)
+       {"the request and one byte",
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374"
+        "00",
+        Told::noVault},
+       // (a request of a later text, with a member more, is still a request)
+       {"8 members, the last an optional that is there",
+        "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
+        "686f73740178",
+        Told::noVault},
+       {"8 members, the last a text",
+        "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
+        "686f737478",
+        Told::noVault},
+       {"8 members, the last empty",
+        "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
+        "686f7374",
+        Told::noVault},
+       // (one with a member less is not)
+       {"6 members", "18000000180000001c0000002000000020000000200000002000000073706b69686f7374",
+        Told::notARequest},
+       // (the header says where the members begin, and the first begins there)
+       {"a gap before the first member",
+        "1c000000200000002400000028000000280000002800000028000000280000000000000073706b69"
+        "686f7374",
+        Told::notARequest},
+       {"a header that cuts a member",
+        "1d0000001d0000002100000025000000250000002500000025000000250000000073706b69686f73"
+        "74",
+        Told::notARequest},
+       {"a header of 0xffffffff",
+        "ffffffff1c00000020000000240000002400000024000000240000002400000073706b69686f7374",
+        Told::notARequest},
+       {"a header of zero", "00000000", Told::notARequest},
+       {"the header alone", "1c000000", Told::notARequest},
+       {"all members empty", "1c0000001c0000001c0000001c0000001c0000001c0000001c0000001c000000",
+        Told::notAServices},
+       {"method unlocked",
+        "1c0000001c000000240000002400000024000000240000002400000024000000756e6c6f636b6564",
+        Told::nothing},
+   };
+   for (const auto& item : cases)
+   {
+      INFO(item.what);
+      const auto answered = ask(rpc, local, unhexed(item.hex));
+      CHECK(!answered.cause);
+      switch (item.told)
+      {
+         case Told::notARequest:
+            CHECK(answered.reply == notARequest);
+            break;
+         case Told::noVault:
+            CHECK(answered.reply == noVault);
+            break;
+         case Told::nothing:
+            CHECK(answered.reply == nothingSaid);
+            break;
+         case Told::notAServices:
+            CHECK(answered.reply == notAServices(""));
+            break;
+      }
+      CHECK(answered.size == answered.reply.size() / 2);
+   }
+
+   // Who may not ask at all: the call fails, with the cause `refused`.
+   // Not in subjective execution, whoever asks
+   for (auto mode :
+        {psibase::DbMode::transaction(), psibase::DbMode::speculative(), psibase::DbMode::verify()})
+      for (auto flags : {std::uint64_t{0}, local, local | psibase::CodeRow::isPrivileged})
+      {
+         const auto refused = ask(mode, flags, unhexed(request));
+         CHECK(refused.cause == psibase::Cause::refused);
+         CHECK(refused.error == "The vault is only available during subjective execution");
+      }
+   // A service of the chain, privileged or not
+   for (auto mode : {psibase::DbMode::rpc(), psibase::DbMode::callback()})
+      for (auto flags : {std::uint64_t{0}, std::uint64_t{psibase::CodeRow::isPrivileged}})
+      {
+         const auto refused = ask(mode, flags, unhexed(request));
+         CHECK(refused.cause == psibase::Cause::refused);
+         CHECK(refused.error == "Service is not allowed to ask the node's vault");
+      }
+   // On an index thread, by the rule every index service's call is held to
+   {
+      const auto refused = ask(psibase::DbMode::index(0), 0, unhexed(request));
+      CHECK(refused.cause == psibase::Cause::refused);
+      CHECK(refused.error == "an index service cannot call vault");
+      CHECK(psibase::index_gas::rule("vault").refused);
+   }
+   // The one who may not ask is refused before the bytes are looked at: a
+   // span that is not in the caller's memory fails the call of one who may
+   {
+      const auto                  mode = psibase::DbMode::rpc();
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, mode};
+      auto                        action = fixture.action();
+      psibase::ActionTrace        trace;
+      psibase::ActionContext      context{transaction, action, trace};
+      for (auto flags : {std::uint64_t{0}, local})
+      {
+         HostOfATest host{{fixture.block.db,
+                           transaction,
+                           mode,
+                           {.codeNum = fixture.service, .flags = flags},
+                           &context}};
+         host.begin();
+         try
+         {
+            host.psibase::NativeFunctions::vault(4, 1 << 20);
+            FAIL("the call was answered");
+         }
+         catch (const psibase::Failure& failure)
+         {
+            if (flags & local)
+            {
+               CHECK(failure.cause == psibase::Cause::argument);
+               CHECK(std::string(failure.what()) == "host span is outside linear memory");
+            }
+            else
+            {
+               CHECK(failure.cause == psibase::Cause::refused);
+               CHECK(std::string(failure.what()) ==
+                     "Service is not allowed to ask the node's vault");
+            }
+         }
+      }
+   }
+}
+
 TEST_CASE("The host functions of node-local services are not part of the chain's rule")
 {
    // What only a node-local service may import (the node's file store) is
@@ -2068,7 +2429,7 @@ TEST_CASE("The host functions of node-local services are not part of the chain's
    for (const auto& function : psibase::localHostFunctions())
       names += std::string(function.name) + " ";
    CHECK(names == "fileAppend fileCommit fileRemove fileSize fileRead socketSubscribe eventsRegion "
-                  "eventsWait ");
+                  "eventsWait vault ");
 
    for (const auto& function : psibase::localHostFunctions())
    {

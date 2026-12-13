@@ -4,7 +4,9 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
-import { KEY_ROOTS, type Roots, type RootsDoors } from "./publish-roots";
+import { ACCOUNT_MARK, MARKS_TABLE, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark } from "./publications";
+import { indexedDbBackend } from "./tables";
+import { KEY_ROOTS, type KeyRow, type Roots, type RootsDoors } from "./publish-roots";
 
 const AUTH_SERVICE = "auth-sig";
 /** What verifies an account's key where the chain's record does not name it. */
@@ -37,6 +39,14 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
     return {
         chain,
         vault,
+        rows: async (): Promise<KeyRow[]> => {
+            // (No account is named: the directory answers for whoever's token asks.)
+            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode("query { myAppKeys { app kind } }"), false);
+            const said = JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { myAppKeys?: unknown } };
+            const rows = said.data?.myAppKeys;
+            if (!Array.isArray(rows) || rows.some((row) => typeof row?.app !== "string" || (row.kind !== 1 && row.kind !== 2))) throw new Error(failure("host", "the key roots directory's answer was not understood"));
+            return (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }));
+        },
         published: async (account): Promise<Roots | null> => {
             const query = `query { roots(account: ${JSON.stringify(account)}) { account state roots { encRoot sigRoot } } }`;
             const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false);
@@ -73,6 +83,44 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             const reply = (await res.json().catch(() => undefined)) as { level?: string; outcome?: string; error?: string | null } | undefined;
             if (!res.ok || reply?.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) throw new Error(failure("chain", String(reply?.error ?? `the node answered ${res.status}`).slice(0, 300)));
         },
+        // (The host's own table for the user and network, where it keeps the mark: ./publications.ts.)
+        hold: (account, app) => indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).put([[markKey(app), removedMark(Date.now())]]),
+        release: (account, app) => indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).put([[markKey(app), null]]),
+        held: async (account) =>
+            (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
+                .filter(([, mark]) => isRemovedMark(mark))
+                .map(([key]) => appOfMarkKey(key))
+                .filter((app): app is string => app !== undefined),
+        accountRow: async (account) => {
+            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(`query { account(account: ${JSON.stringify(account)}) { account state } }`), false);
+            const entry = (JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { account?: { account?: unknown; state?: unknown } } }).data?.account;
+            if (entry?.account !== account || typeof entry.state !== "string") throw new Error(failure("host", "the key roots directory's answer was not understood"));
+            return entry.state === "first-contact";
+        },
+        mine: async (account, app) => {
+            const said = async (query: string) => (JSON.parse(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false)).body)) as { data?: Record<string, unknown> }).data;
+            const own = async (request: Parameters<RootsDoors["vault"]>[0], member: string) => {
+                const answer = await vault(request);
+                const key = answer.ok ? (answer.value as Record<string, unknown> | undefined)?.[member] : undefined;
+                return typeof key === "string" ? key.toLowerCase() : undefined;
+            };
+            if (app === ACCOUNT_MARK) {
+                const row = (await said(`query { account(account: ${JSON.stringify(account)}) { account state firstContact } }`))?.account as { account?: unknown; state?: unknown; firstContact?: unknown } | undefined;
+                if (row?.account !== account || row.state !== "first-contact" || typeof row.firstContact !== "string") return undefined;
+                const key = await own({ op: "ks/account-keys", account }, "firstContact");
+                return key === undefined ? undefined : key === row.firstContact.toLowerCase();
+            }
+            const rows = (await said("query { myAppKeys { app kind key } }"))?.myAppKeys;
+            const row = Array.isArray(rows) ? (rows as { app?: unknown; kind?: unknown; key?: unknown }[]).find((r) => r?.app === app) : undefined;
+            if (!row || typeof row.key !== "string" || (row.kind !== 1 && row.kind !== 2)) return undefined;
+            const key = await own({ op: row.kind === 1 ? "ks/app-pub" : "ks/app-xpub", account, app, label: "enc" }, "key");
+            return key === undefined ? undefined : key === row.key.toLowerCase();
+        },
+        others: async (account) =>
+            (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows())
+                .filter(([, mark]) => isOtherMark(mark))
+                .map(([key]) => (key === markKey(ACCOUNT_MARK) ? ACCOUNT_MARK : appOfMarkKey(key)))
+                .filter((app): app is string => app !== undefined),
         sha256: async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)),
         kept: {
             get: (key) => {

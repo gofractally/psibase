@@ -18,14 +18,26 @@
 // context's size): what is checked here is only what lets this side say a
 // plain sentence before anything crosses.
 import { failure } from "./failure";
+import type { KeyAskRequest } from "./key-ask";
 import type { VaultSaid } from "./seal";
 
-export type AppKeyMethod = "app_decap" | "app_sign";
+export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
+
+/** Which of the user's keys in the app (packages/user/Vault/ui/src/keystore.ts `KeyRefSaid`). Absent: the key under the account's key root. */
+export type AppKeyRef = { kind: "plain"; label: string } | { kind: "child"; label: string; child: string } | { kind: "first-contact" };
 
 /** What the vault's frame is asked (packages/user/Vault/ui/src/keystore.ts, `ks/app-decap` and `ks/app-sign`), less the account: the frame that asks says whose it is. */
 export type AppKeyRequest =
-    | { op: "ks/app-decap"; app: string; expected?: string; items: { eph: string; context: string }[] }
-    | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] };
+    | { op: "ks/app-decap"; app: string; expected?: string; key?: AppKeyRef; items: { eph: string; context: string }[] }
+    | { op: "ks/app-pub"; app: string; label: string }
+    | { op: "ks/app-xpub"; app: string; label: string }
+    | { op: "ks/app-sign"; app: string; expected?: string; items: { digest: string; context: string }[] }
+    // (No plugin's: the host's own question, `ownKeysOf` below.)
+    | { op: "ks/account-keys" }
+    // (The ask: the key directory's plugin's alone, ./key-ask.ts.)
+    | KeyAskRequest;
+/** What a plugin's call asks (`appKeyRequest`). */
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | KeyAskRequest>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
@@ -50,9 +62,44 @@ const hexOf = (value: unknown): string | undefined => {
     return undefined;
 };
 
+/** As the vault and the runtime have them (app-keys.ts `isLabel`, host.rs `is_app_label`). */
+const LABEL = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const NOT_A_LABEL = "a label is 1 to 32 of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit";
+const NOT_A_KEY = "a key is the app's plain key, a child of its extended key, or its first-contact key";
+/** The kinds of rust/psibase_client_plugin/src/host.rs `app_key`. */
+const KEY_KIND = { root: 0, plain: 1, child: 2, firstContact: 3 } as const;
+
+/** The plugin's `AppKey { kind, label, child }` as the vault's frame is told it; undefined: the root's key; a string: why it is not one. */
+const keyRef = (said: unknown): AppKeyRef | undefined | string => {
+    const { kind, label, child } = (said ?? {}) as { kind?: unknown; label?: unknown; child?: unknown };
+    // (A 64-bit number comes as a number or as its decimal text.)
+    const selector = typeof child === "number" && Number.isSafeInteger(child) && child >= 0 ? String(child) : typeof child === "string" && /^(?:0|[1-9][0-9]{0,19})$/.test(child) ? child : undefined;
+    if (selector === undefined || BigInt(selector) >= 1n << 64n || typeof label !== "string") return NOT_A_KEY;
+    const bare = label === "" && selector === "0";
+    switch (kind) {
+        case KEY_KIND.root:
+            return bare ? undefined : NOT_A_KEY;
+        case KEY_KIND.firstContact:
+            return bare ? { kind: "first-contact" } : NOT_A_KEY;
+        case KEY_KIND.plain:
+            return !LABEL.test(label) ? NOT_A_LABEL : selector !== "0" ? NOT_A_KEY : { kind: "plain", label };
+        case KEY_KIND.child:
+            return !LABEL.test(label) ? NOT_A_LABEL : selector === "0" ? "a child is a number that is not 0" : { kind: "child", label, child: selector };
+        default:
+            return NOT_A_KEY;
+    }
+};
+
 /** The request for the vault's frame, or (a string) why the arguments are not one. `app`: the broker's stamp. */
-export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown): AppKeyRequest | string => {
+export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown): PluginKeyRequest | string => {
+    if (method === "app_pub" || method === "app_xpub") {
+        const label = (args as { label?: unknown } | undefined)?.label;
+        if (typeof label !== "string" || !LABEL.test(label)) return NOT_A_LABEL;
+        return { op: method === "app_pub" ? "ks/app-pub" : "ks/app-xpub", app, label };
+    }
     const { expected, items } = (args ?? {}) as { expected?: unknown; items?: unknown };
+    const ref = method === "app_decap" ? keyRef((args as { key?: unknown } | undefined)?.key) : undefined;
+    if (typeof ref === "string") return ref;
     const key = hexOf(expected ?? "");
     if (key === undefined || (key.length !== 0 && key.length !== 66)) return "the expected key is 33 bytes, or empty";
     if (!Array.isArray(items) || items.length === 0) return "nothing to do: no items";
@@ -68,7 +115,7 @@ export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown):
     }
     const with_ = key ? { expected: key } : {};
     return method === "app_decap"
-        ? { op: "ks/app-decap", app, ...with_, items: out.map(({ value, context }) => ({ eph: value, context })) }
+        ? { op: "ks/app-decap", app, ...with_, ...(ref ? { key: ref } : {}), items: out.map(({ value, context }) => ({ eph: value, context })) }
         : { op: "ks/app-sign", app, ...with_, items: out.map(({ value, context }) => ({ digest: value, context })) };
 };
 
@@ -77,8 +124,14 @@ export const appKeyRequest = (method: AppKeyMethod, app: string, args: unknown):
  * operation makes, and nothing else of the answer. A refusal THROWS the failure, in this side's own words: the
  * vault's text is not passed on.
  */
-export const appKeyAnswer = (request: AppKeyRequest, said: AppKeySaid): string[] => {
+export const appKeyAnswer = (request: PluginKeyRequest, said: AppKeySaid): string[] | string => {
     if (said.ok) {
+        if (request.op === "ks/app-pub" || request.op === "ks/app-xpub") {
+            // A PUBLIC key, of exactly its size: 33 bytes, or 65 for an extended one.
+            const key = (said.value as Record<string, unknown> | undefined)?.key;
+            if (typeof key === "string" && key.length === (request.op === "ks/app-pub" ? 66 : 130) && HEX.test(key)) return key;
+            throw new Error(failure("host", "the vault's answer was not understood"));
+        }
         const [member, size] = request.op === "ks/app-decap" ? (["secrets", 64] as const) : (["signatures", 128] as const);
         const out = (said.value as Record<string, unknown> | undefined)?.[member];
         if (Array.isArray(out) && out.length === request.items.length && out.every((o) => typeof o === "string" && o.length === size && HEX.test(o))) return out as string[];
@@ -98,5 +151,41 @@ export const appKeyAnswer = (request: AppKeyRequest, said: AppKeySaid): string[]
             throw new Error(failure("host", said.detail?.reason === "invalid-key" ? "an item's one-time key is not a point of the curve: nothing was done" : "the vault refused the request as malformed"));
         default:
             throw new Error(failure("host", "the vault could not be asked"));
+    }
+};
+
+/**
+ * THE USER'S OWN PUBLIC KEYS AS THEIR VAULT SAYS THEM NOW (hex), for the check of a publication (./consent.ts, the
+ * publication suffix): the account's first-contact key (65 bytes), and its plain (33) and extended (65) keys in
+ * `app` under the label the published key is made with. A member the vault did not say is absent.
+ */
+export type OwnKeys = {
+    firstContact?: string;
+    plain?: string;
+    extended?: string;
+    /** THE VAULT DID NOT SAY THEM, and its own word for why (`locked`, `not-here`, `unavailable`, ...): then no key is here. */
+    unsaid?: string;
+};
+/** The label an app's ONE published key is made under (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6). */
+export const PUBLISHED_LABEL = "enc";
+/**
+ * Asks the vault's frame (through `ask`, which says whose vault) for those three. Where the vault did not say all
+ * three, NO KEY is answered and `unsaid` is its code for why (`locked`: open it; `not-here`: this browser keeps it
+ * apart, or it is not on this device; `unavailable`: not reached). Whoever checks with that refuses; whoever would
+ * ADD a publication adds none (./publications.ts). Never rejects.
+ */
+export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeySaid>, app: string): Promise<OwnKeys> => {
+    const key = (said: AppKeySaid, member: string, bytes: number): string | undefined => {
+        const value = (said.value as Record<string, unknown> | undefined)?.[member];
+        return typeof value === "string" && value.length === bytes * 2 && HEX.test(value) ? value : undefined;
+    };
+    try {
+        const [account, plain, extended] = await Promise.all([ask({ op: "ks/account-keys" }), ask({ op: "ks/app-pub", app, label: PUBLISHED_LABEL }), ask({ op: "ks/app-xpub", app, label: PUBLISHED_LABEL })]);
+        const refused = [account, plain, extended].find((said) => !said.ok);
+        if (refused) return { unsaid: typeof refused.code === "string" && /^[a-z-]{1,40}$/.test(refused.code) ? refused.code : "unavailable" };
+        const [firstContact, p, x] = [key(account, "firstContact", 65), key(plain, "key", 33), key(extended, "key", 65)];
+        return { ...(firstContact ? { firstContact } : {}), ...(p ? { plain: p } : {}), ...(x ? { extended: x } : {}) };
+    } catch {
+        return { unsaid: "unavailable" };
     }
 };

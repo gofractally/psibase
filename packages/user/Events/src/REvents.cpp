@@ -59,7 +59,13 @@ void getColumns(const EventSchema& type, auto& stream)
          first = false;
       else
          stream.write(',');
+      // Quoted: an event's argument may have a name that is a word of SQL
+      // (`on`, `order`, `group`), and its table could not be declared with
+      // the bare name: every query of such an event was answered "no such
+      // table". A query names such a column quoted, as SQL has it.
+      stream.write('"');
       stream.write(column.name.data(), column.name.size());
+      stream.write('"');
       if (const char* collate = custom_collation(column))
       {
          stream.write(" TEXT COLLATE ", 14);

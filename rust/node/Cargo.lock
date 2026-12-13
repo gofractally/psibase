@@ -1208,6 +1208,7 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
+ "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -1558,6 +1559,15 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
 
 [[package]]
 name = "hmac"
@@ -2721,6 +2731,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_app_keys"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "k256",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "psibase_macros"
 version = "0.29.0"
 dependencies = [
@@ -2734,6 +2755,22 @@ version = "0.29.0"
 dependencies = [
  "psibase-rust-workspace-hack",
  "seahash",
+]
+
+[[package]]
+name = "psibase_vault"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hmac",
+ "k256",
+ "p256",
+ "pbkdf2",
+ "psibase_app_keys",
+ "psio",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2751,6 +2788,7 @@ dependencies = [
  "psinode-options",
  "psinode-prover",
  "psinode-storage",
+ "psinode-vault",
  "psio",
  "psizam",
  "rand 0.9.4",
@@ -2824,6 +2862,7 @@ dependencies = [
  "psibase",
  "psinode-difftest",
  "psinode-storage",
+ "psinode-vault",
  "psio",
  "psizam",
  "serde_json",
@@ -2875,11 +2914,13 @@ dependencies = [
  "psibase",
  "psinode-difftest",
  "psinode-net",
+ "psinode-vault",
  "psio",
  "rand_core 0.6.4",
  "scrypt",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -2905,6 +2946,22 @@ dependencies = [
  "psio",
  "psitri",
  "sal",
+]
+
+[[package]]
+name = "psinode-vault"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hmac",
+ "p256",
+ "psibase_vault",
+ "psio",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

@@ -59,6 +59,9 @@ pub struct SystemContext {
     /// C++ `files`: the files of node-local services (`file_store.rs`).
     /// `None` in a node (plan T29); `psitest` sets it.
     pub files: RefCell<Option<Rc<FileStore>>>,
+    /// The node's vault: the keys and secrets of the node and of its
+    /// node-local services (the host function `vault`).
+    pub vault: RefCell<Option<Arc<std::sync::Mutex<psinode_vault::NodeVault>>>>,
     /// C++ `eventIndexer`: what builds the history index of a block
     /// (`event_indexer.rs`). The node and `psitest` set it.
     pub event_indexer: RefCell<Option<Rc<EventIndexer>>>,
@@ -115,6 +118,16 @@ impl SystemContext {
         self.usage.borrow().clone().filter(|meter| meter.enabled())
     }
     pub fn new(shared_database: SharedDatabase, wasm_cache: WasmCache) -> SystemContext {
+        // C++ `SharedState`: `FileStore(db.directory() / "files")`. Nothing
+        // is made on disk until a service appends to a file.
+        let files = Rc::new(FileStore::new(shared_database.directory().join("files")));
+        // One vault for the database, whichever thread's context asks
+        // (`psinode/VAULT.md`). A file that cannot be read is no vault.
+        let (vault, unusable) = psinode_vault::shared(&shared_database.directory());
+        if let Some(reason) = unusable {
+            log::error!(target: "psinode", "The node's vault cannot be used: {reason}. Its file is left as it is; keys and secrets in it are not available");
+        }
+        let vault = Some(vault);
         SystemContext {
             shared_database,
             wasm_cache,
@@ -125,7 +138,8 @@ impl SystemContext {
             watchdog_manager: RefCell::new(None),
             thread_budget: RefCell::new(None),
             sockets: RefCell::new(None),
-            files: RefCell::new(None),
+            files: RefCell::new(Some(files)),
+            vault: RefCell::new(vault),
             event_indexer: RefCell::new(None),
             block_compressor: RefCell::new(None),
             received_row: RefCell::new(None),

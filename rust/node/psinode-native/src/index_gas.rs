@@ -93,6 +93,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("indexGasStated", Rule::Refused),
     ("eventsRegion", Rule::Refused),
     ("eventsWait", Rule::Refused),
+    ("vault", Rule::Refused),
 ];
 
 pub fn rule(name: &str) -> Rule {

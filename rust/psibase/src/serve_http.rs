@@ -1,6 +1,6 @@
 use crate::{
-    allow_cors_with_origin, generate_action_templates, HttpReply, HttpRequest, ProcessActionStruct,
-    ToServiceSchema, WithActionStruct,
+    allow_cors_with_origin, generate_action_templates, HttpHeader, HttpReply, HttpRequest,
+    ProcessActionStruct, ToServiceSchema, WithActionStruct,
 };
 use async_graphql::{
     http::{receive_body, GraphiQLSource},
@@ -214,7 +214,15 @@ pub fn serve_graphql<Query: async_graphql::ObjectType + 'static>(
 ///   answer's bytes: the data and the field errors, or why the query was
 ///   refused, or that it was compiled for other field definitions than this
 ///   service has (the client then fetches the schema again).
-/// * `GET /pql-schema`: the schema, as bytes.
+/// * `GET /pql-schema`: the schema, as bytes. It changes only when the
+///   service's code does, so the reply's `ETag` is the hash of the code
+///   this service runs: a browser keeps the schema and asks each time
+///   whether it is still that one (`Cache-Control: no-cache`; `304` with no
+///   body to a matching `If-None-Match`, before the schema is even
+///   written). At `/pql-schema?v=<that hash, hex>` the address names the
+///   code, and the reply is kept without asking again
+///   (`max-age=31536000, immutable`); another `v` is answered as no `v`.
+///   (gofractally/psibase#2315)
 ///
 /// Everything else is somebody else's: `None`. It takes the root by
 /// reference, so one root (which may carry who is asking) serves this and
@@ -241,19 +249,74 @@ pub fn serve_pql<Query: psio::graphql::Object>(
             200,
             psio::graphql::service::answer(root, &request.body, &psio::graphql::Limits::default()),
         )),
-        ("/pql-schema", "GET") => Some(match psio::graphql::service::published_schema::<Query>() {
-            Ok((schema, _)) => reply(200, schema),
-            Err(error) => HttpReply {
-                status: 500,
-                contentType: "text/plain".into(),
-                body: format!("the schema cannot be written: {error}")
-                    .into_bytes()
-                    .into(),
-                headers: allow_cors_with_origin("*"),
-            },
-        }),
+        ("/pql-schema", "GET") => {
+            // Which code this is: what the schema is a function of.
+            let code = own_code_hash();
+            let mut headers = allow_cors_with_origin("*");
+            if let Some(code) = &code {
+                let named = target.split_once('?').is_some_and(|(_, query)| {
+                    query.split('&').any(|part| {
+                        part.strip_prefix("v=")
+                            .is_some_and(|v| v.eq_ignore_ascii_case(code))
+                    })
+                });
+                headers.push(HttpHeader::new("ETag", &format!("\"{code}\"")));
+                headers.push(HttpHeader::new(
+                    "Cache-Control",
+                    if named {
+                        "max-age=31536000, immutable"
+                    } else {
+                        "no-cache"
+                    },
+                ));
+                // Readable by a page of another origin (the supervisor
+                // asks from its own), which may keep the schema under it.
+                headers.push(HttpHeader::new("Access-Control-Expose-Headers", "ETag"));
+                let unchanged = request.get_header("if-none-match").is_some_and(|value| {
+                    value.split(',').any(|tag| {
+                        let tag = tag.trim();
+                        let tag = tag.strip_prefix("W/").unwrap_or(tag);
+                        tag == "*" || tag.trim_matches('"') == code
+                    })
+                });
+                if unchanged {
+                    return Some(HttpReply {
+                        status: 304,
+                        contentType: String::new(),
+                        body: Vec::new().into(),
+                        headers,
+                    });
+                }
+            }
+            Some(match psio::graphql::service::published_schema::<Query>() {
+                Ok((schema, _)) => HttpReply {
+                    status: 200,
+                    contentType: "application/octet-stream".into(),
+                    body: schema.into(),
+                    headers,
+                },
+                Err(error) => HttpReply {
+                    status: 500,
+                    contentType: "text/plain".into(),
+                    body: format!("the schema cannot be written: {error}")
+                        .into_bytes()
+                        .into(),
+                    headers: allow_cors_with_origin("*"),
+                },
+            })
+        }
         _ => None,
     }
+}
+
+/// The hash of the code this service runs, in hex; None where the chain
+/// has no code row for it (it is then not tagged).
+fn own_code_hash() -> Option<String> {
+    let native = crate::KvHandle::new(crate::DbId::Native, &[], crate::KvMode::Read);
+    crate::kv_get::<crate::CodeRow, _>(&native, &crate::code_key(crate::get_service()))
+        .ok()
+        .flatten()
+        .map(|row| row.codeHash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Serve GraphiQL UI

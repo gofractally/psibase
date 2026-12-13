@@ -1,0 +1,28 @@
+[package]
+name = "psinode-vault"
+version.workspace = true
+rust-version = "1.80"
+repository.workspace = true
+homepage.workspace = true
+edition.workspace = true
+publish = false
+description = "The node's vault (psinode/VAULT.md): the master key and its admins, the keys and secrets of the node and of its node-local services"
+license.workspace = true
+
+[dependencies]
+# The vault module of the browser and the terminal: a key that is taken in
+# is kept and used by it, here as there.
+psibase_vault = { path = "../../psibase_vault" }
+# Its Request and Reply are packed with this (the host function).
+psio.workspace = true
+# The versions the node's signers are pinned at (psinode-prover).
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "pem", "sha256", "std"] }
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+hmac = "0.12"
+sha2 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3.10"

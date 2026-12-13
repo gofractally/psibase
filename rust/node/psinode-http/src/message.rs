@@ -129,6 +129,39 @@ pub struct Peer {
     pub usage: Charged,
 }
 
+/// A body that is `length` bytes of a file from `offset`: read a piece at
+/// a time as the client takes it, never whole.
+#[derive(Debug, Clone)]
+pub struct FileBody {
+    pub file: std::sync::Arc<std::fs::File>,
+    pub offset: u64,
+    pub length: u64,
+}
+
+impl FileBody {
+    /// The bytes of one write.
+    pub const PIECE: usize = 64 * 1024;
+
+    /// The piece at `done` bytes into the body. An error if the file has
+    /// become shorter than the reply said.
+    pub fn piece(&self, done: u64) -> std::io::Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt;
+        let want = (self.length - done).min(Self::PIECE as u64) as usize;
+        let mut piece = vec![0u8; want];
+        self.file.read_exact_at(&mut piece, self.offset + done)?;
+        Ok(piece)
+    }
+}
+
+impl PartialEq for FileBody {
+    fn eq(&self, other: &FileBody) -> bool {
+        std::sync::Arc::ptr_eq(&self.file, &other.file)
+            && self.offset == other.offset
+            && self.length == other.length
+    }
+}
+impl Eq for FileBody {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
@@ -139,6 +172,9 @@ pub struct Response {
     /// The body is sent from rows of the state, after the head, and
     /// `body` is empty (`rows.rs`).
     pub rows: Option<crate::rows::RowsBody>,
+    /// The body is sent from a file of the node's file store, after the
+    /// head, and `body` is empty (`HttpFileReply`).
+    pub file: Option<Box<FileBody>>,
     /// Whether the connection goes on after this response.
     pub keep_alive: bool,
     /// Whom the bytes of this reply are charged to, if not the connection
@@ -154,6 +190,7 @@ impl Response {
             headers: Fields::default(),
             body: Vec::new(),
             rows: None,
+            file: None,
             keep_alive: true,
             usage: Charged::default(),
         }
@@ -212,9 +249,10 @@ impl Response {
 
     /// The bytes of the body as the client is told.
     pub fn body_len(&self) -> u64 {
-        match &self.rows {
-            Some(rows) => rows.length,
-            None => self.body.len() as u64,
+        match (&self.rows, &self.file) {
+            (Some(rows), _) => rows.length,
+            (None, Some(file)) => file.length,
+            (None, None) => self.body.len() as u64,
         }
     }
 
@@ -309,5 +347,47 @@ pub fn reason(status: u16) -> &'static str {
         510 => "Not Extended",
         511 => "Network Authentication Required",
         _ => "<unknown-status>",
+    }
+}
+
+#[cfg(test)]
+mod file_body_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn a_file_body_is_the_named_range_in_pieces() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let content: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(&content)
+            .unwrap();
+        let body = FileBody {
+            file: std::sync::Arc::new(std::fs::File::open(&path).unwrap()),
+            offset: 7,
+            length: 150_000,
+        };
+        let mut response = Response::new(200, 11);
+        response.file = Some(Box::new(body.clone()));
+        assert_eq!(response.body_len(), 150_000);
+        assert!(String::from_utf8(response.serialize())
+            .unwrap()
+            .ends_with("Content-Length: 150000\r\n\r\n"));
+        let mut got = Vec::new();
+        while (got.len() as u64) < body.length {
+            let piece = body.piece(got.len() as u64).unwrap();
+            assert!(!piece.is_empty() && piece.len() <= FileBody::PIECE);
+            got.extend_from_slice(&piece);
+        }
+        assert_eq!(got, content[7..150_007]);
+        // A file that became shorter than the reply said: an error, not
+        // fewer bytes than the head promised passed off as the body.
+        let short = FileBody {
+            length: 250_000,
+            ..body
+        };
+        assert!(short.piece(190_000).is_err());
     }
 }

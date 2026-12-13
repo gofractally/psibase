@@ -3,8 +3,11 @@
 // through the wallet. Every step asserts what it says and prints PASS or
 // FAIL; console errors, page errors and HTTP >= 400 are listed at the end.
 //
-//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
-//   node wallet.mjs [port] [nameA] [nameB]
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
+//   node wallet.mjs <port> [nameA] [nameB]
+//
+// (run where it lies in the tree: the way through a sign-up is
+// Supervisor/ui/e2e/signup-steps.mjs's.)
 //
 // Environment:
 //   PSIBASE   the psibase client, and
@@ -25,7 +28,9 @@ const pwHome =
     path.join(os.homedir(), "psibase-page-load/tools/page-load");
 import { requireCli } from "./chain-cli.mjs";
 import { act, heldBy, heldFor, noRows, openRow, rowButton, rowFigureIs, rows } from "./groups.mjs";
-import { WAITING_LINE, claimWelcome, welcomeWaits } from "./welcome.mjs";
+// (The way through a sign-up, as the Supervisor's browser scripts take it: every new account enters by an invite,
+// gofractally/psibase#2532. That file starts no browser and needs nothing beside it.)
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const { chromium, request } = createRequire(path.join(pwHome, "package.json"))(
     "playwright-core",
@@ -117,6 +122,29 @@ const watchPage = (p, page) => {
     });
 };
 
+/** This script's ears on a page of a person: what it says and asks, and what its sockets' upgrade requests carried. */
+const listen = async (p, page) => {
+    watchPage(p, page);
+    const cdp = await p.context.newCDPSession(page);
+    // What the socket's upgrade request carried, as the browser sent it.
+    await cdp.send("Network.enable");
+    const pending = new Map();
+    cdp.on("Network.webSocketCreated", (e) => pending.set(e.requestId, { url: e.url }));
+    cdp.on("Network.webSocketWillSendHandshakeRequest", (e) => {
+        const h = pending.get(e.requestId) ?? {};
+        h.requestHeaders = e.request.headers;
+        pending.set(e.requestId, h);
+    });
+    cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
+        const h = pending.get(e.requestId) ?? {};
+        h.status = e.response.status;
+        // The headers as sent on the wire, which include the cookies.
+        h.sent = e.response.requestHeaders ?? h.requestHeaders;
+        p.handshakes.push(h);
+    });
+    return cdp;
+};
+
 const person = async (label) => {
     const context = await browser.newContext({
         viewport: VIEW,
@@ -147,10 +175,9 @@ const person = async (label) => {
     });
     const page = await context.newPage();
     p.page = page;
-    watchPage(p, page);
-    const cdp = await context.newCDPSession(page);
+    const cdp = await listen(p, page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: {
             protocol: "ctap2",
             ctap2Version: "ctap2_1",
@@ -163,23 +190,8 @@ const person = async (label) => {
             automaticPresenceSimulation: true,
         },
     });
-    // What the socket's upgrade request carried, as the browser sent it.
-    await cdp.send("Network.enable");
-    const pending = new Map();
-    cdp.on("Network.webSocketCreated", (e) => pending.set(e.requestId, { url: e.url }));
-    cdp.on("Network.webSocketWillSendHandshakeRequest", (e) => {
-        const h = pending.get(e.requestId) ?? {};
-        h.requestHeaders = e.request.headers;
-        pending.set(e.requestId, h);
-    });
-    cdp.on("Network.webSocketHandshakeResponseReceived", (e) => {
-        const h = pending.get(e.requestId) ?? {};
-        h.status = e.response.status;
-        // The headers as sent on the wire, which include the cookies.
-        h.sent = e.response.requestHeaders ?? h.requestHeaders;
-        p.handshakes.push(h);
-    });
-    p.cdp = cdp;
+    // (The device: its passkeys are this page's. A sign-up ends in the vault's window, which is given its own.)
+    p.device = { cdp, authenticatorId };
     return p;
 };
 
@@ -364,50 +376,20 @@ const signUp = async (p, name) => {
         page.waitForSelector("#view-welcome:not([hidden])", { timeout: T }).catch(() => undefined),
     ]);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    // A first account starts with the provider's button under "New
-    // here?"; the username it proposes is the login typed on its page.
+    // "Create an account", under "New here?": the sign-up service's first page, its provider (one with a page of
+    // its own is told the name as its login; the development provider has none), the invite's own page, where the
+    // name is chosen, the vault's window, where the passkey is made, Home, and on to the wallet, which is entered
+    // as whoever is signed in (signup-steps.mjs).
     await page.waitForSelector("#start-providers button", { timeout: 60000 });
     await page.click("#start-providers button >> nth=0");
-    // What follows depends on the provider: one that checks identity asks
-    // for a login and then for the name; the development provider does
-    // neither. Whatever is shown is answered until the wallet is reached.
-    const onApp = () => new URL(page.url()).host === `tokens.${root}`;
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let approved = false;
-    let created = false;
-    let how = false;
-    let named = false;
-    let kept = false;
-    while (!onApp()) {
-        if (Date.now() > end) throw new Error("sign-up did not reach the wallet");
-        if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button"))) {
-            // The sign-up service's own first page: the ways it offers
-            // (gofractally/psibase#2390). The first is taken.
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create"))) {
-            // Its second: the username, and the button that goes on to
-            // the passkey.
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            // A passkey that gives no secret: its password, shown once.
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
-    await see(page, "Your tokens", 60000);
+    const visitor = { context: p.context, page, ...p.device, log: [], visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `tokens.${root}` });
+    // THE PERSON'S PAGE IS THE VAULT'S WINDOW FROM HERE: it went on to Home and then to the wallet, and the passkey
+    // is on that window's device.
+    p.page = visitor.page;
+    p.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+    await listen(p, p.page);
+    await see(p.page, "Your tokens", 60000);
 };
 
 const eventsSocket = (p) => [...p.sockets].reverse().find((s) => s.url.includes("x-events."));
@@ -487,11 +469,12 @@ await step("0a", `A signs up as ${A} and lands on the wallet`, a, async () => {
 await step("0b", `B signs up as ${B} and lands on the wallet`, b, async () => {
     await signUp(b, B);
 });
-// On a network that bills from its boot, somebody who signs up is SENT
-// 100.0000 of the network's token and given a buffer of fuel. The sign-up
-// accepts nothing for them (gofractally/psibase#2404): the 100.0000 wait,
-// held by genesis, their own balance is 0.0000, and they have not accepted
-// the token. The fuel is held by vserver and needs no acceptance.
+// On a network that bills from its boot, somebody who signs up has what the invite carried (as
+// tools/signup/open-signup.sh sets the sign-up service: 100.0000 of the network's token, and a buffer of fuel).
+// THE SIGN-UP TAKES THE GIFT (gofractally/psibase#2532): the account's first transaction, signed in the vault's
+// window, accepts the token and takes the 100.0000, so they are its own when it first sees the wallet and nothing
+// waits. (Before, the 100.0000 waited, held by genesis, until the person accepted PSI and claimed them on PSI's
+// screen: welcome.mjs, which this script no longer walks.) The fuel is held by vserver and needs no acceptance.
 const PSI = cli.networkToken() || 0;
 /** An amount of a token with 4 decimal places as the wallet writes it, to its smallest unit and back. */
 const units4 = (text) => Number(text.replace(/[^\d]/g, ""));
@@ -500,46 +483,27 @@ const amount4 = (units) => {
     return `${text.slice(0, -4).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${text.slice(-4)}`;
 };
 if (PSI) {
-    await step("0c", "a new account has 0.0000 of the network's token of its own and has NOT accepted it: 100.0000 waits from genesis, and the wallet says that accepting PSI's terms claims it; fuel is held for it", b, async (page) => {
-        // The first screen: PSI's row says both figures.
+    await step("0c", "a new account has the invite's gift as its own: 100.0000 of the network's token, which the sign-up accepted and took; nothing waits for it", b, async (page) => {
         const row = tokenRow(page, PSI);
         await row.locator('[data-testid="token-name"]', { hasText: "PSI" }).waitFor({ timeout: 60000 });
-        await row.locator('[data-testid="token-amount"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
-        const says = (await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim();
-        if (says !== WAITING_LINE) throw new Error(`the row says "${says}", not "${WAITING_LINE}"`);
-        // The row's three figures: yours 0.0000; held for you, the welcome
-        // and the fuel together; held by you, nothing.
+        await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
+        if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`the row says something waits: "${(await row.locator('[data-testid="token-waiting"]').innerText()).replace(/\s+/g, " ").trim()}"`);
+        // The row's three figures: yours 100.0000; held by you, nothing; and held for you whatever of the fuel
+        // the billing service keeps in escrow (the invite's fuel is a credit with it, which the row does not count:
+        // 0.0000 was seen).
         const heldForYou = units4((await row.locator('[data-testid="token-held-for-you"]').innerText()).trim());
-        if (!(heldForYou > 1000000)) throw new Error(`the row does not show the welcome and the fuel as held for it: ${(await row.innerText()).replace(/\s+/g, " ")}`);
         await row.locator('[data-testid="token-held-by-you"]').getByText("0.0000", { exact: true }).waitFor({ timeout: T });
-        const held = [null, amount4(heldForYou - 1000000)];
-        // The newest thing that needs a decision is a banner, with its memo.
-        await banner(page).getByText("genesis sent you 100.0000 PSI").waitFor({ timeout: T });
-        await banner(page).getByText("Welcome").waitFor({ timeout: T });
-        const file = await snap(b, "new-account");
-        // PSI's own screen: 0.0000, not accepted (the accept step, naming
-        // genesis and linking to its terms page), and the payment that
-        // waits, to be taken only with the acceptance.
-        await tokenRow(page, PSI).click();
-        await welcomeWaits(page, { root, psi: PSI });
-        // Nothing to send: the Send page says so, and where the rest is.
-        await nav(page, "Send");
-        await see(page, "You have no tokens to send yet.");
-        const hint = (await main(page).locator('[data-testid="send-waiting-to-claim"]').innerText()).replace(/\s+/g, " ").trim();
-        if (hint !== `PSI: ${WAITING_LINE}.`) throw new Error(`the Send page says "${hint}"`);
-        await nav(page, "Wallet");
-        return `fuel at sign-up: ${held[1]} PSI; ${file}; ${await snap(b, "new-account-psi")}`;
+        if (await banner(page).count()) throw new Error(`something waits for a decision: "${(await banner(page).first().innerText()).replace(/\s+/g, " ").slice(0, 120)}"`);
+        return `held for it (fuel in escrow) at sign-up: ${amount4(heldForYou)} PSI; ${await snap(b, "new-account")}`;
     });
-    await step("0d", "A and B each accept PSI and claim the welcome payment on PSI's screen (one press: the acceptance and the claim), and choose to take PSI in automatically from now on: each has 100.0000 and nothing waits", null, async () => {
+    await step("0d", "A has the same, and both are given fuel for this script's transactions", null, async () => {
         const out = [];
         for (const p of [a, b]) {
-            await tokenRow(p.page, PSI).click();
-            out.push(`${p.label}: ${await claimWelcome(p.page, { root, psi: PSI })}`);
-            await nav(p.page, "Wallet");
             const row = tokenRow(p.page, PSI);
             await row.locator('[data-testid="token-amount"]').getByText("100.0000", { exact: true }).waitFor({ timeout: T });
-            if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`${p.label}'s row still says something waits`);
-            if (await banner(p.page).count()) throw new Error(`something still waits for ${p.label}`);
+            if (await row.locator('[data-testid="token-waiting"]').count()) throw new Error(`${p.label}'s row says something waits`);
+            if (await banner(p.page).count()) throw new Error(`something waits for ${p.label}`);
+            out.push(`${p.label}: 100.0000`);
         }
         // This script sends hundreds of transactions from each of the two:
         // they are given fuel from the treasury, so that what follows tests

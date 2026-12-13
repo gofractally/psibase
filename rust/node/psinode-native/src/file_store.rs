@@ -10,9 +10,11 @@
 //! of them; a file is at
 //! `<root>/<service>/files|pending/<first two characters>/<name>`.
 //!
-//! No node sets `SystemContext::files` (the node's own serving of files is
-//! the rest of T29; the host files a node lets services read are
-//! `mount.rs`); `psitest` does.
+//! Every `SystemContext` has the store of its database's directory,
+//! `<db>/files`, as the C++ has (`SystemContext.cpp`), with the same
+//! layout, so that a database can be moved between the two nodes with its
+//! files. `psitest` gives each chain a directory of its own. (The host
+//! files a node lets services read are another thing: `mount.rs`.)
 
 use psibase::AccountNumber;
 use std::io::Write;
@@ -122,6 +124,17 @@ impl FileStore {
         meta.is_file().then_some(meta.len())
     }
 
+    /// The committed file `name`, open for reading (C++ `open`): a node
+    /// sends a reply's body from it. A file that is removed while it is
+    /// being sent is sent to its end.
+    pub fn open(&self, service: AccountNumber, name: &[u8]) -> Option<std::fs::File> {
+        if !Self::valid_name(name) {
+            return None;
+        }
+        let file = std::fs::File::open(self.path(service, name, false)).ok()?;
+        file.metadata().ok()?.is_file().then_some(file)
+    }
+
     /// At most `length` bytes of the file `name` from `offset`.
     pub fn read(
         &self,
@@ -179,6 +192,18 @@ mod tests {
         assert_eq!(store.size(service, b"up1", true), None);
         assert_eq!(store.read(service, b"abc", 0, 100).unwrap(), b"hello world");
         assert_eq!(store.read(service, b"abc", 6, 3).unwrap(), b"wor");
+        // Open for a reply: the committed file only, by a valid name only
+        assert_eq!(
+            store
+                .open(service, b"abc")
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .len(),
+            11
+        );
+        assert!(store.open(service, b"up1").is_none());
+        assert!(store.open(service, b"../abc").is_none());
         assert_eq!(store.read(service, b"abc", 100, 3).unwrap(), b"");
         // A second commit to a name that is there drops the pending file.
         assert_eq!(store.append(service, b"up2", b"other"), Some(5));

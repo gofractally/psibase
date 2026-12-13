@@ -7,15 +7,21 @@ const plugin = clientPlugin();
 const $ = (id) => document.getElementById(id);
 const say = (id, text) => void ($(id).textContent = text);
 const why = (e) => String(e?.message ?? e);
-const STATE = { 1: "has key roots", 2: "has published no key roots: nothing can be sealed to it", 3: "is not an account" };
+const STATE = { 1: "has a key", 2: "has published no key: nothing can be sealed to it", 3: "is not an account", 4: "has a key that changed since you last wrote to them: open your account's panel to review it; nothing was sealed" };
+// What the host answered when this app asked for the key to be published (it rides your next transaction here).
+const PUBLISHED = { 0: "published", 1: "goes with the next note you send", 2: "another passkey's key is published: see your account's panel", 3: "published as another kind", 4: "your vault could not say it on this device", 5: "you removed it: see your account's panel", 255: "this client does not publish keys" };
+const KIND = { 0: "their first-contact key (they have not published a key in this app yet)", 1: "their own key in this app", 2: "their own extended key in this app" };
+// What rode in the note beside the text, for the key directory (this app does not read either).
+const CARRIED = { 0: "", 1: " With it: an ask for their own key in this app.", 2: " With it: your answer to their ask.", 3: " With it: an ask for their own key in this app, and your answer to theirs." };
 
 const showMine = async () => {
     try {
         const mine = await plugin.call("mine", {});
         say("title", `Key notes: ${mine.app}`);
-        say("mine", mine.state === 1 ? `Your key in ${mine.app}: ${mine.enc}` : `Your account ${STATE[mine.state] ?? "could not be read"}.`);
+        say("mine", mine.state === 1 ? `Your key in ${mine.app}: ${mine.key} (${PUBLISHED[mine.published] ?? "not known"})` : "Your vault did not say your key in this app on this device.");
         document.body.dataset.app = mine.app;
-        document.body.dataset.key = mine.enc ?? "";
+        document.body.dataset.key = mine.key ?? "";
+        document.body.dataset.published = String(mine.published);
         document.body.dataset.state = String(mine.state);
     } catch (e) {
         say("mine", `Your key could not be read: ${why(e)}`);
@@ -30,7 +36,9 @@ const seal = async (method) => {
         const out = await plugin.call(method, { to, text: $("text").value });
         if (out.state !== 1) return say("sent", `Not sealed: ${to} ${STATE[out.state] ?? "has no key"}.`);
         $("sealed").value = out.sealed;
-        say("sent", method === "send" ? `Sealed to ${to}'s key in this app, and sent.` : `Sealed to ${to}'s key in this app.`);
+        document.body.dataset.sealedKind = String(out.kind);
+        document.body.dataset.carried = String(out.carried ?? 0);
+        say("sent", (method === "send" ? `Sealed to ${KIND[out.kind] ?? "their key"}, and sent.` : `Sealed to ${KIND[out.kind] ?? "their key"}.`) + (CARRIED[out.carried] ?? ""));
     } catch (e) {
         say("sent", `Failed: ${why(e)}`);
     }
@@ -62,7 +70,9 @@ $("open").addEventListener("submit", async (event) => {
     event.preventDefault();
     say("opened", "Opening…");
     try {
-        say("opened", `Opened: ${await plugin.call("open_given", { sealed: $("given").value.trim() })}`);
+        const from = $("from").value.trim();
+        const sealed = $("given").value.trim();
+        say("opened", `Opened: ${from ? await plugin.call("open_from", { from, sealed }) : await plugin.call("open_given", { sealed })}`);
     } catch (e) {
         say("opened", `Not opened: ${why(e)}`);
     }
