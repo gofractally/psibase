@@ -2126,6 +2126,15 @@ const onDevice = (user: string) => {
     get routes() {
         return { ...desk.routes };
     },
+    /**
+     * A message envelope packed by the dock's own records (peer-schema-codec.ts), as an array of bytes: for a walk,
+     * which has no psio of its own. (It gives nobody anything: a page packs its own envelopes, and what the dock
+     * passes is decided by the app's published schema, not by who packed.)
+     */
+    envelope: (app: string, type: string, more: { version?: number; sealed?: boolean; text?: string; id?: number } = {}) =>
+        import("./peer-schema-codec").then((m) =>
+            Array.from(m.MessageEnvelope.encodeChecked({ app, type, version: more.version ?? 1, sealed: more.sealed ?? false, body: new TextEncoder().encode(more.text ?? ""), id: more.id === undefined ? null : BigInt(more.id) })),
+        ),
     get frames() {
         return [...frames.keys()];
     },
