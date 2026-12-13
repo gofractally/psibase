@@ -529,6 +529,20 @@ namespace psibase
       PSIBASE_NATIVE(eventsWait)
       std::uint32_t eventsWait(char* region, std::uint32_t size, std::uint32_t consumed);
 
+      /// Asks the node's vault (doc/consensus/host-api.md, section 17).
+      /// Node-local services only, and only during subjective execution:
+      /// for any other caller the call fails. `request` is a packed
+      /// [VaultRequest] (vault.hpp); the node puts the caller's account
+      /// and a `.` before its `name`, so a service reaches only what is
+      /// its own.
+      ///
+      /// The packed [VaultReply] is the call's result (`getResult`);
+      /// returns its size. A vault that is locked, a node that has none
+      /// and a name with nothing under it are said in the reply's
+      /// `error`: the call does not fail for them.
+      PSIBASE_NATIVE(vault)
+      std::uint32_t vault(const char* request, std::uint32_t size);
+
       /// Plain files of the calling node-local service
       /// (gofractally/psibase#2312). A name is 1 to 128 characters of a-z
       /// and 0-9. A file is written front to back under one name and then
