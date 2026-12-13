@@ -714,7 +714,12 @@ try
       if (mode == "module")
          costs = psibase::admitNativeModule(wasm, options, vmVersion);
       else
-         costs = psibase::admitNativeWasm(wasm, options, vmVersion, mode == "local").costs;
+         // "service" is a service of a debug chain: the corpus's host
+         // module writes to the console
+         costs = psibase::admitNativeWasm(wasm, options, vmVersion,
+                                          mode == "local" ? psibase::AdmissionScope::local
+                                                          : psibase::AdmissionScope::debugChain)
+                     .costs;
    }
    catch (const std::exception& e)
    {

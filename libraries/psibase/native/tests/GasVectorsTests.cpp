@@ -321,6 +321,8 @@ namespace
             std::memcpy(std::addressof(*(slot + 4)), nested.data(), nested.size());
          }
          GenesisActionData genesis;
+         // (a debug chain: the fixture service imports writeConsole)
+         genesis.debug = true;
          genesis.services.push_back(
              {.service   = transactionServiceNum,
               .flags     = CodeRow::isPrivileged,

@@ -347,7 +347,8 @@ namespace psibase::vm_wasmtime
              // Chain code reached here through the chain's own rule
              // (TransactionContext::admitCode); what this must also let
              // through is the code of node-local services.
-             admitNativeWasm(wasm, vmOptions, vmVersion, true);
+             refusalIsCode(
+                 [&] { return admitNativeWasm(wasm, vmOptions, vmVersion, AdmissionScope::local); });
          Compiled result = [&]
          {
             try
@@ -577,6 +578,8 @@ namespace psibase::vm_wasmtime
       std::optional<wt::interrupter>                         interrupter;
       std::atomic<bool>                                      timedOut    = false;
       bool                                                   initialized = false;
+      // The module's start function or its `start` export is running
+      bool                                                   initializing = false;
 
       ExecutionContextImpl(TransactionContext& transactionContext,
                            const VMOptions&    vmOptions,
@@ -587,20 +590,15 @@ namespace psibase::vm_wasmtime
             vmOptions{vmOptions},
             cache{cache}
       {
-         // A host function that takes a (pointer, length) pair of the
-         // caller's memory as two integers has it checked by the rule the
-         // engine has for a span argument, and no other.
-         callerSpan = [](NativeFunctions& self, std::uint32_t ptr,
-                         std::uint32_t len) -> std::span<const char>
-         {
-            auto               memory = static_cast<ExecutionContextImpl&>(self).instance->memory();
-            wt::abi::PzwtValue pair[2]{};
-            pair[0].i32 = static_cast<std::int32_t>(ptr);
-            pair[1].i32 = static_cast<std::int32_t>(len);
-            return wt::detail::value_traits<std::span<const char>>::load(
-                pair, wt::detail::memory_view{reinterpret_cast<std::uint8_t*>(memory.data()),
-                                              memory.size()});
-         };
+         // What a host function reaches of the instance that called it
+         // (NativeFunctions.hpp): its memory as it is now, its
+         // psibase_alloc, and the stack budget the export runs on.
+         callerMemory = +[](NativeFunctions& self) -> std::span<char>
+         { return static_cast<ExecutionContextImpl&>(self).instance->memory(); };
+         callerAlloc = +[](NativeFunctions& self, std::uint32_t size)
+         { return static_cast<ExecutionContextImpl&>(self).instance->alloc(size); };
+         setRemainingStack = +[](NativeFunctions& self, std::uint32_t stack)
+         { static_cast<ExecutionContextImpl&>(self).instance->set_stack_remaining(stack); };
          // An index service pays for its host calls with the gas of its
          // instance (psibase/indexGas.hpp). Where no gas is counted (the
          // thread of the services that cannot fail: an engine that counts
@@ -618,7 +616,7 @@ namespace psibase::vm_wasmtime
          // that a node with the module cached and one without agree.
          const auto codeRecord =
              psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-         check(database.kvContains(db, codeRecord), "service code record is missing");
+         check(database.kvContains(db, codeRecord), Cause::code, "service code record is missing");
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
          {
@@ -626,23 +624,24 @@ namespace psibase::vm_wasmtime
             {
                c = database.kvGet<CodeByHashRow>(
                    db, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-               check(c.has_value(), "service code record is missing");
+               check(c.has_value(), Cause::code, "service code record is missing");
             }
          };
-         check(code.vmType == 0, "vmType is not 0");
+         check(code.vmType == 0, Cause::code, "vmType is not 0");
          // The version a service was deployed under selects the execution
          // policy its code keeps until it is next deployed.
          auto profile = nativeFloatProfile(code.vmVersion);
-         check(profile.has_value(), "vmVersion is not supported");
+         check(profile.has_value(), Cause::code, "vmVersion is not supported");
          floatProfile = *profile;
          if (transactionContext.dbMode.verifyOnly)
          {
-            check(code.flags & CodeRow::isVerify,
+            check(code.flags & CodeRow::isVerify, Cause::refused,
                   "service account " + service.str() + " cannot be used in verify mode");
             // Ignore all other flags
             code.flags &= CodeRow::isVerify;
          }
          check(std::uint64_t(vmOptions.max_stack_bytes) * nativeBytesPerBudget <= nativeStackBytes,
+               Cause::node,
                "max_stack_bytes is larger than the wasmtime engine's native stack allows");
 
          auto compiled = cache.get(code.codeHash, vmOptions, code.vmVersion);
@@ -694,8 +693,8 @@ namespace psibase::vm_wasmtime
          }
          // Use objective service
          auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
-         check(ca.has_value(), "unknown service account: " + service.str());
-         check(ca->codeHash != Checksum256{}, "service account has no code");
+         check(ca.has_value(), Cause::code, "unknown service account: " + service.str());
+         check(ca->codeHash != Checksum256{}, Cause::code, "service account has no code");
          ca->flags &= CodeRow::chainServiceFlags;
          return {std::move(*ca), DbId::native};
       }
@@ -753,9 +752,48 @@ namespace psibase::vm_wasmtime
          // the call that needed the instance.
          if (transactionContext.fuel)
             instance->set_fuel(*transactionContext.fuel);
-         instance->run_start();
-         instance->enter(wt::entry_point::start, currentActContext->action.service.value);
+         hasAlloc = instance->has_entry(wt::entry_point::alloc);
+         {
+            initializing = true;
+            auto done    = psibase::finally{[&] { initializing = false; }};
+            instance->run_start();
+            // A module without `start` is initialised
+            if (instance->has_entry(wt::entry_point::start))
+               instance->enter(wt::entry_point::start,
+                               {currentActContext->action.service.value});
+         }
          initialized = true;
+      }
+
+      // The arguments of an entry, where the instance's psibase_alloc makes
+      // room for them (doc/consensus/host-api.md, section 3). Of no
+      // arguments nothing is placed and nothing is called: the pointer is
+      // 0. The export runs inside the entry's one stack charge, and is not
+      // the alloc of a host call: it may call the host. An index service
+      // pays for the bytes as it is given them, as for those of an answer.
+      std::uint32_t placed(std::span<const char> args)
+      {
+         if (args.empty())
+            return 0;
+         if (!instance->has_entry(wt::entry_point::alloc))
+            fail(Cause::code, "no callable export named psibase_alloc");
+         chargeBytes(args.size());
+         const auto ptr    = instance->alloc(static_cast<std::uint32_t>(args.size()));
+         const auto memory = instance->memory();
+         if (ptr > memory.size() || args.size() > memory.size() - ptr)
+            fail(Cause::alloc, "psibase_alloc returned a range outside the memory");
+         std::memcpy(memory.data() + ptr, args.data(), args.size());
+         return ptr;
+      }
+
+      // An entry that takes only where its bytes are: serve,
+      // processTransaction, and x-http's recv and close. (The arguments are
+      // placed before the entry is looked for, as the Rust node does: which
+      // of the two a module lacks is told the same.)
+      void enterWithBytes(wt::entry_point which, const Action& action)
+      {
+         const auto ptr = placed(action.rawData);
+         instance->enter(which, {std::uint64_t{ptr}, std::uint64_t{action.rawData.size()}});
       }
 
       // The time an action took, for its trace: elapsed time on the monotonic
@@ -779,6 +817,11 @@ namespace psibase::vm_wasmtime
       template <typename F>
       void run(ActionContext& actionContext, F f)
       {
+         // A call that comes back into the service while its start function
+         // or its `start` export runs would make a second instance over the
+         // running one. No service does it; it is refused, in the Rust
+         // node's words.
+         check(!initializing, Cause::code, "service was called while it was being initialized");
          auto prev         = currentActContext;
          currentActContext = &actionContext;
          // A service can be re-entered while one of its calls is suspended in
@@ -982,7 +1025,7 @@ namespace psibase::vm_wasmtime
    void ExecutionContextImpl::execProcessTransaction(ActionContext& actionContext)
    {
       run(actionContext,
-                 [&] { instance->enter(wt::entry_point::process_transaction); });
+          [&] { enterWithBytes(wt::entry_point::process_transaction, actionContext.action); });
    }
 
    void ExecutionContextImpl::execCalled(uint64_t callerFlags, ActionContext& actionContext)
@@ -995,31 +1038,42 @@ namespace psibase::vm_wasmtime
       {
          check((code.flags & (ExecutionContext::isLocal | CodeRow::isReplacement)) !=
                    ExecutionContext::isLocal,
-               "on-chain service cannot sudo when calling a node-local service");
+               Cause::refused, "on-chain service cannot sudo when calling a node-local service");
       }
 
       run(actionContext,
-                 [&]
-                 {
-                    // The entry points were found, and their signatures
-                    // checked, when the module was compiled: entering one
-                    // looks nothing up by name.
-                    instance->enter(wt::entry_point::called,
-                                    actionContext.action.service.value,
-                                    actionContext.action.sender.value);
-                 });
+          [&]
+          {
+             // The entry points were found, and their signatures checked,
+             // when the module was compiled: entering one looks nothing up
+             // by name.
+             const auto& action = actionContext.action;
+             const auto  ptr    = placed(action.rawData);
+             instance->enter(wt::entry_point::called,
+                             {action.sender.value, action.service.value, action.method.value,
+                              std::uint64_t{ptr}, std::uint64_t{action.rawData.size()}});
+          });
    }
 
    void ExecutionContextImpl::execServe(ActionContext& actionContext)
    {
-      run(actionContext, [&] { instance->enter(wt::entry_point::serve); });
+      run(actionContext, [&] { enterWithBytes(wt::entry_point::serve, actionContext.action); });
    }
 
    void ExecutionContextImpl::exec(ActionContext& actionContext, std::string_view fn)
    {
-      // A callback named by the caller: rare, and looked up by name. Like an
-      // entry point it takes nothing and returns nothing.
-      run(actionContext, [&] { instance->call<void>(fn); });
+      run(actionContext,
+          [&]
+          {
+             // An export entered by name is x-http's recv or close, which
+             // take their bytes as every entry does, or a callback: rare,
+             // looked up by name, taking nothing and returning nothing.
+             if (fn == "recv")
+                return enterWithBytes(wt::entry_point::recv, actionContext.action);
+             if (fn == "close")
+                return enterWithBytes(wt::entry_point::close, actionContext.action);
+             instance->call<void>(fn);
+          });
    }
 
    void ExecutionContextImpl::asyncTimeout()
@@ -1055,6 +1109,59 @@ namespace psibase::vm_wasmtime
 
 namespace psibase
 {
+   std::optional<Cause> causeInFlight() noexcept
+   {
+      try
+      {
+         throw;
+      }
+      catch (const Failure& e)
+      {
+         return e.cause;
+      }
+      catch (const TimeoutException&)
+      {
+         return Cause::timeout;
+      }
+      catch (const wt::trap& e)
+      {
+         return e.kind == wt::trap_kind::stack_overflow ? Cause::stack : Cause::trap;
+      }
+      catch (const wt::host_memory_error&)
+      {
+         return Cause::argument;
+      }
+      catch (const wt::instantiation_error&)
+      {
+         return Cause::node;
+      }
+      catch (const wt::compile_cancelled&)
+      {
+         return Cause::node;
+      }
+      catch (const wt::error& e)
+      {
+         // (the texts of the wrapper for an export it cannot call:
+         // psizam/wasmtime_backend.hpp)
+         const std::string_view what = e.what();
+         if (what.starts_with("no callable export named ") || what.starts_with("export "))
+            return Cause::code;
+         return Cause::node;
+      }
+      catch (const EngineFailure&)
+      {
+         return Cause::node;
+      }
+      catch (const StoreFailure&)
+      {
+         return Cause::node;
+      }
+      catch (...)
+      {
+         return std::nullopt;
+      }
+   }
+
    void rethrowForIndexThread()
    {
       try

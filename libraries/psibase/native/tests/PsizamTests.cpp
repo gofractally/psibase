@@ -20,6 +20,7 @@
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
 #include <psibase/NativeHostFunctions.hpp>
+#include <psibase/Prover.hpp>
 #include <psibase/ActionContext.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/Watchdog.hpp>
@@ -33,6 +34,7 @@
 #include <psizam/debug/debug.hpp>
 #include <rapidjson/document.h>
 #include <thread>
+#include "HostOfATest.hpp"
 #include "TempDirectory.hpp"
 
 namespace
@@ -497,24 +499,15 @@ namespace
          }();
          (void)registered;
          auto code = psizam::read_wasm(PSIBASE_PSIZAM_SERVICE_WASM);
-         // Pass the same SDK-produced Action bytes through the real WASM host
-         // span ABI, without teaching the fixture the serialization layout.
-         auto patch = [&](std::string_view marker, std::uint64_t sender)
+         // The service calls its peer by its number, which the test gives it:
+         // the module has eight bytes for it.
          {
-            auto nested = psio::to_pssz(
-                psibase::Action{.sender = psibase::AccountNumber{sender}, .service = peer});
+            const std::string_view marker = "PSIZPEER";
             auto slot = std::search(code.begin(), code.end(), marker.begin(), marker.end());
             REQUIRE(slot != code.end());
-            REQUIRE(code.end() - slot >= 64);
-            REQUIRE(nested.size() + 4 <= 64);
-            std::fill_n(slot, 64, 0);
-            auto size = static_cast<std::uint32_t>(nested.size());
-            std::memcpy(std::addressof(*slot), &size, sizeof(size));
-            std::memcpy(std::addressof(*(slot + 4)), nested.data(), nested.size());
-         };
-         patch("PSIZAM_NESTED_ACTION", service.value);
-         patch("PSIZAM_LOOP_ACTION", 2);
-         patch("PSIZAM_THROW_ACTION", 7);
+            REQUIRE(std::search(slot + 1, code.end(), marker.begin(), marker.end()) == code.end());
+            std::memcpy(std::addressof(*slot), &peer.value, sizeof(peer.value));
+         }
          for (auto account : {service, peer})
          {
             // The alt-context probes call the peer in callback and subjective
@@ -606,9 +599,9 @@ TEST_CASE("Native config writes reject VM limits that cannot be instantiated")
       auto action = fixture.action();
       psibase::ActionTrace trace;
       psibase::ActionContext context{transaction, action, trace};
-      psibase::NativeFunctions host{
+      HostOfATest host{{
           fixture.block.db, transaction, mode,
-          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context};
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context}};
       auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                                 static_cast<uint32_t>(psibase::KvMode::write));
       auto                   key    = psio::encode(psio::key{}, psibase::WasmConfigRow::key(table));
@@ -646,9 +639,9 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    auto                     action = fixture.action();
    psibase::ActionTrace     trace;
    psibase::ActionContext   context{transaction, action, trace};
-   psibase::NativeFunctions host{
+   HostOfATest host{{
        fixture.block.db, transaction, mode,
-       {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context};
+       {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context}};
    auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                              static_cast<uint32_t>(psibase::KvMode::write));
    const auto refused = Catch::Matchers::ContainsSubstring("Unrecognized key in nativeConstrained");
@@ -742,12 +735,12 @@ TEST_CASE("A service's writes to the rows of attesting are as the vectors say",
    auto                        action = fixture.action();
    psibase::ActionTrace        trace;
    psibase::ActionContext      context{transaction, action, trace};
-   psibase::NativeFunctions    host{
+   HostOfATest    host{{
        fixture.block.db,
        transaction,
        mode,
           {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
-       &context};
+       &context}};
    auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                              static_cast<uint32_t>(psibase::KvMode::write));
    // (lower-case hex, or null)
@@ -841,12 +834,12 @@ TEST_CASE("A service writes and removes the row of the index settings",
    auto                        action = fixture.action();
    psibase::ActionTrace        trace;
    psibase::ActionContext      context{transaction, action, trace};
-   psibase::NativeFunctions    host{
+   HostOfATest    host{{
        fixture.block.db,
        transaction,
        mode,
           {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
-       &context};
+       &context}};
    auto       handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                                    static_cast<uint32_t>(psibase::KvMode::write));
    const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
@@ -917,11 +910,11 @@ TEST_CASE("Native rows written by a service are validated against their declarat
    auto                   action = fixture.action();
    psibase::ActionTrace   trace;
    psibase::ActionContext context{transaction, action, trace};
-   psibase::NativeFunctions host{fixture.block.db, transaction, mode,
+   HostOfATest host{{fixture.block.db, transaction, mode,
                                  {.codeNum = fixture.service,
                                   .flags   = psibase::CodeRow::isPrivileged |
                                              psibase::ExecutionContext::isLocal},
-                                 &context};
+                                 &context}};
    auto handle = host.kvOpen(static_cast<uint32_t>(psibase::HostConfigRow::db), {},
                              static_cast<uint32_t>(psibase::KvMode::write));
    auto key    = psio::to_key(psibase::hostConfigKey());
@@ -1166,14 +1159,14 @@ namespace
       psibase::Action             action = fixture.action();
       psibase::ActionTrace        trace;
       psibase::ActionContext      context{transaction, action, trace};
-      psibase::NativeFunctions    host{
+      HostOfATest    host{{
           fixture.block.db,
           transaction,
           mode,
           {.codeNum = fixture.service,
            .flags   = psibase::CodeRow::isPrivileged |
                       (mode.isSubjective ? psibase::ExecutionContext::isLocal : 0)},
-          &context};
+          &context}};
       // What the cache had done once this writer was ready.
       psibase::WasmCacheStats before;
 
@@ -1222,6 +1215,13 @@ namespace
          }
       }
       void put(psibase::DbId db, const std::vector<std::uint8_t>& code) { put(db, row(code)); }
+      // Any row, as a service writes it
+      void putRaw(psibase::DbId db, std::span<const char> key, std::span<const char> value)
+      {
+         auto handle = host.kvOpen(static_cast<uint32_t>(db), {},
+                                   static_cast<uint32_t>(psibase::KvMode::write));
+         host.kvPut(handle, key, value);
+      }
       bool stored(psibase::DbId db, const std::vector<std::uint8_t>& code)
       {
          auto& database = fixture.block.db;
@@ -1270,16 +1270,18 @@ namespace
       out.insert(out.end(), body.begin(), body.end());
    }
 
-   // What a module built by hand needs to be admitted as a service: the two
-   // entry points every service exports, `start` and `called`, with empty
-   // bodies. The caller appends `types` to its type section (they become
-   // types `firstType` and `firstType + 1`) and `bodies` to its code
-   // section, and emits `functions` and `exports` as given if it declares
-   // no other function or export; the two functions are then
-   // `firstFunction` and `firstFunction + 1`.
+   // What a module built by hand needs to be admitted as a service, and one
+   // entry more: `called`, which every service exports, and `start`, which
+   // the node calls where there is one, with empty bodies. The caller
+   // appends `types` to its type section (they become types `firstType` and
+   // `firstType + 1`) and `bodies` to its code section, and emits
+   // `functions` and `exports` as given if it declares no other function or
+   // export; the two functions are then `firstFunction` (start) and
+   // `firstFunction + 1` (called).
    struct EntryPoints
    {
-      std::vector<std::uint8_t> types{0x60, 1, 0x7e, 0, 0x60, 2, 0x7e, 0x7e, 0};
+      std::vector<std::uint8_t> types{0x60, 1,    0x7e, 0,    0x60, 5,
+                                      0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0};
       std::vector<std::uint8_t> functions, exports;
       std::vector<std::uint8_t> bodies{2, 0, 0x0b, 2, 0, 0x0b};
       EntryPoints(std::uint32_t firstType, std::uint32_t firstFunction)
@@ -1544,6 +1546,32 @@ TEST_CASE("Code the engine's compiler refuses after admission is stored, not a t
 
 namespace
 {
+   struct NullProver : psibase::Prover
+   {
+      std::vector<char> prove(std::span<const char>, const psibase::Claim&) const override
+      {
+         return {};
+      }
+      bool remove(const psibase::Claim&) override { return false; }
+      void get(std::vector<psibase::Claim>&) const override {}
+      void get(std::vector<psibase::ClaimKey>&) const override {}
+   };
+
+   // What a chain that is not a debug chain answers to code that imports
+   // writeConsole: the text of both nodes.
+   const std::string consoleRefused =
+       "native WASM imports env.writeConsole, which only a service of a debug chain may";
+
+   // The status row as it was before it had `debug`
+   struct StatusRowBefore
+   {
+      psibase::Checksum256              chainId;
+      psibase::BlockHeader              current;
+      std::optional<psibase::BlockInfo> head;
+      psibase::JointConsensus           consensus;
+      PSIO_REFLECT(StatusRowBefore, chainId, current, head, consensus)
+   };
+
    struct Import
    {
       std::string               module, name;
@@ -1551,7 +1579,7 @@ namespace
       std::uint8_t              kind = 0;  // 0 function, 1 table, 2 memory, 3 global
    };
    // A service that only imports: one function type per function import,
-   // and the two entry points every service must have.
+   // and the entry points of EntryPoints.
    std::vector<std::uint8_t> importing(const std::vector<Import>& imports)
    {
       std::vector<std::uint8_t> types, section;
@@ -1626,16 +1654,16 @@ TEST_CASE("The host functions a service may import are a fixed table")
    }
    // i is i32, I is i64.
    CHECK(table ==
-         "env.getResult(iii)i env.getKey(ii)i env.writeConsole(ii) env.abortMessage(ii) "
-         "env.clockTimeGet(ii)i env.getRandom(ii) env.setMaxCpuTime(I) env.getCurrentAction()i "
-         "env.call(iiI)i env.setRetval(ii) env.kvOpen(iiii)i env.kvOpenAt(iiii)i env.kvClose(i) "
-         "env.exportHandles(ii) env.importHandles()i env.kvPut(iiiii) env.kvRemove(iii) "
-         "env.kvGet(iii)i env.kvGreaterEqual(iiii)i env.kvLessThan(iiii)i env.kvMax(iii)i "
-         "env.kvGetStorageUsage()i env.checkoutSubjective() env.commitSubjective()i "
-         "env.abortSubjective() "
-         "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i "
-         "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i env.indexSetRoot(ii) "
-         "env.indexGasStated()I ");
+         "env.getResult(iii)I env.writeConsole(ii) env.abortMessage(ii) "
+         "env.clockTimeGet(ii)i env.getRandom(ii) env.setMaxCpuTime(I) "
+         "env.call(IIIiiIii)I env.setRetval(ii) env.kvOpen(iiii)i env.kvOpenAt(iiii)i "
+         "env.kvClose(i) env.exportHandles(ii) env.importHandles(ii)I env.kvPut(iiiiii)I "
+         "env.kvRemove(iii) env.kvRemoveRange(iiiiiii)I env.kvGet(iiiiii)I "
+         "env.kvScan(iiiiiiiiii)I env.kvGetStorageUsage(ii)I env.checkoutSubjective() "
+         "env.commitSubjective()i env.abortSubjective() env.socketOpen(ii)i "
+         "env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(iiii)I "
+         "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i "
+         "env.indexSetRoot(ii) env.indexGasStated()I ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -1643,17 +1671,28 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 34);
-   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
+   CHECK(all.size() == 31);
+   // (writeConsole is one of them: the rule of a debug chain)
+   using psibase::AdmissionScope;
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));
    all.push_back(all.front());
    all.push_back(all.back());
-   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));
 
    // And the engine this node runs links and instantiates that module: the
    // engine provides what admission promises.
    NativeService fixture;
    CodeWriter    writer{fixture};
    auto          code = importing(all);
+   // On a chain that is not a debug chain the code is not set
+   CHECK_THROWS_WITH(writer.put(psibase::DbId::native, code),
+                     Catch::Matchers::Equals(consoleRefused));
+   CHECK_FALSE(writer.stored(psibase::DbId::native, code));
+   {
+      psibase::StatusRow status;
+      status.debug = true;
+      fixture.block.db.kvPut(status.db, status.key(), status);
+   }
    CHECK_NOTHROW(writer.put(psibase::DbId::native, code));
    const psibase::AccountNumber account{"vm-imports"};
    psibase::CodeRow row{.codeNum = account, .codeHash = CodeWriter::row(code).codeHash};
@@ -1862,9 +1901,242 @@ TEST_CASE("The host functions of node-local services are not part of the chain's
       // The chain's rule
       CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(one), {}, 0),
                         Catch::Matchers::ContainsSubstring("is not a host function"));
+      // no more a debug chain's
+      CHECK_THROWS_WITH(
+          psibase::admitNativeWasm(importing(one), {}, 0, psibase::AdmissionScope::debugChain),
+          Catch::Matchers::ContainsSubstring("is not a host function"));
       // A node-local service
-      CHECK_NOTHROW(psibase::admitNativeWasm(importing(one), {}, 0, true));
+      CHECK_NOTHROW(
+          psibase::admitNativeWasm(importing(one), {}, 0, psibase::AdmissionScope::local));
    }
+}
+
+// doc/consensus/host-api.md, section 6. The texts are the Rust node's
+// (psinode-native, write_console_is_imported_on_a_debug_chain_only).
+TEST_CASE("writeConsole is imported by a service of a debug chain only")
+{
+   using psibase::AdmissionScope;
+   const auto refused = Catch::Matchers::Equals(consoleRefused);
+   const psibase::NativeHostFunction* console = nullptr;
+   for (const auto& function : psibase::nativeHostFunctions())
+      if (function.name == psibase::debugHostFunction)
+         console = &function;
+   REQUIRE(console);
+   CHECK(console->name == "writeConsole");
+   const std::vector<Import> one{{"env", "writeConsole", console->params, console->results}};
+   CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(one), {}, 0), refused);
+   CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(one), {}, 0, AdmissionScope::chain),
+                     refused);
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(one), {}, 0, AdmissionScope::debugChain));
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(one), {}, 0, AdmissionScope::local));
+   // It is refused before its signature is looked at
+   const std::vector<Import> wrong{{"env", "writeConsole", {0x7f}, {}}};
+   CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(wrong), {}, 0), refused);
+   CHECK_THROWS_WITH(
+       psibase::admitNativeWasm(importing(wrong), {}, 0, AdmissionScope::debugChain),
+       Catch::Matchers::ContainsSubstring("with a signature that is not the host function's"));
+   // Every other function of the table is a chain's whatever its status
+   for (const auto& function : psibase::nativeHostFunctions())
+   {
+      if (function.name == psibase::debugHostFunction)
+         continue;
+      INFO(function.name);
+      const std::vector<Import> other{{std::string(function.module), std::string(function.name),
+                                       function.params, function.results}};
+      CHECK_NOTHROW(psibase::admitNativeWasm(importing(other), {}, 0));
+      CHECK_NOTHROW(psibase::admitNativeWasm(importing(other), {}, 0, AdmissionScope::debugChain));
+   }
+}
+
+TEST_CASE("The chain's debug status is the genesis record's")
+{
+   static const bool registered = []
+   {
+      psibase::ExecutionContext::registerHostFunctions();
+      return true;
+   }();
+   (void)registered;
+   const psibase::NativeHostFunction* console = nullptr;
+   for (const auto& function : psibase::nativeHostFunctions())
+      if (function.name == psibase::debugHostFunction)
+         console = &function;
+   REQUIRE(console);
+   // Two services that do nothing; one imports writeConsole
+   const auto quiet = importing({});
+   const auto loud =
+       importing({{std::string(console->module), "writeConsole", console->params, console->results}});
+
+   struct Booted
+   {
+      // Of the genesis transaction, or of the end of its block
+      std::string error;
+      // The status row of the block that was written
+      std::optional<psibase::StatusRow> status;
+      std::vector<char>                 row;
+   };
+   // A genesis block of one transaction with a genesis action for each of
+   // `records`; the first installs `code` as the transaction service.
+   auto boot = [&](const std::vector<std::uint8_t>&                           code,
+                   const std::vector<std::optional<bool>>&                    records,
+                   const std::function<void(psibase::BlockContext&)>&         beforeEnd = {}) -> Booted
+   {
+      TempDirectory           directory;
+      psibase::SharedDatabase database{directory.path,
+                                       {64ull << 20, 64ull << 20, 64ull << 20, 64ull << 20}};
+      psibase::WasmCache      cache{4};
+      psibase::SystemContext  system{database,
+                                     cache,
+                                     {},
+                                     std::make_shared<psibase::WatchdogManager>(),
+                                     std::make_shared<psibase::Sockets>(database)};
+      auto                    writer = database.createWriter();
+      psibase::BlockContext   block{system, database.getHead(), writer, true};
+      block.start();
+      block.callStartBlock();
+      psibase::Transaction transaction;
+      for (std::size_t i = 0; i < records.size(); ++i)
+      {
+         psibase::GenesisActionData genesis;
+         genesis.debug = records[i];
+         if (i == 0)
+            genesis.services.push_back(
+                {.service   = psibase::transactionServiceNum,
+                 .flags     = psibase::CodeRow::isPrivileged,
+                 .vmVersion = 0,
+                 .code      = {reinterpret_cast<const char*>(code.data()),
+                               reinterpret_cast<const char*>(code.data()) + code.size()}});
+         transaction.actions.push_back(psibase::Action{.rawData = psio::to_pssz(genesis)});
+      }
+      psibase::SignedTransaction signedTransaction;
+      signedTransaction.transaction = psio::shared_pssz<psibase::Transaction>{transaction};
+      psibase::TransactionTrace trace;
+      Booted                    result;
+      try
+      {
+         block.pushTransaction(std::move(signedTransaction), trace, std::nullopt, true, true);
+         if (trace.error)
+            result.error = *trace.error;
+      }
+      catch (const std::exception& e)
+      {
+         result.error = trace.error.value_or(e.what());
+      }
+      if (!result.error.empty())
+         return result;
+      try
+      {
+         if (beforeEnd)
+            beforeEnd(block);
+         auto [revision, id] = block.writeRevision(NullProver{}, psibase::Claim{});
+         database.setHead(*writer, revision);
+      }
+      catch (const std::exception& e)
+      {
+         result.error = e.what();
+         return result;
+      }
+      psibase::BlockContext head{system, database.getHead()};
+      if (auto row = head.db.kvGetRaw(psibase::StatusRow::db, psio::to_key(psibase::statusKey())))
+      {
+         result.row.assign(row->begin(), row->end());
+         result.status = psio::from_pssz<psibase::StatusRow>(psio::trusted{result.row});
+      }
+      return result;
+   };
+
+   // A genesis service that imports writeConsole, on a chain that is not a
+   // debug chain: absent is false
+   for (std::optional<bool> debug : {std::optional<bool>{}, std::optional<bool>{false}})
+   {
+      auto booted = boot(loud, {debug});
+      CHECK(booted.error == consoleRefused);
+      CHECK_FALSE(booted.status.has_value());
+   }
+   // A chain that is not a debug chain: its row does not have the member,
+   // so it has the bytes it had before there was one
+   for (std::optional<bool> debug : {std::optional<bool>{}, std::optional<bool>{false}})
+   {
+      auto booted = boot(quiet, {debug});
+      CHECK(booted.error == "");
+      REQUIRE(booted.status.has_value());
+      CHECK_FALSE(booted.status->isDebug());
+      CHECK_FALSE(booted.status->debug.has_value());
+      StatusRowBefore before{booted.status->chainId, booted.status->current,
+                             booted.status->head, booted.status->consensus};
+      CHECK(psio::to_pssz(before) == booted.row);
+   }
+   // A debug chain: the service is admitted, and the row says so
+   for (const auto& code : {loud, quiet})
+   {
+      auto booted = boot(code, {true});
+      CHECK(booted.error == "");
+      REQUIRE(booted.status.has_value());
+      CHECK(booted.status->isDebug());
+      CHECK(booted.status->debug == std::optional<bool>{true});
+   }
+   // One block has one status: every genesis record of it says the same,
+   // by meaning
+   CHECK(boot(quiet, {true, true}).error == "");
+   CHECK(boot(quiet, {{}, false, {}}).error == "");
+   CHECK(boot(quiet, {true, false}).error == "the genesis records differ in debug");
+   CHECK(boot(quiet, {true, {}}).error == "the genesis records differ in debug");
+   CHECK(boot(quiet, {{}, true}).error == "the genesis records differ in debug");
+   CHECK(boot(quiet, {false, false, true}).error == "the genesis records differ in debug");
+   // The genesis block's services write the row unchecked; at the end of
+   // the block it is the record's or there is no block
+   auto set = [](std::optional<bool> debug)
+   {
+      return [debug](psibase::BlockContext& block)
+      {
+         auto status = block.db.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
+         REQUIRE(status.has_value());
+         status->debug = debug;
+         block.db.kvPut(psibase::StatusRow::db, status->key(), *status);
+      };
+   };
+   const std::string differs = "the status row's debug is not the genesis record's";
+   CHECK(boot(quiet, {true}, set({})).error == differs);
+   CHECK(boot(quiet, {true}, set(false)).error == differs);
+   CHECK(boot(quiet, {{}}, set(true)).error == differs);
+   CHECK(boot(quiet, {false}, set(true)).error == differs);
+   CHECK(boot(quiet, {{}}, set(false)).error == "");
+   CHECK(boot(quiet, {true}, set(true)).error == "");
+}
+
+TEST_CASE("No write of the status row changes the chain's debug status")
+{
+   const auto fixed = Catch::Matchers::Equals("the chain's debug status does not change");
+   NativeService fixture;
+   CodeWriter    writer{fixture};
+   auto&         db  = fixture.block.db;
+   const auto    key = psio::to_key(psibase::statusKey());
+   auto stored = [&]
+   { return db.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey()).value(); };
+   auto put = [&](const psibase::StatusRow& row)
+   { writer.putRaw(psibase::DbId::native, key, psio::to_pssz(row)); };
+
+   // A chain that is not a debug chain: no write makes it one
+   psibase::StatusRow row;
+   db.kvPut(psibase::StatusRow::db, row.key(), row);
+   CHECK_FALSE(stored().isDebug());
+   CHECK_NOTHROW(put(row));
+   row.debug = false;
+   CHECK_NOTHROW(put(row));  // absent is false
+   CHECK(stored().debug == std::optional<bool>{false});
+   row.debug = true;
+   CHECK_THROWS_WITH(put(row), fixed);
+   CHECK_FALSE(stored().isDebug());
+
+   // A debug chain: no write ends it
+   db.kvPut(psibase::StatusRow::db, row.key(), row);
+   CHECK(stored().isDebug());
+   CHECK_NOTHROW(put(row));
+   for (std::optional<bool> debug : {std::optional<bool>{}, std::optional<bool>{false}})
+   {
+      row.debug = debug;
+      CHECK_THROWS_WITH(put(row), fixed);
+   }
+   CHECK(stored().isDebug());
 }
 
 TEST_CASE("Code that imports what the node does not provide is refused when it is stored")
@@ -1995,8 +2267,11 @@ namespace
 
 TEST_CASE("The entry points a service exports have their fixed signatures")
 {
-   const Export start{"start", {i64}, {}}, called{"called", {i64, i64}, {}}, serve{"serve", {}, {}},
-       processTransaction{"processTransaction", {}, {}};
+   // doc/consensus/host-api.md, section 9, and the exports of host-api.json
+   const Export called{"called", {i64, i64, i64, i32, i32}, {}},
+       alloc{"psibase_alloc", {i32}, {i32}}, start{"start", {i64}, {}},
+       serve{"serve", {i32, i32}, {}}, processTransaction{"processTransaction", {i32, i32}, {}},
+       recv{"recv", {i32, i32}, {}}, close{"close", {i32, i32}, {}};
 
    // Admitted, and where admission says they are. Function indices count
    // the imported functions first.
@@ -2009,31 +2284,41 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
                   exporting({serve, {"other", {i32}, {i32}}, called, start}, 3), {}, 0)
                   .entryPoints;
       CHECK(found == psibase::NativeEntryPoints{6u, 5u, 3u, std::nullopt});
-      // start and called are all a service must have; other exports are its own.
+      // called is all a service must have; other exports are its own.
       found = psibase::admitNativeWasm(
                   exporting({{"other", {i64}, {i64}}, called, {"memory", {}, {}, 2}, start}, 1),
                   {}, 0)
                   .entryPoints;
       CHECK(found == psibase::NativeEntryPoints{3u, 2u, std::nullopt, std::nullopt});
+      found = psibase::admitNativeWasm(
+                  exporting({{"other", {i64}, {i64}}, called, {"memory", {}, {}, 2}}, 1), {}, 0)
+                  .entryPoints;
+      CHECK(found == psibase::NativeEntryPoints{std::nullopt, 2u});
+      // Every entry the node knows, each where it is
+      found = psibase::admitNativeWasm(
+                  exporting({called, alloc, start, serve, processTransaction, recv, close}, 2),
+                  {}, 0)
+                  .entryPoints;
+      CHECK(found == psibase::NativeEntryPoints{4u, 2u, 5u, 6u, 7u, 8u, 3u});
    }
 
-   // A module without start, without called, or without either is refused,
-   // by name; serve and processTransaction do not stand in for them.
+   // A module without called is refused, by name: no other entry stands in
+   // for it. start is required of no module.
    struct Missing
    {
       std::string         what;
       std::vector<Export> exports;
       std::string         reason;
    };
-   const std::string       noStart  = "native WASM must export start, a function (i64) -> ()";
-   const std::string       noCalled = "native WASM must export called, a function (i64, i64) -> ()";
+   const std::string noCalled =
+       "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()";
    const std::vector<Missing> missing = {
-       {"no start", {called, serve, processTransaction}, noStart},
        {"no called", {start, serve, processTransaction}, noCalled},
-       {"neither", {serve, processTransaction, {"other", {i64}, {i64}}}, noStart},
-       {"no export at all", {}, noStart},
+       {"every entry but called", {alloc, start, serve, processTransaction, recv, close}, noCalled},
+       {"no entry", {{"other", {i64}, {i64}}}, noCalled},
+       {"no export at all", {}, noCalled},
        // The name on something that is not the entry point does not count.
-       {"start under another name", {{"Start", {i64}, {}}, called}, noStart},
+       {"called under another name", {{"Called", {i64, i64, i64, i32, i32}, {}}, start}, noCalled},
    };
    for (const auto& [what, exports, reason] : missing)
    {
@@ -2042,7 +2327,7 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
                         Catch::Matchers::ContainsSubstring(reason));
    }
    CHECK_THROWS_WITH(psibase::admitNativeWasm(wasmModule({}), {}, 0),
-                     Catch::Matchers::ContainsSubstring(noStart));
+                     Catch::Matchers::ContainsSubstring(noCalled));
 
    struct Refused
    {
@@ -2052,29 +2337,30 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
    };
    std::vector<Refused> refused;
    for (const auto& [entry, signature] :
-        {std::pair{start, "(i64) -> ()"}, std::pair{called, "(i64, i64) -> ()"},
-         std::pair{serve, "() -> ()"}, std::pair{processTransaction, "() -> ()"}})
+        {std::pair{called, "(i64, i64, i64, i32, i32) -> ()"}, std::pair{alloc, "(i32) -> i32"},
+         std::pair{start, "(i64) -> ()"}, std::pair{serve, "(i32, i32) -> ()"},
+         std::pair{processTransaction, "(i32, i32) -> ()"}, std::pair{recv, "(i32, i32) -> ()"},
+         std::pair{close, "(i32, i32) -> ()"}})
    {
       const auto reason =
           "native WASM export " + entry.name + " must be a function " + signature;
-      auto wrongType = entry;
-      if (wrongType.params.empty())
-         wrongType.params = {i32};
-      else
-         wrongType.params.back() = i32;
-      auto extra = entry;
+      // (every entry has a parameter)
+      auto wrongType          = entry;
+      wrongType.params.back() = entry.params.back() == i32 ? i64 : i32;
+      auto extra              = entry;
       extra.params.push_back(i64);
-      auto result    = entry;
-      result.results = {i32};
+      auto missing = entry;
+      missing.params.pop_back();
+      // A result where there is none, none where there is one
+      auto result = entry;
+      if (entry.results.empty())
+         result.results = {i32};
+      else
+         result.results.clear();
       refused.push_back({entry.name + ": wrong parameter type", wrongType, reason});
       refused.push_back({entry.name + ": one parameter too many", extra, reason});
-      if (!entry.params.empty())
-      {
-         auto missing = entry;
-         missing.params.pop_back();
-         refused.push_back({entry.name + ": one parameter too few", missing, reason});
-      }
-      refused.push_back({entry.name + ": a result", result, reason});
+      refused.push_back({entry.name + ": one parameter too few", missing, reason});
+      refused.push_back({entry.name + ": another result", result, reason});
       refused.push_back({entry.name + ": a global", {entry.name, {}, {}, 3}, reason});
       refused.push_back({entry.name + ": a memory", {entry.name, {}, {}, 2}, reason});
    }
@@ -2117,8 +2403,8 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
          CHECK_FALSE(writer.stored(db, code));
       }
       CHECK(writer.compiled() == 0);
-      // Both required ones and neither optional one: admitted.
-      const auto least = exporting({start, called}, 1);
+      // The required one and no other: admitted.
+      const auto least = exporting({called}, 1);
       CHECK_NOTHROW(writer.put(db, least));
       CHECK(writer.stored(db, least));
       const auto good = exporting({start, called, serve, processTransaction}, 1);
@@ -3338,10 +3624,9 @@ TEST_CASE("the node counts what a transaction stores and frees", "[storage-billi
 
    auto usage = [&]
    {
-      auto size = host.kvGetStorageUsage();
-      REQUIRE(size == 32);
-      std::vector<char> bytes(size);
-      REQUIRE(host.getResult(bytes, 0) == size);
+      // (read as a service reads it: into a destination with room to spare)
+      const auto bytes = host.kvGetStorageUsage();
+      REQUIRE(bytes.size() == 32);
       // Four u64, little endian
       StorageUsage result;
       std::memcpy(&result.objectiveAdded, bytes.data(), 8);
@@ -3407,11 +3692,11 @@ TEST_CASE("the node counts what a transaction stores and frees", "[storage-billi
    CHECK(since() == StorageUsage{658, 646, 2282, 0});
 
    // Only a privileged service may ask
-   psibase::NativeFunctions other{fixture.block.db,
+   HostOfATest other{{fixture.block.db,
                                   writer.transaction,
                                   writer.mode,
                                   {.codeNum = fixture.service, .flags = 0},
-                                  &writer.context};
+                                  &writer.context}};
    CHECK_THROWS_WITH(other.kvGetStorageUsage(),
                      Catch::Matchers::ContainsSubstring("kvGetStorageUsage requires privileges"));
 }
@@ -3505,12 +3790,10 @@ namespace
       return {v["objectiveAdded"].GetUint64(), v["objectiveRemoved"].GetUint64(),
               v["writeOnlyAdded"].GetUint64(), v["writeOnlyRemoved"].GetUint64()};
    }
-   psibase::StorageUsage storageUsage(psibase::NativeFunctions& host)
+   psibase::StorageUsage storageUsage(HostOfATest& host)
    {
-      auto size = host.kvGetStorageUsage();
-      REQUIRE(size == 32);
-      std::vector<char> bytes(size);
-      REQUIRE(host.getResult(bytes, 0) == size);
+      const auto bytes = host.kvGetStorageUsage();
+      REQUIRE(bytes.size() == 32);
       return psio::from_pssz<psibase::StorageUsage>(bytes);
    }
 }  // namespace
@@ -3781,12 +4064,12 @@ TEST_CASE("a config row with a storage number of the rule before: refused when w
          auto                        action = fixture.action();
          psibase::ActionTrace        trace;
          psibase::ActionContext      context{transaction, action, trace};
-         psibase::NativeFunctions    host{fixture.block.db,
+         HostOfATest    host{{fixture.block.db,
                                           transaction,
                                           mode,
                                           {.codeNum = fixture.service,
                                            .flags   = psibase::CodeRow::isPrivileged},
-                                          &context};
+                                          &context}};
          auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                                    static_cast<uint32_t>(psibase::KvMode::write));
          // Written by a service: refused, by the check of the row's form
@@ -3831,12 +4114,12 @@ TEST_CASE("a config row with a storage number of the rule before: refused when w
       auto                     action = fixture.action();
       psibase::ActionTrace     trace;
       psibase::ActionContext   context{later, action, trace};
-      psibase::NativeFunctions host{fixture.block.db,
+      HostOfATest host{{fixture.block.db,
                                     later,
                                     mode,
                                     {.codeNum = fixture.service,
                                      .flags   = psibase::CodeRow::isPrivileged},
-                                    &context};
+                                    &context}};
       auto service = host.kvOpen(static_cast<uint32_t>(psibase::DbId::service), {},
                                  static_cast<uint32_t>(psibase::KvMode::write));
       // A key of two bytes: over the last case's stored maxKeySize (1),

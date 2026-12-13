@@ -2,11 +2,12 @@
 
 #include <psibase/BucketSet.hpp>
 #include <psibase/ExecutionContext.hpp>
+#include <psibase/Failure.hpp>
 #include <psibase/indexGas.hpp>
 
 #include <psibase/nativeTables.hpp>
-#include <psizam/detail/argument_proxy.hpp>
 #include <span>
+#include <string_view>
 
 namespace psibase
 {
@@ -19,16 +20,32 @@ namespace psibase
       ActionContext*      currentActContext  = nullptr;  // Changes during recursion
       ExecutionContext*   currentExecContext = nullptr;
 
-      std::vector<char> result_key;
       std::vector<char> result_value;
 
-      // A (pointer, length) pair of the caller's memory, held to the check
-      // that the engine makes of every span argument before a host function
-      // runs: for a function that takes such a pair as two integers. Set by
-      // the engine that runs the code.
-      std::span<const char> (*callerSpan)(NativeFunctions&,
-                                          std::uint32_t ptr,
-                                          std::uint32_t len) = nullptr;
+      // What the engine that runs the code gives a host function of the
+      // instance it was called from. Set by the engine's context.
+      //
+      // The instance's linear memory as it is now: its size changes when
+      // the instance grows it, so it is asked for again after any wasm of
+      // the instance has run (psibase_alloc).
+      std::span<char> (*callerMemory)(NativeFunctions&) = nullptr;
+      // Calls the instance's export psibase_alloc(size) on the stack budget
+      // that is set now, and returns what it returned: the instance's word,
+      // not checked.
+      std::uint32_t (*callerAlloc)(NativeFunctions&, std::uint32_t size) = nullptr;
+      // Sets the stack budget of the instance: what a call that re-enters
+      // it starts with. (What is left of it is
+      // currentExecContext->remainingStack().)
+      void (*setRemainingStack)(NativeFunctions&, std::uint32_t bytes) = nullptr;
+      // Whether the module exports psibase_alloc
+      bool hasAlloc = false;
+      // The memory of the running call is a 16-bit one. psizam sets it for
+      // the length of a host call (host_memory16_scope); the span rule
+      // reads it.
+      bool psizam_memory16 = false;
+      // The instance's psibase_alloc is running for a host call of its own:
+      // any host call it makes but abortMessage fails.
+      bool inAlloc = false;
 
       // Takes gas from the running instance, for the host calls of an index
       // service (psibase/indexGas.hpp). False, with nothing left, if less
@@ -36,6 +53,10 @@ namespace psibase
       // counted (the thread of the services that cannot fail). Set by the
       // engine that counts gas.
       bool (*takeGas)(NativeFunctions&, std::uint64_t gas) = nullptr;
+      // Every host function begins here when the instance is making room
+      // (inAlloc), the transaction is aborting or the service is an index
+      // service: refused, or paid for.
+      void hostEnter(std::string_view name, index_gas::Rule rule);
       // An index service enters a host function: refused, or paid for.
       void indexEnter(std::string_view name, index_gas::Rule rule);
       // An index service pays `gas`, or its event is out of gas.
@@ -44,76 +65,156 @@ namespace psibase
       // for any other execution.
       void chargeBytes(std::uint64_t bytes);
 
+      // A (pointer, length) pair of the caller's memory that a host function
+      // was given as two integers, held to the one rule of every engine: a
+      // pair that is not inside the memory fails with "host span is outside
+      // linear memory" (Cause::argument); of no bytes nothing is handed
+      // over and the pointer may be anything (a 16-bit memory refuses one
+      // past its end even then). Every host function takes its pairs in the
+      // order of its arguments, after hostEnter and before anything else:
+      // the order of the Rust node, which loads them as the arguments of
+      // the call.
+      std::span<char> bytesAt(std::uint32_t ptr, std::uint32_t len);
+      // `size` bytes at a pointer the function was given alone: "host
+      // pointer is outside linear memory".
+      std::span<char> pointerAt(std::uint32_t ptr, std::uint32_t size);
+      // The destination rule (doc/consensus/host-api.md, section 1): the
+      // answer `bytes`, of an object `full` bytes long, goes to the caller.
+      //
+      // destSize > 0: into the caller's destSize bytes at dest, all of
+      // which must be the instance's memory; at most that many are written
+      // and the rest are left as they were; returns `full`. Otherwise the
+      // alloc form: dest must be 0, at most -destSize bytes (no cap for 0)
+      // are placed where the instance's psibase_alloc says, called once
+      // with the exact count and not at all for none; returns
+      // (full << 32) | pointer.
+      //
+      // Everything the host call reads of the caller's memory has been
+      // read, and copied, before this is called: the destination may lie
+      // over the arguments, and the export may move the memory.
+      std::int64_t deliver(std::span<const char> bytes,
+                           std::size_t           full,
+                           std::uint32_t         dest,
+                           std::int32_t          destSize);
+
       BucketSet buckets;
 
-      // TODO: delete range. Need some way for system services to enable/disable it
-      //       since it's only compatible with some resource models
+      // The host functions, in the forms of doc/consensus/host-api.json. A
+      // (pointer, length) pair and a (dest, destSize) pair are integers:
+      // the function holds them to the caller's memory itself (bytesAt,
+      // deliver).
 
-      uint32_t getResult(std::span<char> dest, uint32_t offset);
-      uint32_t getKey(std::span<char> dest);
-      void     writeConsole(std::span<const char> str);
-      void     abortMessage(std::span<const char> str);
-      int32_t  clockTimeGet(uint32_t id, psizam::detail::argument_proxy<uint64_t*> time);
-      void     getRandom(std::span<char> dest);
-      void     setMaxCpuTime(uint64_t nanoseconds);
-      uint32_t getCurrentAction();
-      uint32_t call(std::span<const char> data, std::uint64_t flags);
-      void     setRetval(std::span<const char> data);
-      uint32_t kvOpen(uint32_t db, std::span<const char> prefix, uint32_t mode);
-      uint32_t kvOpenAt(uint32_t handle, std::span<const char> prefix, uint32_t mode);
-      void     kvClose(uint32_t handle);
-      void     exportHandles(std::span<const char> data);
-      uint32_t importHandles();
-      void     kvPut(uint32_t handle, std::span<const char> key, std::span<const char> value);
-      void     kvRemove(uint32_t handle, std::span<const char> key);
-      uint32_t kvGet(uint32_t handle, std::span<const char> key);
-      uint32_t kvGreaterEqual(uint32_t handle, std::span<const char> key, uint32_t matchKeySize);
-      uint32_t kvLessThan(uint32_t handle, std::span<const char> key, uint32_t matchKeySize);
-      uint32_t kvMax(uint32_t handle, std::span<const char> key);
-      uint32_t kvGetStorageUsage();
+      // The remainder of the last result that is not a database read's
+      std::int64_t getResult(std::uint32_t dest, std::int32_t destSize, std::uint32_t offset);
+      void         writeConsole(std::uint32_t str, std::uint32_t len);
+      void         abortMessage(std::uint32_t str, std::uint32_t len);
+      int32_t      clockTimeGet(std::uint32_t id, std::uint32_t time);
+      void         getRandom(std::uint32_t dest, std::uint32_t len);
+      void         setMaxCpuTime(std::uint64_t nanoseconds);
+      // The size of the callee's return value, or -size - 1 of the bytes of
+      // its abort; in the alloc form that number above the pointer.
+      std::int64_t call(std::uint64_t sender,
+                        std::uint64_t service,
+                        std::uint64_t method,
+                        std::uint32_t args,
+                        std::uint32_t argsLen,
+                        std::uint64_t flags,
+                        std::uint32_t dest,
+                        std::int32_t  destSize);
+      void         setRetval(std::uint32_t data, std::uint32_t len);
+      uint32_t     kvOpen(std::uint32_t db,
+                          std::uint32_t prefix,
+                          std::uint32_t prefixLen,
+                          std::uint32_t mode);
+      uint32_t     kvOpenAt(std::uint32_t handle,
+                            std::uint32_t prefix,
+                            std::uint32_t prefixLen,
+                            std::uint32_t mode);
+      void         kvClose(std::uint32_t handle);
+      void         exportHandles(std::uint32_t data, std::uint32_t len);
+      std::int64_t importHandles(std::uint32_t dest, std::int32_t destSize);
+      // flags 0: put; 1: only if no row is there; 2: only if one is.
+      // Returns the size of the row that was there, -1 for none, -2 where
+      // the service may not know (a database it does not read).
+      std::int64_t kvPut(std::uint32_t handle,
+                         std::uint32_t key,
+                         std::uint32_t keyLen,
+                         std::uint32_t value,
+                         std::uint32_t valueLen,
+                         std::uint32_t flags);
+      void         kvRemove(std::uint32_t handle, std::uint32_t key, std::uint32_t keyLen);
+      // (more << 32) | rows removed
+      std::int64_t kvRemoveRange(std::uint32_t handle,
+                                 std::uint32_t lower,
+                                 std::uint32_t lowerLen,
+                                 std::uint32_t upper,
+                                 std::uint32_t upperLen,
+                                 std::uint32_t flags,
+                                 std::uint32_t maxRows);
+      // The size of the value, by the destination rule; -1 for no row
+      std::int64_t kvGet(std::uint32_t handle,
+                         std::uint32_t key,
+                         std::uint32_t keyLen,
+                         std::uint32_t dest,
+                         std::int32_t  destSize,
+                         std::uint32_t offset);
+      // One packed ScanResult, by the destination rule
+      std::int64_t kvScan(std::uint32_t handle,
+                          std::uint32_t lower,
+                          std::uint32_t lowerLen,
+                          std::uint32_t upper,
+                          std::uint32_t upperLen,
+                          std::uint32_t flags,
+                          std::uint32_t dest,
+                          std::int32_t  destSize,
+                          std::uint32_t maxRows,
+                          std::uint32_t maxValue);
+      std::int64_t kvGetStorageUsage(std::uint32_t dest, std::int32_t destSize);
+      // What kvGetStorageUsage answers, for a caller that is not a service (the tester)
+      std::vector<char> storageUsage();
 
       void checkoutSubjective();
       bool commitSubjective();
       void abortSubjective();
 
-      int32_t socketOpen(std::span<const char> args);
-      int32_t socketSend(int32_t fd, std::span<const char> msg, std::uint32_t flags);
+      int32_t socketOpen(std::uint32_t args, std::uint32_t len);
+      int32_t socketSend(int32_t fd, std::uint32_t msg, std::uint32_t len, std::uint32_t flags);
       int32_t socketSetFlags(int32_t fd, std::uint32_t mask, std::uint32_t value);
 
       // UI events (gofractally/psibase#2311)
-      void    emitEvent(std::uint32_t kind, std::span<const char> event);
-      int32_t socketSubscribe(int32_t fd, std::span<const char> subscription);
+      void    emitEvent(std::uint32_t kind, std::uint32_t event, std::uint32_t len);
+      int32_t socketSubscribe(int32_t fd, std::uint32_t subscription, std::uint32_t len);
       // The history indexer (gofractally/psibase#2311): a node-local
       // service registers the region of its memory that the chain thread
       // writes a block's history events into, and waits for them.
       // eventsWait returns how far the region is the block's, or
       // 0xffffffff (the block is over), 0xfffffffe (it was dropped),
       // 0xfffffffd (the contents moved to the front: read from 0 again).
-      uint32_t eventsRegion(std::span<char> region);
-      uint32_t eventsWait(std::span<char> region, uint32_t consumed);
+      uint32_t eventsRegion(std::uint32_t region, std::uint32_t len);
+      uint32_t eventsWait(std::uint32_t region, std::uint32_t len, std::uint32_t consumed);
 
-      std::uint32_t readFile(std::span<const char> path);
+      // The file's bytes, by the destination rule; -1 if it cannot be read
+      std::int64_t readFile(std::uint32_t path,
+                            std::uint32_t pathLen,
+                            std::uint32_t dest,
+                            std::int32_t  destSize);
 
       // SHA-256 of `data`, written to the 32 bytes at `out`. For every
       // service in every kind of run: it reads the caller's memory and
       // nothing else. Both ranges are checked against the caller's memory
       // before anything runs; they may overlap, since the digest is complete
-      // before it is written. The current result and key are not touched.
+      // before it is written. The current result is not touched.
       // The Rust node's twin is `sha256` in psinode-native's
       // native_functions.rs (INDEX-THREADS.md, "The sha256 host call").
-      void sha256(std::span<const char> data, psizam::detail::argument_proxy<Checksum256*> out);
+      void sha256(std::uint32_t data, std::uint32_t len, std::uint32_t out);
 
       // Index requests (psibase/indexRequests.hpp; the Rust node's
       // INDEX-THREADS.md, "Index requests"). A transaction asks for `key`
       // and `value` (with bit 0 of `flags`: a tombstone for `key`) to be
       // given to the index service `service` on index thread `thread`,
       // with `gas` for the work. Returns the request's number among the
-      // block's index requests.
-      //
-      // The two (pointer, length) pairs are integers and not spans: the
-      // function holds them to the caller's memory itself (callerSpan), in
-      // the order of the Rust node's `index_event`: the numbers first, then
-      // the key, then the value, and the value only when it is read.
+      // block's index requests. Both pairs are held to the caller's
+      // memory, the value's too when it is not read.
       std::uint32_t indexEvent(std::uint64_t gas,
                                std::uint32_t thread,
                                std::uint64_t service,
@@ -124,19 +225,31 @@ namespace psibase
                                std::uint32_t flags);
       // An index service that cannot fail reports the root of what it
       // keeps (32 bytes). The root the chain's root service reports is the
-      // block's; what another service reports is not kept. The pair is
-      // integers for the order of the checks (`index_set_root`).
+      // block's; what another service reports is not kept.
       void indexSetRoot(std::uint32_t rootPtr, std::uint32_t rootLen);
       // The sum of the gas stated in the index requests of the transaction
       // so far. For a privileged service, in a transaction.
       std::uint64_t indexGasStated();
 
       // Plain files of the calling node-local service (FileStore.hpp)
-      std::int32_t  fileAppend(std::span<const char> name, std::span<const char> data);
-      std::int32_t  fileCommit(std::span<const char> pending, std::span<const char> name);
-      std::int32_t  fileRemove(std::span<const char> name, std::uint32_t pending);
-      std::uint32_t fileSize(std::span<const char> name, std::uint32_t pending);
-      std::uint32_t fileRead(std::span<const char> name, std::uint64_t offset, std::uint32_t length);
+      std::int32_t fileAppend(std::uint32_t name,
+                              std::uint32_t nameLen,
+                              std::uint32_t data,
+                              std::uint32_t dataLen);
+      std::int32_t fileCommit(std::uint32_t pending,
+                              std::uint32_t pendingLen,
+                              std::uint32_t name,
+                              std::uint32_t nameLen);
+      std::int32_t fileRemove(std::uint32_t name, std::uint32_t nameLen, std::uint32_t pending);
+      // The size itself; -1 for no file
+      std::int64_t fileSize(std::uint32_t name, std::uint32_t nameLen, std::uint32_t pending);
+      // The length asked for is the destination's size, at most
+      // maxFileRead a call; -1 for no file
+      std::int64_t fileRead(std::uint32_t name,
+                            std::uint32_t nameLen,
+                            std::uint64_t offset,
+                            std::uint32_t dest,
+                            std::int32_t  destSize);
    };  // NativeFunctions
 
    // A row of `native` that reaches the store without a block that writes

@@ -207,7 +207,9 @@ namespace
          patch("DEBUG_PEER_WRITE_ACTION", Mode::write, 'p');
 
          GenesisActionData genesis;
-         auto              install =
+         // (a debug chain: the fixture services write to the console)
+         genesis.debug = true;
+         auto install =
              [&](AccountNumber account, std::uint8_t vmVersion, const std::vector<std::uint8_t>& code)
          {
             genesis.services.push_back(

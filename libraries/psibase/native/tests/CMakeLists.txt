@@ -260,6 +260,29 @@ if(vm_default_engine STREQUAL "WASMTIME")
     set_tests_properties(IndexBlockVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
+# The host functions against the vectors both nodes answer
+# (doc/consensus/host-api-vectors/conformance.json, which the Rust node
+# writes: rust/node/psinode-native/tests/native_functions.rs), on every
+# engine this build has.
+add_executable(HostApiConformanceTests HostApiConformanceTests.cpp)
+target_compile_definitions(HostApiConformanceTests PRIVATE
+    PSIBASE_CONFORMANCE_SCRIPTS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/conformance-scripts.json"
+    PSIBASE_CONFORMANCE_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/host-api-vectors/conformance.json"
+    PSIBASE_CONFORMANCE_WASM="${ROOT_SOURCE_DIR}/rust/node/conformance/native-conformance.wasm")
+target_link_directories(HostApiConformanceTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(HostApiConformanceTests psibase Catch2::Catch2WithMain Threads::Threads)
+if(PSIBASE_VM_BACKEND STREQUAL "DYNAMIC")
+    foreach(engine IN LISTS PSIBASE_VM_ENGINES)
+        string(TOLOWER "${engine}" engine_name)
+        add_test(NAME HostApiConformanceTests-${engine_name} COMMAND HostApiConformanceTests)
+        set_tests_properties(HostApiConformanceTests-${engine_name} PROPERTIES
+            ENVIRONMENT "PSIBASE_VM_ENGINE=${engine_name}" TIMEOUT 300 PROCESSORS 2)
+    endforeach()
+else()
+    add_test(NAME HostApiConformanceTests COMMAND HostApiConformanceTests)
+    set_tests_properties(HostApiConformanceTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
+endif()
+
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_test(NAME PsizamAltTimeout
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_psizam_alt_timeout.py"

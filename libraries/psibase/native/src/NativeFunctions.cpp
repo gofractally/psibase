@@ -26,72 +26,88 @@
 
 namespace psibase
 {
-   // (declared in ExecutionContext.hpp; the comment is where it is used)
+   namespace
+   {
+      // checkDbAccess (declared in ExecutionContext.hpp; the comment is
+      // where it is used) as an answer: why the access is refused, or null.
+      const char* dbAccessRefusal(const DbMode& dbMode, DbId db, bool isRead, bool isWrite)
+      {
+         // An index request reads and writes the events database of its own
+         // thread and nothing else of the chain's (one writer a database).
+         if (dbMode.indexThread)
+         {
+            if (!(*dbMode.indexThread != 0 &&
+                  eventsThread(db) == std::uint32_t{*dbMode.indexThread}))
+               return "an index service reads and writes the events database of its own thread "
+                      "only";
+            return nullptr;
+         }
+         switch (db)
+         {
+            // The events databases of index threads 1 and up: consensus state
+            // that only its index thread writes. Everything else reads one as
+            // the block before left it, in any mode but a proof's.
+            case DbId::events1:
+            case DbId::events2:
+            case DbId::events3:
+               if (!(dbMode.isSubjective || dbMode.isSync))
+                  return "database access disabled during proof verification";
+               if (isWrite)
+                  return "an events database is written by its index thread only";
+               break;
+            // Objective databases
+            case DbId::native:
+            case DbId::service:
+               if (!(dbMode.isSubjective || dbMode.isSync))
+                  return "database access disabled during proof verification";
+               if (isWrite && dbMode.isSubjective)
+                  return "database cannot be written in subjective context";
+               if (isWrite && !dbMode.isSync)
+                  return "database cannot be written in async context";
+               break;
+            // Subjective databases that follow forks
+            case DbId::blockLog:
+            case DbId::writeOnly:
+               if (isRead && !dbMode.isSubjective)
+                  return "subjective databases cannot be read in a deterministic context";
+               if (isWrite && !dbMode.isSync)
+                  return "database cannot be written in async context";
+               break;
+            // Chain independent databases
+            case DbId::nativeSubjective:
+            case DbId::nativeSession:
+            case DbId::subjective:
+            case DbId::session:
+            case DbId::temporary:
+               if (!dbMode.isSubjective)
+                  return "subjective databases cannot be accessed in a deterministic context";
+               break;
+            // What the node alone writes: the block signatures and the
+            // node's records. Read where the block log is read, outside
+            // blocks; never written by a service.
+            case DbId::blockProof:
+            case DbId::blockConfirm:
+            case DbId::producerChange:
+            case DbId::firstBlock:
+            case DbId::deltaReveal:
+               if (isWrite)
+                  return "database is written by the node only";
+               if (isRead && !dbMode.isSubjective)
+                  return "service may not read this db, or must use another intrinsic";
+               break;
+            default:
+               return "service may not read this db, or must use another intrinsic";
+         }
+         return nullptr;
+      }
+   }  // namespace
+
+   // (who calls, in which run mode, which database: Cause::refused)
    void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite)
    {
-      // An index request reads and writes the events database of its own
-      // thread and nothing else of the chain's (one writer a database).
-      if (dbMode.indexThread)
-      {
-         check(*dbMode.indexThread != 0 && eventsThread(db) == std::uint32_t{*dbMode.indexThread},
-               "an index service reads and writes the events database of its own thread only");
-         return;
-      }
-      switch (db)
-      {
-         // The events databases of index threads 1 and up: consensus state
-         // that only its index thread writes. Everything else reads one as
-         // the block before left it, in any mode but a proof's.
-         case DbId::events1:
-         case DbId::events2:
-         case DbId::events3:
-            check(dbMode.isSubjective || dbMode.isSync,
-                  "database access disabled during proof verification");
-            check(!isWrite, "an events database is written by its index thread only");
-            break;
-         // Objective databases
-         case DbId::native:
-         case DbId::service:
-            check(dbMode.isSubjective || dbMode.isSync,
-                  "database access disabled during proof verification");
-            check(!isWrite || !dbMode.isSubjective,
-                  "database cannot be written in subjective context");
-            check(!isWrite || dbMode.isSync, "database cannot be written in async context");
-            break;
-         // Subjective databases that follow forks
-         case DbId::blockLog:
-         case DbId::writeOnly:
-            check(!isRead || dbMode.isSubjective,
-                  "subjective databases cannot be read in a deterministic context");
-            check(!isWrite || dbMode.isSync, "database cannot be written in async context");
-            break;
-         // Chain independent databases
-         case DbId::nativeSubjective:
-         case DbId::nativeSession:
-         case DbId::subjective:
-         case DbId::session:
-         case DbId::temporary:
-            check(dbMode.isSubjective,
-                  "subjective databases cannot be accessed in a deterministic context");
-            break;
-         // What the node alone writes: the block signatures and the
-         // node's records. Read where the block log is read, outside
-         // blocks; never written by a service.
-         case DbId::blockProof:
-         case DbId::blockConfirm:
-         case DbId::producerChange:
-         case DbId::firstBlock:
-         case DbId::deltaReveal:
-            check(!isWrite, "database is written by the node only");
-            check(!isRead || dbMode.isSubjective,
-                  "service may not read this db, or must use another intrinsic");
-            break;
-         default:
-            throw std::runtime_error(
-                "service may not read this db, or must use another intrinsic");
-      }
+      if (const char* refusal = dbAccessRefusal(dbMode, db, isRead, isWrite))
+         fail(Cause::refused, refusal);
    }
-
 
    namespace
    {
@@ -182,7 +198,7 @@ namespace psibase
       void checkNotFailedEventsTable(DbId db, std::span<const char> key)
       {
          check(!inFailedEventsTable(db, key),
-               "the table of failed events is written by the node only");
+               Cause::argument, "the table of failed events is written by the node only");
       }
 
       // Whether a row is one of the table of failed events that is erased
@@ -284,8 +300,8 @@ namespace psibase
          if (eventsThread(db))
             return {false, false};
          if (db == DbId::blockProof || isNodeRecord(db))
-            throw std::runtime_error("database is written by the node only");
-         throw std::runtime_error("service may not write this db (" +
+            fail(Cause::refused, "database is written by the node only");
+         fail(Cause::refused, "service may not write this db (" +
                                   std::to_string(static_cast<std::uint32_t>(db)) +
                                   "), or must use another intrinsic");
       }
@@ -295,12 +311,12 @@ namespace psibase
                            std::optional<std::span<const char>> oldValue)
       {
          check(psio::validate_strict<StatusRow>(psio::pssz{}, value).ok(),
-               "StatusRow has invalid format");
+               Cause::argument, "StatusRow has invalid format");
          // TODO: Verify that only nextConsensus has changed
          auto expectedKey = psio::to_key(statusKey());
          check(key.size() == expectedKey.size() &&
                    !std::memcmp(key.data(), expectedKey.data(), key.size()),
-               "StatusRow has incorrect key");
+               Cause::argument, "StatusRow has incorrect key");
       }
 
       // A service writes the status row: what it may ask of the consensus
@@ -323,6 +339,9 @@ namespace psibase
          std::optional<StatusRow> old;
          if (oldValue && psio::validate_strict<StatusRow>(psio::pssz{}, *oldValue).ok())
             old = psio::from_pssz<StatusRow>(psio::trusted{*oldValue});
+         // The chain's debug status is the genesis record's for good
+         check(!old || old->isDebug() == status.isDebug(),
+               Cause::argument, "the chain's debug status does not change");
          const PendingConsensus* oldNext =
              old && old->consensus.next ? &*old->consensus.next : nullptr;
          const PendingConsensus* next = status.consensus.next ? &*status.consensus.next : nullptr;
@@ -331,17 +350,17 @@ namespace psibase
             return;
          // (One asked for in this block is not announced yet: it may be
          // asked for again, or not at all.)
-         check(!(oldNext && oldNext->blockNum != status.current.blockNum), changePending);
+         check(!(oldNext && oldNext->blockNum != status.current.blockNum), Cause::argument, changePending);
          if (!next)
             return;
          const auto& current = status.consensus.current;
-         check(!servicesDiffer(current, next->consensus), changesBoth);
-         check(!(bc.servicesChangeDue && producersDiffer(current, next->consensus)), changesBoth);
+         check(!servicesDiffer(current, next->consensus), Cause::argument, changesBoth);
+         check(!(bc.servicesChangeDue && producersDiffer(current, next->consensus)), Cause::argument, changesBoth);
          checkClaims(next->consensus);
          for (auto service : claimedServices(next->consensus))
          {
             auto row = bc.db.kvGet<CodeRow>(CodeRow::db, codeKey(service));
-            check(row && (row->flags & CodeRow::isVerify), claimWithoutService);
+            check(row && (row->flags & CodeRow::isVerify), Cause::argument, claimWithoutService);
          }
       }
 
@@ -360,7 +379,7 @@ namespace psibase
          { return std::ranges::binary_search(claimedServices(consensus), service); };
          check(!named(status->consensus.current) &&
                    !(status->consensus.next && named(status->consensus.next->consensus)),
-               serviceOfAClaim);
+               Cause::argument, serviceOfAClaim);
       }
 
       void verifyCodeRow(TransactionContext&               ctx,
@@ -368,7 +387,7 @@ namespace psibase
                          std::span<const char>                value,
                          std::optional<std::span<const char>> oldValue)
       {
-         check(psio::validate_strict<CodeRow>(psio::pssz{}, value).ok(), "CodeRow has invalid format");
+         check(psio::validate_strict<CodeRow>(psio::pssz{}, value).ok(), Cause::argument, "CodeRow has invalid format");
          auto code      = psio::pssz_view<CodeRow>(value);
          bool oldIsAuth = false;
          if (oldValue)
@@ -391,7 +410,7 @@ namespace psibase
          auto expected_key = psio::to_key(codeKey(code.codeNum()));
          check(key.size() == expected_key.size() &&
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
-               "CodeRow has incorrect key");
+               Cause::argument, "CodeRow has incorrect key");
       }
 
       void verifyRemoveCodeRow(TransactionContext& ctx,
@@ -410,16 +429,16 @@ namespace psibase
       void verifyCodeByHashRow(std::span<const char> key, std::span<const char> value)
       {
          check(psio::validate_strict<CodeByHashRow>(psio::pssz{}, value).ok(),
-               "CodeByHashRow has invalid format");
+               Cause::argument, "CodeByHashRow has invalid format");
          // TODO: use a view here instead of unpacking to a rich object
          auto code =
              psio::from_pssz<CodeByHashRow>(psio::trusted{value});
          auto codeHash = sha256(code.code.data(), code.code.size());
-         check(code.codeHash == codeHash, "CodeByHashRow has incorrect codeHash");
+         check(code.codeHash == codeHash, Cause::argument, "CodeByHashRow has incorrect codeHash");
          auto expected_key = psio::to_key(code.key());
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
-               "CodeByHashRow has incorrect key");
+               Cause::argument, "CodeByHashRow has incorrect key");
       }
 
       // A code row is being written: service code must pass the chain's
@@ -466,22 +485,22 @@ namespace psibase
       void verifyConfigRow(std::span<const char> key, std::span<const char> value)
       {
          check(psio::validate_strict<ConfigRow>(psio::pssz{}, value).ok(),
-               "ConfigRow has invalid format");
+               Cause::argument, "ConfigRow has invalid format");
          auto row = psio::from_pssz<ConfigRow>(psio::trusted{value});
          auto expected_key = psio::to_key(row.key());
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
-               "ConfigRow has incorrect key");
+               Cause::argument, "ConfigRow has incorrect key");
 
          // Both of these are on the conservative side for the storage engine. The actual
          // max values are odd.
-         check(row.maxKeySize <= 128, "maxKeySize too big for the storage engine");
-         check(row.maxValueSize <= (15 << 20), "maxValueSize too big for the storage engine");
+         check(row.maxKeySize <= 128, Cause::argument, "maxKeySize too big for the storage engine");
+         check(row.maxValueSize <= (15 << 20), Cause::argument, "maxValueSize too big for the storage engine");
          // A block is sent to peers as one message, which they refuse above
          // 16 MiB; a block may run over maxBlockSize by its subjective data
          // and header.
-         check(row.maxBlockSize >= 1024, "maxBlockSize too small to make progress");
-         check(row.maxBlockSize <= (8 << 20), "maxBlockSize too big to send to peers");
+         check(row.maxBlockSize >= 1024, Cause::argument, "maxBlockSize too small to make progress");
+         check(row.maxBlockSize <= (8 << 20), Cause::argument, "maxBlockSize too big to send to peers");
          // A node keeps a block's events, of every kind together, in one
          // buffer whose offsets are 32 bits, reserved for every event at
          // its largest (about 2.6 KB): 2^20 events is 2.7 GB of address
@@ -489,12 +508,12 @@ namespace psibase
          // ever memory. (The count itself is not the bound any more: a
          // block of more than 65536 events is indexed with 32 bits.)
          check(std::uint64_t{row.maxUiEvents} + row.maxHistoryEvents <= (1u << 20),
-               "maxUiEvents and maxHistoryEvents too big");
+               Cause::argument, "maxUiEvents and maxHistoryEvents too big");
          // The limits on calls (gofractally/psibase#2409): no deeper than
          // a trace can be encoded, and no lower than the transaction that
          // sets them again needs, whoever writes the row.
          if (auto error = row.callLimitsError())
-            abortMessage(error);
+            fail(Cause::argument, error);
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
@@ -502,25 +521,32 @@ namespace psibase
                                std::span<const char> value)
       {
          check(psio::validate_strict<WasmConfigRow>(psio::pssz{}, value).ok(),
-               "WasmConfigRow has invalid format");
+               Cause::argument, "WasmConfigRow has invalid format");
          auto row =
              psio::from_pssz<WasmConfigRow>(psio::trusted{value});
          auto expected_key = psio::to_key(row.key(table));
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
-               "WasmConfigRow has incorrect key");
+               Cause::argument, "WasmConfigRow has incorrect key");
          // How many services an execution other than a transaction may
          // call, and calls in another run mode inside a transaction: at
          // least one, and no more than every node can give memory to
          // (WasmConfigRow::executionMemorySlots), whoever writes the row.
          if (auto error = row.executionMemoriesError())
-            abortMessage(error);
+            fail(Cause::argument, error);
          // Reject an unusable execution policy while the privileged write can
          // still fail, rather than accepting a row that prevents its repair.
          // No member above the lowest absolute limit of any supported
          // engine (vmOptionCeilings): above it, nodes on different engines
          // would not accept the same code.
          checkVMOptionCeilings(row.vmOptions);
+         // What the constructor of NativeVMOptions refuses, here as the
+         // refusal of a row a service writes: the argument's
+         check(row.vmOptions.max_pages <= 65536, Cause::argument,
+               "native WASM policy exceeds memory32 page limit");
+         check(row.vmOptions.max_stack_bytes <=
+                   static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max()),
+               Cause::argument, "native WASM stack policy exceeds signed code-offset limit");
          static_cast<void>(NativeVMOptions{row.vmOptions});
       }
 
@@ -547,12 +573,12 @@ namespace psibase
 
       void verifySubjectiveCodeRow(std::span<const char> key, std::span<const char> value)
       {
-         check(psio::validate_strict<CodeRow>(psio::pssz{}, value).ok(), "CodeRow has invalid format");
+         check(psio::validate_strict<CodeRow>(psio::pssz{}, value).ok(), Cause::argument, "CodeRow has invalid format");
          auto code         = psio::pssz_view<CodeRow>(value);
          auto expected_key = psio::to_key(codeKey(code.codeNum()));
          check(key.size() == expected_key.size() &&
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
-               "CodeRow has incorrect key");
+               Cause::argument, "CodeRow has incorrect key");
       }
 
       void verifySubjectiveRunTableRow(Database&          db,
@@ -606,28 +632,28 @@ namespace psibase
       void verifyScheduledSnapshotRow(std::span<const char> key, std::span<const char> value)
       {
          check(psio::validate_strict<ScheduledSnapshotRow>(psio::pssz{}, value).ok(),
-               "ScheduledSnapshotRow has invalid format");
+               Cause::argument, "ScheduledSnapshotRow has invalid format");
          auto row = psio::from_pssz<ScheduledSnapshotRow>(
              psio::trusted{value});
          auto expected_key = psio::to_key(row.key());
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
-               "ScheduledSnapshotRow has incorrect key");
+               Cause::argument, "ScheduledSnapshotRow has incorrect key");
       }
 
       void verifySocketRow(TransactionContext& tc, std::span<const char> key, std::span<const char> value)
       {
          auto existing = tc.blockContext.db.kvGetRaw(DbId::nativeSession, key);
          if (!existing)
-            abortMessage("Cannot write a new socket");
+            fail(Cause::argument, "Cannot write a new socket");
          auto old = psio::pssz_view<SocketRow>(
              std::span<const char>{*existing});
          check(psio::validate_strict<SocketRow>(psio::pssz{}, value).ok(),
-               "SocketRow has invalid format");
+               Cause::argument, "SocketRow has invalid format");
          auto row =
              psio::pssz_view<SocketRow>(value);
          if (old.fd() != row.fd())
-            abortMessage("SocketRow has incorrect key");
+            fail(Cause::argument, "SocketRow has incorrect key");
 
          if (auto oldInfo = get_if<WebSocketInfo>(old.info()))
          {
@@ -638,14 +664,14 @@ namespace psibase
                   auto err = tc.blockContext.db.socketEnableP2P(
                       row.fd(), *tc.blockContext.systemContext.sockets, tc.ownedSockets);
                   if (err != 0)
-                     abortMessage("Socket cannot enable P2P: " + std::to_string(err));
+                     fail(Cause::refused, "Socket cannot enable P2P: " + std::to_string(err));
                   return;
                }
             }
          }
          if (old.info() != row.info())
          {
-            abortMessage("Invalid update to SocketRow");
+            fail(Cause::argument, "Invalid update to SocketRow");
          }
       }
 
@@ -659,11 +685,11 @@ namespace psibase
                                std::span<const char>  value)
       {
          check(psio::validate_pssz<HostConfigRow>(value).ok(),
-               "HostConfigRow has invalid format");
+               Cause::argument, "HostConfigRow has invalid format");
          auto expected_key = psio::to_key(hostConfigKey());
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
-               "HostConfigRow has incorrect key");
+               Cause::argument, "HostConfigRow has incorrect key");
          if (auto* callbacks = context.blockContext.systemContext.sharedDatabase.getCallbacks())
          {
             if (callbacks->validateHostConfig)
@@ -679,11 +705,11 @@ namespace psibase
                                     std::span<const char>  value)
       {
          check(psio::validate_pssz<PendingShutdownRow>(value).ok(),
-               "PendingShutdownRow has invalid format");
+               Cause::argument, "PendingShutdownRow has invalid format");
          auto expected_key = psio::to_key(pendingShutdownKey());
          check(key.size() == expected_key.size() &&
                    !memcmp(key.data(), expected_key.data(), key.size()),
-               "PendingShutdownRow has incorrect key");
+               Cause::argument, "PendingShutdownRow has incorrect key");
          context.blockContext.db.setCallbackFlags(DatabaseCallbacks::shutdownFlag);
       }
 
@@ -701,7 +727,7 @@ namespace psibase
                                   std::optional<std::span<const char>> existing)
       {
          NativeTableNum table;
-         check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+         check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
          if (table == statusTable)
          {
@@ -723,16 +749,16 @@ namespace psibase
          else if (table == indexConfigTable)
          {
             if (auto refusal = indexConfigRowRefusal(key, value))
-               throw std::runtime_error(*refusal);
+               fail(Cause::argument, *refusal);
          }
          else
-            throw std::runtime_error("Unrecognized key in nativeConstrained");
+            fail(Cause::argument, "Unrecognized key in nativeConstrained");
       }
 
       void verifyWriteSubjective(Database& db, std::span<const char> key, std::span<const char> value)
       {
          NativeTableNum table;
-         check(key.size() >= sizeof(table), "Unrecognized key in nativeSubjective");
+         check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeSubjective");
          table = nativeTableOf(key);
          if (table == notifyTable)
             verifySubjectiveNotifyTableRow(db, key, value);
@@ -743,7 +769,7 @@ namespace psibase
          else if (table == runTable)
             verifySubjectiveRunTableRow(db, key, value);
          else
-            throw std::runtime_error("Unrecognized key in nativeSubjective");
+            fail(Cause::argument, "Unrecognized key in nativeSubjective");
       }
 
       // Usage metering (gofractally/psibase#2270): SocketIdentityRow is a
@@ -810,7 +836,7 @@ namespace psibase
       {
          auto& context = self.transactionContext;
          NativeTableNum table;
-         check(key.size() >= sizeof(table), "Unrecognized key in nativeSession");
+         check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeSession");
          table = nativeTableOf(key);
          if (table == socketTable)
             verifySocketRow(context, key, value);
@@ -839,7 +865,7 @@ namespace psibase
             return false;
          }
          else
-            throw std::runtime_error("Unrecognized key in nativeSession");
+            fail(Cause::argument, "Unrecognized key in nativeSession");
          return true;
       }
 
@@ -866,9 +892,9 @@ namespace psibase
                                    std::span<const char>  value)
       {
          NativeTableNum table;
-         check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+         check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
          table = nativeTableOf(key);
-         check(serviceWrittenNativeTable(table), "Unrecognized key in nativeConstrained");
+         check(serviceWrittenNativeTable(table), Cause::argument, "Unrecognized key in nativeConstrained");
          if (table == codeTable)
             verifyRemoveCodeRow(context, key, value);
          else if (table == codeByHashTable)
@@ -877,14 +903,12 @@ namespace psibase
 
       uint32_t clearResult(NativeFunctions& self)
       {
-         self.result_key.clear();
          self.result_value.clear();
          return -1;
       }
 
       uint32_t setResult(NativeFunctions& self, std::vector<char> result)
       {
-         self.result_key.clear();
          self.result_value = std::move(result);
          return self.result_value.size();
       }
@@ -893,19 +917,10 @@ namespace psibase
       {
          if (!o)
             return clearResult(self);
-         self.result_key.clear();
          self.result_value.assign(o->begin(), o->end());
          return self.result_value.size();
       }
 
-      uint32_t setResult(NativeFunctions& self, const std::optional<Database::KVResult>& o)
-      {
-         if (!o)
-            return clearResult(self);
-         self.result_key.assign(o->key.begin(), o->key.end());
-         self.result_value.assign(o->value.begin(), o->value.end());
-         return self.result_value.size();
-      }
    }  // namespace
 
    namespace
@@ -917,22 +932,22 @@ namespace psibase
       void verifyDeltaCommitRow(std::span<const char> key, std::span<const char> value)
       {
          check(psio::validate_strict<DeltaCommitRow>(psio::pssz{}, value).ok(),
-               "DeltaCommitRow has invalid format");
+               Cause::argument, "DeltaCommitRow has invalid format");
          auto row          = psio::from_pssz<DeltaCommitRow>(psio::trusted{value});
          auto expected_key = psio::to_key(row.key());
          check(key.size() == expected_key.size() &&
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
-               "DeltaCommitRow has incorrect key");
+               Cause::argument, "DeltaCommitRow has incorrect key");
       }
 
       void verifyDeltaAttestRow(std::span<const char> key, std::span<const char> value)
       {
          check(psio::validate_strict<DeltaAttestRow>(psio::pssz{}, value).ok(),
-               "DeltaAttestRow has invalid format");
+               Cause::argument, "DeltaAttestRow has invalid format");
          auto expected_key = psio::to_key(deltaAttestKey());
          check(key.size() == expected_key.size() &&
                    !std::memcmp(key.data(), expected_key.data(), key.size()),
-               "DeltaAttestRow has incorrect key");
+               Cause::argument, "DeltaAttestRow has incorrect key");
       }
    }  // namespace
 
@@ -945,7 +960,7 @@ namespace psibase
    void verifyNativeRowOfDelta(std::span<const char> key, std::span<const char> value)
    {
       NativeTableNum table;
-      check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+      check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
       table = nativeTableOf(key);
       if (table == statusTable)
          verifyStatusRow(key, value, std::nullopt);
@@ -964,48 +979,67 @@ namespace psibase
       else if (table == indexConfigTable)
       {
          if (auto refusal = indexConfigRowRefusal(key, value))
-            throw std::runtime_error(*refusal);
+            fail(Cause::argument, *refusal);
       }
       else if (table == deltaCommitTable)
          verifyDeltaCommitRow(key, value);
       else if (table == deltaAttestTable)
          verifyDeltaAttestRow(key, value);
       else
-         throw std::runtime_error("Unrecognized key in nativeConstrained");
+         fail(Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
    void verifyNativeRemovalOfDelta(std::span<const char> key)
    {
       NativeTableNum table;
-      check(key.size() >= sizeof(table), "Unrecognized key in nativeConstrained");
+      check(key.size() >= sizeof(table), Cause::argument, "Unrecognized key in nativeConstrained");
       table = nativeTableOf(key);
       check(serviceWrittenNativeTable(table) || table == deltaCommitTable ||
                 table == deltaAttestTable,
-            "Unrecognized key in nativeConstrained");
+            Cause::argument, "Unrecognized key in nativeConstrained");
    }
 
-   // An index service (DbMode::indexThread;
-   // rust/node/psinode-native/INDEX-THREADS.md, "Host calls"): every host
-   // function begins here. A function it may not call fails the event; one
-   // it may call is paid in gas before anything of the call is looked at,
-   // and its bytes inside it (chargeBytes). Nothing for any other
-   // execution: one test of the mode.
-#define INDEX_SERVICE_ENTERS(name)                                       \
-   do                                                                    \
-   {                                                                     \
-      if (dbMode.indexThread) [[unlikely]]                               \
-      {                                                                  \
-         static constexpr index_gas::Rule rule = index_gas::rule(#name); \
-         indexEnter(#name, rule);                                        \
-      }                                                                  \
+   // Every host function begins here (doc/consensus/host-api.md, sections
+   // 1 and 4; rust/node/psinode-native/INDEX-THREADS.md, "Host calls"), in
+   // the order of the Rust node's `Host::enter`:
+   //
+   // - While the instance's psibase_alloc runs for a host call of its own,
+   //   any host call it makes but abortMessage fails, before any gas rule.
+   // - A service that was told of an abort says what it tells its own
+   //   caller and nothing else: abortMessage, and events for the user
+   //   interface (emitEvent refuses the other kinds).
+   // - An index service (DbMode::indexThread): a function it may not call
+   //   fails the event; one it may call is paid in gas before anything of
+   //   the call is looked at, and its bytes inside it (chargeBytes).
+   //
+   // Nothing for any other execution: one test.
+#define HOST_ENTERS(name)                                                            \
+   do                                                                                \
+   {                                                                                 \
+      if (inAlloc || transactionContext.aborting || dbMode.indexThread) [[unlikely]] \
+      {                                                                              \
+         static constexpr index_gas::Rule rule = index_gas::rule(#name);             \
+         hostEnter(#name, rule);                                                     \
+      }                                                                              \
    } while (false)
+
+   void NativeFunctions::hostEnter(std::string_view name, index_gas::Rule rule)
+   {
+      const bool isAbort = name == "abortMessage";
+      if (inAlloc && !isAbort)
+         fail(Cause::refused, std::string(name) + " was called while psibase_alloc runs");
+      if (!isAbort && name != "emitEvent")
+         transactionContext.failIfAborting();
+      if (dbMode.indexThread)
+         indexEnter(name, rule);
+   }
 
    void NativeFunctions::indexEnter(std::string_view name, index_gas::Rule rule)
    {
       if (rule.refused)
-         throw std::runtime_error(name == "call"
-                                      ? std::string("an index service cannot call another service")
-                                      : "an index service cannot call " + std::string(name));
+         fail(Cause::refused, name == "call"
+                                  ? std::string("an index service cannot call another service")
+                                  : "an index service cannot call " + std::string(name));
       chargeGas(rule.gas);
    }
 
@@ -1015,37 +1049,183 @@ namespace psibase
       // fails it. (An engine that counts no gas runs no event that states
       // any.)
       if (takeGas && !takeGas(*this, gas))
-         throw std::runtime_error("the event is out of gas");
+         fail(Cause::gas, "the event is out of gas");
    }
 
    void NativeFunctions::chargeBytes(std::uint64_t bytes)
    {
       if (dbMode.indexThread) [[unlikely]]
-         chargeGas(bytes * index_gas::hostByte);
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(bytes, index_gas::hostByte, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         chargeGas(gas);
+      }
    }
 
-   uint32_t NativeFunctions::getResult(std::span<char> dest, uint32_t offset)
+   std::span<char> NativeFunctions::bytesAt(std::uint32_t ptr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(getResult);
-      chargeBytes(std::min(result_value.size(), dest.size()));
-      if (offset < result_value.size() && dest.size())
-         memcpy(dest.data(), result_value.data() + offset,
-                std::min(result_value.size() - offset, dest.size()));
-      return result_value.size();
+      // Of no bytes nothing is handed over: the memory is not looked at
+      if (len == 0 && !psizam_memory16)
+         return {};
+      check(callerMemory != nullptr, Cause::node,
+            "the engine gives a host function no way to the caller's memory");
+      const auto memory = callerMemory(*this);
+      if (ptr > memory.size() || len > memory.size() - ptr)
+         fail(Cause::argument, "host span is outside linear memory");
+      return memory.subspan(ptr, len);
    }
 
-   uint32_t NativeFunctions::getKey(std::span<char> dest)
+   std::span<char> NativeFunctions::pointerAt(std::uint32_t ptr, std::uint32_t size)
    {
-      INDEX_SERVICE_ENTERS(getKey);
-      chargeBytes(std::min(result_key.size(), dest.size()));
-      if (!result_key.empty())
-         memcpy(dest.data(), result_key.data(), std::min(result_key.size(), dest.size()));
-      return result_key.size();
+      check(callerMemory != nullptr, Cause::node,
+            "the engine gives a host function no way to the caller's memory");
+      const auto memory = callerMemory(*this);
+      if (ptr > memory.size() || size > memory.size() - ptr)
+         fail(Cause::argument, "host pointer is outside linear memory");
+      return memory.subspan(ptr, size);
    }
 
-   void NativeFunctions::writeConsole(std::span<const char> str)
+   std::int64_t NativeFunctions::deliver(std::span<const char> bytes,
+                                         std::size_t           full,
+                                         std::uint32_t         dest,
+                                         std::int32_t          destSize)
    {
-      INDEX_SERVICE_ENTERS(writeConsole);
+      // Every size is below 2^31 (a value, a scan's result, a file read, a
+      // return value are all bounded far below it): a returned number is
+      // negative only where the call says so.
+      if (destSize > 0)
+      {
+         const auto count = std::min(bytes.size(), static_cast<std::size_t>(destSize));
+         chargeBytes(count);
+         // The whole destination is the instance's, whatever is written
+         auto room = bytesAt(dest, static_cast<std::uint32_t>(destSize));
+         // (as memmove: what is delivered may be bytes of the same memory)
+         if (count)
+            std::memmove(room.data(), bytes.data(), count);
+         return static_cast<std::int64_t>(full);
+      }
+      check(dest == 0, Cause::argument, "a destination is given with no size");
+      // destSize is at least -2^31, whose negation is not an int32_t
+      const std::size_t cap = destSize == 0 ? std::numeric_limits<std::size_t>::max()
+                                            : static_cast<std::size_t>(-std::int64_t{destSize});
+      const auto count = std::min(bytes.size(), cap);
+      if (count == 0)
+         return static_cast<std::int64_t>(full) << 32;
+      chargeBytes(count);
+      check(hasAlloc, Cause::alloc, "the service has no psibase_alloc");
+      check(callerAlloc != nullptr && setRemainingStack != nullptr, Cause::node,
+            "the engine gives a host function no way to the caller's psibase_alloc");
+      // The export runs on what the caller has left of its stack less the
+      // charge of a call, which is restored when it returns. It is not a
+      // call between services: it does not count toward the depth of calls.
+      const auto remaining = currentExecContext->remainingStack();
+      check(remaining >= VMOptions::stack_usage_for_call, Cause::stack, "stack overflow");
+      std::uint32_t ptr;
+      {
+         inAlloc      = true;
+         auto restore = psibase::finally{[&]
+                                         {
+                                            inAlloc = false;
+                                            setRemainingStack(*this, remaining);
+                                         }};
+         setRemainingStack(*this, remaining - VMOptions::stack_usage_for_call);
+         ptr = callerAlloc(*this, static_cast<std::uint32_t>(count));
+      }
+      // The memory is looked up again: the export may have grown it
+      check(callerMemory != nullptr, Cause::node,
+            "the engine gives a host function no way to the caller's memory");
+      const auto memory = callerMemory(*this);
+      if (ptr > memory.size() || count > memory.size() - ptr)
+         fail(Cause::alloc, "psibase_alloc returned a range outside the memory");
+      std::memmove(memory.data() + ptr, bytes.data(), count);
+      return (static_cast<std::int64_t>(full) << 32) | std::int64_t{ptr};
+   }
+
+   namespace
+   {
+      // The bytes of an answer from `offset` on: none past its end
+      std::span<const char> fromOffset(std::span<const char> bytes, std::uint32_t offset)
+      {
+         return bytes.subspan(std::min<std::size_t>(offset, bytes.size()));
+      }
+
+      std::string_view text(std::span<const char> s)
+      {
+         return {s.data(), s.size()};
+      }
+
+      // Bytes as the text of an error: what is not UTF-8 is U+FFFD, one
+      // for each longest run of bytes that begins a character and cannot
+      // end it (the Rust node's String::from_utf8_lossy, which both nodes'
+      // traces have).
+      std::string lossyText(std::span<const char> bytes)
+      {
+         std::string out;
+         out.reserve(bytes.size());
+         const auto*       p = reinterpret_cast<const unsigned char*>(bytes.data());
+         const std::size_t n = bytes.size();
+         auto              in = [&](std::size_t at, unsigned lo, unsigned hi)
+         { return at < n && p[at] >= lo && p[at] <= hi; };
+         for (std::size_t i = 0; i < n;)
+         {
+            const unsigned b = p[i];
+            // The length of the character here, or 0 and how many bytes
+            // of one there are
+            std::size_t whole = 0, part = 1;
+            if (b < 0x80)
+               whole = 1;
+            else if (b >= 0xc2 && b <= 0xdf)
+            {
+               if (in(i + 1, 0x80, 0xbf))
+                  whole = 2;
+            }
+            else if (b >= 0xe0 && b <= 0xef)
+            {
+               if (in(i + 1, b == 0xe0 ? 0xa0 : 0x80, b == 0xed ? 0x9f : 0xbf))
+               {
+                  if (in(i + 2, 0x80, 0xbf))
+                     whole = 3;
+                  else
+                     part = 2;
+               }
+            }
+            else if (b >= 0xf0 && b <= 0xf4)
+            {
+               if (in(i + 1, b == 0xf0 ? 0x90 : 0x80, b == 0xf4 ? 0x8f : 0xbf))
+               {
+                  if (!in(i + 2, 0x80, 0xbf))
+                     part = 2;
+                  else if (!in(i + 3, 0x80, 0xbf))
+                     part = 3;
+                  else
+                     whole = 4;
+               }
+            }
+            if (whole)
+               out.append(reinterpret_cast<const char*>(p + i), whole);
+            else
+               out += "\xef\xbf\xbd";
+            i += whole ? whole : part;
+         }
+         return out;
+      }
+   }  // namespace
+
+   std::int64_t NativeFunctions::getResult(std::uint32_t dest,
+                                           std::int32_t  destSize,
+                                           std::uint32_t offset)
+   {
+      HOST_ENTERS(getResult);
+      // (the instance makes no host call while it makes room, so the
+      // result is as it is until the bytes are written)
+      return deliver(fromOffset(result_value, offset), result_value.size(), dest, destSize);
+   }
+
+   void NativeFunctions::writeConsole(std::uint32_t strPtr, std::uint32_t len)
+   {
+      HOST_ENTERS(writeConsole);
+      const auto str = bytesAt(strPtr, len);
       chargeBytes(str.size());
       // Console output goes to the trace and nowhere else
       if (!transactionContext.tracing)
@@ -1060,13 +1240,18 @@ namespace psibase
       console.append(str.begin(), str.end());
    }
 
-   void NativeFunctions::abortMessage(std::span<const char> str)
+   void NativeFunctions::abortMessage(std::uint32_t strPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(abortMessage);
-      auto& tc      = transactionContext;
-      auto  message = "service '" + code.codeNum.str() +
-                      "' aborted with message: " + std::string(str.data(), str.size());
-      // For the call that reached this service (NativeFunctions::call)
+      HOST_ENTERS(abortMessage);
+      const auto str     = bytesAt(strPtr, len);
+      auto&      tc      = transactionContext;
+      // The service's bytes as they are: nothing is put before them
+      // (doc/consensus/host-api.md, section 4). Who it was is in the
+      // action's trace.
+      auto message = lossyText(str);
+      // For the call that reached this service (NativeFunctions::call): the
+      // exception in flight is the service's own abort, which has no cause
+      // of the node's
       tc.serviceAbort = true;
       tc.abortError.assign(str.begin(), str.end());
       if (!tc.firstAbort)
@@ -1078,11 +1263,12 @@ namespace psibase
       throw std::runtime_error(std::move(message));
    }
 
-   int32_t NativeFunctions::clockTimeGet(uint32_t                                  id,
-                                         psizam::detail::argument_proxy<uint64_t*> time)
+   int32_t NativeFunctions::clockTimeGet(std::uint32_t id, std::uint32_t timePtr)
    {
-      INDEX_SERVICE_ENTERS(clockTimeGet);
-      check(isSubjectiveContext(*this), "clockGetTime cannot be called in a deterministic context");
+      HOST_ENTERS(clockTimeGet);
+      const auto time = pointerAt(timePtr, sizeof(std::uint64_t));
+      check(isSubjectiveContext(*this), Cause::refused,
+            "clockGetTime cannot be called in a deterministic context");
       clearResult(*this);
       std::chrono::nanoseconds result;
       if (id == 0)
@@ -1101,22 +1287,26 @@ namespace psibase
       {
          return wasi_errno_inval;
       }
-      *time = result.count();
+      const std::uint64_t count = result.count();
+      std::memcpy(time.data(), &count, sizeof(count));
       return 0;
    }
 
-   void NativeFunctions::getRandom(std::span<char> dest)
+   void NativeFunctions::getRandom(std::uint32_t destPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(getRandom);
-      check(isSubjectiveContext(*this), "getRandom cannot be called in a deterministic context");
+      HOST_ENTERS(getRandom);
+      const auto dest = bytesAt(destPtr, len);
+      check(isSubjectiveContext(*this), Cause::refused,
+            "getRandom cannot be called in a deterministic context");
       std::random_device rng;
       std::ranges::generate(dest, [&] { return rng(); });
    }
 
-   void NativeFunctions::sha256(std::span<const char>                        data,
-                                psizam::detail::argument_proxy<Checksum256*> out)
+   void NativeFunctions::sha256(std::uint32_t dataPtr, std::uint32_t len, std::uint32_t outPtr)
    {
-      INDEX_SERVICE_ENTERS(sha256);
+      HOST_ENTERS(sha256);
+      const auto data = bytesAt(dataPtr, len);
+      const auto out  = pointerAt(outPtr, sizeof(Checksum256));
       // sha256Byte for each byte of the input, in place of hostByte, and
       // nothing for the 32 bytes written
       if (dbMode.indexThread) [[unlikely]]
@@ -1127,23 +1317,11 @@ namespace psibase
          chargeGas(gas);
       }
       // No check of the run's mode: the answer depends on the caller's
-      // memory alone. `out` is the proxy's own copy, written back to the
-      // caller's memory when the call returns, so an input that overlaps
-      // the digest is read whole first.
-      *out = psibase::sha256(data.data(), data.size());
+      // memory alone. The two ranges may overlap: the digest is complete
+      // before it is written.
+      const auto digest = psibase::sha256(data.data(), data.size());
+      std::memcpy(out.data(), digest.data(), digest.size());
    }
-
-   namespace
-   {
-      // A (pointer, length) pair of the caller's memory that a host
-      // function was given as two integers
-      std::span<const char> callerBytes(NativeFunctions& self, std::uint32_t ptr, std::uint32_t len)
-      {
-         check(self.callerSpan != nullptr,
-               "the engine gives a host function no way to read the caller's memory");
-         return self.callerSpan(self, ptr, len);
-      }
-   }  // namespace
 
    std::uint32_t NativeFunctions::indexEvent(std::uint64_t gas,
                                              std::uint32_t thread,
@@ -1154,24 +1332,21 @@ namespace psibase
                                              std::uint32_t valueLen,
                                              std::uint32_t flags)
    {
-      INDEX_SERVICE_ENTERS(indexEvent);
+      HOST_ENTERS(indexEvent);
+      // The key and the value are held to the caller's memory before the
+      // numbers of the call are looked at: the value's too when the
+      // request is a tombstone, whose value is not read
+      // (index-refusal-vectors.txt, the `span` lines).
+      const auto key        = bytesAt(keyPtr, keyLen);
+      const auto valueBytes = bytesAt(valuePtr, valueLen);
       // As emitEvent: nothing a service can observe here differs between
       // nodes. The number returned is the request's place among the
       // block's index requests.
       transactionContext.failIfAborting();
-      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread, Cause::refused,
             "index requests can only be made by a transaction");
-      // The key and the value are spans of the caller's memory, and both
-      // are held to it before the numbers of the call are looked at: the
-      // value's too when the request is a tombstone, whose value is not
-      // read. (The Rust node checks every span argument as a call's
-      // arguments are loaded, before the function is entered. That such a
-      // call is refused is consensus; which of two broken rules it is
-      // refused for is not.)
-      const auto key        = callerBytes(*this, keyPtr, keyLen);
-      const auto valueBytes = callerBytes(*this, valuePtr, valueLen);
       if (auto refusal = indexRequestRefusal(thread, gas, keyLen, valueLen, flags))
-         throw std::runtime_error(*refusal);
+         fail(Cause::argument, *refusal);
       std::optional<std::span<const char>> value;
       if (!(flags & indexTombstone))
          value = valueBytes;
@@ -1181,12 +1356,14 @@ namespace psibase
 
    void NativeFunctions::indexSetRoot(std::uint32_t rootPtr, std::uint32_t rootLen)
    {
-      INDEX_SERVICE_ENTERS(indexSetRoot);
-      auto& block = transactionContext.blockContext;
-      check(dbMode.indexThread.has_value(), "a root is reported on an index thread only");
-      check(block.indexCannotFail, "only an index service that cannot fail reports a root");
-      check(rootLen == 32, "a root is 32 bytes");
-      const auto  root = callerBytes(*this, rootPtr, rootLen);
+      HOST_ENTERS(indexSetRoot);
+      const auto root  = bytesAt(rootPtr, rootLen);
+      auto&      block = transactionContext.blockContext;
+      check(dbMode.indexThread.has_value(), Cause::refused,
+            "a root is reported on an index thread only");
+      check(block.indexCannotFail, Cause::refused,
+            "only an index service that cannot fail reports a root");
+      check(rootLen == 32, Cause::argument, "a root is 32 bytes");
       Checksum256 value;
       std::memcpy(value.data(), root.data(), value.size());
       // One tree, one root: the chain's root service's. What another
@@ -1197,19 +1374,21 @@ namespace psibase
 
    std::uint64_t NativeFunctions::indexGasStated()
    {
-      INDEX_SERVICE_ENTERS(indexGasStated);
+      HOST_ENTERS(indexGasStated);
       // The same on every node: it is what the transaction's own
       // indexEvent calls said.
-      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread, Cause::refused,
             "the gas of index requests is a transaction's");
-      check(code.flags & CodeRow::isPrivileged, "indexGasStated requires privileges");
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "indexGasStated requires privileges");
       return transactionContext.blockContext.indexGasStated;
    }
 
    void NativeFunctions::setMaxCpuTime(uint64_t nanoseconds)
    {
-      INDEX_SERVICE_ENTERS(setMaxCpuTime);
-      check(code.flags & CodeRow::isPrivileged, "setMaxCpuTime requires privileges");
+      HOST_ENTERS(setMaxCpuTime);
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "setMaxCpuTime requires privileges");
       clearResult(*this);
       // Ensure no overflow by capping the value. The exact value is not visible to
       // wasm and does not affect consensus and there's no way a transaction can
@@ -1217,14 +1396,6 @@ namespace psibase
       if (transactionContext.blockContext.isProducing)
          transactionContext.setWatchdog(saturatingCast<RunClock::duration>(
              std::chrono::duration<std::uint64_t, std::nano>(nanoseconds)));
-   }
-
-   uint32_t NativeFunctions::getCurrentAction()
-   {
-      INDEX_SERVICE_ENTERS(getCurrentAction);
-      auto packed = psio::to_pssz(currentActContext->action);
-      chargeBytes(packed.size());
-      return setResult(*this, std::move(packed));
    }
 
    namespace
@@ -1242,21 +1413,22 @@ namespace psibase
       // Every other call fails the event: to another service, to another
       // action of db, as another sender, with flags, or for any database
       // but `service`.
-      std::uint32_t standardOpen(NativeFunctions&      self,
-                                 std::span<const char> data,
-                                 std::uint64_t         flagsRaw,
-                                 std::uint32_t         thread)
+      //
+      // Returns the size of the answer, which is the result.
+      std::int32_t standardOpen(NativeFunctions& self,
+                                const Action&    act,
+                                std::uint64_t    flagsRaw,
+                                std::uint32_t    thread)
       {
          static constexpr const char*   refused   = "an index service cannot call another service";
          static constexpr AccountNumber dbService = AccountNumber{"db"};
          auto&                          tc        = self.transactionContext;
-         self.chargeBytes(data.size());
-         check(psio::validate_strict<Action>(psio::pssz{}, data).ok(), "call: invalid data format");
-         auto act = psio::from_pssz<Action>(psio::trusted{data});
-         check(act.service == dbService && act.method == MethodNumber{"open"}, refused);
-         check(static_cast<CallFlags>(flagsRaw) == CallFlags::none, refused);
+         check(act.service == dbService && act.method == MethodNumber{"open"}, Cause::argument,
+               refused);
+         check(static_cast<CallFlags>(flagsRaw) == CallFlags::none, Cause::argument, refused);
          auto caller = self.code.codeNum;
-         check(act.sender == caller, "service is not authorized to call as another sender");
+         check(act.sender == caller, Cause::refused,
+               "service is not authorized to call as another sender");
          std::tuple<std::uint32_t, std::vector<char>, std::uint8_t> args;
          try
          {
@@ -1265,143 +1437,167 @@ namespace psibase
          }
          catch (...)
          {
-            throw std::runtime_error("invalid argument encoding for open");
+            fail(Cause::argument, "invalid argument encoding for open");
          }
          auto& [db, prefix, mode] = args;
          if (db != static_cast<std::uint32_t>(DbId::service))
-            throw std::runtime_error(caller.str() + " cannot open db " + std::to_string(db) +
+            fail(Cause::refused, caller.str() + " cannot open db " + std::to_string(db) +
                                      ": an index service has its standard database only");
-         check(prefix.size() <= tc.config.maxKeySize, "key is too big");
+         check(prefix.size() <= tc.config.maxKeySize, Cause::argument, "key is too big");
          if (auto refusal = standardOpenRefusal(caller, prefix, mode))
-            throw std::runtime_error(*refusal);
+            fail(Cause::refused, *refusal);
          // As db would leave it: one exported handle, the caller's to import
          tc.exportedHandles.clear();
          tc.importedHandles.clear();
          tc.importedHandles.push_back(
              Bucket{eventsDb(thread), std::move(prefix), static_cast<KvMode>(mode)});
-         return setResult(self, psio::to_pssz(std::uint32_t{0}));
+         return static_cast<std::int32_t>(setResult(self, psio::to_pssz(std::uint32_t{0})));
+      }
+
+      // A call of another service. Returns the size of the callee's return
+      // value, or -size - 1 of the bytes of its abort; either is left as
+      // the result.
+      std::int32_t callService(NativeFunctions& self, const Action& act, std::uint64_t flagsRaw)
+      {
+         auto& tc               = self.transactionContext;
+         auto& transactionStack = tc.remainingStack;
+         auto  saved            = transactionStack;
+         auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};
+         auto  remainingStack   = self.currentExecContext->remainingStack();
+         check(remainingStack >= VMOptions::stack_usage_for_call, Cause::stack, "stack overflow");
+         remainingStack -= VMOptions::stack_usage_for_call;
+         tc.remainingStack = remainingStack;
+         auto callOpen     = tc.enterCall();
+
+         auto flags = static_cast<CallFlags>(flagsRaw);
+         if (flags == CallFlags::runModeRpc || flags == CallFlags::runModeCallback)
+         {
+            check(self.dbMode.isSync && !self.dbMode.isSubjective && !self.dbMode.indexThread,
+                  Cause::refused, "Can only change run mode in a transaction");
+         }
+         else if (flags != CallFlags::none)
+         {
+            fail(Cause::argument, "Invalid call flags: " + std::to_string(flagsRaw));
+         }
+         auto callerFlags = self.code.flags;
+         if (act.sender != self.code.codeNum)
+         {
+            check((self.code.flags & CodeRow::isPrivileged) != 0, Cause::refused,
+                  "service is not authorized to call as another sender");
+            callerFlags |= ExecutionContext::callerSudo;
+         }
+
+         // Runs the call. True if the called service aborted: the caller
+         // is then told, with what the service passed to abortMessage.
+         auto run = [&](ActionTrace& trace)
+         {
+            try
+            {
+               tc.serviceAbort = false;
+               tc.execCalledAction(callerFlags, act, trace, flags);
+            }
+            catch (const TimeoutException&)
+            {
+               throw;
+            }
+            catch (...)
+            {
+               // Only a service's own abort is given to its caller. A limit,
+               // a trap or anything else the node decided ends the
+               // transaction as it always did.
+               if (!tc.serviceAbort || tc.blockContext.deferral)
+                  throw;
+               tc.serviceAbort = false;
+               tc.aborting     = true;
+               return true;
+            }
+            // A service that was told of an abort must itself abort. One
+            // that returns instead ends the transaction here, with the
+            // node's cause: no caller above it runs again.
+            tc.failIfAborting();
+            return false;
+         };
+         auto aborted = [&]
+         {
+            // -size(error) - 1: negative says this is the error and not the
+            // result, and an empty error (-1) is not an empty result (0).
+            setResult(self, std::vector<char>(tc.abortError));
+            return -static_cast<std::int32_t>(self.result_value.size()) - 1;
+         };
+
+         if (!tc.tracing)
+         {
+            // No trace: the call leaves nothing behind but its result, which
+            // is handed on, not copied.
+            ActionTrace untraced;
+            if (run(untraced))
+               return aborted();
+            return static_cast<std::int32_t>(setResult(self, std::move(untraced.rawRetval)));
+         }
+         auto& innerTraces = self.currentActContext->actionTrace.innerTraces;
+         innerTraces.push_back({ActionTrace{}});
+         auto& inner_action_trace = std::get<ActionTrace>(innerTraces.back().inner);
+         // TODO: avoid reserialization
+         if (run(inner_action_trace))
+            return aborted();
+         return static_cast<std::int32_t>(setResult(self, inner_action_trace.rawRetval));
       }
    }  // namespace
 
-   uint32_t NativeFunctions::call(std::span<const char> data, std::uint64_t flagsRaw)
+   std::int64_t NativeFunctions::call(std::uint64_t sender,
+                                      std::uint64_t service,
+                                      std::uint64_t method,
+                                      std::uint32_t argsPtr,
+                                      std::uint32_t argsLen,
+                                      std::uint64_t flagsRaw,
+                                      std::uint32_t dest,
+                                      std::int32_t  destSize)
    {
-      INDEX_SERVICE_ENTERS(call);
+      HOST_ENTERS(call);
+      const auto args = bytesAt(argsPtr, argsLen);
+      chargeBytes(args.size());
+      // The arguments are read out of the caller's memory before anything
+      // runs: the callee may be this instance, and its destination may lie
+      // over them.
+      const Action act{AccountNumber{sender}, AccountNumber{service}, MethodNumber{method},
+                       std::vector<char>(args.begin(), args.end())};
       // An index service is alone with its database: its gas is counted in
-      // its own instance, and what it stores depends on nothing else.
-      if (dbMode.indexThread)
-         return standardOpen(*this, data, flagsRaw, *dbMode.indexThread);
-      auto& transactionStack = currentActContext->transactionContext.remainingStack;
-      auto  saved            = transactionStack;
-      auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};
-      auto remainingStack = currentExecContext->remainingStack();
-      check(remainingStack >= VMOptions::stack_usage_for_call, "stack overflow");
-      remainingStack -= VMOptions::stack_usage_for_call;
-      currentActContext->transactionContext.remainingStack = remainingStack;
-      auto callOpen = currentActContext->transactionContext.enterCall();
-
-      // TODO: don't unpack rawData
-      check(psio::validate_strict<Action>(psio::pssz{}, data).ok(), "call: invalid data format");
-      auto flags = static_cast<CallFlags>(flagsRaw);
-      if (flags == CallFlags::runModeRpc || flags == CallFlags::runModeCallback)
-      {
-         check(dbMode.isSync && !dbMode.isSubjective, "Can only change run mode in a transaction");
-      }
-      else if (flags != CallFlags::none)
-      {
-         abortMessage("Invalid call flags: " + std::to_string(flagsRaw));
-      }
-      auto act         = psio::from_pssz<Action>(psio::trusted{data});
-      auto callerFlags = code.flags;
-      if (act.sender != code.codeNum)
-      {
-         check((code.flags & CodeRow::isPrivileged) != 0,
-               "service is not authorized to call as another sender");
-         callerFlags |= ExecutionContext::callerSudo;
-      }
-
-      auto& tc = transactionContext;
-      // Once a service has aborted, its callers can read and can replace
-      // the error. They cannot call anything.
-      tc.failIfAborting();
-
-      // Runs the call. True if the called service aborted, or returned
-      // after something below it had: the caller is then told, with what
-      // the service passed to abortMessage (nothing, if it only returned).
-      auto run = [&](ActionTrace& trace)
-      {
-         if (!tc.returnAborts)
-         {
-            tc.execCalledAction(callerFlags, act, trace, flags);
-            return false;
-         }
-         try
-         {
-            tc.serviceAbort = false;
-            tc.execCalledAction(callerFlags, act, trace, flags);
-         }
-         catch (const TimeoutException&)
-         {
-            throw;
-         }
-         catch (...)
-         {
-            // Only a service's own abort is given to its caller. A limit,
-            // a trap or anything else the node decided ends the
-            // transaction as it always did.
-            if (!tc.serviceAbort || tc.blockContext.deferral)
-               throw;
-            tc.serviceAbort = false;
-            tc.aborting     = true;
-            return true;
-         }
-         if (tc.aborting)
-         {
-            tc.abortError.clear();
-            return true;
-         }
-         return false;
-      };
-      auto aborted = [&]
-      {
-         // -size(error) - 1: negative says this is the error and not the
-         // result, and an empty error (-1) is not an empty result (0).
-         setResult(*this, std::vector<char>(tc.abortError));
-         return static_cast<std::uint32_t>(-static_cast<std::int32_t>(result_value.size()) - 1);
-      };
-
-      if (!tc.tracing)
-      {
-         // No trace: the call leaves nothing behind but its result, which
-         // is handed on, not copied.
-         ActionTrace untraced;
-         if (run(untraced))
-            return aborted();
-         setResult(*this, std::move(untraced.rawRetval));
-         return result_value.size();
-      }
-      currentActContext->actionTrace.innerTraces.push_back({ActionTrace{}});
-      auto& inner_action_trace =
-          std::get<ActionTrace>(currentActContext->actionTrace.innerTraces.back().inner);
-      // TODO: avoid reserialization
-      if (run(inner_action_trace))
-         return aborted();
-      setResult(*this, inner_action_trace.rawRetval);
-
-      return result_value.size();
+      // its own instance, and what it stores depends on nothing else. The
+      // one call it makes the node answers itself.
+      const std::int32_t size = dbMode.indexThread
+                                    ? standardOpen(*this, act, flagsRaw, *dbMode.indexThread)
+                                    : callService(*this, act, flagsRaw);
+      // What the call left as the result is the return value, or the bytes
+      // of an abort when its size came back as -size - 1. It stays the
+      // result for getResult (what did not fit).
+      const auto answer = deliver(result_value, result_value.size(), dest, destSize);
+      if (size >= 0)
+         return answer;
+      if (destSize > 0)
+         return -answer - 1;
+      // The alloc form: -size - 1 above the pointer
+      return ((-(answer >> 32) - 1) << 32) | (answer & 0xffff'ffff);
    }
 
-   void NativeFunctions::setRetval(std::span<const char> data)
+   void NativeFunctions::setRetval(std::uint32_t dataPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(setRetval);
+      HOST_ENTERS(setRetval);
+      const auto data = bytesAt(dataPtr, len);
       chargeBytes(data.size());
       currentActContext->actionTrace.rawRetval.assign(data.begin(), data.end());
       clearResult(*this);
    }
 
-   uint32_t NativeFunctions::kvOpen(uint32_t dbRaw, std::span<const char> prefix, uint32_t mode)
+   uint32_t NativeFunctions::kvOpen(std::uint32_t dbRaw,
+                                    std::uint32_t prefixPtr,
+                                    std::uint32_t prefixLen,
+                                    std::uint32_t mode)
    {
-      INDEX_SERVICE_ENTERS(kvOpen);
-      check(prefix.size() <= transactionContext.config.maxKeySize, "key is too big");
+      HOST_ENTERS(kvOpen);
+      const auto prefix = bytesAt(prefixPtr, prefixLen);
+      chargeBytes(prefix.size());
+      check(prefix.size() <= transactionContext.config.maxKeySize, Cause::argument,
+            "key is too big");
 
       auto db = static_cast<DbId>(dbRaw);
 
@@ -1420,12 +1616,13 @@ namespace psibase
             isWrite = true;
             break;
          default:
-            abortMessage("invalid mode");
+            // (a number that is no mode is the argument's content)
+            fail(Cause::argument, "invalid mode");
       }
 
       if (!(code.flags & CodeRow::isPrivileged))
       {
-         abortMessage("service may not open databases");
+         fail(Cause::refused, "service may not open databases");
       }
 
       // The run mode's rule, the same one every use of the handle is held
@@ -1434,7 +1631,8 @@ namespace psibase
       if (db == DbId::nativeSubjective || db == DbId::nativeSession || db == DbId::subjective ||
           db == DbId::session || db == DbId::temporary)
       {
-         check(code.flags & ExecutionContext::isLocal, "service may not open this db");
+         check(code.flags & ExecutionContext::isLocal, Cause::refused,
+               "service may not open this db");
       }
 
       return static_cast<std::uint32_t>(
@@ -1442,13 +1640,18 @@ namespace psibase
                        transactionContext.getWasmConfig().maxHandles));
    }
 
-   uint32_t NativeFunctions::kvOpenAt(uint32_t handle, std::span<const char> prefix, uint32_t mode)
+   uint32_t NativeFunctions::kvOpenAt(std::uint32_t handle,
+                                      std::uint32_t prefixPtr,
+                                      std::uint32_t prefixLen,
+                                      std::uint32_t mode)
    {
-      INDEX_SERVICE_ENTERS(kvOpenAt);
+      HOST_ENTERS(kvOpenAt);
+      const auto  prefix    = bytesAt(prefixPtr, prefixLen);
       const auto& bucket    = buckets[static_cast<KvHandle>(handle)];
       auto        newPrefix = bucket.key(prefix);
-      check(newPrefix.size() <= transactionContext.config.maxKeySize, "key is too big");
-      check((static_cast<std::uint32_t>(bucket.mode) & mode) == mode,
+      check(newPrefix.size() <= transactionContext.config.maxKeySize, Cause::argument,
+            "key is too big");
+      check((static_cast<std::uint32_t>(bucket.mode) & mode) == mode, Cause::refused,
             "Cannot increase permissions");
 
       return static_cast<std::uint32_t>(
@@ -1458,17 +1661,19 @@ namespace psibase
 
    void NativeFunctions::kvClose(uint32_t handle)
    {
-      INDEX_SERVICE_ENTERS(kvClose);
+      HOST_ENTERS(kvClose);
       buckets.close(static_cast<KvHandle>(handle));
    }
 
-   void NativeFunctions::exportHandles(std::span<const char> data)
+   void NativeFunctions::exportHandles(std::uint32_t dataPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(exportHandles);
-      using Handles = std::vector<KvHandle>;
-      check(psio::validate_strict<Handles>(psio::pssz{}, data).ok(), "Expected list of handles");
+      HOST_ENTERS(exportHandles);
+      const std::span<const char> data = bytesAt(dataPtr, len);
+      using Handles                    = std::vector<KvHandle>;
+      check(psio::validate_strict<Handles>(psio::pssz{}, data).ok(), Cause::argument,
+            "Expected list of handles");
       auto handles = psio::pssz_view<Handles>{data};
-      check(handles.size() <= transactionContext.getWasmConfig().maxHandles,
+      check(handles.size() <= transactionContext.getWasmConfig().maxHandles, Cause::limit,
             "Too many handles exported");
       transactionContext.exportedHandles.clear();
       transactionContext.exportedHandles.reserve(handles.size());
@@ -1478,255 +1683,593 @@ namespace psibase
       }
    }
 
-   uint32_t NativeFunctions::importHandles()
+   std::int64_t NativeFunctions::importHandles(std::uint32_t dest, std::int32_t destSize)
    {
-      INDEX_SERVICE_ENTERS(importHandles);
-      return setResult(*this,
-                       psio::to_pssz(buckets.add(std::move(transactionContext.importedHandles),
-                                                 transactionContext.getWasmConfig().maxHandles)));
+      HOST_ENTERS(importHandles);
+      // The list is the result too: what did not fit is getResult's
+      setResult(*this,
+                psio::to_pssz(buckets.add(std::move(transactionContext.importedHandles),
+                                          transactionContext.getWasmConfig().maxHandles)));
+      return deliver(result_value, result_value.size(), dest, destSize);
    }
 
-   void NativeFunctions::kvPut(uint32_t              handle,
-                               std::span<const char> key,
-                               std::span<const char> value)
+   namespace
    {
-      INDEX_SERVICE_ENTERS(kvPut);
-      chargeBytes(key.size() + value.size());
-      // Nothing a caller does after an abort can last
-      transactionContext.failIfAborting();
-      timeDbVoid(
+      // kvPut once its answer is known. `write` false: every check of the
+      // arguments is made and nothing is written or counted (a put whose
+      // condition does not hold).
+      void putRow(NativeFunctions&      self,
+                  std::uint32_t         handle,
+                  std::span<const char> key,
+                  std::span<const char> value,
+                  bool                  write)
+      {
+         auto& transactionContext = self.transactionContext;
+         auto& database           = self.database;
+         // Nothing a caller does after an abort can last
+         transactionContext.failIfAborting();
+         const auto& bucket = self.buckets[static_cast<KvHandle>(handle)];
+         if (!bucket.isWrite())
+            fail(Cause::refused, "Cannot write to this db handle " + bucket.to_string());
+         checkHandleWrite(self, bucket);
+         auto fullKey  = bucket.key(key);
+         auto bucketDb = bucket.db;
+         check(fullKey.size() <= transactionContext.config.maxKeySize, Cause::argument,
+               "key is too big");
+         check(value.size() <= transactionContext.config.maxValueSize, Cause::argument,
+               "value is too big");
+         checkNotFailedEventsTable(bucketDb, fullKey);
+         auto w = getDbWrite(self, bucketDb, fullKey);
+         if (w.chargeable && !write)
+         {
+            // The rows of native are held to their rules either way
+            if (w.refundable && bucketDb == DbId::native)
+               verifyWriteConstrained(transactionContext, fullKey, {value.data(), value.size()},
+                                      database.kvGetRaw(bucketDb, fullKey));
+         }
+         else if (w.chargeable)
+         {
+            // What the row is billed as is counted here and nowhere
+            // else (doc/consensus/storage-billing.md): a fixed
+            // function of the two sizes, the same on every chain.
+            // Nothing is read from the chain's configuration for it.
+            auto& usage = transactionContext.storageUsage;
+            auto  cost  = storageCost(fullKey.size(), value.size());
+            if (w.refundable)
+            {
+               auto existing = database.kvGetRaw(bucketDb, fullKey);
+               if (existing)
+               {
+                  auto old = storageCost(fullKey.size(), existing->size());
+                  if (cost > old)
+                     usage.objectiveAdded += cost - old;
+                  else
+                     usage.objectiveRemoved += old - cost;
+               }
+               else
+                  usage.objectiveAdded += cost;
+               // nativeConstrained is both refundable and chargeable
+               if (bucketDb == DbId::native)
+               {
+                  verifyWriteConstrained(transactionContext, fullKey,
+                                         {value.data(), value.size()}, existing);
+                  admitStoredCode(transactionContext, fullKey, {value.data(), value.size()},
+                                  false);
+               }
+            }
+            else
+            {
+               // The write-only database: the row a put replaces is
+               // never read, so every put is a new row.
+               usage.writeOnlyAdded += cost;
+            }
+         }
+         else if (bucketDb == DbId::nativeSubjective)
+         {
+            verifyWriteSubjective(database, fullKey, {value.data(), value.size()});
+            if (write)
+            {
+               admitStoredCode(transactionContext, fullKey, {value.data(), value.size()}, true);
+               noteRunPosted(transactionContext, fullKey);
+            }
+         }
+         else if (write && bucketDb == DbId::nativeSession)
+         {
+            if (!verifyWriteSession(self, fullKey, {value.data(), value.size()}))
+               return;
+         }
+         if (write)
+            database.kvPutRaw(bucketDb, {fullKey.data(), fullKey.size()},
+                              {value.data(), value.size()});
+      }
+
+      // kvRemove of a key of the handle, given whole (with the handle's
+      // prefix): what kvRemoveRange is defined as, row by row.
+      void removeKey(NativeFunctions& self, std::uint32_t handle, std::span<const char> fullKey)
+      {
+         auto& transactionContext = self.transactionContext;
+         auto& database           = self.database;
+         transactionContext.failIfAborting();
+         const auto& bucket = self.buckets[static_cast<KvHandle>(handle)];
+         if (!bucket.isWrite())
+            fail(Cause::refused, "Cannot write to this db handle " + bucket.to_string());
+         checkHandleWrite(self, bucket);
+         auto bucketDb = bucket.db;
+         checkNotFailedEventsTable(bucketDb, fullKey);
+         auto w = getDbWrite(self, bucketDb, fullKey);
+         if (w.refundable)
+         {
+            if (auto existing = database.kvGetRaw(bucketDb, fullKey))
+            {
+               // (refused before it is counted)
+               if (bucketDb == DbId::native)
+               {
+                  verifyRemoveConstrained(transactionContext, fullKey, *existing);
+               }
+               transactionContext.storageUsage.objectiveRemoved +=
+                   storageCost(fullKey.size(), existing->size());
+            }
+         }
+         if (bucketDb == DbId::nativeSubjective)
+            noteRunRemoved(transactionContext, fullKey);
+         database.kvRemoveRaw(bucketDb, fullKey);
+      }
+   }  // namespace
+
+   std::int64_t NativeFunctions::kvPut(std::uint32_t handle,
+                                       std::uint32_t keyPtr,
+                                       std::uint32_t keyLen,
+                                       std::uint32_t valuePtr,
+                                       std::uint32_t valueLen,
+                                       std::uint32_t flags)
+   {
+      HOST_ENTERS(kvPut);
+      const auto key   = bytesAt(keyPtr, keyLen);
+      const auto value = bytesAt(valuePtr, valueLen);
+      check(flags <= 2, Cause::argument, "kvPut: unknown flags");
+      chargeBytes(std::uint64_t{key.size()} + value.size());
+      return timeDb(
           *this,
-          [&]
+          [&]() -> std::int64_t
           {
-             clearResult(*this);
-             const auto& bucket = buckets[static_cast<KvHandle>(handle)];
-             if (!bucket.isWrite())
-                abortMessage("Cannot write to this db handle " + bucket.to_string());
-             checkHandleWrite(*this, bucket);
-             auto fullKey  = bucket.key(key);
-             auto bucketDb = bucket.db;
-             check(fullKey.size() <= transactionContext.config.maxKeySize, "key is too big");
-             check(value.size() <= transactionContext.config.maxValueSize, "value is too big");
-             checkNotFailedEventsTable(bucketDb, fullKey);
-             auto w = getDbWrite(*this, bucketDb, fullKey);
-             if (w.chargeable)
+             // What was there, where the service may know: through a handle
+             // it can read, of a database that reads the same on every
+             // node.
+             std::optional<std::int64_t> was;
              {
-                // What the row is billed as is counted here and nowhere
-                // else (doc/consensus/storage-billing.md): a fixed
-                // function of the two sizes, the same on every chain.
-                // Nothing is read from the chain's configuration for it.
-                auto& usage = transactionContext.storageUsage;
-                auto  cost  = storageCost(fullKey.size(), value.size());
-                if (w.refundable)
+                const auto& bucket = buckets[static_cast<KvHandle>(handle)];
+                if (bucket.isRead() && dbAccessRefusal(dbMode, bucket.db, true, false) == nullptr)
                 {
-                   auto existing = database.kvGetRaw(bucketDb, fullKey);
-                   if (existing)
-                   {
-                      auto old = storageCost(fullKey.size(), existing->size());
-                      if (cost > old)
-                         usage.objectiveAdded += cost - old;
-                      else
-                         usage.objectiveRemoved += old - cost;
-                   }
-                   else
-                      usage.objectiveAdded += cost;
-                   // nativeConstrained is both refundable and chargeable
-                   if (bucketDb == DbId::native)
-                   {
-                      verifyWriteConstrained(transactionContext, fullKey,
-                                             {value.data(), value.size()}, existing);
-                      admitStoredCode(transactionContext, fullKey, {value.data(), value.size()}, false);
-                   }
-                }
-                else
-                {
-                   // The write-only database: the row a put replaces is
-                   // never read, so every put is a new row.
-                   usage.writeOnlyAdded += cost;
+                   auto fullKey  = bucket.key(key);
+                   auto existing = database.kvGetRaw(bucket.db, fullKey);
+                   if (existing && erasedFailedEvent(*this, bucket.db, fullKey, *existing))
+                      existing.reset();
+                   was = existing ? static_cast<std::int64_t>(existing->size()) : -1;
                 }
              }
-             else if (bucketDb == DbId::nativeSubjective)
+             if (!was)
              {
-                verifyWriteSubjective(database, fullKey, {value.data(), value.size()});
-                admitStoredCode(transactionContext, fullKey, {value.data(), value.size()}, true);
-                noteRunPosted(transactionContext, fullKey);
+                check(flags == 0, Cause::refused,
+                      "kvPut: a database that is not read takes no condition");
+                putRow(*this, handle, key, value, true);
+                return -2;
              }
-             else if (bucketDb == DbId::nativeSession)
-             {
-                if (!verifyWriteSession(*this, fullKey,
-                                        {value.data(), value.size()}))
-                   return;
-             }
-             database.kvPutRaw(bucketDb, {fullKey.data(), fullKey.size()},
-                               {value.data(), value.size()});
+             const bool write = flags == 1 ? *was < 0 : flags == 2 ? *was >= 0 : true;
+             // Every check is made whether or not the row is written
+             putRow(*this, handle, key, value, write);
+             return *was;
           });
    }
 
-   void NativeFunctions::kvRemove(uint32_t handle, std::span<const char> key)
+   void NativeFunctions::kvRemove(std::uint32_t handle, std::uint32_t keyPtr, std::uint32_t keyLen)
    {
-      INDEX_SERVICE_ENTERS(kvRemove);
+      HOST_ENTERS(kvRemove);
+      const auto key = bytesAt(keyPtr, keyLen);
       chargeBytes(key.size());
-      transactionContext.failIfAborting();
       timeDbVoid(*this,
                  [&]
                  {
-                    clearResult(*this);
-                    const auto& bucket = buckets[static_cast<KvHandle>(handle)];
-                    if (!bucket.isWrite())
-                       abortMessage("Cannot write to this db handle " + bucket.to_string());
-                    checkHandleWrite(*this, bucket);
-                    auto fullKey  = bucket.key(key);
-                    auto bucketDb = bucket.db;
-                    checkNotFailedEventsTable(bucketDb, fullKey);
-                    auto w = getDbWrite(*this, bucketDb, fullKey);
-                    if (w.refundable)
-                    {
-                       if (auto existing = database.kvGetRaw(bucketDb, fullKey))
-                       {
-                          // (refused before it is counted)
-                          if (bucketDb == DbId::native)
-                          {
-                             verifyRemoveConstrained(transactionContext, fullKey, *existing);
-                          }
-                          transactionContext.storageUsage.objectiveRemoved +=
-                              storageCost(fullKey.size(), existing->size());
-                       }
-                    }
-                    if (bucketDb == DbId::nativeSubjective)
-                       noteRunRemoved(transactionContext, fullKey);
-                    database.kvRemoveRaw(bucketDb, fullKey);
+                    auto fullKey = buckets[static_cast<KvHandle>(handle)].key(key);
+                    removeKey(*this, handle, fullKey);
                  });
    }
 
-   uint32_t NativeFunctions::kvGet(uint32_t handle, std::span<const char> key)
+   namespace
    {
-      INDEX_SERVICE_ENTERS(kvGet);
-      return timeDb(  //
+      // The most rows one kvScan returns and one kvRemoveRange removes, and
+      // the bytes of a ScanResult with no rows (`numbers` of
+      // doc/consensus/host-api.json: MAX_SCAN_ROWS, MAX_REMOVE_ROWS,
+      // SCAN_RESULT_FIXED).
+      inline constexpr std::uint32_t maxScanRows     = 64;
+      inline constexpr std::uint32_t maxRemoveRows   = 1024;
+      inline constexpr std::size_t   scanResultFixed = 17;
+
+      // `more` of kvScan and kvRemoveRange when the ROW LIMIT stops the walk
+      // (doc/consensus/host-api.md, section 2; the owner's ruling, mail
+      // 0320): true whenever maxRows stopped it, WITHOUT LOOKING FURTHER. A
+      // range of exactly maxRows rows answers more = true, and the next
+      // call returns no row. Called after the walk took a row; true: the
+      // walk stops here.
+      inline bool stoppedByRows(std::size_t rows, std::size_t maxRows, bool& more)
+      {
+         if (rows < maxRows)
+            return false;
+         more = true;
+         return true;
+      }
+
+      // The first key after every key that starts with `prefix`: the end
+      // of the range of those keys. Empty, which is no bound, when there
+      // is no such key.
+      std::vector<char> prefixEnd(std::span<const char> prefix)
+      {
+         auto size = prefix.size();
+         while (size > 0 && static_cast<unsigned char>(prefix[size - 1]) == 0xff)
+            --size;
+         std::vector<char> result(prefix.begin(), prefix.begin() + size);
+         if (size)
+            ++result[size - 1];
+         return result;
+      }
+
+      // The range of a scan or of a range removal, as keys of the database:
+      // [low, high), an empty `high` being no bound, walked from the bottom
+      // or from the top.
+      struct ScanRange
+      {
+         std::vector<char> low;
+         std::vector<char> high;
+         bool              reverse;
+      };
+
+      // kvScan's and kvRemoveRange's range, from their arguments
+      // (doc/consensus/host-api.md, section 2): relative to the handle's
+      // prefix; an empty `upper` is the end of the handle's own keys; a
+      // flag that excludes `lower` or includes `upper` is one zero byte on
+      // the node's own copy of the bound. The handle must be one the
+      // service reads.
+      ScanRange scanRange(NativeFunctions&      self,
+                          const Bucket&         bucket,
+                          std::span<const char> lower,
+                          std::span<const char> upper,
+                          std::uint32_t         flags)
+      {
+         constexpr std::uint32_t reverse       = 1;
+         constexpr std::uint32_t lowerExcluded = 2;
+         constexpr std::uint32_t upperIncluded = 4;
+         if (!bucket.isRead())
+            fail(Cause::refused, "Cannot read from this db handle " + bucket.to_string());
+         checkHandleRead(self, bucket);
+         check(bucket.prefix.size() + std::max(lower.size(), upper.size()) <=
+                   self.transactionContext.config.maxKeySize,
+               Cause::argument, "key is too big");
+         ScanRange range{bucket.key(lower), {}, (flags & reverse) != 0};
+         if (flags & lowerExcluded)
+            range.low.push_back(0);
+         if (upper.empty())
+            range.high = prefixEnd(bucket.prefix);
+         else
+         {
+            range.high = bucket.key(upper);
+            if (flags & upperIncluded)
+               range.high.push_back(0);
+         }
+         return range;
+      }
+
+      // Gives `row` each row of the range in the range's order, until it
+      // says to stop. Every step is one bounded search of the store: its
+      // bound is the longest prefix the two ends share, which holds the
+      // whole range. What `row` is given is the store's: good until the
+      // next search.
+      template <typename F>
+      void walk(NativeFunctions& self, DbId db, ScanRange range, F&& row)
+      {
+         auto& database = self.database;
+         for (;;)
+         {
+            const bool bounded = !range.high.empty();
+            if (bounded && !std::ranges::lexicographical_compare(
+                               range.low, range.high, std::less<>{},
+                               [](char c) { return static_cast<unsigned char>(c); },
+                               [](char c) { return static_cast<unsigned char>(c); }))
+               return;
+            // A run that is out of time ends here as it would in wasm
+            if (self.transactionContext.timedOut())
+               throw TimeoutException{};
+            std::size_t shared = 0;
+            if (bounded)
+               shared = std::ranges::mismatch(range.low, range.high).in1 - range.low.begin();
+            std::optional<Database::KVResult> found;
+            if (!range.reverse)
+               found = greaterEqualNotErased(self, db, range.low, shared);
+            else
+               found = belowErased(self, db,
+                                   bounded ? database.kvLessThanRaw(db, range.high, shared)
+                                           : database.kvMaxRaw(db, {}),
+                                   shared);
+            if (!found)
+               return;
+            const auto less = [](std::span<const char> a, std::span<const char> b)
+            {
+               return std::ranges::lexicographical_compare(
+                   a, b, std::less<>{}, [](char c) { return static_cast<unsigned char>(c); },
+                   [](char c) { return static_cast<unsigned char>(c); });
+            };
+            if (!range.reverse)
+            {
+               if (bounded && !less(found->key, range.high))
+                  return;
+               range.low.assign(found->key.begin(), found->key.end());
+               range.low.push_back(0);
+            }
+            else
+            {
+               if (less(found->key, range.low))
+                  return;
+               if (found->key.empty())
+               {
+                  // Nothing is below the empty key
+                  row(*found);
+                  return;
+               }
+               range.high.assign(found->key.begin(), found->key.end());
+            }
+            if (!row(*found))
+               return;
+         }
+      }
+
+      void put32(std::vector<char>& out, std::uint32_t value)
+      {
+         for (int i = 0; i < 4; ++i)
+            out.push_back(static_cast<char>(value >> (8 * i)));
+      }
+      void set32(std::vector<char>& out, std::size_t at, std::uint32_t value)
+      {
+         for (int i = 0; i < 4; ++i)
+            out[at + i] = static_cast<char>(value >> (8 * i));
+      }
+   }  // namespace
+
+   std::int64_t NativeFunctions::kvRemoveRange(std::uint32_t handle,
+                                               std::uint32_t lowerPtr,
+                                               std::uint32_t lowerLen,
+                                               std::uint32_t upperPtr,
+                                               std::uint32_t upperLen,
+                                               std::uint32_t flags,
+                                               std::uint32_t maxRowsAsked)
+   {
+      HOST_ENTERS(kvRemoveRange);
+      const auto lower = bytesAt(lowerPtr, lowerLen);
+      const auto upper = bytesAt(upperPtr, upperLen);
+      check(maxRowsAsked != 0, Cause::argument, "kvRemoveRange: maxRows is 0");
+      const std::size_t maxRows = std::min(maxRowsAsked, maxRemoveRows);
+      chargeBytes(std::uint64_t{lower.size()} + upper.size());
+      check((flags & ~std::uint32_t{7}) == 0, Cause::argument, "unknown flags of a range");
+      return timeDb(
           *this,
-          [&]
+          [&]() -> std::int64_t
+          {
+             // (a copy: removing a row does not change the handles, but the
+             // reference is not kept across the calls that could)
+             const Bucket bucket = buckets[static_cast<KvHandle>(handle)];
+             auto         range  = scanRange(*this, bucket, lower, upper, flags);
+             // The rows a scan of the range returns, in its order: the keys
+             // first, then each removed as kvRemove removes it.
+             std::vector<std::vector<char>> keys;
+             bool                           more = false;
+             walk(*this, bucket.db, std::move(range),
+                  [&](const Database::KVResult& row)
+                  {
+                     keys.emplace_back(row.key.begin(), row.key.end());
+                     return !stoppedByRows(keys.size(), maxRows, more);
+                  });
+             for (const auto& key : keys)
+             {
+                if (dbMode.indexThread) [[unlikely]]
+                   chargeGas(index_gas::removeRow);
+                chargeBytes(key.size() - bucket.prefix.size());
+                removeKey(*this, handle, key);
+             }
+             return (std::int64_t{more} << 32) | static_cast<std::int64_t>(keys.size());
+          });
+   }
+
+   std::int64_t NativeFunctions::kvGet(std::uint32_t handle,
+                                       std::uint32_t keyPtr,
+                                       std::uint32_t keyLen,
+                                       std::uint32_t dest,
+                                       std::int32_t  destSize,
+                                       std::uint32_t offset)
+   {
+      HOST_ENTERS(kvGet);
+      const auto key = bytesAt(keyPtr, keyLen);
+      chargeBytes(key.size());
+      // The value is the node's own copy before anything is written: the
+      // destination may lie over the key, and psibase_alloc runs wasm.
+      // Neither the result nor anything else of a read outlives the call.
+      std::optional<std::vector<char>> value = timeDb(
+          *this,
+          [&]() -> std::optional<std::vector<char>>
           {
              const auto& bucket = buckets[static_cast<KvHandle>(handle)];
              if (!bucket.isRead())
-                abortMessage("Cannot read from this db handle " + bucket.to_string());
+                fail(Cause::refused, "Cannot read from this db handle " + bucket.to_string());
              checkHandleRead(*this, bucket);
              auto fullKey = bucket.key(key);
-             auto result  = database.kvGetRaw(bucket.db, fullKey);
-             if (result && erasedFailedEvent(*this, bucket.db, fullKey, *result))
-                result.reset();
-             auto bytes = key.size() + (result ? result->size() : 0);
-             auto found = setResult(*this, result);
-             chargeBytes(bytes);
-             return found;
+             check(fullKey.size() <= transactionContext.config.maxKeySize, Cause::argument,
+                   "key is too big");
+             auto result = database.kvGetRaw(bucket.db, fullKey);
+             if (!result || erasedFailedEvent(*this, bucket.db, fullKey, *result))
+                return std::nullopt;
+             return std::vector<char>(result->begin(), result->end());
           });
+      if (!value)
+         return -1;
+      return deliver(fromOffset(*value, offset), value->size(), dest, destSize);
    }
 
-   uint32_t NativeFunctions::kvGreaterEqual(uint32_t              handle,
-                                            std::span<const char> key,
-                                            uint32_t              matchKeySize)
+   std::int64_t NativeFunctions::kvScan(std::uint32_t handle,
+                                        std::uint32_t lowerPtr,
+                                        std::uint32_t lowerLen,
+                                        std::uint32_t upperPtr,
+                                        std::uint32_t upperLen,
+                                        std::uint32_t flags,
+                                        std::uint32_t dest,
+                                        std::int32_t  destSize,
+                                        std::uint32_t maxRowsAsked,
+                                        std::uint32_t maxValue)
    {
-      INDEX_SERVICE_ENTERS(kvGreaterEqual);
-      return timeDb(  //
-          *this,
-          [&]
-          {
-             check(matchKeySize <= key.size(), "matchKeySize is larger than key");
-             const auto& bucket = buckets[static_cast<KvHandle>(handle)];
-             if (!bucket.isRead())
-                abortMessage("Cannot read from this db handle " + bucket.to_string());
-             checkHandleRead(*this, bucket);
-             auto fullKey       = bucket.key(key);
-             auto fullMatchSize = bucket.prefix.size() + matchKeySize;
-             auto result =
-                 bucket.trimResult(greaterEqualNotErased(*this, bucket.db, fullKey, fullMatchSize));
-             auto bytes = key.size() + rowBytes(result);
-             auto found = setResult(*this, result);
-             chargeBytes(bytes);
-             return found;
-          });
-   }
-
-   uint32_t NativeFunctions::kvLessThan(uint32_t              handle,
-                                        std::span<const char> key,
-                                        uint32_t              matchKeySize)
-   {
-      INDEX_SERVICE_ENTERS(kvLessThan);
-      return timeDb(  //
-          *this,
-          [&]
-          {
-             check(matchKeySize <= key.size(), "matchKeySize is larger than key");
-             const auto& bucket = buckets[static_cast<KvHandle>(handle)];
-             if (!bucket.isRead())
-                abortMessage("Cannot read from this db handle " + bucket.to_string());
-             checkHandleRead(*this, bucket);
-             auto fullKey       = bucket.key(key);
-             auto fullMatchSize = bucket.prefix.size() + matchKeySize;
-             auto result        = bucket.trimResult(belowErased(
-                 *this, bucket.db, database.kvLessThanRaw(bucket.db, fullKey, fullMatchSize),
-                 fullMatchSize));
-             auto bytes         = key.size() + rowBytes(result);
-             auto found         = setResult(*this, result);
-             chargeBytes(bytes);
-             return found;
-          });
-   }
-
-   uint32_t NativeFunctions::kvMax(uint32_t handle, std::span<const char> key)
-   {
-      INDEX_SERVICE_ENTERS(kvMax);
-      return timeDb(  //
-          *this,
-          [&]
-          {
-             const auto& bucket = buckets[static_cast<KvHandle>(handle)];
-             if (!bucket.isRead())
-                abortMessage("Cannot read from this db handle " + bucket.to_string());
-             checkHandleRead(*this, bucket);
-             auto fullKey = bucket.key(key);
-             auto result  = bucket.trimResult(belowErased(
-                 *this, bucket.db, database.kvMaxRaw(bucket.db, fullKey), fullKey.size()));
-             auto bytes   = key.size() + rowBytes(result);
-             auto found   = setResult(*this, result);
-             chargeBytes(bytes);
-             return found;
-          });
+      HOST_ENTERS(kvScan);
+      const auto lower = bytesAt(lowerPtr, lowerLen);
+      const auto upper = bytesAt(upperPtr, upperLen);
+      check(maxRowsAsked != 0, Cause::argument, "kvScan: maxRows is 0");
+      const std::size_t maxRows = std::min(maxRowsAsked, maxScanRows);
+      // The room: destSize when positive, -destSize when negative, no limit
+      // when 0
+      const std::optional<std::size_t> room =
+          destSize == 0 ? std::nullopt
+                        : std::optional<std::size_t>{
+                              static_cast<std::size_t>(destSize < 0 ? -std::int64_t{destSize}
+                                                                    : std::int64_t{destSize})};
+      check(!room || *room >= scanResultFixed, Cause::argument,
+            "kvScan: the destination holds no result");
+      chargeBytes(std::uint64_t{lower.size()} + upper.size());
+      check((flags & ~std::uint32_t{7}) == 0, Cause::argument, "unknown flags of a range");
+      // Whole rows, each the node's own copy: nothing of the read outlives
+      // the call, and nothing is written before the walk is over.
+      struct Row
+      {
+         std::vector<char> key;        // without the handle's prefix
+         std::vector<char> value;      // its first min(size, maxValue) bytes
+         std::uint32_t     valueSize;  // the true size
+      };
+      std::vector<Row> rows;
+      bool             more = false;
+      std::uint32_t    need = 0;
+      std::size_t      size = scanResultFixed;
+      timeDbVoid(*this,
+                 [&]
+                 {
+                    const auto& bucket = buckets[static_cast<KvHandle>(handle)];
+                    const auto  prefix = bucket.prefix.size();
+                    auto        range  = scanRange(*this, bucket, lower, upper, flags);
+                    walk(*this, bucket.db, std::move(range),
+                         [&](const Database::KVResult& row)
+                         {
+                            const auto key    = row.key.subspan(prefix);
+                            const auto copied = std::min<std::size_t>(row.value.size(), maxValue);
+                            const auto with =
+                                size + 4 + 2 + key.size() + (maxValue != 0 ? 4 + copied : 0);
+                            if (room && with > *room)
+                            {
+                               // Whole rows as asked: this one is not
+                               // returned in part
+                               more = true;
+                               need = static_cast<std::uint32_t>(with);
+                               return false;
+                            }
+                            size = with;
+                            rows.push_back({{key.begin(), key.end()},
+                                            {row.value.begin(), row.value.begin() + copied},
+                                            static_cast<std::uint32_t>(row.value.size())});
+                            return !stoppedByRows(rows.size(), maxRows, more);
+                         });
+                 });
+      if (dbMode.indexThread) [[unlikely]]
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(std::uint64_t{rows.size()}, index_gas::scanRow, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         chargeGas(gas);
+      }
+      // The packed ScanResult (doc/consensus/host-api-vectors/scan-result.json):
+      // more, need, the offsets of the three lists, then the true sizes,
+      // the keys and (when values are asked for) the values.
+      std::vector<char> packed;
+      packed.reserve(size);
+      packed.push_back(more ? 1 : 0);
+      put32(packed, need);
+      put32(packed, scanResultFixed);
+      put32(packed, 0);
+      put32(packed, 0);
+      for (const auto& row : rows)
+         put32(packed, row.valueSize);
+      set32(packed, 9, static_cast<std::uint32_t>(packed.size()));
+      std::uint32_t at = 2 * static_cast<std::uint32_t>(rows.size());
+      for (const auto& row : rows)
+      {
+         packed.push_back(static_cast<char>(at));
+         packed.push_back(static_cast<char>(at >> 8));
+         at += static_cast<std::uint32_t>(row.key.size());
+      }
+      for (const auto& row : rows)
+         packed.insert(packed.end(), row.key.begin(), row.key.end());
+      set32(packed, 13, static_cast<std::uint32_t>(packed.size()));
+      if (maxValue != 0)
+      {
+         at = 4 * static_cast<std::uint32_t>(rows.size());
+         for (const auto& row : rows)
+         {
+            put32(packed, at);
+            at += static_cast<std::uint32_t>(row.value.size());
+         }
+         for (const auto& row : rows)
+            packed.insert(packed.end(), row.value.begin(), row.value.end());
+      }
+      check(packed.size() == size, Cause::node,
+            "kvScan: the size of the result is not what was counted");
+      return deliver(packed, packed.size(), dest, destSize);
    }
 
    // What this execution has stored and freed so far
    // (doc/consensus/storage-billing.md)
-   uint32_t NativeFunctions::kvGetStorageUsage()
+   std::int64_t NativeFunctions::kvGetStorageUsage(std::uint32_t dest, std::int32_t destSize)
    {
-      INDEX_SERVICE_ENTERS(kvGetStorageUsage);
-      check(code.flags & CodeRow::isPrivileged, "kvGetStorageUsage requires privileges");
-      return setResult(*this, psio::to_pssz(transactionContext.storageUsage));
+      HOST_ENTERS(kvGetStorageUsage);
+      const auto packed = storageUsage();
+      return deliver(packed, packed.size(), dest, destSize);
+   }
+
+   std::vector<char> NativeFunctions::storageUsage()
+   {
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "kvGetStorageUsage requires privileges");
+      return psio::to_pssz(transactionContext.storageUsage);
    }
 
    void NativeFunctions::checkoutSubjective()
    {
-      INDEX_SERVICE_ENTERS(checkoutSubjective);
+      HOST_ENTERS(checkoutSubjective);
       database.checkoutSubjective();
    }
    bool NativeFunctions::commitSubjective()
    {
-      INDEX_SERVICE_ENTERS(commitSubjective);
+      HOST_ENTERS(commitSubjective);
       return database.commitSubjective(*transactionContext.blockContext.systemContext.sockets,
                                        transactionContext.ownedSockets);
    }
    void NativeFunctions::abortSubjective()
    {
-      INDEX_SERVICE_ENTERS(abortSubjective);
+      HOST_ENTERS(abortSubjective);
       database.abortSubjective();
    }
 
-   int32_t NativeFunctions::socketOpen(std::span<const char> args)
+   int32_t NativeFunctions::socketOpen(std::uint32_t argsPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(socketOpen);
-      check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
-      check(code.flags & CodeRow::isPrivileged, "Service is not allowed to open sockets");
-      check(code.flags & ExecutionContext::isLocal, "Service is not allowed to open sockets");
+      HOST_ENTERS(socketOpen);
+      const std::span<const char> args = bytesAt(argsPtr, len);
+      check(isSubjectiveContext(*this), Cause::refused,
+            "Sockets are only available during subjective execution");
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "Service is not allowed to open sockets");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to open sockets");
 
       using Args = std::tuple<HttpRequest, std::optional<TLSInfo>, std::optional<SocketEndpoint>>;
-      check(psio::validate_pssz<Args>(args).ok(), "Malformed arguments to socketOpen");
+      check(psio::validate_pssz<Args>(args).ok(), Cause::argument,
+            "Malformed arguments to socketOpen");
 
       if (auto* callbacks =
               transactionContext.blockContext.systemContext.sharedDatabase.getCallbacks())
@@ -1737,26 +2280,33 @@ namespace psibase
             callbacks->socketOpen(args,
                                   [&](const std::shared_ptr<Socket>& socket)
                                   {
-                                     check(result == -1, "socket already added");
+                                     check(result == -1, Cause::node, "socket already added");
                                      transactionContext.blockContext.systemContext.sockets->add(
                                          *transactionContext.blockContext.writer, socket,
                                          &transactionContext.ownedSockets);
                                      result = socket->id;
                                   });
-            check(result != -1, "socketOpen failed to add a socket");
+            check(result != -1, Cause::node, "socketOpen failed to add a socket");
             return result;
          }
       }
       return -static_cast<std::int32_t>(wasi_errno_nosys);
    }
 
-   int32_t NativeFunctions::socketSend(int32_t fd, std::span<const char> msg, std::uint32_t flags)
+   int32_t NativeFunctions::socketSend(int32_t       fd,
+                                       std::uint32_t msgPtr,
+                                       std::uint32_t len,
+                                       std::uint32_t flags)
    {
-      INDEX_SERVICE_ENTERS(socketSend);
-      check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
-      check(code.flags & CodeRow::isPrivileged, "Service is not allowed to write to socket");
-      check(code.flags & ExecutionContext::isLocal, "Service is not allowed to write to socket");
-      check(dbMode.sockets, "Sockets disabled during speculative execution");
+      HOST_ENTERS(socketSend);
+      const std::span<const char> msg = bytesAt(msgPtr, len);
+      check(isSubjectiveContext(*this), Cause::refused,
+            "Sockets are only available during subjective execution");
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "Service is not allowed to write to socket");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to write to socket");
+      check(dbMode.sockets, Cause::refused, "Sockets disabled during speculative execution");
       // The reply to an HTTP request says which block it was read at: the
       // head of this run, which is not the run that accepted the request
       // if the reply was deferred (gofractally/psibase#2357).
@@ -1767,26 +2317,36 @@ namespace psibase
 
    int32_t NativeFunctions::socketSetFlags(int32_t fd, std::uint32_t mask, std::uint32_t value)
    {
-      INDEX_SERVICE_ENTERS(socketSetFlags);
-      check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
-      check(code.flags & CodeRow::isPrivileged, "Service is not allowed to write to socket");
-      check(code.flags & ExecutionContext::isLocal, "Service is not allowed to write to socket");
-      check(dbMode.sockets, "Sockets disabled during speculative execution");
+      HOST_ENTERS(socketSetFlags);
+      check(isSubjectiveContext(*this), Cause::refused,
+            "Sockets are only available during subjective execution");
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "Service is not allowed to write to socket");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to write to socket");
+      check(dbMode.sockets, Cause::refused, "Sockets disabled during speculative execution");
       return database.socketSetFlags(fd, mask, value,
                                      *transactionContext.blockContext.systemContext.sockets,
                                      transactionContext.ownedSockets);
    }
 
-   void NativeFunctions::emitEvent(std::uint32_t kind, std::span<const char> event)
+   void NativeFunctions::emitEvent(std::uint32_t kind, std::uint32_t eventPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(emitEvent);
+      HOST_ENTERS(emitEvent);
+      const std::span<const char> event = bytesAt(eventPtr, len);
       // Everything a service can observe here is the same on every node:
       // the event is not looked at, and whether it is kept is not visible.
-      transactionContext.failIfAborting();
-      check(kind < numEventKinds, "unknown kind of event");
-      check(!dbMode.isSubjective && dbMode.isSync, "events can only be emitted by a transaction");
+      //
+      // A service that was told of an abort may still emit events for the
+      // user interface, which go to the pusher with the failed run's; no
+      // other kind.
+      if (kind != static_cast<std::uint32_t>(EventKind::ui))
+         transactionContext.failIfAborting();
+      check(kind < numEventKinds, Cause::argument, "unknown kind of event");
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread, Cause::refused,
+            "events can only be emitted by a transaction");
       // By size alone: no well-formed event is larger
-      check(event.size() <= maxUiEventSize, "event too large");
+      check(event.size() <= maxUiEventSize, Cause::argument, "event too large");
       transactionContext.blockContext.emitEvent(code.codeNum, static_cast<EventKind>(kind), event,
                                                 transactionContext.eventStart);
    }
@@ -1795,40 +2355,51 @@ namespace psibase
    {
       EventIndexer& indexerOf(NativeFunctions& self)
       {
-         check(self.code.flags & CodeRow::isPrivileged, "Service is not allowed to index events");
-         check(self.code.flags & ExecutionContext::isLocal,
+         check(self.code.flags & CodeRow::isPrivileged, Cause::refused,
+               "Service is not allowed to index events");
+         check(self.code.flags & ExecutionContext::isLocal, Cause::refused,
                "Service is not allowed to index events");
          auto port = self.transactionContext.blockContext.systemContext.indexerPort;
-         check(port != nullptr, "Events are indexed on the indexer's thread only");
+         check(port != nullptr, Cause::refused, "Events are indexed on the indexer's thread only");
          return *port;
       }
    }  // namespace
 
-   uint32_t NativeFunctions::eventsRegion(std::span<char> region)
+   uint32_t NativeFunctions::eventsRegion(std::uint32_t regionPtr, std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(eventsRegion);
+      HOST_ENTERS(eventsRegion);
+      const auto region = bytesAt(regionPtr, len);
       indexerOf(*this).registerRegion(region.data(), static_cast<std::uint32_t>(region.size()));
       return 0;
    }
 
-   uint32_t NativeFunctions::eventsWait(std::span<char> region, uint32_t consumed)
+   uint32_t NativeFunctions::eventsWait(std::uint32_t regionPtr,
+                                        std::uint32_t len,
+                                        std::uint32_t consumed)
    {
-      INDEX_SERVICE_ENTERS(eventsWait);
-      auto result = indexerOf(*this).waitEvents(region.data(), consumed);
+      HOST_ENTERS(eventsWait);
+      const auto region = bytesAt(regionPtr, len);
+      auto       result = indexerOf(*this).waitEvents(region.data(), consumed);
       if (result == EventIndexer::finished)
          transactionContext.blockContext.indexerFinished = true;
       return static_cast<std::uint32_t>(result);
    }
 
-   int32_t NativeFunctions::socketSubscribe(int32_t fd, std::span<const char> subscription)
+   int32_t NativeFunctions::socketSubscribe(int32_t       fd,
+                                            std::uint32_t subscriptionPtr,
+                                            std::uint32_t len)
    {
-      INDEX_SERVICE_ENTERS(socketSubscribe);
-      check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
-      check(code.flags & CodeRow::isPrivileged, "Service is not allowed to subscribe a socket");
-      check(code.flags & ExecutionContext::isLocal, "Service is not allowed to subscribe a socket");
-      check(dbMode.sockets, "Sockets disabled during speculative execution");
+      HOST_ENTERS(socketSubscribe);
+      const std::span<const char> subscription = bytesAt(subscriptionPtr, len);
+      check(isSubjectiveContext(*this), Cause::refused,
+            "Sockets are only available during subjective execution");
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "Service is not allowed to subscribe a socket");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to subscribe a socket");
+      check(dbMode.sockets, Cause::refused, "Sockets disabled during speculative execution");
       check(psio::validate_strict<UiSubscription>(psio::pssz{}, subscription).ok(),
-            "Malformed arguments to socketSubscribe");
+            Cause::argument, "Malformed arguments to socketSubscribe");
       auto& system = transactionContext.blockContext.systemContext;
       if (!system.uiEvents || !system.uiEvents->enabled() || !system.uiEvents->serveSockets.load())
          return -static_cast<std::int32_t>(wasi_errno_nosys);
@@ -1843,42 +2414,53 @@ namespace psibase
       return 0;
    }
 
-   std::uint32_t NativeFunctions::readFile(std::span<const char> filename)
+   std::int64_t NativeFunctions::readFile(std::uint32_t pathPtr,
+                                          std::uint32_t pathLen,
+                                          std::uint32_t dest,
+                                          std::int32_t  destSize)
    {
-      INDEX_SERVICE_ENTERS(readFile);
-      check(isSubjectiveContext(*this), "Files are only available during subjective execution");
-      check(code.flags & CodeRow::isPrivileged, "Service is not allowed to read files");
-      check(code.flags & ExecutionContext::isLocal, "Service is not allowed to read files");
+      HOST_ENTERS(readFile);
+      const auto path = bytesAt(pathPtr, pathLen);
+      check(isSubjectiveContext(*this), Cause::refused,
+            "Files are only available during subjective execution");
+      check(code.flags & CodeRow::isPrivileged, Cause::refused,
+            "Service is not allowed to read files");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to read files");
+      // Every way of not reading the file is the same -1 to the service
+      std::vector<char> content;
       try
       {
+         // (the name is the node's own copy before the file is opened)
          auto file = transactionContext.blockContext.systemContext.mountpoints->open(
-             std::string_view{filename.data(), filename.size()});
+             std::string{path.data(), path.size()});
 
          struct stat stat;
          if (::fstat(file.fd, &stat) < 0)
-            return clearResult(*this);
-         // -1 is reserved to indicate errors
-         if (stat.st_size >= std::numeric_limits<std::uint32_t>::max())
-            return clearResult(*this);
-         std::vector<char> result(static_cast<std::size_t>(stat.st_size));
-         char*             pos       = result.data();
-         std::size_t       remaining = result.size();
+            return -1;
+         // Every size is below 2^31 (the destination rule)
+         if (stat.st_size >= std::numeric_limits<std::int32_t>::max())
+            return -1;
+         content.resize(static_cast<std::size_t>(stat.st_size));
+         char*       pos       = content.data();
+         std::size_t remaining = content.size();
          while (remaining)
          {
             auto count = ::read(file.fd, pos, remaining);
             if (count <= 0)
-               return clearResult(*this);
+               return -1;
             remaining -= count;
             pos += count;
          }
-         return setResult(*this, std::move(result));
       }
       catch (std::system_error&)
       {
-         return clearResult(*this);
+         return -1;
       }
+      // (what did not fit is getResult's)
+      setResult(*this, std::move(content));
+      return deliver(result_value, result_value.size(), dest, destSize);
    }
-
 
    namespace
    {
@@ -1886,61 +2468,79 @@ namespace psibase
       // state, so they exist only where subjective data does.
       FileStore& filesOf(NativeFunctions& self)
       {
-         check(isSubjectiveContext(self), "Files are only available during subjective execution");
-         check(self.code.flags & ExecutionContext::isLocal, "Service is not allowed to keep files");
+         check(isSubjectiveContext(self), Cause::refused,
+               "Files are only available during subjective execution");
+         check(self.code.flags & ExecutionContext::isLocal, Cause::refused,
+               "Service is not allowed to keep files");
          auto& files = self.transactionContext.blockContext.systemContext.files;
-         check(!!files, "This node has no file store");
+         check(!!files, Cause::node, "This node has no file store");
          return *files;
-      }
-      std::string_view text(std::span<const char> s)
-      {
-         return {s.data(), s.size()};
       }
    }  // namespace
 
-   std::int32_t NativeFunctions::fileAppend(std::span<const char> name, std::span<const char> data)
+   std::int32_t NativeFunctions::fileAppend(std::uint32_t namePtr,
+                                            std::uint32_t nameLen,
+                                            std::uint32_t dataPtr,
+                                            std::uint32_t dataLen)
    {
-      INDEX_SERVICE_ENTERS(fileAppend);
+      HOST_ENTERS(fileAppend);
+      const auto name = bytesAt(namePtr, nameLen);
+      const auto data = bytesAt(dataPtr, dataLen);
       return filesOf(*this).append(code.codeNum, text(name), data) ? 0 : -1;
    }
 
-   std::int32_t NativeFunctions::fileCommit(std::span<const char> pending,
-                                            std::span<const char> name)
+   std::int32_t NativeFunctions::fileCommit(std::uint32_t pendingPtr,
+                                            std::uint32_t pendingLen,
+                                            std::uint32_t namePtr,
+                                            std::uint32_t nameLen)
    {
-      INDEX_SERVICE_ENTERS(fileCommit);
+      HOST_ENTERS(fileCommit);
+      const auto pending = bytesAt(pendingPtr, pendingLen);
+      const auto name    = bytesAt(namePtr, nameLen);
       return filesOf(*this).commit(code.codeNum, text(pending), text(name)) ? 0 : -1;
    }
 
-   std::int32_t NativeFunctions::fileRemove(std::span<const char> name, std::uint32_t pending)
+   std::int32_t NativeFunctions::fileRemove(std::uint32_t namePtr,
+                                            std::uint32_t nameLen,
+                                            std::uint32_t pending)
    {
-      INDEX_SERVICE_ENTERS(fileRemove);
+      HOST_ENTERS(fileRemove);
+      const auto name = bytesAt(namePtr, nameLen);
       return filesOf(*this).remove(code.codeNum, text(name), pending != 0) ? 0 : -1;
    }
 
-   // The size as 8 bytes, little-endian, in the result buffer
-   std::uint32_t NativeFunctions::fileSize(std::span<const char> name, std::uint32_t pending)
+   // The size itself; -1 for no file
+   std::int64_t NativeFunctions::fileSize(std::uint32_t namePtr,
+                                          std::uint32_t nameLen,
+                                          std::uint32_t pending)
    {
-      INDEX_SERVICE_ENTERS(fileSize);
-      auto size = filesOf(*this).size(code.codeNum, text(name), pending != 0);
-      if (!size)
-         return clearResult(*this);
-      std::vector<char> out(8);
-      for (int i = 0; i < 8; ++i)
-         out[i] = static_cast<char>(*size >> (8 * i));
-      return setResult(*this, std::move(out));
+      HOST_ENTERS(fileSize);
+      const auto name = bytesAt(namePtr, nameLen);
+      auto       size = filesOf(*this).size(code.codeNum, text(name), pending != 0);
+      return size ? static_cast<std::int64_t>(*size) : -1;
    }
 
-   std::uint32_t NativeFunctions::fileRead(std::span<const char> name,
-                                           std::uint64_t         offset,
-                                           std::uint32_t         length)
+   std::int64_t NativeFunctions::fileRead(std::uint32_t namePtr,
+                                          std::uint32_t nameLen,
+                                          std::uint64_t offset,
+                                          std::uint32_t dest,
+                                          std::int32_t  destSize)
    {
-      INDEX_SERVICE_ENTERS(fileRead);
-      // What one call returns is bounded like any other value a service reads.
+      HOST_ENTERS(fileRead);
+      const auto name = bytesAt(namePtr, nameLen);
+      // What one call returns is bounded like any other value a service
+      // reads (MAX_FILE_READ of doc/consensus/host-api.json); the
+      // destination's size is the length asked for.
       constexpr std::uint32_t maxRead = 8 * 1024 * 1024;
-      auto data = filesOf(*this).read(code.codeNum, text(name), offset, std::min(length, maxRead));
+      const std::uint32_t     length =
+          destSize == 0 ? maxRead
+                        : static_cast<std::uint32_t>(std::min<std::int64_t>(
+                              destSize < 0 ? -std::int64_t{destSize} : std::int64_t{destSize},
+                              maxRead));
+      auto data = filesOf(*this).read(code.codeNum, text(name), offset, length);
       if (!data)
-         return clearResult(*this);
-      return setResult(*this, std::move(*data));
+         return -1;
+      return deliver(*data, data->size(), dest, destSize);
    }
 
 }  // namespace psibase

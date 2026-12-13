@@ -500,11 +500,6 @@ struct test_chain
       // (gofractally/psibase#2311).
       if (auto trace = std::getenv("PSITEST_TRACE"))
          sys->trace = std::string_view{trace} != "0";
-      // An abort returns to the caller in tests, so that every suite runs
-      // on that path; PSITEST_RETURN_ABORTS=0 for the path a node takes.
-      sys->returnAborts = true;
-      if (auto value = std::getenv("PSITEST_RETURN_ABORTS"))
-         sys->returnAborts = std::string_view{value} != "0";
       static std::atomic<unsigned> nextFileStore{0};
       sys->files = std::make_shared<psibase::FileStore>(
           this->db.directory() / "files" / std::to_string(nextFileStore++));
@@ -2166,12 +2161,6 @@ struct callbacks
       return assert_chain(chain_index).database();
    }
 
-   void setResult(psibase::NativeFunctions& n)
-   {
-      state.result_key   = std::move(n.result_key);
-      state.result_value = std::move(n.result_value);
-   }
-
    uint32_t setResult(const std::optional<std::span<const char>>& o)
    {
       state.result_key.clear();
@@ -2414,10 +2403,9 @@ struct callbacks
 
    uint32_t kvGetStorageUsage(std::uint32_t chain_index)
    {
-      auto& n      = native(chain_index);
-      auto  result = n.kvGetStorageUsage();
-      setResult(n);
-      return result;
+      state.result_key.clear();
+      state.result_value = native(chain_index).storageUsage();
+      return state.result_value.size();
    }
 };  // callbacks
 

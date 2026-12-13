@@ -199,7 +199,6 @@ namespace psibase
          transactionTrace{transactionTrace},
          dbMode(dbMode),
          tracing(blockContext.systemContext.trace),
-         returnAborts(blockContext.systemContext.returnAborts),
          impl{std::make_unique<TransactionContextImpl>(blockContext.systemContext)}
    {
       assert(blockContext.writer || dbMode.isReadOnly());
@@ -211,7 +210,12 @@ namespace psibase
    TransactionContext::~TransactionContext()
    {
       if (std::uncaught_exceptions() > uncaughtAtStart)
+      {
          blockContext.rollbackEvents(eventStart, streamStart);
+         // For failTrace: the failure in flight is a service's own abort
+         if (serviceAbort)
+            transactionTrace.cause = 0;
+      }
       if (blockContext.writer)
       {
          ownedSockets.close(*blockContext.writer, *blockContext.systemContext.sockets);
@@ -219,11 +223,33 @@ namespace psibase
       }
    }
 
+   void failTrace(TransactionTrace& trace, std::string_view what)
+   {
+      const bool service = trace.cause == std::optional<std::uint8_t>{0};
+      trace.error        = std::string(what);
+      if (auto cause = causeInFlight())
+         trace.cause = static_cast<std::uint8_t>(*cause);
+      else
+         trace.cause = service ? std::uint8_t{0} : static_cast<std::uint8_t>(Cause::node);
+   }
+
    void TransactionContext::failIfAborting() const
    {
       if (aborting)
-         throw std::runtime_error(firstAbort && tracing ? *firstAbort
-                                                        : std::string("the transaction was aborted"));
+      {
+         static constexpr std::string_view cause =
+             "a service went on after it was told of an abort";
+         // A developer (a trace is kept) also sees where it began
+         if (firstAbort && tracing)
+            fail(Cause::refused, std::string(cause) + ": " + *firstAbort);
+         fail(Cause::refused, cause);
+      }
+   }
+
+   bool TransactionContext::timedOut() const
+   {
+      std::lock_guard guard{impl->mutex};
+      return impl->timedOut;
    }
 
    static void execGenesisAction(TransactionContext& self, const Action& action);
@@ -298,6 +324,24 @@ namespace psibase
          check(psio::validate_strict<GenesisActionData>(psio::pssz{}, action.rawData).ok(),
                "invalid genesis action data");
          auto data = psio::from_pssz<GenesisActionData>(psio::trusted{action.rawData});
+         // The chain's debug status is the genesis record's: admission in
+         // this block reads it from here, and the status row gets the
+         // node's copy.
+         {
+            const bool debug = data.debug.value_or(false);
+            auto&      first = self.blockContext.genesisDebug;
+            if (first)
+               check(*first == debug, "the genesis records differ in debug");
+            else
+            {
+               first = debug;
+               if (auto status = db.kvGet<StatusRow>(StatusRow::db, statusKey()))
+               {
+                  status->debug = debug ? std::optional<bool>{true} : std::nullopt;
+                  db.kvPut(StatusRow::db, status->key(), *status);
+               }
+            }
+         }
          for (auto& service : data.services)
          {
             check(service.service.value, "account 0 is reserved");
@@ -551,10 +595,10 @@ namespace psibase
          {
             auto callee = blockContext.db.kvGet<CodeRow>(DbId::native, codeKey(action.service));
             if (flags == CallFlags::runModeCallback)
-               check(callee && (callee->flags & CodeRow::allowCallbackMode),
+               check(callee && (callee->flags & CodeRow::allowCallbackMode), Cause::refused,
                      "service may not be called in callback mode");
             else
-               check(callee && (callee->flags & CodeRow::allowSubjectiveMode),
+               check(callee && (callee->flags & CodeRow::allowSubjectiveMode), Cause::refused,
                      "service may not be called in subjective mode");
          }
          callerFlags |= ExecutionContext::callerSudo;
@@ -728,17 +772,17 @@ namespace psibase
       if (called.size() >= limit)
       {
          if (!impl->altMode && impl->serviceLimitIsChains)
-            throw std::runtime_error("service limit exceeded: at most " + std::to_string(limit) +
-                                     " services in one transaction");
-         throw std::runtime_error("exceeded maximum number of running services");
+            fail(Cause::limit, "service limit exceeded: at most " + std::to_string(limit) +
+                                   " services in one transaction");
+         fail(Cause::node, "exceeded maximum number of running services");
       }
       called.insert(service);
    }
 
    void TransactionContext::callDepthExceeded() const
    {
-      throw std::runtime_error("call depth exceeded: at most " +
-                               std::to_string(config.callDepthLimit()) + " nested calls");
+      fail(Cause::stack, "call depth exceeded: at most " +
+                             std::to_string(config.callDepthLimit()) + " nested calls");
    }
 
    ExecutionContext& TransactionContext::getExecutionContext(AccountNumber service)
@@ -765,7 +809,7 @@ namespace psibase
       // is not forbidden to run more than one (the tests of the storage
       // timeouts do): instances would then outnumber the names counted.
       check(impl->executionContexts.size() < blockContext.systemContext.executionMemories.size(),
-            "exceeded maximum number of running services");
+            Cause::node, "exceeded maximum number of running services");
       if (impl->executionContexts.size() + impl->altExecContexts.size() >=
           blockContext.systemContext.executionMemories.size())
       {
@@ -784,7 +828,7 @@ namespace psibase
          }
          else
          {
-            abortMessage("exceeded maximum number of running services");
+            fail(Cause::node, "exceeded maximum number of running services");
          }
       }
       // alt modules take memories from the back, to avoid
@@ -828,13 +872,28 @@ namespace psibase
       context.impl->watchdog->resume();
    }
 
+   bool TransactionContext::chainDebug()
+   {
+      if (blockContext.isGenesisBlock)
+         return blockContext.genesisDebug.value_or(false);
+      auto status = blockContext.db.kvGet<StatusRow>(StatusRow::db, statusKey());
+      return status && status->isDebug();
+   }
+
    void TransactionContext::admitCode(const Checksum256&    hash,
                                       std::span<const char> code,
                                       std::uint8_t          vmVersion,
                                       bool                  local)
    {
-      admitNativeWasm({reinterpret_cast<const std::uint8_t*>(code.data()), code.size()},
-                      impl->wasmConfig.vmOptions, vmVersion, local);
+      const auto scope = local          ? AdmissionScope::local
+                         : chainDebug() ? AdmissionScope::debugChain
+                                        : AdmissionScope::chain;
+      refusalIsCode(
+          [&]
+          {
+             admitNativeWasm({reinterpret_cast<const std::uint8_t*>(code.data()), code.size()},
+                             impl->wasmConfig.vmOptions, vmVersion, scope);
+          });
       BillingPause unbilled{*this};
       prepareCode(hash, vmVersion, [&] { return code; }, true);
    }

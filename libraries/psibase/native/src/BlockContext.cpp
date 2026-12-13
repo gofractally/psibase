@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <limits>
 #include <psibase/EventIndexer.hpp>
+#include <psibase/Failure.hpp>
 #include <psibase/HealthCounters.hpp>
 #include <psibase/IndexThreads.hpp>
 #include <psibase/TransactionContext.hpp>
@@ -874,7 +875,7 @@ namespace psibase
       }
       catch (std::exception& e)
       {
-         trace.error = e.what();
+         failTrace(trace, e.what());
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          PSIBASE_LOG(trxLogger, debug) << "async " << action.service.str()
                                        << "::" << action.method.str() << " failed: " << e.what();
@@ -944,7 +945,7 @@ namespace psibase
          }
          catch (std::exception& e)
          {
-            trace.error = e.what();
+            failTrace(trace, e.what());
             BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
             PSIBASE_LOG(trxLogger, warning)
                 << "async continuation " << row.continuation().service().unpack().str()
@@ -994,7 +995,7 @@ namespace psibase
       }
       catch (std::exception& e)
       {
-         trace.error = e.what();
+         failTrace(trace, e.what());
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          PSIBASE_LOG(trxLogger, warning)
              << "timer callback " << row.service().unpack().str()
@@ -1320,7 +1321,12 @@ namespace psibase
       // extra copy in the status table.
       status->head->header.authCode.reset();
       if (isGenesisBlock)
+      {
          status->chainId = status->head->blockId;
+         // (the genesis block's services write the row unchecked)
+         check(status->isDebug() == genesisDebug.value_or(false),
+               "the status row's debug is not the genesis record's");
+      }
 
       // These values will be replaced at the start of the next block.
       // Changing the these here gives services running in RPC mode
@@ -1453,7 +1459,7 @@ namespace psibase
       }
       catch (const std::exception& e)
       {
-         trace.error = e.what();
+         failTrace(trace, e.what());
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          PSIBASE_LOG(trxLogger, info) << "Transaction signature verification failed";
          if (errorContext)
@@ -1635,7 +1641,7 @@ namespace psibase
             PSIBASE_LOG(trxLogger, info) << "Transaction deferred: " << *deferral;
             throw TransactionDeferred{*std::exchange(deferral, std::nullopt)};
          }
-         trace.error = e.what();
+         failTrace(trace, e.what());
          BOOST_LOG_SCOPED_LOGGER_TAG(trxLogger, "Trace", trace);
          PSIBASE_LOG(trxLogger, info) << "Transaction failed";
          health::transactionFailed();
@@ -1727,7 +1733,7 @@ namespace psibase
             deferral = "the block has no room for the transaction's events";
             throw TransactionDeferred{*deferral};
          }
-         throw std::runtime_error("transaction exceeds the events a block may emit");
+         fail(Cause::limit, "transaction exceeds the events a block may emit");
       }
       ++eventCount[k];
       // One copy, into the ring, if any reader wants this kind
@@ -1764,7 +1770,7 @@ namespace psibase
             deferral = "the block has no room for the transaction's index requests";
             throw TransactionDeferred{*deferral};
          }
-         throw std::runtime_error("transaction exceeds the index requests a block may hold");
+         fail(Cause::limit, "transaction exceeds the index requests a block may hold");
       }
       // One thread is for the services that cannot fail, and they are
       // indexed nowhere else. What a service is, is what it was when the
@@ -1790,10 +1796,11 @@ namespace psibase
          const auto made          = cannotFailCount;
          const auto byTransaction = made - cannotFailTxStart;
          if (byTransaction >= maxCannotFailPerTransaction)
-            throw std::runtime_error(
-                "transaction exceeds maxCannotFailEventsPerTransaction (" +
-                std::to_string(maxCannotFailPerTransaction) +
-                "): the index requests a transaction may make to the services that cannot fail");
+            fail(Cause::limit,
+                 "transaction exceeds maxCannotFailEventsPerTransaction (" +
+                     std::to_string(maxCannotFailPerTransaction) +
+                     "): the index requests a transaction may make to the services that cannot "
+                     "fail");
          if (made >= maxCannotFailPerBlock)
          {
             // As above: a producer offers it again in a later block,
@@ -1805,10 +1812,10 @@ namespace psibase
                    "services that cannot fail";
                throw TransactionDeferred{*deferral};
             }
-            throw std::runtime_error(
-                "block exceeds maxCannotFailEventsPerBlock (" +
-                std::to_string(maxCannotFailPerBlock) +
-                "): the index requests a block may make to the services that cannot fail");
+            fail(Cause::limit,
+                 "block exceeds maxCannotFailEventsPerBlock (" +
+                     std::to_string(maxCannotFailPerBlock) +
+                     "): the index requests a block may make to the services that cannot fail");
          }
          cannotFailCount = made + 1;
       }
