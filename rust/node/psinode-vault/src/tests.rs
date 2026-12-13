@@ -773,3 +773,143 @@ const VECTOR_NO_VAULT: &str =
     "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420796574";
 const VECTOR_REQUEST: &str =
     "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374";
+
+fn claim_keys(owner: u8, active: u8) -> Vec<u8> {
+    use psibase::services::auth_sig::{KeySpec, SubjectPublicKeyInfo};
+    psio::to_pssz(&ClaimKeys {
+        owner: KeySpec {
+            key: SubjectPublicKeyInfo(vec![owner; 40]),
+            seq: 1,
+            verifier: None,
+        },
+        active: KeySpec {
+            key: SubjectPublicKeyInfo(vec![active; 40]),
+            seq: 2,
+            verifier: None,
+        },
+        tapos: psibase::Tapos {
+            expiration: psibase::TimePointSec::default(),
+            refBlockSuffix: 7,
+            flags: 0,
+            refBlockIndex: 3,
+        },
+    })
+}
+
+/// The producer's account of the chain a node booted gets its keys from
+/// an admin's touch: one transaction, of the vault's making, signed by the
+/// node's block-signing key.
+#[test]
+fn the_booted_chains_producer_account_is_claimed() {
+    use psibase::services::{accounts, auth_sig};
+    use psibase::ServiceWrapper;
+    use sha2::Digest;
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+
+    // Not before the node has booted a chain.
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    assert_eq!(
+        vault
+            .claim_account(&alice.touch(), "danpro", &claim_keys(1, 2))
+            .unwrap_err(),
+        "this node has not booted a chain: it has no account to be claimed"
+    );
+    assert_eq!(vault.view().claimable, None);
+
+    vault.allow_claim("danpro").unwrap();
+    assert_eq!(vault.view().claimable.as_deref(), Some("danpro"));
+
+    // Not without a touch, and for no other account.
+    assert!(vault
+        .claim_account(&alice.touch(), "danpro", &claim_keys(1, 2))
+        .is_err());
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    assert_eq!(
+        vault
+            .claim_account(&alice.touch(), "root", &claim_keys(1, 2))
+            .unwrap_err(),
+        "root is not the account this node's boot left to be claimed: that is danpro"
+    );
+
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let signed = vault
+        .claim_account(&alice.touch(), "danpro", &claim_keys(1, 2))
+        .unwrap();
+    let trx: psibase::SignedTransaction = psio::from_pssz(&signed).unwrap();
+    let inner: psibase::Transaction = psio::from_pssz(trx.transaction.bytes()).unwrap();
+    let danpro: psibase::AccountNumber = "danpro".parse().unwrap();
+    let keys: ClaimKeys = psio::from_pssz(&claim_keys(1, 2)).unwrap();
+    let set_keys = auth_sig::Wrapper::pack_from(danpro).setKeys(keys.owner, keys.active);
+    let set_auth = accounts::Wrapper::pack_from(danpro).setAuthServ(auth_sig::SERVICE);
+    assert_eq!(inner.actions.len(), 2);
+    for (made, wanted) in inner.actions.iter().zip([&set_keys, &set_auth]) {
+        assert_eq!(
+            (made.sender, made.service, made.method, &made.rawData),
+            (
+                wanted.sender,
+                wanted.service,
+                wanted.method,
+                &wanted.rawData
+            )
+        );
+    }
+    assert_eq!(
+        (inner.tapos.refBlockSuffix, inner.tapos.refBlockIndex),
+        (7, 3)
+    );
+    let spki = vault.spki(SIGNING, None).unwrap();
+    assert_eq!(inner.claims.len(), 1);
+    assert_eq!(inner.claims[0].rawData[..], spki[..]);
+    assert_eq!(
+        inner.claims[0].service,
+        psibase::allowed_verifiers(&spki)[0]
+    );
+    assert_eq!(trx.proofs.len(), 1);
+    assert!(verify(
+        &spki,
+        &Sha256::digest(trx.transaction.bytes()),
+        &trx.proofs[0]
+    ));
+
+    // A lost answer is asked for again: the same bytes. Other keys wait.
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    assert_eq!(
+        vault
+            .claim_account(&alice.touch(), "danpro", &claim_keys(1, 2))
+            .unwrap(),
+        signed
+    );
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    assert!(vault
+        .claim_account(&alice.touch(), "danpro", &claim_keys(1, 3))
+        .unwrap_err()
+        .starts_with("danpro was claimed with other keys a moment ago"));
+
+    // The account is the vault's file's: there after a restart.
+    drop(vault);
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    assert_eq!(vault.view().claimable.as_deref(), Some("danpro"));
+
+    // x-admin's method; no other service's.
+    let alice = touch(&mut vault, ALICE, &U_ALICE);
+    let request = Request {
+        method: node_method::CLAIM_ACCOUNT.into(),
+        name: "danpro".into(),
+        bytes: claim_keys(1, 3),
+        passphrase: hex(ALICE),
+        entropy: alice.nonce.to_vec(),
+        file: alice.sealed.clone(),
+        ..Request::default()
+    };
+    assert_eq!(
+        vault.handle("x-other", false, &request).error.unwrap(),
+        "claim-account is not a method a service may ask of the vault"
+    );
+    let reply = vault.handle("x-admin", true, &request);
+    assert_eq!(reply.error, None);
+    let trx: psibase::SignedTransaction = psio::from_pssz(&reply.bytes).unwrap();
+    assert_eq!(trx.proofs.len(), 1);
+}

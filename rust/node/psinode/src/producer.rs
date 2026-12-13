@@ -766,6 +766,22 @@ impl Node {
         }
     }
 
+    /// The vault is told whose account this node's boot may have left to
+    /// be claimed (`claim-account`): the producer's that made the chain,
+    /// from what the node itself did, not from what a request says.
+    fn allow_claim(&mut self) {
+        let vault = self.chain.system_context().vault.borrow().clone();
+        let Some(vault) = vault else { return };
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = vault.allow_claim(&self.self_.to_string()) {
+            log::warn!(
+                target: "psinode",
+                "The vault did not record that {}'s account can be claimed: {e}",
+                self.self_
+            );
+        }
+    }
+
     /// C++ `blocknet::push_boot`: the boot transactions become the genesis
     /// block. `Ok`: the trace the HTTP endpoint answers with (its `error`
     /// says why the chain was not booted); `Err`: an exception of the C++
@@ -857,6 +873,7 @@ impl Node {
                     // if it had learned it. (apply_consensus_record clears
                     // it. A file that cannot be opened at all is an error
                     // of the boot.)
+                    self.allow_claim();
                     self.cft.record.booting_chain = true;
                     if let Err(e) = self.load_consensus_record() {
                         self.cft.record.booting_chain = false;

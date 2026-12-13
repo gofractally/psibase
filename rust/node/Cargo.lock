@@ -2956,6 +2956,7 @@ dependencies = [
  "aes-gcm",
  "hmac",
  "p256",
+ "psibase",
  "psibase_vault",
  "psio",
  "rand_core 0.6.4",

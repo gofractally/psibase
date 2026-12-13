@@ -15,6 +15,9 @@ license.workspace = true
 psibase_vault = { path = "../../psibase_vault" }
 # Its Request and Reply are packed with this (the host function).
 psio.workspace = true
+# The one transaction the vault makes and signs itself (`claim-account`):
+# its actions and their packing.
+psibase.workspace = true
 # The versions the node's signers are pinned at (psinode-prover).
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "pem", "sha256", "std"] }
 aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }

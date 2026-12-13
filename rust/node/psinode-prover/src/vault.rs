@@ -12,8 +12,7 @@ use psinode_vault::{NodeVault, State};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
-/// The label of the key a node signs blocks with.
-pub const BLOCK_SIGNING: &str = "node.block-signing";
+pub use psinode_vault::BLOCK_SIGNING;
 
 pub struct VaultProver {
     vault: Arc<Mutex<NodeVault>>,

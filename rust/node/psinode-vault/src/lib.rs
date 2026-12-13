@@ -260,6 +260,35 @@ struct File {
     /// passkey's sign-in is refused, and leaves no request to approve.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed: Vec<String>,
+    /// The producer's account of the chain this node booted: the one
+    /// account `claim-account` signs for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claimable: Option<String>,
+}
+
+/// The label of the key a node signs blocks with.
+pub const BLOCK_SIGNING: &str = "node.block-signing";
+
+/// How long a claim that was signed is the only one, and is answered again
+/// as it was: as long as its transaction can still be applied, and more.
+const CLAIM_LIFE: Duration = Duration::from_secs(180);
+
+/// What `claim-account` is given (packed, the request's `bytes`): the keys
+/// the account gets, as auth-sig takes them, and the transaction's tapos,
+/// which the asker reads from the chain.
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
+pub struct ClaimKeys {
+    pub owner: psibase::services::auth_sig::KeySpec,
+    pub active: psibase::services::auth_sig::KeySpec,
+    pub tapos: psibase::Tapos,
+}
+
+/// The claim that was signed last.
+struct Claimed {
+    owner: psibase::services::auth_sig::KeySpec,
+    active: psibase::services::auth_sig::KeySpec,
+    signed: Vec<u8>,
+    until: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,6 +359,8 @@ pub struct View {
     /// While unlocked.
     pub keys: Vec<KeyView>,
     pub secrets: Vec<String>,
+    /// The account `claim-account` signs for, if this node booted a chain.
+    pub claimable: Option<String>,
 }
 
 /// The two kinds of challenge. One is not taken for the other.
@@ -364,6 +395,7 @@ pub struct NodeVault {
     /// written, so that the file is there for whoever repairs it.
     damaged: Option<String>,
     gate: std::sync::Arc<Gate>,
+    claimed: Option<Claimed>,
 }
 
 /// "Any node that needs a key should not do anything until it has that
@@ -431,6 +463,7 @@ impl NodeVault {
             development: false,
             damaged: None,
             gate: Default::default(),
+            claimed: None,
         })
     }
 
@@ -452,6 +485,7 @@ impl NodeVault {
                     development: false,
                     damaged: Some(reason.clone()),
                     gate: Default::default(),
+                    claimed: None,
                 };
                 (vault, Some(reason))
             }
@@ -954,6 +988,93 @@ impl NodeVault {
         Ok(Aes256Gcm::new_from_slice(&key).expect("32 bytes"))
     }
 
+    /// The node's own: this node has booted a chain as `account`, whose
+    /// account `claim-account` signs for from here on.
+    pub fn allow_claim(&mut self, account: &str) -> Result<()> {
+        self.master()?;
+        self.file.as_mut().expect("unlocked").claimable = Some(account.to_string());
+        self.claimed = None;
+        self.save()
+    }
+
+    /// An admin gives the producer's account of the chain this node booted
+    /// its keys: the packed, signed transaction that does so, for the
+    /// asker to push. The vault makes the transaction itself, so the
+    /// node's block-signing key signs this and nothing else for an admin:
+    /// `auth-sig::setKeys(owner, active)` and
+    /// `accounts::setAuthServ(auth-sig)`, both as `account`. The chain
+    /// takes it while the account is as the boot left it (on
+    /// auth-delegate, owned by root) and this node's key is the
+    /// producers'; after that the same bytes are refused there.
+    ///
+    /// Asked again with the same keys within [`CLAIM_LIFE`] it answers the
+    /// same bytes (an answer that was lost is asked for again); with other
+    /// keys it is refused for that long, so two pages cannot each be told
+    /// that theirs are the account's keys.
+    pub fn claim_account(&mut self, touch: &Touch, account: &str, keys: &[u8]) -> Result<Vec<u8>> {
+        use psibase::services::{accounts, auth_sig};
+        use psibase::ServiceWrapper;
+        self.proven(touch)?;
+        let keys: ClaimKeys =
+            psio::from_pssz(keys).map_err(|_| "not the keys of a claim".to_string())?;
+        let claimable = self.file.as_ref().and_then(|f| f.claimable.as_deref());
+        if claimable != Some(account) || account.is_empty() {
+            return Err(match claimable {
+                Some(theirs) => format!(
+                    "{account} is not the account this node's boot left to be claimed: that is {theirs}"
+                ),
+                None => "this node has not booted a chain: it has no account to be claimed"
+                    .to_string(),
+            });
+        }
+        let now = Instant::now();
+        if let Some(claimed) = self.claimed.as_ref().filter(|c| now < c.until) {
+            if claimed.owner == keys.owner && claimed.active == keys.active {
+                return Ok(claimed.signed.clone());
+            }
+            return Err(format!(
+                "{account} was claimed with other keys a moment ago: that claim is the only one for another {} seconds",
+                claimed.until.duration_since(now).as_secs() + 1
+            ));
+        }
+        let sender: psibase::AccountNumber = account
+            .parse()
+            .ok()
+            .filter(|n: &psibase::AccountNumber| n.to_string() == account)
+            .ok_or_else(|| format!("{account} is not an account name"))?;
+        self.ensure_key(BLOCK_SIGNING)?;
+        let spki = self.spki(BLOCK_SIGNING, None)?;
+        let service = *psibase::allowed_verifiers(&spki)
+            .first()
+            .ok_or("the node's block-signing key has no verifier")?;
+        let transaction = psio::to_pssz(&psibase::Transaction {
+            tapos: keys.tapos.clone(),
+            actions: vec![
+                auth_sig::Wrapper::pack_from(sender)
+                    .setKeys(keys.owner.clone(), keys.active.clone()),
+                accounts::Wrapper::pack_from(sender).setAuthServ(auth_sig::SERVICE),
+            ],
+            claims: vec![psibase::Claim {
+                service,
+                rawData: spki.into(),
+            }],
+        });
+        use sha2::Digest;
+        let proof = self.sign(BLOCK_SIGNING, None, &Sha256::digest(&transaction))?;
+        let signed = psio::to_pssz(&psibase::SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction),
+            proofs: vec![proof.into()],
+            subjectiveData: None,
+        });
+        self.claimed = Some(Claimed {
+            owner: keys.owner,
+            active: keys.active,
+            signed: signed.clone(),
+            until: now + CLAIM_LIFE,
+        });
+        Ok(signed)
+    }
+
     /// An admin stores a secret that somebody else holds too.
     pub fn set_secret(&mut self, touch: &Touch, label: &str, value: &[u8]) -> Result<()> {
         self.proven(touch)?;
@@ -1139,6 +1260,7 @@ impl NodeVault {
                 admins: Vec::new(),
                 keys: Vec::new(),
                 secrets: Vec::new(),
+                claimable: None,
             };
         };
         let admins = file
@@ -1187,6 +1309,7 @@ impl NodeVault {
             admins,
             keys,
             secrets,
+            claimable: self.file.as_ref().and_then(|f| f.claimable.clone()),
         }
     }
 }
@@ -1209,6 +1332,7 @@ pub mod node_method {
     pub const EXPORT: &str = "export";
     pub const PREPARE: &str = "prepare";
     pub const ACTIVATE: &str = "activate";
+    pub const CLAIM_ACCOUNT: &str = "claim-account";
 }
 
 /// What a service is told on a node that has no vault object at all.
@@ -1383,6 +1507,10 @@ impl NodeVault {
             }),
             m::PREPARE => self.prepare(&touch, &r.name).map(|()| reply),
             m::ACTIVATE => self.activate(&touch, &r.name).map(|()| reply),
+            m::CLAIM_ACCOUNT => Ok(Reply {
+                bytes: self.claim_account(&touch, &r.name, &r.bytes)?,
+                ..reply
+            }),
             other => Err(format!("{other} is not a method of the node's vault")),
         }
     }
