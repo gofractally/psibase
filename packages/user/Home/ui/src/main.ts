@@ -47,6 +47,7 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
+import { type Carried, atListing, carriedWords, mayFrame, mayGoOn, signInFirst } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
@@ -129,8 +130,19 @@ let active: string | undefined;
 const isListed = (app: string) => apps.some((a) => a.app === app) || storeKnown.has(app) || app === STORE_APP;
 /** Whether `app` is in the account's dock (its own list: what the network's panel and the favourites are of). */
 const inDock = (app: string) => apps.some((a) => a.app === app);
-/** What the dock's frame may show: the network's apps, and "Account & keys" (desk.ts `KEYS_APP`), which is not one of them. */
-const mayShow = (app: string) => isListed(app) || app === KEYS_APP;
+/**
+ * WHAT THE DOCK MAKES A FRAME FOR: an app the account HAS INSTALLED (its own list), the store, and "Account & keys"
+ * (arrive.ts `mayFrame`; README, decision 45). An app the store lists that the account has not installed is never
+ * framed: its page in the store is shown instead (`show`, "carried").
+ */
+const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app) });
+/**
+ * WHERE THE PERSON WAS GOING when the dock took them to the store's page of an app they have not installed
+ * (arrive.ts). The dock's own record, in this page's memory: no page is told it and none can change it. Said in the
+ * dock's line over the store's page (`drawCarried`); gone when the person says "Not now", goes anywhere else, or the
+ * account changes; and gone on to when the account's list, read again from the store, has that app (`readDock`).
+ */
+let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
 let stray: { app: string; path: string } | undefined;
 /** What the address asked for before the network's apps were known. */
@@ -200,18 +212,19 @@ const ownTab = (href: string) => {
 };
 
 /**
- * THE APP IN FRONT ASKS FOR ANOTHER APP (a plain link to it, `dock.open`): it is shown IN THE DOCK. One the account
- * has in its dock, and one the store lists whether or not the account added it ("try before adding": it is in no
- * list until it is added; README, decision 36). An app the dock has not heard of yet is asked of the store, once;
+ * THE APP IN FRONT ASKS FOR ANOTHER APP (a plain link to it, `dock.open`): it is shown IN THE DOCK if the account
+ * has it installed. One the store lists that the account has NOT installed is never opened for a page's asking (a
+ * page can ask with nobody pressing anything): the dock shows that app's page in the store and keeps the place
+ * (`show`; README, decision 45). An app the dock has not heard of yet is asked of the store, once;
  * what the store does not list is not an app of this network's dock: it gets a tab of its own while the press that
  * asked is fresh, and the dock's line with a link where the press was spent on asking the store.
  */
 const openFor = (asker: string, app: string, path: string | undefined) => {
-    if (isListed(app)) return show(app, path, true);
+    if (isListed(app)) return show(app, path, true, asker);
     if (carry && !storeAskedOf.has(app)) {
         storeAskedOf.add(app);
         const as = who;
-        const then = () => void (who === as && active === asker && show(app, path, true));
+        const then = () => void (who === as && active === asker && show(app, path, true, asker));
         return void carry.ask(STORE_APP, "app", { account: app }).then((answer) => {
             const card = cardOf((answer as { card?: unknown } | null)?.card);
             if (card) noteCards([card]);
@@ -286,8 +299,14 @@ const unloadAll = () => {
 // ---------------------------------------------------------------------
 // Showing.
 
-/** Shows `app` at `path` (its last route if none is given). `push`: a new entry in the tab's history. */
-const show = (app: string, path: string | undefined, push: boolean) => {
+/**
+ * Shows `app` at `path` (its last route if none is given). `push`: a new entry in the tab's history. `asker`: the app
+ * whose page asked for it, if one did.
+ *
+ * EVERY WAY AN APP COMES TO THE FRONT GOES THROUGH HERE (the tab's address, Back and Forward, a row of the dock's
+ * own, another app's page), and so does the one rule: ONLY AN APP THE ACCOUNT HAS INSTALLED IS FRAMED.
+ */
+const show = (app: string, path: string | undefined, push: boolean, asker?: string): void => {
     if (!who || !isApp(app)) return;
     // Which apps this network has is not known yet: shown when it is.
     if (!appsRead) return void (pending = { app, path, push });
@@ -299,29 +318,39 @@ const show = (app: string, path: string | undefined, push: boolean) => {
     // ("Account & keys" has one page, whatever the address says: desk.ts `keysPage`.)
     const keys = app === KEYS_APP;
     const route = keys ? "/" : (path ?? desk.routes[app] ?? "/");
-    // ONLY AN APP IN THE DOCK'S LIST IS SHOWN. Any other account's site named by an address gets a line saying so
-    // and a link to a tab of its own: no frame, nothing told, nothing kept.
+    // ONLY AN APP THE ACCOUNT HAS INSTALLED IS SHOWN (README, decision 45). No frame is made for any other, nothing
+    // of it is loaded, it is told nothing and entered as nobody.
     if (!mayShow(app)) {
-        // WITH THE STORE, an app that is LISTED there is one of the network's apps whether or not it is in this
-        // account's dock: its address opens it (it is in no list until it is added). The store is asked about that
-        // one account, once; what it does not list is told nothing, as before.
-        if (carry && !storeAskedOf.has(app)) {
+        // WHETHER THE STORE LISTS IT is asked of the store's own plugin, about that one account, once.
+        if (!storeKnown.has(app) && carry && !storeAskedOf.has(app)) {
             storeAskedOf.add(app);
             const as = who;
-            return void carry.ask(STORE_APP, "app", { account: app }).then(
-                (answer) => {
-                    const card = cardOf((answer as { card?: unknown } | null)?.card);
-                    if (card) noteCards([card]);
-                    if (who === as && !active) show(app, path, push);
-                },
-                () => void (who === as && !active && show(app, path, push)),
-            );
+            const again = () => void (who === as && (asker ? active === asker : !active) && show(app, path, push, asker));
+            return void carry.ask(STORE_APP, "app", { account: app }).then((answer) => {
+                const card = cardOf((answer as { card?: unknown } | null)?.card);
+                if (card) noteCards([card]);
+                again();
+            }, again);
         }
+        // LISTED, AND NOT INSTALLED: the app's own page IN THE STORE, where the person may add it; the dock keeps
+        // where they were going, says it over that page, and goes on if the app is added (`readDock`).
+        if (storeKnown.has(app)) {
+            carried = { app, path: route, who, ...(asker ? { asker } : {}) };
+            // (An address that named the app: this entry of the tab's history becomes the store's page of it, so
+            // that a reload or Back never asks for the app again by itself.)
+            if (!push) history.replaceState(null, "", address(STORE_APP, storePage(app)));
+            return show(STORE_APP, storePage(app), push);
+        }
+        // NOT IN THE STORE AT ALL: any other account's site named by an address gets a line saying so and a link
+        // to a tab of its own: no frame, nothing told, nothing kept.
+        carried = undefined;
         stray = { app, path: route };
         active = undefined;
         drawDesktop();
         return draw();
     }
+    // (The person is going somewhere else than the store's page of the app a place is kept for: it is let go.)
+    if (carried && (app !== STORE_APP || (path !== undefined && !atListing(path, carried.app)))) carried = undefined;
     stray = undefined;
     active = app;
     const url = placeOf(app, route);
@@ -372,6 +401,7 @@ const keyboardTo = (app: string) => {
 
 const showDesktop = (push: boolean) => {
     active = undefined;
+    carried = undefined;
     if (stray) {
         stray = undefined;
         drawDesktop();
@@ -432,6 +462,12 @@ const draw = () => {
     $("desktop").hidden = !!active || !who || apart !== undefined;
     $("tiles").hidden = !!stray;
     $("welcome").hidden = !!who;
+    // (Signed out at an app's address: where the person was going, as text. Signing in comes back to this address,
+    // which is then read again by the same rules, `parse`.)
+    const going = who ? undefined : parse(location.pathname, location.search, location.hash);
+    $("welcome-to").hidden = !going;
+    $("welcome-to").textContent = going ? signInFirst(going) : "";
+    drawCarried();
 
     const known = active ? appOf(active) : undefined;
     const title = active ? titles.get(active) : undefined;
@@ -468,6 +504,27 @@ const draw = () => {
             el("a", { class: "press", href: `${originOf(active, here)}${desk.routes[active] ?? "/"}`, target: "_blank", rel: "noopener" }, `Open ${name} in its own tab`),
         );
     }
+};
+
+/**
+ * THE DOCK'S LINE OVER THE STORE'S PAGE while a place is kept (`carried`): which app, that nothing of it has been
+ * loaded, and WHERE IT WOULD OPEN, as text (arrive.ts `carriedWords`). Under the bar, the dock's own; the stage is
+ * moved down by its height, so that nothing of the store's page is under it. The deciding is in the store's page
+ * (its own "Add"); "Not now" lets the place go and leaves the person in the store.
+ */
+const drawCarried = () => {
+    const line = $("carried");
+    const on = !!who && !!carried && active === STORE_APP && apart === undefined;
+    line.hidden = !on;
+    document.body.toggleAttribute("data-carried", on);
+    if (!on || !carried) return void line.replaceChildren();
+    const words = carriedWords({ app: carried.app, path: carried.path, name: storeKnown.get(carried.app)?.name ?? "", ...(carried.asker ? { asker: appOf(carried.asker)?.name ?? carried.asker } : {}) });
+    const key = JSON.stringify(words);
+    if (line.dataset.said !== key) {
+        line.dataset.said = key;
+        line.replaceChildren(el("p", { class: "grow" }, el("b", {}, words.said), " ", words.then, " ", el("code", { id: "carried-where" }, words.where), "."), el("button", { class: "press quiet", type: "button", "data-do": "carried-no" }, words.no));
+    }
+    document.body.style.setProperty("--carried-h", `${line.offsetHeight}px`);
 };
 
 // ---------------------------------------------------------------------
@@ -537,6 +594,13 @@ const readDock = async (): Promise<boolean> => {
         }
         drawDesktop();
         draw();
+        // THE APP A PLACE WAS KEPT FOR IS NOW IN THE ACCOUNT'S LIST (the person added it in the store's page): the
+        // dock goes on to where they were going. Its own record against the chain's list; nothing a page said.
+        const on = carried;
+        if (mayGoOn(on, { who, active, inDock })) {
+            carried = undefined;
+            show(on.app, on.path, true);
+        }
         return true;
     } catch (e) {
         console.warn("home: the app store did not say which apps are yours:", e instanceof Error ? e.message : e);
@@ -1364,6 +1428,10 @@ document.addEventListener("click", (event) => {
             return drawPanels();
         case "ask-close":
             return endAsking(true);
+        case "carried-no":
+            // (The place is let go; the person stays where they are, in the store.)
+            carried = undefined;
+            return draw();
         case "outside-open":
             return openOutside();
         case "outside-no":
@@ -1440,6 +1508,11 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (!isRoute(m.path) || app === KEYS_APP) return;
             desk.routes[app] = m.path;
             titles.set(app, said(m.title));
+            // (The store's page went elsewhere than the app a place is kept for: the place is let go.)
+            if (app === STORE_APP && carried && !atListing(m.path, carried.app)) {
+                carried = undefined;
+                draw();
+            }
             // (Its own icon, where its page carries one: shown from now on, and kept.)
             const icon = (m as { icon?: unknown }).icon;
             if (isIcon(icon) && icons[app] !== icon) {
@@ -1482,7 +1555,7 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (app !== active || typeof m.href !== "string" || m.href.length > MAX_ROUTE) return;
             {
                 const at = appAt(m.href, here);
-                if (at && at.app !== app && isListed(at.app)) return show(at.app, at.path, true);
+                if (at && at.app !== app && isListed(at.app)) return show(at.app, at.path, true, app);
             }
             return ownTab(m.href);
         case "account":
@@ -1522,6 +1595,7 @@ window.addEventListener("popstate", () => {
         if (frames.has(at.app) && mayShow(at.app)) {
             opened(desk, at.app, undefined);
             stray = undefined;
+            if (at.app !== STORE_APP) carried = undefined;
             active = at.app;
             save();
             draw();
@@ -1781,6 +1855,7 @@ const start = (account_: string | null) => {
     active = undefined;
     stray = undefined;
     pending = undefined;
+    carried = undefined;
     // (The dock's list is the account's own: nothing of the last account's stays.)
     apps = [];
     appsRead = false;
@@ -1964,6 +2039,10 @@ const onDevice = (user: string) => {
     },
     get stray() {
         return stray?.app;
+    },
+    /** The place the dock keeps while the store's page of an app that is not installed is shown (README, decision 45); null: none. */
+    get carried() {
+        return carried ? { app: carried.app, path: carried.path, asker: carried.asker ?? null } : null;
     },
     get routes() {
         return { ...desk.routes };
