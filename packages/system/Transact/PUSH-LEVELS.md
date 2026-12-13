@@ -137,7 +137,7 @@ the type (one for JSON and for the packed reply; it is stated there and
 not here), and what each member holds. This section says where the object
 appears on this wire and gives the answers. It is written by RTransact in
 ONE place (`makePushRefusal`) and read by one reader in each client
-(common-lib `push-refusal.ts`, the `transact` plugin's `refusal.rs`,
+(common-lib `refusal.ts`, the `transact` plugin's `refusal.rs`,
 clpsi's `refusal.rs`), so that changing it is cheap.
 
 ```

@@ -1,5 +1,5 @@
 import {
-    type PushRefusal,
+    type Refusal,
     QualifiedFunctionCallArgs,
     QualifiedPluginId,
     assertTruthy,
@@ -1753,7 +1753,7 @@ export class Supervisor implements AppInterface {
                     // (`refusal`) for a host that wants to say the step.
                     const failed = new Error(`chain: ${failureWords(err)}`);
                     const refusal = getPushRefusal(err);
-                    if (refusal) (failed as Error & { refusal?: PushRefusal }).refusal = refusal;
+                    if (refusal) (failed as Error & { refusal?: Refusal }).refusal = refusal;
                     throw failed;
                 }
                 throw e;

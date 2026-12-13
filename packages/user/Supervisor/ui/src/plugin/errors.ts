@@ -1,4 +1,4 @@
-import { PluginError, type PushRefusal, QualifiedPluginId, refusalWords } from "@psibase/common-lib";
+import { PluginError, type Refusal, QualifiedPluginId, refusalWords } from "@psibase/common-lib";
 
 export class PluginDownloadFailed extends PluginError {
     /** `url`: the address that was tried. The message names the plugin and that address. */
@@ -46,7 +46,7 @@ export interface RecoverableErrorPayload {
      * refused the transaction (its `tx-error`): who refused, which
      * top-level action, the bytes as bytes, the service's words.
      */
-    refusal?: PushRefusal;
+    refusal?: Refusal;
 }
 
 /**
@@ -75,7 +75,7 @@ const optional = (value: unknown, type: string) => value === undefined || value 
  * member the plugin left out is undefined; `trxId` has no bytes when the
  * node knew no transaction.
  */
-export const getPushRefusal = (e: unknown): PushRefusal | undefined => {
+export const getPushRefusal = (e: unknown): Refusal | undefined => {
     const said = getRecoverableError(e)?.refusal as any;
     if (
         typeof said !== "object" ||

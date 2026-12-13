@@ -23,7 +23,7 @@
 // Nothing here touches the page: accept.ts gives it the node (`Node`).
 
 // (This one module of the shared library, from its source, as the vault's page takes it: it imports nothing.)
-import { readPushRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/push-refusal";
+import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/refusal";
 import { type HeadTapos, type Tapos, hashTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
@@ -60,7 +60,7 @@ export const isTimeRefusal = (why: string): boolean =>
  * What a reply to a pushed transaction that is NOT a 2xx says, as `send`
  * tells it. The node refuses a transaction it will not even try (its
  * header's time among the reasons) with status 500 and its one answer for
- * a refusal (common-lib push-refusal.ts), whose words are the service's
+ * a refusal (common-lib refusal.ts), whose words are the service's
  * own: "transaction was submitted too early: ...". Those words are kept
  * when they refuse the time, so that it is signed again; a 401 or 403 is a
  * network that takes nothing from this page ("closed"); of anything else
@@ -71,7 +71,7 @@ export const refusalOf = (status: number, body: string): string => {
     if (status !== 500) return "unreachable";
     let words: string;
     try {
-        words = refusalWords(readPushRefusal(body));
+        words = refusalWords(readRefusal(body));
     } catch {
         return "unreachable";
     }

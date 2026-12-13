@@ -1,4 +1,4 @@
-import type { PushRefusal } from "../push-refusal";
+import type { Refusal } from "../refusal";
 import { QualifiedPluginId } from "./plugin-id";
 
 // This is an unrecoverable error
@@ -7,10 +7,10 @@ export class PluginError extends Error {
     /**
      * Set when the call's transaction was refused by the node: who refused,
      * which top-level action (`actionIndex`, `service`, `method`), and the
-     * bytes (push-refusal.ts). The message is what a person is shown.
+     * bytes (refusal.ts). The message is what a person is shown.
      */
-    refusal?: PushRefusal;
-    constructor(pluginId: QualifiedPluginId, message: string, refusal?: PushRefusal) {
+    refusal?: Refusal;
+    constructor(pluginId: QualifiedPluginId, message: string, refusal?: Refusal) {
         super("");
         this.name = "PluginError";
         this.pluginId = pluginId;
@@ -24,8 +24,8 @@ export class PluginErrorObject {
     pluginId: QualifiedPluginId;
     message: string;
     /** As `PluginError.refusal`. Its bytes cross the frames as bytes. */
-    refusal?: PushRefusal;
-    constructor(pluginId: QualifiedPluginId, message: string, refusal?: PushRefusal) {
+    refusal?: Refusal;
+    constructor(pluginId: QualifiedPluginId, message: string, refusal?: Refusal) {
         this.name = "PluginErrorObject";
         this.pluginId = pluginId;
         this.message = message;

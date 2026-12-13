@@ -10,7 +10,7 @@ import {
     siblingUrl,
     throwIfError,
     RPCError,
-    readPushRefusal,
+    readRefusal,
     refusalOfReply,
     refusalWords,
     verifierForKeyType,
@@ -279,12 +279,12 @@ class Chain {
             body: buffer as any,
         });
         // THE NODE REFUSED IT (status 500): who refused, which top-level
-        // action, and the words (common-lib push-refusal.ts). There is no
+        // action, and the words (common-lib refusal.ts). There is no
         // trace of a refused transaction; the step shown is that action.
         if (answer.status === 500) {
             const body = await answer.text();
             try {
-                const refusal = readPushRefusal(body);
+                const refusal = readRefusal(body);
                 return refusedTrace(refusal, refusalWords(refusal));
             } catch (e) {
                 throw new RPCError(`The node refused the transaction, and its answer could not be read: ${(e as Error).message}`);

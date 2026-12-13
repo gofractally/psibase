@@ -1,4 +1,4 @@
-import { readPushRefusal, refusalOfReply, refusalWords } from "@psibase/common-lib";
+import { readRefusal, refusalOfReply, refusalWords } from "@psibase/common-lib";
 
 /**
  * Reads the node's answer to a push that waits for its block
@@ -12,7 +12,7 @@ export const requireInBlock = async (res: Response): Promise<void> => {
     if (res.status === 500) {
         let words: string;
         try {
-            words = refusalWords(readPushRefusal(text));
+            words = refusalWords(readRefusal(text));
         } catch (e) {
             words = `The node refused the transaction, and its answer could not be read: ${(e as Error).message}`;
         }

@@ -21,7 +21,7 @@ interface ActionTrace {
 
 /**
  * Which top-level action the node says failed, for a push it refused
- * (status 500: common-lib push-refusal.ts). None of the three for a
+ * (status 500: common-lib refusal.ts). None of the three for a
  * failure outside an action.
  */
 export interface FailedStep {

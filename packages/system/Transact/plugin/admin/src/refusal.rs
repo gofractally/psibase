@@ -154,7 +154,7 @@ impl Refusal {
     /// What is said in the error's `message`. A service's refusal: its own
     /// words as they are. The node's: the text the node gave (the
     /// supervisor, which has the table of the node's causes, puts the
-    /// sentence of the code in its place: common-lib push-refusal.ts).
+    /// sentence of the code in its place: common-lib refusal.ts).
     pub fn words(&self) -> String {
         if !self.text.is_empty() {
             return self.text.clone();
@@ -276,7 +276,7 @@ mod tests {
 
     // THE BODIES RTRANSACT REALLY GAVE on the Rust tester (the C++ RTransact
     // of facceabd4c; its builder's report 0135, section 2), verbatim. The
-    // same fixtures are in common-lib's push-refusal.test.mjs.
+    // same fixtures are in common-lib's refusal.test.mjs.
     const REAL_ABORT: &str = r#"{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}"#;
     const REAL_NODE: &str = r#"{"cause":"node","error":{"trxId":"a53465ce787260e30eb5dddb7d6fd3a885abcb3167dc11a95d9c4e8879f54c1c","actionIndex":1,"service":"alice","method":"nop","bytes":"0a000000"},"text":"unknown service account: alice"}"#;
     const REAL_SEQUENCE: &str = r#"{"cause":"service","error":{"trxId":"cff91f2a6cddd6aeb1026305e5bf00cc44ca150edf593b1e83f504f96e59a22a","actionIndex":null,"service":null,"method":null,"bytes":"7472616e73616374696f6e2073657175656e6365203439206973206e6f742061626f766520746865206c617374206f6620616c6963652c2035393a2074686973206f722061206c61746572207472616e73616374696f6e206f6620746865206163636f756e7420776173206170706c696564"},"text":"transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied"}"#;
