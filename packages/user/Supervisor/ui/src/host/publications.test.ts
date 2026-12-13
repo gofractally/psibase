@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { HostCall } from "./broker";
 import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
-import { MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, UNREAD_FOR_MS, rowsOf, rowsQuery } from "./publications";
+import { MARKS_TABLE, MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, REMOVED, UNREAD_FOR_MS, appOfMarkKey, isRemovedMark, markKey, removedMark, rowsOf, rowsQuery } from "./publications";
 import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
 import { memoryVouches } from "./vouches";
 
@@ -338,6 +338,56 @@ describe("the transaction that carried a publication FAILS", () => {
         h.world.submitFails = "chain: refused";
         await h.submit("shop");
         expect(h.submitted.length).toBe(1);
+    });
+});
+
+describe("THE PERSON'S REMOVE HOLDS (the mark the dock's door writes when their press removed the row)", () => {
+    const MARK = `key-roots/${MARKS_TABLE}/${markKey("shop")}`;
+    it("after it the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, however long; 'Publish again' and it rides the next transaction", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        await h.submit("shop");
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+        // The person's press in their account's panel: the row is removed by a transaction of theirs, and held.
+        h.chain.keys.delete("shop");
+        h.rows.set(MARK, removedMark(h.world.now));
+        const [queries, asked] = [h.queries.length, h.vaultAsked.length];
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(REMOVED);
+        expect(await h.publish("shop", KEY_EXTENDED)).toBe(REMOVED);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        // (Nothing is read and no vault is asked for a held row.)
+        expect([h.queries.length, h.vaultAsked.length]).toEqual([queries, asked]);
+        // It does not lapse.
+        h.world.now += 400 * MARK_FOR_MS;
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(REMOVED);
+        expect((await h.submit("shop")).suffix.filter((a) => a.method === "publishAppKey")).toEqual([]);
+        expect(h.chain.keys.has("shop")).toBe(false);
+        // "Publish again": the hold is taken away, and nothing is sent for it.
+        h.rows.delete(MARK);
+        const sent = h.submitted.length;
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        expect(h.submitted.length).toBe(sent);
+        expect((await h.submit("shop")).suffix).toEqual([keyAction("shop")]);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+    });
+    it("what was QUEUED before the remove is dropped by it: asked again after the hold, the app is told `removed` and its transaction carries no row", async () => {
+        const h = made();
+        h.chain.firstContact = firstOf("this");
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        h.rows.set(MARK, removedMark(h.world.now));
+        // (Even before the app asks again: a held row does not ride.)
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(REMOVED);
+        h.rows.delete(MARK);
+        // The hold lifted without the app asking again: nothing is queued until it does.
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+    });
+    it("the mark is told apart from every other, and names its app", () => {
+        expect(isRemovedMark(removedMark(5))).toBe(true);
+        expect(isRemovedMark(null)).toBe(false);
+        expect(isRemovedMark(Buffer.from("same:1:5").toString("hex"))).toBe(false);
+        expect(appOfMarkKey(markKey("shop"))).toBe("shop");
+        expect(appOfMarkKey(markKey(""))).toBeUndefined();
     });
 });
 

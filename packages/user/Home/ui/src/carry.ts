@@ -167,12 +167,16 @@ export interface Carrier {
     keyRows(as: string, remove: string | undefined, press: boolean): Promise<KeyRow[]>;
 }
 
-/** One of the account's published keys (common-lib messaging, `key-rows`): `kind` 1 a plain key, 2 an extended one. */
+/**
+ * One of the account's published keys (common-lib messaging, `key-rows`): `kind` 1 a plain key, 2 an extended one.
+ * `kind` 0: NO KEY IS PUBLISHED for the app because the person removed it here, and the app is held from
+ * publishing it again from this device until they press "Publish again" (the same request, naming the app).
+ */
 export type KeyRow = { app: string; kind: number };
 const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 /** The rows of an answer, if it is one: at most 256, each an app's name and a kind. */
 const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
-    Array.isArray(rows) && rows.length <= 256 && rows.every((row) => typeof row?.app === "string" && APP_NAME.test(row.app) && (row.kind === 1 || row.kind === 2))
+    Array.isArray(rows) && rows.length <= 256 && rows.every((row) => typeof row?.app === "string" && APP_NAME.test(row.app) && (row.kind === 0 || row.kind === 1 || row.kind === 2))
         ? (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }))
         : undefined;
 

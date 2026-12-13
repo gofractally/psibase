@@ -19,6 +19,12 @@
 // make), `failed` (a transaction that carried the publication failed: it is not added again for a day, so that a
 // publication costs a person one failed transaction at the very worst, and their retry goes without it).
 //
+// THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removed an app's row:
+// ./publish-roots.ts): the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, FOR AS
+// LONG AS THE MARK IS THERE. It does not lapse; only the person's own press in their account's panel ("Publish
+// again") takes it away. It is THIS DEVICE'S: another device of the account that never saw the removal can
+// publish the row again (a stated limit).
+//
 // AN OLDER DIRECTORY (one without the create-only actions) does not answer `keysOf` either: they are one package.
 // The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
 import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
@@ -31,7 +37,8 @@ export const PENDING = 1;
 export const OTHER_PASSKEY = 2;
 export const OTHER_KIND = 3;
 export const NO_VAULT = 4;
-export type PublishAnswer = typeof PUBLISHED | typeof PENDING | typeof OTHER_PASSKEY | typeof OTHER_KIND | typeof NO_VAULT;
+export const REMOVED = 5;
+export type PublishAnswer = typeof PUBLISHED | typeof PENDING | typeof OTHER_PASSKEY | typeof OTHER_KIND | typeof NO_VAULT | typeof REMOVED;
 export type PublishKind = typeof KEY_PLAIN | typeof KEY_EXTENDED;
 
 /** The most actions a transaction has (rust/psibase_broker/src/broker.rs `MAX_ACTIONS`): nothing is added past it. */
@@ -50,13 +57,21 @@ const bytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseI
 /** The key of an app's mark in the table (hex, as every key of the host's tables is); `ACCOUNT_MARK`: the account's row. */
 export const markKey = (app: string) => hex(`row:${app}`);
 
-type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number };
+type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number } | { what: "removed"; at: number };
+/** The mark the dock's door writes when the person's press removed an app's row (hex, as the table keeps it). */
+export const removedMark = (now: number) => hex(`removed:${now}`);
+/** Whether a kept mark is that one. It does not lapse. */
+export const isRemovedMark = (kept: string | null) => !!kept && /^removed:\d{1,16}$/.test(unhex(kept));
+/** The app a mark's key is for; undefined: the account's own row, or no mark's key. */
+export const appOfMarkKey = (key: string) => /^row:(.+)$/.exec(unhex(key))?.[1];
 const markText = (mark: Mark) => hex(mark.what === "same" ? `same:${mark.kind}:${mark.at}` : `${mark.what}:${mark.at}`);
 const markOf = (kept: string | null, now: number): Mark | undefined => {
     if (!kept) return undefined;
-    const m = /^(?:same:([012])|(other|failed)):(\d{1,16})$/.exec(unhex(kept));
+    const m = /^(?:same:([012])|(other|failed|removed)):(\d{1,16})$/.exec(unhex(kept));
     if (!m) return undefined;
     const at = Number(m[3]);
+    // (The person's remove holds until they lift it.)
+    if (m[2] === "removed") return { what: "removed", at };
     // (A mark of the future is no mark: a clock that went back does not make one last.)
     if (!(now - at < MARK_FOR_MS) || at > now) return undefined;
     return m[1] !== undefined ? { what: "same", kind: Number(m[1]), at } : { what: m[2] as "other" | "failed", at };
@@ -190,6 +205,8 @@ export class Publications<Page = unknown> {
         const mark = await this.mark(app);
         if (mark?.what === "same") return mark.kind === kind ? PUBLISHED : OTHER_KIND;
         if (mark?.what === "other") return OTHER_PASSKEY;
+        // THE PERSON REMOVED IT: nothing is queued, and what was queued before is dropped.
+        if (mark?.what === "removed") return this.pending.delete(app), REMOVED;
         // (After a failed transaction it stays queued; it is not added again while the mark lasts.)
         if (mark?.what === "failed") return this.pending.set(app, kind), PENDING;
         const own = await this.own(app);

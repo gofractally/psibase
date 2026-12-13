@@ -317,6 +317,21 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   - a manifest would add a read that can fail on the path to every first publication (the packages service: app
     to package to kind), and work in `cargo-psibase` and the packages service.
   While a row is only QUEUED, the app's last call decides its kind.
+- THE PERSON'S REMOVE HOLDS (the coordinator, 2026-12-13). After Remove in Home's panel the app's next
+  `app_publish` does NOT queue the row again: it is answered `removed` (a code of its own, 5), nothing rides, and
+  what was queued is dropped. The hold does not lapse. It is lifted only by the person's own press in the same
+  panel, where the app stays listed as "Removed — Publish again"; that press sends nothing, and the row then
+  goes with the next thing they do in the app (once the app asks again). The hold is a mark `removed` where the
+  host's other marks are (the host's tables for the user, `key-roots` / `published`).
+  IT IS PER DEVICE: another device of the same account, which never saw the removal, can publish the row again
+  (the panel then lists it as published, hold or not). PROPOSED, NOT BUILT: keep the holds in Home's sealed
+  settings file in the account's files (`files.<network>/@user/apps/home/...`, sealed with Home's key), so they
+  follow the account. For: one press holds everywhere the person signs in. Against: the host would read and open
+  a sealed file before the first `app_publish` answer on each device (a vault operation and a fetch on a path
+  that today needs neither once a mark is there), a device that cannot read it must choose between publishing
+  and never publishing, and writing it is a transaction or a file write the Remove press would have to carry.
+  A middle way: the host keeps the per-device mark as now and ALSO learns holds from that file when Home has
+  read it anyway (Home tells the dock's door), so the file is never on the path of a transaction.
 - What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`
   and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
   on another device is found again within a day (until then `app_publish` may answer `published` of a row that

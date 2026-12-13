@@ -528,6 +528,11 @@ pub mod published {
     /// The vault could not be asked (locked, not on this device, or a
     /// host that has none): nothing is pending.
     pub const NO_VAULT: u8 = 4;
+    /// THE USER REMOVED IT (their account's panel) and has not said to
+    /// publish it again: nothing is pending and nothing will be sent
+    /// from this device until they do. Not an error: people who have
+    /// not written to the user in the app reach them by first contact.
+    pub const REMOVED: u8 = 5;
 }
 
 /// The kinds of key an app publishes ([`app_publish`]): the directory's.

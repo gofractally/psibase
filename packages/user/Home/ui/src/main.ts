@@ -1130,6 +1130,8 @@ const readKeyRows = () => {
 const removeKeyRow = (app: string, pressed: boolean) => {
     const as = who;
     if (pressed !== true || !as || !carry || apart !== undefined || rowBusy || !rows?.some((row) => row.app === app)) return;
+    // (A removed app's press is "Publish again": the hold is lifted on this device, and nothing is sent.)
+    const again = rows.some((row) => row.app === app && row.kind === 0);
     rowBusy = app;
     rowSaid = "";
     drawPanels();
@@ -1142,7 +1144,7 @@ const removeKeyRow = (app: string, pressed: boolean) => {
             },
             (e: unknown) => {
                 if (who !== as) return;
-                rowSaid = `Not removed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
+                rowSaid = `${again ? "Not changed" : "Not removed"}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
             },
         )
         .finally(() => {
@@ -1158,8 +1160,14 @@ const keyRowsList = (): Node[] => {
         el("div", { class: "head", id: "me-key-rows" }, el("span", {}, "Published keys")),
         ...rows.map((row) =>
             row.app === rowBusy
-                ? el("div", { class: "item", "data-key-row": row.app, "data-key-state": "removing" }, el("div", {}, row.app, el("small", {}, "Removing… One transaction of your account's, paid from your fuel.")))
-                : el(
+                ? el("div", { class: "item", "data-key-row": row.app, "data-key-state": row.kind === 0 ? "releasing" : "removing" }, el("div", {}, row.app, el("small", {}, row.kind === 0 ? "One moment…" : "Removing… One transaction of your account's, paid from your fuel.")))
+                : row.kind === 0
+                  ? el(
+                        "button",
+                        { class: "item", type: "button", "data-key-row": row.app, "data-remove-key": row.app, "data-key-state": "removed" },
+                        el("div", {}, `${row.app}: Removed — Publish again`, el("small", {}, `You removed your key in ${row.app}, and ${row.app} is not let publish it again from this device. Press to allow it: the key then goes with the next thing you do in ${row.app}, and nothing is sent now. (Another device of yours may still publish it.)`)),
+                    )
+                  : el(
                       "button",
                       { class: "item", type: "button", "data-key-row": row.app, "data-remove-key": row.app, "data-key-state": "published" },
                       el("div", {}, row.app, el("small", {}, `Others seal messages to you in ${row.app} with this key. Press to remove it: until ${row.app} publishes it again, people who have not written to you there before reach you by your first-contact key.`)),

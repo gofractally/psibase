@@ -73,6 +73,7 @@ export type Roots = { enc: string; sig: string };
 export const packSet = (roots: Roots): Uint8Array => SetArgs.encodeChecked({ expectVersion: 0, suite: SUITE, encRoot: fromHex(roots.enc), sigRoot: fromHex(roots.sig) });
 
 /** One of the account's own published keys, an app each (`key-roots`' `AppKey` row): 1 a plain key, 2 an extended one. */
+/** `kind` 0: NO ROW, and the person's remove holds (the app is not let publish it again from this device until they say). */
 export type KeyRow = { app: string; kind: number };
 /** `key-roots::removeAppKey`'s argument, as the service reads it. */
 const RemoveArgs = psio.record("removeAppKey", { app: psio.u64 });
@@ -95,8 +96,13 @@ export type RootsDoors = {
     sha256(bytes: Uint8Array): Promise<Uint8Array>;
     /** What this device remembers (this origin's storage): nothing secret is kept in it. */
     kept: { get(key: string): string | null; set(key: string, value: string): void };
-    /** Forgets what this device learnt of the account's published key in `app` (the host's mark, ./publications.ts): the row was removed here. */
-    forget(account: string, app: string): Promise<void>;
+    /**
+     * THE HOLD of a row the person removed (the host's mark `removed`, ./publications.ts): `hold` writes it, `release`
+     * takes it away (and with it whatever this device believed of the row), `held` says the apps that have it.
+     */
+    hold(account: string, app: string): Promise<void>;
+    release(account: string, app: string): Promise<void>;
+    held(account: string): Promise<string[]>;
     /** Milliseconds. */
     now(): number;
 };
@@ -216,7 +222,9 @@ export const packRemove = (app: string): Uint8Array | undefined => {
 /**
  * THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's panel (the `key-rows` request): the rows as the chain has them.
  * `remove` WITH THE PERSON'S PRESS: that app's row is removed first, by one transaction of the account's
- * (`removeAppKey`), and the rows are read again. Without a press nothing is sent, whatever is named. The vault is
+ * (`removeAppKey`), AND HELD (the app does not publish it again from this device); the rows are read again, and a
+ * held app with no row is listed with `kind` 0. The same press on such an app LIFTS THE HOLD and sends nothing.
+ * Without a press nothing is sent and nothing changes, whatever is named. The vault is
  * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
  * Throws where the rows could not be read, the vault did not sign, or the chain refused.
  */
@@ -228,9 +236,15 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
         // (Only a row that is there: a press on a row another device already removed sends nothing.)
         if ((await doors.rows(account)).some((row) => row.app === remove)) {
             if (!(await sendAlone(account, "removeAppKey", data, doors))) throw new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
-            // (What this device believed of the row is forgotten: the host reads it again when the app next asks.)
-            await doors.forget(account, remove).catch(() => undefined);
+            // THE REMOVE HOLDS: the app's plugin is answered `removed` and queues nothing, until the person says otherwise.
+            await doors.hold(account, remove);
+        } else if ((await doors.held(account)).includes(remove)) {
+            // THE PRESS ON A REMOVED APP ("Publish again"): the hold is lifted and nothing is sent. The app's next
+            // `app_publish` queues its row, and it rides the person's next transaction there.
+            await doors.release(account, remove);
         }
     }
-    return doors.rows(account);
+    const rows = await doors.rows(account);
+    const held = await doors.held(account).catch(() => [] as string[]);
+    return [...rows, ...held.filter((app) => !rows.some((row) => row.app === app)).map((app) => ({ app, kind: 0 }))];
 };
