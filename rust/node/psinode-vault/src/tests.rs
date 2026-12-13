@@ -347,6 +347,44 @@ fn a_development_unlock_is_said_in_the_state() {
 }
 
 #[test]
+fn a_file_that_cannot_be_used_is_said_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault");
+    std::fs::write(&path, b"{ not a vault").unwrap();
+    let (mut vault, reason) = NodeVault::open_or_damaged(dir.path());
+    assert_eq!(reason.as_deref(), Some("the vault's file is damaged"));
+    assert_eq!(vault.view().state, "damaged");
+    // Nobody is told that there is no vault, and a sign-in makes none
+    assert_eq!(
+        ask(&mut vault, "x-files", method::SPKI, "host", &[])
+            .error
+            .unwrap(),
+        "the vault's file is damaged"
+    );
+    assert_eq!(
+        ask(&mut vault, "x-admin", node_method::STATE, "", &[])
+            .error
+            .unwrap(),
+        "the vault's file is damaged"
+    );
+    assert_eq!(
+        vault
+            .unlock_with_secret(ALICE, "alice", &U_ALICE)
+            .unwrap_err(),
+        "the vault's file is damaged"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"{ not a vault");
+    // Another version is said as that
+    std::fs::write(
+        &path,
+        br#"{"version":2,"check":"","admins":[],"keys":{},"secrets":{},"imported":{}}"#,
+    )
+    .unwrap();
+    let (_, reason) = NodeVault::open_or_damaged(dir.path());
+    assert_eq!(reason.unwrap(), "the vault's file is of version 2, not 1");
+}
+
+#[test]
 fn a_locked_vault_proves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = NodeVault::open(dir.path()).unwrap();
