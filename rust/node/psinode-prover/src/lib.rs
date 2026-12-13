@@ -21,6 +21,7 @@ pub mod pkcs11_uri;
 pub mod prover;
 pub mod secrets;
 pub mod software;
+pub mod vault;
 
 pub use keys::{
     fingerprint, is_low_s, normalize_signature, public_key_pem, spki_from_point, verify,
@@ -32,6 +33,7 @@ pub use prover::{
 };
 pub use secrets::Secrets;
 pub use software::{prover_from_key_option, OpenSSLProver, SoftwareProver};
+pub use vault::VaultProver;
 
 use psibase::AccountNumber;
 

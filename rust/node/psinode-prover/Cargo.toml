@@ -21,6 +21,8 @@ pkcs11 = ["dep:cryptoki"]
 # Claim, ClaimKey, AccountNumber, the verifier table (verifier.hpp) and WIF.
 psibase.workspace = true
 psio.workspace = true
+# The prover of the node's key in its vault (psinode/VAULT.md)
+psinode-vault = { path = "../psinode-vault" }
 # ECDSA over secp256k1 and P-256, pure Rust. Pinned exactly at the versions
 # already in the workspace lock file: the signatures of a block producer come
 # from these crates. `default-features = false`: only ECDSA with SHA-256.
@@ -42,6 +44,7 @@ cryptoki = { version = "=0.6.2", optional = true }
 psinode-difftest = { path = "../psinode-difftest" }
 psinode-net = { path = "../psinode-net" }
 flate2 = "1.0"
+tempfile = "3.10"
 # The recorded results of capture/prover_check.py are JSON.
 serde_json.workspace = true
 

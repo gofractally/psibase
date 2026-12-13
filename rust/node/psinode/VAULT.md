@@ -265,9 +265,13 @@ then the listeners open. A chain is never left with a producer on
 
 - `--dev-keyless`: no vault, the keyless boot, every listener open. By
   name only; the setup page never produces it.
-- `--dev-vault-secret <hex>`: a development node makes and unlocks its
-  vault from this value with no passkey, for headless walks of services
-  that sign. Refused together with a TLS listener on a public address.
+- `PSINODE_DEV_VAULT_SECRET` (64 hex digits, in the node's environment,
+  not on its command line where every user of the machine reads it): a
+  development node makes and unlocks its vault from this value at start
+  with no passkey, for headless walks of services that sign. Said in the
+  log as a warning at every start; a value that does not unlock the vault
+  that is there stops the node. To come: refused together with a TLS
+  listener on a public address.
 - psitest answers the vault call with a fixed test master, so chain tests
   of a node-local service sign and open without a node.
 
@@ -294,9 +298,11 @@ vault stays unlocked when the admin signs out: it must, for blocks.
    admins, the file, challenge, unlock and touch, the keys it makes,
    secrets, MACs, rotation, keys taken in through the module, export),
    with fixed vectors for every derivation in its tests, so the C++ node
-   makes the same keys from the same `U`. To do: the host function with
-   x-admin's methods, the key endpoints on the vault, the producer
-   signing with it.
+   makes the same keys from the same `U`; the host function with
+   x-admin's methods; the node signing blocks with `node.block-signing`
+   (its claim is among `GET /native/admin/keys` while the vault is
+   unlocked; `test_vault.py`). To do: `POST /native/admin/keys` answering
+   the vault's claim.
 2. The module's added methods (`mac`, `secret`, rotation) and the host
    function for node-local services; psitest's test master.
 3. Listeners closed until a key is set; the development options.
