@@ -43,7 +43,7 @@ const bar = (session: Session, here: { app: string; name: string } | null) => {
     }
     if (session.account)
         void data.staged().then((all) => {
-            if (all.some((one) => one.state === "waiting" && !one.responses.some((r) => r.account === session.account))) me.append(h("span", { class: "waits-dot", role: "img", "aria-label": "Something waits for your answer" }));
+            if (all.some((one) => one.state === "open" && !one.accepted.includes(session.account ?? "") && !one.rejected.includes(session.account ?? ""))) me.append(h("span", { class: "waits-dot", role: "img", "aria-label": "Something waits for your answer" }));
         });
 };
 

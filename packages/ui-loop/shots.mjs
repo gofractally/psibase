@@ -5,13 +5,15 @@
 // Each app's dummy server must be running (`yarn dev` in its ui folder). Headless Chromium only. For each screen of
 // `src/data/screens.json`: every scenario at a phone's width (390 x 844) and a desk's (1280 x 800), in Dark; and
 // the first scenario in Light as well (every scenario, for a screen listed with `"light": "all"`). `<out>/index.html` lists them all, each picture linking to the same screen
-// in the running stand-in (packages/user/UI-LOOP.md). With `--index-only` no picture is taken.
+// in the running stand-in (packages/user/UI-LOOP.md). With `--index-only` no picture is taken; with
+// `--only=<screen id>,<screen id>` only those screens' pictures are taken again (the index still lists all).
 import fs from "fs";
 import { createRequire } from "module";
 import path from "path";
 
 const args = process.argv.slice(2);
 const indexOnly = args.includes("--index-only");
+const only = args.find((arg) => arg.startsWith("--only="))?.slice(7).split(",");
 const [out, ...apps] = args.filter((arg) => !arg.startsWith("--"));
 if (!out || !apps.length) {
     console.error("usage: node shots.mjs [--index-only] <out folder> <app ui folder>…");
@@ -43,6 +45,7 @@ if (!indexOnly) {
     const browser = await chromium.launch({ headless: true });
     let failed = 0;
     for (const shot of shots) {
+        if (only && !only.includes(shot.screen.id)) continue;
         const context = await browser.newContext({ viewport: SIZES[shot.width], deviceScaleFactor: shot.width === "narrow" ? 2 : 1, colorScheme: shot.look === "light" ? "light" : "dark" });
         const page = await context.newPage();
         const errors = [];

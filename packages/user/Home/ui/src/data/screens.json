@@ -217,7 +217,8 @@
             "title": "Activity: nothing signed yet (mock)",
             "path": "/#activity",
             "scenarios": [
-                "none"
+                "none",
+                "cleared"
             ],
             "light": "all"
         },

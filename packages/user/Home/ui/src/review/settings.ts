@@ -62,7 +62,7 @@ export const menuPanel = (panel: HTMLElement, session: Session, go: Go, signOut:
     const who = session.account ?? "";
     const waits = h("span", { class: "dim" });
     void data.staged().then((all) => {
-        const mine = all.filter((one) => one.state === "waiting" && !one.responses.some((r) => r.account === who)).length;
+        const mine = all.filter((one) => one.state === "open" && !one.accepted.includes(who) && !one.rejected.includes(who)).length;
         if (mine) waits.replaceChildren(h("span", { class: "waits-count" }, String(mine)));
     });
     put(
@@ -234,7 +234,7 @@ const activity = async (pane: HTMLElement, go: Go) => {
                       "div",
                       { class: "item words confirm", role: "alertdialog", "aria-label": "Clear history" },
                       h("b", {}, `Clear all ${keeping.held.toLocaleString()} entries from this device?`),
-                      h("small", {}, "The list cannot be brought back. Nothing on the network changes: what was sent stays sent."),
+                      h("small", {}, "The list cannot be brought back. Nothing on the network changes: what was sent stays sent. This does not change what each app has spent of its budget."),
                       h(
                           "div",
                           { class: "relay-acts" },

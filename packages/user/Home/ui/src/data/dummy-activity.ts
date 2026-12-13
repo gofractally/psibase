@@ -1,5 +1,5 @@
 // DUMMY DATA for the log of what was signed and for what each service says of its actions. Made up, all of it.
-// Scenarios, the log: typical · none (nothing signed yet) · shared (the later log, shared between devices) ·
+// Scenarios, the log: typical · none (nothing signed yet) · cleared (the log was cleared: what the apps spent stays) · shared (the later log, shared between devices) ·
 // and one that puts an entry of a kind at the top (the entry screen opens the newest): several · via · undescribed ·
 // described-later · description-gone · current-version (the same, "Describe with the current version" pressed) ·
 // plugin-ids (the plugin's line pressed open) · plugin-not-in-files (the same; the plugin's site is not in Files) ·
@@ -31,10 +31,10 @@ const ARGS: Record<string, string> = {
     "vserver.refill": `{"amount":"0.5000"}`,
 };
 const hex = (seed: string, length: number) => Array.from({ length }, (_, n) => ((seed.charCodeAt(n % seed.length) * 31 + n * 17) % 16).toString(16)).join("");
-const action = (service: string, method: string, opts: { large?: boolean; plain?: boolean } = {}): ActionRecord => {
+const action = (service: string, method: string, opts: { large?: boolean } = {}): ActionRecord => {
     const json = ARGS[`${service}.${method}`] ?? null;
     const length = opts.large ? 4301 : (json?.length ?? 96);
-    return { sender: "alice", service, method, args: opts.large ? null : hex(service + method, 2 * Math.min(length, 40)), args_sha256: hex(method + service, 64), args_len: length, args_json: opts.large || opts.plain ? null : json, described_by: { service, plugin: is("plugin-not-in-files") ? null : `bafkrei${hex(`stored-${service}`, 48).replace(/[01]/g, "m")}`, plugin_plain: `bafkrei${hex(`plugin-${service}`, 48).replace(/[01]/g, "q")}` }, described: SAMPLES[`${service}.${method}`] ? { html: SAMPLES[`${service}.${method}`] } : null, described_state: SAMPLES[`${service}.${method}`] ? "described" : "none", shown_before: false };
+    return { sender: "alice", service, method, args: opts.large ? null : hex(service + method, 2 * Math.min(length, 40)), args_sha256: hex(method + service, 64), args_len: length, described_by: { service, plugin: is("plugin-not-in-files") ? null : `bafkrei${hex(`stored-${service}`, 48).replace(/[01]/g, "m")}`, plugin_plain: `bafkrei${hex(`plugin-${service}`, 48).replace(/[01]/g, "q")}` }, described: SAMPLES[`${service}.${method}`] ? { html: SAMPLES[`${service}.${method}`] } : null, described_state: SAMPLES[`${service}.${method}`] ? "described" : "none", shown_before: false };
 };
 
 const MIN = 60_000;
@@ -85,7 +85,7 @@ const ALL: (ActivityEntry & Kind)[] = [
     entry(3 * HOUR, "forum", [action("forum", "vote")], "chain-refused", "budget", { kind: "chain-refused", used: "0.0009", refusal: { cause: "action-failed", text: "forum: the poll closed at block 1,204,112" }, why: budget("Forum", "1.09", "2.00") }),
     entry(5 * HOUR, "mail", [action("mail", "send")], "expired", "allow-once", { kind: "expired" }),
     entry(6 * HOUR, "ipfs", [action("ipfs", "store", { large: true })], "applied", "standing", { kind: "large-args", why: { rule: "standing", words: "Files may always store what you add yourself." } }),
-    entry(7 * HOUR, "psitube", [action("psitube", "rate", { plain: true })], "applied", "allow-once", { kind: "undescribed" }),
+    entry(7 * HOUR, "psitube", [action("psitube", "rate")], "applied", "allow-once", { kind: "undescribed" }),
     entry(8 * HOUR, "home", [action("vserver", "refill")], "applied", "own", { kind: "own", why: { rule: "own", words: "Home's own: it refills fuel from what you paid ahead." } }),
     entry(9 * HOUR, "chat", [action("chat", "post")], "applied", "budget", { kind: "no-estimate", estimate: null, why: budget("Chat", "0.29", "1") }),
     entry(26 * HOUR, "chat", [action("chat", "post")], "applied", "budget", { why: budget("Chat", "0.74", "1") }),
@@ -97,7 +97,7 @@ const ALL: (ActivityEntry & Kind)[] = [
 ];
 // (A scenario named after a kind puts that entry at the top, a minute ago: the entry screen opens the newest.)
 const chosen = ALL.find((one) => one.kind && one.kind !== "typical" && (is(one.kind) || (one.kind === "description-gone" && is("current-version"))));
-let log: ActivityEntry[] = is("none") ? [] : chosen ? [{ ...chosen, at_ms: now - MIN }, ...ALL.filter((one) => one !== chosen)] : ALL;
+let log: ActivityEntry[] = is("none", "cleared") ? [] : chosen ? [{ ...chosen, at_ms: now - MIN }, ...ALL.filter((one) => one !== chosen)] : ALL;
 const row = (one: ActivityEntry): ActivityRow => {
     const { block_id: _id, proof: _proof, ...rest } = one;
     const bare = (a: ActionRecord) => ({ sender: a.sender, service: a.service, method: a.method });
@@ -126,7 +126,7 @@ export const askedTx = (): Tx | null =>
 // STAGED TRANSACTIONS. Scenarios: typical (one waits for the person) · you-accepted (it waits for the others) ·
 // ready (enough accepted; it does not execute by itself) · executed · rejected · staged-hostile · no-staged.
 let describesFirst = is("opted-in", "describe-failed", "long", "hostile");
-const stagedState: Staged["state"] = is("ready") ? "ready" : is("executed") ? "executed" : is("rejected") ? "rejected" : "waiting";
+const stagedState: Staged["state"] = is("executed") ? "executed" : is("rejected") ? "rejected" : "open";
 let stagedList: Staged[] = is("none", "no-staged")
     ? []
     : [
@@ -143,19 +143,16 @@ let stagedList: Staged[] = is("none", "no-staged")
                         { sender: "gardeners", service: "tokens", method: "credit", args: ARGS["tokens.credit"] },
                         { sender: "gardeners", service: "forum", method: "publish", args: null },
                     ],
-              responses: [
-                  { account: "carol", accepted: true, at_ms: now - 3 * HOUR },
-                  ...(is("rejected") ? [{ account: "dave", accepted: false, at_ms: now - 2 * HOUR }, { account: "erin", accepted: false, at_ms: now - HOUR }] : []),
-                  ...(is("executed", "ready") ? [{ account: "dave", accepted: true, at_ms: now - 2 * HOUR }, { account: "alice", accepted: true, at_ms: now - HOUR }] : []),
-                  ...(is("you-accepted") ? [{ account: "alice", accepted: true, at_ms: now - 20 * MIN }] : []),
-              ],
               needed: ["carol", "alice", "dave", "erin"],
-              enough: 3,
+              accepted: ["carol", ...(is("executed", "ready") ? ["dave", "alice"] : is("you-accepted") ? ["alice"] : [])],
+              rejected: is("rejected") ? ["dave", "erin"] : [],
+              enough: is("executed", "ready"),
               state: stagedState,
           },
       ];
 
-export const activityData: Pick<Data, "describe" | "activity" | "activityEntry" | "clearActivity" | "onActivity" | "activityKeeping" | "setActivityKeeping" | "describeFirst" | "setDescribeFirst" | "staged" | "stagedOne" | "answerStaged"> = {
+export const activityData: Pick<Data, "describe" | "activity" | "activityEntry" | "clearActivity" | "onActivity" | "activityKeeping" | "setActivityKeeping" | "describeFirst" | "setDescribeFirst" | "staged" | "stagedOne" | "answerStaged" | "readArgs"> = {
+    readArgs: (service, method) => answer(() => ARGS[`${service}.${method}`] ?? null, { sure: true }),
     describeFirst: () => answer(() => describesFirst, { sure: true }),
     setDescribeFirst: async (on) => {
         await wait(100);
@@ -165,7 +162,8 @@ export const activityData: Pick<Data, "describe" | "activity" | "activityEntry" 
     stagedOne: (id) => answer(() => stagedList.find((one) => one.id === id) ?? null, { sure: true }),
     answerStaged: async (id, how) => {
         await wait(300);
-        stagedList = stagedList.map((one) => (one.id === id ? { ...one, responses: [...one.responses.filter((r) => r.account !== "alice"), { account: "alice", accepted: how === "accept", at_ms: Date.now() }] } : one));
+        const without = (list: string[]) => list.filter((account) => account !== "alice");
+        stagedList = stagedList.map((one) => (one.id === id ? { ...one, accepted: how === "accept" ? [...without(one.accepted), "alice"] : without(one.accepted), rejected: how === "reject" ? [...without(one.rejected), "alice"] : without(one.rejected) } : one));
     },
     describe: async (service, method) => {
         await wait(120);

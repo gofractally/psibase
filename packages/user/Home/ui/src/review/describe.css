@@ -14,10 +14,9 @@
 .said-by { border: 1px solid var(--s-sep, var(--line)); border-radius: 10px; overflow: hidden; background: var(--s-bg, var(--bg)); }
 .said-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--s-sep, var(--line)); font-size: 13px; line-height: 18px; font-weight: 600; color: var(--s-2nd, var(--dim)); }
 .said-by.none .said-head { font-weight: 400; }
-.said-hold { position: relative; }
+.said-hold { position: relative; min-height: 44px; }
 /* (The dock hides every frame in its stage that is not the app in front: these two say otherwise, by the stage's own name.) */
-#stage iframe.said-frame { display: block; width: 100%; height: 48px; border: 0; pointer-events: none; background: transparent; }
-#stage iframe.said-ruler { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 8px; border: 0; visibility: hidden; pointer-events: none; background: transparent; }
+#stage iframe.said-frame { display: block; width: 100%; border: 0; pointer-events: none; background: transparent; }
 .said-by.cut .said-hold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 48px; background: linear-gradient(transparent, var(--s-bg, var(--bg))); pointer-events: none; }
 .said-more { display: block; width: 100%; min-height: 36px; border: 0; border-top: 1px solid var(--s-sep, var(--line)); background: none; color: var(--s-tint, var(--acc)); font: inherit; font-size: 15px; }
 .said-more:focus-visible, .said-ask:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); outline-offset: -2px; }
@@ -42,6 +41,7 @@
 .plugin-ids button:focus-visible, .version button:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); }
 .args-lead, .args-none { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
 .args-none { margin: 0; }
+.args-none.schema { margin-top: 4px; }
 .args { width: 100%; border-collapse: collapse; }
 .args th, .args td { padding: 4px 0; text-align: left; vertical-align: top; font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
 .args th { width: 34%; padding-right: 12px; font-weight: 400; color: var(--s-2nd, var(--dim)); }

@@ -34,10 +34,10 @@ export const describePage = async (stage: HTMLElement) => {
                     { class: "settings-pane" },
                     ...SHOWN.flatMap(([name, service, method, args], n) => [
                         h("h3", { class: "group-title" }, name),
-                        h("div", { class: "card padded" }, h("div", { class: "action-wrap" }, actionShown(n + 1, { service, method, sender: "alice", args_json: args, ...(args === null && said[n] === null ? { args_len: 96, args_sha256: "3fa9c0d14be27a6658e1f0aa93b5c7d2e4f60718293a4b5c6d7e8f9012c2d1ab", args: "00" } : {}) }, said[n]))),
+                        h("div", { class: "card padded" }, h("div", { class: "action-wrap" }, actionShown(n + 1, { service, method, sender: "alice", args_json: args, args_len: 96, args_sha256: "3fa9c0d14be27a6658e1f0aa93b5c7d2e4f60718293a4b5c6d7e8f9012c2d1ab", args: "00" }, said[n]))),
                     ]),
                     h("h3", { class: "group-title" }, "The plugin did not answer"),
-                    h("div", { class: "card padded" }, h("div", { class: "action-wrap" }, actionShown(SHOWN.length + 1, { service: "tokens", method: "credit", sender: "alice", args_json: SHOWN[0][3] }, "failed"))),
+                    h("div", { class: "card padded" }, h("div", { class: "action-wrap" }, actionShown(SHOWN.length + 1, { service: "tokens", method: "credit", sender: "alice", args_json: SHOWN[0][3], args_len: 96 }, "failed"))),
                 ),
             ),
         ),

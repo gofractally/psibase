@@ -5,7 +5,7 @@
 //   `stagedPage`:   a staged transaction (the system's StagedTx) that waits for the person's answer.
 // Home says only what it knows (who sent, who paid, the fuel, the time, the block, the account that got each
 // message). What an action MEANS is its service's to say, in a frame (src/review/describe.ts).
-import { type ActionRecord, type ActivityEntry, type ActivityKeeping, type ActivityRow, type Outcome, type Staged, data } from "@/data";
+import { type ActionRecord, type ActivityEntry, type ActivityKeeping, type ActivityRow, type Outcome, type Spend, type SpendAll, type Staged, data } from "@/data";
 
 import { actionShown, facts } from "./describe";
 import { h, put, why } from "./dom";
@@ -68,9 +68,10 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
     let everything: ActivityRow[];
     let keeping: ActivityKeeping;
     let waits: Staged[];
-    let limit: { budget: string };
+    let every: SpendAll;
+    let spends: Spend[];
     try {
-        [everything, keeping, waits, { limit }] = await Promise.all([data.activity(null, 100), data.activityKeeping(), data.staged(), data.spendAll()]);
+        [everything, keeping, waits, every, spends] = await Promise.all([data.activity(null, 100), data.activityKeeping(), data.staged(), data.spendAll(), data.spends()]);
         rows = app ? await data.activity(null, 100, app) : everything;
     } catch (error) {
         return put(list, h("p", { class: "said", role: "alert" }, why(error)));
@@ -99,17 +100,17 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
     };
     const draw = () => {
         const apps = [...new Set(everything.map((row) => row.app))];
-        const today = everything.filter((row) => dayOf(row.at_ms) === "Today" && row.used);
         const sum = (of: ActivityRow[]) => of.reduce((total, row) => total + Number(row.used ?? 0), 0);
-        const perApp = apps.map((name): [string, number] => [name, sum(today.filter((row) => row.app === name))]).filter(([, used]) => used > 0).sort((a, b) => b[1] - a[1]);
-        const most = perApp[0]?.[1] ?? 1;
+        // THE TOTALS are what each app has spent of its budget (the same count the limits use), not a sum over this
+        // list: clearing the list does not change them.
+        const perApp = spends.filter((spend) => Number(spend.spent) > 0).sort((a, b) => Number(b.spent) - Number(a.spent));
         const shown = rows.filter(
             (row) =>
                 (only === "all" || (only === "failed" ? row.outcome === "chain-refused" || row.outcome === "expired" : only === "refused" ? row.outcome === "refused-person" || row.outcome === "refused-local" : row.outcome === "pushed")) &&
                 (!typed.trim() || [row.app, row.via, row.tx_id ?? "", ...row.actions.map((a) => `${a.service}.${a.method}`)].some((text) => text.includes(typed.trim().toLowerCase()))),
         );
         const days = [...new Set(shown.map((row) => dayOf(row.at_ms)))];
-        const mine = waits.filter((one) => one.state === "waiting" && !one.responses.some((r) => r.account === "alice"));
+        const mine = waits.filter((one) => one.state === "open" && !one.accepted.includes("alice") && !one.rejected.includes("alice"));
         const chip = (label: string, on: boolean, press: () => void, mark?: Node) => h("button", { class: `filter${on ? " on" : ""}`, type: "button", "aria-pressed": String(on), onclick: press }, mark ?? false, label);
         const pick = async (name: string) => {
             app = name;
@@ -129,7 +130,7 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
                                   "button",
                                   { class: "item act-row", type: "button", onclick: () => go(`activity/staged/${one.id}`) },
                                   appTile(one.proposer, one.proposer),
-                                  h("div", {}, h("span", { class: "name" }, `@${one.proposer} proposes a transaction`), h("code", {}, one.actions.map((a) => `${a.service}.${a.method}`).join(", ")), h("small", {}, `${one.responses.filter((r) => r.accepted).length} of ${one.enough} needed have accepted. It waits for your answer.`)),
+                                  h("div", {}, h("span", { class: "name" }, `@${one.proposer} proposes a transaction`), h("code", {}, one.actions.map((a) => `${a.service}.${a.method}`).join(", ")), h("small", {}, `${one.accepted.length} of the ${one.needed.length} whose answer counts have accepted. It waits for yours.`)),
                                   h("span", { class: "dot", "aria-hidden": "true" }),
                                   icon("chevron", "icon go"),
                               ),
@@ -137,15 +138,23 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
                       ),
                   ]
                 : []),
-            everything.length > 0 &&
+            perApp.length > 0 &&
                 h(
                     "div",
                     { class: "gauge totals" },
-                    h("div", { class: "total" }, h("small", {}, "Fuel used today"), h("b", {}, `${sum(today).toFixed(4)} PSI`), h("small", {}, `${today.length} transactions · all apps together may use ${limit.budget} PSI a day`), h("button", { class: "link", type: "button", onclick: () => go("settings/limits") }, "Fuel limits")),
+                    h("div", { class: "total" }, h("small", {}, "Fuel used this period, all apps"), h("b", {}, `${every.spent} PSI`), h("small", {}, `of the ${every.limit.budget} PSI your apps may use together`), h("button", { class: "link", type: "button", onclick: () => go("settings/limits") }, "Fuel limits")),
                     h(
                         "div",
                         { class: "gauge-side" },
-                        ...perApp.map(([name, used]) => h("div", { class: "gauge-app" }, appTile(name, name, "small"), h("div", { class: "gauge-words" }, h("span", {}, `@${name}`), h("small", {}, `${used.toFixed(4)} PSI`), h("span", { class: "meter" }, h("i", { style: `width:${Math.round((100 * used) / most)}%` }))))),
+                        ...perApp.map((spend) => {
+                            const part = spend.limit && !spend.limit.ask && Number(spend.limit.budget) > 0 ? Math.min(1, Number(spend.spent) / Number(spend.limit.budget)) : null;
+                            return h(
+                                "div",
+                                { class: "gauge-app" },
+                                appTile(spend.app, spend.name, "small"),
+                                h("div", { class: "gauge-words" }, h("span", {}, `@${spend.app}`), h("small", {}, part === null ? `${spend.spent} PSI` : `${spend.spent} of ${spend.limit!.budget} PSI`), part !== null && h("span", { class: `meter${part >= 1 ? " reached" : ""}` }, h("i", { style: `width:${Math.round(part * 100)}%` }))),
+                            );
+                        }),
                     ),
                 ),
             everything.length > 0 &&
@@ -166,7 +175,7 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
                     ),
                 ),
             ...(everything.length === 0
-                ? [h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("activity")), h("p", {}, "Nothing signed on this device yet. Every transaction an app sends for you through Home is listed here, with what it used."))]
+                ? [h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("activity")), h("p", {}, perApp.length ? "Nothing is in the list: it was cleared, or everything in it is past its keeping. What each app has spent of its budget is as it was." : "Nothing signed on this device yet. Every transaction an app sends for you through Home is listed here, with what it used."))]
                 : shown.length === 0
                   ? [h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("search")), h("p", {}, "Nothing in the log matches."))]
                   : days.flatMap((day) => {
@@ -220,6 +229,10 @@ export const entryPage = async (stage: HTMLElement, id: string, go: Go) => {
     }
     if (!entry) return put(list, h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("empty")), h("p", {}, "This entry is not kept any more.")));
     const one = entry;
+    // (What the schema of now reads of the kept arguments: asked for when the entry is looked at, never stored with it.)
+    const readable = new Map<ActionRecord, string | null>();
+    await Promise.all([...one.actions, ...one.appended].map(async (a) => readable.set(a, a.args === null ? null : await data.readArgs(a.service, a.method, a.args).catch(() => null))));
+    const withArgs = (a: ActionRecord) => ({ ...a, args_json: readable.get(a) ?? null });
     const [how] = throughOf(one);
     const copied = h("span", { class: "copied", role: "status" });
     const copy = h("button", { class: "link", type: "button", "aria-label": "Copy the transaction id", onclick: () => void navigator.clipboard?.writeText(one.tx_id ?? "").then(() => (copied.textContent = "Copied")) }, icon("copy"), "Copy");
@@ -258,9 +271,9 @@ export const entryPage = async (stage: HTMLElement, id: string, go: Go) => {
         h(
             "div",
             { class: "card padded" },
-            ...one.actions.map((a, n) => h("div", { class: "action-wrap" }, actionShown(n + 1, a, saidOf(a), { stored: true }), versionLine(a))),
+            ...one.actions.map((a, n) => h("div", { class: "action-wrap" }, actionShown(n + 1, withArgs(a), saidOf(a), { stored: true }), versionLine(a))),
         ),
-        ...(one.appended.length ? [title("Added by Home"), h("div", { class: "card padded" }, ...one.appended.map((a, n) => h("div", { class: "action-wrap" }, actionShown(one.actions.length + n + 1, a, saidOf(a), { stored: true, added: true }), versionLine(a))))] : []),
+        ...(one.appended.length ? [title("Added by Home"), h("div", { class: "card padded" }, ...one.appended.map((a, n) => h("div", { class: "action-wrap" }, actionShown(one.actions.length + n + 1, withArgs(a), saidOf(a), { stored: true, added: true }), versionLine(a))))] : []),
         keptLine(keeping),
     );
     // (The review's way to show "Describe with the current version" pressed.)
@@ -303,8 +316,7 @@ export const stagedPage = async (stage: HTMLElement, id: number, go: Go) => {
         if (!one) return put(list, h("div", { class: "empty" }, h("span", { class: "empty-icon" }, icon("empty")), h("p", {}, "This proposal is no longer staged: it was executed, rejected, or removed by its proposer.")));
         const staged = one;
         const said = await Promise.all(staged.actions.map((a) => data.describe(a.service, a.method, a.args).catch(() => "failed" as const)));
-        const mine = staged.responses.find((r) => r.account === "alice");
-        const accepted = staged.responses.filter((r) => r.accepted).length;
+        const mine = staged.accepted.includes("alice") ? { accepted: true } : staged.rejected.includes("alice") ? { accepted: false } : undefined;
         const fault = h("p", { class: "said relay-error", role: "alert" });
         const answer = (how: "accept" | "reject") => void data.answerStaged(staged.id, how).then(draw, (error) => (fault.textContent = why(error)));
         const [glyph, words, tone]: [IconName, string, string] =
@@ -312,28 +324,26 @@ export const stagedPage = async (stage: HTMLElement, id: number, go: Go) => {
                 ? ["applied", "Executed", "ok"]
                 : staged.state === "rejected"
                   ? ["failed", "Rejected, and removed", "bad"]
-                  : staged.state === "removed"
-                    ? ["refused", "Removed by its proposer", "quiet"]
-                    : staged.state === "ready"
-                      ? ["waiting", "Enough have accepted. It waits to be executed", "quiet"]
-                      : mine
-                        ? ["waiting", `You ${mine.accepted ? "accepted" : "rejected"}. It waits for the others`, "quiet"]
-                        : ["waiting", "It waits for your answer", "warn"];
+                  : staged.enough
+                    ? ["waiting", "Enough have accepted. It waits to be executed", "quiet"]
+                    : mine
+                      ? ["waiting", `You ${mine.accepted ? "accepted" : "rejected"}. It waits for the others`, "quiet"]
+                      : ["waiting", "It waits for your answer", "warn"];
         put(
             list,
             h("header", { class: "settings-head entry-head" }, appTile(staged.proposer, staged.proposer, "big"), h("h2", {}, `@${staged.proposer} proposes a transaction`), h("p", {}, `Staged ${whole(staged.propose_date_ms)}, in block ${staged.propose_block.toLocaleString()}`), h("span", { class: `state pill ${tone}` }, icon(glyph), words)),
-            title(`Whose answer counts: ${accepted} of ${staged.enough} needed have accepted`),
+            title(`Whose acceptance can count: ${staged.accepted.length} of ${staged.needed.length} have accepted${staged.enough ? ", which is enough" : ", not enough yet"}`),
             h(
                 "div",
                 { class: "card" },
                 ...staged.needed.map((account) => {
-                    const response = staged.responses.find((r) => r.account === account);
+                    const response = staged.accepted.includes(account) ? { accepted: true } : staged.rejected.includes(account) ? { accepted: false } : undefined;
                     return h(
                         "div",
                         { class: "item" },
                         appTile(account, account),
                         h("div", {}, `@${account}`, account === "alice" ? " (you)" : "", account === staged.proposer && h("small", {}, "Proposed it: a proposal is also an acceptance")),
-                        response ? h("span", { class: `state ${response.accepted ? "ok" : "bad"}` }, icon(response.accepted ? "applied" : "failed"), response.accepted ? "Accepted" : "Rejected", response.at_ms ? ` · ${clock(response.at_ms)}` : "") : h("span", { class: "state quiet" }, icon("waiting"), "No answer yet"),
+                        response ? h("span", { class: `state ${response.accepted ? "ok" : "bad"}` }, icon(response.accepted ? "applied" : "failed"), response.accepted ? "Accepted" : "Rejected") : h("span", { class: "state quiet" }, icon("waiting"), "No answer yet"),
                     );
                 }),
             ),
@@ -351,12 +361,12 @@ export const stagedPage = async (stage: HTMLElement, id: number, go: Go) => {
                 ),
             ),
             title(staged.actions.length > 1 ? `${staged.actions.length} actions, frozen as proposed, in order` : "The action, frozen as proposed"),
-            h("div", { class: "card padded" }, ...staged.actions.map((a, n) => actionShown(n + 1, { ...a, args_json: a.args }, said[n]))),
+            h("div", { class: "card padded" }, ...staged.actions.map((a, n) => actionShown(n + 1, { service: a.service, method: a.method, sender: a.sender, args_json: a.args }, said[n]))),
             h("p", { class: "said" }, "What the services say is shown before your answer here, because you are approving what somebody else wrote."),
             fault,
-            staged.state === "waiting" && !mine && h("div", { class: "hold-row" }, hold("Hold to reject", "quiet", () => answer("reject")), hold("Hold to accept", "strong", () => answer("accept"))),
-            staged.state === "waiting" && !!mine && h("p", { class: "said" }, `You ${mine.accepted ? "accepted" : "rejected"} it. You can change your answer while it is staged.`),
-            staged.state === "waiting" && !!mine && h("div", { class: "hold-row" }, hold(mine.accepted ? "Hold to reject instead" : "Hold to accept instead", "quiet", () => answer(mine.accepted ? "reject" : "accept"))),
+            staged.state === "open" && !staged.enough && !mine && h("div", { class: "hold-row" }, hold("Hold to reject", "quiet", () => answer("reject")), hold("Hold to accept", "strong", () => answer("accept"))),
+            staged.state === "open" && !staged.enough && !!mine && h("p", { class: "said" }, `You ${mine.accepted ? "accepted" : "rejected"} it. You can change your answer while it is staged.`),
+            staged.state === "open" && !staged.enough && !!mine && h("div", { class: "hold-row" }, hold(mine.accepted ? "Hold to reject instead" : "Hold to accept instead", "quiet", () => answer(mine.accepted ? "reject" : "accept"))),
         );
     };
     await draw();

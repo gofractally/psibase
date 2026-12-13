@@ -202,6 +202,8 @@ export interface Data {
     activityKeeping(): Promise<ActivityKeeping>;
     setActivityKeeping(days: number, entries: number): Promise<void>;
     /** The setting "Show apps' descriptions before I approve" (off unless the person turns it on): on a sheet, each action's description then stands open. */
+    /** The kept arguments of an action (hex) as the service's schema of NOW reads them (pjson text); null: it gives no readable form. Read when the entry is looked at, never stored. */
+    readArgs(service: string, method: string, args: string): Promise<string | null>;
     describeFirst(): Promise<boolean>;
     setDescribeFirst(on: boolean): Promise<void>;
 
@@ -236,8 +238,6 @@ export type ActionRecord = {
     args: string | null;
     args_sha256: string;
     args_len: number;
-    /** Proposed: the arguments as the schema reads them (pjson text), where it gives them and they are kept. */
-    args_json: string | null;
     /**
      * Whose plugin describes it, as it was loaded when this was signed. `plugin_plain`: the content id of the wasm the
      * supervisor compiled (always there). `plugin`: Files' handle of the stored bytes; null: the site is not in Files.
@@ -286,8 +286,8 @@ export type ActivityKeeping = { days: number; entries: number; held: number; /**
  * propose_date, proposer, action_list, auto_exec) and its rows of ResponseTable (account, accepted). StagedTx keeps
  * no time for a response (the time is the history event `updated`'s), no list of whose answer is needed and no
  * count of how many (each sender's auth service decides, when asked), and no expiry; a transaction that was
- * executed, rejected or removed is deleted, and only its events say what became of it. So `needed`, `enough` and
- * `state` are ASSUMED here: something must work them out from the senders' auth services and the events.
+ * executed, rejected or removed is deleted, and only its events say what became of it. `needed`, `accepted`,
+ * `rejected`, `enough` and `state` are what its query is to answer besides, under these names.
  */
 export type Staged = {
     id: number;
@@ -297,10 +297,11 @@ export type Staged = {
     proposer: string;
     auto_exec: boolean;
     actions: { sender: string; service: string; method: string; args: string | null }[];
-    responses: { account: string; accepted: boolean; at_ms: number | null }[];
-    /** Assumed: the accounts whose answer counts, and how many acceptances are enough. */
+    /** As StagedTx's query is to give them: the accounts whose acceptance can count; who accepted; who rejected; whether the acceptances are enough; and what became of it. */
     needed: string[];
-    enough: number;
-    /** Assumed, from the events: "waiting", "ready" (enough accepted; not executed by itself), "executed", "rejected", "removed" (by its proposer). */
-    state: "waiting" | "ready" | "executed" | "rejected" | "removed";
+    accepted: string[];
+    rejected: string[];
+    enough: boolean;
+    /** ("expired" is in the query's names; nothing expires yet, and no screen draws it.) */
+    state: "open" | "executed" | "rejected" | "expired";
 };

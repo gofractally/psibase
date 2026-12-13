@@ -4,7 +4,8 @@
 //
 // TWO WALLS, as the supervisor's rules set them:
 //   A. the plugin's string goes through an ALLOW-LIST and then into a frame that can do nothing: `sandbox` with
-//      nothing allowed, a content policy first in its head, no pointer events. Plugins bring no CSS: they use five
+//      only the page's origin allowed (so that its height can be read; no scripts), a content policy first in its
+//      head, no pointer events. Plugins bring no CSS: they use five
 //      classes (amount, account, memo, warn, table) that the frame's own sheet, Home's, defines;
 //   B. what Home itself says (the account that got the message, service.method, sender, fuel) stands OUTSIDE and
 //      ABOVE the frame in Home's type; the frame is titled "@service describes this action:"; no button is ever in
@@ -22,16 +23,16 @@ const escape = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;",
 /**
  * A STAND-IN for the allow-list, for the mock only: the real one is to be an established sanitiser, not this.
  * Keeps text, the tags above and the five classes; everything else is DROPPED with all it holds (not escaped):
- * links, pictures, forms, buttons, scripts, style sheets and every `style` attribute. Says which elements it dropped
- * (a `style` attribute is dropped without a word: a plugin written for another frame is not thereby hostile).
+ * links, pictures, forms, buttons, scripts, style sheets and every `style` attribute. Counts the elements it dropped
+ * (an attribute is dropped without a word).
  */
-export const allowList = (html: string): { html: string; dropped: string[] } => {
-    const dropped = new Set<string>();
+export const allowList = (html: string): { html: string; dropped: number } => {
+    let dropped = 0;
     const walk = (node: Node): string => {
         if (node.nodeType === Node.TEXT_NODE) return escape(node.textContent ?? "");
         if (!(node instanceof Element)) return "";
         const tag = node.tagName.toLowerCase();
-        if (!TAGS.has(tag)) return (dropped.add(tag), "");
+        if (!TAGS.has(tag)) return ((dropped += 1), "");
         const classes = [...node.classList].filter((name) => CLASSES.has(name));
         const inside = [...node.childNodes].map(walk).join("");
         return tag === "br" ? "<br>" : `<${tag}${classes.length ? ` class="${classes.join(" ")}"` : ""}>${inside}</${tag}>`;
@@ -39,7 +40,7 @@ export const allowList = (html: string): { html: string; dropped: string[] } => 
     // (A parsed document that is never shown: nothing in it runs or loads.)
     const parsed = new DOMParser().parseFromString(`<!doctype html><body>${html.slice(0, 8192)}`, "text/html");
     const out = [...parsed.head.childNodes, ...parsed.body.childNodes].map(walk).join("");
-    return { html: out, dropped: [...dropped] };
+    return { html: out, dropped };
 };
 
 /** THE FRAME'S OWN SHEET: the look of every description. The scheme comes as a class on the root. */
@@ -64,6 +65,7 @@ code{font:13px/18px ui-monospace,SFMono-Regular,Menlo,monospace}
 .table tr:first-child td,.table tr:first-child th{border-top:0}
 .table td:first-child{width:36%;padding-right:12px;color:var(--dim)}
 `;
+/** The cap: about twelve lines. */
 const CUT = 240;
 
 const frameOf = (clean: string): string =>
@@ -77,7 +79,13 @@ export const argsTable = (action: { args_json?: string | null; args_len?: number
     } catch {
         read = null;
     }
-    if (read) return h("table", { class: "args" }, ...Object.entries(read).map(([name, value]) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, typeof value === "string" ? value : JSON.stringify(value)))));
+    if (read)
+        return h(
+            "div",
+            {},
+            h("table", { class: "args" }, ...Object.entries(read).map(([name, value]) => h("tr", {}, h("th", { scope: "row" }, name), h("td", {}, typeof value === "string" ? value : JSON.stringify(value))))),
+            action.args_len !== undefined && h("p", { class: "args-none schema" }, "Shown with the current schema."),
+        );
     if (action.args_len === undefined) return h("p", { class: "args-none" }, "The schema gives no readable arguments for it.");
     const size = action.args_len >= 1024 ? `${(action.args_len / 1024).toFixed(1)} KiB` : `${action.args_len} bytes`;
     const print = action.args_sha256 ? `fingerprint ${action.args_sha256.slice(0, 8)}…${action.args_sha256.slice(-8)}` : "";
@@ -124,32 +132,27 @@ export const describedBox = (action: Shown, said: Described | null | "failed" | 
         );
     }
     const { html, dropped } = allowList(said.html);
-    const doc = frameOf(html);
     const scheme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-    const frame = h("iframe", { class: "said-frame", sandbox: "", style: `color-scheme:${scheme}`, srcdoc: doc, tabindex: "-1", scrolling: "no", title: `@${by} describes this action` });
+    // ONE FRAME. It is given the page's origin and nothing else (no scripts, no forms, no way out), only so that Home
+    // can read how tall its words are.
+    const frame = h("iframe", { class: "said-frame", sandbox: "allow-same-origin", style: `color-scheme:${scheme};height:0`, srcdoc: frameOf(html), tabindex: "-1", scrolling: "no", title: `@${by} describes this action` });
     const more = h("button", { class: "said-more", type: "button", hidden: true }, "Show all");
-    const hold = h("div", { class: "said-hold" }, frame);
     const box = h(
         "div",
         { class: `said-by${current ? " current" : ""}` },
         current && h("p", { class: "said-note" }, "Described by the current version — not the one that was loaded when you signed."),
         head(stored ? `@${by} described this action, as kept from when it was signed:` : `@${by} describes this action:`),
-        hold,
+        h("div", { class: "said-hold" }, frame),
         more,
-        dropped.length > 0 && h("p", { class: "said-dropped" }, `Home dropped what it does not allow in a description: ${dropped.join(", ")}.`),
+        dropped > 0 && h("p", { class: "said-dropped" }, `@${by}'s description contained ${dropped} ${dropped === 1 ? "thing" : "things"} Home does not show.`),
     );
-    // HOW TALL IT IS. The frame that is shown can be asked nothing. A second copy, never seen and removed at once, is
-    // given the page's origin (and still no scripts) only so that its height can be read. FOR THE SUPERVISOR'S
-    // BUILDER TO DECIDE: this, or a fixed height for every description.
-    const ruler = h("iframe", { class: "said-ruler", sandbox: "allow-same-origin", style: `color-scheme:${scheme}`, srcdoc: doc, tabindex: "-1", "aria-hidden": "true" });
-    ruler.addEventListener("load", () => {
-        const inside = ruler.contentDocument;
-        const tall = inside?.documentElement.scrollHeight ?? CUT;
-        ruler.remove();
+    frame.addEventListener("load", () => {
+        const tall = frame.contentDocument?.documentElement.scrollHeight ?? CUT;
         frame.style.height = `${Math.min(tall, CUT)}px`;
         if (tall <= CUT) return;
         box.classList.add("cut");
         more.hidden = false;
+        // (Home's own press, outside the frame: it raises the cap for this one.)
         more.onclick = () => {
             const open = box.classList.toggle("open");
             box.classList.toggle("cut", !open);
@@ -157,7 +160,6 @@ export const describedBox = (action: Shown, said: Described | null | "failed" | 
             more.textContent = open ? "Show less" : "Show all";
         };
     });
-    hold.append(ruler);
     return box;
 };
 
