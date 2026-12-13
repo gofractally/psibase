@@ -54,8 +54,9 @@
 // that verifies the assertion hands the box to the vault. The secret is
 // never seen here: the box is opened by the node. What the vault answers is
 // told to the page with the session; a vault that refuses does not undo the
-// sign-in. Enrolment by the one-time password never asks the vault, and a
-// chain account's session cannot. The routes under /vault are at the end.
+// sign-in. An enrolment does the same where the new passkey gave the page
+// its secret when it was made (one touch instead of two); a chain account's
+// session cannot. The routes under /vault are at the end.
 
 using namespace psibase;
 
@@ -800,7 +801,17 @@ namespace LocalService::AdminLogin
          UserEntity                   user;
          std::vector<CredentialParam> pubKeyCredParams;
          std::uint32_t                timeout = 0;
-         PSIO_REFLECT(EnrollBeginReply, challenge, rpId, rpName, user, pubKeyCredParams, timeout)
+         // As a sign-in's: a passkey that gives its secret when it is made
+         // unlocks the vault with the enrolment, in one touch
+         std::optional<VaultChallenge> vault;
+         PSIO_REFLECT(EnrollBeginReply,
+                      challenge,
+                      rpId,
+                      rpName,
+                      user,
+                      pubKeyCredParams,
+                      timeout,
+                      vault)
       };
 
       struct EnrollFinishRequest
@@ -811,13 +822,17 @@ namespace LocalService::AdminLogin
          std::string  authenticatorData;
          std::string  publicKey;
          std::int32_t algorithm = 0;
+         // The new passkey's unlock secret in a box to the key of the
+         // challenge's `vault`, if the passkey gave its secret at its making
+         std::optional<std::string> box;
          PSIO_REFLECT(EnrollFinishRequest,
                       challenge,
                       credentialId,
                       clientDataJSON,
                       authenticatorData,
                       publicKey,
-                      algorithm)
+                      algorithm,
+                      box)
       };
 
       struct BeginReply
@@ -935,15 +950,21 @@ namespace LocalService::AdminLogin
             }
             return fail(HttpStatus::forbidden, "Wrong password");
          }
+         auto                          vault = vaultChallenge();
+         std::optional<VaultChallenge> shown;
+         if (vault)
+            shown = vault->json();
          return json(HttpStatus::ok,
                      EnrollBeginReply{
-                         .challenge = issueChallenge(AdminChallengeRow::enroll, enrollChallengeUs),
+                         .challenge = issueChallenge(AdminChallengeRow::enroll, enrollChallengeUs,
+                                                     vault ? vault->nonce : std::vector<char>{}),
                          .rpId      = req.host,
                          .rpName    = rootHost + " node admin",
                          .user      = UserEntity{toBase64Url(adminName), std::string{adminName}},
                          .pubKeyCredParams = std::vector<CredentialParam>{
                              CredentialParam{"public-key", es256}},
-                         .timeout          = 300000});
+                         .timeout          = 300000,
+                         .vault            = std::move(shown)});
       }
 
       HttpReply enrollFinish(const HttpRequest& req)
@@ -952,10 +973,18 @@ namespace LocalService::AdminLogin
          EnrollFinishRequest body;
          if (req.body.size() > maxFinishBody || !parse(req.body, body))
             return bad("Not an enrolment");
-         if (!takeChallenge(body.challenge, AdminChallengeRow::enroll))
+         auto challenge = takeChallenge(body.challenge, AdminChallengeRow::enroll);
+         if (!challenge)
             return bad("The challenge was not issued for enrolment, was used, or has expired");
          if (body.algorithm != es256)
             return bad("Only ES256 passkeys are accepted");
+         std::optional<std::string> box;
+         if (body.box)
+         {
+            box = decode(*body.box, maxBox);
+            if (!box)
+               return bad("A field is not base64url or is too long");
+         }
          auto credentialId = decode(body.credentialId, maxCredentialId);
          auto clientData   = decode(body.clientDataJSON, maxClientData);
          auto authData     = decode(body.authenticatorData, maxAuthData);
@@ -999,6 +1028,21 @@ namespace LocalService::AdminLogin
          retire(retired);
          if (!stored)
             return bad("A passkey is already enrolled");
+         // The passkey that was just enrolled, by the one-time password,
+         // presents its unlock secret with the enrolment where it gave the
+         // page one at its making: the vault is handed it as at a sign-in
+         // (one touch instead of two). Without a box the vault is not
+         // asked, and the page signs in with the passkey next.
+         if (box && !challenge->vaultNonce.empty())
+         {
+            auto request = touched("unlock", passkey.credentialId, challenge->vaultNonce,
+                                   bytesFrom(*box));
+            request.name = std::string{adminName};
+            auto answer  = vaultCall(request);
+            return json(HttpStatus::ok,
+                        PasskeySignedInReply{.vault = answer.error ? *answer.error : answer.text},
+                        {sessionCookie(cookie, sessionSeconds)});
+         }
          return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
       }
 
