@@ -31,3 +31,5 @@ export { type DockScheme, type DockWindow, dockOrigin, ownsTab, takeDockPreferen
 export { type Appearance, type PreferencesListener, type Scheme, type UserPreferences, DEFAULT_PREFERENCES, keepPreferences, lacksPreferences, learnPreferences, preferences } from "./preferences";
 // An app's settings for a user: a sealed file in the user's own files (DOCK-APPS.md, "An app's settings").
 export { type Settings, type SettingsCache, type SettingsFile, type SettingsOptions, type SettingsSeal, APPS_FOLDER, openSettings, settingsPath } from "./settings";
+// Content ids: the id of bytes or of a stream, as the chain's Files and the IPFS tools compute it (also `@psibase/common-lib/cid`).
+export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";
