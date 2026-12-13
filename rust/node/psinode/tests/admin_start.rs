@@ -83,7 +83,11 @@ fn start(
     command
         .current_dir(dir)
         .arg(db)
-        .args(["--host", "psibase.localhost"]);
+        .args(["--host", "psibase.localhost"])
+        .arg("--tls-cert")
+        .arg(fixture("cert.pem"))
+        .arg("--tls-key")
+        .arg(fixture("key.pem"));
     for l in listen {
         command.args(["-l", l]);
     }
@@ -203,12 +207,34 @@ fn over_socket(path: &Path, target: &str) -> (u16, String) {
     get(stream, target)
 }
 
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../psinode-http/tests/data/tls")
+        .join(name)
+}
+
+/// Over the node's TCP listener, which is HTTPS (nothing is served over
+/// plain HTTP on a port).
 fn over_tcp(addr: &str, target: &str) -> (u16, String) {
-    let stream = std::net::TcpStream::connect(addr).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
+    use psinode_http::tls::rustls;
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_file_iter(fixture("ca.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(ADMIN_HOST).unwrap();
+    let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), name).unwrap();
+    let sock = std::net::TcpStream::connect(addr).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
-    get(stream, target)
+    get(rustls::StreamOwned::new(conn, sock), target)
 }
 
 /// `Tcp(127.0.0.1:1234)` of the log: the address.
@@ -230,7 +256,7 @@ fn the_admin_rules_of_x_admin_decide_how_the_node_starts() {
         return;
     };
     let dir = std::fs::canonicalize(dir.path()).unwrap();
-    let tcp = "127.0.0.1:0";
+    let tcp = "https://127.0.0.1:0";
 
     // A node that listens only on a UNIX socket needs neither a passkey
     // nor a password, and the socket is its administrator. It also says
