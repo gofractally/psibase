@@ -92,6 +92,8 @@ members = [
     "Relay/client-plugin",
     "Relay/client-plugin/api",
     "Hosts",
+    "../local/XFiles/wire",
+    "../local/XFiles/service",
     "Hosts/service",
     "Hosts/query-service",
     "Registry",

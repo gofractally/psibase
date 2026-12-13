@@ -1,0 +1,33 @@
+[package]
+name = "x-files"
+description = "A host's store of people's files: opaque blocks by content id, an account's signed root, what it uses"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[package.metadata.psibase]
+package-name = "XFiles"
+scope = "local"
+server = "x-files"
+flags = ["isPrivileged"]
+
+[package.metadata.psibase.dependencies]
+XHttp = "*"
+XAdmin = "*"
+XDb = "*"
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+xfiles-wire = { path = "../wire", version = "0.29.0" }
+hosts = { path = "../../../user/Hosts/service", version = "0.29.0" }
+key-roots = { path = "../../../user/KeyRoots/service", version = "0.29.0" }
+psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
+psibase-user-workspace-hack.workspace = true

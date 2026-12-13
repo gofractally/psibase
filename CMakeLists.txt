@@ -1011,6 +1011,15 @@ cargo_psibase_package(
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
+# The node-local service a host's node keeps people's sealed files with.
+# Not one of a node's default services: a node's owner who registers as a
+# host installs it (`psibase install --local XFiles`).
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/XFiles.psi
+    PATH packages/local/XFiles/service
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Evaluations.psi
     PATH packages/user/Evaluations

@@ -6734,6 +6734,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-files"
+version = "0.29.0"
+dependencies = [
+ "async-graphql",
+ "hosts",
+ "key-roots",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_app_keys",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+ "xfiles-wire",
+]
+
+[[package]]
+name = "xfiles-wire"
+version = "0.29.0"
+dependencies = [
+ "k256",
+ "psibase_app_keys",
+ "psibase_names",
+ "psio",
+ "sha2",
+]
+
+[[package]]
 name = "xxhash-rust"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
