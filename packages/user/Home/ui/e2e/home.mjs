@@ -257,7 +257,8 @@ await step(p, `a second app (${SHOP}, the test's asking app) is put on the chain
     } catch {
         // (It exists: this chain was used before.)
     }
-    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: SHOP } }]));
+    // (100 of the network's token that wait for it, released by the producer from what genesis holds; its fuel is the transfer below.)
+    P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: SHOP, amount: { value: 1000000 } } }]));
     const token = Number(fs.readFileSync(path.join(process.env.CHAIN_DIR, "psi-token"), "utf8").trim() || 1);
     const own = { trustee: "prod", beneficiary: "prod", kind: 0, tag: "" };
     P(["push", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "transfer", data: { token_id: token, from: own, to: { trustee: "vserver", beneficiary: SHOP, kind: 31, tag: "" }, amount: { value: 50000000 }, memo: "fuel from the treasury", data: "", flags: 0, terms: 0 } }]));

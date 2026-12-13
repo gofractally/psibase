@@ -1313,7 +1313,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // (It exists: this chain was used before.)
             }
             try {
-                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: app } }]));
+                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: app, amount: { value: 1000000 } } }]));
             } catch (e) {
                 throw new Error(`${app} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
             }

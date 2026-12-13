@@ -50,7 +50,6 @@ bash "$ROOT/tools/page-load/boot-chain.sh" "$NODE" "$PORT" "$CHAIN" > /dev/null
 push() { "$PSIBASE" push - "${API[@]}" > /dev/null; }
 "$PSIBASE" install --package-source "$NODE/share/psibase/packages" --local -y XIndex XEvents "${API[@]}" > /dev/null
 "$PSIBASE" install --package-source "$NODE/share/psibase/packages" -y Tokens "${API[@]}" > /dev/null
-echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | push
 
 # Each app's modules onto its own site. Billing is on: an app's account
 # needs fuel to store its files (what the billing service, `vserver`,
@@ -72,7 +71,10 @@ for who in alice bob; do
     export CLPSI_HOME="$HOMES-$who" CLPSI_PASSPHRASE="$PASSPHRASE"
     "$CLPSI" "${API[@]}" key generate "$who" > "$CHAIN/$who.pub"
     "$PSIBASE" create -k "$CHAIN/$who.pub" "$who" "${API[@]}" > /dev/null
-    echo "[{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"welcome\",\"data\":{\"account\":\"$who\"}}]" | push
+    # (Fuel from the treasury, and 100 PSI a producer releases from what
+    # genesis holds: they wait for the account, as a payment to an account
+    # that has not accepted PSI does.)
+    echo "[{\"sender\":\"prod\",\"service\":\"tokens\",\"method\":\"transfer\",\"data\":{\"token_id\":1,\"from\":{\"trustee\":\"prod\",\"beneficiary\":\"prod\",\"kind\":0,\"tag\":\"\"},\"to\":{\"trustee\":\"vserver\",\"beneficiary\":\"$who\",\"kind\":31,\"tag\":\"\"},\"amount\":{\"value\":1000000},\"memo\":\"fuel\",\"data\":\"\",\"flags\":0,\"terms\":0}},{\"sender\":\"prod\",\"service\":\"genesis\",\"method\":\"release\",\"data\":{\"to\":\"$who\",\"amount\":{\"value\":1000000}}}]" | push
     "$CLPSI" "${API[@]}" login "$who" > /dev/null
     echo "  $who: fuel, and 100 PSI waiting from genesis; key in the vault $CLPSI_HOME (passphrase: $PASSPHRASE)"
 done
