@@ -1,0 +1,392 @@
+//! `hosts+1`: what the pages of Hosts read. ONE GraphQL schema, SERVED AS
+//! pql AND NOTHING ELSE (`POST /pql`, `GET /pql-schema`); anything else is
+//! a file of the app's own site, kept in Files (the folder `site`).
+//!
+//! Everything a host wrote (name, line, points, text, countries) is given
+//! out as text, as the host's own statement. Whether a domain is truly a
+//! host's is NOT said here: the chain knows only the claim; a page asks
+//! the node at the domain (`x-files`: `/whoami`, `/challenge`).
+#![allow(non_snake_case)]
+
+/// The most hosts one request is given.
+pub const MAX_PAGE: usize = 48;
+/// The most rows one request reads to order and filter a page.
+pub const MAX_SCAN: usize = 400;
+/// The most reviews one request is given.
+pub const MAX_REVIEWS: usize = 20;
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[psibase::service(name = "hosts+1")]
+mod service {
+    use crate::{hex, MAX_PAGE, MAX_REVIEWS, MAX_SCAN};
+    use hosts::admission::{self, Outcome};
+    use hosts::tables::*;
+    use hosts::{asking as state, average_says, offers, votes_of};
+    use psibase::services::http_server;
+    use psibase::services::producers::Wrapper as Producers;
+    use psibase::services::transact::Wrapper as Transact;
+    use psibase::*;
+
+    const HOSTS: AccountNumber = hosts::Wrapper::SERVICE;
+
+    #[derive(psio::GraphqlObject, Clone, Default)]
+    struct RatingSummary {
+        reviews: u64,
+        /// The average in tenths of a star; 0 for none.
+        tenths: u32,
+        /// "4.6"; "" for none.
+        average: String,
+        /// How many reviews gave 5, 4, 3, 2 and 1 stars, in that order.
+        bars: Vec<u32>,
+    }
+
+    #[derive(psio::GraphqlObject, Clone)]
+    struct ReviewNode {
+        account: String,
+        /// The account's own name for itself (Profile), or "".
+        name: String,
+        stars: u32,
+        time: u32,
+        text: String,
+    }
+
+    #[derive(psio::GraphqlObject, Default)]
+    struct ReviewPage {
+        /// Newest first.
+        reviews: Vec<ReviewNode>,
+        has_next_page: bool,
+        end_cursor: String,
+    }
+
+    /// A host asking to produce, as it stands at the head block.
+    #[derive(psio::GraphqlObject, Clone)]
+    struct Asking {
+        host: String,
+        asked: u32,
+        /// Seconds: when the voting closes.
+        closes: u32,
+        /// "asked" or "accepted".
+        state: String,
+        /// The votes of accounts that are producers now.
+        yes: u32,
+        no: u32,
+        producers: u32,
+        /// The fewest votes that decide (proposed rule; see DESIGN.md).
+        quorum: u32,
+        /// "open", "admitted" or "refused": what the count says now.
+        outcome: String,
+        /// How the asker voted, if it is a producer and did: "yes", "no"; else "".
+        my_vote: String,
+    }
+
+    /// A host as a card and as its page show it.
+    #[derive(psio::GraphqlObject, Clone)]
+    struct HostNode {
+        account: String,
+        /// The listing's name; where it has none, the account's Profile name; else "".
+        name: String,
+        pitch: String,
+        props: Vec<String>,
+        about: String,
+        /// "files", "mailbox", "relay".
+        services: Vec<String>,
+        /// As the host says: ISO 3166-1 alpha-2. Not checked by anybody.
+        countries: Vec<String>,
+        /// The domains the account CLAIMS.
+        domains: Vec<String>,
+        addresses: Vec<String>,
+        /// Decimal digits: amounts of the network token's smallest unit.
+        cpu_price: String,
+        net_price: String,
+        /// Per gigabyte stored for thirty days.
+        storage_price: String,
+        credit_limit: String,
+        /// Hex of the 33-byte key its nodes sign with; "" for none.
+        host_key: String,
+        since: u32,
+        rating: RatingSummary,
+        /// Accounts whose first host it is, and accounts that list it.
+        primary: u32,
+        listed: u32,
+        /// Whether it is in the consensus set now.
+        producer: bool,
+        asking: Option<Asking>,
+    }
+
+    #[derive(psio::GraphqlObject, Default)]
+    struct HostPage {
+        hosts: Vec<HostNode>,
+        has_next_page: bool,
+        /// How many hosts matched, of those read (at most `MAX_SCAN`).
+        matched: u32,
+    }
+
+    /// Two different counts: an account that registered is not thereby a
+    /// producer, and neither number says how many independent operators
+    /// there are.
+    #[derive(psio::GraphqlObject)]
+    struct Totals {
+        hosts: u32,
+        producers: u32,
+        /// Registered hosts that are producers.
+        both: u32,
+    }
+
+    struct Query {
+        user: Option<AccountNumber>,
+    }
+
+    type Answer<T> = Result<T, String>;
+
+    fn account(text: &str) -> Answer<AccountNumber> {
+        AccountNumber::from_exact(text).map_err(|_| "that is not an account".to_string())
+    }
+
+    fn now() -> u32 {
+        let action = psio::to_pssz(&Transact::pack_from(get_service()).currentBlock());
+        let header = get_result_bytes(call_or_abort(&action, 0));
+        use psibase::BlockHeaderPsszAccessors;
+        let time = psio::PsszView::<BlockHeader>::trusted(&header).time();
+        (i64::from_le_bytes(time.bytes()[..8].try_into().unwrap()) / 1_000_000) as u32
+    }
+
+    fn display_name(account: AccountNumber) -> String {
+        profiles::Wrapper::call().getProfile(account).map(|profile| profile.display_name.chars().filter(|c| !c.is_control()).take(60).collect()).unwrap_or_default()
+    }
+
+    fn rating(host: AccountNumber) -> RatingSummary {
+        let bars = RatingTable::with_service(HOSTS).get_index_pk().get(&host).map(|row| row.bars()).unwrap_or_default();
+        RatingSummary { reviews: bars.reviews(), tenths: bars.tenths(), average: average_says(bars.tenths()), bars: bars.0.into_iter().rev().collect() }
+    }
+
+    fn review_node(row: Review) -> ReviewNode {
+        ReviewNode { account: row.account.to_string(), name: display_name(row.account), stars: row.stars as u32, time: row.time, text: row.text }
+    }
+
+    fn domains(host: AccountNumber) -> Vec<String> {
+        DomainTable::with_service(HOSTS).get_index_pk().range((host, String::new())..).take_while(|d| d.host == host).map(|d| d.domain).collect()
+    }
+
+    fn asking(host: AccountNumber, set: &[AccountNumber], user: Option<AccountNumber>, time: u32) -> Option<Asking> {
+        let row = CandidacyTable::with_service(HOSTS).get_index_pk().get(&host)?;
+        let (yes, no) = votes_of(HOSTS, host, set);
+        let closes = row.asked.saturating_add(admission::VOTING_SECONDS);
+        let outcome = match admission::tally(set.len() as u32, yes, no, time >= closes) {
+            Outcome::Open => "open",
+            Outcome::Admitted => "admitted",
+            Outcome::Refused => "refused",
+        };
+        let my_vote = user
+            .filter(|u| set.contains(u))
+            .and_then(|u| VoteTable::with_service(HOSTS).get_index_pk().get(&(host, u)))
+            .map_or("", |vote| if vote.admit { "yes" } else { "no" });
+        Some(Asking {
+            host: host.to_string(),
+            asked: row.asked,
+            closes,
+            state: if row.state == state::ACCEPTED { "accepted" } else { "asked" }.to_string(),
+            yes,
+            no,
+            producers: set.len() as u32,
+            quorum: admission::quorum(set.len() as u32),
+            outcome: outcome.to_string(),
+            my_vote: my_vote.to_string(),
+        })
+    }
+
+    fn node(row: Host, set: &[AccountNumber], user: Option<AccountNumber>, time: u32, with_name: bool) -> HostNode {
+        let chosen = ChosenTable::with_service(HOSTS).get_index_pk().get(&row.account).unwrap_or_default();
+        HostNode {
+            account: row.account.to_string(),
+            name: if row.name.is_empty() && with_name { display_name(row.account) } else { row.name },
+            pitch: row.pitch,
+            props: row.props,
+            about: row.about,
+            services: offers::NAMES.iter().filter(|(bit, _)| row.services & bit != 0).map(|(_, name)| name.to_string()).collect(),
+            countries: row.countries,
+            domains: domains(row.account),
+            addresses: row.addresses,
+            cpu_price: row.cpu_price.to_string(),
+            net_price: row.net_price.to_string(),
+            storage_price: row.storage_price.to_string(),
+            credit_limit: row.credit_limit.to_string(),
+            host_key: hex(&row.host_key),
+            since: row.since,
+            rating: rating(row.account),
+            primary: chosen.primary,
+            listed: chosen.listed,
+            producer: set.contains(&row.account),
+            asking: asking(row.account, set, user, time),
+        }
+    }
+
+    #[psio::graphql_object]
+    impl Query {
+        /// One host. None: the account is not a registered host.
+        fn host(&self, account: String) -> Option<HostNode> {
+            let row = HostTable::with_service(HOSTS).get_index_pk().get(&AccountNumber::from_exact(&account).ok()?)?;
+            Some(node(row, &Producers::call().getProducers(), self.user, now(), true))
+        }
+
+        /// The hosts. `sort`: "primary" (accounts whose first host it is;
+        /// the default), "listed", "rating", "storage" (cheapest storage
+        /// first), "newest", "name". `country`: only hosts that list it.
+        /// `service`: only hosts that offer it ("files", "mailbox",
+        /// "relay"). `first`: at most 48; `skip`: how many to pass over.
+        /// At most 400 hosts are read; `matched` says how many matched.
+        fn hosts(&self, sort: Option<String>, country: Option<String>, service: Option<String>, first: Option<u32>, skip: Option<u32>) -> Answer<HostPage> {
+            let bit = match service.as_deref().filter(|s| !s.is_empty()) {
+                None => 0,
+                Some(name) => offers::NAMES.iter().find(|(_, n)| *n == name).map(|(bit, _)| *bit).ok_or_else(|| "not a service a host offers".to_string())?,
+            };
+            let country = country.filter(|c| !c.is_empty());
+            let set = Producers::call().getProducers();
+            let time = now();
+            let mut all: Vec<HostNode> = HostTable::with_service(HOSTS)
+                .get_index_pk()
+                .iter()
+                .take(MAX_SCAN)
+                .filter(|row| (bit == 0 || row.services & bit != 0) && country.as_ref().map_or(true, |c| row.countries.contains(c)))
+                .map(|row| node(row, &set, self.user, time, false))
+                .collect();
+            let price = |n: &HostNode| n.storage_price.parse::<u64>().unwrap_or(u64::MAX);
+            match sort.as_deref().unwrap_or("primary") {
+                "" | "primary" => all.sort_by(|a, b| b.primary.cmp(&a.primary).then(b.listed.cmp(&a.listed)).then(a.account.cmp(&b.account))),
+                "listed" => all.sort_by(|a, b| b.listed.cmp(&a.listed).then(b.primary.cmp(&a.primary)).then(a.account.cmp(&b.account))),
+                "rating" => all.sort_by(|a, b| b.rating.tenths.cmp(&a.rating.tenths).then(b.rating.reviews.cmp(&a.rating.reviews)).then(a.account.cmp(&b.account))),
+                "storage" => all.sort_by(|a, b| price(a).cmp(&price(b)).then(a.account.cmp(&b.account))),
+                "newest" => all.sort_by(|a, b| b.since.cmp(&a.since).then(a.account.cmp(&b.account))),
+                "name" => all.sort_by(|a, b| a.account.cmp(&b.account)),
+                _ => return Err("not an order of this list".to_string()),
+            }
+            let matched = all.len() as u32;
+            let skip = skip.unwrap_or(0) as usize;
+            let first = (first.unwrap_or(MAX_PAGE as u32) as usize).clamp(1, MAX_PAGE);
+            let mut hosts: Vec<HostNode> = all.into_iter().skip(skip).take(first).collect();
+            for host in &mut hosts {
+                if host.name.is_empty() {
+                    host.name = AccountNumber::from_exact(&host.account).map(display_name).unwrap_or_default();
+                }
+            }
+            Ok(HostPage { has_next_page: skip + hosts.len() < matched as usize, hosts, matched })
+        }
+
+        /// The countries any host lists, in order of the alphabet.
+        fn countries(&self) -> Vec<String> {
+            let mut all: Vec<String> = HostTable::with_service(HOSTS).get_index_pk().iter().take(MAX_SCAN).flat_map(|row| row.countries).collect();
+            all.sort();
+            all.dedup();
+            all
+        }
+
+        /// Whether `host` has registered `domain`. A CLAIM: believed only
+        /// when the node at the domain names the same account.
+        fn claims(&self, host: String, domain: String) -> Answer<bool> {
+            Ok(DomainTable::with_service(HOSTS).get_index_pk().get(&(account(&host)?, domain)).is_some())
+        }
+
+        /// Every account that claims a domain, at most 20.
+        fn claimants(&self, domain: String) -> Vec<String> {
+            DomainTable::with_service(HOSTS)
+                .get_index_by_domain()
+                .range((domain.clone(), AccountNumber::new(0))..)
+                .take_while(|d: &Domain| d.domain == domain)
+                .take(20)
+                .map(|d| d.host.to_string())
+                .collect()
+        }
+
+        fn rating(&self, host: String) -> Answer<RatingSummary> {
+            Ok(rating(account(&host)?))
+        }
+
+        /// The reviews of `host`, newest first, at most 20 at a time;
+        /// `after`: the `endCursor` of the page before.
+        fn reviews(&self, host: String, first: Option<u32>, after: Option<String>) -> Answer<ReviewPage> {
+            let host = account(&host)?;
+            let first = (first.unwrap_or(MAX_REVIEWS as u32) as usize).clamp(1, MAX_REVIEWS);
+            let table = ReviewTable::with_service(HOSTS);
+            use std::ops::Bound::{Excluded, Included};
+            let upper = match after.as_deref().filter(|c| !c.is_empty()) {
+                None => Included((host, u32::MAX, AccountNumber::new(u64::MAX))),
+                Some(cursor) => {
+                    let author = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table.get_index_pk().get(&(host, author)).ok_or_else(|| "that review is no longer there: start again".to_string())?;
+                    Excluded((host, row.time, author))
+                }
+            };
+            let mut page = ReviewPage::default();
+            let index = table.get_index_by_time();
+            for row in index.range((Included((host, 0, AccountNumber::new(0))), upper)).rev() {
+                if page.reviews.len() == first {
+                    page.has_next_page = true;
+                    break;
+                }
+                page.end_cursor = row.account.to_string();
+                page.reviews.push(review_node(row));
+            }
+            Ok(page)
+        }
+
+        /// The asker's own review of `host`.
+        fn myReview(&self, host: String) -> Option<ReviewNode> {
+            ReviewTable::with_service(HOSTS).get_index_pk().get(&(AccountNumber::from_exact(&host).ok()?, self.user?)).map(review_node)
+        }
+
+        /// `account`'s hosts, the one it prefers first; only those that
+        /// are registered hosts now.
+        fn hostsOf(&self, account: String) -> Vec<String> {
+            let Ok(account) = AccountNumber::from_exact(&account) else { return Vec::new() };
+            let hosts = HostTable::with_service(HOSTS);
+            MyHostsTable::with_service(HOSTS)
+                .get_index_pk()
+                .get(&account)
+                .map(|row| row.hosts)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|host| hosts.get_index_pk().get(host).is_some())
+                .map(|host| host.to_string())
+                .collect()
+        }
+
+        /// The asker's own list.
+        fn myHosts(&self) -> Vec<String> {
+            self.user.map(|user| self.hostsOf(user.to_string())).unwrap_or_default()
+        }
+
+        /// The hosts that asked to produce, oldest asking first, at most 48.
+        fn askings(&self) -> Vec<Asking> {
+            let set = Producers::call().getProducers();
+            let time = now();
+            let mut all: Vec<Asking> = CandidacyTable::with_service(HOSTS).get_index_pk().iter().take(MAX_SCAN).filter_map(|row| asking(row.host, &set, self.user, time)).collect();
+            all.sort_by(|a, b| a.asked.cmp(&b.asked).then(a.host.cmp(&b.host)));
+            all.truncate(MAX_PAGE);
+            all
+        }
+
+        /// Whether the asker is a producer now (it may vote on a host).
+        fn iProduce(&self) -> bool {
+            self.user.is_some_and(|user| Producers::call().getProducers().contains(&user))
+        }
+
+        fn totals(&self) -> Totals {
+            let set = Producers::call().getProducers();
+            let table = HostTable::with_service(HOSTS);
+            Totals { hosts: table.get_index_pk().iter().take(100_000).count() as u32, producers: set.len() as u32, both: set.iter().filter(|p| table.get_index_pk().get(p).is_some()).count() as u32 }
+        }
+    }
+
+    #[action]
+    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        if get_sender() != http_server::SERVICE {
+            abort_message("only the HTTP service may call serveSys");
+        }
+        // A request passed on from another app's page is answered as nobody.
+        let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
+        let user = if passed_on { None } else { user };
+        serve_pql(&request, &Query { user }).or_else(|| psibase::serve_site(&request, "site"))
+    }
+}

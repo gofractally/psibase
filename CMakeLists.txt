@@ -1006,8 +1006,8 @@ cargo_psibase_package(
 )
 
 cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Provider.psi
-    PATH packages/user/Provider
+    OUTPUT ${SERVICE_DIR}/Hosts.psi
+    PATH packages/user/Hosts
     TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
