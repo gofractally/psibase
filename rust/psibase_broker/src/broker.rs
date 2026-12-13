@@ -3806,6 +3806,59 @@ mod tests {
         assert_eq!(broker.pump().iter().filter(|c| c.method == APP_PUBLISH && c.app == "notes").count(), 1);
     }
 
+    #[test]
+    fn a_view_cannot_have_a_key_published_only_a_plugin_can() {
+        // An app's PAGE asks the host directly: refused in words, and nothing reaches the host. (The page's app
+        // is its own: the refusal is about what asks, not for whom.)
+        let mut broker = Broker::new("alice", "c");
+        let view = Fake::default();
+        view.send_next(publish(1, 1));
+        view.send_next(publish(2, 2));
+        broker.add_plugin("notes", Box::new(Fake::default()));
+        broker.add_view("notes", Box::new(view.clone()));
+        assert!(broker.pump().iter().all(|c| c.method != APP_PUBLISH));
+        for local in [1, 2] {
+            assert!(said_no(&view, local).contains("only an app's plugin has its user's key in the app published"), "{}", said_no(&view, local));
+        }
+    }
+
+    #[test]
+    fn a_plugin_that_leaves_out_whom_it_serves_queues_only_its_own_apps_key_under_its_own_name() {
+        // `notes`' plugin serves a request of shop's, and asks WITHOUT saying so (no `on_behalf_of`). The broker
+        // then takes the call as notes' own: what is queued is NOTES' key, as notes, which only a transaction of
+        // notes' own page ever carries. Nothing of shop's is queued, and shop could not have caused more than
+        // notes may do by itself when it starts.
+        let mut broker = Broker::new("alice", "c");
+        let (view, shop, notes) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        view.send_next(request("shop", "open", 1));
+        broker.add_view("shop", Box::new(view.clone()));
+        broker.pump();
+        shop.send_next(Envelope { on_behalf_of: Some(shop.last().request), ..request("notes", "open", 2) });
+        broker.notify("shop", "poke", vec![]);
+        broker.pump();
+        assert_eq!(notes.last().origin.as_deref(), Some("shop"));
+        notes.send_next(publish(7, 1));
+        broker.notify("notes", "poke", vec![]);
+        let calls: Vec<_> = broker.pump().into_iter().filter(|c| c.method == APP_PUBLISH).collect();
+        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.origin.as_str())).collect::<Vec<_>>(), [("notes", "notes")]);
+        // And naming a request that is NOT its own to serve (shop's call to the view's root) changes nothing:
+        // it is taken as notes' own again, never as shop's.
+        let mut broker = Broker::new("alice", "c");
+        let (view, shop, notes) = (Fake::default(), Fake::default(), Fake::default());
+        broker.add_plugin("shop", Box::new(shop.clone()));
+        broker.add_plugin("notes", Box::new(notes.clone()));
+        view.send_next(request("shop", "open", 1));
+        broker.add_view("shop", Box::new(view.clone()));
+        broker.pump();
+        let shops = shop.last().request;
+        notes.send_next(Envelope { on_behalf_of: Some(shops), ..publish(8, 2) });
+        broker.notify("notes", "poke", vec![]);
+        let calls: Vec<_> = broker.pump().into_iter().filter(|c| c.method == APP_PUBLISH).collect();
+        assert_eq!(calls.iter().map(|c| (c.app.as_str(), c.origin.as_str())).collect::<Vec<_>>(), [("notes", "notes")]);
+    }
+
     fn public(request: u64, method: &str, label: &str) -> Envelope {
         Envelope { to: "host".into(), method: method.into(), request, body: psio::to_pssz(&(label.to_string(),)), ..Envelope::default() }
     }
