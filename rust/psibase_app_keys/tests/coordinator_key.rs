@@ -1,0 +1,171 @@
+//! The keys an account's COORDINATOR acts under (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6D): children
+//! of its published first-contact extended key at paths of FOUR steps whose first step no app's child can have
+//! (an app's first step is 22 bits). So they are no app's keys and no ancestors of one, and anybody computes
+//! their public halves from the `Account` row alone. NOTHING HERE SIGNS: every use is a key agreement.
+//! DESIGN ONLY so far: this pins the vectors and nothing uses them yet.
+use psibase_app_keys::*;
+
+/// "coor": the first step of every key of the coordinator's label.
+pub const COORDINATOR: u32 = 0x636f_6f72;
+/// What others SEAL the top block of a folder to.
+pub const SEAL_PATH: [u32; 4] = [COORDINATOR, 1, 0, 0];
+/// What two accounts' coordinators agree under (an offer, an ack).
+pub const PAIR_PATH: [u32; 4] = [COORDINATOR, 2, 0, 0];
+/// What an account's coordinator and a host agree under (a session, an order to the host).
+pub const HOST_PATH: [u32; 4] = [COORDINATOR, 3, 0, 0];
+
+const DOMAIN: &[u8] = b"psibase/coordinator/v1";
+
+fn unhex(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn public_at(first: &Xpub, path: [u32; 4]) -> [u8; 33] {
+    let mut node = first.clone();
+    for index in path {
+        node = ckd_pub(&node, index).unwrap();
+    }
+    node.encode()[..33].try_into().unwrap()
+}
+
+fn private_at(first: &Xprv, path: [u32; 4]) -> [u8; 32] {
+    let mut node = ckd_priv(first, path[0]).unwrap();
+    for index in &path[1..] {
+        node = ckd_priv(&node, *index).unwrap();
+    }
+    node.key
+}
+
+/// What a record is bound by: its type and its own hash, so one agreed key never seals two different records.
+fn context(kind: &str, record: &[u8]) -> Vec<u8> {
+    let mut context = DOMAIN.to_vec();
+    context.push(kind.len() as u8);
+    context.extend_from_slice(kind.as_bytes());
+    context.extend_from_slice(&sha256(record));
+    context
+}
+
+#[test]
+fn no_step_of_an_apps_child_can_be_the_coordinators_first() {
+    assert!(COORDINATOR < HARDENED && COORDINATOR >= 1 << 22);
+    for selector in [1u64, u64::MAX, 0x636f_6f72, (0x636f_6f72u64) << 42] {
+        assert!(child_path(selector).unwrap()[0] < 1 << 22);
+    }
+}
+
+#[test]
+fn the_coordinators_keys_of_the_vector_account() {
+    // alice's first-contact key on the chain 08..08 (vectors/app-keys.json).
+    let first = Xpub::decode(&unhex("03ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139")).unwrap();
+    assert_eq!(
+        hex(&public_at(&first, SEAL_PATH)),
+        "03cc941e9fb1922afed626700f709f7cfbac9c90f8567d3bf0d74ba9ebb47fd0a1"
+    );
+    assert_eq!(
+        hex(&public_at(&first, PAIR_PATH)),
+        "038d047121a5b020db8ccd3a171828fb3e71c535775375b41609b1b1111690c300"
+    );
+    assert_eq!(
+        hex(&public_at(&first, HOST_PATH)),
+        "02ba81369d4ad2df0787d30ca1f4bc1b457abf9da9a71d73991b6d06a8dd88f111"
+    );
+}
+
+/// AN OFFER, authenticated with no signature: alice's coordinator seals the record under the agreement of HER
+/// pair key's private half and BOB's pair key. Bob's vault makes the same secret from his private half and her
+/// public one, which he computes from her row. Whoever has neither private half can neither make nor change it.
+/// Either of the two can make it: bob cannot show a third party that alice did.
+#[test]
+fn an_offer_between_two_coordinators() {
+    let path = format!("{}/vectors/app-keys.json", env!("CARGO_MANIFEST_DIR"));
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let master = |name: &str| {
+        let c = file["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["account"] == name)
+            .unwrap();
+        Master::derive(
+            &unhex(c["p"].as_str().unwrap()).try_into().unwrap(),
+            &unhex(c["chain_id"].as_str().unwrap()).try_into().unwrap(),
+            c["account_number"].as_str().unwrap().parse().unwrap(),
+            c["generation"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    };
+    let key_roots: u64 = file["cases"][0]["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["app"] == "key-roots")
+        .unwrap()["app_number"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (alice, bob) = (master("alice"), master("bob"));
+    let (a, b) = (alice.first_contact().unwrap(), bob.first_contact().unwrap());
+    let (a_pair, b_pair) = (
+        public_at(&a.public().unwrap(), PAIR_PATH),
+        public_at(&b.public().unwrap(), PAIR_PATH),
+    );
+    assert_eq!(public_key(&private_at(&a, PAIR_PATH)).unwrap(), a_pair);
+
+    // The scope names WHO IS WRITTEN TO; the sender's key is in the secret as the box's "one-time" key.
+    let scope = Scope {
+        chain_id: bob.chain_id,
+        account: bob.account,
+        app: key_roots,
+    };
+    let record = b"an offer, packed: from alice, to bob, sequence 7";
+    let about = context("offer", record);
+    let sealed = seal_to(&b_pair, &scope, &about, record, &private_at(&a, PAIR_PATH)).unwrap();
+    let (from, tag) = split_sealed(&sealed).unwrap();
+    assert_eq!(
+        from, a_pair,
+        "what travels is the box alone: the receiver computes the sender's key from her row"
+    );
+    assert_eq!(hex(tag), "6353affced5aa30dcc2e8d972d412317959cbbc3a75f919ea8ae664f9f3566d1a336abcbc08562d4da3cf0798d81dae3f355e4208c2b2883568eb5ff42818b61");
+
+    // Bob's vault, with alice's key as HE computed it.
+    let secret = decapsulate(&private_at(&b, PAIR_PATH), &scope, &about, &a_pair).unwrap();
+    assert_eq!(box_open(&secret, &about, tag).unwrap(), record);
+    // Another record, another type, another sender's key, another receiver: none opens.
+    assert!(box_open(&secret, &context("offer", b"another"), tag).is_err());
+    assert!(box_open(
+        &decapsulate(
+            &private_at(&b, PAIR_PATH),
+            &scope,
+            &context("clear", record),
+            &a_pair
+        )
+        .unwrap(),
+        &context("clear", record),
+        tag
+    )
+    .is_err());
+    assert!(box_open(
+        &decapsulate(&private_at(&b, PAIR_PATH), &scope, &about, &b_pair).unwrap(),
+        &about,
+        tag
+    )
+    .is_err());
+    assert!(box_open(
+        &decapsulate(&private_at(&b, HOST_PATH), &scope, &about, &a_pair).unwrap(),
+        &about,
+        tag
+    )
+    .is_err());
+    // DENIABLE: bob makes the very same box himself, from his private half and her public key.
+    let his = box_seal(&secret, &about, record).unwrap();
+    assert_eq!(his, tag);
+}

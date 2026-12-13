@@ -935,6 +935,220 @@ Nothing of the app rows or their publication path is deleted. The consent suffix
    (Chat, Mail) move to it.
 5. The unauthenticated asker and the per-channel rate limit (1, b).
 
+## 6D. The coordinator's label (DESIGN ONLY, nothing of it is built; TWO WAYS, NEITHER CHOSEN: the owner's)
+
+What asks for it: the hosts' design (`claude/hosts`, `packages/local/XFiles/XFILES.md`, "Inbox and outbox"). An
+account's COORDINATOR (Home in a browser, clpsi in a terminal) keeps one inbox entry a sender, an outbox folder a
+receiver, and gives orders to hosts. It is a role and not an app, and it acts under THE RESERVED LABEL
+`psibase/coordinator`, which is no account's name (a name has no `/`), so that the broker, which stamps the
+account name of the module that asked, can never produce it for any plugin, Home's included.
+
+What the label needs of this design: (1) keys for it that others find in the chain's state; (2) ONE operation set
+in the vault with the label fixed inside; (3) every vault operation that takes an app refusing what is not an
+account's name; (4) what the terminal is handed.
+
+THE RULE THAT DECIDES THE FORM (the review, 2026-12-13, on the owner's words that these keys are "for decryption
+only"): NO CHILD OF THE FIRST-CONTACT KEY SIGNS. The curve would allow it (secp256k1: a public child computed
+with CKDpub verifies an ECDSA signature made with the private child, and nothing new would be published), and it
+is REFUSED: it would make the encryption root sign; a key that signs is used far more, by more code, than one
+that opens boxes; and one leaked child private key with the published extended key gives the whole first-contact
+root. So the two ways below are the two that keep to his words. THIS NOTE DECIDES NEITHER.
+
+### What both ways share
+
+**The label's keys are children of the account's first-contact extended key, at paths of their own.**
+
+```
+COORDINATOR = 0x636f6f72 ("coor")
+seal  = CKD(first-contact, [COORDINATOR, 1, 0, 0])     others SEAL the top block of a folder to it
+pair  = CKD(first-contact, [COORDINATOR, 2, 0, 0])     two accounts' coordinators AGREE under it   (way (a) only)
+host  = CKD(first-contact, [COORDINATOR, 3, 0, 0])     an account's coordinator and a host AGREE   (way (a) only)
+```
+
+- NOTHING NEW IS PUBLISHED: anybody computes the three public keys from the `Account` row (CKDpub, four steps).
+  An account with no `Account` row has no coordinator; the hosts' text already asks that a sender have key roots.
+- NO APP'S KEY, AND NO ANCESTOR OF ONE. An app's first-contact child is at THREE steps and its first step is 22
+  bits (under 4194304); these are at FOUR and their first step is 1668247410. The same reasoning as the ask key
+  (6C: `[0x0061736b, 0, 0, 0]`), which is a sibling of these. Tested
+  (`no_step_of_an_apps_child_can_be_the_coordinators_first`).
+- ONE KEY A USE: what a box is sealed to, what two accounts agree under and what an account and a host agree
+  under are three keys, so that a secret agreed for one use is never the secret of another.
+- THEIR PRIVATE HALVES NEVER LEAVE THE VAULT (section 3's export rule covers them: each is a child of the
+  first-contact key, and one of them with the row gives the root). No operation answers one, nor a secret agreed
+  under `pair` or `host`: what comes out is a box or a yes/no, of a record the vault itself framed.
+- THE KEM IS THE ONE THAT EXISTS (`psibase/vault/app-kem/v1`), with the scope's app = `key-roots`' number (the
+  label has none, and the KEM refuses 0), and a context that begins `psibase/coordinator/v1`. Contexts beginning
+  `psibase/` are the platform's (6C): no app's `app_decap` is answered for one.
+- THE TOP BLOCK'S SEAL is the same in both ways: `seal_to(receiver's seal key, scope (chain, receiver,
+  key-roots), context, block, a one-time key)`, opened by the receiver's vault with the private child. Decryption,
+  as every other use of this root.
+
+Vectors (`rust/psibase_app_keys/tests/coordinator_key.rs`; alice of `vectors/app-keys.json`, chain `08..08`):
+
+```
+seal  03cc941e9fb1922afed626700f709f7cfbac9c90f8567d3bf0d74ba9ebb47fd0a1
+pair  038d047121a5b020db8ccd3a171828fb3e71c535775375b41609b1b1111690c300
+host  02ba81369d4ad2df0787d30ca1f4bc1b457abf9da9a71d73991b6d06a8dd88f111
+```
+
+**(3) The vault refuses an app that is not an account's name: BUILT** (100d39160a). Read first, as the hosts'
+text asked: the browser vault DID refuse `psibase/coordinator` (its first check is a pattern with no `/`), but a
+string such as `chat-` or `a--b` passed that check and was refused only after the vault had been opened, and a
+MISSING app was read as the name `undefined`, which is an account's name, and answered. Now every operation that
+takes an app (`ks/app-pub`, `ks/app-xpub`, `ks/app-decap` of every kind, `ks/app-sign`, `ks/app-public`,
+`ks/seal`, `ks/open`) checks, before the vault is opened, that it is a string that is an account's name (tested
+with the label and twelve other non-names). The terminal's vault process is handed a NUMBER and not a name: it
+now refuses a number that is not the number of the name it reads as, and 0, before the module sees it (tested).
+A label has no number, so no number can ask for it.
+
+**(2) One operation set, the label inside.** In both ways the vault gains ONE set, `coord/*`, and in none of
+them is there an app, a label, a path, a context or a digest among the arguments:
+
+| operation | takes | answers |
+|---|---|---|
+| `coord/keys` | the account | its three public keys (anybody can compute them; a convenience) |
+| `coord/top-open` | 1 to 256 one-time keys of top blocks | a secret each, as `app_decap` does |
+| `coord/session` | the host's account and key as read from the chain, the host's nonce, an expiry | the proof for that session |
+| `coord/offer` | the packed `Offer`, the receiver's `Account` row as read from the chain | the proof that travels with it |
+| `coord/offer-check` | the packed `Offer`, its proof, the sender's `Account` row | yes or no |
+| `coord/clear`, `coord/inbox-rule`, `coord/permit` | the packed record, the host's account and key | the proof for that host |
+
+- THE VAULT BUILDS THE FRAME: the type is the operation's, not an argument; the record is a type the vault knows,
+  unpacked and packed again by it (a record with bytes after it, or of another type, is refused); `from`
+  (`offer`, `permit`) or `to` (`clear`, `inbox-rule`) must be the vault's own account. What is proved is always
+  "this account's coordinator says <record of type T>".
+- WHO REACHES IT, in the browser: Supervisor's frame, for a message on A CHANNEL IT MADE AS THE DOCK'S OWN (the
+  origin that posted is the dock's, the session's app and the channel's app are the dock's, no shell, not the
+  terminal page: the gate `intro-ticket.ts` and `seal.ts` have today). NEVER THE BROKER: `psibase_broker` gets no
+  method that leads to `coord/*`, with a test that every kind of call (plugin, view, the terminal's) is refused
+  one. THE LIMIT, said plainly: the vault's frame cannot itself tell the dock's channel from any other request of
+  Supervisor's frame. It answers `coord/*` to Supervisor's `host` as it answers `ks/*`, and it is Supervisor's
+  frame that holds the gate, as it holds the stamp of every app today.
+- In the terminal: the same set in clpsi's vault process, asked by clpsi itself and by no app run in it (the
+  process's `app_*` operations are what a run app's calls reach; `coord_*` are not among what the terminal's
+  broker forwards; tested the same way).
+
+**(4) What the terminal is handed.** The seal key (and in way (a) the pair and host keys) are children of the
+first-contact key, which comes from M. So A TERMINAL THAT IS HANDED M CAN OPEN TOP BLOCKS, and in way (a) can
+act as the coordinator in full, WITH NOTHING ELSE HANDED. The hosts' text asked that the label's keys be "a
+third, named item ... not something the decryption master quietly gives". For the seal key that cannot be had
+together with "nothing new is published": a key anybody derives from the row is a key M's holder derives. What
+is offered instead: the hand-off NAMES it (`coordinator: true` beside M, which the vault's `cli-login` writes
+only for a terminal the person signs in as their coordinator, and without which clpsi's vault process refuses
+every `coord_*`). That is a switch in the process, not a wall: M in a process's memory is the label's keys in
+that memory. In way (b) the signing half IS a third item with a wall (the statement key, from P, which M does
+not give).
+
+### (a) Authenticate by key agreement (no signature anywhere; nothing new published)
+
+The owner's suggestion for the ask ("use the encryption key published on the account ... to authenticate"),
+applied to the coordinator's orders. A record is PROVED BY A BOX ONLY TWO PARTIES CAN MAKE.
+
+```
+context(type, record) = "psibase/coordinator/v1" || u8(len(type)) || type || SHA-256(record)
+proof(A -> B, type, record) =
+    box_seal( KEM secret of ( A's private key d_A  with  B's public key Q_B ),  context,  record )
+        scope = (chain, account = B, app = key-roots);  the KEM's "one-time key" is A's PUBLIC key d_A*G
+```
+
+- STATIC-STATIC, NO ONE-TIME KEY. Both keys are long-lived children; the sender's public key takes the place the
+  one-time key has in the KEM, so it is in the secret, and it DOES NOT TRAVEL: the verifier computes it from the
+  sender's row. An added one-time key would give nothing here: what is proved is who made the record, not that
+  it stays secret later, and nothing in an offer is secret from the two.
+- ONE SECRET A RECORD. The box's nonce comes from its secret (one box a secret), so the record's own hash is in
+  the KEM's context: two different records never share a secret, and the same record gives the same box. It is a
+  MAC in the form the library already has, with no new primitive.
+- For AN OFFER (and the ack inside it): A = the sender's `pair` key, B = the receiver's `pair` key. THE RECEIVER'S
+  COORDINATOR checks it (`coord/offer-check`) and need not believe its host.
+- For what an account says TO A HOST (the session; `clear` and `inbox-rule` to its own inbox host; the outbox
+  `permit` to its own host; THE POST of an offer at the receiver's host): A = the account's `host` key, B = THE
+  HOST'S PUBLISHED KEY. The host checks it with its own private key and so knows WHO posted, to count its caps a
+  sender. These need no third verifier.
+- A POSTED OFFER therefore carries TWO proofs: one under (sender, host), which the host checks and may drop; one
+  under (sender, receiver), which the host CANNOT check and keeps beside the offer for the receiver. The offer's
+  fields stay in the clear for the host's own bounds (`from`, `to`, `sequence`, `bytes`, the times).
+- Vector: `an_offer_between_two_coordinators` (alice to bob, the record and both vaults' halves; the proof is
+  `6353affc…818b61`; another record, type, sender, receiver or use of key does not open).
+
+WHAT IT ASKS OF OTHERS: of a host, AN AGREEMENT OPERATION in the node's vault beside its five (`agree(label,
+their key, scope, context) -> secret`, or better `check(label, their key, record, proof) -> bool`), and a
+published key of the host's that is FOR AGREEMENT. Today the host's one key SIGNS (challenge answers, root acks,
+statements); agreeing with the same key would be, for the host, the mixing refused above for accounts. So: a
+second key in the `hosts` row, or a public child of an extended one. The hosts' work's to design.
+
+WHAT IS LOST AGAINST SIGNATURES, plainly:
+
+1. NO THIRD PARTY CAN VERIFY ANYTHING. A proof convinces exactly the one it was made for, and that one could
+   have made it itself (tested: bob makes alice's proof byte for byte). So: the receiver cannot show anybody an
+   offer was the sender's; a host cannot show anybody an account ordered a clear, a rule or a permit; AND THE
+   CHAIN CANNOT CHECK ANY OF THEM. The hosts' text says the offer's signature is verified by "the host, the
+   receiver's coordinator and the chain's service each": under (a) THE HOST VERIFIES ONLY WHO POSTED, the
+   receiver verifies the offer, and A CHAIN SERVICE VERIFIES NOTHING. Whatever was to rest on the chain checking
+   a coordinator's order must be named by the hosts' work and either dropped or kept under (b).
+2. THIS IS ALSO WHAT IS GAINED: deniability, which the owner asked for in the ask. Nothing an account's
+   coordinator ever sent proves to an outsider that it sent it.
+3. WHAT A HOST COULD FORGE, since it can make every proof that only it checks: a session of any account AT
+   ITSELF; a `clear`, an `inbox-rule`, a `permit` AT ITSELF. What it gains by that: nothing it cannot already do
+   by misbehaving (drop or withhold an entry, refuse a sender, hand an account's SEALED outbox blocks to whom it
+   likes: it has the bytes). What is lost is EVIDENCE, both ways: an account cannot show that it never ordered
+   what the host did, and a host cannot show that it was ordered. Where money follows an order (a permit that
+   makes the pinner pay for a guest's fetch) a host could claim a permit that was never given, and its word is
+   then all there is. The month's statement is the host's own signed word in either way; under (b) the orders
+   behind it could be shown, under (a) they cannot.
+4. WHAT A HOST CANNOT FORGE: AN OFFER. Its proof is under (sender, receiver), and the host has neither private
+   half. A host can still withhold an offer or hand back an older one it was told to replace, as the hosts' text
+   already says, and the same end-to-end ack catches it. And a sender can post an offer whose (sender, receiver)
+   proof is bad: the host cannot tell, stores it, and counts it against that sender; the receiver drops it.
+5. WHOEVER HAS ONE SIDE'S PRIVATE KEY CAN POSE AS ANYBODY TO THAT SIDE (not to others): a leaked `pair` private
+   key of bob lets its holder make "offers from alice" that bob's coordinator accepts. With signatures a leak of
+   bob's key forges only bob's word. Here the leak is of a child of the first-contact root, which is then gone
+   whole in any case.
+6. THE ENCRYPTION ROOT NOW SAYS WHO SOMEBODY IS. It still signs nothing, and it is the owner's own suggestion;
+   but M's holder (a terminal) can then act as the coordinator at every host, and not only read.
+7. A changed `Account` row (removed and published again from another passkey) changes all three keys: proofs
+   kept under the old ones no longer check. An offer that waits is posted again by its sender; a host's kept
+   `inbox-rule` is sent again by the account's coordinator when it opens (the hosts' text already has both
+   repairs for a host that lost its store).
+
+### (b) The statement key signs them (section 9A; awaits the owner's word)
+
+The coordinator's orders are TYPED STATEMENTS under the account's ONE statement key, which comes from P and not
+from M, and is published in the `Account` row.
+
+- WHAT MUST BE ADDED, and it is the hard-to-change point: the `Account` row's `statement` member (33 bytes).
+  The row is CREATE-ONLY. So either the member is there FROM THE FIRST ROW ANY LIVE NETWORK MAKES
+  (`initAccount`, `publishAccount`), or 9A's one exception is built (a later `publishAccount` FILLS the empty
+  member and changes nothing else). **FLAGGED: the publication work that is about to land makes rows without
+  it.** On a network where rows already exist, (b) needs the exception or a second row.
+- THE FRAME has an app's NUMBER in it and the label has none. So a statement of the coordinator's has a domain
+  of its own, `psibase/coordinator-statement/v1 || chain || account || u8(len(type)) || type || u32le(len) ||
+  body`, with no app field: it differs from every app's statement at the eighteenth byte, and no `app_state`
+  call can produce it. The vault's `coord/*` set is the only signer of that domain.
+- A host, the receiver's coordinator AND A CHAIN SERVICE each verify, from the row alone. A host cannot forge an
+  order; an order can be shown to a third party; nothing is deniable.
+- THE SEAL of the top block is still the `seal` child above (decryption); `pair` and `host` are not used.
+- The terminal is handed the statement key as its third, named item (9A), and M's holder alone cannot give an
+  order.
+- A leak of the statement key forges the account's statements in every app AND its coordinator's orders. (A
+  second key from P for the coordinator alone would separate them, at the cost of a second member in the row.)
+
+### Side by side
+
+| | (a) key agreement | (b) statement key |
+|---|---|---|
+| Published, new | nothing | `statement` in the `Account` row (create-only: from the start, or 9A's exception) |
+| Root that authenticates | the encryption root (agrees; never signs) | P's statement key; the encryption root only opens |
+| A host verifies an offer | no: only who posted it | yes |
+| The receiver verifies an offer | yes | yes |
+| A chain service verifies an order | NO | yes |
+| A host can forge orders to itself | yes (no gain but the lost evidence) | no |
+| Deniable | yes | no |
+| Asked of the hosts' work | an agreement key and operation at each host | nothing new (a verifier of one more domain) |
+| Terminal with M alone | is the coordinator | opens top blocks; orders need the statement key |
+| Depends on | nothing unanswered | the owner's word on the statement key |
+
+The review leans (a) for mail. It goes to the owner with the statement-key question.
+
 ## 7. Two passkeys on one account
 
 Worse than under the roots, and said so. Then, one row an account was made by one passkey. Now the first-contact
