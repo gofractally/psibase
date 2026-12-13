@@ -154,20 +154,9 @@ namespace
    // (index 0, then a primary key) and a key of a secondary index
    const std::vector<char> rowKey{0, 1};
    const std::vector<char> secondaryKey{1, 42};
-
-   // The schema of ServiceV1 with its table in another database
-   ServiceSchema schemaV1In(const std::string& db)
-   {
-      auto result = ServiceSchema::make<ServiceV1>();
-      auto tables = std::move(result.database->at("service"));
-      result.database->clear();
-      result.database->emplace(db, std::move(tables));
-      return result;
-   }
-
 }  // namespace
 
-// A table that has rows can evolve or be removed, nothing else
+// A table that has rows can evolve or be left out, nothing else
 TEST_CASE("test table compatibility")
 {
    DefaultTestChain t;
@@ -178,6 +167,7 @@ TEST_CASE("test table compatibility")
 
    SECTION("valid upgrade")
    {
+      // Table 0 evolves under its rows, and table 1 is new and empty
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV2>()).succeeded());
    }
    SECTION("Invalid row upgrade")
@@ -212,71 +202,63 @@ TEST_CASE("test table compatibility")
                 .setSchema(ServiceSchema::make<ServiceV7>())
                 .failed("Cannot change indexes"));
    }
-   SECTION("Remove table")
-   {
-      // Never refused: the table is retiring until its rows are deleted
-      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
-      auto list = alice.to<Packages>().retiring("alice"_a).returnVal();
-      REQUIRE(list.size() == 1);
-      CHECK(list[0].table.service == "alice"_a);
-      CHECK(list[0].table.db == "service");
-      CHECK(list[0].table.table == 0);
-      CHECK(list[0].table.name == std::optional<std::string>{"TableV1"});
-      CHECK(list[0].table.prefix == tablePrefix("alice"_a, 0));
-      CHECK(list[0].table.since > 0);
-      CHECK(list[0].hasRows == std::optional{true});
-
-      SECTION("Its number cannot be declared again over the old rows")
-      {
-         // Not with the row type it had either: nothing is recorded for it
-         CHECK(alice.to<Packages>()
-                   .setSchema(ServiceSchema::make<ServiceV1>())
-                   .failed("Cannot declare table 0 again: retired table 0 (TableV1) still has "
-                           "rows: delete them first"));
-         CHECK(alice.to<Packages>()
-                   .setSchema(ServiceSchema::make<ServiceV6>())
-                   .failed("Cannot declare table 0 again"));
-         // Anything else is still accepted
-         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
-         CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().size() == 1);
-      }
-      SECTION("It stays listed while it has rows")
-      {
-         auto bob = t.from(t.addAccount("bob"_a));
-         CHECK(bob.to<Packages>().retired("alice"_a).returnVal() == 1);
-         CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().size() == 1);
-      }
-      SECTION("A key of a secondary index is a row")
-      {
-         REQUIRE(alice.to<TestService>().put(0, secondaryKey).succeeded());
-         REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
-         CHECK(alice.to<Packages>().retiring("alice"_a).returnVal()[0].hasRows ==
-               std::optional{true});
-         CHECK(alice.to<Packages>().retired("alice"_a).returnVal() == 1);
-      }
-      SECTION("Anyone clears it once the rows are deleted")
-      {
-         REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
-         CHECK(alice.to<Packages>().retiring("alice"_a).returnVal()[0].hasRows ==
-               std::optional{false});
-         auto bob = t.from(t.addAccount("bob"_a));
-         CHECK(bob.to<Packages>().retired("alice"_a).returnVal() == 0);
-         CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().empty());
-         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV6>()).succeeded());
-      }
-      SECTION("setSchema clears it once the rows are deleted")
-      {
-         REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
-         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV6>()).succeeded());
-         CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().empty());
-      }
-   }
    SECTION("The refusal names the table")
    {
       CHECK(alice.to<Packages>()
                 .setSchema(ServiceSchema::make<ServiceV4>())
                 .failed("Cannot change indexes for table TableV1: table 0 (TableV1) still has "
                         "rows: delete them first"));
+   }
+   SECTION("A new table number under which rows are stored")
+   {
+      REQUIRE(alice.to<TestService>().put(1, rowKey).succeeded());
+      CHECK(alice.to<Packages>()
+                .setSchema(ServiceSchema::make<ServiceV2>())
+                .failed("Cannot declare table TableV1: table 1 still has rows: delete them "
+                        "first"));
+      REQUIRE(alice.to<TestService>().remove(1, rowKey).succeeded());
+      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV2>()).succeeded());
+   }
+   SECTION("Remove table")
+   {
+      // Never refused. The rows stay where they are
+      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
+      auto recorded = alice.to<Packages>().getSchema("alice"_a).returnVal();
+      REQUIRE(recorded.has_value());
+      CHECK((!recorded->database || !recorded->database->contains("service") ||
+             recorded->database->at("service").empty()));
+
+      SECTION("Its number is not declared again over the rows")
+      {
+         // Not with the row type it had either: nothing is recorded for it
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV1>())
+                   .failed("Cannot declare table TableV1: table 0 still has rows: delete them "
+                           "first"));
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV3>())
+                   .failed("Cannot declare table TableV3: table 0 still has rows"));
+         // Anything else is still accepted
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
+      }
+      SECTION("A key of a secondary index is a row")
+      {
+         REQUIRE(alice.to<TestService>().put(0, secondaryKey).succeeded());
+         REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV1>())
+                   .failed("table 0 still has rows"));
+      }
+      SECTION("Its number takes any table once the rows are deleted")
+      {
+         REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV3>()).succeeded());
+         // The new row type is the recorded one from here on
+         REQUIRE(alice.to<TestService>().put(0, rowKey).succeeded());
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV1>())
+                   .failed("Incompatible update for table TableV3"));
+      }
    }
    SECTION("Any change once the rows are deleted")
    {
@@ -296,8 +278,7 @@ TEST_CASE("test table compatibility")
    }
 }
 
-// A table that has no rows can take any row type and any indexes, and is
-// not retiring when it is removed
+// A table that has no rows can take any row type and any indexes
 TEST_CASE("test empty table")
 {
    DefaultTestChain t;
@@ -333,13 +314,14 @@ TEST_CASE("test empty table")
    SECTION("Remove table")
    {
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
-      CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().empty());
-      // Nothing is recorded for the table any more: its number is free
-      REQUIRE(alice.to<TestService>().put(0, rowKey).succeeded());
+      // Nothing remembers the table: its number is as any other that the
+      // schema does not have, free while nothing is stored under it
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV4>()).succeeded());
+      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
+      REQUIRE(alice.to<TestService>().put(0, rowKey).succeeded());
       CHECK(alice.to<Packages>()
-                .setSchema(ServiceSchema::make<ServiceV1>())
-                .failed("Cannot change indexes"));
+                .setSchema(ServiceSchema::make<ServiceV4>())
+                .failed("Cannot declare table TableV4: table 0 still has rows"));
    }
    SECTION("A key of a secondary index counts as a row")
    {
@@ -354,7 +336,7 @@ TEST_CASE("test empty table")
       REQUIRE(alice.to<TestService>().put(1, rowKey).succeeded());
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV5>()).succeeded());
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
-      CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().empty());
+      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV3>()).succeeded());
    }
 }
 
@@ -377,6 +359,8 @@ TEST_CASE("test tables that cannot be read")
 
    SECTION("valid upgrade")
    {
+      // Table 0 evolves; table 1 is new to the database, which is accepted
+      // unseen
       CHECK(alice.to<Packages>().setSchema(in(ServiceSchema::make<ServiceV2>())).succeeded());
    }
    SECTION("Invalid row upgrade")
@@ -395,28 +379,20 @@ TEST_CASE("test tables that cannot be read")
    }
    SECTION("Remove table")
    {
-      // Accepted, and retiring for good: nothing can show that it is empty
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
-      auto list = alice.to<Packages>().retiring("alice"_a).returnVal();
-      REQUIRE(list.size() == 1);
-      CHECK(list[0].table.db == db);
-      CHECK(list[0].hasRows == std::optional<bool>{});
-      CHECK(alice.to<Packages>().retired("alice"_a).returnVal() == 1);
-      CHECK(alice.to<Packages>()
-                .setSchema(in(ServiceSchema::make<ServiceV1>()))
-                .failed("Cannot declare table 0 again: retired table 0 (TableV1) is in the " +
-                        std::string(db) +
-                        " database, whose rows cannot be read in a transaction"));
+      // The number is then new to the database again, and nothing can
+      // show what a node still holds under it: accepted unseen
+      CHECK(alice.to<Packages>().setSchema(in(ServiceSchema::make<ServiceV3>())).succeeded());
    }
    SECTION("Move table")
    {
       // The same number in another database is another table
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV6>()).succeeded());
-      CHECK(alice.to<Packages>().retiring("alice"_a).returnVal().size() == 1);
    }
 }
 
-// Nothing is compared when nothing is recorded, whatever the account holds
+// Nothing is compared when nothing is recorded, whatever the account holds:
+// a service's first schema says what its rows are
 TEST_CASE("test first schema")
 {
    DefaultTestChain t;
@@ -424,7 +400,45 @@ TEST_CASE("test first schema")
 
    REQUIRE(alice.to<TestService>().put(0, rowKey).succeeded());
    CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV6>()).succeeded());
+   // From then on the rule holds
+   CHECK(alice.to<Packages>()
+             .setSchema(ServiceSchema::make<ServiceV1>())
+             .failed("Cannot change indexes for table TableV6: table 0 (TableV6) still has rows"));
 }
+
+namespace
+{
+   // The tables of one earlier build of `packages`: the six it has and a
+   // seventh, which that build filled and this one leaves out
+   struct SeventhRow
+   {
+      AccountNumber              service;
+      std::string                db;
+      std::uint16_t              table;
+      std::optional<std::string> name;
+      std::vector<char>          prefix;
+      BlockNum                   since;
+
+      using Key = CompositeKey<&SeventhRow::service, &SeventhRow::db, &SeventhRow::table>;
+   };
+   PSIO_REFLECT(SeventhRow, service, attr(db, utf8), table, attr(name, utf8), prefix, since)
+   using SeventhTable = Table<SeventhRow, SeventhRow::Key{}>;
+   PSIO_REFLECT_TYPENAME(SeventhTable)
+
+   struct EarlierPackages : Service
+   {
+      static constexpr AccountNumber service{"packages"};
+      using Tables = ServiceTables<InstalledPackageTable,
+                                   PackageManifestTable,
+                                   TransactionOrderTable,
+                                   InstalledSchemaTable,
+                                   PublishedPackageTable,
+                                   PackageSourcesTable,
+                                   SeventhTable>;
+   };
+   PSIO_REFLECT(EarlierPackages)
+   PSIBASE_REFLECT_TABLES(EarlierPackages, EarlierPackages::Tables)
+}  // namespace
 
 // The package manager's tables have rows on every chain, and its package is
 // installed again like any other
@@ -433,26 +447,28 @@ TEST_CASE("test the schema of packages itself")
    DefaultTestChain t;
    auto             packages = t.from(Packages::service);
 
-   auto recorded = packages.to<Packages>().getSchema(Packages::service).returnVal();
-   REQUIRE(recorded.has_value());
-   REQUIRE(recorded->database.has_value());
-   CHECK(recorded->database->at("service").size() ==
-         ServiceSchema::make<Packages>().database->at("service").size());
+   auto tablesOf = [&]
+   {
+      auto recorded = packages.to<Packages>().getSchema(Packages::service).returnVal();
+      REQUIRE(recorded.has_value());
+      REQUIRE(recorded->database.has_value());
+      return recorded->database->at("service").size();
+   };
+   CHECK(tablesOf() == 6);
+   CHECK(tablesOf() == ServiceSchema::make<Packages>().database->at("service").size());
 
    SECTION("the same schema")
    {
       CHECK(packages.to<Packages>().setSchema(ServiceSchema::make<Packages>()).succeeded());
    }
-   SECTION("the schema it had before it kept retiring tables")
+   SECTION("from the build that had a seventh table")
    {
-      // What an upgrade from that version does: the table is appended
-      auto prev = ServiceSchema::make<Packages>();
-      auto& tables = prev.database->at("service");
-      REQUIRE(tables.back().name == std::optional<std::string>{"RetiringTableTable"});
-      tables.pop_back();
-      REQUIRE(packages.to<Packages>().setSchema(std::move(prev)).succeeded());
-      CHECK(packages.to<Packages>().retiring(Packages::service).returnVal().empty());
+      REQUIRE(
+          packages.to<Packages>().setSchema(ServiceSchema::make<EarlierPackages>()).succeeded());
+      CHECK(tablesOf() == 7);
+      // What an upgrade from that build does: the table is left out
       CHECK(packages.to<Packages>().setSchema(ServiceSchema::make<Packages>()).succeeded());
+      CHECK(tablesOf() == 6);
    }
    SECTION("another row type for a table that has rows")
    {
@@ -688,7 +704,7 @@ TEST_CASE("test event compatibility")
 
 // Events are not rows a service can delete: an event that was emitted is
 // read with its recorded type for as long as the chain keeps it, so the
-// rules for events do not look at any table and nothing retires
+// rules for events do not look at any table
 TEST_CASE("test merkle event compatibility")
 {
    DefaultTestChain t;
