@@ -1393,6 +1393,129 @@ namespace LocalService::AdminLogin
             return fail(HttpStatus::forbidden, *reply.error);
          return vaultView(req);
       }
+
+      // One of an account's two keys as the chain's Vault hands it over:
+      // {"key": the public key, DER SubjectPublicKeyInfo in lower-case
+      // hex, "seq": its sequence number in decimal} and nothing else
+      struct ClaimedKey
+      {
+         std::string key;
+         std::string seq;
+         PSIO_REFLECT(ClaimedKey, key, seq)
+      };
+      struct ClaimedKeys
+      {
+         ClaimedKey owner;
+         ClaimedKey active;
+         PSIO_REFLECT(ClaimedKeys, owner, active)
+      };
+      constexpr std::size_t maxClaimedKey = 200;
+
+      std::optional<ClaimedKey> claimedKey(const psio::json_value* value)
+      {
+         if (!value || !value->as_object() || value->as_object()->size() != 2)
+            return {};
+         const auto* key = value->find("key");
+         const auto* seq = value->find("seq");
+         if (!key || !key->as_string() || !seq || !seq->as_string())
+            return {};
+         const auto& k = *key->as_string();
+         const auto& n = *seq->as_string();
+         if (k.empty() || k.size() % 2 || k.size() > 2 * maxClaimedKey || !isHex(k))
+            return {};
+         // A sequence number of the chain: 64 bits, in decimal
+         if (n.empty() || n.size() > 20 || (n.size() > 1 && n[0] == '0') ||
+             !std::ranges::all_of(n, [](char c) { return c >= '0' && c <= '9'; }) ||
+             (n.size() == 20 && n > "18446744073709551615"))
+            return {};
+         return ClaimedKey{k, n};
+      }
+
+      // WAITING ON THE NODE BRANCH (gofractally/psibase#2529): THE ONE
+      // PLACE that says how a claim is asked of the node's vault. The
+      // method is `claim-account`; `name` is the account; `text` is JSON,
+      // {"owner":{"key","seq"},"active":{"key","seq"}}; the touch is as for
+      // `approve`. The reply's `bytes` are the signed transaction. If the
+      // node session defines the method's members otherwise, this function
+      // and nothing else changes.
+      NodeVault::Request claimAccountRequest(const std::vector<char>& acting,
+                                             std::string              account,
+                                             const ClaimedKeys&       keys,
+                                             std::vector<char>        nonce,
+                                             std::vector<char>        box)
+      {
+         auto request = touched("claim-account", acting, std::move(nonce), std::move(box));
+         request.name = std::move(account);
+         std::vector<char> text;
+         psio::to_ijson(keys, text);
+         request.text.assign(text.begin(), text.end());
+         return request;
+      }
+
+      // POST /vault/claim-account: {"account", "owner": {"key", "seq"},
+      // "active": {"key", "seq"}, "touch": {"nonce", "box"}} and nothing
+      // else. Only public keys come here. Who is acting is the session's
+      // passkey. The answer is the signed transaction, as bytes: the
+      // account's `auth-sig::setKeys` and `accounts::setAuthServ`, signed
+      // by the node's block key. x-admin does not push it: the page does,
+      // and shows what the chain says.
+      HttpReply vaultClaimAccount(const HttpRequest& req, const std::vector<char>& acting)
+      {
+         constexpr std::string_view shape =
+             "Expected {\"account\", \"owner\": {\"key\", \"seq\"}, \"active\": {\"key\", "
+             "\"seq\"}, \"touch\": {\"nonce\", \"box\"}} and nothing else: the keys are public "
+             "keys in lower-case hex, and who is acting is the passkey of the session";
+         auto bad = [&] { return fail(HttpStatus::badRequest, shape); };
+         psio::json_value body;
+         if (req.body.size() > maxVaultBody || !parse(req.body, body))
+            return bad();
+         const auto* members = body.as_object();
+         const auto* name    = body.find("account");
+         const auto* touch   = body.find("touch");
+         if (!members || members->size() != 4 || !name || !name->as_string() || !touch ||
+             !touch->as_object() || touch->as_object()->size() != 2)
+            return bad();
+         auto owner  = claimedKey(body.find("owner"));
+         auto active = claimedKey(body.find("active"));
+         if (!owner || !active)
+            return bad();
+         const auto& account = *name->as_string();
+         // A name an account can have, written the one way it is written
+         if (account.empty() || AccountNumber{account}.value == 0 ||
+             AccountNumber{account}.str() != account)
+            return fail(HttpStatus::badRequest, "account is not a name an account can have");
+         const auto* nonceText = touch->find("nonce");
+         const auto* boxText   = touch->find("box");
+         if (!nonceText || !nonceText->as_string() || !boxText || !boxText->as_string())
+            return bad();
+         auto nonce = decode(*nonceText->as_string(), vaultNonce);
+         auto box   = decode(*boxText->as_string(), maxBox);
+         if (!nonce || nonce->size() != vaultNonce || !box)
+            return fail(HttpStatus::badRequest, "The touch is not base64url or is too long");
+
+         // x-admin's own wall, before the vault's: only a passkey that
+         // unlocks the vault has it sign anything.
+         std::string error;
+         auto        state = vaultState(error);
+         if (!state)
+            return fail(HttpStatus::serviceUnavailable, error);
+         if (standing(*state, hexOf(std::span<const char>{acting})) != "sealed")
+            return fail(HttpStatus::forbidden,
+                        "This session's passkey does not unlock the node's vault, so it cannot "
+                        "have it sign for an account");
+         auto reply = vaultCall(claimAccountRequest(acting, account, ClaimedKeys{*owner, *active},
+                                                    bytesFrom(*nonce), bytesFrom(*box)));
+         // The vault's own words
+         if (reply.error)
+            return fail(HttpStatus::forbidden, *reply.error);
+         if (reply.bytes.empty())
+            return fail(HttpStatus::serviceUnavailable,
+                        "the node's vault gave no transaction for the claim");
+         return HttpReply{.status      = HttpStatus::ok,
+                          .contentType = "application/octet-stream",
+                          .headers     = {{"Cache-Control", "no-store"}},
+                          .body        = std::move(reply.bytes)};
+      }
    }  // namespace
 
    std::optional<std::pair<LogMessage::Severity, std::string>> onStart(bool reset)
@@ -1679,7 +1802,8 @@ namespace LocalService::AdminLogin
    {
       auto path     = req.path();
       bool isAction = path == "/vault/lock" || path == "/vault/challenge" ||
-                      path == "/vault/approve" || path == "/vault/remove-admin";
+                      path == "/vault/approve" || path == "/vault/remove-admin" ||
+                      path == "/vault/claim-account";
       if (path != "/vault" && !isAction)
          return fail(HttpStatus::notFound, "No such route");
       if (req.method != (isAction ? "POST" : "GET"))
@@ -1721,6 +1845,8 @@ namespace LocalService::AdminLogin
                                     .credentialId = toBase64Url(std::string_view{
                                         credential->data(), credential->size()})});
       }
+      if (path == "/vault/claim-account")
+         return vaultClaimAccount(req, *credential);
       return vaultAdmins(req, path == "/vault/approve" ? "approve" : "remove-admin", *credential);
    }
 }  // namespace LocalService::AdminLogin
