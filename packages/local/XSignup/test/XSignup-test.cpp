@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
+#include <cctype>
 #include <map>
+#include <psibase/Actor.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
 #include <services/local/XAdmin.hpp>
+#include <services/local/XHttp.hpp>
 #include <services/local/XTimer.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthNone.hpp>
@@ -1781,4 +1784,343 @@ TEST_CASE("x-signup: tickets whose provider step is not complete are bounded")
    // are, and the unverified ones stay.
    CHECK(f.infoOf(f.begun("dev", "homepage", "/").ticket).state == "verified");
    CHECK(f.infoOf(second).state == "started");
+}
+
+// ----------------------------------------------------------------------
+// gofractally/psibase#2523: SIGNING UP IN SAFARI.
+//
+// Two faults, seen by hand in Safari, each with a test here that FAILS
+// until the service is changed:
+//
+// 1. OVER PLAIN HTTP (a development chain at `*.localhost`), the first
+//    page said "started in another browser" in the browser that began.
+//    The service sets its cookies with `Secure` and the `__Host-` prefix
+//    whatever the connection is. A browser that follows the cookie
+//    standard ignores both over a connection that is not secure (RFC
+//    6265bis, "Storage Model": a cookie with the Secure attribute, or a
+//    name that begins `__Secure-` or `__Host-`, from a URL whose scheme is
+//    not secure, is ignored). Chromium and Firefox make an exception for
+//    localhost names; WebKit does not. The next request shows no cookie.
+//
+// 2. OVER HTTPS, the VAULT's page said it. The vault's page asks
+//    `/finalise` from its own origin, with credentials, and the service
+//    wants the ticket's cookie on that request. WebKit takes every host
+//    under `.localhost` for a site of its own, so that request is
+//    cross-site there, and Safari sends no cookie on a cross-site request
+//    that is not a top-level navigation. How the ticket is bound to its
+//    browser on a request that carries no cookie is a DESIGN CHOICE: two
+//    alternatives are written below, each marked. Keep one.
+// ----------------------------------------------------------------------
+namespace
+{
+   // A development chain's name: the only kind the service answers over
+   // plain http (see `originOf` in XSignup.cpp).
+   const std::string localRoot        = "psibase.localhost";
+   const std::string localOwnOrigin   = "http://x-signup." + localRoot;
+   const std::string localVaultOrigin = "http://vault." + localRoot;
+
+   // The tester's chain answers `psibase.io`. This has it answer the
+   // development name too, as XAdmin's tests set a node's options.
+   void serveLocalhostToo(Fixture& f)
+   {
+      HostConfigRow config{
+          "psitest", std::format(R"({{"host":{{"hosts":["psibase.io","{}"]}}}})", localRoot)};
+      tester::raw::checkoutSubjective(f.t.nativeHandle());
+      f.t.kvPut(config.db, config.key(), config);
+      check(tester::raw::commitSubjective(f.t.nativeHandle()), "Failed to commit changes");
+      transactor<XHttp> xhttp{AccountNumber{}, XHttp::service};
+      auto trace = tester::runAction(f.t.nativeHandle(), RunMode::rpc, true, xhttp.startSession());
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+   }
+
+   bool hasAttribute(const std::string& setCookie, std::string_view attribute)
+   {
+      auto lower = [](std::string text)
+      {
+         std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
+         return text;
+      };
+      auto        all  = lower(setCookie);
+      auto        want = lower(std::string{attribute});
+      std::size_t pos  = all.find(';');
+      while (pos != std::string::npos)
+      {
+         auto end  = all.find(';', pos + 1);
+         auto part = all.substr(pos + 1, end == std::string::npos ? end : end - pos - 1);
+         part.erase(0, part.find_first_not_of(' '));
+         if (part == want || part.starts_with(want + "="))
+            return true;
+         pos = end;
+      }
+      return false;
+   }
+
+   // A browser on a connection that is NOT secure, keeping cookies as the
+   // standard says: one with `Secure`, or whose name begins `__Secure-` or
+   // `__Host-`, is ignored. (Safari, on `http://*.localhost`.)
+   struct PlainBrowser
+   {
+      std::map<std::string, std::string> jar;
+      std::vector<std::string>           ignored;
+
+      void keep(const HttpReply& reply)
+      {
+         for (const auto& set : cookiesOf(reply))
+         {
+            auto pair  = set.substr(0, set.find(';'));
+            auto eq    = pair.find('=');
+            auto name  = pair.substr(0, eq);
+            auto value = eq == std::string::npos ? std::string{} : pair.substr(eq + 1);
+            if (hasAttribute(set, "Secure") || name.starts_with("__Host-") ||
+                name.starts_with("__Secure-"))
+               ignored.push_back(set);
+            else if (value.empty() || hasAttribute(set, "Max-Age=0"))
+               jar.erase(name);
+            else
+               jar[name] = value;
+         }
+      }
+      std::string shown() const
+      {
+         std::string result;
+         for (const auto& [name, value] : jar)
+            result += (result.empty() ? "" : "; ") + name + "=" + value;
+         return result;
+      }
+      // A request to the sign-up service at the development name, on the
+      // tester's connection (which has no TLS), with what this browser holds
+      HttpRequest request(const std::string& method,
+                          const std::string& target,
+                          const std::string& json,
+                          const std::string& origin) const
+      {
+         std::vector<HttpHeader> headers;
+         if (!origin.empty())
+            headers.push_back({"Origin", origin});
+         if (auto cookies = shown(); !cookies.empty())
+            headers.push_back({"Cookie", cookies});
+         return HttpRequest{.host        = "x-signup." + localRoot,
+                            .method      = method,
+                            .target      = target,
+                            .contentType = json.empty() ? "" : "application/json",
+                            .headers     = std::move(headers),
+                            .body        = std::vector<char>(json.begin(), json.end())};
+      }
+   };
+}  // namespace
+
+// EXPECTED TO FAIL TODAY (gofractally/psibase#2523, the first fault).
+TEST_CASE("x-signup: over a connection that is not secure, a sign-up's cookies are ones a "
+          "browser keeps there",
+          "[signup-2523]")
+{
+   Fixture f;
+   Key     owner, active;
+   f.configure(true);
+   serveLocalhostToo(f);
+   PlainBrowser browser;
+   auto         ask = [&](const std::string& method, const std::string& target,
+                  const std::string& json, const std::string& origin)
+   {
+      auto reply = f.t.http(browser.request(method, target, json, origin));
+      browser.keep(reply);
+      return reply;
+   };
+
+   // What the service sets, for a provider that answers at once and for
+   // one with a page of its own (which has the round trip's cookie too).
+   for (const std::string provider : {"x", "dev"})
+   {
+      INFO(provider);
+      auto reply = ask("POST", "/begin",
+                       std::format(R"({{"provider":"{}","app":"homepage","path":"/welcome"}})",
+                                   provider),
+                       localOwnOrigin);
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto set = cookiesOf(reply);
+      REQUIRE(set.size() == (provider == "x" ? std::size_t{2} : std::size_t{1}));
+      for (const auto& cookie : set)
+      {
+         INFO(cookie.substr(0, cookie.find('=')) + cookie.substr(cookie.find(';')));
+         // Nothing a browser ignores over plain http ...
+         CHECK(!hasAttribute(cookie, "Secure"));
+         CHECK(!cookie.starts_with("__Host-"));
+         CHECK(!cookie.starts_with("__Secure-"));
+         // ... and everything else as it is over https: this host's only,
+         // read by no script, sent on a navigation back from a provider.
+         CHECK(hasAttribute(cookie, "HttpOnly"));
+         CHECK(hasAttribute(cookie, "SameSite=Lax"));
+         CHECK(hasAttribute(cookie, "Path=/"));
+         CHECK(!hasAttribute(cookie, "Domain"));
+      }
+   }
+   CHECK(browser.ignored.empty());
+
+   // The sign-up as that browser walks it: the name page is the page, the
+   // page is told of its ticket, and the vault's page has the account
+   // made. (Today: 303 to `/?...&provider_error=other-browser`.)
+   auto reply = ask("POST", "/begin", R"({"provider":"dev","app":"homepage","path":"/welcome"})",
+                    localOwnOrigin);
+   REQUIRE(reply.status == HttpStatus::ok);
+   auto begun = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   auto page  = ask("GET", "/name?ticket=" + begun.ticket, "", "");
+   CHECK(headerOf(page, "location") == "");
+   CHECK(page.status == HttpStatus::ok);
+   auto told = ask("POST", "/ticket/info", f.finaliseBody(begun.ticket), localOwnOrigin);
+   INFO(std::string(told.body.begin(), told.body.end()));
+   CHECK(told.status == HttpStatus::ok);
+   {
+      auto pending = f.t.asyncHttp(browser.request(
+          "POST", "/finalise", f.finaliseBody(begun.ticket, "plainhttp1", owner, active),
+          localVaultOrigin));
+      auto answer = pending.poll();
+      if (!answer)
+      {
+         f.poll();
+         answer = pending.get();
+      }
+      auto lines = linesOf(*answer);
+      CHECK(lines.back().code.value_or("") == "");
+      CHECK(lines.back().created == true);
+      CHECK(headerOf(*answer, "access-control-allow-origin") == localVaultOrigin);
+   }
+   CHECK(f.taken("plainhttp1"));
+
+   // Another browser is still another browser: the ticket alone, with no
+   // cookie, is told nothing and makes nothing.
+   PlainBrowser other;
+   auto         shown = f.t.http(other.request("GET", "/name?ticket=" + begun.ticket, "", ""));
+   CHECK(shown.status == HttpStatus::seeOther);
+   CHECK(headerOf(shown, "location").find("provider_error=other-browser") != std::string::npos);
+}
+
+// ALTERNATIVE A of two (gofractally/psibase#2523, the second fault). KEEP
+// ONE OF A AND B. EXPECTED TO FAIL TODAY.
+//
+// THE VAULT'S PAGE PROVES THE BROWSER WITH A SECRET OF ITS OWN, WHICH A
+// TOP-LEVEL NAVIGATION BOUND TO THE TICKET. A top-level navigation (GET)
+// carries a SameSite=Lax cookie from any site, in every browser; a fetch
+// from another site carries none in Safari. So the vault's page, before
+// it asks anything, makes a secret, keeps it in its own storage, and
+// sends the visitor through this host:
+//
+//   GET /hold?ticket=<ticket>&holder=<SHA-256 of the secret, hex>
+//            &return=<the vault's page>
+//
+// which, from the browser that holds the ticket's cookie, records the
+// hash on the ticket and redirects (303) to `return`; from any other, to
+// the first page with `provider_error=other-browser`, recording nothing.
+// `/finalise` then takes `"holder": <the secret>` in its body in place of
+// the cookie. The secret is never in an address: a link made by somebody
+// else carries a ticket whose holder is a secret this browser's vault
+// does not have. (The names `/hold` and `holder` are this test's; the
+// design is the point.)
+TEST_CASE("x-signup: ALTERNATIVE A: the vault's page finalises with no cookie, by a secret a "
+          "navigation bound to the ticket",
+          "[signup-2523][signup-2523-a]")
+{
+   Fixture f;
+   Key     owner, active;
+   auto    begun = f.begun("dev", "homepage", "/welcome");
+   auto    cookie = f.cookieOf(begun.ticket);
+   REQUIRE(!cookie.empty());
+   const std::string secret   = "c2VjcmV0LW9mLXRoZS12YXVsdC1wYWdlLTAwMDAwMDAwMDAw";
+   auto              digest   = sha256(secret.data(), secret.size());
+   const std::string holder   = hex(std::vector<char>(digest.begin(), digest.end()));
+   const std::string vaultUrl = vaultOrigin + "/passkey.html?do=signup";
+   auto hold = [&](const std::string& ticket, const std::string& hash, const std::string& shown)
+   {
+      auto client = f.t.http(XSignup::service);
+      if (!shown.empty())
+         client.header("Cookie", shown);
+      return client.get<HttpReply>("/hold?ticket=" + ticket + "&holder=" + hash +
+                                   "&return=https%3A%2F%2Fvault.psibase.io%2Fpasskey.html%3Fdo%3Dsignup");
+   };
+   auto withHolder = [&](const std::string& said, bool keys)
+   {
+      auto body = keys ? f.finaliseBody(begun.ticket, "holder001", owner, active)
+                       : f.finaliseBody(begun.ticket);
+      body.insert(body.size() - 1, std::format(R"(,"holder":"{}")", said));
+      // (No cookie: the request is cross-site in the visitor's browser.)
+      auto pending = f.t.asyncHttp(f.finaliseRequest(body, vaultOrigin, std::string{}));
+      auto answer  = pending.poll();
+      if (!answer)
+      {
+         f.poll();
+         answer = pending.get();
+      }
+      return *answer;
+   };
+
+   // Before the navigation, and from a browser that does not hold the
+   // ticket's cookie: nothing is bound.
+   CHECK(codeOf(withHolder(secret, false)) == "other-browser");
+   auto refused = hold(begun.ticket, std::string(64, 'a'), "");
+   CHECK(refused.status == HttpStatus::seeOther);
+   CHECK(headerOf(refused, "location").find("provider_error=other-browser") != std::string::npos);
+   CHECK(codeOf(withHolder(secret, false)) == "other-browser");
+
+   // The browser the ticket was issued to, by a navigation: back to the
+   // vault's page, and to no other address.
+   auto bound = hold(begun.ticket, holder, cookie);
+   REQUIRE(bound.status == HttpStatus::seeOther);
+   CHECK(headerOf(bound, "location") == vaultUrl);
+   // One holder to a ticket: a second navigation does not replace it.
+   hold(begun.ticket, std::string(64, 'b'), cookie);
+
+   // The vault's page, with no cookie and the secret: where the sign-up
+   // stands, and then the account. With no secret, or another: nothing.
+   CHECK(codeOf(withHolder(std::string(48, 'A'), true)) == "other-browser");
+   CHECK(codeOf(f.t.http(f.finaliseRequest(f.finaliseBody(begun.ticket), vaultOrigin,
+                                           std::string{}))) == "other-browser");
+   CHECK(!f.taken("holder001"));
+   CHECK(codeOf(withHolder(secret, false)) == "not-confirmed");
+   auto lines = linesOf(withHolder(secret, true));
+   CHECK(lines.back().created == true);
+   CHECK(lines.back().account == "holder001");
+}
+
+// ALTERNATIVE B of two (gofractally/psibase#2523, the second fault). KEEP
+// ONE OF A AND B. EXPECTED TO FAIL TODAY.
+//
+// THE REQUEST THAT NEEDS THE COOKIE IS MADE BY THIS HOST'S OWN PAGE. The
+// vault's page makes the passkey and the keys and sends the visitor, by a
+// top-level navigation, to a page of this host with the two PUBLIC keys
+// and the name; that page asks `/finalise`, same-origin, where the cookie
+// is always sent, and sends the visitor back to the vault's page. So
+// `/finalise` answers this host's own pages, with the ticket's cookie.
+// (Today it answers the vault's origin only, and the list of origins it
+// refuses in "finalise answers the vault's pages only" names this one:
+// that line goes if B is kept.)
+TEST_CASE("x-signup: ALTERNATIVE B: the service's own page finalises, with the ticket's cookie",
+          "[signup-2523][signup-2523-b]")
+{
+   Fixture f;
+   Key     owner, active;
+   auto    begun = f.begun("dev", "homepage", "/welcome");
+   REQUIRE(!f.cookieOf(begun.ticket).empty());
+
+   // Without the cookie, as from any other browser: nothing.
+   {
+      auto reply = f.t.http(f.finaliseRequest(
+          f.finaliseBody(begun.ticket, "ownpage01", owner, active), ownOrigin, std::string{}));
+      REQUIRE(reply.status == HttpStatus::ok);
+      CHECK(codeOf(reply) == "other-browser");
+      CHECK(!f.taken("ownpage01"));
+   }
+   // With it (the fixture's browser shows the ticket's cookie).
+   auto pending = f.t.asyncHttp(
+       f.finaliseRequest(f.finaliseBody(begun.ticket, "ownpage01", owner, active), ownOrigin));
+   auto answer = pending.poll();
+   if (!answer)
+   {
+      f.poll();
+      answer = pending.get();
+   }
+   auto lines = linesOf(*answer);
+   CHECK(lines.back().created == true);
+   CHECK(lines.back().account == "ownpage01");
+   // A same-origin answer needs no CORS grant, and gives none.
+   CHECK(headerOf(*answer, "access-control-allow-origin").empty());
 }

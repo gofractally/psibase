@@ -10,7 +10,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const S = "https";
+// (SCHEME=http: a development chain served without TLS, at a `.localhost` name.)
+export const S = process.env.SCHEME === "http" ? "http" : "https";
 export const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // The chain under test is named by whoever runs this: there is no default
