@@ -3,7 +3,14 @@ project(psidk)
 
 get_filename_component(root ${CMAKE_CURRENT_LIST_DIR}/../../.. REALPATH)
 
-get_filename_component(PSITEST_EXECUTABLE ${root}/../../bin/psitest REALPATH)
+# The tester the SDK was built with (PSIBASE_TESTER): psitest-rs or psitest,
+# whichever is installed. -DPSIBASE_TESTER_EXECUTABLE=... names another.
+if(NOT PSIBASE_TESTER_EXECUTABLE)
+    get_filename_component(PSIBASE_TESTER_EXECUTABLE ${root}/../../bin/psitest-rs REALPATH)
+    if(NOT EXISTS ${PSIBASE_TESTER_EXECUTABLE})
+        get_filename_component(PSIBASE_TESTER_EXECUTABLE ${root}/../../bin/psitest REALPATH)
+    endif()
+endif()
 
 separate_arguments(release-cxx-flags NATIVE_COMMAND ${CMAKE_CXX_FLAGS_RELEASE})
 separate_arguments(release-link-flags NATIVE_COMMAND ${CMAKE_EXE_LINKER_FLAGS_RELEASE})

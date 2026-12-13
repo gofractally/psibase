@@ -50,6 +50,19 @@ message(STATUS "binaryen: ${PSIBASE_WASM_OPT} (${binaryen_version_text})")
 # Point to psidk-config.cmake to allow documentation examples to build
 set(psidk_DIR ${CMAKE_SOURCE_DIR})
 
+# The tester the main project chose (PSIBASE_TESTER, the top CMakeLists.txt):
+# every schema step and every test here runs ${PSIBASE_TESTER_EXECUTABLE}, and
+# a test adds ${PSIBASE_TESTER_ENVIRONMENT} to its environment (psitest-rs
+# runs from the cargo target directory and is told where the build's packages
+# are).
+if(NOT PSIBASE_TESTER_EXECUTABLE)
+    message(FATAL_ERROR "PSIBASE_TESTER_EXECUTABLE is not set: this project is configured by the main one, which chooses the tester (PSIBASE_TESTER)")
+endif()
+set(PSIBASE_TESTER_ENVIRONMENT)
+if(PSIBASE_TESTER STREQUAL "rust")
+    set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${ROOT_BINARY_DIR}/share/psibase)
+endif()
+
 function(native_test N)
 endfunction()
 
@@ -57,9 +70,9 @@ function(add_wasm_test N)
     add_test(
         NAME t-${N}
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-        COMMAND ./psitest -v ${N}.wasm -s
+        COMMAND ${PSIBASE_TESTER_EXECUTABLE} -v ${N}.wasm -s
     )
-    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT NODE_PATH=dist)
+    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}")
 endfunction()
 
 function(add_wasm_test_release N)
@@ -72,9 +85,9 @@ function(native_and_wasm_test N)
     add_test(
         NAME t-${N}
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-        COMMAND ./psitest  ${N}.wasm -s
+        COMMAND ${PSIBASE_TESTER_EXECUTABLE} ${N}.wasm -s
     )
-    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT NODE_PATH=dist)
+    set_tests_properties(t-${N} PROPERTIES ENVIRONMENT "NODE_PATH=dist;${PSIBASE_TESTER_ENVIRONMENT}")
 endfunction()
 
 function(copy_headers from to)
@@ -438,8 +451,8 @@ if(BUILD_RELEASE_WASM)
     add_test(
         NAME t-TransferBench-test-one-pool-slot
         WORKING_DIRECTORY ${ROOT_BINARY_DIR}
-        COMMAND ./psitest TransferBench-test.wasm -s
+        COMMAND ${PSIBASE_TESTER_EXECUTABLE} TransferBench-test.wasm -s
     )
     set_tests_properties(t-TransferBench-test-one-pool-slot PROPERTIES
-        ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1")
+        ENVIRONMENT "NODE_PATH=dist;PSIBASE_WASMTIME_POOL=1;${PSIBASE_TESTER_ENVIRONMENT}")
 endif()

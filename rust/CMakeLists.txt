@@ -11,33 +11,38 @@ set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
 
 add_test(
     NAME rs-test-psibase-macros
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-subjective-test
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_subjective/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_subjective/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-contract
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-contract-2
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract_2/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract_2/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-package
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_package/service/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_package/service/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-panic
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
+
+# The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
+# to find the build's packages.
+set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2
+    rs-test-package rs-test-panic PROPERTIES ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 
 # The PKCS #11 signer test in the psibase crate needs a token; it uses SoftHSM
 # when that is installed and skips itself otherwise. These are the cache
@@ -131,7 +136,7 @@ endif()
 find_package(Python COMPONENTS Interpreter)
 
 set(rust_node_fixtures ${CMAKE_BINARY_DIR}/rust-node-fixtures)
-set(rust_node_target ${CMAKE_CURRENT_BINARY_DIR}/rust-node-target)
+set(rust_node_target ${PSIBASE_RUST_NODE_TARGET})
 set(rust_node_tools ${rust_node_target}/release)
 set(rust_node_dir ${CMAKE_CURRENT_SOURCE_DIR}/node)
 set(rust_node_manifest ${rust_node_dir}/Cargo.toml)
@@ -167,10 +172,12 @@ endif()
 
 # psinode-rs, psinode-rs-load-snapshot, psinode-rs-create-snapshot,
 # psinode-rs-truncate-block-log, psinode-rs-verify-store, psinode-replay and
-# psitest-rs.
+# psitest-rs. The command is the one the target psibase-tester runs when
+# PSIBASE_TESTER is rust (the top CMakeLists.txt): `ninja` has then built
+# these already, and this entry finds nothing to do.
 add_test(
     NAME rust-node-build-node
-    COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest --features psinode/crash-points
+    COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
 )
 # p2p-tap, ws-relay, snapshot-file and p2p-dump, beside them. A command of
 # its own: --bins leaves out what the first command does not need.
