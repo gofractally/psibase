@@ -12,14 +12,19 @@ import "@shared/styles/globals.css";
 
 import { App } from "./app";
 
-// This page's own app's client plugin: nothing here names a service.
-const plugin = clientPlugin<Methods, Events>() as unknown as FilesPlugin;
+if (import.meta.env.MODE === "dummy") {
+    // `yarn dev`: the screens under review, from dummy data (./review.tsx; packages/user/UI-LOOP.md).
+    void import("./review");
+} else {
+    // This page's own app's client plugin: nothing here names a service.
+    const plugin = clientPlugin<Methods, Events>() as unknown as FilesPlugin;
 
-createRoot(document.getElementById("root")!).render(
-    <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
-        <QueryClientProvider client={queryClient}>
-            <App plugin={plugin} />
-            <Toaster />
-        </QueryClientProvider>
-    </ThemeProvider>,
-);
+    createRoot(document.getElementById("root")!).render(
+        <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
+            <QueryClientProvider client={queryClient}>
+                <App plugin={plugin} />
+                <Toaster />
+            </QueryClientProvider>
+        </ThemeProvider>,
+    );
+}

@@ -1,6 +1,7 @@
 import path from "path";
 import { defineConfig } from "vite";
 
+import { uiLoop } from "../../../ui-loop/vite";
 import {
     createPsibaseConfig,
     createSharedViteConfig,
@@ -36,6 +37,8 @@ export default defineConfig((config) => ({
                         : html,
             },
         },
+        // The data layer of the screens under review (src/data), and the dummy server (packages/user/UI-LOOP.md).
+        uiLoop(config, { appDirectory }),
     ],
     build: {
         minify: true,
