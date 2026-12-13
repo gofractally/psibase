@@ -108,6 +108,54 @@ class TestQuery(unittest.TestCase):
             reply.raise_for_status()
             self.assertEqual(reply.json(), {"t":"send-async-abort"})
 
+        # A served request has a time limit: the node's http-timeout (4 s
+        # in this harness's config), and the client's own if that is less
+        # (Psibase-Query-Budget, milliseconds). A run of serve that is
+        # still going at the limit is stopped, and the node answers the
+        # request with the refusal, as for any run of serve that failed:
+        # here the node is the one that failed it, with the code for a
+        # timeout (1, as a u32). /loop turns inside the VM for `delay`
+        # seconds and then answers: a node without the limit answers 200
+        # (8 s is inside the time this harness waits for an answer).
+        timed_out = {
+            "cause": "node",
+            "error": {"trxId": "", "actionIndex": None, "service": None, "method": None,
+                      "bytes": "01000000"},
+            "text": "transaction timed out"}
+        def loop(seconds, body, headers={}):
+            start = time.monotonic()
+            with a.post('/loop?delay=%d' % seconds, service='as-query', json=body, headers=headers) as reply:
+                return (reply, time.monotonic() - start)
+        def assert_timed_out(reply):
+            self.assertEqual(reply.status_code, 500)
+            self.assertEqual(reply.headers['Content-Type'], 'application/json')
+            self.assertEqual(reply.json(), timed_out)
+        # http-timeout alone, and with a hint that is more than it
+        for headers in ({}, {'Psibase-Query-Budget': '60000'}):
+            (reply, elapsed) = loop(8, {"i":10}, headers)
+            assert_timed_out(reply)
+            self.assertGreater(elapsed, 3.5)
+            self.assertLess(elapsed, 7.5)
+        # the client's hint, less than http-timeout
+        (reply, elapsed) = loop(8, {"i":11}, {'Psibase-Query-Budget': '500'})
+        assert_timed_out(reply)
+        self.assertGreater(elapsed, 0.4)
+        self.assertLess(elapsed, 3.5)
+        # The answer is the node's own: the sibling page that asked can
+        # read it, as it can read the other failures above
+        (reply, elapsed) = loop(8, {"i":12}, {'Psibase-Query-Budget': '250.5', 'Origin': sibling})
+        assert_timed_out(reply)
+        self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), sibling)
+        self.assertEqual(reply.headers.get('Access-Control-Allow-Credentials'), 'true')
+        self.assertIn('Origin', reply.headers.get('Vary', ''))
+        # A run that answers inside its limit has its answer; and a value
+        # that is not a positive number is no hint (it is not a limit of
+        # nothing)
+        for hint in ('3000', '0', '-5', 'soon', 'nan', 'inf'):
+            (reply, elapsed) = loop(1, {"i":13}, {'Psibase-Query-Budget': hint})
+            self.assertEqual(reply.status_code, 200, hint)
+            self.assertEqual(reply.json(), {"i":13})
+
         # Check that a single callback can produce multiple responses
         (r0, r1) = post_parallel(a, ('/send_async', {"i":4}), ('/send_async', {"i":5}))
         self.assertEqual(r0, {"i":4})

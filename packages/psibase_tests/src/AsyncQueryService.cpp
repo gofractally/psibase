@@ -55,6 +55,21 @@ void wait_for(std::chrono::steady_clock::duration dur)
    wait_until(std::chrono::steady_clock::now() + dur);
 }
 
+// A run that loops: inside the VM nearly all of the time (the clock is a
+// call into the node, made once in about four million turns), so that it
+// is the engine that has to stop it. It ends by itself after `dur`: a
+// node that does not stop it still gets its thread back.
+void loop_for(std::chrono::steady_clock::duration dur)
+{
+   auto                   end   = std::chrono::steady_clock::now() + dur;
+   volatile std::uint32_t turns = 0;
+   do
+   {
+      for (std::uint32_t i = 0; i < (1u << 22); ++i)
+         turns = turns + 1;
+   } while (std::chrono::steady_clock::now() < end);
+}
+
 void AsyncQueryService::onBlock()
 {
    std::vector<AsyncResponseRow> rows;
@@ -115,6 +130,11 @@ std::optional<HttpReply> AsyncQueryService::serveSys(const HttpRequest&         
    {
       wait_for(delay);
       abortMessage("test abort");
+   }
+   else if (path == "/loop")
+   {
+      loop_for(delay);
+      to<HttpServer>().sendReply(*socket, reply);
    }
    else if (path == "/send_async")
    {
