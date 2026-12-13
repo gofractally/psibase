@@ -134,12 +134,27 @@ namespace UserService
    };
    PSIO_REFLECT(PackageManifest, attr(name, utf8), owner, data)
 
+   /// Tables that a service's schema left out, as they were last declared.
+   /// `types` is the document that the tables' types resolve in (the one
+   /// of the schema that declared them last).
+   struct DroppedTables
+   {
+      psio::schema_types::Schema                            types;
+      std::map<std::string, psibase::ServiceDatabaseSchema> database;
+   };
+   PSIO_REFLECT(DroppedTables, types, database)
+
    struct InstalledSchema
    {
       psibase::AccountNumber account;
       psibase::ServiceSchema schema;
+      /// The tables that `schema` no longer declares while something may
+      /// still be stored under their numbers. A number that comes back is
+      /// compared with what is kept here. Not part of the schema: nothing
+      /// that reads `schema` sees them.
+      std::optional<std::vector<DroppedTables>> dropped;
    };
-   PSIO_REFLECT(InstalledSchema, account, schema)
+   PSIO_REFLECT(InstalledSchema, account, schema, dropped)
 
    using InstalledSchemaTable = psibase::Table<InstalledSchema, &InstalledSchema::account>;
    PSIO_REFLECT_TYPENAME(InstalledSchemaTable)
@@ -165,36 +180,6 @@ namespace UserService
    using PackageSourcesTable = psibase::Table<PackageSources, &PackageSources::owner>;
    PSIO_REFLECT_TYPENAME(PackageSourcesTable)
 
-   /// A table that a service's schema no longer declares and whose rows
-   /// have not all been deleted yet. The rows are the service's: only its
-   /// code can delete them (by key, under `prefix`). Until they are gone
-   /// the table's number cannot be declared again.
-   struct RetiringTable
-   {
-      psibase::AccountNumber     service;
-      std::string                db;      ///< name of the database, as in a schema
-      std::uint16_t              table;   ///< table number
-      std::optional<std::string> name;    ///< table type name, as the schema had it
-      std::vector<char>          prefix;  ///< every key of the table starts with this
-      psibase::BlockNum          since;   ///< the block whose schema dropped the table
-
-      using Key = psibase::CompositeKey<&RetiringTable::service,
-                                        &RetiringTable::db,
-                                        &RetiringTable::table>;
-   };
-   PSIO_REFLECT(RetiringTable, service, attr(db, utf8), table, attr(name, utf8), prefix, since)
-   using RetiringTableTable = psibase::Table<RetiringTable, RetiringTable::Key{}>;
-   PSIO_REFLECT_TYPENAME(RetiringTableTable)
-
-   /// A retiring table and whether it still has rows. `hasRows` is absent
-   /// for a table of a database that cannot be read in a transaction.
-   struct RetiringStatus
-   {
-      RetiringTable       table;
-      std::optional<bool> hasRows;
-   };
-   PSIO_REFLECT(RetiringStatus, table, hasRows)
-
    struct Packages : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"packages"};
@@ -203,26 +188,26 @@ namespace UserService
                                                              TransactionOrderTable,
                                                              InstalledSchemaTable,
                                                              PublishedPackageTable,
-                                                             PackageSourcesTable,
-                                                             RetiringTableTable>;
+                                                             PackageSourcesTable>;
       // This should be the last action run when installing a package
       void postinstall(PackageMeta package, std::vector<char> manifest);
       /// Records the schema of the sender, which replaces the one recorded
-      /// before. Two things are refused:
-      /// - a table whose row type or indexes change incompatibly while it
-      ///   has rows (an empty table takes any row type and any indexes)
-      /// - a table whose number was retired and whose old rows are not all
-      ///   deleted yet
+      /// before.
+      /// - A table that the new schema leaves out is accepted. Its rows
+      ///   stay where they are, and its last declaration is kept for as
+      ///   long as something may be stored under its number.
+      /// - A table that the new schema declares is compared with the last
+      ///   declaration of its number, whether the schema recorded before
+      ///   has it or left it out: if its row type evolves from that one
+      ///   (optional members appended) and its indexes are the same, it
+      ///   is accepted, rows or not.
+      /// - Any other table that the new schema declares (a number never
+      ///   declared, another row type, other indexes) is accepted only if
+      ///   no row is stored under the table's number.
+      /// - An event cannot be removed and its type can only evolve.
       ///
-      /// A table that the new schema leaves out is retired: nothing is
-      /// refused, and if it has rows it is listed by `retiring` until the
-      /// service has deleted them.
+      /// Nothing is compared when the service has no recorded schema.
       void setSchema(psibase::ServiceSchema schema);
-      /// The retiring tables of `service`
-      auto retiring(psibase::AccountNumber service) -> std::vector<RetiringStatus>;
-      /// Forgets the retiring tables of `service` that have no rows left
-      /// and returns how many are still retiring. Anyone may call it.
-      std::uint32_t retired(psibase::AccountNumber service);
       auto getSchema(psibase::AccountNumber service) -> std::optional<psibase::ServiceSchema>;
 
       void publish(PackageMeta package, psibase::Checksum256 sha256, std::string file);
@@ -240,8 +225,6 @@ namespace UserService
    PSIO_REFLECT(Packages,
                 method(postinstall, package, manifest),
                 method(setSchema, schema),
-                method(retiring, service),
-                method(retired, service),
                 method(getSchema, service),
                 method(publish, package, sha256, attr(file, utf8)),
                 method(setSources, sources),

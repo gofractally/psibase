@@ -3,8 +3,9 @@
 pub mod service {
     use psibase::*;
 
-    /// The table numbers this release dropped
-    const RETIRED: &[u16] = &[1];
+    /// The table numbers this service declared once and left: the gap the
+    /// service macro allows, and what `cleanup` deletes
+    const RETIRED_TABLES: &[u16] = &[1];
 
     #[table(name = "KeptTable", index = 0)]
     #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
@@ -12,6 +13,14 @@ pub mod service {
         #[primary_key]
         pub id: u32,
         pub count: u32,
+    }
+
+    /// New in this release, after the gap
+    #[table(name = "LaterTable", index = 2)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Later {
+        #[primary_key]
+        pub id: u32,
     }
 
     fn touch_row(id: u32) {
@@ -26,10 +35,10 @@ pub mod service {
         touch_row(id);
     }
 
-    /// `touch`, and one key of the retired table deleted on the way
+    /// `touch`, and one key of the table that is gone deleted on the way
     #[action]
     fn touchSweep(id: u32) {
-        psibase_retire::sweep_one(RETIRED);
+        psibase_retire::sweep_one(RETIRED_TABLES);
         touch_row(id);
     }
 
@@ -44,7 +53,7 @@ pub mod service {
     /// key of index 0 and a key of index 1 for each).
     #[action]
     fn plant(count: u32) {
-        let handle = KvHandle::new(DbId::Service, &psibase_retire::table_prefix(RETIRED[0]), KvMode::ReadWrite);
+        let handle = KvHandle::new(DbId::Service, &psibase_retire::table_prefix(RETIRED_TABLES[0]), KvMode::ReadWrite);
         for id in 0..count {
             for index in [0u8, 1] {
                 let mut key = vec![index];
@@ -54,9 +63,10 @@ pub mod service {
         }
     }
 
-    /// Deletes up to `max` keys of the retired tables. Anyone may call it.
+    /// Deletes up to `max` keys of the tables that are gone. This service
+    /// lets anyone call it: that is its own choice, as the name is.
     #[action]
     fn cleanup(max: u32) -> u32 {
-        psibase_retire::sweep_retired(max)
+        psibase_retire::sweep_tables(RETIRED_TABLES, max)
     }
 }
