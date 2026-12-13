@@ -86,6 +86,9 @@ class HTTPSServer(HTTPServer):
         self.certfile = certfile
         self.client_ca = client_ca
         self.presented = []
+        # The server name each client asked for in its hello (None: it
+        # named none)
+        self.names = []
         super().__init__(('', 0), handler)
     def server_activate(self):
         super().server_activate()
@@ -94,8 +97,16 @@ class HTTPSServer(HTTPServer):
         if self.client_ca is not None:
             context.verify_mode = ssl.CERT_OPTIONAL
             context.load_verify_locations(cafile=self.client_ca)
+        context.sni_callback = lambda connection, name, context: self.names.append(name)
         self.base_socket = self.socket
         self.socket = context.wrap_socket(self.socket, server_side=True)
+
+# The same servers, listening on this machine's IPv6 addresses
+class HTTPServerV6(HTTPServer):
+    address_family = socket.AF_INET6
+
+class HTTPSServerV6(HTTPSServer):
+    address_family = socket.AF_INET6
 
 def make_certificate(filename, names=('localhost',)):
     """A certificate that signs itself, and its key. names: what its subjectAltName
@@ -257,9 +268,11 @@ class TestFetch(unittest.TestCase):
             server.server_close()
 
     # The status of a GET through x-proxy to a server whose certificate the
-    # node trusts and that has `names`, reached as `host` (at this machine's
-    # own address, whatever the name: nothing is looked up)
-    def https_status(self, cluster, names, host):
+    # node trusts and that has `names`, reached as `host` at `endpoint`
+    # (this machine's own address unless the test says otherwise, whatever
+    # the name: nothing is looked up; None: the node is given the host
+    # only). self.asked_for: the server names the server was asked for.
+    def https_status(self, cluster, names, host, endpoint='127.0.0.1:%d', server_type=HTTPSServer):
         certfile = os.path.join(cluster.dir, "cert.pem")
         make_certificate(certfile, names=names)
 
@@ -267,13 +280,16 @@ class TestFetch(unittest.TestCase):
 
         a.install_local(['XProxy'])
 
-        server = HTTPSServer(certfile)
+        server = server_type(certfile)
         port = server.server_address[1]
+        origin = {"subdomain":"x-proxy", "host":"%s:%d" % (host, port), "tls": {}}
+        if endpoint is not None:
+            origin["endpoint"] = endpoint % port
 
         t = threading.Thread(target=server.serve_forever)
         t.start()
         try:
-            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"%s:%d" % (host, port), "endpoint": "127.0.0.1:%d" % port, "tls": {}}) as reply:
+            with a.post('/set_origin_server', service='x-proxy', json=origin) as reply:
                 reply.raise_for_status()
 
             with a.get('/', service='x-proxy', timeout=4) as reply:
@@ -282,6 +298,7 @@ class TestFetch(unittest.TestCase):
             server.shutdown()
             t.join()
             server.server_close()
+            self.asked_for = list(server.names)
 
     # A certificate the node trusts, for another host
     @testutil.psinode_test
@@ -293,6 +310,8 @@ class TestFetch(unittest.TestCase):
     @testutil.psinode_test
     def test_https_wildcard(self, cluster):
         self.assertEqual(self.https_status(cluster, ('*.node.localhost',), 'www.node.localhost'), 200)
+        # The server is told the name it is reached by
+        self.assertEqual(self.asked_for, ['www.node.localhost'])
 
     @testutil.psinode_test
     def test_https_wildcard_part_of_a_label(self, cluster):
@@ -311,10 +330,54 @@ class TestFetch(unittest.TestCase):
     @testutil.psinode_test
     def test_https_address(self, cluster):
         self.assertEqual(self.https_status(cluster, ('127.0.0.1',), '127.0.0.1'), 200)
+        # and it is not sent as a server name: that is a host name only
+        # (RFC 6066, section 3)
+        self.assertEqual(self.asked_for, [None])
 
     @testutil.psinode_test
     def test_https_address_not_in_certificate(self, cluster):
         self.assertEqual(self.https_status(cluster, ('localhost', '127.0.0.2'), '127.0.0.1'), 502)
+
+    # An IPv6 address stands in brackets in a host (`[::1]:8080`). The
+    # address without them is what the node connects to and what the
+    # certificate must have.
+    @testutil.psinode_test
+    def test_https_address_v6(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('::1',), '[::1]', endpoint=None, server_type=HTTPSServerV6), 200)
+        self.assertEqual(self.asked_for, [None])
+
+    @testutil.psinode_test
+    def test_https_address_v6_at_an_endpoint(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('::1',), '[::1]', endpoint='[::1]:%d', server_type=HTTPSServerV6), 200)
+        self.assertEqual(self.asked_for, [None])
+
+    @testutil.psinode_test
+    def test_https_address_v6_not_in_certificate(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('localhost', '127.0.0.1', '::2'), '[::1]', endpoint='[::1]:%d', server_type=HTTPSServerV6), 502)
+
+    @testutil.psinode_test
+    def test_http_address_v6(self, cluster):
+        (a,) = cluster.complete(*testutil.generate_names(1))
+
+        a.install_local(['XProxy'])
+
+        server = HTTPServerV6(('', 0), RequestHandler)
+
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"[::1]:%d" % server.server_address[1]}) as reply:
+                reply.raise_for_status()
+
+            with a.get('/', service='x-proxy') as reply:
+                reply.raise_for_status()
+                result = reply.text
+
+            self.assertEqual(result, expected)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
 
     # The certificate and key a node is given (tls-cert, tls-key) are its
     # listeners': they say who the node is to the clients that connect to

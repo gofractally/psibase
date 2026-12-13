@@ -328,6 +328,16 @@ namespace
           });
    }
 
+   // The host of a `host[:port]` as it is looked up and as a certificate
+   // has it. An IPv6 address stands in brackets in a host (`[::1]:8080`,
+   // RFC 3986) and is the address without them; any other host is itself.
+   beast::string_view withoutBrackets(beast::string_view host)
+   {
+      if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+         host = host.substr(1, host.size() - 2);
+      return host;
+   }
+
    template <typename Stream, typename F>
    void do_connect(std::shared_ptr<HttpClientSocket<Stream>>&& socket,
                    StringEndpoint&&                            endpoint,
@@ -335,6 +345,7 @@ namespace
    {
       PSIBASE_LOG(socket->logger, debug) << "Sending HTTP request";
       auto [host, port] = split_port(endpoint.host);
+      host              = withoutBrackets(host);
       if (port.empty())
       {
          if (endpoint.tls)
@@ -373,7 +384,14 @@ namespace
    // there is a whole label (`*.example.com`, not `f*.example.com`): the
    // same here. (Through the verification parameters: X509_check_host,
    // which the boost check calls, is deprecated since OpenSSL 4.1.)
-   // False: the name could not be set, and nothing must be taken.
+   //
+   // A name is also what the server is asked for in the hello
+   // (server_name). An address is not: "Literal IPv4 and IPv6 addresses
+   // are not permitted" there (RFC 6066, section 3), and the Rust node's
+   // TLS sends none.
+   //
+   // `host`: a name, or an address without brackets. False: the name could
+   // not be set, and nothing must be taken.
    bool expectHost(SSL* ssl, const std::string& host)
    {
       // (an empty name would turn the check off)
@@ -387,7 +405,8 @@ namespace
          return X509_VERIFY_PARAM_set1_ip_asc(param, host.c_str()) == 1;
       X509_VERIFY_PARAM_set_hostflags(
           param, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-      return X509_VERIFY_PARAM_set1_host(param, host.data(), host.size()) == 1;
+      return X509_VERIFY_PARAM_set1_host(param, host.data(), host.size()) == 1 &&
+             SSL_set_tlsext_host_name(ssl, host.c_str()) == 1;
    }
 
    // endpoint should be either tcp::endpoint or StringEndpoint
@@ -407,14 +426,13 @@ namespace
          auto result      = std::make_shared<HttpClientSocket<tls_stream>>(
              context, state, std::move(logInfo), *state.http_config->tls_client_context);
          add(result);
-         auto [host, _] = split_port(hostport);
+         auto [name, _] = split_port(hostport);
+         std::string host{withoutBrackets(name)};
          result->stream.set_verify_mode(boost::asio::ssl::verify_peer);
          // (a name that cannot be asked for is a certificate that is not taken)
-         if (!expectHost(result->stream.native_handle(), std::string(host)))
+         if (!expectHost(result->stream.native_handle(), host))
             result->stream.set_verify_callback([](bool, boost::asio::ssl::verify_context&)
                                                { return false; });
-         auto ssl_conn = result->stream.native_handle();
-         SSL_set_tlsext_host_name(ssl_conn, std::string(host).c_str());
          do_connect(std::move(result), std::forward<E>(endpoint),
                     [next = std::forward<F>(next)](const std::error_code& ec, auto&& socket) mutable
                     {
