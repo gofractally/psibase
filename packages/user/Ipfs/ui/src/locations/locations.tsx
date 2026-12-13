@@ -53,13 +53,14 @@ const Note = ({ children, tone = "plain" }: { children: ReactNode; tone?: "plain
 );
 
 /** The list of places. */
-const Places = ({ places, at }: { places: Location[]; at: string | null }) => {
+const Places = ({ places, at, opened }: { places: Location[]; at: string | null; opened: boolean }) => {
     const row = (l: Location) => (
         <button
             key={l.id}
             onClick={() => go(place(l.id))}
             aria-current={l.id === at ? "page" : undefined}
-            className={cn("hover:bg-muted flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left", l.id === at && "bg-muted shadow-[inset_3px_0_0_var(--primary)]")}
+            className={cn("hover:bg-muted flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left", l.id === at && "bg-muted shadow-[inset_3px_0_0_var(--primary)]", // On a phone the list stands alone until a place is opened, so nothing is marked.
+                l.id === at && !opened && "narrow:bg-transparent narrow:shadow-none")}
         >
             <PlaceIcon kind={l.kind} className="size-5 flex-none" />
             <span className="min-w-0 flex-1">
@@ -456,7 +457,7 @@ export const Locations = () => {
     return (
         <div className="bg-background text-foreground flex h-full">
             <nav aria-label="Places" className={cn("w-[280px] flex-none overflow-auto border-r p-2 narrow:w-full narrow:border-r-0 narrow:p-3", asked && "narrow:hidden")}>
-                <Places places={places} at={asked ?? at.id} />
+                <Places places={places} at={at.id} opened={!!asked} />
             </nav>
             <div className={cn("flex min-w-0 flex-1", !asked && "narrow:hidden")}>
                 <Pane key={at.id} at={at} places={places} sheet={route.asked.get("sheet")} pick={route.asked.get("pick")} transfers={transfers} />
