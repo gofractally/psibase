@@ -4,7 +4,7 @@
 // asks the dock for Home, and the dock, which leads the welcome, goes on
 // (packages/user/Home/README.md, decision 21). At this app's own address
 // it goes to the Profile page instead.
-import { type ClientPluginState, clientPlugin, dock } from "@psibase/common-lib";
+import { type ClientPluginState, clientPlugin, dock, needsUser } from "@psibase/common-lib";
 
 import { invitedBy } from "./invited";
 
@@ -12,7 +12,7 @@ type Profile = { account: string; display_name: string; bio: string; avatar: str
 type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
     set_profile: { args: { display_name: string; bio: string }; result: string };
-    set_picture: { args: { image: string; content_type: string }; result: string };
+    set_picture: { args: { image: string }; result: null };
 };
 
 const plugin = clientPlugin<Methods, Record<string, never>>();
@@ -69,7 +69,7 @@ const read = async () => {
 //
 // What the person chose is drawn small and square here (256 x 256, the
 // middle of the picture) and written as a JPEG of at most 100 KiB, which
-// is what the service takes. Nothing is sent until Save.
+// is what a picture may be. Nothing is sent until Save.
 
 const SIDE = 256;
 const MOST = 100 * 1024;
@@ -118,17 +118,24 @@ $("form").addEventListener("submit", (event) => {
     say("Saving…");
     void (async () => {
         try {
+            // (A picture is said only with a profile: the profile is set first, whatever it says.)
+            if (changed || chosen) await plugin.call("set_profile", words);
+            saved = { account: user, avatar: saved?.avatar ?? "", ...words };
             if (chosen) {
-                await plugin.call("set_picture", { image: chosen, content_type: "image/jpeg" });
+                // The picture is a file of the person's own files, which the Files app's plugin writes
+                // (gofractally/psibase#2524).
+                await plugin.call("set_picture", { image: chosen });
                 chosen = undefined;
             }
-            // (The service shows a picture only with a profile: the profile is set with it, whatever it says.)
-            if (changed) await plugin.call("set_profile", words);
             await done();
         } catch (e) {
             saving = false;
             drawWho(plugin.state());
-            say(`Not saved: ${why(e)}`, true);
+            // Files asks first whether Profile may keep files, on its own page (never inside the dock, where its
+            // question is shown and this call waits): the name is saved; the picture is set from the Profile page.
+            const need = needsUser(e);
+            if (need) say(`Your name is saved. Your picture is not yet: ${need.sentence}. Choose it again on your Profile page.`);
+            else say(`Not saved: ${why(e)}`, true);
         }
     })();
 });

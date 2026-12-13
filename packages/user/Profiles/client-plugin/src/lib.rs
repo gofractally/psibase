@@ -8,8 +8,9 @@
 pub use profiles_client_api as api;
 
 use api::{events, ApiHandler, Asking, Granted, Profile};
+use profiles::picture;
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table};
+use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -133,8 +134,12 @@ thread_local! {
 
 struct Profiles;
 
-/// The most bytes of a picture (the service's `MAX_AVATAR_SIZE`).
-const MAX_PICTURE: usize = 100 * 1024;
+/// The Files app's plugin, for this app's folder in the user's own files:
+/// where the user's picture is kept. Whether this app may keep files there
+/// is a question to a person, so the call waits as long as it takes.
+fn files() -> ipfs_client_api::apps::api::Proxy<Remote> {
+    ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0))
+}
 
 /// Base64 (the standard alphabet, padded or not) to bytes; none if it is not that.
 fn from_base64(text: &str) -> Option<Vec<u8>> {
@@ -245,6 +250,38 @@ async fn read(account: &str) -> Result<Option<Profile>> {
     let mirror = Mirror { account: name, found: profile.is_some(), profile: profile.clone().unwrap_or_default(), read_at: now, block: read.block };
     Table::<Mirror>::new().put(&mirror).await?;
     Ok(profile)
+}
+
+/// Where the account's picture is, as the service says now (`avatar`);
+/// empty: it has none.
+async fn picture_at_node(name: &str) -> Result<String> {
+    #[derive(Deserialize)]
+    struct Data {
+        #[serde(default)]
+        avatar: String,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        data: Option<Data>,
+    }
+    let asked = format!(r#"query {{ avatar(account: "{name}") }}"#);
+    let body = match host::read(asked.clone()).await {
+        Ok(read) => read.body,
+        Err(_) => host::query(asked).await?.into_bytes(),
+    };
+    let answer: Answer = serde_json::from_slice(&body).map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
+    Ok(answer.data.map(|data| data.avatar).unwrap_or_default())
+}
+
+/// What is held of the user's own profile, with its picture at `avatar`
+/// (empty: none) from now on: the user's own change, which a read that was
+/// on its way does not undo for as long as a profile is held.
+async fn held_picture(user: &str, avatar: String) -> Result<()> {
+    if let Some(held) = Table::<Mirror>::new().get(&user.to_string()).await?.filter(|held| held.found) {
+        let profile = Profile { avatar, ..held.profile };
+        Table::<Mirror>::new().put(&Mirror { account: user.to_string(), found: true, profile, read_at: pcp::now_ms(), block: held.block }).await?;
+    }
+    Ok(())
 }
 
 /// Whether the host could have a record for `app`: another app than this
@@ -518,8 +555,13 @@ impl ApiHandler for Profiles {
         // What is held of the user's own profile is what was just set: the
         // transaction is in a published block, and the plugin knows what
         // it said: nothing is read again to learn of it.
-        // (Its picture is not changed by this: it is the one held, if any.)
-        let avatar = Table::<Mirror>::new().get(&user).await?.filter(|held| held.found).map(|held| held.profile.avatar).unwrap_or_default();
+        // (Its picture is not changed by this: it is the one held. With no
+        // profile held, this is the account's first: a picture it set
+        // before it said anything of itself is the node's to say.)
+        let avatar = match Table::<Mirror>::new().get(&user).await?.filter(|held| held.found) {
+            Some(held) => held.profile.avatar,
+            None => picture_at_node(&user).await.unwrap_or_default(),
+        };
         let profile = Profile { account: user.clone(), display_name, bio, avatar };
         // As of the block the transaction was applied in: a read answered
         // at an earlier block never puts the old profile back. (The
@@ -530,33 +572,42 @@ impl ApiHandler for Profiles {
         Ok(applied.id)
     }
 
-    async fn set_picture(&self, image: String, content_type: String) -> Result<String> {
+    async fn set_picture(&self, image: String) -> Result<()> {
         own_view_only()?;
         let user = signed_in()?;
-        let Some(kind) = psibase::image_content_type::parse(&content_type) else {
-            return Err(Error::new("a picture is a PNG, JPEG, WebP or GIF image"));
-        };
         let Some(bytes) = from_base64(&image) else {
-            return Err(Error::new("the picture could not be read"));
+            return Err(Error::new("That file could not be read."));
         };
-        if bytes.is_empty() || bytes.len() > MAX_PICTURE {
-            return Err(Error::new("a picture is at most 100 KiB"));
+        // What it is, is read from its bytes: a PNG, a JPEG or a WebP, of
+        // at most 100 KiB. (The address the picture is shown from applies
+        // the same rule to whatever is in the file: `profiles::picture`.)
+        if let Some(why) = picture::refusal(&bytes) {
+            return Err(Error::new(why));
         }
-        let mut transaction = host::transaction();
-        // The service's `uploadAvatar(image, contentType)`.
-        transaction.add("uploadAvatar", psio::to_pssz(&(bytes, kind)));
-        let applied = transaction.submit().await?;
+        // THE FILES APP'S PLUGIN WRITES IT, into this app's folder of the
+        // user's own files: its question if the user has not let this app
+        // keep files (its `needs-user` is this call's answer, as it is),
+        // its transaction, its actions. Asked for the room of one picture
+        // and its folder, so that a larger picture later needs no second
+        // question.
+        files().app_request(ipfs_client_api::apps::tier::FILES, picture::QUOTA).await?;
+        files().app_write(picture::FILE.to_string(), bytes).await?;
         // What is held of the user's own profile now has a picture, at the
-        // one address the service serves it from; the rest is as it was.
-        // (An account that has made no profile yet has none to hold: the
-        // service says a picture only with a profile, so the view sets the
-        // profile too.)
-        if let Some(held) = Table::<Mirror>::new().get(&user).await?.filter(|held| held.found) {
-            let profile = Profile { avatar: format!("/avatar/{user}"), ..held.profile };
-            Table::<Mirror>::new().put(&Mirror { account: user.clone(), found: true, profile, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
-        }
+        // one address it is served from; the rest is as it was. (An
+        // account that has made no profile yet has none to hold: a picture
+        // is said only with a profile, so the view sets the profile too.)
+        held_picture(&user, format!("/avatar/{user}")).await?;
         emit().profile_changed();
-        Ok(applied.id)
+        Ok(())
+    }
+
+    async fn remove_picture(&self) -> Result<()> {
+        own_view_only()?;
+        let user = signed_in()?;
+        files().app_remove(picture::FILE.to_string()).await?;
+        held_picture(&user, String::new()).await?;
+        emit().profile_changed();
+        Ok(())
     }
 
     async fn permissions(&self, page: Page) -> Result<Connection<Granted>> {
