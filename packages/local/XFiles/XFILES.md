@@ -245,10 +245,21 @@ folder unreadable and uncopiable. So:
   blocks. Closing: the blocks first, then the list. Cut between the two,
   the list says MORE than the host gives, never less; saying it again
   finishes it.
-- STATED LIMITS. A file put into a shared folder LATER is not shared by
-  that (the list has files, not folders): the folder is shared again.
-  The readers a file was shared with are in the sealed list; a second
-  device reads them there. Built in the library
+- A FOLDER SHARED WHOLE IS REMEMBERED. The sealed list has, beside its
+  files, the folders the account shared whole, each with its level
+  (`Tree.folders`, `TreeFolder`). A file put into such a folder LATER
+  takes the level of the nearest shared folder above it
+  (`wire::folder_of`) and its blocks are adopted WITH that level in the
+  root order that names them: no permission order follows, and there is
+  no moment at which it is in the folder and not shared. Sharing a
+  folder replaces what was remembered of the folders inside it; sharing
+  it with nobody forgets it; a folder whose last file is gone is
+  forgotten (a folder is its files). A file's OWN level, said after the
+  folder's, stays the file's when the file changes. A file MOVED into a
+  shared folder is a new path there and takes the folder's level; the
+  host is told nothing of folders.
+- The readers a file or a folder was shared with are in the sealed
+  list; a second device reads them there. Built in the library
   (`files::Files::share`) and as the Files page's plugin call
   `share(domain, path, read, readers)`; no button in the page yet.
 
@@ -644,13 +655,31 @@ dock, the terminal), never by the page, with the plugin's words: before
 a file is replaced or removed, and before one is made public.
 
 **IN A BROWSER NOBODY CAN BE ASKED YET.** The supervisor's host answers
-`host::ask` "declined: this client cannot ask that question yet"
-(`Supervisor/ui/src/host/host.ts`: it has no surface of its own to ask
-on). So from the Files page today a file can be stored, read, copied by
-pin and shared with named accounts or with anybody signed in, and it
-CANNOT be replaced, removed or made public: each is declined and nothing
-changes at the host (shown, below). That is the supervisor's to build
-(or the question moves to another surface); the terminal asks.
+`host::ask` "declined: this client cannot ask that question yet". So
+from the Files page today a file can be stored, read, copied by pin and
+shared with named accounts or with anybody signed in, and it CANNOT be
+replaced, removed or made public: each is declined and nothing changes
+at the host (shown, below).
+
+RULED (the owner, 2026-12-13), NOT BUILT: **a permission prompt is a
+modal Home draws over the app in front, and its body is the asking
+app's own permission dialog.** Home's title bar says who asks; the body
+is a new frame at the fixed address `https://<app>.<root>/ask.html`,
+ALWAYS (also when the app's own page made the call). For Files:
+replacing, removing and making public are confirmed in Files' own
+`ask.html` (what is replaced, removed or made public, in words; "@A
+wants to …" when another app's page called; two buttons; closing the
+modal is a no). An app with no `ask.html` cannot ask: its plugin is
+declined. The supervisor hands the question to that frame alone and
+takes the answer from it alone; `ask.html` is to be framed by Home
+only. The message shapes are the supervisor's and are not settled:
+nothing of it is built here but the page's mock. WHAT THIS LEAVES of
+the paragraph below: the question is drawn by Files' OWN code, in a
+frame the Files page did not make and cannot reach into from another
+origin's page; whether a Files page that runs hostile code (same
+origin) can reach the dialog's frame is the supervisor's and Home's to
+close (a frame Home makes is not the page's child), and is TO BE SHOWN
+when it is built.
 
 **What a Files page that runs hostile code can and cannot do** (a preview
 that runs script; it IS the own page, so the gate passes). It can read

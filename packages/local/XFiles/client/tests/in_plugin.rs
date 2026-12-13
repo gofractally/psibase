@@ -65,10 +65,12 @@ impl called::ApiHandler for Called {
         xfiles_client::open_keys(sealed).await
     }
     async fn tree_seal(&self, files: Vec<HostFile>) -> xfiles_client::Result<Option<Vec<u8>>> {
-        xfiles_client::tree_seal(files).await
+        xfiles_client::tree_seal(files, Vec::new()).await
     }
     async fn tree_open(&self, block: Vec<u8>) -> xfiles_client::Result<Option<Vec<HostFile>>> {
-        xfiles_client::tree_open(block).await
+        Ok(xfiles_client::tree_open(block)
+            .await?
+            .map(|(files, _)| files))
     }
     /// What the files layer does to move the list (`files::Files`), in one call: the old list opened, the new
     /// one sealed, the update signed with what it adopts and releases. (The sealed list, the update.)
@@ -86,9 +88,9 @@ impl called::ApiHandler for Called {
             let old = xfiles_client::tree_open(tree.clone())
                 .await?
                 .ok_or_else(|| xfiles_client::Error::new("not this account's list"))?;
-            (old, top(&tree))
+            (old.0, top(&tree))
         };
-        let Some(block) = xfiles_client::tree_seal(files.clone()).await? else {
+        let Some(block) = xfiles_client::tree_seal(files.clone(), Vec::new()).await? else {
             return Ok(None);
         };
         let root = top(&block);

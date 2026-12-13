@@ -658,13 +658,18 @@ pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
         .collect())
 }
 
-pub async fn tree_seal(files: Vec<HostFile>) -> Result<Option<Vec<u8>>> {
+pub async fn tree_seal(
+    files: Vec<HostFile>,
+    mut folders: Vec<wire::TreeFolder>,
+) -> Result<Option<Vec<u8>>> {
     let user = user()?;
     let mut files: Vec<wire::TreeFile> = files.into_iter().map(tree_file).collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
+    folders.sort_by(|a, b| a.path.cmp(&b.path));
     let tree = wire::Tree {
         version: wire::VERSION,
         files,
+        folders,
     };
     if let Some(fault) = wire::tree_fault(&tree) {
         return Err(Error::new(fault));
@@ -685,7 +690,7 @@ pub async fn tree_seal(files: Vec<HostFile>) -> Result<Option<Vec<u8>>> {
     Ok(Some(sealed))
 }
 
-pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
+pub async fn tree_open(block: Vec<u8>) -> Result<Option<(Vec<HostFile>, Vec<wire::TreeFolder>)>> {
     let user = user()?;
     let Ok((eph, boxed)) = keys::split_sealed(&block) else {
         return Ok(None);
@@ -713,7 +718,8 @@ pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
     if wire::tree_fault(&tree).is_some() {
         return Ok(None);
     }
-    Ok(Some(
+    let folders = tree.folders;
+    Ok(Some((
         tree.files
             .into_iter()
             .map(|f| HostFile {
@@ -727,7 +733,8 @@ pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
                 readers: f.readers,
             })
             .collect(),
-    ))
+        folders,
+    )))
 }
 
 async fn sign_order(user: &str, label: &[u8], digest: [u8; 32]) -> Result<Vec<u8>> {
@@ -875,6 +882,56 @@ pub async fn host_statement(domain: String, body: Vec<u8>) -> Result<Statement> 
 /// `page_files`; it is handed no signed body, no key and no list.
 pub mod page {
     use super::*;
+
+    /// THE MOST A QUESTION'S TEXT IS, in plain characters, whoever draws
+    /// it: short enough to be read whole before the answer.
+    pub const QUESTION: usize = 240;
+
+    /// A path or a domain as a question names it: whole if short, its
+    /// beginning and its end otherwise (the end of a path is the file).
+    pub fn brief(text: &str, most: usize) -> String {
+        let all: Vec<char> = text.chars().collect();
+        if all.len() <= most {
+            return text.to_string();
+        }
+        let tail = most / 2;
+        let head = most - tail - 1;
+        all[..head]
+            .iter()
+            .chain(['…'].iter())
+            .chain(&all[all.len() - tail..])
+            .collect()
+    }
+
+    /// Each question, as the person reads it. Every one fits `QUESTION`
+    /// whatever the path, the domain and the host's name are.
+    pub fn replace_text(path: &str, domain: &str, with: &str) -> String {
+        format!("{} is kept at {} already. The file there will be replaced by {with}. This cannot be undone.", brief(path, 48), brief(domain, 40))
+    }
+
+    pub fn delete_text(path: &str, domain: &str) -> String {
+        format!(
+            "{} will no longer be kept at {}. This cannot be undone.",
+            brief(path, 48),
+            brief(domain, 40)
+        )
+    }
+
+    /// `files`: how many files the folder `path` has; `None`: `path` is one file.
+    pub fn public_text(
+        path: &str,
+        files: Option<usize>,
+        bytes: u64,
+        host: &str,
+        domain: &str,
+    ) -> String {
+        let what = match files {
+            None => format!("{} ({bytes} bytes)", brief(path, 36)),
+            Some(1) => format!("the file in {} ({bytes} bytes)", brief(path, 36)),
+            Some(files) => format!("the {files} files in {} ({bytes} bytes)", brief(path, 36)),
+        };
+        format!("Anyone, signed in or not, can then read {what} at {}. You pay {} for every read, for as long as it stays public.", brief(domain, 40), brief(host, 12))
+    }
 
     pub(crate) async fn press(title: String, text: String, yes: &str) -> Result<()> {
         if host::ask(host::Question {
@@ -1029,7 +1086,12 @@ pub mod page_files {
         .await;
         let kept = keep(&user, &domain, open, looked)?;
         if kept.iter().any(|f| f.path == path) {
-            page::press(format!("Replace at {domain}?"), format!("{path} is kept at {domain} already. The file there will be replaced by this one. This cannot be undone."), "Replace").await?;
+            page::press(
+                format!("Replace at {}?", page::brief(&domain, 40)),
+                page::replace_text(&path, &domain, "this one"),
+                "Replace",
+            )
+            .await?;
         }
         let key = if sealed {
             Some(
@@ -1189,8 +1251,8 @@ pub mod page_files {
         own_page()?;
         let user = user()?;
         page::press(
-            format!("Delete from {domain}?"),
-            format!("This file will no longer be kept at {domain}: {path}. This cannot be undone."),
+            format!("Delete from {}?", page::brief(&domain, 40)),
+            page::delete_text(&path, &domain),
             "Delete",
         )
         .await?;
@@ -1225,7 +1287,12 @@ pub mod page_files {
         .await;
         let kept = keep(&user, &domain, open, looked)?;
         if kept.iter().any(|f| f.path == file.path) {
-            page::press(format!("Replace at {domain}?"), format!("{} is kept at {domain} already. The file there will be replaced by the copy. This cannot be undone.", file.path), "Replace").await?;
+            page::press(
+                format!("Replace at {}?", page::brief(&domain, 40)),
+                page::replace_text(&file.path, &domain, "the copy"),
+                "Replace",
+            )
+            .await?;
         }
         let mut open = take(&user, &domain).await?;
         let named = open
@@ -1271,12 +1338,13 @@ pub mod page_files {
         if read == wire::read::PUBLIC {
             let at = verified(&user, &domain)?;
             let bytes: u64 = under.iter().map(|f| f.size).sum();
-            let what = if under.len() == 1 && under[0].path == path {
-                format!("{path} ({bytes} bytes)")
-            } else {
-                format!("the {} files in {path} ({bytes} bytes)", under.len())
-            };
-            page::press(format!("Make {path} public?"), format!("Anyone, with no sign-in, will be able to read {what} from {} at {domain}. YOU PAY {} for every read by anybody, for as long as it stays public.", at.host, at.host), "Make public").await?;
+            let files = (under.len() != 1 || under[0].path != path).then_some(under.len());
+            page::press(
+                format!("Make {} public?", page::brief(&path, 40)),
+                page::public_text(&path, files, bytes, &at.host, &domain),
+                "Make public",
+            )
+            .await?;
         }
         let mut open = take(&user, &domain).await?;
         let shared = open.share(&path, read, &readers).await;

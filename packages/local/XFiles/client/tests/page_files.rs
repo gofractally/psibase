@@ -526,7 +526,7 @@ fn a_shared_file_is_shared_whole_and_stays_shared_when_it_changes() {
         assert!(
             question.starts_with("Make own.txt public?")
                 && question.contains("own.txt (30000 bytes)")
-                && question.contains("YOU PAY hosta for every read by anybody"),
+                && question.contains("You pay hosta for every read"),
             "{question}"
         );
     });
@@ -610,4 +610,126 @@ fn a_shared_file_is_shared_whole_and_stays_shared_when_it_changes() {
         ),
     );
     assert!(no.is_err_and(|why| why.contains("own page only")));
+}
+
+/// THE FAULTS THIS CATCHES: a file put into a folder the account shared
+/// is the owner's alone until the folder is shared again (the level not
+/// remembered, or remembered only in this page's memory and not in the
+/// sealed list); or it is shared by a permission order sent AFTER the
+/// root update (a moment in which the root names a block its readers are
+/// refused); or a file BESIDE the folder, or in a folder since taken
+/// back, is shared with it.
+#[test]
+fn a_file_put_into_a_shared_folder_takes_the_folders_level() {
+    use wire::read::{LIST, SIGNED_IN};
+    broker::reset();
+    broker::set_now(NOW);
+    played::APP.with(|app| *app.borrow_mut() = "ipfs");
+    NODE.with(|n| n.borrow_mut().quota = 64 << 20);
+    broker::login(plugin, "alice", "ipfs", CHAIN_HEX);
+    played::CLOCK.with(|c| c.set(NOW));
+    let mut page = Page { next: 100 };
+    let ids = |file: &HostFile| xfiles_client::named(std::slice::from_ref(file), &[]);
+    let find =
+        |list: &[HostFile], path: &str| list.iter().find(|f| f.path == path).unwrap().clone();
+    let bob = || vec!["bob".to_string()];
+    let mut seed = 40;
+    let mut put = |page: &mut Page, path: &str| {
+        seed += 1;
+        page.put(path, &bytes_of(20_000 + seed as usize, seed), false)
+            .unwrap();
+        find(&page.files(), path)
+    };
+
+    put(&mut page, "docs/a.txt");
+    put(&mut page, "docs/deep/b.txt");
+    assert_eq!(share(&mut page, "docs", SIGNED_IN, &[]), Ok(2));
+    let sent = permissions();
+
+    // ---- A LATER SESSION (the page's store is opened anew: what it knows of the folder is what the sealed list
+    // at the host says). The new file's blocks are anybody's signed in FROM THE UPDATE THAT NAMES THEM.
+    broker::set_now(NOW + 21 * 60 * 1000);
+    played::CLOCK.with(|c| c.set(NOW + 21 * 60 * 1000));
+    let new = put(&mut page, "docs/new.txt");
+    assert_eq!((new.read, new.readers.len()), (SIGNED_IN, 0));
+    for id in ids(&new) {
+        assert_eq!(level(&id), Some((SIGNED_IN, vec![])));
+    }
+    assert_eq!(permissions(), sent, "the root order carried the level");
+    // Beside the folder, and in one whose name only begins the same: the owner's alone.
+    for path in ["beside.txt", "docs-other/x.txt", "doc"] {
+        let file = put(&mut page, path);
+        assert_eq!((file.read, level(&ids(&file)[0])), (0, None), "{path}");
+    }
+
+    // ---- A FOLDER INSIDE IT, SHARED OTHERWISE: the nearest folder's level is the file's.
+    assert_eq!(share(&mut page, "docs/deep", LIST, &["bob"]), Ok(1));
+    let deep = put(&mut page, "docs/deep/c.txt");
+    assert_eq!((deep.read, deep.readers.clone()), (LIST, bob()));
+    assert_eq!(level(&ids(&deep)[0]), Some((LIST, bob())));
+    assert_eq!(put(&mut page, "docs/new2.txt").read, SIGNED_IN);
+
+    // ---- A FILE's own level, said after the folder's, stays the file's when the file changes.
+    assert_eq!(share(&mut page, "docs/a.txt", 0, &[]), Ok(1));
+    let a = put(&mut page, "docs/a.txt");
+    assert_eq!((a.read, level(&ids(&a)[0])), (0, None));
+
+    // ---- THE FOLDER TAKEN BACK: every file in it, and what is put there afterwards (the folder inside it is
+    // forgotten with it).
+    let files = page
+        .files()
+        .iter()
+        .filter(|f| f.path.starts_with("docs/"))
+        .count() as u32;
+    assert_eq!(share(&mut page, "docs", 0, &[]), Ok(files));
+    assert!(NODE.with(|n| n.borrow().shared.is_empty()));
+    broker::set_now(NOW + 50 * 60 * 1000);
+    played::CLOCK.with(|c| c.set(NOW + 50 * 60 * 1000));
+    for path in ["docs/later.txt", "docs/deep/later.txt"] {
+        let file = put(&mut page, path);
+        assert_eq!((file.read, level(&ids(&file)[0])), (0, None), "{path}");
+    }
+
+    // ---- A FOLDER WITH NO FILE LEFT IS NO FOLDER: one made again under the name starts the owner's alone.
+    put(&mut page, "tmp/one.txt");
+    assert_eq!(share(&mut page, "tmp", SIGNED_IN, &[]), Ok(1));
+    page.done("remove", &(DOMAIN.to_string(), "tmp/one.txt".to_string()))
+        .unwrap();
+    let again = put(&mut page, "tmp/two.txt");
+    assert_eq!((again.read, level(&ids(&again)[0])), (0, None));
+}
+
+/// THE FAULT THIS CATCHES: a question too long to be read whole (over
+/// 240 plain characters), or one cut where the person would have read
+/// which file it is. With the longest path, domain and name.
+#[test]
+fn every_question_is_short_and_names_the_file() {
+    use xfiles_client::page::{delete_text, public_text, replace_text, QUESTION};
+    let path = format!("{}/the-end.txt", "folder/".repeat(140));
+    let domain = format!("{}.example", "sub.".repeat(60));
+    for text in [
+        replace_text(&path, &domain, "this one"),
+        replace_text(&path, &domain, "the copy"),
+        delete_text(&path, &domain),
+        public_text(&path, None, u64::MAX, "abcdefghij", &domain),
+        public_text(&path, Some(1), u64::MAX, "abcdefghij", &domain),
+        public_text(&path, Some(1_000_000), u64::MAX, "abcdefghij", &domain),
+    ] {
+        assert!(
+            text.chars().count() <= QUESTION,
+            "{}: {text}",
+            text.chars().count()
+        );
+        assert!(
+            text.contains("the-end.txt") && text.contains(".example"),
+            "{text}"
+        );
+    }
+    // A short one is said whole.
+    assert_eq!(
+        delete_text("docs/a.txt", "files.example"),
+        "docs/a.txt will no longer be kept at files.example. This cannot be undone."
+    );
+    assert!(public_text("docs", Some(3), 10, "hosta", "files.example")
+        .contains("the 3 files in docs (10 bytes) at files.example. You pay hosta for every read"));
 }
