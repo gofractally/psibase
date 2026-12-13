@@ -640,20 +640,30 @@ class TestUiEvents(unittest.TestCase):
             self.assertEqual(await asyncio.to_thread(counts), (1, 1))
 
             # One that is behind but does read is told why: the close
-            # frame reaches it. It reads all the while, with a small
-            # receive buffer; two transactions of 1.6 MB each are sent at
-            # once, so that the first is still waiting for it when the
-            # second arrives.
+            # frame reaches it. It reads all the while, but slowly: a
+            # message a second, and the library holds one more (a small
+            # receive buffer does not make a reader slow on every system:
+            # Linux ignores it for this kind of socket, and a reader
+            # that is as fast as it can be has nothing waiting in the
+            # node). Transactions of 1.6 MB each are sent two at once, so
+            # that one is still waiting for it when another arrives. Once
+            # the node has ended it, it reads as fast as it can, to the
+            # close frame.
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             sock.connect(a.socketpath)
             sock.setblocking(False)
-            slow = await websockets.unix_connect(None, url, sock=sock, max_size=None)
+            slow = await websockets.unix_connect(None, url, sock=sock, max_queue=1, max_size=None)
             await slow.send(request(subscribe=filters([{'service': EMITTER}])))
+            ended_by_node = asyncio.Event()
             async def read_to_the_end():
                 try:
                     while True:
                         await asyncio.wait_for(slow.recv(), 30)
+                        try:
+                            await asyncio.wait_for(ended_by_node.wait(), 1)
+                        except asyncio.TimeoutError:
+                            pass
                 except websockets.exceptions.ConnectionClosed as e:
                     return (e.rcvd.code, e.rcvd.reason) if e.rcvd is not None else None
             reading = asyncio.ensure_future(read_to_the_end())
@@ -664,6 +674,7 @@ class TestUiEvents(unittest.TestCase):
                 if (await asyncio.to_thread(shed)) == 2:
                     break
                 await asyncio.sleep(0.3)
+            ended_by_node.set()
             self.assertEqual(await asyncio.to_thread(shed), 2)
             self.assertEqual(await asyncio.wait_for(reading, 30), (1008, 'too slow'))
             self.assertEqual(await asyncio.to_thread(counts), (2, 1))

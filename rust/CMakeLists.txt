@@ -500,27 +500,25 @@ add_test(
             TestUiEvents.test_limits
             TestUiEvents.test_block_without_room
 )
-# Two cases of that file the Rust node is known to fail
-# (gofractally/psibase#2423), each an entry that passes while the case
+# A case of that file the Rust node is known to fail
+# (gofractally/psibase#2423), as an entry that passes while the case
 # fails, so that the one who makes it pass is told to move it up:
 #  - test_first_subscriber_reads_again_once: the node keeps UI events when
 #    nobody is subscribed and delivers a block whole when it is the head, so
 #    a first subscriber is given the block and no EventsReset. It needs
 #    events written as they are emitted and not written while nobody wants
 #    them, as the C++ ring is.
-#  - test_slowest_is_shed: a subscriber that reads slowly is ended only
-#    when the dispatch thread comes late to a later block; two transactions
-#    of one block are one message to it. It needs a message per transaction
-#    and the backlog judged at each.
-# Both run with the node's default delivery, a transaction at a time, and
-# still fail with it (tried when that became the default, after
+# It runs with the node's default delivery, a transaction at a time, and
+# still fails with it (tried when that became the default, after
 # gofractally/psibase#2425).
 #
-# test_slowest_is_shed depends on when the dispatch thread comes to a
-# block, so it passes now and then: it is not an inverted entry (which
-# would then read as a failure of a full run) and is not in the label
-# rust-node. It has the label unstable, and is run by name or by
-# that label by whoever works on gofractally/psibase#2423.
+# test_slowest_is_shed was listed with it, as failing for the node's sake.
+# As read since, it was the test: its reader "that is behind but reads" was only as slow
+# as a small receive buffer made it, which on Linux is not slow at all (0
+# of 3 there, now and then elsewhere). The reader now takes a message a
+# second. Until a Linux run has shown it green it keeps the label
+# unstable and stays outside the label rust-node; then it moves into
+# rust-node-ui-events above.
 foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
     add_test(
         NAME rust-node-ui-events-${case}

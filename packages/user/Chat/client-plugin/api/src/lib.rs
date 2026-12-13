@@ -46,6 +46,12 @@ pub const NOTES_TITLE: &str = "Notes to self";
 /// For how long a message to an account that has no chat key yet is held on
 /// the device (`state::WAITING`) before it fails: 30 days, as the mailbox keeps a mail.
 pub const HELD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// The most bytes of a group's picture (chat-core `wire::MAX_PICTURE_BYTES`):
+/// it rides, sealed, in the one message that brings its operation, which
+/// must fit the mailbox's 16 KiB with a slot for each of 32 members.
+pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
+/// What a group's picture may be (chat-core `wire::PICTURE_MIMES`).
+pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// What every method of the carriers and of calls answers today.
 pub const NOT_BUILT: &str = "not built yet";
 
@@ -69,6 +75,9 @@ pub mod group_note {
     pub const REMOVED: &str = "removed";
     pub const LEFT: &str = "left";
     pub const RENAMED: &str = "renamed";
+    /// `from` changed the group's picture (`text`: the new one's hash, 64
+    /// hex digits) or took it away (`text` empty).
+    pub const PICTURE: &str = "picture";
 }
 
 /// `MessageLine::state`, of a message of the user's own. A message of
@@ -139,6 +148,11 @@ pub struct ConvLine {
     /// A message of the user's is `waiting`: for its recipient's first
     /// chat key, or for a direct channel.
     pub waiting: bool,
+    /// A group's picture, where it has one and its bytes are on this
+    /// device: their SHA-256, 64 hex digits (`group_picture` gives the
+    /// bytes; a view keeps them by this). None: a view draws the generated
+    /// one. Always none for a request.
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -166,6 +180,8 @@ pub struct ConvInfo {
     pub draft: String,
     /// A group the user is no longer a member of: nothing can be sent.
     pub left: bool,
+    /// As `ConvLine::picture`.
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -233,6 +249,23 @@ pub struct Person {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct OutAttachment {
     pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A group's picture as a view gives it: already made small by the view
+/// (at most [`MAX_PICTURE_BYTES`], one of [`PICTURE_MIMES`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OutPicture {
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A group's picture as `group_picture` answers it. `hash` is the SHA-256
+/// of `bytes`, which the plugin checked against the group's signed log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Picture {
+    pub hash: String,
     pub mime: String,
     pub bytes: Vec<u8>,
 }
@@ -312,8 +345,9 @@ interface! {
         /// `members`: the OTHERS, none to 31 of them. With none the group
         /// is its creator alone (no transaction: there is nobody to tell)
         /// and people are added later (`add_members`). Every member named
-        /// must have a chat key.
-        fn create_group(name: String, members: Vec<String>) -> String;
+        /// must have a chat key. `picture`: the group's picture from the
+        /// start (as `set_group_picture`), in the same transaction.
+        fn create_group(name: String, members: Vec<String>, picture: Option<OutPicture>) -> String;
         /// The added get the group's whole log, and what is written from
         /// then on: nothing that was written before they joined. Each
         /// must have a chat key (an account that has not opened Chat yet
@@ -321,6 +355,20 @@ interface! {
         fn add_members(conv: String, members: Vec<String>);
         fn remove_members(conv: String, members: Vec<String>);
         fn rename_group(conv: String, name: String);
+        /// ANY MEMBER, as with the name. `bytes`: at most
+        /// [`MAX_PICTURE_BYTES`]; `mime`: one of [`PICTURE_MIMES`]. A
+        /// signed operation of the group's log names the picture by its
+        /// SHA-256 (so every member's device shows the same one, and says
+        /// who changed it); the bytes go sealed to the members in the same
+        /// message, never to the chain in the clear. One transaction (none
+        /// in a group of the user alone).
+        fn set_group_picture(conv: String, bytes: Vec<u8>, mime: String);
+        /// Any member: the group has no picture any more (a view draws the
+        /// generated one). Nothing where it has none.
+        fn remove_group_picture(conv: String);
+        /// The group's picture (`ConvLine::picture` says there is one
+        /// here). Refused for a conversation that is still a request.
+        fn group_picture(conv: String) -> Picture;
         fn leave_group(conv: String);
         fn accept_request(conv: String);
         /// Deletes the conversation here; what comes for it later is

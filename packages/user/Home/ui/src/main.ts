@@ -47,8 +47,8 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, askedOnce, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, signInFirst } from "./arrive";
-import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
+import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
+import { type Asked, type Carrier, type PageId, type RootsState, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
@@ -145,7 +145,7 @@ let carried: (Carried & { who: string }) | undefined;
 /** An address that names an account that is not one of the dock's apps: said in a line, with no frame. */
 let stray: { app: string; path: string } | undefined;
 /** What the address asked for before the network's apps were known. */
-let pending: { app: string; path: string | undefined; push: boolean } | undefined;
+let pending: { app: string; path: string | undefined; push: boolean; asker?: string; how?: Carried["how"] } | undefined;
 /** How long the approval page that was just put on top takes no press: a press already on its way is not its answer. */
 const ASK_HOLD_MS = 1200;
 /** app → its frame, for the account signed in. */
@@ -361,7 +361,13 @@ const unloadAll = () => {
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
     if (!who || !isApp(app)) return;
     // Which apps this network has is not known yet: shown when it is.
-    if (!appsRead) return void (pending = { app, path, push });
+    // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
+    // asked for waits for the store's answer and is shown through here again, by the list as it is now: `known`.)
+    if (!appsRead || waitsForStore(app, dockRead)) {
+        pending = { app, path, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) };
+        // (The list is drawn already, from the device's copy: the landing page is not flashed under an app's address.)
+        return void (appsRead && draw());
+    }
     // A WELCOME STANDS AT THIS APP, and the address names the app alone: it is that step's page ("the welcome", below).
     const step = welcomeStep();
     if (step?.app === app && (path === undefined || path === "/")) path = step.path;
@@ -417,6 +423,9 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // (The person is going somewhere else than the store's page of the app a place is kept for: it is let go.)
     if (carried && (app !== STORE_APP || (path !== undefined && !atListing(path, carried.app)))) carried = undefined;
     stray = undefined;
+    // (The person went somewhere while another app waited for the store's answer: that one no longer comes up.)
+    pending = undefined;
+    if (refused && app !== refused.askerApp) refused = undefined;
     active = app;
     const url = placeOf(app, route);
     if (push && url !== `${location.pathname}${location.search}${location.hash}`) history.pushState(null, "", url);
@@ -486,6 +495,8 @@ const keyboardTo = (app: string) => {
 const showDesktop = (push: boolean) => {
     active = undefined;
     carried = undefined;
+    pending = undefined;
+    refused = undefined;
     if (stray) {
         stray = undefined;
         drawDesktop();
@@ -542,7 +553,9 @@ const draw = () => {
     drawPanels();
 
     for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
-    $("desktop").hidden = !!active || !who || apart !== undefined;
+    // (An app waits for the store's answer on a visit after the first, `show`: the stage is the dock's plain ground for
+    // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
+    $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
     $("tiles").hidden = !!stray;
     $("welcome").hidden = !!who;
     // (Signed out at an app's address: where the person was going, as text. Signing in comes back to this address,
@@ -558,7 +571,7 @@ const draw = () => {
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
-    $("bar").hidden = !wanted || wanted.app !== active;
+    $("bar").hidden = wanted ? wanted.app !== active : !refused || refused.askerApp !== active;
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
     const note = $("note");
@@ -713,6 +726,8 @@ const readDock = async (): Promise<boolean> => {
         dropGone();
         // (The account's apps are known: the dock is present for those that may reach it while closed.)
         peer.sync();
+        // (The app an approval was refused for is installed now, or the app that asked is gone: nothing to say.)
+        if (refused && (mayShow(refused.app) || !mayShow(refused.askerApp))) refused = undefined;
         try {
             localStorage.setItem(DOCK_KEY, keepDock(localStorage.getItem(DOCK_KEY), as, apps));
         } catch {
@@ -746,8 +761,10 @@ const readDockSoon = (then: () => void) => {
             dockTries = 0;
             return then();
         }
-        drawDesktop();
         setTimeout(() => who === as && readDockSoon(then), Math.min(30_000, 1500 * 2 ** dockTries++));
+        // (After the count: the landing page says it is waiting, also where an app waited with the stage plain.)
+        drawDesktop();
+        draw();
     });
 };
 
@@ -1018,6 +1035,75 @@ const INVITE_APP = "invite";
 let fuel: { percent: number } | "none" | undefined;
 /** The account's balance of the system token, as the wallet's plugin writes it, with the token's own name ("40.0000 PSI"). */
 let money: string | undefined;
+/**
+ * THE ACCOUNT'S KEY ROOTS (packages/user/Vault/README.md, "Key roots"): whether the directory has them, as the
+ * supervisor's frame says when the account's panel is opened (undefined: not said, or this network has no directory:
+ * no row). They are published by ONE transaction of the account's, and ONLY ON THE PERSON'S PRESS of the row below:
+ * nothing the dock or the supervisor does by itself sends it. `keysPressed`: the person pressed here, so the row
+ * stays to say what became of it; `keysSaid`: why a press did not publish them.
+ */
+let keys: RootsState | undefined;
+let keysBusy = false;
+let keysPressed = false;
+let keysSaid = "";
+const readKeys = () => {
+    const as = who;
+    if (!as || !carry || apart !== undefined || keysBusy || keys === "published") return;
+    void carry.roots(as, false).then(
+        (state) => {
+            if (who !== as || keysBusy) return;
+            keys = state;
+            drawPanels();
+        },
+        () => undefined,
+    );
+};
+/** THE PERSON'S PRESS on "Publish my keys". `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
+const publishKeys = (pressed: boolean) => {
+    const as = who;
+    if (pressed !== true || !as || !carry || apart !== undefined || keysBusy || keys === "published") return;
+    keysBusy = true;
+    keysPressed = true;
+    keysSaid = "";
+    drawPanels();
+    void carry
+        .roots(as, true)
+        .then(
+            (state) => {
+                if (who !== as) return;
+                keys = state;
+            },
+            (e: unknown) => {
+                if (who !== as) return;
+                keysSaid = `Not published: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
+            },
+        )
+        .finally(() => {
+            if (who !== as) return;
+            keysBusy = false;
+            drawPanels();
+        });
+};
+/** The row: shown while the roots are not published; after the person's press it says what became of it. */
+const keysRow = (): Node[] => {
+    if (keysBusy) return [el("div", { class: "item", id: "me-keys", "data-keys": "publishing" }, el("div", {}, "Publishing your keys…", el("small", {}, "One transaction of your account's, paid from your fuel.")))];
+    if (keys === undefined || (keys === "published" && !keysPressed)) return [];
+    if (keys === "published") return [el("div", { class: "item", id: "me-keys", "data-keys": "published" }, el("div", {}, "Your keys are published", el("small", {}, "Others can seal messages to you.")))];
+    const why =
+        keysSaid ||
+        (keys === "other-passkey"
+            ? "Not published: this account's keys were published with another passkey than this device's. Nothing was sent."
+            : keys === "no-vault"
+              ? "Not published: this device's vault could not sign for the account just now. Nothing was sent."
+              : "");
+    return [
+        el(
+            "button",
+            { class: "item", type: "button", id: "me-keys", "data-do": "publish-keys", "data-keys": keys },
+            el("div", {}, "Publish my keys", el("small", {}, "Publishes this account's public key roots on the chain, so that others can seal messages to you. One transaction, paid from your fuel."), ...(why ? [el("small", { id: "me-keys-said" }, why)] : [])),
+        ),
+    ];
+};
 /** The system token: the one the network bills in, as the resource service says. 0: not known. */
 let sysToken = 0;
 let listening = false;
@@ -1162,6 +1248,8 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     drawPanels();
     // (The account's figures as they are now, each time its panel is opened.)
     if (which === "me" && of === "main") void readFigures();
+    // (And whether its key roots are published: asked when the panel is opened, never at the dock's start.)
+    if (which === "me" && of === "main") readKeys();
     // The keyboard goes where the eye went.
     if (moved) window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
 };
@@ -1443,6 +1531,7 @@ const mePanel = (): (Node | string)[] => {
         el("div", { class: "rule" }),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
+        ...keysRow(),
         el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
         el("button", { class: "item", type: "button", "data-do": "sign-out" }, "Sign out"),
     ];
@@ -1575,6 +1664,10 @@ document.addEventListener("click", (event) => {
     // opened again where it was, as the new account, and says itself what that place is for them.
     if (t.dataset.switch) return void account.switchTo(t.dataset.switch, { path: hereNow() });
     switch (t.dataset.do) {
+        case "publish-keys":
+            // THE PERSON'S OWN PRESS, as the browser says it (a click a script made is not one): the one thing that
+            // has the account's key roots published.
+            return publishKeys(event.isTrusted === true);
         case "desktop":
             closePanel();
             endWelcome();
@@ -1639,6 +1732,9 @@ document.addEventListener("click", (event) => {
         case "carried-no":
             // (The place is let go; the person stays where they are, in the store.)
             carried = undefined;
+            return draw();
+        case "refused-ok":
+            refused = undefined;
             return draw();
         case "outside-open":
             return openOutside();
@@ -1837,13 +1933,15 @@ window.addEventListener("resize", () => {
 type Asking = Asked & { frame: HTMLIFrameElement; greeted: boolean; timer: number };
 let asking: Asking | undefined;
 
+/** The dock's words over an approval page: both apps by their accounts first (arrive.ts `askingWords`). */
+const wordsOfAsking = (of: { app: string; askerApp: string }) => askingWords({ app: of.app, name: appOf(of.app)?.name ?? "", asker: { app: of.askerApp, name: appOf(of.askerApp)?.name ?? "" } });
+
 const drawAsking = () => {
     if (!asking) return;
-    const name = appOf(asking.app)?.name ?? asking.app;
-    const asker = appOf(asking.askerApp)?.name ?? asking.askerApp;
-    $("ask-mark").replaceChildren(mark(asking.app, name));
-    $("ask-app").textContent = name;
-    $("ask-why").textContent = `${asker} asked for this. ${name} needs your answer.`;
+    const words = wordsOfAsking(asking);
+    $("ask-mark").replaceChildren(mark(asking.app, appOf(asking.app)?.name ?? asking.app));
+    $("ask-app").textContent = words.app;
+    $("ask-why").textContent = words.why;
     const waiting = $("ask-body").querySelector(".waiting");
     if (asking.greeted) waiting?.remove();
 };
@@ -1863,10 +1961,19 @@ const ask = (asked: Asked) => {
     // ONLY A PAGE OF AN APP THE ACCOUNT HAS INSTALLED (arrive.ts `mayPutOnTop`: the rule a frame on the stage is made
     // by, `mayShow`). An app the store lists that the person has not added is not framed here either: the call is
     // answered with its own refusal.
-    if (!mayPutOnTop(asked, { asking: !!asking, active, loaded: (app) => frames.has(app), mayShow })) return void carry?.undecided(asked);
+    const now = { asking: !!asking, active, loaded: (app: string) => frames.has(app), mayShow };
+    if (!mayPutOnTop(asked, now)) {
+        // THE PERSON IS TOLD where the one reason is that the app is not installed (`refused`, drawn by `drawBar`): the
+        // asking app's call fails with the owning app's refusal, and without a word they would not know why.
+        if (refusedForNotInstalled(asked, now)) {
+            refused = { app: asked.app, askerApp: asked.askerApp };
+            draw();
+        }
+        return void carry?.undecided(asked);
+    }
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
-    frame.title = `${appOf(asked.app)?.name ?? asked.app}: your answer`;
+    frame.title = wordsOfAsking(asked).title;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
     asking = mine;
     frame.src = `${originOf(asked.app, here)}/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
@@ -1880,16 +1987,15 @@ const ask = (asked: Asked) => {
     // panel every time. 2026-12-10.) The asking app goes on without the answer when the panel is closed.
     mine.timer = window.setTimeout(() => {
         if (asking !== mine || mine.greeted) return;
-        const name = appOf(mine.app)?.name ?? mine.app;
-        const asker = appOf(mine.askerApp)?.name ?? mine.askerApp;
+        const words = wordsOfAsking(mine);
         frame.hidden = true;
         $("ask-body").prepend(
             el(
                 "div",
                 { class: "waiting" },
-                el("p", {}, `${name} could not show its question here.`),
-                el("p", { class: "hint" }, `Nothing was decided. ${asker} goes on without it; you can answer in ${name} itself.`),
-                el("button", { class: "press", "data-do": "ask-close" }, `Back to ${asker}`),
+                el("p", {}, words.noPage),
+                el("p", { class: "hint" }, words.undecided),
+                el("button", { class: "press", "data-do": "ask-close" }, words.back),
             ),
         );
     }, HELLO_WAIT_MS + 1500);
@@ -1954,6 +2060,13 @@ const endAsking = (undecided: boolean) => {
 //      dock reads none of it.
 // Only an `https` address that is not this network's own; one at a time.
 
+/**
+ * AN APPROVAL THAT WAS NOT ASKED FOR, because the app whose answer was needed is not one of the account's (`ask`):
+ * said in the dock's bar over the app that asked, in the dock's own words (arrive.ts `refusedWords`), until the
+ * person says OK, goes elsewhere, or adds the app. Which app, and which asked: the supervisor's word and the dock's
+ * own frame, as for the approval page itself.
+ */
+let refused: { app: string; askerApp: string } | undefined;
 /** What an app asked for and the person has not answered yet. */
 let wanted: { app: string; id: number; href: string; origin: string } | undefined;
 let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; watch: number }) | undefined;
@@ -1961,12 +2074,21 @@ let outside: (Outside & { opened: OpenedWindow; host: string; named: boolean; wa
 const drawBar = () => {
     const bar = $("bar");
     if (wanted) {
-        const name = appOf(wanted.app)?.name ?? wanted.app;
+        const host = new URL(wanted.href).host;
+        const words = outsideWords({ app: wanted.app, name: appOf(wanted.app)?.name ?? "", host });
         bar.replaceChildren(
-            el("span", { class: "grow" }, el("b", {}, name), ` wants to open `, el("b", {}, new URL(wanted.href).host), ` in a new window.`),
+            el("span", { class: "grow" }, el("b", {}, words.who), words.opens, el("b", {}, host), ` in a new window.`),
             el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": "That page belongs to another network. You may be asked to sign in there. It can only exchange messages with the app that asked." }),
             el("button", { class: "press", "data-do": "outside-open" }, "Open"),
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
+        );
+    } else if (refused) {
+        const words = refusedWords({ app: refused.app, name: storeKnown.get(refused.app)?.name ?? "", asker: { app: refused.askerApp, name: appOf(refused.askerApp)?.name ?? "" } });
+        bar.replaceChildren(
+            el("span", { class: "grow", id: "refused" }, el("b", {}, words.said), " ", words.then),
+            // (The person's own press: the store's page of the app, where they may add it. `show`, "pressed".)
+            ...(storeKnown.has(refused.app) ? [el("button", { class: "press", type: "button", "data-open": STORE_APP, "data-path": storePage(refused.app) }, words.store)] : []),
+            el("button", { class: "press quiet", type: "button", "data-do": "refused-ok" }, words.ok),
         );
     } else bar.replaceChildren();
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
@@ -1976,7 +2098,7 @@ const drawBar = () => {
     document.body.toggleAttribute("data-win", !!outside);
     if (outside)
         open.replaceChildren(
-            el("span", { class: "win-text", title: `${outside.host} is open in another window, for ${appOf(outside.app)?.name ?? outside.app}` }, el("b", {}, outside.host), ` is open in another window`),
+            el("span", { class: "win-text", title: outsideWords({ app: outside.app, name: appOf(outside.app)?.name ?? "", host: outside.host }).openFor }, el("b", {}, outside.host), ` is open in another window`),
             el("button", { class: "win-close", type: "button", "data-do": "outside-close", "aria-label": `Close the window of ${outside.host}`, title: "Close that window" }, "×"),
         );
     else open.replaceChildren();
@@ -2059,6 +2181,10 @@ const start = (account_: string | null) => {
     carry?.forgetOwn();
     fuel = undefined;
     money = undefined;
+    keys = undefined;
+    keysBusy = false;
+    keysPressed = false;
+    keysSaid = "";
     sysToken = 0;
     active = undefined;
     stray = undefined;
@@ -2071,6 +2197,7 @@ const start = (account_: string | null) => {
     storeKnown.clear();
     storeAskedOf.clear();
     storeAsking.clear();
+    refused = undefined;
     featured = [];
     listed = undefined;
     listedMore = false;
@@ -2152,7 +2279,14 @@ const start = (account_: string | null) => {
             if (!kept) return void drawDesktop();
             apps = kept;
         }
-        if (settled) return void (drawDesktop(), draw());
+        // (What waited for the store's answer, `show`: shown now, by the list the store just gave.)
+        const waited = dockRead ? pending : undefined;
+        if (waited) pending = undefined;
+        if (settled) {
+            drawDesktop();
+            draw();
+            return void (waited && (!waited.asker || active === waited.asker) && show(waited.app, waited.path, waited.push, waited.asker, waited.how));
+        }
         settled = true;
         appsRead = true;
         // WHAT WAS KEPT FROM BEFORE is held to the list too: an app that is not one of the network's is not kept open.
@@ -2161,9 +2295,9 @@ const start = (account_: string | null) => {
         save();
         drawDesktop();
         draw();
-        const wanted = pending;
+        const wanted = waited ?? pending;
         pending = undefined;
-        if (wanted) show(wanted.app, wanted.path, wanted.push);
+        if (wanted) show(wanted.app, wanted.path, wanted.push, wanted.asker, wanted.how);
         // A WELCOME: asked for by this address (`/?welcome=<inviter>`), or one this account was in the middle of
         // and the tab is at the dock's own page again. (At an app's address the app is shown: the step itself, or
         // wherever the person went.)
@@ -2308,6 +2442,10 @@ const onDevice = (user: string) => {
     get money() {
         return money ?? null;
     },
+    /** Whether the account's key roots are published, as the supervisor's frame said when the panel was opened (null: not said), and whether a publication is under way. */
+    get keys() {
+        return { state: keys ?? null, busy: keysBusy, said: keysSaid };
+    },
     get favourites() {
         return favouritesOf(desk, apps.map((a) => a.app));
     },
@@ -2335,6 +2473,10 @@ const onDevice = (user: string) => {
     /** The welcome the account is in the middle of: who invited it and the step it stands at; null: none. */
     get welcome() {
         return desk.welcome ? { ...desk.welcome, step: welcomeStep() ?? null } : null;
+    },
+    /** An approval that was not asked for because the app is not installed, as the dock's bar says it; null: none. */
+    get refused() {
+        return refused ? { ...refused } : null;
     },
     get asking() {
         return asking ? { app: asking.app, request: asking.request, asker: asking.askerApp } : null;

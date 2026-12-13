@@ -330,7 +330,7 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
     // (The asking app is named as the dock names the account it stands at: the one list's name for `bridge`.)
-    check(/\bWallet\b/.test(said) && said.includes("Bridge asked for this"), `the dock's bar over it says: ${said}`);
+    check(said.includes('@tokens ("Wallet")') && said.includes('@bridge ("Token Bridge") asked for this'), `the dock's bar over it says: ${said}`);
     // IT TAKES NO PRESS AT FIRST: the page on top is not given the pointer for a moment after it appears, so a press
     // that was on its way to the asking app's page does not land on Approve.
     check(await page.evaluate(() => document.getElementById("ask").classList.contains("hold") && getComputedStyle(document.querySelector("#ask iframe")).pointerEvents === "none"), "the approval page takes presses from the moment it appears");

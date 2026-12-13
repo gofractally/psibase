@@ -25,7 +25,7 @@ fn notes(peer: &Peer, conv: &str) -> Vec<(String, String, String)> {
 }
 
 fn group(alice: &Peer, name: &str, with: &[&str]) -> String {
-    alice.call("create_group", (name.to_string(), with.iter().map(|name| name.to_string()).collect::<Vec<_>>()))
+    alice.call("create_group", (name.to_string(), with.iter().map(|name| name.to_string()).collect::<Vec<_>>(), None::<chat_client_plugin::api::OutPicture>))
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -203,10 +203,10 @@ fn a_group_made_by_a_stranger_is_a_request() {
 #[test]
 fn nobody_is_put_in_a_group_without_a_chat_key_and_a_group_holds_at_most_32() {
     let (_world, alice, _bob, _carol) = three();
-    let refused = alice.try_call::<_, String>("create_group", ("Ghosts".to_string(), names(&["bob", "dave"]))).unwrap_err();
+    let refused = alice.try_call::<_, String>("create_group", ("Ghosts".to_string(), names(&["bob", "dave"]), None::<chat_client_plugin::api::OutPicture>)).unwrap_err();
     assert!(refused.contains("no chat key"), "{refused}");
     assert!(alice.convs().iter().all(|line| !line.group));
-    assert!(alice.try_call::<_, String>("create_group", (String::new(), names(&["bob"]))).is_err());
+    assert!(alice.try_call::<_, String>("create_group", (String::new(), names(&["bob"]), None::<chat_client_plugin::api::OutPicture>)).is_err());
     let many: Vec<String> = (0..32).map(|at| format!("member{at}")).collect();
-    assert!(alice.try_call::<_, String>("create_group", ("Crowd".to_string(), many)).unwrap_err().contains("32"));
+    assert!(alice.try_call::<_, String>("create_group", ("Crowd".to_string(), many, None::<chat_client_plugin::api::OutPicture>)).unwrap_err().contains("32"));
 }

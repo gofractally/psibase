@@ -385,8 +385,8 @@ const appFolderShape = (rest: PackedAction[], page: string): string | undefined 
  * name's beginning, so an account anybody creates as `auth-foo` is denied
  * STANDING too: the safe side (its own pages still send its own actions).
  */
-// (`key-roots`: what an account's every app key is derived from. Its one action is sent by the platform itself,
-// ./publish-roots.ts, from the vault's own word; never for a page or a plugin.)
+// (`key-roots`: what an account's every app key is derived from. Its one action is sent by this origin's own code,
+// ./publish-roots.ts, from the vault's own word and on the person's press in the dock; never for a page or a plugin.)
 const DENIED = new Set(["accounts", "setcode", "staged-tx", "packages", "transact", "key-roots"]);
 export const denied = (service: string) => service.startsWith("auth-") || DENIED.has(service);
 

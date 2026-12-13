@@ -16,14 +16,14 @@
 use crate::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
 use crate::rand;
-use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PinRow, Reacted, StateRow, CHUNK};
+use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PicRow, PinRow, Reacted, StateRow, CHUNK};
 use chat_client_api::{self as api, events};
 use chat_core::group::{self, Applied, Group, GroupError};
 use chat_core::keys::{valid_key, Key};
 use chat_core::receive::{receive, Lookup, Membership, Received, Reject};
 use chat_core::seal::{self, OpenError};
 use chat_core::state::StateMap;
-use chat_core::wire::{self, Account, Body, GroupOps, Message, Sealed, SignedOp, What};
+use chat_core::wire::{self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What};
 use chat_core::{conv, Id, Identity, PinnedKey};
 use chat_wire::limits::MAX_ACK;
 use psibase::AccountNumber;
@@ -70,6 +70,8 @@ pub struct Core {
     /// Every key row ever pinned, by account, ascending by version.
     pub pins: BTreeMap<Account, Vec<PinnedKey>>,
     pub groups: BTreeMap<Id, Group>,
+    /// The groups' pictures whose bytes are in the table `Pic`: (group, SHA-256).
+    pub pictures: BTreeSet<(Id, [u8; 32])>,
     pub convs: BTreeMap<Id, ConvRow>,
     pub state: Option<StateMap>,
     pub held: VecDeque<HeldRow>,
@@ -148,6 +150,12 @@ impl Core {
             return true;
         }
         self.convs.values().any(|row| row.group && !row.request && !row.left && self.groups.get(&row.id).is_some_and(|group| group.is_member(peer)))
+    }
+    /// A group's picture as its log names it, where its bytes are on this
+    /// device. None: it has none, or the bytes never came (or were not
+    /// what the log names): a view draws the generated one.
+    pub fn picture(&self, conv: &Id) -> Option<PictureRef> {
+        self.groups.get(conv).and_then(|group| group.picture()).filter(|picture| self.pictures.contains(&(*conv, picture.hash))).cloned()
     }
     pub fn flag(&self, key: &str) -> bool {
         self.state.as_ref().is_some_and(|state| state.get(key).is_some())
@@ -654,8 +662,10 @@ pub async fn place(identity: &Identity, bytes: &[u8], max: usize) -> Result<Plac
                 again = false;
                 let sender = with(|core| Look { core, from, from_version: sealed.from_version }.pin(from));
                 let opened = sender.and_then(|sender| with(|core| seal::open(identity, me, version_of_my_slot(core, &sealed), &sealed, &sender).ok()));
-                if let Some(Message { body: Body::Group(ops), .. }) = opened {
-                    pin_authors(identity, &ops.ops).await?;
+                match opened {
+                    Some(Message { body: Body::Group(ops), .. }) => pin_authors(identity, &ops.ops).await?,
+                    Some(Message { body: Body::Picture(picture), .. }) => pin_authors(identity, std::slice::from_ref(&picture.op)).await?,
+                    _ => {}
                 }
             }
             Received::Rejected(Reject::NotMember | Reject::UnknownConversation) => {
@@ -728,27 +738,79 @@ pub async fn place(identity: &Identity, bytes: &[u8], max: usize) -> Result<Plac
             }
             false
         }
-        Body::Group(ops) => {
-            let done = apply_ops(identity, &conv, from, &ops.ops).await?;
-            if done.gap {
-                // Operations before these are missing here.
-                hold(identity, bytes).await?;
-                return Ok(Placed::Held);
-            }
-            store::put::<store::Env>(identity, &env, bytes).await?;
-            if !done.redo.is_empty() {
-                reissue(identity, &conv, done.redo).await?;
-            }
-            if done.any {
-                retry_held(identity).await?;
-            }
-            return Ok(Placed::Stored);
-        }
+        Body::Group(GroupOps { ops }) => return placed_ops(identity, &conv, from, ops, None, &env, bytes).await,
+        Body::Picture(GroupPicture { op, bytes: picture }) => return placed_ops(identity, &conv, from, std::slice::from_ref(op), Some(picture), &env, bytes).await,
         // Introductions and own-device state come with the direct carrier.
         Body::Intro(_) | Body::Own(_) => false,
     };
     store::put::<store::Env>(identity, &env, if keep { bytes } else { &[] }).await?;
     Ok(Placed::Stored)
+}
+
+/// Membership operations that an accepted envelope brought, and with a
+/// `Body::Picture` the bytes its one operation names.
+async fn placed_ops(identity: &Identity, conv: &Id, from: Account, ops: &[SignedOp], picture: Option<&Vec<u8>>, env: &[u8], bytes: &[u8]) -> Result<Placed> {
+    let done = apply_ops(identity, conv, from, ops).await?;
+    if done.gap {
+        // Operations before these are missing here.
+        hold(identity, bytes).await?;
+        return Ok(Placed::Held);
+    }
+    store::put::<store::Env>(identity, env, bytes).await?;
+    if let (Some(picture), [op]) = (picture, ops) {
+        take_picture(identity, conv, op, picture).await?;
+    }
+    if !done.redo.is_empty() {
+        reissue(identity, conv, done.redo).await?;
+    }
+    if done.any {
+        retry_held(identity).await?;
+    }
+    Ok(Placed::Stored)
+}
+
+/// THE BYTES OF A GROUP'S PICTURE ARE KEPT ONLY WHERE A SIGNED OPERATION
+/// NAMES THEM: `op` must be in the group's log here (it applied, now or
+/// before, as every operation does: its author a member, its signature
+/// under the author's pinned key) and `bytes` must have the SHA-256 and the
+/// size it says. Anything else is dropped, and the group shows its
+/// generated picture until the right bytes come.
+async fn take_picture(identity: &Identity, conv: &Id, op: &SignedOp, bytes: &[u8]) -> Result<()> {
+    let What::Picture(named) = &op.op.what else { return Ok(()) };
+    let in_log = with(|core| core.groups.get(conv).is_some_and(|group| group.log().get(op.op.seq as usize) == Some(op)));
+    if !in_log || bytes.len() > wire::MAX_PICTURE_BYTES || !named.names(bytes) {
+        pcp::log("chat: a group picture's bytes were dropped: no operation of the group's log here names them");
+        return Ok(());
+    }
+    keep_picture(identity, conv, named, bytes).await?;
+    changed(conv);
+    Ok(())
+}
+
+/// Keeps a picture's bytes (the caller has checked that `named` names them).
+pub async fn keep_picture(identity: &Identity, conv: &Id, named: &PictureRef, bytes: &[u8]) -> Result<()> {
+    let row = PicRow { conv: *conv, hash: named.hash, mime: named.mime.clone(), bytes: bytes.to_vec() };
+    store::put::<store::Pic>(identity, &store::key_pic(conv, &named.hash), &store::pack(&row)).await?;
+    with(|core| core.pictures.insert((*conv, named.hash)));
+    Ok(())
+}
+
+/// The bytes of a picture of the group that are on this device.
+pub async fn picture_bytes(identity: &Identity, conv: &Id, hash: &[u8; 32]) -> Result<Option<PicRow>> {
+    match store::get::<store::Pic>(identity, &store::key_pic(conv, hash)).await? {
+        Some(plain) => Ok(Some(store::unpack(&plain)?)),
+        None => Ok(None),
+    }
+}
+
+/// Everything of a group's pictures on this device goes (its request was declined).
+pub async fn forget_pictures(identity: &Identity, conv: &Id) -> Result<()> {
+    let held: Vec<[u8; 32]> = with(|core| core.pictures.iter().filter(|held| held.0 == *conv).map(|held| held.1).collect());
+    for hash in held {
+        store::erase::<store::Pic>(identity, &store::key_pic(conv, &hash)).await?;
+        with(|core| core.pictures.remove(&(*conv, hash)));
+    }
+    Ok(())
 }
 
 async fn incoming_text(identity: &Identity, from: Account, message: &Message, text: &wire::Text) -> Result<()> {
@@ -878,6 +940,7 @@ fn op_line(op: &SignedOp) -> (&'static str, String) {
         What::Remove(members) => (api::group_note::REMOVED, names(&members.members)),
         What::Leave => (api::group_note::LEFT, String::new()),
         What::Rename(rename) => (api::group_note::RENAMED, rename.name.clone()),
+        What::Picture(picture) => (api::group_note::PICTURE, if picture.is_none() { String::new() } else { hex(&picture.hash) }),
     }
 }
 
@@ -966,7 +1029,7 @@ fn refusal(error: GroupError) -> &'static str {
         GroupError::NotMember => "you are not a member of this group",
         GroupError::NotAdmin => "only the group's admin removes members",
         GroupError::Full => "a group has at most 32 members",
-        GroupError::Invalid => "that cannot be done: a member is named twice, is one already or is none, or the name is too long",
+        GroupError::Invalid => "that cannot be done: a member is named twice, is one already or is none, the name is too long, or the picture is too large or of a kind a group's picture cannot be",
         _ => "that cannot be done to this group now",
     }
 }
@@ -994,14 +1057,33 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
     let others: Vec<Account> = before.iter().copied().filter(|account| *account != me).collect();
     // Nobody is added, and nothing is sent, unless every recipient has a chat key.
     ensure_pins(identity, &[&added[..], &others[..]].concat()).await?;
+    // A PICTURE GOES WITH ITS BYTES, which the caller kept before authoring (`keep_picture`).
+    let body = match &op.op.what {
+        What::Picture(named) if !named.is_none() => {
+            let row = picture_bytes(identity, conv, &named.hash).await?.ok_or_else(|| Error::new("the picture's bytes are not on this device"))?;
+            Body::Picture(GroupPicture { op: op.clone(), bytes: row.bytes })
+        }
+        _ => Body::Group(GroupOps { ops: vec![op.clone()] }),
+    };
     apply_ops(identity, conv, me, std::slice::from_ref(&op)).await?;
     // (A group of the user alone: the operation is kept here and there is nobody to send it to.)
     if !others.is_empty() {
-        send_body(identity, conv, Body::Group(GroupOps { ops: vec![op] }), others, false).await?;
+        send_body(identity, conv, body, others, false).await?;
     }
     if !added.is_empty() {
         for part in after.log().chunks(wire::MAX_OPS) {
             send_body(identity, conv, Body::Group(GroupOps { ops: part.to_vec() }), added.clone(), false).await?;
+        }
+        // And the group's picture as it is now, after the log that names it: a message of its own, so that
+        // neither the log nor the picture is pushed over what the mailbox takes by the other.
+        if let Some(current) = after.picture_op() {
+            let hash = match &current.op.what {
+                What::Picture(named) => named.hash,
+                _ => [0; 32],
+            };
+            if let Some(row) = picture_bytes(identity, conv, &hash).await? {
+                send_body(identity, conv, Body::Picture(GroupPicture { op: current.clone(), bytes: row.bytes }), added, false).await?;
+            }
         }
     }
     Ok(())
@@ -1651,6 +1733,11 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
         }
         groups.insert(id, group);
     }
+    let mut pictures = BTreeSet::new();
+    for plain in store::scan::<store::Pic>(&identity).await? {
+        let row: PicRow = store::unpack(&plain)?;
+        pictures.insert((row.conv, row.hash));
+    }
     let mut convs = BTreeMap::new();
     for plain in store::scan::<store::Conv>(&identity).await? {
         let row: ConvRow = store::unpack(&plain)?;
@@ -1677,7 +1764,7 @@ pub async fn unlock(seed: [u8; 32]) -> Result<()> {
 
     with(|core| {
         let (epoch, started) = (core.epoch + 1, core.started);
-        *core = Core { user, me, identity: Some(identity.clone()), epoch, started, device, pins, groups, convs, state: Some(state), held: held.into(), outbox, due, ..Core::default() };
+        *core = Core { user, me, identity: Some(identity.clone()), epoch, started, device, pins, groups, pictures, convs, state: Some(state), held: held.into(), outbox, due, ..Core::default() };
         if core.pending() != 0 {
             core.note_pending();
         }

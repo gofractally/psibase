@@ -508,6 +508,28 @@ pub struct HttpReplyBuilder {
     requested_headers: String,
 }
 
+/// The page that asked, when it is a page of another host of this network
+/// (same parent domain), and the headers it asked to send: its origin as
+/// it gave it, or "" for any other request.
+fn sibling_page(req: &Request) -> (String, String) {
+    let host_only = |h: &str| h.split(':').next().unwrap_or("").to_string();
+    let origin = req.headers.text("origin");
+    if let Some(pos) = origin.find("://") {
+        let from = host_only(&origin[pos + 3..]);
+        let to = host_only(req.headers.text("host"));
+        let parent = |h: &str| match h.find('.') {
+            Some(dot) => h[dot + 1..].to_string(),
+            None => String::new(),
+        };
+        // Node-local x- services answer for themselves and are left
+        // alone.
+        if from != to && !parent(&from).is_empty() && parent(&from) == parent(&to) && !to.starts_with("x-") {
+            return (origin.to_string(), req.headers.text("access-control-request-headers").to_string());
+        }
+    }
+    (String::new(), String::new())
+}
+
 impl HttpReplyBuilder {
     pub fn new(node: &Node, req: &Request, secure: bool) -> HttpReplyBuilder {
         let mut builder = HttpReplyBuilder {
@@ -525,26 +547,7 @@ impl HttpReplyBuilder {
             let host = host_only(host_field);
             builder.strict_transport = host != "localhost" && !host.ends_with(".localhost");
         }
-        let origin = req.headers.text("origin");
-        if let Some(pos) = origin.find("://") {
-            let from = host_only(&origin[pos + 3..]);
-            let to = host_only(host_field);
-            let parent = |h: &str| match h.find('.') {
-                Some(dot) => h[dot + 1..].to_string(),
-                None => String::new(),
-            };
-            // Node-local x- services answer for themselves and are left
-            // alone.
-            if from != to
-                && !parent(&from).is_empty()
-                && parent(&from) == parent(&to)
-                && !to.starts_with("x-")
-            {
-                builder.sibling_origin = origin.to_string();
-                builder.requested_headers =
-                    req.headers.text("access-control-request-headers").to_string();
-            }
-        }
+        (builder.sibling_origin, builder.requested_headers) = sibling_page(req);
         builder
     }
 
@@ -563,6 +566,15 @@ impl HttpReplyBuilder {
             sibling_origin: String::new(),
             requested_headers: String::new(),
         }
+    }
+
+    /// The same, knowing the sibling page that asked (if one did): for
+    /// the node's failure answers, which that page is to be able to read
+    /// (`failure_for_sibling`).
+    pub fn detached_for(limits: Arc<Limits>, req: &Request, secure: bool) -> HttpReplyBuilder {
+        let mut builder = HttpReplyBuilder::detached(limits, req, secure);
+        (builder.sibling_origin, builder.requested_headers) = sibling_page(req);
+        builder
     }
 
     fn base(&self, status: u16) -> Response {
@@ -593,6 +605,21 @@ impl HttpReplyBuilder {
                     .set("Access-Control-Allow-Headers", self.requested_headers.as_bytes());
             }
         }
+    }
+
+    /// The node's own answer to a failed run of `serve`, made readable by
+    /// the sibling page that asked (as `fix_sibling_cors` makes a
+    /// service's answer): the service did not get to say who may read its
+    /// answer, and without this a browser gives the page no status and no
+    /// body, only its own error. Nobody else is named: no wildcard.
+    pub fn failure_for_sibling(&self, res: &mut Response) {
+        if self.sibling_origin.is_empty() {
+            return;
+        }
+        res.headers
+            .set("Access-Control-Allow-Origin", self.sibling_origin.as_bytes());
+        res.headers.set("Access-Control-Allow-Credentials", "true");
+        res.headers.insert("Vary", "Origin");
     }
 
     fn set_cors(&self, res: &mut Response, allow_cors: bool) {
@@ -859,7 +886,9 @@ impl HttpSocket {
         // (`HttpConfig::validate_host_config`) is the caller's doing, not a
         // failure of the node: 403.
         let status = if message.starts_with(HOST_CONFIG_REFUSED) { 403 } else { 500 };
-        self.send_outcome(Outcome::Response(self.builder.error(status, message)));
+        let mut response = self.builder.error(status, message);
+        self.builder.failure_for_sibling(&mut response);
+        self.send_outcome(Outcome::Response(response));
     }
 
     /// The node's own answer to a request no service answered.
@@ -877,7 +906,9 @@ impl HttpSocket {
             // A run of `serve` that failed: who failed it and with what
             Some(message) if !message.starts_with(HOST_CONFIG_REFUSED) && self.refusal.borrow().is_some() => {
                 let body = self.refusal.borrow_mut().take().expect("checked");
-                self.send_outcome(Outcome::Response(self.builder.error_with(500, &body, false, "application/json")));
+                let mut response = self.builder.error_with(500, &body, false, "application/json");
+                self.builder.failure_for_sibling(&mut response);
+                self.send_outcome(Outcome::Response(response));
             }
             message => self.auto_close_impl(
                 message
@@ -1736,4 +1767,50 @@ fn request_bytes(req: &Request) -> u64 {
         result += field.name.len() + field.value.len() + 4;
     }
     (result + req.body.len()) as u64
+}
+
+#[cfg(test)]
+mod sibling_tests {
+    use super::*;
+    use crate::parser::{parse, Parsed};
+
+    fn request(host: &str, origin: Option<&str>) -> Request {
+        let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+        let raw = format!("GET /q HTTP/1.1\r\nHost: {host}\r\n{origin}\r\n");
+        match parse(raw.as_bytes(), 1024).expect("parses") {
+            Parsed::Request(r, _) => *r,
+            Parsed::NeedMore => panic!("need more"),
+        }
+    }
+
+    #[test]
+    fn the_page_that_asked_is_a_sibling_or_nobody() {
+        let page = |host, origin| sibling_page(&request(host, origin)).0;
+        assert_eq!(page("transact.net.example:8080", Some("https://supervisor.net.example:8080")), "https://supervisor.net.example:8080");
+        // The same host, another network, no page, a node-local service
+        assert_eq!(page("transact.net.example", Some("https://transact.net.example")), "");
+        assert_eq!(page("transact.net.example", Some("https://supervisor.other.example")), "");
+        assert_eq!(page("transact.net.example", None), "");
+        assert_eq!(page("x-admin.net.example", Some("https://supervisor.net.example")), "");
+    }
+
+    #[test]
+    fn a_query_cut_off_is_answered_so_that_the_sibling_page_can_read_it() {
+        let limits = Arc::new(Limits {
+            max_request_size: 1024,
+            idle_timeout_us: AtomicI64::new(-1),
+            shutdown: std::sync::atomic::AtomicBool::new(false),
+        });
+        let peer = Peer { endpoint: None, secure: false, usage: Default::default() };
+        let answer = |origin| {
+            crate::threads::timeout_reply(&limits, &request("transact.net.example", origin), &peer, None)
+        };
+        let named = answer(Some("http://supervisor.net.example"));
+        assert_eq!(named.status, 500);
+        assert_eq!(named.headers.get("access-control-allow-origin"), Some(&b"http://supervisor.net.example"[..]));
+        assert_eq!(named.headers.get("access-control-allow-credentials"), Some(&b"true"[..]));
+        let other = answer(Some("http://elsewhere.example"));
+        assert_eq!(other.status, 500);
+        assert_eq!(other.headers.get("access-control-allow-origin"), None);
+    }
 }

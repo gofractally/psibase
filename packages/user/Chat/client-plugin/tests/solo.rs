@@ -15,7 +15,7 @@ fn names(names: &[&str]) -> Vec<String> {
 }
 
 fn group(peer: &Peer, name: &str, with: &[&str]) -> String {
-    peer.call("create_group", (name.to_string(), names(with)))
+    peer.call("create_group", (name.to_string(), names(with), None::<chat_client_plugin::api::OutPicture>))
 }
 
 fn members(peer: &Peer, conv: &str) -> Vec<String> {
@@ -193,7 +193,7 @@ fn the_picker_tells_no_such_account_from_one_that_never_opened_chat_from_one_tha
     assert_eq!(people(&alice, "da"), [person("dave", "no-key", false), person("da", "no-account", false)]);
 
     // A GROUP takes nobody who has no chat key yet: neither when it is made nor later.
-    let refused = alice.try_call::<_, String>("create_group", ("Ghosts".to_string(), names(&["bob", "dave"]))).unwrap_err();
+    let refused = alice.try_call::<_, String>("create_group", ("Ghosts".to_string(), names(&["bob", "dave"]), None::<chat_client_plugin::api::OutPicture>)).unwrap_err();
     assert_eq!(refused, "dave has no chat key yet: an account can be added to a group after it has opened Chat");
     assert!(alice.convs().iter().all(|line| !line.group));
     let conv = group(&alice, "Later", &[]);

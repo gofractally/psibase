@@ -51,6 +51,7 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
                    Missed { call: [16], video: bool }           // a call that was not answered
                    Intro { .. }                                 // WebRTC introduction (below)
                    Own { .. }                                   // only between devices of one account (state entries)
+                   Picture { op: SignedOp, bytes: Vec<u8> ≤ 8192 } // a group's picture: the operation that names it, and its bytes
 ```
 
 - One ephemeral key per message serves every slot. The sender has a slot of its own (its other devices).
@@ -67,16 +68,51 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
 ### Groups (cap 32 members)
 
 `SignedOp { op: Op, by: Account, by_version: u32, sig: [64] }`, `Op { group: [16], seq: u32, prev: [32], at_ms: u64, what }`,
-`what` = Create { name, members } | Add { members } | Remove { members } | Leave | Rename { name }`.
+`what` = Create { name, members } | Add { members } | Remove { members } | Leave | Rename { name } | Picture(PictureRef)`
+(pssz index order is the wire format: new alternatives are appended, never reordered).
 `prev` = SHA-256(pssz(previous SignedOp)), zero for Create; the signature is over SHA-256("psibase chat/1/op" | pssz(Op)).
 Rules: Create is seq 0 and makes `by` the admin and a member (`members` are the OTHERS and may be empty: a group
-of its creator alone, which people are added to later); any member may Add (up to the cap) and Rename;
+of its creator alone, which people are added to later); any member may Add (up to the cap), Rename and set or
+take away the Picture;
 only the admin may Remove others; anyone may Leave (the admin leaving passes admin to the longest-standing member).
 An op is applied only if seq = head+1, prev matches, `by` is a member at that point and its signature verifies under
 its pinned key. Two ops with the same seq: the one with the smaller SHA-256 stands (the other's author re-issues).
 A Group message goes to (members before ∪ members after); an Add sent to the new member carries the whole log.
 A message to a group has a slot for each CURRENT member only, so a removed member has no slot in later messages;
 a receiver drops a group message from an account that is not a member at its own log head.
+
+### A group's picture
+
+`PictureRef { hash: [32], mime: String ≤ 127, size: u32 }`: SHA-256 of the bytes, one of `image/webp`, `image/jpeg`,
+`image/png`, at most 8192 bytes (`wire::MAX_PICTURE_BYTES`); all zero and empty = the picture is taken away.
+- WHO: ANY MEMBER, exactly as Rename (`group::transition`: the author must be a member at that point; nothing
+  more). A group's name and its picture are the same kind of thing, the log says who changed either, and an admin
+  who dislikes one sets another. Not the admin only: the admin's one power is removing people.
+- WHERE IT IS RECORDED: in the signed membership log (`What::Picture`), so every member's device folds the same
+  picture (`Group::picture()`: the last Picture of the log unless that one took it away), a line says who changed
+  it, and two members changing it at once converge by the fork rule like any two operations.
+- HOW THE BYTES TRAVEL: sealed to the members like any message, never on chain in the clear: `Body::Picture
+  { op, bytes }`, the operation and its bytes in ONE message. Sized for the mailbox: 8192 bytes + the operation +
+  32 slots (about 2.2 KiB) is under 11 KiB of the 16 (core test). A receiver applies `op` as any operation
+  (`Group::apply`) and keeps `bytes` ONLY IF that operation is in its log and `SHA-256(bytes)` and their length are
+  what it names (`engine::take_picture`); anything else is dropped and the group shows its generated picture until
+  the right bytes come. From an account that is not a member the whole message is refused (`receive`: NotMember),
+  or held if the group is not known yet (it then waits for the log).
+- A MEMBER ADDED LATER is sent the log (as before) and then, in the same transaction, a `Body::Picture` with the
+  operation that set the current picture and its bytes (that operation is one it already has from the log: a
+  duplicate; the bytes are checked against it as above). A message of its own, so that neither a long log nor the
+  picture pushes the other over the mailbox's limit. If the adder's device never had the bytes, none are sent.
+- WHY NOT A FIELD OF `GroupOps`: a pssz record's offsets are as wide as its largest possible encoding needs.
+  `GroupOps` (128 operations) is under 64 KiB and has 16-bit offsets; 8 KiB more takes it over and every
+  `GroupOps` would pack differently (measured: an older one no longer unpacked). A new alternative appended to
+  `Body` and to `What` changes no byte of anything that existed.
+- THE PAGE makes the picture small before it gives it to the plugin (`ui/src/lib/group-picture.ts`, the constants
+  in one place): centre-cropped to a square of 128 px on a canvas, WebP (JPEG where the browser has no WebP
+  encoder), re-encoded at falling quality, then at 96 and 64 px, until it is at most 8192 bytes.
+- A STORE WRITTEN BEFORE THIS: nothing of it is read differently. `Ops` rows (`SignedOp`) and `Env`/`Held`
+  envelopes hold only alternatives whose index did not move; `ConvRow`, `Msg`, `OutRow` did not change; the
+  pictures are a NEW table (`Pic`), empty on such a device. A group made before simply has no picture.
+- Until one is set (and wherever the bytes are not on the device): the generated one.
 
 ## Transport (an interface; three carriers of the same `Sealed` bytes)
 
@@ -170,15 +206,16 @@ Identity
 - `sync() -> n`: does the work that waits for a transaction, in one; `n` transactions were made (0: nothing to
   do). A view calls it when it hears `sync_wanted`. See "Transactions" below for why a view must.
 Conversations and messages
-- `conversations(page) -> Connection<ConvLine { conv, group, peer, title, last_text, last_at_ms, last_from, unread, request, safety_changed, online, waiting }>` (newest first; cursor = `conv`). `online` is false today. `peer` is the user's own account for the conversation with oneself, whose `title` is "Notes to self". `waiting`: a message of the user's is `waiting` there.
-- `conversation(conv) -> ConvInfo { conv, group, title, admin, members: [{ account, name, nickname, avatar, online }], request, safety_changed, draft, left }`. `left`: a group the user is no longer in (nothing can be sent). `nickname` is always empty (see "Who is known").
+- `conversations(page) -> Connection<ConvLine { conv, group, peer, title, last_text, last_at_ms, last_from, unread, request, safety_changed, online, waiting, picture }>` (newest first; cursor = `conv`). `online` is false today. `peer` is the user's own account for the conversation with oneself, whose `title` is "Notes to self". `waiting`: a message of the user's is `waiting` there. `picture`: a group's picture, where it has one AND its bytes are on this device: their SHA-256 as 64 hex digits (a view keeps the bytes by it); null: the view draws the generated one; always null for a request.
+- `conversation(conv) -> ConvInfo { conv, group, title, admin, members: [{ account, name, nickname, avatar, online }], request, safety_changed, draft, left, picture }`. `left`: a group the user is no longer in (nothing can be sent). `nickname` is always empty (see "Who is known").
 - `messages(conv, page) -> Connection<MessageLine { id, from, mine, sent_ms, kind: "text"|"missed"|"group"|"safety", text, reply_to, reply_preview, reactions: [{ emoji, by: [account] }], attachments: [{ index, name, mime, size }], state: "sending"|"waiting"|"sent"|"delivered"|"read"|"failed", note }>` (oldest first: `last: n` is the newest page, `before` its start cursor the page above).
-  A `group` line: `note` is `created|added|removed|left|renamed`, `from` did it, `text` is the name (created, renamed) or the accounts, separated by spaces (added, removed). A `safety` line: `from`'s key changed. A `waiting` or `failed` line: `note` says why. In a group, `delivered`/`read` mean EVERY other member. Where there is no other (a group of the user alone) a line is `sent` and stays so; a note to oneself is `read` at once.
+  A `group` line: `note` is `created|added|removed|left|renamed|picture`, `from` did it, `text` is the name (created, renamed), the accounts, separated by spaces (added, removed), or the new picture's hash (picture; empty: it was taken away). A `safety` line: `from`'s key changed. A `waiting` or `failed` line: `note` says why. In a group, `delivered`/`read` mean EVERY other member. Where there is no other (a group of the user alone) a line is `sent` and stays so; a note to oneself is `read` at once.
 - `attachment(conv, id, index) -> bytes` (refused for a conversation that is still a request)
 - `send_text(conv, text, reply_to, attachments: [{ name, mime, bytes }]) -> id`: stored at once (`sending`); returns when its transaction was applied (`sent`) or refused (`failed`, the host's words in `note`). Sealed larger than 16 KiB: `waiting`, no transaction (it goes when a direct channel exists). TO AN ACCOUNT WITH NO CHAT KEY YET: `waiting`, no transaction; sealed and sent when the key appears, `failed` after 30 days. WHERE NOBODY ELSE IS (a group of the user alone, the conversation with oneself): sealed to the user's own key and kept, NO transaction, `sent` (a note to oneself: `read`). Refused in a request (accept first) and in a group the user left.
 - `retry(conv, id)`: tries a `failed` message again (one that waited 30 days for a key is held again).
 - `react(conv, target, emoji, on)`; `delete_for_me(conv, id)`; `mark_read(conv)`; `set_draft(conv, text)`
-- `open_dm(account) -> conv`: ANY account that exists, with chat keys or without (what is written to one without waits), and the user's own ("Notes to self"); refused for a name that is no account ("there is no account named ..."); opening accepts a request and takes back a decline. `create_group(name, members) -> conv`: `members` are the others, NONE to 31 (none: a group of the user alone, no transaction); `add_members(conv, members)` (the added get the whole log and what is written from then on, nothing from before); both refuse a member that has no chat key yet. `remove_members(conv, members)` (the admin only); `rename_group(conv, name)`; `leave_group(conv)`
+- `open_dm(account) -> conv`: ANY account that exists, with chat keys or without (what is written to one without waits), and the user's own ("Notes to self"); refused for a name that is no account ("there is no account named ..."); opening accepts a request and takes back a decline. `create_group(name, members, picture: { mime, bytes } | null) -> conv`: `members` are the others, NONE to 31 (none: a group of the user alone, no transaction); `picture`: the group's picture from the start, in the same transaction; `add_members(conv, members)` (the added get the whole log and what is written from then on, nothing from before); both refuse a member that has no chat key yet. `remove_members(conv, members)` (the admin only); `rename_group(conv, name)`; `leave_group(conv)`
+- `set_group_picture(conv, bytes, mime)`: ANY MEMBER (as `rename_group`); `bytes` 1 to 8192, `mime` one of `image/webp|image/jpeg|image/png` (the view makes it small first); one transaction (none in a group of the user alone); the same picture again is nothing. `remove_group_picture(conv)`: any member; nothing where there is none. `group_picture(conv) -> { hash, mime, bytes }`: the picture `ConvLine.picture` names (the plugin checked the bytes against the signed log); refused for a request and where there is none here.
 - `accept_request(conv)`; `decline_request(conv)` (deletes it here; what comes for it later is dropped); `acknowledge_safety(conv)`
 - `people(filter) -> [{ account, nickname, name, avatar, state: "ready"|"no-key"|"no-account", me }]`, at most 50: the user's own account first (`me`; where `filter` is empty, part of its name, or the beginning of "notes to self"); the accounts of the user's own (non-request) conversations whose name contains `filter`; the account `filter` stands for in Contacts (`nickname` = `filter` when that is not the account's name; only where Chat is allowed there, see `contacts_lookup` / `people_in_contacts`); and THE ACCOUNT OF EXACTLY THAT NAME, whatever it is. `state` is the chain's word (`accountsOf` of Chat's own query service, no other app asked): `ready` (chat keys), `no-key` (the account exists and never opened Chat: it can be written to, and waits), `no-account` (only for the typed name, and not where Contacts knows it as a nickname).
 Carriers (the page reports, the plugin decides). DECLARED, NOT BUILT: each of these methods answers the error "not built yet" and none of these events is emitted.
@@ -215,7 +252,7 @@ Tables (persistent, on the device; `store.rs`). `Device` is plain: user -> this 
 before the seed). Everything else is sealed: `Pin` (pinned keys, every version seen), `Conv` (a conversation's
 line and counters), `Ops` (a group's signed log), `Chunk` (messages, 32 to a chunk), `Loc` (message id -> its
 place), `Env` (the sealed envelope of every message taken, by sender and id: the replay set, and what own-device
-reconciliation will serve), `Attach` (attachment bytes), `State` (the last-writer-wins map: `accept/`, `block/`,
+reconciliation will serve), `Attach` (attachment bytes), `Pic` (a group's picture bytes, by group and SHA-256; only bytes a signed operation of the group's log names), `State` (the last-writer-wins map: `accept/`, `block/`,
 `draft/`, `read/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
 (what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient's first chat key), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
 SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key), so the host sees neither accounts

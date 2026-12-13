@@ -108,6 +108,9 @@ export type Payload =
     /** (The frame's own answers: the vault sealed or opened the app's data, ./seal.ts; the account's preferences, ./user-preferences.ts.) */
     | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
     | { kind: "intro-ticket"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
+    /** The frame's own answer to the dock's `key-roots` (./publish-roots.ts): the host is not asked. */
+    | { kind: "key-roots"; id: number; ok: true; state: "published" | "unpublished" | "other-passkey" | "no-vault" }
+    | { kind: "key-roots"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }

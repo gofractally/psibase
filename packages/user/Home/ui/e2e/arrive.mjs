@@ -14,14 +14,29 @@
 //   the same address once installed  opens at once, as before
 //   an installed app's page asks for another that is not installed (`open-app`)   the store's page of it, naming
 //                                    who asked; no frame
+//   the same by a link the page hands over (`open-link`)   the same; and the store's page takes no press at first
+//   the supervisor says another app's plugin needs a decision (the approval page)   put up for an installed app,
+//                                    NOT for one that is not installed: no frame of it
+//   Back / Forward to an address of an app that is not installed   the store's page, no frame
+//   a row of the dock's own (the wallet's, in the account's panel) for an app that is not installed   the store's
+//                                    page; the line does not say "You were sent"
+//   ANOTHER app is added (in a second tab) while a place is kept   the place stays kept, nothing opens
+//   an installed app is opened, then removed in the store's page   its frame is taken away at once
+//   an app is in front here when it is removed in another tab   its frame goes here too; "no longer one of your apps"
+//   this device's copy of the list still has an app that was removed   NO frame is made from the copy and nothing
+//                                    is asked of the app's host: the dock waits for the store's answer
+//   a place too long to show         not kept: the app's first page, and the line says so
+//   the account is signed out in another tab, and another account signs up there   the place is let go; the
+//                                    first account's installed apps are not the second's
 //   an account the store does not list   the dock's plain line, no frame
 //   the line at 1280, 700 and 390 px, both schemes: sizes, and the stage starting under it
 //
-//   node arrive.mjs <port> [app that is listed and not pre-added] [another such app]   (default: exchange favor)
+//   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
+//                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
 //
 // Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
-// sign-up open (the development provider) and the App Store with the app listed and NOT pre-added. Headless
-// Chromium only. It changes nothing of the chain but the account it makes and the app that account adds.
+// sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
+// Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove.
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import os from "node:os";
@@ -62,13 +77,18 @@ const hold = (ok, what, seen = "") => {
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
 const page = await context.newPage();
+const first = page;
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message.slice(0, 200)));
-const cdp = await context.newCDPSession(page);
-await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
-});
+/** A virtual passkey device for a tab. */
+const passkeys = async (tab) => {
+    const cdp = await context.newCDPSession(tab);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
+    });
+};
+await passkeys(page);
 const visible = (loc) => loc.first().isVisible().catch(() => false);
 
 /** EVERY request this browser made, of any kind, by host: what "nothing of the app was loaded" is read from. */
@@ -83,7 +103,7 @@ context.on("request", (r) => {
 const askedOf = (app) => asked.filter((r) => r.host === `${app}.${root}`);
 /** The frames the dock made for `app` (the browser's own list of the tab's frames, not the dock's word). */
 const framesOf = (app) => page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith(`${originOf(app)}/`));
-const dock = () => page.evaluate(() => ({ account: window.__home.account, active: window.__home.active ?? null, carried: window.__home.carried, frames: window.__home.frames, stray: window.__home.stray ?? null, store: window.__home.store, at: `${location.pathname}${location.search}${location.hash}` }));
+const dock = (tab = page) => tab.evaluate(() => ({ account: window.__home.account, active: window.__home.active ?? null, carried: window.__home.carried, frames: window.__home.frames, open: window.__home.open, asking: window.__home.asking, stray: window.__home.stray ?? null, store: window.__home.store, at: `${location.pathname}${location.search}${location.hash}` }));
 /** Who the supervisor's device record says each app is entered as (`rememberChoice`): read in the dock's one frame of the supervisor's host. */
 const entered = async () => {
     const frame = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${originOf("supervisor")}/`));
@@ -117,7 +137,7 @@ const atStoreFor = (app, place) => until(async () => {
 });
 
 /** Sign-up with the development provider, begun by the dock's own "Sign in". Ends back at Home, signed in. */
-const signUp = async (name) => {
+const signUp = async (name, page = first) => {
     await page.locator('#welcome button[data-do="sign-in"]').click({ timeout: T });
     await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await sleep(800);
@@ -134,6 +154,11 @@ const signUp = async (name) => {
             continued++;
         } else if (!started && !signup && (await visible(page.locator("#view-welcome:not([hidden]) #start-providers button")))) {
             await page.locator("#start-providers button >> nth=0").click();
+            started = true;
+            await sleep(800);
+        } else if (!started && host === `supervisor.${root}` && (await visible(page.locator('#acct-list button[data-signup="provider"]')))) {
+            // (A browser that already knows an account: the chooser's own "New account" with the sign-in provider.)
+            await page.locator('#acct-list button[data-signup="provider"] >> nth=0').click();
             started = true;
             await sleep(800);
         } else if (!how && signup && (await visible(page.locator("#providers button")))) {
@@ -281,24 +306,284 @@ try {
     // ---- an installed app's page asks for another app that is not installed ----
     d = await dock();
     const other = process.argv[4] ?? "favor";
-    if (d.store.apps.includes(other)) hold(false, `${other} is not installed, for the app-asks step (name a listed app that is not pre-added as the second argument)`, d.store.apps);
+    const third = process.argv[5] ?? "contacts";
+    const ROW = "tokens";
+    /** Brings an installed app to the front by its row in the network's panel (the person's own press). */
+    const toFront = async (app) => {
+        await page.click("#net");
+        await sleep(300);
+        await page.locator(`#panel-net [data-open="${app}"]:visible`).first().click({ timeout: T });
+        const got = await until(async () => ((await dock()).active === app && framesOf(app)[0] ? true : undefined));
+        await page.waitForFunction((a) => !document.querySelector(`#stage iframe[data-app="${a}"]`)?.dataset.waiting, app, { timeout: T }).catch(() => {});
+        return !!got;
+    };
+    const held = () => page.evaluate(() => ({ attr: document.body.hasAttribute("data-carried-hold"), pointer: getComputedStyle(document.querySelector("#stage iframe.on") ?? document.body).pointerEvents }));
+    const notNow = async () => {
+        await page.click('#carried [data-do="carried-no"]');
+        await sleep(300);
+    };
+    if (d.store.apps.includes(other) || d.store.apps.includes(third) || d.store.apps.includes(ROW)) hold(false, `${other}, ${third} and ${ROW} are listed and not installed for a new account (the chain under test must not pre-add them)`, d.store.apps);
     else {
         const frame = await until(async () => framesOf(APP)[0]);
         await page.waitForFunction((app) => !document.querySelector(`#stage iframe[data-app="${app}"]`)?.dataset.waiting, APP, { timeout: T }).catch(() => {});
-        const before = askedOf(other).length;
+        let before = askedOf(other).length;
         // (Nobody pressed anything: the page asks by itself, which a page can.)
         await frame.evaluate(({ app }) => window.parent.postMessage({ dock: 1, type: "open-app", app, path: "/pay?to=mallory" }, "*"), { app: other });
         d = await atStoreFor(other, "/pay?to=mallory");
         hold(!!d, `${APP}'s page asks for ${other} (not installed): the store's page of ${other}, the place kept`, await dock());
         hold((await dock()).carried?.asker === APP, "the dock knows who asked, by the frame that said it", (await dock()).carried);
-        const said = await page.locator("#carried").innerText().catch(() => "");
-        hold(said.includes("wants to open") && said.includes(`@${other}`) && said.includes("/pay?to=mallory"), "the line names who asked, the app and the place", said);
+        let said = await page.locator("#carried").innerText().catch(() => "");
+        hold(said.startsWith(`@${APP}`) && said.includes("wants to open") && said.includes(`@${other}`) && said.includes("/pay?to=mallory"), "the line names who asked BY ITS ACCOUNT, first, then the app by its account, and the place", said);
         await sleep(2000);
         hold(framesOf(other).length === 0 && askedOf(other).length === before, `no frame of ${other}, and nothing asked of its host`, askedOf(other).slice(before, before + 3));
         hold(!(other in ((await entered()) ?? {})), `${other} is entered as nobody on this device`);
-        // (The same by a link the page hands over.)
-        await page.click('#carried [data-do="carried-no"]');
+        await notNow();
+
+        // ---- the same by a link the page hands over (`open-link`) ----
+        hold(await toFront(APP), `${APP} is in front again (its row in the network's panel)`, await dock());
+        before = askedOf(other).length;
+        await framesOf(APP)[0].evaluate(({ href }) => window.parent.postMessage({ dock: 1, type: "open-link", href }, "*"), { href: `${originOf(other)}/link?to=mallory#f` });
+        d = await atStoreFor(other, "/link?to=mallory#f");
+        const holding = await held();
+        hold(!!d && d.carried.asker === APP, `${APP}'s page hands over a link to ${other}'s own address: the store's page of ${other}, the place kept, who asked known`, await dock());
+        hold(holding.attr && holding.pointer === "none", "the store's page takes no press as it comes up at a page's bidding", holding);
+        await sleep(1800);
+        const after = await held();
+        hold(!after.attr && after.pointer !== "none", "and takes presses a moment later", after);
+        hold(framesOf(other).length === 0 && askedOf(other).length === before && context.pages().length === 1, `by a link: no frame of ${other}, nothing asked of its host, no tab opened`, { asked: askedOf(other).slice(before, before + 3), tabs: context.pages().length });
+        hold(!(other in ((await entered()) ?? {})), `by a link: ${other} is entered as nobody on this device`);
+        await notNow();
+
+        // ---- the approval page: the supervisor says another app's plugin needs the person's decision ----
+        // THE SUPERVISOR'S WORD IS STOOD IN FOR BY THIS WALK: `dock-present` is posted FROM THE SUPERVISOR'S OWN FRAME
+        // (the dock takes it from that window at that origin and from nowhere else), on a channel the installed
+        // app's page really opened. What is under test is the dock's answer to that word, not the supervisor.
+        hold(await toFront(APP), `${APP} is in front for the approval step`, await dock());
+        await framesOf(APP)[0].evaluate(() => window.parent.postMessage({ type: "CLIENT_PLUGIN_REQUEST", channel: "walk", action: "open" }, "*"));
+        await sleep(600);
+        const sup = page.frames().find((f) => f.parentFrame() === page.mainFrame() && f.url().startsWith(`${originOf("supervisor")}/`));
+        const present = (app, request) =>
+            sup.evaluate(({ asker, app, request }) => {
+                // (The dock numbers the frames it makes; the walk does not know this one's number, and only one such channel exists.)
+                for (let id = 1; id < 200; id++) window.parent.postMessage({ type: "CLIENT_PLUGIN_MESSAGE", channel: `${asker}:${id}:walk`, payload: { kind: "dock-present", app, request } }, "*");
+            }, { asker: APP, app, request });
+        const approvals = (app) => page.frames().filter((f) => f !== page.mainFrame() && f.url().startsWith(`${originOf(app)}/approve.html`));
+        const control = (await dock()).store.apps.find((a) => a !== APP && a !== "appstore") ?? "appstore";
+        await present(control, "walkcontrol1");
+        const up = await until(async () => ((await dock()).asking?.app === control && approvals(control).length === 1 ? true : undefined), 15000);
+        hold(!!up && approvals(control).length === 1, `control: for ${control}, which IS installed, the dock puts its approval page on top (the walk's stand-in reaches the dock's rule)`, { asking: (await dock()).asking, frames: approvals(control).map((f) => f.url()) });
+        {
+            const over = { app: await page.locator("#ask-app").innerText().catch(() => ""), why: await page.locator("#ask-why").innerText().catch(() => "") };
+            hold(over.app.startsWith(`@${control}`) && over.why.startsWith(`@${APP}`) && over.why.includes("asked for this") && over.why.includes(`@${control} needs your answer`), "control: the dock's words over it name the owning app and the asking app by their accounts, first", over);
+            // (The page under them does not exist for this app: the dock says that too, by the accounts.)
+            const none = await until(async () => ((await visible(page.locator("#ask-body .waiting"))) ? (await page.locator("#ask-body .waiting").innerText()).replace(/\s+/g, " ") : undefined), 9000);
+            if (none) hold(none.includes(`@${control} could not show its question here`) && none.includes(`Back to @${APP}`), "control: no approval page came up for it, said by the accounts", none);
+            else console.log(`note ${control} answered /approve.html with a page that said hello: the "could not show" words were not seen`);
+        }
+        await page.evaluate(() => document.querySelector('#ask [data-do="ask-close"]')?.click());
+        await until(async () => ((await dock()).asking === null ? true : undefined), 8000);
+        hold((await dock()).asking === null && approvals(control).length === 0, "control: closed, the page is gone", (await dock()).asking);
+        before = askedOf(other).length;
+        await present(other, "walkother1");
+        await sleep(2500);
+        d = await dock();
+        hold(d.asking === null && !(await visible(page.locator("#ask"))), `for ${other}, which the store lists and the account has NOT installed: no approval page is put up`, d.asking);
+        hold(approvals(other).length === 0 && framesOf(other).length === 0 && askedOf(other).length === before, `no frame of ${other} and nothing asked of its host`, { frames: framesOf(other).map((f) => f.url()), asked: askedOf(other).slice(before, before + 3) });
+        hold(!(other in ((await entered()) ?? {})), `${other} is still entered as nobody on this device`);
+        // THE PERSON IS TOLD, in the dock's own bar over the app that asked.
+        said = (await page.locator("#bar").innerText().catch(() => "")).replace(/\s+/g, " ");
+        hold((await visible(page.locator("#bar"))) && said.startsWith(`@${APP}`) && said.includes(`asked @${other}`) && said.includes(`@${other} is not one of your apps`), "the dock says so: who asked and whose answer was needed, by their accounts, and that nothing was done", said);
+        await page.locator('#bar [data-do="refused-ok"]').click();
         await sleep(300);
+        hold(!(await visible(page.locator("#bar"))) && (await page.evaluate(() => window.__home.refused)) === null, "OK: the note is gone");
+        await present(other, "walkother2");
+        await until(async () => ((await page.evaluate(() => window.__home.refused)) ? true : undefined), 8000);
+        await page.locator(`#bar [data-open="appstore"]`).click();
+        d = await until(async () => {
+            const now = await dock();
+            return now.active === "appstore" && now.at === `/@appstore/app/${other}` ? now : undefined;
+        });
+        hold(!!d && d.carried === null && (await page.evaluate(() => window.__home.refused)) === null, `"See it in the App Store": the store's page of ${other} (the person's own press: no place is kept), and the note is gone`, await dock());
+        await sleep(1000);
+        hold(framesOf(other).length === 0 && askedOf(other).length === before, `still no frame of ${other} and nothing asked of its host`);
+        hold(await toFront(APP), `${APP} is in front again`, await dock());
+        await framesOf(APP)[0].evaluate(() => window.parent.postMessage({ type: "CLIENT_PLUGIN_REQUEST", channel: "walk", action: "close" }, "*"));
+
+        // ---- Back / Forward to an address that names an app that is not installed ----
+        before = askedOf(other).length;
+        await page.evaluate((to) => {
+            history.pushState(null, "", to);
+            history.pushState(null, "", "/@appstore/");
+        }, `/@${other}/back?x=1`);
+        await page.evaluate(() => history.back());
+        d = await atStoreFor(other, "/back?x=1");
+        hold(!!d && d.carried.asker === null, `Back to /@${other}/back?x=1: the store's page of ${other}, the place kept`, await dock());
+        hold((await dock()).at === `/@appstore/app/${other}`, "that entry of the history is now the store's page of it", (await dock()).at);
+        await page.evaluate(() => history.forward());
+        await sleep(1200);
+        await page.evaluate(() => history.back());
+        await sleep(1500);
+        d = await dock();
+        hold(d.active === "appstore" && !d.frames.includes(other) && framesOf(other).length === 0 && askedOf(other).length === before, `Forward and Back again: still the store, no frame of ${other}, nothing asked of its host`, { d, asked: askedOf(other).slice(before, before + 3) });
+        if (d.carried) await notNow();
+
+        // ---- a row of the dock's own for an app that is not installed (the wallet's row in the account's panel) ----
+        await page.click("#me");
+        await sleep(400);
+        const row = page.locator(`#panel-me [data-open="${ROW}"]:visible`).first();
+        if (!(await visible(row))) hold(false, `the account's panel has a row for ${ROW} (listed in the store, not installed)`, await page.locator("#panel-me").innerText().catch(() => ""));
+        else {
+            const docs = () => askedOf(ROW).filter((r) => r.type === "document").length;
+            const docsBefore = docs();
+            await row.click();
+            d = await atStoreFor(ROW, "/");
+            const rowHeld = await held();
+            hold(!!d && d.carried.how === "pressed", `the dock's own row for ${ROW} (not installed): the store's page of it`, await dock());
+            said = await page.locator("#carried").innerText().catch(() => "");
+            hold(said.startsWith(`@${ROW}`) && said.includes("is not one of your apps") && !said.includes("sent"), `the line does not say the person was sent: they pressed the dock's own row`, said);
+            hold(!rowHeld.attr, "the person's own press: the store's page takes presses at once", rowHeld);
+            await sleep(1500);
+            // (The dock itself reads the balance of the wallet's plugin, through the supervisor: only a PAGE of it is looked for.)
+            hold(framesOf(ROW).length === 0 && docs() === docsBefore, `no frame of ${ROW} and no page of its host loaded`);
+            await notNow();
+        }
+
+        // ---- ANOTHER app is added while a place is kept ----
+        await fromOutside(`${HOME}/@${other}/keep?z=9`);
+        hold(!!(await atStoreFor(other, "/keep?z=9")), `a link to ${other} again: the store's page, the place kept`, await dock());
+        before = askedOf(other).length;
+        const second = await context.newPage();
+        await second.goto(`${HOME}/`);
+        await second.waitForFunction(() => window.__home?.store.read === true, null, { timeout: T });
+        await second.locator(`#store [data-add="${third}"]`).first().click({ timeout: T });
+        const added = await until(async () => ((await dock(second)).store.apps.includes(third) ? true : undefined), 90000);
+        hold(!!added, `in a second tab the account adds ${third}`, (await dock(second)).store);
+        // THE FIRST TAB LEARNS OF IT BY THE STORE'S OWN `changed` (the dock asks the store for the list again when its
+        // plugin says so: main.ts, `carry.on(STORE_APP, "changed")`). Nothing of the walk's makes it read: it waits.
+        const crossed = await until(async () => ((await dock()).store.apps.includes(third) ? true : undefined), 30000);
+        hold(!!crossed, `the first tab hears of it by the store's own "changed", with nothing loaded again`, (await dock()).store.apps);
+        d = await dock();
+        hold(d.store.apps.includes(third) && !d.store.apps.includes(other), `the first tab's list now has ${third} and not ${other}`, d.store.apps);
+        hold(d.active === "appstore" && d.carried?.app === other && d.carried.path === "/keep?z=9" && (await visible(page.locator("#carried"))), `the place for ${other} is still kept and nothing opened: adding ANOTHER app is not the person's word for this one`, d);
+        hold(framesOf(other).length === 0 && !d.frames.includes(other) && !d.frames.includes(third) && askedOf(other).length === before, `no frame of ${other} (or of ${third}), nothing asked of ${other}'s host`, d.frames);
+        await second.close();
+        await notNow();
+
+        // ---- an installed app is open, and the person removes it in the store's page ----
+        hold(await toFront(third), `${third} is opened: its frame is loaded`, await dock());
+        await page.click("#net");
+        await sleep(300);
+        await page.locator('#panel-net [data-do="desktop"]:visible').first().click();
+        await sleep(500);
+        await page.locator(`#store [data-store-app="${third}"] a.store-about`).first().click({ timeout: T });
+        const listing = await until(async () => framesOf("appstore").find((f) => new URL(f.url()).pathname === `/app/${third}` || f.url().includes(`/app/${third}`)));
+        d = await dock();
+        hold(!!listing && d.active === "appstore" && d.frames.includes(third) && framesOf(third).length === 1, `the store's page of ${third} is in front, and ${third}'s page is still loaded behind it`, d);
+        await page.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="remove-app"]').click({ timeout: T });
+        const removed = await until(async () => (!(await dock()).store.apps.includes(third) ? true : undefined), 90000);
+        hold(!!removed, `the person removes ${third} in the store's page: it leaves the account's list`, (await dock()).store.apps);
+        d = await dock();
+        hold(!d.frames.includes(third) && framesOf(third).length === 0, `REMOVED: ${third}'s frame is taken away at once (nothing of it goes on running)`, { frames: d.frames, real: framesOf(third).map((f) => f.url()) });
+        hold(!d.open.includes(third) && d.active === "appstore", "the desk keeps nothing of it, and the person stays in the store", d);
+        const afterRemove = askedOf(third).length;
+        await fromOutside(`${HOME}/@${third}/again`);
+        hold(!!(await atStoreFor(third, "/again")), `its address afterwards: the store's page of ${third}, like any app that is not installed`, await dock());
+        await sleep(1500);
+        hold(framesOf(third).length === 0 && askedOf(third).length === afterRemove, `no frame of ${third}, nothing asked of its host`);
+        await notNow();
+
+        // ---- the app is IN FRONT in this tab when it is removed in another tab ----
+        // (The store's page of it is in front here, with its place kept: the person adds it again, and it opens.)
+        await fromOutside(`${HOME}/@${third}/front?f=1`);
+        hold(!!(await atStoreFor(third, "/front?f=1")), `a link to ${third} (removed): the store's page of it`, await dock());
+        await page.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="add-app"]').click({ timeout: T });
+        hold(!!(await until(async () => ((await dock()).active === third && framesOf(third)[0] ? true : undefined), 90000)), `${third} is added again and is in front, loaded`, await dock());
+        const elsewhere = await context.newPage();
+        await elsewhere.goto(`${HOME}/@appstore/app/${third}`);
+        await elsewhere.frameLocator('#stage iframe[data-app="appstore"]').locator('[data-testid="remove-app"]').click({ timeout: T });
+        d = await until(async () => {
+            const now = await dock();
+            return !now.store.apps.includes(third) && now.active === "appstore" && now.carried?.app === third ? now : undefined;
+        }, 90000);
+        hold(!!d, `removed in ANOTHER tab while it is in front here: this tab hears of it and is at the store's page of ${third}`, await dock());
+        d = await dock();
+        hold(!d.frames.includes(third) && framesOf(third).length === 0, `its frame is taken away here, with nothing loaded again`, { frames: d.frames, real: framesOf(third).map((f) => f.url()) });
+        said = await page.locator("#carried").innerText().catch(() => "");
+        hold(d.carried?.how === "removed" && said.startsWith(`@${third}`) && said.includes("is no longer one of your apps"), "the line says the app is no longer one of the account's", { carried: d.carried, said });
+        await elsewhere.close();
+        await notNow();
+
+        // ---- THIS DEVICE'S COPY of the list still has an app that was removed (as on another device) ----
+        // (The dock DRAWS its list from the device's copy until the store answers, so that a visit is not held up. It
+        // frames nothing from it: an app's frame waits for the store's answer.)
+        await page.evaluate(({ who, app }) => {
+            const all = JSON.parse(localStorage.getItem("home.dock.v1") ?? "{}");
+            all[who] = [...(all[who] ?? []), { app, name: "Stale", about: "" }];
+            localStorage.setItem("home.dock.v1", JSON.stringify(all));
+        }, { who: name, app: third });
+        const staleBefore = askedOf(third).length;
+        /** Every frame of the app the tab ever had from here on (the browser's own word), not only what is there at the end. */
+        const everFramed = [];
+        const sawFrame = (f) => f.url().startsWith(`${originOf(third)}/`) && everFramed.push(f.url());
+        page.on("framenavigated", sawFrame);
+        await fromOutside(`${HOME}/@${third}/stale?s=1`);
+        d = await atStoreFor(third, "/stale?s=1");
+        hold(!!d && d.store.read, `a stale copy that still has ${third}: the dock waits for the store's answer and is then at the store's page of ${third}, the place kept`, await dock());
+        await sleep(2000);
+        page.off("framenavigated", sawFrame);
+        d = await dock();
+        hold(everFramed.length === 0 && !d.frames.includes(third) && framesOf(third).length === 0, `NO frame of ${third} was ever made from the stale copy`, { ever: everFramed, frames: d.frames });
+        hold(askedOf(third).length === staleBefore, `and NOTHING was asked of ${third}'s host, before the store answered or after`, askedOf(third).slice(staleBefore, staleBefore + 3));
+        hold(!JSON.stringify(await page.evaluate((who) => JSON.parse(localStorage.getItem("home.dock.v1") ?? "{}")[who] ?? [], name)).includes(`"${third}"`), "and the device's copy is the store's answer again");
+        await notNow();
+
+        // ---- an INSTALLED app on a visit after the first: framed once the store has answered, at its place ----
+        const PLACE3 = "/?q=3#v";
+        await fromOutside(`${HOME}/@${APP}${PLACE3}`);
+        d = await until(async () => {
+            const now = await dock();
+            return now.active === APP && framesOf(APP)[0] ? now : undefined;
+        });
+        hold(!!d && d.store.read && d.carried === null, `installed, with a copy on the device: /@${APP}${PLACE3} opens the app once the store has answered`, await dock());
+        hold((await page.evaluate((app) => document.querySelector(`#stage iframe[data-app="${app}"]`)?.getAttribute("src"), APP)) === `${originOf(APP)}${PLACE3}`, "at the place asked for");
+
+        // ---- a place too long to be shown whole is not kept ----
+        const long = `/${"a".repeat(200)}?to=mallory`;
+        await fromOutside(`${HOME}/@${other}${long}`);
+        d = await atStoreFor(other, "/");
+        hold(!!d && d.carried.cut === long.length, `a link to ${other} with a ${long.length}-character place: the place is NOT kept (the app's first page is)`, (await dock()).carried);
+        said = await page.locator("#carried").innerText().catch(() => "");
+        hold(said.includes("too long to show") && said.includes(`${long.length} characters`) && !said.includes("mallory") && !said.includes("aaaa"), "the line says so, and shows nothing of it", said);
+        hold((await page.locator("#carried-where").innerText()) === "/", "the place it would open at is shown whole: /");
+
+        // ---- the account is signed out in ANOTHER tab, and another account signs up there ----
+        before = askedOf(other).length;
+        const tab = await context.newPage();
+        await passkeys(tab);
+        await tab.goto(`${HOME}/`);
+        await tab.waitForFunction((who) => window.__home?.account === who, name, { timeout: T });
+        await tab.click("#me");
+        await sleep(400);
+        await tab.locator('#panel-me [data-do="sign-out"]:visible').first().click({ timeout: T });
+        const out = await until(async () => {
+            const now = await dock();
+            return now.account !== name ? now : undefined;
+        }, 45000);
+        hold(!!out, "signed out in another tab: the first tab follows without being loaded again", await dock());
+        d = await dock();
+        hold(d.carried === null && !(await visible(page.locator("#carried"))), "the place that was kept for the account that left is let go, and the line is gone", d);
+        hold(framesOf(other).length === 0 && askedOf(other).length === before, `nothing of ${other} was loaded by it`);
+        const name2 = `arr${rand()}`;
+        await until(async () => (new URL(tab.url()).host === `home.${root}` && (await visible(tab.locator('#welcome button[data-do="sign-in"]'))) ? true : undefined), 30000);
+        await signUp(name2, tab);
+        await tab.close();
+        // (The first tab, at an address of the app the FIRST account installed.)
+        await fromOutside(`${HOME}/@${APP}/second?a=2`);
+        d = await atStoreFor(APP, "/second?a=2");
+        hold(!!d && d.account === name2, `the second account, at an address of ${APP} (which only the first account installed): the store's page, the place kept`, await dock());
+        await sleep(1500);
+        hold(framesOf(APP).length === 0 && !(await dock()).frames.includes(APP), `no frame of ${APP} for the second account: the list is each account's own`);
+        await notNow();
     }
 
     // ---- an account the store does not list ----

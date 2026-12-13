@@ -1,19 +1,31 @@
-// THE PLATFORM PUBLISHES AN ACCOUNT'S KEY ROOTS, once, with no question
+// AN ACCOUNT'S KEY ROOTS ARE PUBLISHED WHEN THE PERSON SAYS SO, once
 // (packages/user/Vault/README.md, "Key roots"; packages/user/KeyRoots).
 //
 // Every account has two key roots that its vault makes from the passkey's
 // secret; the service `key-roots` holds their PUBLIC halves, from which
 // anybody derives the account's public key in any app. An account with no
-// row cannot be sealed to, so the row is written by the platform the first
-// time it can be: by the `/host.html` frame of any page of a signed-in
-// account, when the vault's frame beside it can derive the roots. No app
-// publishes it and no app can.
+// row cannot be sealed to.
 //
-// WHY NOTHING IS ASKED, and why that is safe. The transaction is made HERE,
-// by this origin's own code, from two things only: the account (the frame's
-// own knowledge of who is signed in) and the roots THE VAULT says are that
-// account's (`ks/roots`). No page, plugin or message supplies a byte of it.
-// It has one action, `key-roots::set(0, suite, enc, sig)`:
+// NOTHING IS SIGNED UNASKED. The row is written by ONE transaction of the
+// account's, paid from its fuel, and that transaction is made only on the
+// person's own press of "Publish my keys" in the dock's account panel
+// (packages/user/Home): the dock's page sends this frame one request
+// (`key-roots`, `press` true), which `rootsWhose` below takes from the
+// dock's own channel and from no other page. No page's load, no timer and
+// no app makes it. (THE INTENDED FORM is that the action rides in a
+// transaction the person is already sending, as an extra action of it, and
+// never in one of its own: that comes with the app-keys change, in the
+// consent check. Until then: the press.)
+// THE PRESS IS THE DOCK'S WORD: this frame cannot see a press made in the
+// page above it. The dock is the platform's own page, at its own origin,
+// and sends the request only from a press the browser says the person
+// made (Home main.ts, `isTrusted`).
+//
+// WHAT IS SENT is made HERE, by this origin's own code, from two things
+// only: the account (the frame's own knowledge of who is signed in) and
+// the roots THE VAULT says are that account's (`ks/roots`). No page, plugin
+// or message supplies a byte of it. It has one action,
+// `key-roots::set(0, suite, enc, sig)`:
 //   - it can only CREATE the row (`expectVersion` 0: the chain refuses it
 //     where the account has one), so it never replaces a published root;
 //   - what it publishes is public by design and is the account's own;
@@ -26,17 +38,21 @@
 // the denylist of ./consent.ts, so a transaction a page or a plugin asks
 // for is never signed with that action in it, under any permission.
 //
-// IDEMPOTENT, AND QUIET. What this device already learnt is read first: an
-// account whose row was seen to hold this vault's roots is never asked
-// about again here, and the vault's frame is not loaded for it (a page that
-// only reads loads no vault). Otherwise the vault is asked (nothing leaves
-// the device if it cannot answer), then the chain's row is read: the same
+// IDEMPOTENT. What this device already learnt is read first: an account
+// whose row was seen to hold this vault's roots is not asked about again
+// here. Otherwise, on a press, the vault is asked (nothing leaves the
+// device if it cannot answer), then the chain's row is read: the same
 // roots are remembered; other roots (the account's roots were made with
 // another passkey) publish NOTHING, and that is remembered for a day; no
 // row is the one case that sends. A transaction that lost a race with
-// another device's is refused by the chain and the next page finds the row.
+// another device's is refused by the chain and the next look finds the row.
+//
+// WHETHER THEY ARE PUBLISHED (`rootsState`, the dock's row: shown while
+// they are not) is one read of the chain's row, when the person opens the
+// panel: the vault's frame is not loaded for it and nothing is sent.
 import { failure } from "./failure";
 import type { AppKeySaid } from "./app-keys";
+import { DOCK_APP } from "./origin";
 import { accountNumber, packSignedTransaction, packTransaction } from "./transaction";
 import * as psio from "../../../../../../external/psio/js/src/index";
 
@@ -99,7 +115,42 @@ const rootsOf = (said: AppKeySaid): Roots | undefined => {
     return ROOT_HEX.test(value.enc) && ROOT_HEX.test(value.sig) && value.enc !== value.sig ? { enc: value.enc, sig: value.sig } : undefined;
 };
 
-/** Makes sure `account`'s key roots are published, if this device's vault can say them. Throws where the chain could not be read or the transaction was not applied: the next page tries again. */
+/** What the dock is told (common-lib messaging, `key-roots`). */
+export type RootsState = "published" | "unpublished" | "other-passkey" | "no-vault";
+
+export type RootsWhose = { ok: true; account: string; press: boolean } | { ok: false; code: "refused" | "another-account"; message: string };
+/**
+ * Whose roots a `key-roots` request is about and whether it carries the person's press, or why it is not taken.
+ * `sessionApp`: the app of the origin that posted; `channel`: what this frame made the channel as; `user`: whom the
+ * channel's host runs as. ONLY THE DOCK'S OWN CHANNEL (not an app's page at its own address, not an app's page the
+ * dock shows, not the terminal page), only for the account it runs as; and a `press` that is not the boolean `true`
+ * is no press.
+ */
+export const rootsWhose = (sessionApp: string, channel: { app: string; shell?: string; terminal?: boolean }, user: string | undefined, request: { as: unknown; press?: unknown }): RootsWhose => {
+    if (sessionApp !== DOCK_APP || channel.app !== DOCK_APP || channel.shell !== undefined || channel.terminal === true)
+        return { ok: false, code: "refused", message: "only the dock's own panel asks about an account's key roots" };
+    if (!user || typeof request.as !== "string" || request.as !== user) return { ok: false, code: "another-account", message: "this page is not signed in as that account" };
+    return { ok: true, account: user, press: request.press === true };
+};
+
+/** Whether `account`'s key roots are published: this device's memory, or one read of the chain's row. The vault is not asked and nothing is sent. Throws where the row cannot be read. */
+export const rootsState = async (account: string, doors: Pick<RootsDoors, "chain" | "published" | "kept">): Promise<RootsState> => {
+    if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));
+    if (doors.kept.get(keptName(doors.chain, account)) === "same") return "published";
+    return (await doors.published(account)) ? "published" : "unpublished";
+};
+
+/**
+ * THE ONE DOOR to both: what a `key-roots` request does. Without the person's press it only looks (`rootsState`);
+ * with it, it publishes if there is no row (`ensureRoots`).
+ */
+export const rootsAsked = async (account: string, press: boolean, doors: RootsDoors): Promise<RootsState> => {
+    if (press !== true) return rootsState(account, doors);
+    const outcome = await ensureRoots(account, doors);
+    return outcome === "same" ? "published" : outcome;
+};
+
+/** Makes sure `account`'s key roots are published, if this device's vault can say them. CALLED ONLY FOR THE PERSON'S PRESS (`rootsAsked`). Throws where the chain could not be read or the transaction was not applied: the next page tries again. */
 export const ensureRoots = async (account: string, doors: RootsDoors): Promise<RootsOutcome> => {
     if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));
     const name = keptName(doors.chain, account);
@@ -118,7 +169,7 @@ export const ensureRoots = async (account: string, doors: RootsDoors): Promise<R
         doors.kept.set(name, "same");
         return "same";
     }
-    // No row: the one transaction. Hash mode (signed and sent at once; nobody is asked).
+    // No row: the one transaction, which the person's press asked for. Hash mode (signed and sent at once).
     const [key, head] = await Promise.all([doors.activeKey(account), doors.head()]);
     const verifier = accountNumber(key.verifier);
     const seconds = Math.floor(Date.parse(head.time) / 1000);

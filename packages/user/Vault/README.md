@@ -307,7 +307,7 @@ back to P or to the account's signing key on the chain. Therefore:
 
 | `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
 |---|---|
-| `ks/roots { account }` | the two public roots (what the platform publishes) |
+| `ks/roots { account }` | the two public roots (what is published on the person's press) |
 | `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
 | `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
 | `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
@@ -328,15 +328,27 @@ is an argument. A refusal reaches the plugin as a failure kind:
 refuses the whole call, so a plugin leaves such a box out where it splits it
 (`psibase_app_keys::split_sealed`).
 
-**Who publishes the roots.** The platform, once, asking nobody: the
-`/host.html` frame of any page of a signed-in account
-(`packages/user/Supervisor/ui/src/host/publish-roots.ts`) asks this vault
-for `ks/roots`, reads the account's row, and where there is none makes the
-one transaction `key-roots::set(0, 1, enc, sig)` itself and has it signed
-(`ks/sign`). It can only create the row; other roots on the chain than this
-vault makes (a second passkey) publish nothing. `key-roots` is on the
-denylist of Supervisor's one check, so no page and no plugin can have that
-action signed.
+**Who publishes the roots.** The person, by one press, and nothing else:
+NOTHING SIGNS UNASKED. The dock's account panel (Home) shows the row
+"Publish my keys" while the account has no row in `key-roots`; on the
+person's press the dock asks the `/host.html` frame beside it
+(`packages/user/Supervisor/ui/src/host/publish-roots.ts`, request
+`key-roots`, taken from the dock's own channel and from no other page).
+That frame asks this vault for `ks/roots`, reads the account's row, and
+where there is none makes the one transaction `key-roots::set(0, 1, enc,
+sig)` itself and has it signed (`ks/sign`): one transaction of the
+account's, paid from its fuel. It can only create the row; other roots on
+the chain than this vault makes (a second passkey) publish nothing. No
+page's load, no timer and no app sends it: `key-roots` is on the denylist
+of Supervisor's one check, so no page and no plugin can have that action
+signed. Until the person has pressed, the account has no roots and a
+sender is told so ("has published no key roots").
+
+THE INTENDED FORM is not a transaction of its own: the publication is to
+ride as an extra action in a transaction the person is already sending
+(their first one), held as pending until then and never sent alone. That
+needs a new shape in Supervisor's consent check and comes with the
+app-keys change; the press is what stands until it does.
 
 **NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
 version 1 with the fields it had). What follows, and is said plainly: IN A
