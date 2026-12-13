@@ -2016,6 +2016,26 @@ TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
       }
    }
    CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
+
+   // The reset argument would leave the vault with no passkey that opens
+   // it: the node does not start with it, and nothing is forgotten
+   {
+      auto error = f.startListening(password, "[]", true);
+      REQUIRE(error.has_value());
+      CHECK(error->find("--admin-reset-passkey would leave the node's vault with no passkey that "
+                        "opens it: its keys and secrets would be lost. Sign in with a passkey that "
+                        "unlocks the vault and add the new one from there.") != std::string::npos);
+      CHECK(f.state({cookie(session)}).enrolled);
+      CHECK(f.state({cookie(session)}).signedIn);
+      CHECK(f.vault({remote, cookie(session)}).admins() == 1);
+      // ... locked or unlocked
+      REQUIRE(f.post("/vault/lock", "", {remote, cookie(session)}).status == HttpStatus::ok);
+      CHECK(f.startListening(password, "[]", true).has_value());
+      CHECK(f.state().enrolled);
+      // Without the argument the node starts as it did
+      f.start(password);
+      CHECK(f.vaultSignIn(secret).first == "unlocked");
+   }
    {
       // By the socket: the state, and no passkey to speak of
       auto view = f.vault({});
@@ -2073,6 +2093,16 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
       return std::pair{view.admin(alice.id), view.admin(bob.id)};
    };
    const auto before = std::pair{std::string{"sealed"}, std::string{"waiting"}};
+   // A removed passkey is let back in two steps (the vault's rule): an
+   // admin approves it, which only lets it ask again; its next sign-in
+   // waits (and is approved like any other).
+   auto readmit = [&] {
+      REQUIRE(f.change("approve", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
+              HttpStatus::ok);
+      f.enrolled(bob);
+      CHECK(f.vaultSignIn(uBob).first == "waiting");
+      f.enrolled(alice);
+   };
 
    // A waiting passkey's session administers nothing: x-admin's own wall,
    // whatever it names and whatever its touch is
@@ -2110,11 +2140,13 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
       REQUIRE(f.change("remove-admin", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
               HttpStatus::ok);
       CHECK(f.vault({remote, cookie(aliceSession)}).admins() == 1);
+      // A passkey that was removed is refused, and leaves no request to
+      // approve
       f.enrolled(bob);
-      // A passkey that was removed is a new one to the vault: recorded
-      // again, waiting
-      CHECK(f.vaultSignIn(uBob).first == "waiting");
+      CHECK(f.vaultSignIn(uBob).first == "this passkey was removed from the node's vault");
       f.enrolled(alice);
+      CHECK(f.vault({remote, cookie(aliceSession)}).admins() == 1);
+      readmit();
       CHECK(standing() == before);
    }
 
@@ -2144,9 +2176,18 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
       CHECK(f.change("approve", aliceSession, bob.id, touch).status == HttpStatus::ok);
       REQUIRE(f.change("remove-admin", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
               HttpStatus::ok);
-      f.enrolled(bob);
-      CHECK(f.vaultSignIn(uBob).first == "waiting");
-      f.enrolled(alice);
+      readmit();
+      CHECK(standing() == before);
+   }
+
+   // One kind of challenge is not taken for the other: the challenge of
+   // a sign-in is no touch
+   {
+      auto begin = f.vaultBegin();
+      auto touch = std::format(R"({{"nonce":"{}","box":"{}"}})", begin.vault->nonce,
+                               boxTo(*begin.vault, uAlice));
+      CHECK(refusal(f.change("approve", aliceSession, bob.id, touch), HttpStatus::forbidden) ==
+            "the sign-in took too long; try again");
       CHECK(standing() == before);
    }
 
