@@ -66,7 +66,7 @@ export const Editor = ({ words, value, onChange, autoFocus, caretAtStart }: { wo
             </div>
             {preview ? (
                 <div className="preview" aria-label="How your message will look">
-                    {value.trim() ? <Markdown text={value} className="body markdown" /> : <p className="hint">Nothing written yet.</p>}
+                    {value.trim() ? <Markdown text={value} className="body markdown" setextHeadings={false} /> : <p className="hint">Nothing written yet.</p>}
                 </div>
             ) : (
                 <BodyField ref={box} words={words} value={value} autoFocus={autoFocus} onKeyDown={key} onChange={(event) => onChange(event.target.value)} onFocus={(event) => caretAtStart && event.currentTarget.setSelectionRange(0, 0)} />

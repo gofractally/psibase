@@ -69,7 +69,7 @@ const Message = ({ message, open, onToggle, me }: { message: MessageView; open: 
                             {message.state === "sending" ? "On its way directly, device to device. If it is not taken in a few seconds it goes by the mailbox." : message.mine ? "Delivered directly, device to device: no transaction." : "Came directly, device to device: no transaction."}
                         </p>
                     )}
-                    <Markdown text={message.body} className="body markdown" />
+                    <Markdown text={message.body} className="body markdown" setextHeadings={false} />
                     {message.attachments.length > 0 && (
                         <ul className="files">
                             {message.attachments.map((file) => (

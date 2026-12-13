@@ -7,7 +7,7 @@ import { parseMarkdown, safeHref } from "@shared/lib/markdown/parse";
 
 import { type Edit, type Tool, applyTool, toolOfKey } from "./markdown-tools";
 
-const html = (text: string) => renderToStaticMarkup(<Markdown text={text} className="body markdown" />).replace(/^<div class="body markdown">|<\/div>$/g, "");
+const html = (text: string) => renderToStaticMarkup(<Markdown text={text} className="body markdown" setextHeadings={false} />).replace(/^<div class="body markdown">|<\/div>$/g, "");
 const A = 'target="_blank" rel="noopener noreferrer nofollow"';
 
 describe("a message's Markdown, drawn safely", () => {
@@ -16,6 +16,14 @@ describe("a message's Markdown, drawn safely", () => {
         expect(html("# Top\n## Next\n- a\n- b\n\n1. x\n2. y\n\n---\n> said\n> > before")).toBe("<h3>Top</h3><h4>Next</h4><ul><li>a</li><li>b</li></ul><ol><li>x</li><li>y</li></ol><hr/><blockquote><p>said</p><blockquote><p>before</p></blockquote></blockquote>");
         expect(html("```\n<b>not</b> **bold**\n```")).toBe("<pre><code>&lt;b&gt;not&lt;/b&gt; **bold**</code></pre>");
         expect(html("| A | B |\n| --- | --- |\n| 1 | **2** |\n| 3 |")).toBe('<div class="table"><table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td><strong>2</strong></td></tr><tr><td>3</td><td></td></tr></tbody></table></div>');
+    });
+    it("as mail has it: an underline makes no heading, so a signature typed with no blank line above stays a paragraph", () => {
+        expect(html("Dear Bob,\nthanks.\n-- \nDana")).toBe("<p>Dear Bob,<br/>thanks.<br/>--<br/>Dana</p>");
+        expect(html("Totals\n===\nnext")).toBe("<p>Totals<br/>===<br/>next</p>");
+        expect(html("above\n---\nbelow")).toBe("<p>above</p><hr/><p>below</p>");
+        expect(html("# Still a heading")).toBe("<h3>Still a heading</h3>");
+        // (For other apps the default is CommonMark: there the same text is a heading.)
+        expect(renderToStaticMarkup(<Markdown text={"thanks.\n-- \nDana"} />)).toBe('<div class="markdown"><h4>thanks.</h4><p>Dana</p></div>');
     });
     it("passes no HTML: tags, scripts, styles and handlers are text", () => {
         for (const evil of ["<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "<style>*{display:none}</style>", '<a href="javascript:alert(1)">x</a>', "<iframe src=//evil.example></iframe>", "&lt;b&gt; <b>bold</b>"]) {

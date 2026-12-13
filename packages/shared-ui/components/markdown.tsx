@@ -12,6 +12,7 @@
 //   - A message's headings sit under the page's own: h3 to h5.
 //   - `lineBreaks`: a line end inside a paragraph is a line end (how people write mail and chat); without it a
 //     line end is a space, as CommonMark has it.
+//   - `setextHeadings` false: an underline of `-` or `=` makes no heading (../lib/markdown/parse.ts): for mail.
 import type { Nodes, Parent, Table } from "mdast";
 import { Fragment, type ReactNode, memo } from "react";
 
@@ -163,7 +164,7 @@ const draw = (node: Nodes, key: number, how: How, depth: number): ReactNode => {
 };
 
 /** Somebody's Markdown, drawn: `className` is the app's own (its style sheet draws the elements). */
-export const Markdown = memo(({ text: source, className = "markdown", lineBreaks = true }: { text: string; className?: string; lineBreaks?: boolean }) => (
-    <div className={className}>{parseMarkdown(source).children.map((node, n) => draw(node, n, { lineBreaks }, 0))}</div>
+export const Markdown = memo(({ text: source, className = "markdown", lineBreaks = true, setextHeadings = true }: { text: string; className?: string; lineBreaks?: boolean; setextHeadings?: boolean }) => (
+    <div className={className}>{parseMarkdown(source, { setextHeadings }).children.map((node, n) => draw(node, n, { lineBreaks }, 0))}</div>
 ));
 Markdown.displayName = "Markdown";
