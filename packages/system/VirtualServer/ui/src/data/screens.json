@@ -1,0 +1,10 @@
+{
+    "screens": [
+        { "id": "billing", "title": "All billing in one place", "path": "#/", "scenarios": ["typical", "no-hosts", "low-balance", "host-down", "slow", "error"] },
+        { "id": "host", "title": "One host: usage, allowance, balance, prices", "path": "#/host/psiber", "scenarios": ["typical", "low-balance", "host-down"] },
+        { "id": "statement", "title": "A month's statement", "path": "#/host/psiber/2026-11", "scenarios": ["typical", "error"] },
+        { "id": "statement-network", "title": "The network's statement", "path": "#/host/network/2026-11", "scenarios": ["typical"] },
+        { "id": "top-up", "title": "Top up a host's balance", "path": "#/host/psiber?sheet=top-up", "scenarios": ["typical", "low-balance", "error"] },
+        { "id": "fuel", "title": "Buy fuel", "path": "#/?sheet=fuel", "scenarios": ["typical"] }
+    ]
+}

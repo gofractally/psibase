@@ -14,14 +14,19 @@ import { App } from "./app";
 import "./charts.css";
 import "./page.css";
 
-// This page's own app's client plugin: nothing here names a service.
-const plugin = clientPlugin<Methods, Events>() as unknown as ResourcesPlugin;
+if (import.meta.env.MODE === "dummy") {
+    // `yarn dev`: the screens under review, from dummy data (./review.tsx; packages/user/UI-LOOP.md).
+    void import("./review");
+} else {
+    // This page's own app's client plugin: nothing here names a service.
+    const plugin = clientPlugin<Methods, Events>() as unknown as ResourcesPlugin;
 
-createRoot(document.getElementById("root")!).render(
-    <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
-        <QueryClientProvider client={queryClient}>
-            <App plugin={plugin} ownTab={ownsTab()} />
-            <Toaster />
-        </QueryClientProvider>
-    </ThemeProvider>,
-);
+    createRoot(document.getElementById("root")!).render(
+        <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
+            <QueryClientProvider client={queryClient}>
+                <App plugin={plugin} ownTab={ownsTab()} />
+                <Toaster />
+            </QueryClientProvider>
+        </ThemeProvider>,
+    );
+}
