@@ -1142,6 +1142,20 @@ impl<R: Read + Seek> PackagedService<R> {
             }
         }
 
+        // ONE STORE PER ACCOUNT. `sites` answers before the file store, so
+        // a file of an account in `sites` would silently win, with the
+        // policy `sites` has for it, over the same account's site in Files.
+        if let Some(account) = account_in_both(
+            &self.data.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+            &self.site.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+        ) {
+            Err(anyhow!(
+                "{}: the account {} has files for `sites` (data/) and a site in Files (site/). An account's site is in one of the two.",
+                self.meta.name,
+                account
+            ))?
+        }
+
         // A site kept in Files: the package must depend on the package
         // that defines the file store (`Ipfs`). That does not order the
         // file store before this package (`order_services`).
@@ -1842,6 +1856,11 @@ fn get_transitive_services<'a>(
     Ok(())
 }
 
+/// An account that is in both lists, if any.
+fn account_in_both(data: &[AccountNumber], site: &[AccountNumber]) -> Option<AccountNumber> {
+    data.iter().find(|a| site.contains(a)).copied()
+}
+
 /// The first key of a site's `_csp-paths` (JSON: path -> policy) that
 /// names nothing of the site, if any. A key that ends with `/` names a
 /// subtree: some file must be under it. Any other key names a file (as it
@@ -1907,6 +1926,14 @@ mod order_tests {
         assert!(needed.contains("Ipfs"));
         assert!(packages_needed_by("Home", &d).contains("AuthNone"));
         assert!(packages_needed_by("Nothing", &d).is_empty());
+    }
+
+    #[test]
+    fn an_account_with_files_for_both_stores_is_found() {
+        let (a, b, c) = (AccountNumber::from(1u64), AccountNumber::from(2u64), AccountNumber::from(3u64));
+        assert_eq!(account_in_both(&[a, b], &[c]), None);
+        assert_eq!(account_in_both(&[], &[a]), None);
+        assert_eq!(account_in_both(&[a, b, b], &[c, b]), Some(b));
     }
 
     #[test]
