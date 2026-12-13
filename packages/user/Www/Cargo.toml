@@ -14,7 +14,12 @@ services = ["www"]
 
 [package.metadata.psibase.dependencies]
 HttpServer = "0.29.0"
+# Asked at run time about OTHER apps only: the query "is this app
+# installed" asks `sites` for an account whose site is still kept there
+# (service/src/lib.rs). Nothing of www's own is in `sites`.
 Sites = "0.29.0"
+# Files: the site is the folder `site` of this account's files.
+Ipfs = "0.29.0"
 Accounts = "0.29.0"
 AccountsService = "0.29.0"
 Branding = "0.29.0"

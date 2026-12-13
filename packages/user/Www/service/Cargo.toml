@@ -13,16 +13,27 @@ publish.workspace = true
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's policy, which is a file of the folder: `_csp`
+    # (Ipfs/SITES.md). The page has one inline script, named there by its
+    # hash: the page's build (../ui/vite.config.mts) fails if the two
+    # differ.
+    { src = "../site-settings", dst = "/" },
 ]
+# The site is KEPT IN FILES: the folder `site` of this account's files in
+# `ipfs`, as any account's site is. This service answers its query and,
+# for everything else, the folder (`serve_site`). Nothing of www is in
+# `sites`.
+site-store = "files"
 server = "www"
 postinstall = [
-    # The page has one inline script, named here by its hash: the page's
-    # build (../ui/vite.config.mts) fails if the two differ. A policy is
-    # set whole.
-    { sender = "www", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self' 'sha256-PTOHUGYwbksLJJ//KyhnfhOqKCB+JEGmCyEDNyANcys=';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'none';object-src 'none';" } },
     # A public app (gofractally/psibase#2329): served to a visitor who is
     # not signed in.
     { sender = "www", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The network's name: its host is redirected to www by the http service
+    # (Branding's setNetworkName). ON A CHAIN THAT WAS RUNNING BEFORE THIS:
+    # an account that was a network name keeps its old proxy row in `sites`,
+    # unused (the redirect is read first), until `sites` itself is retired.
+    # There is no clean-up code, by the rule of no migration code.
     { sender = "accounts", service = "accounts", method = "preapproveAcc", data = { name = "network" } },
     { sender = "branding", service = "branding", method = "setNetworkName", data = { name = "network" } },
 ]

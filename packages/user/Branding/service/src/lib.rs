@@ -175,7 +175,6 @@ mod service {
     use async_graphql::Object;
     use psibase::services::auth_delegate::Wrapper as AuthDelegate;
     use psibase::services::http_server::Wrapper as HttpServer;
-    use psibase::services::sites::Wrapper as Sites;
     use psibase::*;
 
     /// Sets the network name for the current network.
@@ -184,9 +183,11 @@ mod service {
     /// yet exist as an account, or exist but be owned by the "branding"
     /// account (using auth-delegate).
     ///
-    /// The new name's subdomain reverse-proxies `www`, the network's home.
-    /// If a previous network name was set, that name's subdomain is
-    /// redirected to the new one.
+    /// The new name's subdomain is redirected to `www`, the network's home,
+    /// by the http service's own redirect (path and query kept): a visitor
+    /// who opens `<name>.<network>` ends at `www.<network>`, and the address
+    /// bar says so. If a previous network name was set, that name's
+    /// subdomain is redirected to the new one.
     #[action]
     #[allow(non_snake_case)]
     fn setNetworkName(name: String) {
@@ -198,15 +199,14 @@ mod service {
 
         let account = AccountNumber::from_exact(name.as_str()).expect("Network name invalid");
 
-        let created = AuthDelegate::call().newAccount(
+        AuthDelegate::call().newAccount(
             account,
             SERVICE,
             services::accounts::NewAccountMode::MatchExisting,
         );
-        if !created {
-            HttpServer::call_as(account).clearRedirect();
-        }
-        Sites::call_as(account).setProxy(account!("www"));
+        // (Written over whatever the name's host had: a name the network
+        // had before was redirected to the name that replaced it.)
+        HttpServer::call_as(account).setRedirect(account!("www"));
 
         let table = NetworkNameTable::new();
         if let Some(prev) = table.get_index_pk().get(&()) {
