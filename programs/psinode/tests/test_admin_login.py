@@ -126,17 +126,23 @@ class Admin:
         return hashlib.sha256(self.host.encode()).digest() + bytes([flags]) + bytes(4)
     def client_data(self, kind, challenge):
         return json.dumps({'type': kind, 'challenge': challenge, 'origin': self.origin, 'crossOrigin': False}).encode()
-    def enroll(self, passkey, password=PASSWORD):
+    def enroll(self, passkey, password=PASSWORD, at_create=False):
+        '''`at_create`: the passkey gives its secret when it is made, and
+        the box goes with the enrolment (one touch)'''
         begin = self.post('/admin-login/enroll/begin', {'password': password})
         begin.raise_for_status()
         challenge = begin.json()['challenge']
-        return self.post('/admin-login/enroll/finish', {
+        body = {
             'challenge': challenge,
             'credentialId': b64(passkey.id),
             'clientDataJSON': b64(self.client_data('webauthn.create', challenge)),
             'authenticatorData': b64(self.auth_data(0x45)),
             'publicKey': b64(passkey.spki()),
-            'algorithm': -7})
+            'algorithm': -7}
+        if at_create:
+            vault = begin.json()['vault']
+            body['box'] = b64(seal_box(unb64(vault['publicKey']), unb64(vault['nonce']), UNLOCK_BOX, passkey.secret()))
+        return self.post('/admin-login/enroll/finish', body)
     def sign_in(self, passkey, box=None):
         '''`box`: what is sent as the box, if not the passkey's own unlock
         secret sealed to the challenge (nothing for a passkey without PRF)'''
@@ -556,6 +562,25 @@ class TestAdminLogin(unittest.TestCase):
         log = log_of(a)
         for secret in [first.prf.hex(), first.secret().hex(), second.secret().hex()]:
             self.assertNotIn(secret, log)
+
+    @testutil.psinode_test
+    def test_vault_made_at_enrolment(self, cluster):
+        # A passkey that gives its secret when it is made: the enrolment
+        # itself makes and unlocks the vault (one touch), and the node
+        # opens its other hosts.
+        (a,) = cluster.complete('a', env=dict(NO_DEV_SECRET, **{VARIABLE: PASSWORD}))
+        admin = Admin(a)
+        passkey = Passkey(bytes([0x54]) * 32)
+        self.assertEqual(a.get('/peers', service='x-peers').status_code, 503)
+        reply = admin.enroll(passkey, at_create=True)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'made'}))
+        session = dict(REMOTE, **session_of(reply))
+        view = admin.vault(session)
+        self.assertEqual((view['state'], view['thisCredential']), ('unlocked', {'id': passkey.id.hex(), 'status': 'sealed'}))
+        self.assertEqual(a.get('/peers', service='x-peers').status_code, 200)
+        restart(a)
+        self.assertEqual(admin.vault(session)['state'], 'locked')
+        self.assertEqual(admin.sign_in(passkey).json(), {'signedIn': True, 'vault': 'unlocked'})
 
     @testutil.psinode_test
     def test_tokens_on_a_chain(self, cluster):
