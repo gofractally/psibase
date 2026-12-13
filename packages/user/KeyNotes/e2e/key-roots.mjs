@@ -1,6 +1,7 @@
 // key-roots.mjs: the key roots, end to end, on the scratch chain (../chain-up.sh; KeyRoots and KeyNotes installed,
 // notes-x and notes-y listed in the store). Headless Chromium, a virtual passkey device a context (chat-lib.mjs).
-//   CHAT_HOST=psikeys.localhost CHAT_PORT=8480 /opt/homebrew/opt/node@22/bin/node key-roots.mjs
+//   CHAT_SCHEME=https CHAT_HOST=<the chain> CHAT_PORT=<its TLS port> CHROME=<a Chromium told the scratch certificate>
+//   NODE_EXTRA_CA_CERTS=<the scratch CA> /opt/homebrew/opt/node@22/bin/node key-roots.mjs   (the chain: https on loopback only)
 // Two NEW accounts made by the automated sign-up (by invite: chat-lib.mjs's signUp). What is shown, as it is with
 // the per-app keys (KeyRoots/APP-KEYS-DESIGN.md; the walk of those keys themselves is app-keys.mjs):
 //   1. NOTHING is published unasked: after sign-up an account has no key and no older roots, and a sender is told
@@ -46,21 +47,38 @@ const pushes = new Map();
 const tokens = new Map();
 for (const device of [A, B, B2]) {
     pushes.set(device, []);
-    device.context.on("request", (r) => {
-        const a = r.headers()["authorization"];
-        if (a?.startsWith("Bearer ")) tokens.set(device, a.slice(7));
+    // (The account's token: the one whose subject is an account. Over https the header is among `allHeaders`, and a
+    // guest's token is sent too, before anybody is signed in.)
+    device.context.on("request", async (r) => {
+        const a = (await r.allHeaders().catch(() => ({})))["authorization"];
+        if (!a?.startsWith("Bearer ")) return;
+        let subject = "";
+        try {
+            subject = JSON.parse(Buffer.from(a.slice(7).split(".")[1], "base64url").toString()).sub ?? "";
+        } catch {
+            return;
+        }
+        if (subject) tokens.set(device, a.slice(7));
     });
     device.context.on("response", (r) => {
         if (r.url().includes("push_transaction")) pushes.get(device).push(r.status());
     });
 }
+const QUERY = (name) => `query { roots(account: ${JSON.stringify(name)}) { account state roots { encRoot sigRoot } } }`;
 /** The account's OLDER key roots as the chain's directory says them: "no-roots", or "roots" with the pair. */
 const rootsOnChain = async (name) => {
     // (The directory answers a signed-in reader: asked as alice, whoever is asked about.)
-    const token = await until("a token of the walk's own account", () => tokens.get(A), 20000);
-    const r = await fetch(`${originOf("key-roots")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${token}` }, body: `query { roots(account: ${JSON.stringify(name)}) { account state roots { encRoot sigRoot } } }` });
-    const said = (await r.json())?.data?.roots;
-    if (said?.account !== name || typeof said.state !== "string") throw new Error(`the directory answered ${JSON.stringify(said).slice(0, 120)} (${r.status})`);
+    // (Over https a page's own reads go with its cookie; the account's token is sent where the supervisor's frame
+    // asks another service. Opening alice's account panel makes it read her key rows: a read, and nothing is pushed.)
+    if (!tokens.get(A)) {
+        await A.page.locator("#me").click();
+        await until("a token of the walk's own account", () => tokens.get(A), 20000).finally(() => A.page.keyboard.press("Escape"));
+    }
+    const token = tokens.get(A);
+    const r = await fetch(`${originOf("key-roots")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", Authorization: `Bearer ${token}` }, body: QUERY(name) });
+    const body = await r.json().catch(() => undefined);
+    const said = body?.data?.roots;
+    if (said?.account !== name || typeof said.state !== "string") throw new Error(`the directory answered ${JSON.stringify(body).slice(0, 600)} (${r.status})`);
     return said;
 };
 /** Opens the dock's account panel and waits until the supervisor's frame has said the account's published keys. */

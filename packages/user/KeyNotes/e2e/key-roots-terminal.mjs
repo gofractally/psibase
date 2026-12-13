@@ -2,7 +2,8 @@
 // two accounts that walk made and printed. `bob` has a note `alice` sealed in the browser to the key bob PUBLISHED in
 // notes-x (the per-app keys: it rode his first ordinary transaction there, a note to himself, which is in his
 // inbox too).
-//   CLPSI=<clpsi> CLPSI_VAULT_WASM=<vault.wasm> CHAT_HOST=psikeys.localhost CHAT_PORT=8480 node key-roots-terminal.mjs <alice> <bob>
+//   CLPSI=<clpsi> CLPSI_VAULT_WASM=<vault.wasm> CHAT_SCHEME=https CHAT_HOST=<the chain> CHAT_PORT=<its TLS port> CHROME=<…>
+//   NODE_EXTRA_CA_CERTS=<the scratch CA> node key-roots-terminal.mjs <alice> <bob>   (the chain: https on loopback only)
 // What is shown:
 //   0. THE TERMINAL'S VAULT IS LOCKED (KeyRoots/APP-KEYS-DESIGN.md, section 3A): its password is given on standard
 //      input; locked, it takes bob's sign-in in and no more (the terminal does not act as bob, the locked vault does
@@ -29,7 +30,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { HOST, PORT, known, launch, newDevice, signIn, openApp, dockAccount, until } from "./chat-lib.mjs";
+import { HOST, PORT, SCHEME, known, launch, newDevice, signIn, openApp, dockAccount, until } from "./chat-lib.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -77,7 +78,8 @@ try {
     await step(`${alice} is signed in in another`, async () => `dock says ${(await signIn(A, alice), await dockAccount(A))}`);
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "key-roots-clpsi-"));
     const env = { ...process.env, CLPSI_HOME: home, CLPSI_PASSPHRASE: "walk", CLPSI_PASSPHRASE_STORE: "file", CLPSI_NO_BROWSER: "1" };
-    const node = ["-a", `http://${HOST}:${PORT}`];
+    // (The chain listens with TLS on loopback: clpsi is told the scratch CA, as node is by NODE_EXTRA_CA_CERTS.)
+    const node = ["-a", `${SCHEME}://${HOST}:${PORT}`, ...(SCHEME === "https" && process.env.NODE_EXTRA_CA_CERTS ? ["--cacert", process.env.NODE_EXTRA_CA_CERTS] : [])];
     /** One clpsi command: { code, out, err }. */
     const clpsi = (args, over = {}) =>
         new Promise((done) => execFile(CLPSI, [...node, ...args], { env: { ...env, ...over }, timeout: 90000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out, err })));
@@ -119,10 +121,10 @@ try {
                 // (the same two lines it writes for whoever cannot read the screen).
                 const [link, code] = await until("the terminal's link and code", () => (fs.existsSync(linkFile) && fs.readFileSync(linkFile, "utf8").split("\n").length >= 3 ? fs.readFileSync(linkFile, "utf8").split("\n") : undefined), 60000);
                 if (!/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(code)) throw new Error(`the terminal's code: ${code}`);
-                // (The scratch chain is plain http; the terminal writes the link for a network's https.)
+                // (The link is the terminal's own, for the network's https: opened as it is written.)
                 const page = D.page;
                 await page.goto("about:blank");
-                await page.goto(link.replace(/^https:/, "http:"));
+                await page.goto(link);
                 await page.waitForURL((u) => u.host === `vault.${HOST}:${PORT}` && u.pathname === "/cli-login.html", { timeout: 30000 });
                 await page.waitForSelector("#cl-name:not([hidden])", { timeout: 30000 });
                 await page.fill("#cl-name", bob);
