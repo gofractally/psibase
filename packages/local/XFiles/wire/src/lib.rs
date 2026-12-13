@@ -66,7 +66,9 @@ pub mod feature {
     /// RESERVED, not served by this version: `receipts` (triple-signed
     /// receipts over root updates, settlement), `mirror` (a host keeping a
     /// copy of another host's blocks), `host-keys` (several keys for one
-    /// host), `charge` (refusal by prepaid balance).
+    /// host), `charge` (a name kept for charging as a listed feature;
+    /// refusing what is over what was paid ahead and may be run up IS
+    /// served, `over-allowance`, and is not listed under a name).
     /// Also reserved: `ticket` (a signed-in reader's short-lived address
     /// for one file, so that a plain `src` plays it), `sealed-readers` (a sealed file's key boxed to each listed reader),
     /// `trial` and `sponsored` (a host giving bytes away to readers who
@@ -1012,8 +1014,11 @@ pub fn ice_credential(secret: &[u8], username: &str) -> String {
     ice_credential_of(&hmac_sha1(secret, username.as_bytes()))
 }
 
-/// The same, from the MAC itself: a host's own code is handed the MAC by
-/// the node's vault and never the secret.
+/// The same, from the MAC itself. (HMAC-SHA1 is the relay scheme's, and
+/// the node's vault does not compute it: the host's code is HANDED THE
+/// RELAY'S SECRET by the vault for the one request, computes the MAC and
+/// keeps nothing of it. It is the one secret that leaves the vault; the
+/// host's signing key and its MAC key never do.)
 pub fn ice_credential_of(mac: &[u8; 20]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(mac)

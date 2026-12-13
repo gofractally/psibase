@@ -1247,7 +1247,9 @@ pub mod page_files {
     /// owner, 1 anyone, 2 anyone signed in at the host, 3 `readers`. The
     /// level is given to EVERY BLOCK the files name and written in the
     /// list, so a file changed later stays shared. The number of files.
-    /// Making public is asked of the person: they pay for the reads by people who are not signed in.
+    /// NOTHING IS ASKED OF THE PERSON HERE. Making public costs them (they pay for the reads by people who
+    /// are not signed in), and the question is the calling page's to put before it calls: the gate lets
+    /// only the app's own page this far.
     pub async fn share(
         domain: String,
         path: String,

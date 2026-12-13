@@ -615,6 +615,18 @@ plays the account's list through a twin account made by the command-line
 tool. REVISIT, the next piece after landing: the Choose-hosts page, what
 the account has used and paid at a host, and "Pay ahead" (all three are
 in `Ipfs/ui/mockups/host-files.html` and nothing answers them yet).
+(4) AN APP'S PLACE AMONG AN ACCOUNT'S 64 AT A HOST IS GIVEN UP ONLY BY A
+NAME THAT NEVER DID ANYTHING THERE: one under which no root was ever
+stored, no relay credential given and no permission taken, which keeps
+nothing and has nothing of the open month to pay. The reason: a root
+taken away would look to the account's client like a host that went back
+to an older state, and what a relay carried under a credential is
+reported later, to that name. An account whose 64 names all stored
+something stays at 64 at that host. (5) ON A RECALLABLE TOKEN THE TOKEN'S
+ISSUER CAN MOVE A DEPOSIT (the ledger gives the issuer that right on
+every address of its token unless the token is made unrecallable); a
+deposit is safe from everyone else: only the Hosts service takes out of
+it, on the host's claim or the account's taking back.
 
 **A rotation is the vault's, in two steps of an administrator** (`prepare`,
 `activate`), and the host follows it without being told:
@@ -1507,8 +1519,8 @@ is cut twice.
   receives to a file handle or, where there is none, a list of blobs; a
   part's buffer is handed over, not copied, on the page's side of the
   supervisor.
-- The plugin asks the person what it asks today (making a file public), in
-  `put_end` or in the permission call, never per part.
+- The plugin asks the person nothing: making a file public is asked by the
+  page before it calls (the confirm sheet), never per part.
 - GONE WITH THIS: the signing methods a page reaches now
   (`hosts_handler!`) and Home's fetch for an app. The content-id code
   stays in TypeScript: it touches no host.
@@ -3905,7 +3917,9 @@ nothing else changes: it is the same door.
 
 ## Not built
 
-Deposits, balances and charging (`charge`); a reader's address for a plain
+(Deposits, what an account has paid ahead, and refusing what is over it
+ARE built: "What an account may run up". The feature name `charge` stays
+reserved and is listed by no host.) A reader's address for a plain
 `src` (`ticket`); a file sealed to each of its readers (`sealed-readers`); a
 host giving bytes away to readers who are not signed in (`trial`,
 `sponsored`: today a file anyone reads is always its owner's to pay);

@@ -148,7 +148,9 @@ per claim.** Built in the `hosts` service and read by `x-files`:
   which only the trustee takes out and only the account (and the trustee)
   pays in. **Depositing is the account's own `tokens.transfer`** to that
   address: no action of `hosts`, and nobody else can do it (the token's
-  issuer excepted: that is the token's own rule). **Which token**: the
+  issuer excepted: that is the token's own rule). **On a recallable token
+  the token's issuer can move a deposit; a deposit is safe from everyone
+  else.** **Which token**: the
   network's, said once by the `hosts` account (`setToken`), for good.
 - **`claim(account, app, period, amount, statement)`**, by a registered
   host: moves `amount` from that address to the host. THE LEDGER BOUNDS IT:
