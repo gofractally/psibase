@@ -1,0 +1,11 @@
+[package]
+name = "psitube-client-api"
+description = "The interface of PsiTube's client plugin: a video's record, a channel, the latest, and the owner's actions"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

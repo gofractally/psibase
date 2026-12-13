@@ -3988,6 +3988,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "psitube-cli-view"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "psitube-client-api",
+ "ratatui",
+]
+
+[[package]]
+name = "psitube-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "psitube-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase_client_plugin",
+ "psibase_names",
+ "psio",
+ "psitube",
+ "psitube-client-api",
+ "serde_json",
+]
+
+[[package]]
 name = "psitube-core"
 version = "0.29.0"
 dependencies = [
@@ -4002,6 +4033,13 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psitube",
  "r-psitube",
+]
+
+[[package]]
+name = "psitube-proof-manifest"
+version = "0.29.0"
+dependencies = [
+ "psitube-core",
 ]
 
 [[package]]

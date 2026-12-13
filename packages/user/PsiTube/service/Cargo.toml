@@ -8,8 +8,13 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-psitube"
-# The site is kept in Files (never `sites`).
+# The site, kept in Files (never `sites`): the client plugin the
+# coordinator calls (`/client/client-plugin.wasm`) and the terminal view
+# (`/cli/cli.wasm`), which the build puts in ../client-plugin/dist.
 site-store = "files"
+data = [
+    { src = "../client-plugin/dist", dst = "/" },
+]
 
 [dependencies]
 psio.workspace = true
