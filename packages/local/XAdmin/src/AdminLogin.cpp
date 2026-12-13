@@ -9,6 +9,8 @@
 #include <psibase/nativeTables.hpp>
 #include <psibase/verifier.hpp>
 #include <psio/json.hpp>
+#include <psio/json_value.hpp>
+#include <services/local/NodeVault.hpp>
 #include <services/local/XAdmin.hpp>
 #include <services/local/XDb.hpp>
 #include <services/system/RTransact.hpp>
@@ -44,6 +46,16 @@
 // What is kept: the passkey's id and public key, the SHA-256 of each
 // session cookie, the SHA-256 of the spent password. Neither the password
 // nor a cookie's value is stored or written to the log.
+//
+// THE NODE'S VAULT (rust/node/psinode/VAULT.md). A sign-in with the passkey
+// is also what unlocks the node's vault: the challenge of a sign-in carries
+// a challenge of the vault's (a key of the node's and a nonce), the page
+// sends the passkey's unlock secret in a box to that key, and the request
+// that verifies the assertion hands the box to the vault. The secret is
+// never seen here: the box is opened by the node. What the vault answers is
+// told to the page with the session; a vault that refuses does not undo the
+// sign-in. Enrolment by the one-time password never asks the vault, and a
+// chain account's session cannot. The routes under /vault are at the end.
 
 using namespace psibase;
 
@@ -63,6 +75,13 @@ namespace LocalService::AdminLogin
       constexpr std::size_t   maxClientData     = 4096;
       constexpr std::size_t   maxAuthData       = 1024;
       constexpr std::size_t   maxSignature      = 80;
+      // A box of the unlock secret is 125 bytes
+      constexpr std::size_t   maxBox            = 256;
+      constexpr std::size_t   vaultPoint        = 65;
+      constexpr std::size_t   vaultNonce        = 32;
+      constexpr std::size_t   maxVaultBody      = 2048;
+      // The name the one admin passkey is enrolled under (enrollBegin)
+      constexpr std::string_view adminName      = "admin";
       constexpr std::size_t   maxPasswordBody   = 1024;
       // The limits above in base64url, and the JSON around them
       constexpr std::size_t   maxFinishBody     = 10240;
@@ -104,6 +123,19 @@ namespace LocalService::AdminLogin
          std::string       result;
          result.reserve(hash.size() * 2);
          for (unsigned char b : hash)
+         {
+            result += digits[b >> 4];
+            result += digits[b & 15];
+         }
+         return result;
+      }
+
+      std::string hexOf(std::span<const char> bytes)
+      {
+         static const char digits[] = "0123456789abcdef";
+         std::string       result;
+         result.reserve(bytes.size() * 2);
+         for (unsigned char b : bytes)
          {
             result += digits[b >> 4];
             result += digits[b & 15];
@@ -418,13 +450,16 @@ namespace LocalService::AdminLogin
          table.put(row);
       }
 
-      std::string issueChallenge(std::uint8_t purpose, std::int64_t lifetime)
+      std::string issueChallenge(std::uint8_t      purpose,
+                                 std::int64_t      lifetime,
+                                 std::vector<char> vaultNonce = {})
       {
          auto              now = nowUs();
-         AdminChallengeRow row{.challenge = randomBase64Url(),
-                               .purpose   = purpose,
-                               .expires   = now + lifetime,
-                               .issued    = now};
+         AdminChallengeRow row{.challenge  = randomBase64Url(),
+                               .purpose    = purpose,
+                               .expires    = now + lifetime,
+                               .issued     = now,
+                               .vaultNonce = std::move(vaultNonce)};
          auto              table = XAdmin{}.open<AdminChallengeTable>();
          PSIBASE_SUBJECTIVE_TX
          {
@@ -433,21 +468,23 @@ namespace LocalService::AdminLogin
          return row.challenge;
       }
 
-      // True if the challenge was issued for this purpose and has not
+      // The challenge, if it was issued for this purpose and has not
       // expired. Either way it is gone afterwards: a challenge is used once.
-      bool takeChallenge(std::string_view challenge, std::uint8_t purpose)
+      std::optional<AdminChallengeRow> takeChallenge(std::string_view challenge,
+                                                     std::uint8_t     purpose)
       {
          if (challenge.empty() || challenge.size() > 64)
-            return false;
-         bool result = false;
-         auto now    = nowUs();
-         auto table  = XAdmin{}.open<AdminChallengeTable>();
+            return {};
+         std::optional<AdminChallengeRow> result;
+         auto                             now   = nowUs();
+         auto                             table = XAdmin{}.open<AdminChallengeTable>();
          PSIBASE_SUBJECTIVE_TX
          {
-            auto row = table.get(std::string(challenge));
-            result   = row && row->purpose == purpose && row->expires > now;
-            if (row)
-               table.remove(*row);
+            result = table.get(std::string(challenge));
+            if (result)
+               table.remove(*result);
+            if (result && (result->purpose != purpose || result->expires <= now))
+               result.reset();
          }
          return result;
       }
@@ -541,11 +578,15 @@ namespace LocalService::AdminLogin
          table.put(row);
       }
 
-      AdminSessionRow newSession(std::string_view cookie, std::int64_t now)
+      // `credential`: the id of the passkey that makes the session
+      AdminSessionRow newSession(std::string_view  cookie,
+                                 std::int64_t      now,
+                                 std::vector<char> credential)
       {
-         return {.id      = sessionId(cookie),
-                 .expires = now + static_cast<std::int64_t>(sessionSeconds) * second,
-                 .created = now};
+         return {.id         = sessionId(cookie),
+                 .expires    = now + static_cast<std::int64_t>(sessionSeconds) * second,
+                 .created    = now,
+                 .credential = std::move(credential)};
       }
 
       std::optional<AdminSessionRow> liveSession(const HttpRequest& req)
@@ -708,6 +749,29 @@ namespace LocalService::AdminLogin
          PSIO_REFLECT(SignedInReply, signedIn)
       };
 
+      // A sign-in with the passkey. `vault` is what the node's vault said
+      // of it: "made" (the node had no vault; it has one now and this
+      // passkey unlocks it), "unlocked", "waiting" (the passkey is recorded
+      // and unlocks nothing until an admin whose passkey does approves
+      // it), "no-prf" (the page sent no box: the passkey gave it no
+      // secret), or the vault's refusal, a sentence.
+      struct PasskeySignedInReply
+      {
+         bool        signedIn = true;
+         std::string vault;
+         PSIO_REFLECT(PasskeySignedInReply, signedIn, vault)
+      };
+
+      // The vault's challenge: a P-256 key of the node's (65 bytes,
+      // uncompressed) and a nonce (32 bytes), both base64url. Good once,
+      // for five minutes (the vault's rule).
+      struct VaultChallenge
+      {
+         std::string publicKey;
+         std::string nonce;
+         PSIO_REFLECT(VaultChallenge, publicKey, nonce)
+      };
+
       struct PasswordRequest
       {
          std::string password;
@@ -762,7 +826,9 @@ namespace LocalService::AdminLogin
          std::string              rpId;
          std::vector<std::string> credentialIds;
          std::uint32_t            timeout = 0;
-         PSIO_REFLECT(BeginReply, challenge, rpId, credentialIds, timeout)
+         // Nothing if the node's vault gave no challenge
+         std::optional<VaultChallenge> vault;
+         PSIO_REFLECT(BeginReply, challenge, rpId, credentialIds, timeout, vault)
       };
 
       struct FinishRequest
@@ -772,13 +838,62 @@ namespace LocalService::AdminLogin
          std::string clientDataJSON;
          std::string authenticatorData;
          std::string signature;
+         // The passkey's unlock secret in a box to the key of the
+         // challenge's `vault`; absent if the passkey gave no secret
+         std::optional<std::string> box;
          PSIO_REFLECT(FinishRequest,
                       challenge,
                       credentialId,
                       clientDataJSON,
                       authenticatorData,
-                      signature)
+                      signature,
+                      box)
       };
+
+      // ------------------------------------------------------ the vault
+
+      using NodeVault::vaultCall;
+
+      std::vector<char> bytesFrom(std::string_view s)
+      {
+         return {s.begin(), s.end()};
+      }
+
+      // A challenge of the vault's: its nonce names it, and it is good
+      // once, for five minutes. Nothing if the vault gave none.
+      struct IssuedVaultChallenge
+      {
+         std::vector<char> point;
+         std::vector<char> nonce;
+         VaultChallenge    json() const
+         {
+            return {toBase64Url(std::string_view{point.data(), point.size()}),
+                    toBase64Url(std::string_view{nonce.data(), nonce.size()})};
+         }
+      };
+      std::optional<IssuedVaultChallenge> vaultChallenge()
+      {
+         auto reply = vaultCall({.method = "challenge"});
+         if (reply.error || reply.bytes.size() != vaultPoint + vaultNonce)
+            return {};
+         return IssuedVaultChallenge{
+             {reply.bytes.begin(), reply.bytes.begin() + vaultPoint},
+             {reply.bytes.begin() + vaultPoint, reply.bytes.end()}};
+      }
+
+      // A touch of the passkey `credential`, as the vault takes one: the
+      // credential's id in hex, the nonce of a challenge of the vault's,
+      // and the passkey's unlock secret in a box to that challenge's key.
+      NodeVault::Request touched(std::string_view         method,
+                                 const std::vector<char>& credential,
+                                 std::vector<char>        nonce,
+                                 std::vector<char>        box)
+      {
+         return {.method     = std::string{method},
+                 .passphrase = hexOf(std::span<const char>{credential}),
+                 .file       = std::move(box),
+                 .entropy    = std::move(nonce)};
+      }
 
       HttpReply state(const HttpRequest&           req,
                       const std::string&           rootHost,
@@ -821,7 +936,7 @@ namespace LocalService::AdminLogin
                          .challenge = issueChallenge(AdminChallengeRow::enroll, enrollChallengeUs),
                          .rpId      = req.host,
                          .rpName    = rootHost + " node admin",
-                         .user      = UserEntity{toBase64Url("admin"), "admin"},
+                         .user      = UserEntity{toBase64Url(adminName), std::string{adminName}},
                          .pubKeyCredParams = std::vector<CredentialParam>{
                              CredentialParam{"public-key", es256}},
                          .timeout          = 300000});
@@ -874,7 +989,7 @@ namespace LocalService::AdminLogin
             {
                passkeys.put(passkey);
                spent.put(AdminEnrollSpentRow{hexOf(enrol.passwordHash)});
-               putSession(sessions, newSession(cookie, now), now, retired);
+               putSession(sessions, newSession(cookie, now, passkey.credentialId), now, retired);
             }
          }
          retire(retired);
@@ -888,13 +1003,22 @@ namespace LocalService::AdminLogin
          auto passkey = XAdmin{}.open<AdminPasskeyTable>().get({});
          if (!passkey)
             return fail(HttpStatus::conflict, "No passkey is enrolled");
+         // The vault's challenge goes with the sign-in's: the record of
+         // the one holds the nonce of the other, so the box a sign-in
+         // brings is opened with the key that was given for that sign-in.
+         auto                          vault = vaultChallenge();
+         std::optional<VaultChallenge> shown;
+         if (vault)
+            shown = vault->json();
          return json(
              HttpStatus::ok,
-             BeginReply{.challenge = issueChallenge(AdminChallengeRow::signIn, signInChallengeUs),
+             BeginReply{.challenge = issueChallenge(AdminChallengeRow::signIn, signInChallengeUs,
+                                                    vault ? vault->nonce : std::vector<char>{}),
                         .rpId      = req.host,
                         .credentialIds = std::vector<std::string>{toBase64Url(std::string_view{
                             passkey->credentialId.data(), passkey->credentialId.size()})},
-                        .timeout       = 120000});
+                        .timeout       = 120000,
+                        .vault         = std::move(shown)});
       }
 
       HttpReply signInFinish(const HttpRequest& req)
@@ -904,12 +1028,20 @@ namespace LocalService::AdminLogin
          FinishRequest body;
          if (req.body.size() > maxFinishBody || !parse(req.body, body))
             return refuse("Not a sign-in");
-         if (!takeChallenge(body.challenge, AdminChallengeRow::signIn))
+         auto challenge = takeChallenge(body.challenge, AdminChallengeRow::signIn);
+         if (!challenge)
             return refuse("The challenge was not issued for sign-in, was used, or has expired");
          auto credentialId = decode(body.credentialId, maxCredentialId);
          auto clientData   = decode(body.clientDataJSON, maxClientData);
          auto authData     = decode(body.authenticatorData, maxAuthData);
          auto signature    = decode(body.signature, maxSignature);
+         std::optional<std::string> box;
+         if (body.box)
+         {
+            box = decode(*body.box, maxBox);
+            if (!box)
+               return refuse("A field is not base64url or is too long");
+         }
          if (!credentialId || !clientData || !authData || !signature)
             return refuse("A field is not base64url or is too long");
          if (auto wrong = checkCeremony(req, "webauthn.get", body.challenge, *clientData, *authData))
@@ -942,10 +1074,27 @@ namespace LocalService::AdminLogin
          PSIBASE_SUBJECTIVE_TX
          {
             retired.clear();
-            putSession(sessions, newSession(cookie, now), now, retired);
+            putSession(sessions, newSession(cookie, now, passkey->credentialId), now, retired);
          }
          retire(retired);
-         return json(HttpStatus::ok, SignedInReply{}, {sessionCookie(cookie, sessionSeconds)});
+
+         // The assertion is this passkey's: its unlock secret goes to the
+         // vault, in the box, with the nonce that was kept for this
+         // sign-in. Whatever the vault says, the admin is signed in.
+         PasskeySignedInReply reply;
+         if (challenge->vaultNonce.empty())
+            reply.vault = "the node's vault gave no challenge for this sign-in";
+         else if (!box)
+            reply.vault = "no-prf";
+         else
+         {
+            auto request = touched("unlock", passkey->credentialId, challenge->vaultNonce,
+                                   bytesFrom(*box));
+            request.name = std::string{adminName};
+            auto answer  = vaultCall(request);
+            reply.vault  = answer.error ? *answer.error : answer.text;
+         }
+         return json(HttpStatus::ok, reply, {sessionCookie(cookie, sessionSeconds)});
       }
 
       struct TokenReply
@@ -1022,6 +1171,179 @@ namespace LocalService::AdminLogin
          }
          return HttpReply{.status  = HttpStatus::noContent,
                           .headers = {sessionCookie("", 0), {"Cache-Control", "no-store"}}};
+      }
+
+      // ------------------------------------------------ the vault's routes
+
+      // The id of the passkey whose session the request carries and may
+      // act on (`authorizes`: anything but a plain read comes from the
+      // admin host's own pages). A chain account's session, the node's
+      // socket and a token for the other services are none.
+      std::optional<std::vector<char>> passkeyOf(const HttpRequest& req)
+      {
+         if (!authorizes(req))
+            return {};
+         auto session = liveSession(req);
+         if (!session || session->credential.empty())
+            return {};
+         return std::move(session->credential);
+      }
+
+      // What the vault says of itself (VAULT.md section 7, `state`), or
+      // nothing and why
+      std::optional<psio::json_value> vaultState(std::string& error)
+      {
+         auto reply = vaultCall({.method = "state"});
+         if (reply.error)
+         {
+            error = *reply.error;
+            return {};
+         }
+         psio::json_value value;
+         if (!psio::decode_json_checked(psio::ijson{},
+                                        std::span<const char>{reply.text.data(), reply.text.size()},
+                                        value)
+                  .ok() ||
+             !value.as_object())
+         {
+            error = "the node's vault gave an answer x-admin does not understand";
+            return {};
+         }
+         return value;
+      }
+
+      // How a passkey stands with the vault: "sealed" (it unlocks it),
+      // "waiting", or "unknown"
+      std::string_view standing(const psio::json_value& state, std::string_view credentialHex)
+      {
+         const auto* admins = state.find("admins");
+         const auto* list   = admins ? admins->as_array() : nullptr;
+         if (list)
+            for (const auto& admin : *list)
+            {
+               const auto* id     = admin.find("credential");
+               const auto* sealed = admin.find("sealed");
+               if (id && id->as_string() && *id->as_string() == credentialHex)
+                  return sealed && sealed->as_bool() && *sealed->as_bool() ? "sealed" : "waiting";
+            }
+         return "unknown";
+      }
+
+      // GET /vault: the vault's own state, and what x-admin adds for the
+      // page: how THIS session's passkey stands, whether a sign-in with it
+      // unlocks (or makes) the vault, and why not.
+      HttpReply vaultView(const HttpRequest& req)
+      {
+         std::string error;
+         auto        state = vaultState(error);
+         if (!state)
+            return fail(HttpStatus::serviceUnavailable, error);
+         // Whether the vault was unlocked from the node's development
+         // secret instead of a passkey: the vault's own word, passed on;
+         // a vault that does not say is not.
+         if (!state->find("development"))
+            state->set("development", false);
+         const auto* word       = state->find("state");
+         bool        none       = word && word->as_string() && *word->as_string() == "none";
+         auto        credential = passkeyOf(req);
+         bool        canUnlock  = false;
+         std::string why;
+         if (!credential)
+         {
+            state->set("thisCredential", nullptr);
+            why = "This session is not an admin passkey's. Only an admin passkey unlocks the "
+                  "node's vault.";
+         }
+         else
+         {
+            auto id    = hexOf(std::span<const char>{*credential});
+            auto stand = standing(*state, id);
+            psio::json_value mine;
+            mine.set("id", id);
+            mine.set("status", stand);
+            state->set("thisCredential", std::move(mine));
+            if (stand == "sealed" || (stand == "unknown" && none))
+               canUnlock = true;
+            else if (stand == "waiting")
+               why = "This passkey is waiting: an admin whose passkey unlocks the node's vault "
+                     "has to approve it.";
+            else
+               why = "The node's vault does not know this passkey yet. Sign in with it again.";
+         }
+         state->set("canUnlock", canUnlock);
+         state->set("why", canUnlock ? psio::json_value{} : psio::json_value{why});
+         return json(HttpStatus::ok, *state);
+      }
+
+      struct TouchChallenge
+      {
+         std::string publicKey;
+         std::string nonce;
+         std::string rpId;
+         // The passkey to touch: this session's
+         std::string credentialId;
+         PSIO_REFLECT(TouchChallenge, publicKey, nonce, rpId, credentialId)
+      };
+
+      bool isHex(std::string_view text)
+      {
+         return std::ranges::all_of(text, [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+         });
+      }
+
+      // POST /vault/approve and /vault/remove-admin: the body names the
+      // OTHER passkey and carries the touch, {"credential": hex, "touch":
+      // {"nonce", "box"}}, and nothing else. Who is acting is the
+      // session's passkey, and the vault is handed that one.
+      HttpReply vaultAdmins(const HttpRequest&       req,
+                            std::string_view         method,
+                            const std::vector<char>& acting)
+      {
+         constexpr std::string_view shape =
+             "Expected {\"credential\", \"touch\": {\"nonce\", \"box\"}} and nothing else: who "
+             "is acting is the passkey of the session";
+         auto bad = [&] { return fail(HttpStatus::badRequest, shape); };
+         psio::json_value body;
+         if (req.body.size() > maxVaultBody || !parse(req.body, body))
+            return bad();
+         const auto* members = body.as_object();
+         const auto* other   = body.find("credential");
+         const auto* touch   = body.find("touch");
+         if (!members || members->size() != 2 || !other || !other->as_string() || !touch ||
+             !touch->as_object() || touch->as_object()->size() != 2)
+            return bad();
+         const auto* nonceText = touch->find("nonce");
+         const auto* boxText   = touch->find("box");
+         if (!nonceText || !nonceText->as_string() || !boxText || !boxText->as_string())
+            return bad();
+         const auto& target = *other->as_string();
+         if (target.empty() || target.size() % 2 || target.size() > 2 * maxCredentialId ||
+             !isHex(target))
+            return fail(HttpStatus::badRequest,
+                        "credential is a passkey's id in lower-case hex, as the vault lists it");
+         auto nonce = decode(*nonceText->as_string(), vaultNonce);
+         auto box   = decode(*boxText->as_string(), maxBox);
+         if (!nonce || nonce->size() != vaultNonce || !box)
+            return fail(HttpStatus::badRequest, "The touch is not base64url or is too long");
+
+         // x-admin's own wall, before the vault's: only a passkey that
+         // unlocks the vault administers it.
+         std::string error;
+         auto        state = vaultState(error);
+         if (!state)
+            return fail(HttpStatus::serviceUnavailable, error);
+         if (standing(*state, hexOf(std::span<const char>{acting})) != "sealed")
+            return fail(HttpStatus::forbidden,
+                        "This session's passkey does not unlock the node's vault, so it cannot "
+                        "change who does");
+         auto request = touched(method, acting, bytesFrom(*nonce), bytesFrom(*box));
+         request.text = target;
+         auto reply   = vaultCall(request);
+         // The vault's own words
+         if (reply.error)
+            return fail(HttpStatus::forbidden, *reply.error);
+         return vaultView(req);
       }
    }  // namespace
 
@@ -1279,5 +1601,53 @@ namespace LocalService::AdminLogin
       if (path == "/admin-login/token")
          return issueToken(req, authorized);
       return signOut(req);
+   }
+   std::optional<HttpReply> serveVault(const HttpRequest& req, const std::function<bool()>& authorized)
+   {
+      auto path     = req.path();
+      bool isAction = path == "/vault/lock" || path == "/vault/challenge" ||
+                      path == "/vault/approve" || path == "/vault/remove-admin";
+      if (path != "/vault" && !isAction)
+         return fail(HttpStatus::notFound, "No such route");
+      if (req.method != (isAction ? "POST" : "GET"))
+         return HttpReply::methodNotAllowed(req);
+      // Not an admin at all: x-admin answers with its check's refusal
+      if (!authorized())
+         return {};
+      if (!isAction)
+         return vaultView(req);
+
+      // A chain account appointed as admin administers the node and never
+      // the vault (VAULT.md section 3): everything but reading its state is
+      // for a session that a passkey made, from the admin host's own pages.
+      auto credential = passkeyOf(req);
+      if (!credential)
+         return fail(HttpStatus::forbidden,
+                     "Only a session of an admin passkey, from the admin page, administers the "
+                     "node's vault");
+      if (path == "/vault/lock")
+      {
+         auto reply = vaultCall({.method = "lock"});
+         if (reply.error)
+            return fail(HttpStatus::serviceUnavailable, *reply.error);
+         return vaultView(req);
+      }
+      if (path == "/vault/challenge")
+      {
+         // For a touch: the page asks the passkey for its secret again and
+         // seals it to this key. The vault keeps the challenge: once, five
+         // minutes.
+         auto challenge = vaultChallenge();
+         if (!challenge)
+            return fail(HttpStatus::serviceUnavailable, "the node's vault gave no challenge");
+         auto shown = challenge->json();
+         return json(HttpStatus::ok,
+                     TouchChallenge{.publicKey    = std::move(shown.publicKey),
+                                    .nonce        = std::move(shown.nonce),
+                                    .rpId         = req.host,
+                                    .credentialId = toBase64Url(std::string_view{
+                                        credential->data(), credential->size()})});
+      }
+      return vaultAdmins(req, path == "/vault/approve" ? "approve" : "remove-admin", *credential);
    }
 }  // namespace LocalService::AdminLogin
