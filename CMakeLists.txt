@@ -1460,16 +1460,22 @@ cargo_psibase_package(
 # `/cli-host.wasm`. It is the network's own client, as Supervisor is, and
 # the supervisor's frame admits its origin by name
 # (packages/user/Supervisor/ui/src/host/shell.ts).
+# THE SITE IS KEPT IN FILES (`SITE`: the folder `site` of `cli`'s files in
+# `ipfs`; the account has no server, so the http service answers from that
+# folder), so the store can list the app (gofractally/psibase#2524);
+# nothing is put in `sites`. Its policy is a file of the folder
+# (site-settings/_csp).
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Cli.psi
     NAME Cli
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The terminal in a page: every app's terminal view, as clpsi shows it"
     SERVICE cli
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
-        DATA ${CLI_HOST_FILE} /cli-host.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
+        SITE ${CLI_HOST_FILE} /cli-host.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/site-settings/_csp /_csp
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
 )
 
