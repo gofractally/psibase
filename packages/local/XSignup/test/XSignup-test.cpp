@@ -716,9 +716,13 @@ TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it m
    CHECK(account.active.seq == 12);
    // ITS RECOVERY PARTNER IS THE INVITING ACCOUNT: the invite's maker.
    CHECK(account.partner == inviter);
+   // The invite's record says to anybody that it was used, and to its
+   // inviter alone which account it made (gofractally/psibase#2532): the
+   // producer, who asks here, is not told. This service asks as the
+   // inviting account and is (below: it names the account).
    record = f.gift(made.id);
    CHECK(record.state == GiftState::used);
-   CHECK(record.account == name);
+   CHECK(record.account == AccountNumber{});
 
    // ONE IDENTITY, ONE ACCOUNT: the invite was used, and this sign-in gets
    // no other, with the same key or another.
