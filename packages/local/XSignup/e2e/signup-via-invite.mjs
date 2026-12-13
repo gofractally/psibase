@@ -440,8 +440,10 @@ await step(b, "which account an invite made is told to its inviter alone: not to
             const claim = await text("invite", `{ claim(id: ${id}, account: "${guess}") { amount accept take } made(id: ${id}, account: "${guess}") }`);
             check(!claim.errors && claim.data?.claim === null && claim.data?.made === false, `a visitor naming ${guess} for #${id}: ${JSON.stringify(claim).slice(0, 300)}`);
         }
+        // WHETHER IT MADE THE ACCOUNT IT DID is answered to that account's own session and the inviter's: a visitor
+        // who names the right account is told what one who names a wrong one is.
         const made = await text("invite", `{ made(id: ${id}, account: "${account}") }`);
-        check(made.data?.made === true, `the invite #${id} is not said to have made ${account}: ${JSON.stringify(made)}`);
+        check(!made.errors && made.data?.made === false, `a visitor naming ${account} for #${id}: ${JSON.stringify(made)}`);
         const listed = await text("invite", list(inviter));
         check(JSON.stringify(listed).includes("permission denied") && names(listed).length === 0, `a visitor was given ${inviter}'s list: ${JSON.stringify(listed).slice(0, 300)}`);
     }
@@ -452,12 +454,15 @@ await step(b, "which account an invite made is told to its inviter alone: not to
     check(names(await page36(inviteB, dave)).length === 0, "the page names the account to another account");
     const hisList = await text("invite", list(CAROL), dave);
     check(JSON.stringify(hisList).includes("permission denied") && names(hisList).length === 0, `another account was given carol's list: ${JSON.stringify(hisList).slice(0, 300)}`);
-    // ANOTHER APP'S PAGE, signed in (Home, as the new account): the record without the account.
+    const hisMade = await text("invite", `{ made(id: ${inviteB}, account: "${B}") }`, dave);
+    check(!hisMade.errors && hisMade.data?.made === false, `another account naming ${B} for #${inviteB}: ${JSON.stringify(hisMade)}`);
+    // ANOTHER APP'S PAGE, signed in (Home, as the new account): the record without the account, and `made` is not
+    // answered through another app's host, even of the account that asks.
     const through = await b.home.evaluate(async (query) => {
         const reply = await fetch("/proxy/invite/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
         return `${reply.status} ${(await reply.text()).slice(0, 400)}`;
-    }, `{ giftInvite(id: ${inviteB}) { state account } }`);
-    check(through.includes('"state":"used"') && through.includes('"account":""') && names(through).length === 0, `Home's page was told: ${through}`);
+    }, `{ giftInvite(id: ${inviteB}) { state account } made(id: ${inviteB}, account: "${B}") }`);
+    check(through.includes('"state":"used"') && through.includes('"account":""') && through.includes('"made":false'), `Home's page was told: ${through}`);
     // THE INVITER's own session: the account, in the record, the list and the page.
     const carol = { Authorization: `Bearer ${carolToken}` };
     const hers = await giftOf(inviteB, carol);
@@ -465,6 +470,8 @@ await step(b, "which account an invite made is told to its inviter alone: not to
     const herList = await text("invite", list(CAROL), carol);
     check(!herList.errors && herList.data?.giftInvites?.some((row) => row.id === inviteB && row.account === B), `carol's list: ${JSON.stringify(herList).slice(0, 300)}`);
     check((await page36(inviteB, carol)).includes(`"account":"${B}"`), "carol's page of her invite does not name the account");
+    const herMade = await text("invite", `{ made(id: ${inviteB}, account: "${B}") a: made(id: ${inviteB}, account: "${A}") b: made(id: ${inviteA}, account: "${A}") }`, carol);
+    check(!herMade.errors && herMade.data?.made === true && herMade.data.a === false && herMade.data.b === false, `carol asking what her invite and the operator's made: ${JSON.stringify(herMade)}`);
     // (And the operator's invite is not hers.)
     const theirs = await giftOf(inviteA, carol);
     check(theirs?.account === "", `carol was told the account of the operator's invite: ${JSON.stringify(theirs)}`);
