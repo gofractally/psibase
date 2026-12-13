@@ -484,34 +484,74 @@ nothing is given after the page closes). One switch, as the owner said it;
 "receive but do not give" (`isP2PUploadDisabled`) exists in the library
 and is NOT offered: a swarm of takers gives nothing.
 
-WHAT THE PERSON IS SHOWN. At the switch, once, before it turns on:
+WHAT THE PERSON IS SHOWN (BUILT as the page against dummy hooks: `ui/`,
+`npm run mock`; the words are `ui/src/words.mjs` and nowhere else). The
+setting has a screen of its own (`#/sharing`), never a line in a
+drop-down. In order, above the buttons:
 
 > Share video with other viewers
-> While you watch, parts of this video come from other people watching
-> it, and parts you have are sent to them. What comes from other viewers
-> is not charged by the host. Others watching this video can see your
-> network address while you share; the network's tracker sees which video
-> you watch. Sharing uses your own connection's upload. You can turn this
-> off at any time.
+> It is off. Every segment of a video comes from the host, and you pay
+> the host for what you watch from it.
 >
-> Other viewers see your network address and what you are watching.
-> You still pay the host for the parts no other viewer has.
-> (Example of what you will see under a video: "14 of 30 parts came from
-> other viewers".)
+> What turning it on does
+> - Segments of a video come from other people watching it, when they
+>   have them. The host does not charge you for those.
+> - Your device gives the segments it has to other viewers while you
+>   watch. That uses your upload.
+> - When no viewer has a segment in time, it comes from the host as
+>   before, and you pay the host for it.
+>
+> What other people can see
+> - Other viewers of the same video see your network address (your IP
+>   address) and can tell that you are watching that video.
+> - The network's tracker, which runs on the network's own nodes, sees
+>   your account and which video you are watching. No outside service is
+>   used.
+>
+> Every segment from another viewer is checked against the video's own
+> record before it is played. Another viewer cannot change what you see.
+>
+> While you watch, the player says where the segments came from, like
+> this: "14 of 30 segments came from other viewers"
+>
+> It stays off until you turn it on here, and you can turn it off again
+> at any time. Your choice is kept in your own files, sealed, and follows
+> your account to your other devices.
+>
+> [Keep it off]  [Turn on sharing]
+
+THE SETTING is `peer_sharing` in the file `@<account>/apps/psitube/settings`,
+through common-lib `openSettings` (sealed by the vault with this app's
+key). Only the value `true` is on: no file, a file that cannot be read,
+and any other value are off. Turning it on or off is the one moment the
+file is written (the person pressed the button; reading asks nothing).
+In the mock the seal and the file are memory; THE REAL TWO (the vault's
+`seal` / `unseal` and the plugin's `settings_read` / `settings_write`
+through Files) ARE NOT WIRED YET.
+
+ONE PLACE DECIDES whether the player may share (`ui/src/sharing.mjs`,
+`sharingState`): "unavailable" where the browser has no
+`RTCPeerConnection`, "guest" where nobody is signed in (a pass names an
+account), else the setting. The player is started with sharing only in
+the state "on".
 
 Sharing is NOT OFFERED where the browser has no `RTCPeerConnection` (for
-instance where a frame's policy forbids it): the switch reads "This
-browser cannot share video with other viewers here" and stays off. Off
-loads no library, so nothing is lost. Safari inside a cross-origin frame
-is UNVERIFIED until a real device.
+instance where a frame's policy forbids it): no switch, no link, and one
+sentence, "This browser cannot share video with other viewers. Every
+segment comes from the host." An account whose setting says on is still
+played from the host there. Off loads no library, so nothing is lost.
+Safari inside a cross-origin frame is UNVERIFIED until a real device.
 
-And under the player, always, the real numbers for this play, first as
-parts ("14 of 30 parts came from other viewers"), then as bytes:
-"From the host: 12.4 MB (you pay) · From viewers: 30.1 MB (free) · Sent to
-viewers: 8.0 MB". For a public video the first part reads "(the channel
-pays)". With sharing off it reads "From the host: 42.5 MB (you pay) ·
-Sharing with viewers is off". The numbers are the library's own events
-(`onChunkDownloaded`, `onChunkUploaded`), the same the proof counts.
+Under the player, always, for this play: with sharing on, "14 of 30
+segments came from other viewers" (of the segments taken so far); with
+it off, "All 30 segments came from the host"; then who pays the host, in
+the same sentences the terminal view uses. BUILT in the mock, from counts
+a dummy player reports. The bytes line of the proof ("From the host:
+12.4 MB (you pay) · From viewers: 30.1 MB (free) · Sent to viewers:
+8.0 MB") comes with the real player in step 2.
+
+A guest whom the node asks to sign in before it answers more sees "Sign
+in to keep browsing" and a button, never an error (D4, P5).
 
 ## 4. Finding peers
 

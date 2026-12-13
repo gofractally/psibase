@@ -1,0 +1,11 @@
+{
+    "name": "psitube-ui",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "mock": "node mock/serve.mjs",
+        "test": "node --test \"test/*.test.mjs\"",
+        "page": "node test/page.mjs"
+    }
+}
