@@ -911,9 +911,8 @@ export class ClientHost {
                         .then(() => ((handedOn = true), this.deps.submit(request)))
                         .then(
                             (applied) => {
-                                // The rows are read once, at the receipt's block, and marked by what they HOLD. Not waited for.
-                                const at = Number.isSafeInteger(applied.block) && (applied.block as number) > 0 ? (applied.block as number) : Number.isSafeInteger(applied.floor) ? (applied.floor as number) : 0;
-                                void publications.applied(added, channel.app, at, channel);
+                                // (Nothing is read for it: the read before the next append finds what the rows hold.)
+                                publications.applied(added);
                                 return applied;
                             },
                             async (e) => {

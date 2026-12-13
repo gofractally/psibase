@@ -16,8 +16,13 @@
 //
 // WHAT THIS DEVICE REMEMBERS (the host's tables for the user, under the directory's name), each for a day and then
 // read again: `same` (the row holds this vault's key, of a kind), `other` (it holds a key this vault does not
-// make), `failed` (a transaction that carried the publication failed: it is not added again for a day, so that a
-// publication costs a person one failed transaction at the very worst, and their retry goes without it).
+// make), `failed` (TWO transactions running that carried the publication were refused by the chain: it is not
+// added again for a day). A FIRST refusal is kept in memory only: the one transaction that follows goes without
+// the publication (the person's retry), and the one after carries it again.
+//
+// NOTHING IS READ AFTER A TRANSACTION APPLIED. The read BEFORE each append compares the row with the vault's key
+// and marks what it finds, so a publication is never made over a row that holds another key; where another
+// device's key landed between that read and the block, the action did nothing and the next read finds it.
 //
 // THE PERSON'S REMOVE HOLDS (`removed`, written by the dock's door when their press removed an app's row:
 // ./publish-roots.ts): the app's `app_publish` is answered `removed`, nothing is queued and nothing rides, FOR AS
@@ -142,6 +147,12 @@ export class Publications<Page = unknown> {
     /** Until when the directory is not read again (it could not be). */
     private unreadUntil = 0;
 
+    /**
+     * THE ROWS WHOSE LAST CARRYING TRANSACTION THE CHAIN REFUSED (by the mark's key: an app's, or the account's row
+     * for a carrying app). `skip`: the transaction that follows goes without the row. In memory only.
+     */
+    private readonly refused = new Map<string, { skip: boolean }>();
+
     constructor(private readonly deps: PublicationDeps<Page>) {}
 
     private mark(app: string): Promise<Mark | undefined> {
@@ -240,7 +251,7 @@ export class Publications<Page = unknown> {
         if (mark?.what === "other") return OTHER_PASSKEY;
         // THE PERSON REMOVED IT: nothing is queued, and what was queued before is dropped.
         if (mark?.what === "removed") return this.pending.delete(app), REMOVED;
-        // (After a failed transaction it stays queued; it is not added again while the mark lasts.)
+        // (After two refused transactions running it stays queued; it is not added again while the mark lasts.)
         if (mark?.what === "failed") return this.pending.set(app, kind), PENDING;
         // ALREADY QUEUED, of this kind (or riding a transaction now): answered from the list. A plugin that asks in a
         // loop costs no vault message and no query; what the chain holds is read when the transaction comes.
@@ -267,10 +278,13 @@ export class Publications<Page = unknown> {
             if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
             const kind = this.pending.get(app);
             const [accountKnown, accountFailed, appMark] = await Promise.all([this.mark(ACCOUNT_MARK), this.markAt(accountFailedKey(app)), kind === undefined ? undefined : this.mark(app)]);
-            // (Not for a row that rides another transaction of this moment; not for the account's row where THIS
-            // app's transaction was refused by the chain with it, within the day.)
-            const accountMark = accountKnown !== undefined || accountFailed !== undefined || this.flying.has(ACCOUNT_MARK);
-            const wantKey = kind !== undefined && !appMark && !this.flying.has(app);
+            // (Not for a row that rides another transaction of this moment; not on the one transaction after a
+            // chain's refusal of one that carried it; not for the account's row where THIS app's transactions were
+            // refused twice running with it, within the day.)
+            // (Asked of both, so that one transaction is the one that follows for both.)
+            const [accountSkipped, appSkipped] = [this.skipped(accountFailedKey(app)), this.skipped(markKey(app))];
+            const accountMark = accountKnown !== undefined || accountFailed !== undefined || accountSkipped || this.flying.has(ACCOUNT_MARK);
+            const wantKey = kind !== undefined && !appMark && !appSkipped && !this.flying.has(app);
             if (accountMark && !wantKey) return NOTHING;
             if (count + 1 > MAX_ACTIONS) return NOTHING;
             const rows = await this.rows(app);
@@ -305,18 +319,18 @@ export class Publications<Page = unknown> {
     }
 
     /**
-     * The transaction that carried `added` APPLIED, in `block`: the rows are read ONCE, at that block or later, and
-     * each is marked by what it HOLDS (the action may have done nothing: another device was first).
+     * The transaction that carried `added` APPLIED. NOTHING IS READ FOR IT: the action may have done nothing
+     * (another device was first, perhaps with another key), and that is found by THE READ BEFORE THE NEXT APPEND,
+     * which compares the row with the vault's key and marks it (`settle`): no mark is written here, so that read is
+     * made. The app's row is no longer queued: its plugin's next `app_publish` reads what the chain holds.
      */
-    async applied(added: Suffix, app: string, block: number, page?: Page): Promise<void> {
+    applied(added: Suffix): void {
         if (added.actions.length === 0) return;
         this.landed(added);
-        try {
-            const rows = await this.rows(app, block);
-            const own = rows && (await this.own(app, page));
-            if (rows && own) await this.settle(app, added.app !== undefined ? this.pending.get(app) : undefined, rows, own);
-        } catch (e) {
-            this.deps.log?.(`publication: not read after it applied (${String((e as Error)?.message ?? e)})`);
+        if (added.account) this.refused.delete(accountFailedKey(added.carrier));
+        if (added.app !== undefined) {
+            this.refused.delete(markKey(added.app));
+            this.pending.delete(added.app);
         }
     }
 
@@ -328,17 +342,34 @@ export class Publications<Page = unknown> {
 
     /**
      * The transaction that carried `added` DID NOT APPLY; `why`: the failure's words. It stays pending.
-     * ONLY WHEN THE CHAIN REFUSED IT (`chainRefused`) is what it carried kept off for a day, so that the person's
-     * retry goes without it: the app's row for that app, THE ACCOUNT'S ROW FOR THE APP THAT CARRIED IT and no
-     * other. A refusal before anything was pushed marks nothing (it costs an app nothing to cause one). A row
-     * this device knows is there (`same`) is never marked over.
+     * ONLY WHEN THE CHAIN REFUSED IT (`chainRefused`): what it carried is left off THE ONE TRANSACTION THAT FOLLOWS
+     * (the person's retry goes without it), and is carried again by the one after. IF THAT ONE IS REFUSED BY THE
+     * CHAIN TOO, it is kept off for a day (the mark `failed`): two in a row means the suffix may be the cause, and
+     * the person's transactions must not go on failing every other time. The app's row for that app, THE
+     * ACCOUNT'S ROW FOR THE APP THAT CARRIED IT and no other. A refusal before anything was pushed counts for
+     * nothing (it costs an app nothing to cause one). A row this device knows is there (`same`) is never marked.
      */
     async failed(added: Suffix, why: string): Promise<void> {
         if (added.actions.length === 0) return;
         this.landed(added);
         if (!chainRefused(why)) return;
         const at = this.deps.now();
-        if (added.account && (await this.mark(ACCOUNT_MARK))?.what !== "same") await this.setMarkAt(accountFailedKey(added.carrier), { what: "failed", at });
-        if (added.app !== undefined && (await this.mark(added.app))?.what !== "same") await this.setMark(added.app, { what: "failed", at });
+        const again = async (key: string, known: string) => {
+            if ((await this.mark(known))?.what === "same") return;
+            const before = this.refused.get(key);
+            if (before === undefined) return void this.refused.set(key, { skip: true });
+            this.refused.delete(key);
+            await this.setMarkAt(key, { what: "failed", at });
+        };
+        if (added.account) await again(accountFailedKey(added.carrier), ACCOUNT_MARK);
+        if (added.app !== undefined) await again(markKey(added.app), added.app);
+    }
+
+    /** Whether the row of `key` is left off THIS transaction because the last one that carried it was refused by the chain: said once. */
+    private skipped(key: string): boolean {
+        const state = this.refused.get(key);
+        if (!state?.skip) return false;
+        state.skip = false;
+        return true;
     }
 }

@@ -792,8 +792,18 @@ WHAT (ii) COSTS, stated once more (section 5, and 6.1 below): the first-contact 
 children stand or fall together. With the rows kept, (ii) is what it was accepted as: FIRST CONTACT, used
 until the app's row or an answer is there.
 
-STATES, simplified only where it costs nothing (the owner called the design flaky). PROPOSED; nothing is
-removed until the coordinator says:
+STATES, simplified only where it costs nothing (the owner called the design flaky). THE FIRST TWO ROWS ARE
+ACCEPTED BY THE REVIEW AND BUILT (`host/publications.ts`), with its guards:
+
+- A FIRST chain refusal of a transaction that carried a row: the ONE transaction that follows goes without it,
+  the one after carries it again. IF THAT ONE IS REFUSED BY THE CHAIN TOO, the row is kept off for a day (the
+  `failed` mark): two in a row means the suffix may be the cause, and a person's transactions must not fail
+  every other time. A refusal before anything was pushed counts for nothing.
+- NOTHING IS READ AFTER THE RECEIPT. The read BEFORE each append compares the row's key with the vault's and
+  marks `other` there, so a create-only action is never sent over a different key in silence. THE CASE THIS
+  LOSES: another device's key lands between that read and the block; the action then did nothing, no mark was
+  written, and THE NEXT TRANSACTION'S READ finds it (until then this device says nothing of that row).
+
 
 | State on a device (6A) | Proposed | Why it costs nothing |
 | --- | --- | --- |

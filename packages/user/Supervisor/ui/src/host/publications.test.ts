@@ -134,13 +134,17 @@ describe("the account's row rides the account's next transaction of any kind", (
         expect(first.methods).toEqual(["shop.act", "shop.act", "key-roots.publishAccount"]);
         expect(first.suffix).toEqual([accountAction()]);
         expect(h.chain.firstContact).toBe(firstOf("this"));
-        // The vault was asked through THE PAGE'S frame (the appender's read, the check's, and the read after).
+        // The vault was asked through THE PAGE'S frame (the appender's read, and the check's).
         expect(h.vaultAsked.every((a) => a.page === first.channel)).toBe(true);
-        // After it applied the row was read ONCE, at the receipt's block or later, and marked by what it holds.
-        expect(h.queries.map((q) => q.atLeast)).toEqual([0, 101]);
-        const [queries, asked] = [h.queries.length, h.vaultAsked.length];
+        // NOTHING IS READ AFTER IT APPLIED: the one read was the one before the append.
+        expect(h.queries.length).toBe(1);
+        // THE READ BEFORE THE NEXT APPEND finds the row, compares it with the vault's key and remembers it: nothing is added.
         const second = await h.submit("shop");
         expect(second.methods).toEqual(["shop.act"]);
+        expect(h.queries.length).toBe(2);
+        expect(h.logged.filter((l) => l.includes("holds this device's key for the account")).length).toBe(1);
+        const [queries, asked] = [h.queries.length, h.vaultAsked.length];
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         const other = await h.submit("chat");
         expect(other.methods).toEqual(["chat.act"]);
         // A page with nothing pending loads no vault and reads no row.
@@ -156,6 +160,7 @@ describe("the account's row rides the account's next transaction of any kind", (
     });
     it("what a device learnt is believed for a day, and then the row is read again", async () => {
         const h = made();
+        await h.submit("shop");
         await h.submit("shop");
         const queries = h.queries.length;
         h.world.now += MARK_FOR_MS - 1;
@@ -298,7 +303,7 @@ describe("the row holds ANOTHER KEY than this device's passkey makes", () => {
         expect(h.queries.length).toBe(queries);
         expect(h.logged.filter((line) => /does not make/.test(line)).length).toBe(2);
     });
-    it("THE RACE: another device's key landed first, so the action did nothing; the transaction succeeded, and the read after it finds the other key", async () => {
+    it("THE RACE: another device's key landed first, so the action did nothing; the transaction succeeded, and THE READ BEFORE THE NEXT APPEND finds the other key", async () => {
         const h = made();
         await h.publish("shop", KEY_PLAIN);
         h.world.applies = false;
@@ -309,14 +314,15 @@ describe("the row holds ANOTHER KEY than this device's passkey makes", () => {
         h.chain.keys.set("shop", { kind: KEY_PLAIN, key: plainOf("another", "shop") });
         h.world.now += UNREAD_FOR_MS + 1;
         expect(sent.answer?.method).toBe("ok");
-        // The read after the receipt ran with the rows as they were then (none): still pending, and the next transaction's read finds them.
+        // Nothing was read after the receipt and nothing was marked: the next transaction's read finds them, and adds nothing over them.
         expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.logged.some((l) => l.includes("that this device's passkey does not make"))).toBe(true);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(OTHER_PASSKEY);
     });
 });
 
 describe("the transaction that carried a publication DOES NOT APPLY", () => {
-    it("THE CHAIN REFUSED IT: it stays pending, the retry goes WITHOUT it, and it is not added again for a day", async () => {
+    it("THE CHAIN REFUSED IT: it stays pending, THE ONE TRANSACTION THAT FOLLOWS goes without it, and the one after carries it again", async () => {
         const h = made();
         await h.publish("shop", KEY_PLAIN);
         h.world.submitFails = "chain: out of fuel";
@@ -327,9 +333,43 @@ describe("the transaction that carried a publication DOES NOT APPLY", () => {
         const retry = await h.submit("shop");
         expect([retry.answer?.method, retry.methods]).toEqual(["ok", ["shop.act"]]);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
-        h.world.now += MARK_FOR_MS + 1;
+        // No day is waited: the next one carries both, and they are there.
+        const after = await h.submit("shop");
+        expect([after.answer?.method, after.suffix]).toEqual(["ok", [accountAction(), keyAction("shop")]]);
+        expect(h.chain.keys.get("shop")?.key).toBe(plainOf("this", "shop"));
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+    });
+    it("TWO IN A ROW: the next transaction that carries it is refused by the chain too, and it is kept off for a day (a person's transactions never fail every other time)", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        const refusedWith = async () => {
+            h.world.submitFails = "chain: out of fuel";
+            const sent = await h.submit("shop");
+            h.world.submitFails = undefined;
+            return sent.suffix;
+        };
+        expect(await refusedWith()).toEqual([accountAction(), keyAction("shop")]);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        // The second carrying transaction, refused too.
+        expect(await refusedWith()).toEqual([accountAction(), keyAction("shop")]);
+        // From here nothing is carried, transaction after transaction, for the day: each goes as it was.
+        for (let i = 0; i < 4; i++) expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        h.world.now += MARK_FOR_MS + 1;
         expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("a refusal that is not the chain's between the two does not count, and one that applied starts the count again", async () => {
+        const h = made();
+        h.world.submitFails = "chain: the service aborted";
+        expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+        h.world.submitFails = undefined;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        // (The vault did not sign: nothing was pushed, nothing is counted, and the row rides the next one.)
+        h.world.submitFails = "vault-locked: locked";
+        expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+        h.world.submitFails = undefined;
+        expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+        expect(h.chain.firstContact).toBe(firstOf("this"));
     });
     it("THE ACCOUNT'S ROW IS KEPT OFF THE APP WHOSE TRANSACTION FAILED, AND NO OTHER: another app's next transaction carries it", async () => {
         const h = made();
