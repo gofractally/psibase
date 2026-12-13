@@ -17,6 +17,14 @@ signed in through the browser (`rust/psibase_vault/src/roots.rs`,
 - `notes-x` keeps sealed notes on the chain (`post`, `inbox`).
 - `notes-y` keeps nothing: it is the second app, whose key is another key.
 
+BEFORE ANYBODY CAN SEAL TO AN ACCOUNT, that account publishes its key roots:
+the person presses "Publish my keys" in the dock's account panel (Home), one
+transaction of their own. Nothing publishes them unasked, so an account that
+has not pressed is answered "has published no key roots" here. (Bundling the
+publication into a transaction the person is already sending is the intended
+form and comes with the app-keys change: `packages/user/Vault/README.md`,
+"Who publishes the roots".)
+
 `e2e/key-roots.mjs` is the walk (headless Chromium, two accounts made by the
 automated sign-up, a second device): it imports `chat-lib.mjs`, the sign-up
 automation kept beside the scratch chain

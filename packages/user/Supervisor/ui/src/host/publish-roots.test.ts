@@ -1,12 +1,15 @@
 // @vitest-environment node
-// The platform publishes an account's key roots (publish-roots.ts): when it sends, what it sends, and that
-// nothing a page or a plugin asks for can carry the same action (consent.ts).
+// An account's key roots are published on the person's press (publish-roots.ts): who may ask, that nothing is sent
+// without the press or when a page starts, what is sent, and that nothing a page or a plugin asks for can carry the
+// same action (consent.ts).
+import { readFileSync } from "node:fs";
+
 import { sha256 } from "@noble/hashes/sha256";
 import { describe, expect, it } from "vitest";
 
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
-import { OTHER_FOR_MS, type Roots, type RootsDoors, ensureRoots, packSet } from "./publish-roots";
+import { OTHER_FOR_MS, type Roots, type RootsDoors, ensureRoots, packSet, rootsAsked, rootsState, rootsWhose } from "./publish-roots";
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -141,5 +144,90 @@ describe("the platform publishes an account's key roots", () => {
 
     it("no page and no plugin can have the same action signed: key-roots is on the denylist of the one check", () => {
         expect(denied("key-roots")).toBe(true);
+    });
+});
+
+describe("the door: the dock's `key-roots` request", () => {
+    const dock = { app: "home" };
+
+    it("the dock's own channel, for the account its host runs as; the press is the boolean true and nothing else", () => {
+        expect(rootsWhose("home", dock, "alice", { as: "alice", press: true })).toEqual({ ok: true, account: "alice", press: true });
+        expect(rootsWhose("home", dock, "alice", { as: "alice", press: false })).toEqual({ ok: true, account: "alice", press: false });
+        for (const press of [undefined, 1, "true", {}, null]) expect(rootsWhose("home", dock, "alice", { as: "alice", press })).toEqual({ ok: true, account: "alice", press: false });
+    });
+
+    it("REFUSED FROM ANY OTHER ORIGIN: an app's page at its own address, an app's page the dock shows, the terminal page, the sign-in pages", () => {
+        for (const press of [true, false]) {
+            expect(rootsWhose("chat", { app: "chat" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
+            expect(rootsWhose("key-roots", { app: "key-roots" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
+            expect(rootsWhose("supervisor", { app: "supervisor" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
+            expect(rootsWhose("home", { app: "chat", shell: "home" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
+            expect(rootsWhose("home", { app: "home", shell: "home", terminal: true }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
+            expect(rootsWhose("cli", { app: "home", shell: "cli" }, "alice", { as: "alice", press })).toMatchObject({ ok: false, code: "refused" });
+        }
+    });
+
+    it("only for the account the dock's host runs as", () => {
+        expect(rootsWhose("home", dock, "alice", { as: "bob", press: true })).toMatchObject({ ok: false, code: "another-account" });
+        expect(rootsWhose("home", dock, undefined, { as: "alice", press: true })).toMatchObject({ ok: false, code: "another-account" });
+        expect(rootsWhose("home", dock, "", { as: "", press: true })).toMatchObject({ ok: false, code: "another-account" });
+        expect(rootsWhose("home", dock, "alice", { as: 7, press: true })).toMatchObject({ ok: false, code: "another-account" });
+    });
+
+    it("WITHOUT A PRESS NOTHING IS SENT and the vault is not asked: only whether the row is there", async () => {
+        const none = made();
+        expect(await rootsAsked("bob", false, none.doors)).toBe("unpublished");
+        expect(await rootsState("bob", none.doors)).toBe("unpublished");
+        expect(none.pushed).toEqual([]);
+        expect(none.asked).toEqual(["row bob", "row bob"]);
+        expect(none.kept.size).toBe(0);
+        // (Anything that is not the boolean true is no press, here too.)
+        expect(await rootsAsked("bob", "true" as unknown as boolean, none.doors)).toBe("unpublished");
+        expect(none.pushed).toEqual([]);
+        const there = made({ chain: OTHER });
+        expect(await rootsAsked("bob", false, there.doors)).toBe("published");
+        expect(there.asked).toEqual(["row bob"]);
+        const unread = made({ chain: new Error("refused: the node refused the query (404)") });
+        await expect(rootsAsked("bob", false, unread.doors)).rejects.toThrow(/refused/);
+        expect(unread.pushed).toEqual([]);
+    });
+
+    it("WITH THE PRESS: published once; then this device remembers and asks nobody", async () => {
+        const h = made();
+        expect(await rootsAsked("bob", true, h.doors)).toBe("published");
+        expect(h.pushed.length).toBe(1);
+        const before = h.asked.length;
+        expect(await rootsAsked("bob", true, h.doors)).toBe("published");
+        expect(await rootsAsked("bob", false, h.doors)).toBe("published");
+        expect(h.pushed.length).toBe(1);
+        expect(h.asked.length).toBe(before);
+        // (Another passkey's roots, or a vault that cannot answer: said, and nothing sent.)
+        const other = made({ chain: OTHER });
+        expect(await rootsAsked("bob", true, other.doors)).toBe("other-passkey");
+        expect(other.pushed).toEqual([]);
+        const locked = made({ vault: { ok: false, code: "vault-locked" } });
+        expect(await rootsAsked("bob", true, locked.doors)).toBe("no-vault");
+        expect(locked.pushed).toEqual([]);
+    });
+
+    it("NOTHING RUNS AT START-UP: the frame calls the publisher only in its answer to `key-roots`, and its entry has no timer for it", () => {
+        const source = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8");
+        const frame = source("./frame.ts");
+        const calls = [...frame.matchAll(/legacy\.roots\??\.?\(/g)];
+        expect(calls.length).toBe(1);
+        const handler = frame.indexOf('if (request.action === "key-roots") {');
+        const next = frame.indexOf('if (request.action === "user-preferences") {');
+        expect(handler).toBeGreaterThan(0);
+        expect(calls[0].index).toBeGreaterThan(handler);
+        expect(calls[0].index).toBeLessThan(next);
+        // (And only after the door said whose it is, with the press the door read.)
+        expect(frame.slice(handler, calls[0].index)).toContain("rootsWhose(app, page.channel");
+        expect(frame.slice(calls[0].index, next)).toContain("whose.press");
+        const entry = source("../host-entry.ts");
+        expect(entry).not.toMatch(/setTimeout|setInterval/);
+        expect([...entry.matchAll(/ensureRoots|rootsAsked\(/g)].length).toBe(1);
+        // (The publisher itself is reached through the one door.)
+        const callers = ["./host.ts", "./remote.ts", "./worker.ts", "../supervisor.ts", "../main.ts"].filter((name) => /ensureRoots\(|rootsAsked\(|import\(?[^;]*publish-roots"/.test(source(name)));
+        expect(callers).toEqual([]);
     });
 });

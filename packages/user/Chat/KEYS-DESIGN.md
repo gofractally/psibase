@@ -260,6 +260,12 @@ made (`Supervisor/ui/src/host/seal.ts:42-58`); a request has no field for an app
 
 ### 2.6 Publication: the platform does it, once per account
 
+> **AS LANDED (owner's ruling: nothing signs unasked):** steps 2 and "At sign-up" below are NOT what the tree
+> does. `ensureRoots` runs only on the person's press of "Publish my keys" in the dock's account panel (Home), and
+> nothing publishes at sign-up or at a page's load. The intended form, the action riding in a transaction the
+> person is already sending, comes with the app-keys change (`packages/user/Vault/README.md`, "Who publishes the
+> roots"). The rest of this section is the design as first written.
+
 One function, `ensureRoots(account)`, in the **Supervisor's host frame** (beside `learn`, `host-entry.ts:104-116`),
 because that frame is under the dock AND under an app's page at its own address, so there is one path for both:
 
