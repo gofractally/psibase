@@ -2113,6 +2113,8 @@ const onDevice = (user: string) => {
     get store() {
         return { on: true, read: dockRead, apps: apps.map((a) => a.app), listed: (listed ?? []).map((c) => c.account), featured: featured.map((c) => c.account), categories: [...categories] };
     },
+    /** The account's apps asked of the store again now (as the store's `changed` does): for a walk that changes the list in another tab. */
+    readDock: () => readDock(),
     /** Who this device's supervisor says the dock is ("": nobody; undefined: not said), and whether the dock holds its apps back for it. */
     get device() {
         return device;
