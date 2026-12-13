@@ -406,6 +406,15 @@ impl<T: Transport> Store<T> {
     /// move, with its lists made against WHAT THE HOST KEEPS LIVE (its own
     /// list, read here) in place of what this device remembered. `named`:
     /// everything the new root names, its own block included.
+    ///
+    /// ONLY AGAINST THE ROOT THE CALLER BUILT FROM. `named` was made from
+    /// the root this store last read. The root is read again here; where
+    /// it is another (a second device moved it between the refusal and
+    /// now), NOTHING IS SIGNED: an order made from the host's own list
+    /// would be taken, and would release what that device just adopted.
+    /// The answer is `Moved::Stale`, and the caller builds again from the
+    /// new root. (A move after this read and before the order is the
+    /// host's to refuse: the order names the root it follows.)
     pub async fn move_root_to(
         &mut self,
         root: &[u8],
@@ -413,7 +422,11 @@ impl<T: Transport> Store<T> {
         files: u32,
         named: &[Vec<u8>],
     ) -> Result<Moved> {
-        self.root().await?;
+        let (built_from, was_read) = (self.last.sequence, self.read);
+        if !was_read || self.root().await?.sequence != built_from {
+            self.read = false;
+            return Ok(Moved::Stale);
+        }
         let live = self
             .kept()
             .await?
