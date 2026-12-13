@@ -153,7 +153,7 @@ class SockBench(tps_bench.Bench):
     def sockload(self, node, extra, seconds, on_connected=None, docs=None):
         """Runs psibase-sockload; returns its result line. `on_connected` is
         called with the "connected" line while the sockets are open."""
-        where = ['--connect', '127.0.0.1:%d' % node.port] if self.args.tcp else ['--unix', node.socketpath]
+        where = ['--unix', node.socketpath]
         argv = [self.args.sockload] + where + ['--threads', str(self.args.client_threads)] + extra
         child = subprocess.Popen(limited(argv, int(seconds) + 240), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.children.append(child)
@@ -619,7 +619,7 @@ class SockBench(tps_bench.Bench):
             conns = [int(x) for x in a.connections_list.split(',')][0]
             before = self.threads(node)
             total = 3 * (a.get_seconds + 5) + 4
-            where = ['--connect', '127.0.0.1:%d' % node.port] if a.tcp else ['--unix', node.socketpath]
+            where = ['--unix', node.socketpath]
             argv = [a.sockload] + where + ['--threads', '2', '--mode', 'get', '--connections', str(conns),
                                            '--seconds', str(total), '--warmup', '2', '--service', 'transact',
                                            '--path', '/common/tapos/head']
@@ -752,7 +752,6 @@ def main():
     parser.add_argument('--fuel', type=float, default=500000)
     parser.add_argument('--out', default='')
     parser.add_argument('--rs-extra', default='', help='more options for psinode-rs (the thread options)')
-    parser.add_argument('--tcp', action='store_true', help='requests over the loopback port instead of the unix socket')
     parser.add_argument('--load-connections', type=int, default=16, help='getload: connections of the transfer load')
     args = parser.parse_args()
     if not args.build:
