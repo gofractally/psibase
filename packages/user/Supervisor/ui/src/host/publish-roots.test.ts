@@ -182,6 +182,25 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(wrong.pushed).toEqual([]);
     });
 
+    it("THE DOCK'S LOOK AT ITS START (`marked`): with no mark on this device NOTHING IS ASKED (no rows read, no vault, no chain) and no rows are said; with a mark the rows are read as ever; a removal is never one", async () => {
+        const none = made({ rows: ROWS });
+        expect(await keyRowsAsked("bob", undefined, false, none.doors, true)).toEqual([]);
+        expect(none.asked).toEqual([]);
+        // The same request without `marked` (the panel's) reads them.
+        expect(await keyRowsAsked("bob", undefined, false, none.doors)).toEqual(ROWS);
+        expect(none.asked).toEqual(["rows bob"]);
+        // A mark of an app's row, of the account's row, or of the older roots: read.
+        for (const o of [{ others: ["chat"] }, { others: [""], accountRow: true }, { rootsMarked: true, rootsMine: false as const }]) {
+            const h = made({ rows: ROWS, ...o });
+            expect((await keyRowsAsked("bob", undefined, false, h.doors, true)).some((row) => row.other)).toBe(true);
+            expect(h.asked).toContain("rows bob");
+        }
+        // (The person's press on a row is done whatever else the request says.)
+        const pressed = made({ rows: ROWS });
+        expect(await keyRowsAsked("bob", "chat", true, pressed.doors, true)).toEqual([{ app: "notes-x", kind: 1 }, { app: "chat", kind: 0 }]);
+        expect(pressed.pushed.length).toBe(1);
+    });
+
     it("THE ACCOUNT'S OWN ROW is listed only where it holds another passkey's key; its Remove is ONE removeAccount, with no hold", async () => {
         // This device's key (no mark), or no row: not listed, and a press on it sends nothing.
         for (const o of [{ accountRow: true }, { accountRow: false, others: [""] }, {}]) {

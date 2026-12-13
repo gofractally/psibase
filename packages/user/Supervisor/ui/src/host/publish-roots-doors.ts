@@ -6,7 +6,7 @@ import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
 import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
 import { indexedDbBackend } from "./tables";
-import { KEY_ROOTS, type KeyRow, type RootsDoors } from "./publish-roots";
+import { KEY_ROOTS, NO_DIRECTORY, type KeyRow, type RootsDoors } from "./publish-roots";
 
 const AUTH_SERVICE = "auth-sig";
 /** What verifies an account's key where the chain's record does not name it. */
@@ -40,8 +40,12 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
         chain,
         vault,
         rows: async (): Promise<KeyRow[]> => {
+            // (THE NODE HAS NO SUCH SERVICE: its 404 is said as that, and the dock does not ask again while its page lives.)
             // (No account is named: the directory answers for whoever's token asks.)
-            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode("query { myAppKeys { app kind } }"), false);
+            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode("query { myAppKeys { app kind } }"), false).catch((e: unknown) => {
+                if (!String((e as Error)?.message ?? e).startsWith(failure("refused", "the node refused the query (404)"))) throw e;
+                throw new Error(failure(NO_DIRECTORY, "this network has no key directory"));
+            });
             const said = JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { myAppKeys?: unknown } };
             const rows = said.data?.myAppKeys;
             if (!Array.isArray(rows) || rows.some((row) => typeof row?.app !== "string" || (row.kind !== 1 && row.kind !== 2))) throw new Error(failure("host", "the key roots directory's answer was not understood"));

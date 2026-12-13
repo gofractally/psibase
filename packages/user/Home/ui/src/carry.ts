@@ -156,7 +156,8 @@ export interface Carrier {
      * the account's) and answers the rows as they are then. The caller says `true` only for a press the browser says
      * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done.
      */
-    keyRows(as: string, remove: string | undefined, press: boolean): Promise<KeyRow[]>;
+    /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
+    keyRows(as: string, remove: string | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
 }
 
 /**
@@ -267,7 +268,7 @@ export const carrier = (deps: {
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     return {
-        keyRows(as, remove, press) {
+        keyRows(as, remove, press, marked) {
             return new Promise((resolve, reject) => {
                 own();
                 const id = ++sealId;
@@ -281,7 +282,7 @@ export const carrier = (deps: {
                     removing ? ROOTS_WAIT_MS : ASK_WAIT_MS,
                 );
                 rowing.set(id, { resolve, reject, timer });
-                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove } : {}), press: removing });
+                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
             });
         },
         ticket(as, provider) {

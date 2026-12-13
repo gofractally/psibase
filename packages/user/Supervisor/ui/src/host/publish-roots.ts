@@ -30,6 +30,13 @@ import * as psio from "../../../../../../external/psio/js/src/index";
 
 /** The service that holds the roots. */
 export const KEY_ROOTS = "key-roots";
+/**
+ * THE NETWORK HAS NO KEY DIRECTORY (the node has no such service: its host answered the read of the rows 404). How
+ * `rows` says so; the dock that is told it shows no key rows and asks for none while its page lives (Home's main.ts
+ * reads this word at the start of the refusal). Nothing is asked to find it out: it is the answer to the one read
+ * the panel makes on any chain, and the dock's look at its start reads the frame's marks only (`marked`).
+ */
+export const NO_DIRECTORY = "no-directory";
 const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -160,9 +167,13 @@ export const packRemove = (app: string): Uint8Array | undefined => {
  * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
  * Throws where the rows could not be read, the vault did not sign, or the chain refused.
  */
-export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors): Promise<KeyRow[]> => {
+export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors, marked = false): Promise<KeyRow[]> => {
     if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));
     const others = () => doors.others(account).catch(() => [] as string[]);
+    // THE DOCK'S LOOK AT ITS START (`marked`): for its notice of a key that is not this device's, and that is known
+    // only from a mark this device wrote. No mark: no rows, and NOTHING IS ASKED OF THE NODE (a network with no key
+    // directory is never asked for one by a dock that merely started).
+    if (marked && !(press === true && remove !== undefined) && (await others()).length === 0 && !(await doors.rootsMarked(account).catch(() => false))) return [];
     const unsigned = () => new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
     // A MARK IS THIS DEVICE'S MEMORY AND CAN BE STALE (the wrong key was removed elsewhere and this device's
     // published since). So "it is a wrong key" is the mark AND what the chain and the vault say NOW: only a row

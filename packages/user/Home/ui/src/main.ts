@@ -1052,12 +1052,23 @@ let rowSaid = "";
 /** The last read of the rows got no answer or a refusal: the panel says so (the supervisor's frame may be one that does not know the request). */
 let rowsUnread = false;
 const UNREAD_KEYS = "Could not read your published keys.";
-const readKeyRows = () => {
+/**
+ * THE NETWORK HAS NO KEY DIRECTORY, as the supervisor's frame said in answer to a read of the rows (its refusal
+ * begins with this word: Supervisor host/publish-roots.ts `NO_DIRECTORY`). From then on, while this page lives, the
+ * dock asks for no key rows and no changed keys, and its panel has nothing about keys.
+ */
+const NO_DIRECTORY = "no-directory";
+let noDirectory = false;
+/** `atStart`: the look for the notice once the dock has settled (answered from the frame's marks alone); else the panel's read, after which `then` runs unless the network has no directory. */
+const readKeyRows = (atStart = false, then?: () => void) => {
     const as = who;
-    if (!as || !carry || apart !== undefined || rowBusyOn) return;
-    void carry.keyRows(as, undefined, false).then(
+    if (!as || !carry || apart !== undefined || rowBusyOn || noDirectory) return;
+    void carry.keyRows(as, undefined, false, atStart).then(
         (said) => {
             if (who !== as || rowBusyOn) return;
+            // (The look at the start says rows only where a mark is: no rows there is not "the account has none".)
+            if (atStart && said.length === 0) return;
+            then?.();
             rows = said;
             rowsUnread = false;
             // (The top bar says it too: ./dock notice, `drawTop`.)
@@ -1067,7 +1078,15 @@ const readKeyRows = () => {
         // (Not said: the panel says so in a sentence. Why, for whoever looks at the console.)
         (why: unknown) => {
             console.debug(`dock: the account's published keys were not said: ${String((why as Error)?.message ?? why)}`);
+            if (String((why as Error)?.message ?? why).startsWith(NO_DIRECTORY)) {
+                // (No directory on this network: nothing of keys is shown or asked for again.)
+                [noDirectory, rows, rowsUnread] = [true, undefined, false];
+                if (who === as) drawPanels();
+                return;
+            }
             if (who !== as) return;
+            then?.();
+            if (atStart) return;
             rowsUnread = true;
             drawPanels();
         },
@@ -1151,7 +1170,7 @@ const changedOf = (said: unknown): ChangedKey[] => {
 };
 const readChangedKeys = () => {
     const as = who;
-    if (!as || !carry || apart !== undefined || changedBusy) return;
+    if (!as || !carry || apart !== undefined || changedBusy || noDirectory) return;
     void carry.ask(KEY_ROOTS_APP, "changed_keys").then(
         (answer) => {
             if (who !== as || changedBusy) return;
@@ -1424,10 +1443,8 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     // (The account's figures as they are now, each time its panel is opened.)
     if (which === "me" && of === "main") void readFigures();
     // (And its published keys: asked when the panel is opened, never at the dock's start.)
-    if (which === "me" && of === "main") {
-        readKeyRows();
-        readChangedKeys();
-    }
+    // (The changed keys are the same directory's: asked once the rows' answer shows there is one.)
+    if (which === "me" && of === "main") readKeyRows(false, readChangedKeys);
     // The keyboard goes where the eye went.
     if (moved) window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
 };
@@ -2397,7 +2414,7 @@ const start = (account_: string | null) => {
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
-    if (who) window.setTimeout(readKeyRows, KEY_NOTICE_AFTER_MS);
+    if (who) window.setTimeout(() => readKeyRows(true), KEY_NOTICE_AFTER_MS);
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
     apart = undefined;

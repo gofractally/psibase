@@ -132,7 +132,7 @@ export type Legacy = {
      * PRESS in the dock's panel, that app's row is removed first (one transaction). Called for the dock's `key-rows`
      * request and for nothing else. Optional.
      */
-    keyRows?(account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean): Promise<KeyRow[]>;
+    keyRows?(account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean, marked: boolean): Promise<KeyRow[]>;
 };
 
 type Page = {
@@ -597,7 +597,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (!whose.ok) return post({ kind: "key-rows", id: request.id, ok: false, code: whose.code, message: whose.message });
             if (!legacy.keyRows) return post({ kind: "key-rows", id: request.id, ok: false, code: "unavailable", message: "this frame does not read published keys" });
             const remove = typeof request.remove === "string" ? request.remove : undefined;
-            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press).then(
+            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press, request.marked === true).then(
                 (rows) => ({ ok: true as const, rows }),
                 (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
             );

@@ -153,7 +153,8 @@ export type ClientPluginRequest = {
      * the frame removes it (one transaction, the account's) and answers the rows as they are then. Refused for every
      * origin but the dock's.
      */
-    | { action: "key-rows"; id: number; as: string; remove?: string; press: boolean }
+    /** `marked`: ONLY WHERE THIS DEVICE HAS MARKED A ROW as another passkey's (the frame's own memory): else the answer is no rows and NOTHING IS ASKED OF THE NODE (the dock's look at its start). */
+    | { action: "key-rows"; id: number; as: string; remove?: string; press: boolean; marked?: true }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -237,7 +238,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             typeof data.id === "number") ||
         ((data.action === "seal" || data.action === "unseal") && typeof data.id === "number" && typeof data.name === "string" && typeof data.data === "string" && typeof data.as === "string") ||
         (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
-        (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.remove === undefined || typeof data.remove === "string")) ||
+        (data.action === "key-rows" && typeof data.id === "number" && typeof data.as === "string" && typeof data.press === "boolean" && (data.marked === undefined || data.marked === true) && (data.remove === undefined || typeof data.remove === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||

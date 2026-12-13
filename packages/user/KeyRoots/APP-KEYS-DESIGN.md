@@ -2203,6 +2203,22 @@ chain booted without a block key anyone can send it. (Read: package accounts are
 producer with an empty claim as agreeing, `packages/system/Producers/service-rs/src/lib.rs` `checkAuthSys`; the
 claim is empty where the chain was booted without `--block-key`. The second walk made its wrong row this way.)
 
+**A NETWORK WITHOUT THE KeyRoots PACKAGE: THE DOCK DOES NOT ASK.** The dock's look at its start (for the notice in
+the top bar, four seconds after it settles) says `marked` in its `key-rows` request, and the supervisor's frame
+answers it FROM ITS MARKS ALONE (`keyRowsAsked`: no `other` mark and no mark on the older roots: no rows, nothing
+asked of the node). The account panel's read is the one it makes on any chain; where the node answers it 404
+the frame says `no-directory` (`publish-roots.ts` `NO_DIRECTORY`, `publish-roots-doors.ts` `rows`), and Home
+then shows nothing about keys and asks for neither the rows nor the changed keys again while its page lives
+(`main.ts` `noDirectory`). Nothing is asked to find out whether the service is there. WALKED on a chain booted
+without KeyRoots: `KeyNotes/e2e/no-keyroots.mjs`. Faults planted and caught by it: the start look not said to be
+one (the walk sees the two requests to the key-roots host); the frame not saying the 404 as `no-directory` (the
+panel shows "Published keys" and "Keys that changed" with their could-not-be-read sentences); Home not
+remembering it (the panel, opened again, asks again). By the unit tests (`publish-roots.test.ts`, Home
+`carry.test.ts`): a start look that reads the chain though nothing is marked; Home's start look not saying `marked`.
+NOT COVERED there: a host's own read of the directory before a transaction (`publications.ts` `rows`) is still
+made on such a network (by reading the code, not walked: an unread directory adds nothing to the transaction and
+is left alone for a while, `unreadUntil`).
+
 **THE BUILD MUST INCLUDE CommonApi.** Home's `key-rows` request is validated by `/common/common-lib.js`, which
 the node serves from the CommonApi package. With a CommonApi built before this branch, Supervisor's frame DROPS
 THE REQUEST SILENTLY and Home's panel shows, after twenty seconds, "Could not read your published keys." and no
