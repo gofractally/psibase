@@ -642,7 +642,7 @@ pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
     let mut secrets = if items.is_empty() {
         Vec::new()
     } else {
-        host::app_decap(mine.enc.to_vec(), items).await?
+        host::app_decap(host::AppKey::root(), mine.enc.to_vec(), items).await?
     }
     .into_iter();
     Ok(boxes
@@ -699,6 +699,7 @@ pub async fn tree_open(block: Vec<u8>) -> Result<Option<(Vec<HostFile>, Vec<wire
         .await?
         .map_err(|no| Error::new(format!("{no}")))?;
     let mut secrets = host::app_decap(
+        host::AppKey::root(),
         mine.enc.to_vec(),
         vec![DecapItem {
             eph: eph.to_vec(),
