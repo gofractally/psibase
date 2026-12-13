@@ -8,8 +8,10 @@
 #include <psibase/verifier.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
+#include <services/system/AuthDelegate.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
+#include <services/system/Producers.hpp>
 #include <services/system/Spki.hpp>
 #include <services/system/StagedTx.hpp>
 #include <services/system/Transact.hpp>
@@ -1362,4 +1364,82 @@ TEST_CASE("auth-sig: packing the control actions from JSON")
    REQUIRE(f.push(act, f.owner).succeeded());
    CHECK(f.status().active.key == a.pub);
    CHECK(f.status().active.seq == 9);
+}
+
+// Claiming the producer account after boot (gofractally/psibase #2529). The
+// boot leaves the producer's account with no key of its own: auth-delegate,
+// owned by root, which the producers own. The chain here is given that
+// shape (the tester's root is on auth-any and its producer has no key), with
+// a producer whose block key is `block`: the key the node's vault holds.
+TEST_CASE("auth-sig: an account owned by root takes its own keys in one transaction signed by the producer's block key")
+{
+   Fixture       f;
+   auto&         t = f.t;
+   AccountNumber root{"root"};
+   AccountNumber prod{"firstprod"};
+   Key           block;
+   Claim         blockClaim{*verifierFor(block.pub.data),
+                            std::vector<char>(block.pub.data.begin(), block.pub.data.end())};
+
+   // The producer signs blocks with `block`
+   auto proof = AuthSig::sign(block.priv, Producers::candidateKeyDigest(prod, blockClaim));
+   REQUIRE(t.from(prod)
+               .to<Producers>()
+               .regCandidate(std::string{"https://firstprod"}, blockClaim,
+                             std::vector<char>(proof.begin(), proof.end()))
+               .succeeded());
+   REQUIRE(t.from(Producers::service)
+               .to<Producers>()
+               .setProducers(std::vector<Producer>{Producer{.name = prod, .auth = blockClaim}})
+               .succeeded());
+   t.startBlock();
+   t.startBlock();
+   t.startBlock();
+
+   // root is the producers', and the producer's account is root's
+   REQUIRE(t.from(root).to<AuthDelegate>().setOwner(Producers::producerAccountStrong).succeeded());
+   REQUIRE(t.from(root).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   REQUIRE(t.from(prod).to<AuthDelegate>().setOwner(root).succeeded());
+   REQUIRE(t.from(prod).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   REQUIRE(t.from(f.other).to<Accounts>().getAuthOf(prod).returnVal() == AuthDelegate::service);
+
+   Key                     owner, active, stranger;
+   transactor<AuthService> as{prod, AuthService::service};
+   transactor<Accounts>    accounts{prod, Accounts::service};
+   auto claim = [&] {
+      return std::vector<Action>{as.setKeys(owner.spec(3), active.spec(4)),
+                                 accounts.setAuthServ(AuthService::service)};
+   };
+
+   // Nobody but the producers' key claims it
+   CHECK(f.push(claim(), {}).failed(denied));
+   CHECK(f.push(claim(), {&stranger}).failed(denied));
+   CHECK(f.push(claim(), {&owner}).failed(denied));
+   CHECK(t.from(f.other).to<Accounts>().getAuthOf(prod).returnVal() == AuthDelegate::service);
+
+   // One transaction, as the account, signed by the block key
+   REQUIRE(f.push(claim(), {&block}).succeeded());
+
+   // It is an auth-sig account at once, with those keys and nothing pending
+   CHECK(t.from(f.other).to<Accounts>().getAuthOf(prod).returnVal() == AuthService::service);
+   auto s = f.status(prod);
+   CHECK(s.owner.key == owner.pub);
+   CHECK(s.owner.seq == 3);
+   CHECK(s.active.key == active.pub);
+   CHECK(s.active.seq == 4);
+   CHECK(!s.partner);
+   CHECK(s.state == AccountState::normal);
+   CHECK(!s.stateUntil);
+   CHECK(!s.pending);
+   CHECK(s.priorOwners.empty());
+   CHECK(s.recoveryRequests.empty());
+
+   // The new active key signs for it, and nothing else does: not the block
+   // key that claimed it, not a stranger, not nothing.
+   CHECK(f.push(f.nop(prod), active).succeeded());
+   CHECK(f.push(f.nop(prod), block).failed(denied));
+   CHECK(f.push(f.nop(prod), stranger).failed(denied));
+   CHECK(f.unsignedPush(f.nop(prod)).failed(denied));
+   // and it cannot be claimed a second time
+   CHECK(f.push(claim(), {&block}).failed(denied));
 }
