@@ -150,7 +150,7 @@ if(Python_Interpreter_FOUND)
     add_psinode_test(test_tokens_live)
     add_psinode_test(test_timer)
     # The host function `vault` as a node-local service calls it
-    add_psinode_test(test_vault)
+    add_psinode_test(test_vault_ask)
     add_psinode_test(test_usage)
     # Database health (gofractally/psibase#2396): the recorder, a range and
     # the stream of a running node. It waits for real seconds.
