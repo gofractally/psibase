@@ -198,3 +198,25 @@ TEST_CASE("calloc of the default allocator refuses a product that is no size")
    // The refusals left the chain usable.
    expect(ask(1, 2));
 }
+
+// The same allocator knows in bytes where the memory ends. It took the
+// count of pages for that address: the first block of a module then always
+// grew the memory, by one page less than the pages the block ended within,
+// and a module that starts with more than one page was left with pages
+// beyond its heap that nothing used (gofractally/psibase#2526, the note on
+// the constructor). AskRegion starts with more than one page: two of its
+// pages are ballast.
+TEST_CASE("the default allocator does not grow a memory that has the room")
+{
+   DefaultTestChain t;
+   t.addService(AskRegion::service, "AskRegion.wasm");
+   auto answer = t.from(AskRegion::service).to<AskRegion>().heapTop(0);
+   REQUIRE(answer.succeeded());
+   auto pages = static_cast<std::uint32_t>(answer.returnVal() >> 32);
+   auto top   = static_cast<std::uint32_t>(answer.returnVal());
+   INFO("the memory: " << pages << " pages; the heap ends at " << top);
+   CHECK(pages >= 3);
+   CHECK(top <= std::uint64_t{pages} * 65536);
+   // No whole page lies beyond the heap's end.
+   CHECK(std::uint64_t{pages} * 65536 - top < 65536);
+}

@@ -41,7 +41,13 @@ namespace eosio
       dsmalloc()
       {
          next_addr = (size_t)&__heap_base;
-         next_page = CURRENT_MEMORY;
+         // Where the memory ends, in bytes: memory.size counts pages. The
+         // count was taken for the address as it was, so the first block
+         // of a module always grew the memory, by one page less than the
+         // pages the block ended within, and a module that starts with P
+         // pages was left with P - 1 pages that nothing used
+         // (gofractally/psibase#2526, the note on the constructor).
+         next_page = CURRENT_MEMORY * wasm_page_size;
       }
 
       void* operator()(size_t sz, size_t align_amt = 16)
