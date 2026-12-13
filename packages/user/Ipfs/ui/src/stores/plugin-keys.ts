@@ -23,7 +23,7 @@ export type HostMethods = {
     permit_body: { args: { cids: Hex[]; read: number; readers: string[] }; result: Hex };
     host_statement: {
         args: { domain: string; body: Hex };
-        result: { state: string; why: string; period: number; closed: boolean; bytes: N; blocks: number; byte_ms: N; bytes_in: N; bytes_out: N; public_out: N; relay_bytes: N; requests: N; storage_price: N; net_price: N; charge: N; root_sequence: N; grace: N; balance: N | null; unlimited: boolean };
+        result: { state: string; why: string; period: number; closed: boolean; bytes: N; blocks: number; byte_ms: N; bytes_in: N; bytes_out: N; public_out: N; relay_bytes: N; requests: N; storage_price: N; net_price: N; charge: N; root_sequence: N; grace: N; balance: N | null; unlimited: boolean; owed: N; digest: Hex };
     };
 };
 
@@ -68,7 +68,7 @@ export const pluginKeys = (plugin: HostsPlugin): HostKeys => ({
     },
     async statement(domain, body): Promise<Statement> {
         const s = await plugin.call("host_statement", { domain, body: toHex(body) });
-        return { state: s.state, why: s.why, period: s.period, closed: s.closed, bytes: num(s.bytes), blocks: s.blocks, byteMs: String(s.byte_ms), bytesIn: num(s.bytes_in), bytesOut: num(s.bytes_out), publicOut: num(s.public_out), relayBytes: num(s.relay_bytes), requests: num(s.requests), storagePrice: num(s.storage_price), netPrice: num(s.net_price), charge: num(s.charge), grace: num(s.grace), balance: s.balance === null || s.balance === undefined ? null : num(s.balance), unlimited: s.unlimited === true, rootSequence: num(s.root_sequence) };
+        return { state: s.state, why: s.why, period: s.period, closed: s.closed, bytes: num(s.bytes), blocks: s.blocks, byteMs: String(s.byte_ms), bytesIn: num(s.bytes_in), bytesOut: num(s.bytes_out), publicOut: num(s.public_out), relayBytes: num(s.relay_bytes), requests: num(s.requests), storagePrice: num(s.storage_price), netPrice: num(s.net_price), charge: num(s.charge), grace: num(s.grace), balance: s.balance === null || s.balance === undefined ? null : num(s.balance), unlimited: s.unlimited === true, owed: num(s.owed), digest: s.digest.toLowerCase(), rootSequence: num(s.root_sequence) };
     },
     async treeOpen(block) {
         const got = await plugin.call("tree_open", { block: toHex(block) });

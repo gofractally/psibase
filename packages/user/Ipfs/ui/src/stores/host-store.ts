@@ -72,6 +72,10 @@ export type Statement = {
     balance: number | null;
     /** The node's administrator carries this account. */
     unlimited: boolean;
+    /** All the account had used at the host that the host had not drawn for, when the statement was made. */
+    owed: number;
+    /** What the host's key signed (hex): the digest a claim on chain names (`hosts`: `drawn`). */
+    digest: string;
     rootSequence: number;
 };
 
@@ -92,12 +96,14 @@ export type HostStats = {
     requests: number;
     /** The most bytes the host keeps for the account. */
     quota: number;
-    /** What this month costs so far at the host's prices. */
+    /** What this month costs so far, in this app, at the host's prices. */
     charge: string;
-    /** What the account paid this host in advance and has not used. null: this host reads no deposits (not built). */
+    /** All the account has used at the host, in every app and month, that the host has not drawn for. */
+    owed: string;
+    /** The account's deposit with this host on chain, now. null: deposits are not set up on this network. */
     balance: string | null;
     /**
-     * WHAT IS LEFT before the host stops answering reads: `balance + grace - charge` (never below 0; it does not
+     * WHAT IS LEFT before the host stops answering reads: `balance + grace - owed` (never below 0; it does not
      * matter where `unlimited`). The host's `creditLimit`, in its listing, is what it lets any account run up.
      */
     left: string;
@@ -459,7 +465,8 @@ export class HostStore implements Store {
             quota: num(s.quota),
             charge: String(s.charge ?? "0"),
             balance: s.balance === null || s.balance === undefined ? null : String(s.balance),
-            left: String(max0(BigInt(String(s.balance ?? "0")) + BigInt(String(s.grace ?? s.credit_limit ?? "0")) - BigInt(String(s.charge ?? "0")))),
+            owed: String(s.owed ?? "0"),
+            left: String(max0(BigInt(String(s.balance ?? "0")) + BigInt(String(s.grace ?? s.credit_limit ?? "0")) - BigInt(String(s.owed ?? "0")))),
             grace: String(s.grace ?? s.credit_limit ?? "0"),
             unlimited: s.unlimited === true,
             publicOut: num(s.public_out),

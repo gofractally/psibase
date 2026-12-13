@@ -423,6 +423,47 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     }
                 }
 
+                // ---- PAID IN ADVANCE (asked for with WALK_DEPOSIT=<the token's number>): the account's deposit with the
+                // ---- outside host in the token ledger, the host's claim against its signed statement, taking the rest back
+                if (env.WALK_DEPOSIT) {
+                    const token = Number(env.WALK_DEPOSIT);
+                    const own = (who: string) => ({ trustee: who, beneficiary: who, kind: 0, tag: "" });
+                    const deposit = { trustee: "hosts", beneficiary: account, kind: 16, tag: BigInt(0).toString(16).padStart(32, "0") };
+                    deposit.tag = (await helper.ask<{ tag: string }>({ do: "depositTag", host: "hostb" })).tag;
+                    const pay = (sender: string, from: object, to: object, value: number) => ({ sender, service: "tokens", method: "transfer", data: { token_id: token, from, to, amount: { value }, memo: "", data: "", flags: 0, terms: 0 } });
+                    const block = () => new Promise((r) => setTimeout(r, 2500));
+                    expect((await hostB.hostStats()).balance).toBe("0");
+                    // The account accepts the token and is paid some; then ITS OWN transfer to its deposit's address.
+                    push([{ sender: account, service: "tokens", method: "accept", data: { token_id: token } }, { sender: account, service: "tokens", method: "setState", data: { token_id: token, state: 1 } }]);
+                    push([pay("prod", own("prod"), own(account), 100_000)]);
+                    push([pay(account, own(account), deposit, 60_000)]);
+                    await block();
+                    const paid = await hostB.hostStats();
+                    expect(paid.balance).toBe("60000");
+                    expect(BigInt(paid.left)).toBe(60_000n + BigInt(paid.grace) - BigInt(paid.owed));
+                    // THE HOST DRAWS, naming the month and the statement it signed; never more than is there.
+                    const stated = await hostB.statement();
+                    expect(stated).toMatchObject({ balance: 60_000 });
+                    expect(stated.digest).toMatch(/^[0-9a-f]{64}$/);
+                    const claim = (amount: number) => push([{ sender: "hostb", service: "hosts", method: "claim", data: { account, app: "ipfs", period: stated.period, amount, statement: stated.digest.toUpperCase() } }]);
+                    expect(() => claim(60_001)).toThrow();
+                    claim(25_000);
+                    await block();
+                    const drawn = await hostB.hostStats();
+                    expect(drawn.balance).toBe("35000");
+                    say.push(`PAID IN ADVANCE at ${OUTSIDE}: 60000 deposited by the account's own transfer, read by the node from the ledger (left ${paid.left}); the host drew 25000 naming ${stated.period} and the statement's digest (a claim of 60001 refused by the ledger); balance 35000, owed ${paid.owed} -> ${drawn.owed}`);
+                    // TAKING THE REST BACK: notice, the host's wait (set to none here), then the account's own action.
+                    push([{ sender: "hostb", service: "hosts", method: "setNotice", data: { seconds: 0 } }]);
+                    expect(() => push([{ sender: account, service: "hosts", method: "takeBack", data: { host: "hostb" } }])).toThrow();
+                    push([{ sender: account, service: "hosts", method: "giveNotice", data: { host: "hostb" } }]);
+                    await block();
+                    push([{ sender: account, service: "hosts", method: "takeBack", data: { host: "hostb" } }]);
+                    push([{ sender: "hostb", service: "hosts", method: "setNotice", data: { seconds: 7 * 86400 } }]);
+                    await block();
+                    expect((await hostB.hostStats()).balance).toBe("0");
+                    say.push("notice given and, the wait over, the rest (35000) taken back by the account: balance 0");
+                }
+
                 // ---- (asked for with WALK_VIDEO=<a file>: it is left at the outside host, public, and its address written beside it, for a player to try)
                 if (env.WALK_VIDEO) {
                     const video = new Uint8Array(readFileSync(env.WALK_VIDEO));
