@@ -17,15 +17,23 @@ describe("the answer to a sign-in transaction's push", () => {
     });
 
     it("the node's refusal is the sentence of its cause", async () => {
-        await expect(requireInBlock(refused("node", "01", "timeout"))).rejects.toThrow("The transaction took too long to run.");
+        await expect(requireInBlock(refused("node", "01000000", "timeout"))).rejects.toThrow("The transaction took too long to run.");
     });
 
-    it("a 500 that is not the answer says so, and shows no raw body as the reason", async () => {
-        await expect(requireInBlock(new Response("service 'auth-sig' aborted with message: no", { status: 500 }))).rejects.toThrow(/its answer could not be read/);
+    it("a 500 that is not JSON is the node's words for a refusal (a failed serve run), shown as they are", async () => {
+        await expect(requireInBlock(new Response("transaction has expired\n", { status: 500 }))).rejects.toThrow(/^transaction has expired$/);
+        // The same refusal as the node is to send it: the object, `trxId` the empty string.
+        const object = { cause: "service", error: { trxId: "", actionIndex: null, service: null, method: null, bytes: "6e6f" }, text: "no" };
+        await expect(requireInBlock(new Response(JSON.stringify(object), { status: 500 }))).rejects.toThrow(/^no$/);
+    });
+
+    it("a 500 with no body, or with JSON that is not the answer, says its answer could not be read", async () => {
+        await expect(requireInBlock(new Response("", { status: 500 }))).rejects.toThrow(/its answer could not be read/);
+        await expect(requireInBlock(new Response("{}", { status: 500 }))).rejects.toThrow(/its answer could not be read/);
     });
 
     it("a failed trial (status 200) carries the same object as `refusal`, read by the same reader", async () => {
-        const refusal = { cause: "node", error: { trxId: ID, actionIndex: 0, service: "auth-sig", method: "setKey", bytes: "01" }, text: "timeout" };
+        const refusal = { cause: "node", error: { trxId: ID, actionIndex: 0, service: "auth-sig", method: "setKey", bytes: "01000000" }, text: "timeout" };
         const reply = { level: "none", outcome: "trial_failed", id: ID, error: "timeout", refusal };
         await expect(requireInBlock(new Response(JSON.stringify(reply), { status: 200 }))).rejects.toThrow("The transaction took too long to run.");
         // RTransact's own refusal: the id and the bytes, no action.

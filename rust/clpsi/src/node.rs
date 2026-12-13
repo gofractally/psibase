@@ -94,7 +94,7 @@ pub struct PushReply {
     /// status 500 has as its body (refusal.rs; doc/consensus/host-api.md,
     /// section 16). Absent otherwise. The LAST member.
     #[serde(default)]
-    pub refusal: Option<crate::refusal::Wire>,
+    pub refusal: Option<psibase::PushRefusal>,
 }
 
 /// The level this client pushes at: answered when a block containing the
@@ -628,9 +628,11 @@ impl Node {
             if let Some(words) = ended_by_the_node(text.as_bytes()) {
                 bail!("{words} ({status})");
             }
-            // A REFUSAL OF THE TRANSACTION is status 500 and one JSON
-            // form (refusal.rs). A 500 that is not that form says nothing
-            // that can be relied on: it is an error, with what was wrong.
+            // A REFUSAL OF THE TRANSACTION is status 500: one JSON form,
+            // or the node's words for a refusal inside the push request
+            // itself (refusal.rs reads both). A 500 with no body, or with
+            // JSON of another form, says nothing that can be relied on: it
+            // is an error, with what was wrong.
             if status.as_u16() == 500 {
                 return match crate::refusal::PushRefusal::read(&text) {
                     Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
@@ -1137,13 +1139,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_500_that_is_not_the_nodes_answer_for_a_refusal_is_an_error_saying_so() {
-        let (node, _) = node_answering("500 Internal Server Error", "service 'transact' aborted with message: transaction has expired").await;
-        let error = match node.push(vec![1, 2, 3], None).await {
-            Err(error) => format!("{error:#}"),
-            Ok(_) => panic!("what cannot be read is not a refusal that can be relied on"),
-        };
-        assert!(error.contains("its answer could not be read"), "{error}");
+    async fn a_500_that_is_not_json_is_a_refusal_in_the_nodes_words() {
+        let (node, _) = node_answering("500 Internal Server Error", "transaction has expired").await;
+        match node.push(vec![1, 2, 3], None).await.unwrap() {
+            PushAnswer::Refused(refusal) => {
+                assert_eq!((refusal.words().as_str(), refusal.step(), refusal.trx_id.len()), ("transaction has expired", None, 0));
+            }
+            _ => panic!("a 500 with the node's words is a refusal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_500_that_is_json_of_another_form_or_empty_is_an_error_saying_so() {
+        for body in ["{}", ""] {
+            let (node, _) = node_answering("500 Internal Server Error", body).await;
+            let error = match node.push(vec![1, 2, 3], None).await {
+                Err(error) => format!("{error:#}"),
+                Ok(_) => panic!("what cannot be read is not a refusal that can be relied on"),
+            };
+            assert!(error.contains("its answer could not be read"), "{error}");
+        }
     }
 
     #[tokio::test]

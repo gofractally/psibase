@@ -201,7 +201,8 @@ fn finish() -> Result<(), Failure> {
             // REFUSED WITH NOTHING KEPT is the node's status 500, which
             // the host hands over as an error with the code `REFUSED_PUSH`
             // and the node's answer as its message: who refused, which
-            // action, the bytes, the words (refusal.rs).
+            // action, the bytes, the words; or, of a refusal inside the
+            // push request itself, the words alone (refusal.rs).
             Err(e) if e.code == refusal::REFUSED_PUSH => {
                 return Err(refused(refusal::Refusal::read(&e.message).map_err(unread)?));
             }

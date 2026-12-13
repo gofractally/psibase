@@ -132,11 +132,13 @@ trial ended).
 
 ### The refusal object: proposed, not yet seen by the owner
 
-The definition is `doc/consensus/host-api.md`, section 16; this section says
-where it appears on this wire and gives the four answers. It is written by
-RTransact in ONE place and read by one reader in each client (common-lib
-`push-refusal.ts`, the `transact` plugin's `refusal.rs`, clpsi's
-`refusal.rs`), so that changing it is cheap.
+The definition is `doc/consensus/host-api.md`, section 16: the members,
+the type (one for JSON and for the packed reply; it is stated there and
+not here), and what each member holds. This section says where the object
+appears on this wire and gives the answers. It is written by RTransact in
+ONE place (`makePushRefusal`) and read by one reader in each client
+(common-lib `push-refusal.ts`, the `transact` plugin's `refusal.rs`,
+clpsi's `refusal.rs`), so that changing it is cheap.
 
 ```
 { "cause": "service" | "node",
@@ -144,72 +146,91 @@ RTransact in ONE place and read by one reader in each client (common-lib
   "text":  string }
 ```
 
+What a reader has to know of it (section 16 is the authority):
+
 * `cause`: `"service"` when the trace's `cause` is 0 (a service's own
   abort), `"node"` otherwise.
-* `error.bytes`: for a service, the top-level service's abort bytes as
-  they are; for the node, ONE byte, the node's cause code (`causes` in
-  `doc/consensus/host-api.json`).
+* `error.bytes`: for a service, the hex of its words; for the node, FOUR
+  bytes: the node's cause code (`causes` in `doc/consensus/host-api.json`)
+  as a u32, low byte first (`"0a000000"` is 10).
 * `actionIndex`, `service`, `method`: the top-level action that failed,
-  Transact's statement of what it called. All three are ABSENT (not null)
-  when the failure is outside an action.
-* `text`: for a service, the bytes as UTF-8. Plain text is the bare words
-  on this branch: the SDKs hand `abortMessage` the text itself
-  (`rust/psibase/src/native.rs:50`, `abort_message`; C++
-  `libraries/psibase/service/src/arguments.cpp:37`), with no variant index
-  before it, and the node adds nothing (no "service 'x' aborted with
-  message: "). For the node, its text where a trace is kept, otherwise the
-  cause's name.
-* Hex is lower-case; readers take either case. Readers take an absent
-  member and a null one alike.
+  Transact's statement of what it called. `method` is the lower-case text
+  of the method's number (`"newaccount"`). All three have no value when
+  the failure is outside an action, and also when the node kept no calls,
+  when a signature check failed, and for a held push refused by the first
+  check.
+* A member with no value is written `null` by RTransact; a reader takes
+  `null` and an absent member alike.
+* `text`: for a service, its words, bare: no variant index before them,
+  and the node adds nothing (no "service 'x' aborted with message: ").
+  For the node, its text where a trace is kept, otherwise the cause's name.
+* Hex is lower-case.
 
-It appears in two places, and is the same object in both:
+It appears in three places, and is the same object in each:
 
 1. **Refused, nothing kept** (status 500, `Content-Type:
-   application/json`): the object is the whole body.
+   application/json`): the object is the whole body. RTransact's own
+   refusal, with no trace: the used-sequence refusal is the case.
 2. **A failed trial** (status 200, `outcome: "trial_failed"`): the
    `PushReply` as it is today, `error` still the words, plus one trailing
-   optional member `refusal` holding the object. `refusal` is absent when
+   optional member `refusal` holding the object. `refusal` is `null` when
    the trial passed. A client tells "the node kept nothing of it" from "it
    was tried and failed" by the status, and reads who refused and where
    with the same reader.
+3. **Transact's own refusal inside the push request** (an expiry, an
+   authorization, a sender that does not exist): RTransact's `serve` run
+   fails, RTransact writes no body, and the node answers, status 500.
+   **Before: the words as text, not JSON. Now (section 16; built in the
+   Rust node, psinode-http `serve_refusal`): the object without the id**,
+   that is with `trxId` the empty string, since the node knows no
+   transaction, cause and bytes as above, no action. A node or tester
+   that does not build it still answers the words, so a reader takes a 500
+   whose body is not JSON as that refusal: cause `service`, no id, no
+   action, the body's words as `text`. (The same abort for a HELD push
+   arrives as a trace and is a failed trial, 2, with the id and no
+   action.)
 
-The four answers:
+The answers:
 
 ```
 (1) a service's abort in the second top-level action
-{"cause":"service","error":{"trxId":"<64 hex>","actionIndex":1,"service":"tokens","method":"transfer","bytes":"696e73756666696369656e742062616c616e6365"},"text":"insufficient balance"}
+{"cause":"service","error":{"trxId":"<64 hex>","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}
 
-(2) a node cause (the three action members absent when it is outside an action)
-{"cause":"node","error":{"trxId":"<64 hex>","actionIndex":0,"service":"trade","method":"take","bytes":"01"},"text":"<the node's text, or the cause's name>"}
+(2) a node cause (cause 10: an action for an account with no service)
+{"cause":"node","error":{"trxId":"<64 hex>","actionIndex":1,"service":"alice","method":"nop","bytes":"0a000000"},"text":"unknown service account: alice"}
 
-(3) RTransact's own refusal, with no trace (status 500)
-{"cause":"service","error":{"trxId":"<64 hex>","bytes":"<hex of the words>"},"text":"transaction sequence 5 is not above the last of alice, 9: ..."}
+(3) RTransact's own refusal, with no trace (status 500): a used sequence
+{"cause":"service","error":{"trxId":"<64 hex>","actionIndex":null,"service":null,"method":null,"bytes":"<hex of the words>"},"text":"transaction sequence 49 is not above the last of alice, 59: this or a later transaction of the account was applied"}
 
 (4) a failed trial (status 200)
-{"level":"speculative","outcome":"trial_failed","id":"<64 hex>","head":{...},"trace":{...},"error":"insufficient balance","refusal":{ ...the object of (1), (2) or (3)... }}
+{"level":"speculative","outcome":"trial_failed","id":"<64 hex>","head":{...},"block":null,"trace":{...},"error":"account already exists","refusal":{ ...the object of (1) or (2)... }}
+
+(5) a duplicate: a failed trial (status 200) with the id and no action; no head and no trace where no trial was made
+{"level":"speculative","outcome":"trial_failed","id":"<64 hex>","head":null,"block":null,"trace":null,"error":"duplicate transaction","refusal":{"cause":"service","error":{"trxId":"<64 hex>","actionIndex":null,"service":null,"method":null,"bytes":"6475706c6963617465207472616e73616374696f6e"},"text":"duplicate transaction"}}
+
+(6) Transact's own refusal inside the push request (status 500)
+words:     transaction has expired                      (as text, not JSON: where the object is not built)
+object:    {"cause":"service","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"<hex of the words>"},"text":"transaction has expired"}
 ```
 
 What this touches in the rest of this document, and what is not settled:
 
 * "Refusals before the transaction is accepted are ... words" (Reply,
-  above) no longer holds for a status 500 that refuses the transaction: its
-  body is JSON. The other statuses (4xx, 503, the 409 of a push that was
-  not tried) are as they were.
-* A **duplicate** is a failed trial here (`trial_failed`, status 200: "Which
+  above) no longer holds for RTransact's own status 500: its body is JSON.
+  It still holds for (6) where the object is not built, and for the other
+  statuses (4xx, 503, the 409 of a push that was not tried).
+* A **duplicate** is a failed trial (`trial_failed`, status 200: "Which
   node has the record", below), so its refusal is the `refusal` member of
-  the reply, with the id and no action; the refusal for a used **sequence**
-  is the status 500 of (3). No level's promise changes: the levels speak of
+  the reply, (5). The status 500 with no trace is the refusal for a used
+  **sequence**, (3). No level's promise changes: the levels speak of
   `outcome` and `level`, and `refusal` only says more about a failure that
   was already answered.
 * `failed` (applied in a block and failed there) and `expired` carry no
-  `refusal` under this proposal: the trace of the block, where there is
-  one, has the number (`trace.cause`). Whether `failed` should carry one is
-  open.
-* The packed form of `refusal` is not stated by section 16. clpsi reads it
-  as the object member for member in the JSON's order, texts as strings
-  and both hex members as hex strings (`rust/clpsi/src/refusal.rs`,
-  `Wire`). If RTransact packs it otherwise that struct is the one place to
-  change.
+  `refusal`: the trace of the block, where there is one, has the number
+  (`trace.cause`).
+* The packed form of `refusal` is the type of section 16 (Rust:
+  `PushRefusal` in `rust/psibase/src/rpc.rs`, which clpsi reads it as;
+  C++: `PushRefusal.hpp` beside this service).
 * `refusal` is the LAST member of `PushReply`: after `error`, and after
   `events` where that member is built.
 
