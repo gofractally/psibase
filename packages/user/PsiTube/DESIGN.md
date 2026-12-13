@@ -361,16 +361,14 @@ RESPONSES TO ITS PAGE". It is not a server and not a general interception:
    means the same bytes for every page, every viewer and every peer.
 3. BYTES ONLY. The answer is `200` (or `206` for a `Range` of the same
    checked block) with exactly these headers and no other: `Content-Type:
-   application/octet-stream`, `Content-Length`, `Content-Range` (206),
-   and, where it is ever a real response (a service worker, way b), the
-   data-only set the read door and `/proxy/` data carry:
-   `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox;
-   default-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`,
-   `Cache-Control: no-store`. Never a content type that a browser runs or
+   application/octet-stream`, `Content-Length`, `Content-Range` (206).
+   (It is never a response of a server, so the data-only set the read
+   door carries, `nosniff` and `sandbox; default-src 'none'`, has nothing
+   to act on here: the object exists only in the page's memory.) Never a
+   content type that a browser runs or
    renders, never a redirect, never a cookie, never a header from the
    plugin or the host passed through.
-4. ONLY TO CODE THAT ASKED BY `fetch`, AND ONLY AS DATA. As built (way a,
-   below) the answer is a `Response` object handed to the caller of
+4. ONLY TO CODE THAT ASKED BY `fetch`, AND ONLY AS DATA. The answer is a `Response` object handed to the caller of
    `fetch` in the same page: it is never a navigation, never a frame's
    document, never a script or style source, never in the HTTP cache. The
    bytes go to Media Source, which decodes and does not execute.
@@ -380,14 +378,27 @@ RESPONSES TO ITS PAGE". It is not a server and not a general interception:
    it to fetch any block of the account.
 6. SIZE: one block, at most 1,040,000 bytes; larger is refused.
 
-How the library's `fetch` is caught, two ways, for the platform's builder
-to weigh: (a) the page wraps `window.fetch` for that one prefix (what the
-proof does; no new platform piece; nothing outside the page can observe or
-reach it); (b) a service worker of the PsiTube origin that asks the open
-page. (a) is my lean: (b) creates a real same-origin URL space that a
-navigation or a `<script src>` could name, which is exactly what points 3
-and 4 then have to defend. Longer term: propose to the library an option
-for its HTTP function, and drop the wrapper.
+HOW THE LIBRARY'S `fetch` IS CAUGHT (RULED 2026-12-13 with the platform's
+builder): the page wraps its own `window.fetch` for that one prefix and
+hands the caller a `Response` built from bytes its own plugin returned.
+No platform change and no door at the supervisor. A SERVICE WORKER IS NOT
+BUILT AND NOT PROPOSED: it would make a real same-origin address space
+that a navigation or a `<script src>` could name. Longer term: propose to
+the library an option for its HTTP function, and drop the wrapper.
+
+The six bounds are PsiTube's own discipline. Three are kept as TESTS of
+the real page when it exists (the proof shows 2 for both sources; 4 and 5
+are NOT YET TESTED, there being no plugin yet):
+- 2: the content id is checked in the page-side function as well as in
+  the plugin; a peer's bytes and the host's bytes pass the SAME check
+  (`isBlock`).
+- 4: the answer is a `Response` to the caller of `fetch` and nothing else.
+- 5: the plugin answers only ids the checked manifest names.
+
+A SEGMENT A PEER BEGAN AND THE HOST FINISHES (RULED): the page fetches the
+WHOLE block from the host and answers the part the library asked for, so
+that every byte from the host is checked. No `Range` is passed through to
+the host. The viewer pays for the whole block in that case.
 
 THIS IS WHY NO READER TICKET IS NEEDED, at any read level. The ticket
 exists for a `src` that cannot carry a session. Here no `src` reaches a
@@ -446,8 +457,20 @@ WHAT THE PERSON IS SHOWN. At the switch, once, before it turns on:
 > network address while you share; the network's tracker sees which video
 > you watch. Sharing uses your own connection's upload. You can turn this
 > off at any time.
+>
+> Other viewers see your network address and what you are watching.
+> You still pay the host for the parts no other viewer has.
+> (Example of what you will see under a video: "14 of 30 parts came from
+> other viewers".)
 
-And under the player, always, one line of the real numbers for this play:
+Sharing is NOT OFFERED where the browser has no `RTCPeerConnection` (for
+instance where a frame's policy forbids it): the switch reads "This
+browser cannot share video with other viewers here" and stays off. Off
+loads no library, so nothing is lost. Safari inside a cross-origin frame
+is UNVERIFIED until a real device.
+
+And under the player, always, the real numbers for this play, first as
+parts ("14 of 30 parts came from other viewers"), then as bytes:
 "From the host: 12.4 MB (you pay) · From viewers: 30.1 MB (free) · Sent to
 viewers: 8.0 MB". For a public video the first part reads "(the channel
 pays)". With sharing off it reads "From the host: 42.5 MB (you pay) ·
@@ -615,6 +638,15 @@ of P per GB, and `f` the share of bytes that came from peers:
 
 A video nobody else is watching has f = 0 whatever the setting.
 
+THREE THINGS TO SAY PLAINLY (the platform's builder asked for them here):
+WITH SHARING ON THE VIEWER STILL PAYS THE HOST for every segment no peer
+had (or gave in time), and for the manifest and the init block. WHAT THE
+UPLOADER'S VIEWERS GIVE EACH OTHER COSTS THE UPLOADER NOTHING, at any read
+level. And the player shows the person the count that is the reason to
+opt in, in segments and not only in megabytes: "14 of 30 parts came from
+other viewers". The same kind of line, as an example, is on the opt-in
+screen (3.4).
+
 WHAT SHARING COSTS THE PERSON WHO SHARES: their own connection's upload,
 which the host does not bill and the page shows ("Sent to viewers"). On a
 metered connection that is real money to somebody else; the sentence at
@@ -766,21 +798,18 @@ HOST (x-files):
 
 SUPERVISOR / PLATFORM:
 
-- P1. PsiTube's site policy: `connect-src 'self'` plus the tracker's one
-  name (`wss://x-swarm.{{root}}`); no host, no outside name. (The second
-  guard on the library's defaults: a websocket to any other name is
-  refused by the browser.)
-- P2. The block door of 3.2: bytes of one checked block from the plugin
-  to the page per call (the Files page proposal's `get_part` is the same
-  crossing). To weigh: way (a) or (b), and the six bounds. Wanted soon
-  after: a part handed over by reference, not copied.
-- P3. The tracker: a node-local service on the network's nodes (4.1),
-  websockets as XIntro has them, the host key read from the chain, the
-  subjective charge to the pass's account.
-- P4. WebRTC in a framed app page: confirm the dock's frame policy does
-  not forbid `RTCPeerConnection` (no `Permissions-Policy` is needed for
-  data channels in Chromium; UNVERIFIED in Safari inside a cross-origin
-  frame).
+- P1. RULED: PsiTube's own `_csp`: `connect-src 'self'` plus
+  `wss://x-swarm.{{root}}`; no host, no outside name. (The second guard
+  on the library's defaults.)
+- P2. RULED: 3.2 as written, the wrapper in the page only; no platform
+  change. A part handed over by reference across page, supervisor and
+  plugin is the platform builder's, queued and unmeasured; nothing here
+  waits on it.
+- P3. RULED: the tracker is a node-local package like XIntro and OURS to
+  build. "The host key read from the chain" is the Hosts registry.
+- P4. RULED: the frame's sandbox and allow attributes are the dock's.
+  The page detects `RTCPeerConnection` and does not offer sharing without
+  it (3.4). Safari in a cross-origin frame: UNVERIFIED.
 
 HOME / DOCK:
 
