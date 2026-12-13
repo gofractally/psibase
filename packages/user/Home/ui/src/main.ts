@@ -2561,7 +2561,7 @@ const dropHost = () => {
 
 const answerHost = (yes: boolean) => {
     const want = hostWanted;
-    const step = questionStep(want, { press: true, who, now: Date.now(), holdMs: ASK_HOLD_MS });
+    const step = questionStep(want, { press: true, who: who ?? undefined, now: Date.now(), holdMs: ASK_HOLD_MS });
     if (step === "go") return dropHost();
     if (!want || step !== "answer") return;
     hostWanted = undefined;
