@@ -347,28 +347,44 @@ pub fn create_config_file(database: &Path, template: &Path) {
 /// node's keys from here on, holding a claim while the vault is unlocked
 /// and none while it is locked or not made.
 ///
-/// What a node asked to listen with plain HTTP is told.
+/// What a node asked to serve over plain HTTP on a port is told.
 pub const PLAIN_HTTP_REFUSED: &str = "nothing is served over plain HTTP on a port";
 
 /// The owner, 2026-12-13: "we shouldn't serve anything over plain http",
-/// "even localhost should refuse http", and "a proxy on unix sockets
-/// where the proxy serves https is acceptable". So a TCP listener is
-/// HTTPS, on loopback too (any page in a browser of this machine reaches a
-/// loopback port); what is not HTTPS is a UNIX socket, which is no port:
-/// the tests, the tools of this machine, a proxy that serves HTTPS.
-fn refuse_plain_http(options: &Options) -> Result<(), String> {
+/// "even localhost should refuse http", "a proxy on unix sockets where
+/// the proxy serves https is acceptable", and of a port that only
+/// redirects to https: "redirect is ok". So a TCP listener is HTTPS, on
+/// loopback too (any page in a browser of this machine reaches a loopback
+/// port). A plain HTTP one answers every request with a redirect to the
+/// node's HTTPS listener and serves nothing; with no HTTPS listener to
+/// redirect to it is refused. What is not HTTPS and is served is a UNIX
+/// socket, which is no port: the tests, the tools of this machine, a
+/// proxy that serves HTTPS.
+fn plain_http_only_redirects(options: &Options) -> Result<(), String> {
     use psinode_options::listen::{Address, ListenSpec};
+    let https = options.listen.iter().find_map(|spec| match spec {
+        ListenSpec::Https(_, port) => Some(*port),
+        _ => None,
+    });
     for spec in &options.listen {
         if let ListenSpec::Http(address, port) = spec {
             let text = match address {
                 Address::V4(a) => std::net::Ipv4Addr::from(*a).to_string(),
                 Address::V6(a, _) => format!("[{}]", std::net::Ipv6Addr::from(*a)),
             };
-            return Err(format!(
-                "listen = {text}:{port}: {PLAIN_HTTP_REFUSED}. Listen with https (https://{text}:{port}, with tls-cert and tls-key), or on a UNIX socket"
-            ));
+            if https.is_none() {
+                return Err(format!(
+                    "listen = {text}:{port}: {PLAIN_HTTP_REFUSED}. Listen with https (https://{text}:{port}, with tls-cert and tls-key), or on a UNIX socket; beside an https listener such a port redirects to it"
+                ));
+            }
+            log::info!(target: "psinode", "listen = {text}:{port}: plain HTTP, every request is redirected to https");
         }
     }
+    // From here every thread redirects what comes over plain HTTP on TCP.
+    psinode_http::handle_request::PLAIN_HTTP_REDIRECTS_TO.store(
+        u32::from(https.unwrap_or(443)) + 1,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Ok(())
 }
 
@@ -1299,7 +1315,7 @@ fn run_with(
         .map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
     attach_vault(options, &system_context)?;
-    refuse_plain_http(options)?;
+    plain_http_only_redirects(options)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
     // the delta set of each checkpoint. Nothing of the node waits for it.
