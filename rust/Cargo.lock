@@ -3948,6 +3948,7 @@ dependencies = [
  "k256",
  "p256",
  "pbkdf2",
+ "psibase_app_keys",
  "psio",
  "serde",
  "serde_json",
