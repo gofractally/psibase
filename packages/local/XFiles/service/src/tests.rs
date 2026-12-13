@@ -14,16 +14,6 @@ const CAROL: AccountNumber = account!("carol");
 const DOMAIN: &str = "psibase.io";
 const APP: &str = "ipfs";
 /// The host's key, as its operator holds it (never in a row of the node).
-/// WHY MOST OF THESE TESTS ARE IGNORED TODAY, in the words each of them shows: the host's key is the node's
-/// vault's and of nothing else, and psitest has no vault (it answers "the node has no vault yet"). Until it
-/// answers the vault call from a fixed test master (`rust/node/psinode/VAULT.md`, section 9), no test here can
-/// open a session. NOT TO BE LANDED IN THIS STATE: these are the chain tests of sessions, roots, levels and
-/// statements, and they run again the day psitest has its vault.
-macro_rules! waits_for_the_vault {
-    () => {
-        "waits for psitest's vault (VAULT.md section 9): the host's key is the node vault's alone, and psitest has no vault yet"
-    };
-}
 
 struct Vault {
     chain_id: [u8; 32],
@@ -286,6 +276,9 @@ fn config_of(chain: &Chain) -> serde_json::Value {
 /// (`GET /config`) and from nowhere else. Returns the people's vault and the host's key.
 fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
     let vault = set_up(chain);
+    // (An administrator signs in: the node's vault is made and open. The key in it is this vault's own, new
+    // with every chain.)
+    chain.unlock_vault();
     let config = config_of(chain);
     assert_eq!(
         (
@@ -307,14 +300,16 @@ fn host(chain: &mut Chain) -> (Vault, Vec<u8>) {
     (vault, key)
 }
 
-/// ON A NODE WITH NO VAULT (what psitest is today, and what every node is before its first administrator
-/// signs in) the host refuses in words whatever needs a key and answers the rest. A host that crashed, signed
-/// with a key of its own making, or said it was unlocked would fail here.
+/// THE THREE STATES OF THE NODE'S VAULT, at the host's doors. NO VAULT (every node before its first
+/// administrator signs in) and LOCKED (every node after a start): whatever needs a key is refused in words,
+/// 503 `locked`, and the rest is answered. UNLOCKED: the host's key is the vault's, the same after a lock and
+/// an unlock, and it signs. A host that crashed, signed with a key of its own making, showed a key or said
+/// "unlocked" while it could not sign, or called a key published that is not the one on chain, fails here.
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-fn a_node_with_no_vault_refuses_in_words_what_needs_a_key(
+fn the_host_signs_with_the_nodes_vault_and_refuses_in_words_without_it(
     mut chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
-    set_up(&mut chain);
+    let people = set_up(&mut chain);
     // The node's owner is told, in the vault's own words; there is no key and nothing is published.
     let config = config_of(&chain);
     assert_eq!(
@@ -416,14 +411,98 @@ fn a_node_with_no_vault_refuses_in_words_what_needs_a_key(
         );
     }
     assert_eq!(config_of(&chain)["locked"].as_bool(), Some(true));
-    Ok(())
-}
 
-/// An administrator types the relay's secret into the node's vault (`set-secret`, `x-files.relay`). NOT
-/// POSSIBLE IN PSITEST YET: it needs the test vault and a tester call that sets a typed secret. No door of this
-/// service takes a secret, so there is nothing here to call in its place.
-fn relay_secret_typed_in(_chain: &Chain, _secret: &str) {
-    unimplemented!(waits_for_the_vault!())
+    // ---- AN ADMINISTRATOR SIGNS IN: the vault is made and open. The host has a key, made by the vault.
+    chain.unlock_vault();
+    let config = config_of(&chain);
+    assert_eq!(
+        (
+            config["locked"].as_bool(),
+            config["vault"].as_str(),
+            config["epoch"].as_u64(),
+            config["next_key"].is_null(),
+            config["published"].as_bool()
+        ),
+        (Some(false), Some("unlocked"), Some(0), true, Some(false)),
+        "open, the first key, no rotation prepared, and nothing on chain yet: {config}"
+    );
+    let key = wire::from_hex(config["key"].as_str().unwrap()).unwrap();
+    assert_eq!(key.len(), 33);
+    let who: wire::WhoAmI =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert_eq!(
+        who.key, key,
+        "the key it says it is is the key of its vault"
+    );
+    // IT SIGNS WITH THAT KEY (`challenge` checks the answer under the key given).
+    challenge(&chain, &key, 3);
+    // PUBLISHED is the chain's key being that key, and nothing less: another host's key on chain is not it.
+    let other = wire::played::host_public(&[9u8; 32]).unwrap().to_vec();
+    for (on_chain, published) in [(&other, false), (&key, true)] {
+        hosts::Wrapper::push_from(&chain, HOSTA)
+            .setKey(on_chain.clone())
+            .get()
+            .unwrap();
+        chain.start_block();
+        assert_eq!(config_of(&chain)["published"].as_bool(), Some(published));
+    }
+    let alice = open(&chain, &people, &key, ALICE, 4);
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &alice).status, 200);
+
+    // ---- LOCKED (as after every start of the node): no key is shown, nothing is signed, in the vault's words.
+    chain.lock_vault();
+    let config = config_of(&chain);
+    assert_eq!(
+        (
+            config["key"].as_str(),
+            config["locked"].as_bool(),
+            config["vault"].as_str(),
+            config["published"].as_bool()
+        ),
+        (
+            Some(""),
+            Some(true),
+            Some("the node's vault is locked"),
+            Some(false)
+        ),
+        "{config}"
+    );
+    let who: wire::WhoAmI =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert_eq!((who.account.as_str(), who.key.len()), ("hosta", 0));
+    let locked = ask(
+        &chain,
+        AT,
+        "POST",
+        "/challenge",
+        psio::to_pssz(&wire::Challenge {
+            nonce: vec![5; 32],
+            domain: DOMAIN.into(),
+        }),
+        &[],
+    );
+    assert_eq!(
+        (locked.status, header(&locked, "X-Files-State").as_deref()),
+        (503, Some(wire::state::LOCKED)),
+        "{}",
+        says(&locked)
+    );
+    // WHAT NEEDS NO KEY GOES ON: a session opened before is still a session, and its account is answered.
+    assert_eq!(ask(&chain, AT, "GET", "/stats", vec![], &alice).status, 200);
+
+    // ---- UNLOCKED AGAIN: the same vault, so the same key, still the one on chain; and it signs.
+    chain.unlock_vault();
+    let config = config_of(&chain);
+    assert_eq!(
+        (
+            config["key"].as_str().and_then(wire::from_hex),
+            config["locked"].as_bool(),
+            config["published"].as_bool()
+        ),
+        (Some(key.clone()), Some(false), Some(true))
+    );
+    challenge(&chain, &key, 6);
+    Ok(())
 }
 
 fn challenge(chain: &Chain, key: &[u8], nonce: u8) -> wire::ChallengeAnswer {
@@ -502,7 +581,6 @@ fn cid(bytes: &[u8]) -> String {
 }
 
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn who_this_node_is(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (_vault, key) = host(&mut chain);
     let who: wire::WhoAmI =
@@ -639,7 +717,6 @@ fn who_this_node_is(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
 }
 
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn sessions(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (vault, key) = host(&mut chain);
     for door in [
@@ -919,7 +996,6 @@ fn sessions(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
 }
 
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (vault, key) = host(&mut chain);
     let alice = open(&chain, &vault, &key, ALICE, 1);
@@ -1769,7 +1845,6 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// so of its new blocks IN THE ROOT ORDER THAT ADOPTS THEM. Then the owner's example works: another account
 /// pins the file, or the folder, by its ids, and no bytes are sent.
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn a_shared_file_is_copied_whole_by_its_ids(
     mut chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
@@ -2121,7 +2196,6 @@ fn a_shared_file_is_copied_whole_by_its_ids(
 /// name given in files db.. So if the user asks you to pin a CID you already have that should count as an
 /// upload"; and of its bound: "That is correct, you can only pin that which you have auth to read".
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn a_copy_is_a_pin_of_what_the_account_may_read(
     mut chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
@@ -2704,7 +2778,6 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
 /// the block's time the account's pin is gone and its charge ends AT THAT TIME, not when the host got round
 /// to it. On a host set up for tests (a window of seconds; a real one is refused under an hour).
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn the_window_frees_what_was_never_adopted(
     mut chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
@@ -2933,7 +3006,6 @@ fn the_window_frees_what_was_never_adopted(
 /// in its own ("this host is catching up with the network"), not as a
 /// failure of the person's.
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn a_node_behind_the_network_says_so(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     chain.install_local(&["XFiles"]);
     chain.new_account(HOSTA).unwrap();
@@ -2993,7 +3065,6 @@ fn a_node_behind_the_network_says_so(mut chain: psibase::Chain) -> Result<(), ps
 /// anyone may read, in parts; who is counted for a read; the month's
 /// allowance; the signed statement; the relay's credentials and its bytes.
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
-#[ignore = waits_for_the_vault!()]
 fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (vault, key) = host(&mut chain);
     let alice = open(&chain, &vault, &key, ALICE, 1);
@@ -4014,7 +4085,6 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         .status,
         400
     );
-    const SECRET: &str = "the relay's and this node's own secret";
     let set = ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","relay":["stun:turn.psibase.io:3478","turn:turn.psibase.io:3478?transport=udp","turns:turn.psibase.io:5349?transport=tcp"]}"#.to_vec(), &[]);
     assert_eq!(set.status, 200, "{}", says(&set));
     assert!(says(&set).contains("turns:turn.psibase.io:5349"));
@@ -4024,11 +4094,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         (none.status, header(&none, "X-Files-State").as_deref()),
         (503, Some(wire::state::LOCKED))
     );
-    relay_secret_typed_in(&chain, SECRET);
-    assert!(
-        !says(&ask(&chain, "x-files.\0", "GET", "/config", vec![], &[])).contains(SECRET),
-        "no door answers the secret"
-    );
+    // (THE CREDENTIAL ITSELF, made with that secret, is `the_relay_credential_is_made_with_the_vaults_secret`.)
     let who: wire::WhoAmI =
         psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
     assert!(who.features.iter().any(|f| f == "ice"));
@@ -4037,45 +4103,13 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         401,
         "only for an account with a session"
     );
-    let ice: wire::Ice =
-        psio::from_pssz(&ask(&chain, AT, "GET", "/ice", vec![], &alice).body).unwrap();
-    assert_eq!(ice.urls.len(), 3);
-    let now = now_ms(&chain);
-    assert!(
-        ice.expires_ms > now + 50 * 60 * 1000 && ice.expires_ms <= now + 70 * 60 * 1000,
-        "about an hour"
-    );
-    assert_eq!(
-        ice.username,
-        wire::ice_username(ice.expires_ms, "alice", APP)
-    );
-    // What the relay computes from the name and the secret it shares.
-    assert_eq!(
-        ice.credential,
-        wire::ice_credential(SECRET.as_bytes(), &ice.username)
-    );
-    assert_eq!(ice.refresh_ms, wire::ICE_REFRESH_MS);
-    // Not without end.
-    let mut last = 200;
-    for _ in 0..wire::ICE_PER_HOUR {
-        last = ask(&chain, AT, "GET", "/ice", vec![], &alice).status;
-    }
-    assert_eq!(last, 429);
-    let often = ask(&chain, AT, "GET", "/ice", vec![], &alice);
-    assert_eq!(
-        header(&often, "X-Files-State").as_deref(),
-        Some(wire::state::TOO_OFTEN)
-    );
-    assert_eq!(
-        ask(&chain, AT, "GET", "/ice", vec![], &bob).status,
-        200,
-        "each account by itself"
-    );
+    // (A relay user name as the host would have given alice: what the relay reports its sessions under.)
+    let relay_user = wire::ice_username(now_ms(&chain) + wire::ICE_MS, "alice", APP);
 
     // ---- WHAT THE RELAY CARRIED, reported by the node's owner, counted once
     let report = format!(
         r#"{{"entries":[{{"id":"session-1","username":"{0}","bytes":5000}},{{"id":"session-1","username":"{0}","bytes":5000}},{{"id":"session-2","username":"somebody else's user","bytes":9}}]}}"#,
-        ice.username
+        relay_user
     );
     let outsider = chain
         .http(&HttpRequest {
@@ -4215,6 +4249,115 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         )
         .status,
         200
+    );
+    Ok(())
+}
+
+/// THE RELAY CREDENTIAL: HMAC-SHA1 of the user name under the secret the relay holds too, which an
+/// administrator types into the node's vault (`x-files.relay`) and this host reads from there and from nowhere
+/// else. No secret there: no credential. The vault locked: none either. A host that made a credential from
+/// anything else (no secret, another label's, a secret it kept from before the lock) fails here.
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn the_relay_credential_is_made_with_the_vaults_secret(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    const SECRET: &str = "the relay's and this node's own secret";
+    let (vault, key) = host(&mut chain);
+    let alice = open(&chain, &vault, &key, ALICE, 1);
+    let bob = open(&chain, &vault, &key, BOB, 2);
+    let set = ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","relay":["stun:turn.psibase.io:3478","turn:turn.psibase.io:3478?transport=udp","turns:turn.psibase.io:5349?transport=tcp"]}"#.to_vec(), &[]);
+    assert_eq!(set.status, 200, "{}", says(&set));
+    let refused = |what: &str| {
+        let none = ask(&chain, AT, "GET", "/ice", vec![], &alice);
+        assert_eq!(
+            (none.status, header(&none, "X-Files-State").as_deref()),
+            (503, Some(wire::state::LOCKED)),
+            "{what}: {}",
+            says(&none)
+        );
+    };
+    // THE VAULT IS OPEN AND HOLDS NO SECRET FOR THE RELAY: no credential. Nor with a secret under another
+    // service's label, or another label of this one.
+    refused("no secret in the vault");
+    chain.set_vault_secret("x-signup.relay", SECRET.as_bytes());
+    chain.set_vault_secret("x-files.other", SECRET.as_bytes());
+    refused("a secret that is not x-files.relay");
+    // AN ADMINISTRATOR TYPES IT IN.
+    chain.set_vault_secret("x-files.relay", SECRET.as_bytes());
+    assert!(
+        !says(&ask(&chain, "x-files.\0", "GET", "/config", vec![], &[])).contains(SECRET),
+        "no door answers the secret"
+    );
+    let who: wire::WhoAmI =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert!(who.features.iter().any(|f| f == "ice"));
+    assert_eq!(
+        ask(&chain, AT, "GET", "/ice", vec![], &[]).status,
+        401,
+        "only for an account with a session"
+    );
+    let ice: wire::Ice =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/ice", vec![], &alice).body).unwrap();
+    assert_eq!(ice.urls.len(), 3);
+    let now = now_ms(&chain);
+    assert!(
+        ice.expires_ms > now + 50 * 60 * 1000 && ice.expires_ms <= now + 70 * 60 * 1000,
+        "about an hour"
+    );
+    assert_eq!(
+        ice.username,
+        wire::ice_username(ice.expires_ms, "alice", APP)
+    );
+    // What the relay computes from the name and the secret it shares.
+    assert_eq!(
+        ice.credential,
+        wire::ice_credential(SECRET.as_bytes(), &ice.username)
+    );
+    assert_eq!(ice.refresh_ms, wire::ICE_REFRESH_MS);
+    // Not without end.
+    let mut last = 200;
+    for _ in 0..wire::ICE_PER_HOUR {
+        last = ask(&chain, AT, "GET", "/ice", vec![], &alice).status;
+    }
+    assert_eq!(last, 429);
+    let often = ask(&chain, AT, "GET", "/ice", vec![], &alice);
+    assert_eq!(
+        header(&often, "X-Files-State").as_deref(),
+        Some(wire::state::TOO_OFTEN)
+    );
+    assert_eq!(
+        ask(&chain, AT, "GET", "/ice", vec![], &bob).status,
+        200,
+        "each account by itself"
+    );
+    // THE VAULT IS LOCKED: no credential, though the secret was read a moment ago (nothing of it is kept here).
+    chain.lock_vault();
+    let none = ask(&chain, AT, "GET", "/ice", vec![], &bob);
+    assert_eq!(
+        (none.status, header(&none, "X-Files-State").as_deref()),
+        (503, Some(wire::state::LOCKED)),
+        "locked: {}",
+        says(&none)
+    );
+    // OPEN AGAIN: made again, with the secret the vault holds NOW (an administrator changed it meanwhile).
+    chain.unlock_vault();
+    chain.set_vault_secret("x-files.relay", b"another secret, typed in later");
+    let again: wire::Ice =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/ice", vec![], &bob).body).unwrap();
+    assert_eq!(
+        again.credential,
+        wire::ice_credential(b"another secret, typed in later", &again.username)
+    );
+    assert_ne!(
+        again.credential,
+        wire::ice_credential(SECRET.as_bytes(), &again.username)
+    );
+    // TAKEN AWAY: none.
+    chain.set_vault_secret("x-files.relay", b"");
+    let none = ask(&chain, AT, "GET", "/ice", vec![], &bob);
+    assert_eq!(
+        (none.status, header(&none, "X-Files-State").as_deref()),
+        (503, Some(wire::state::LOCKED))
     );
     Ok(())
 }
