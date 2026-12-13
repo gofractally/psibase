@@ -334,8 +334,8 @@ fn defaults_and_empty_values_are_not_named() {
 /// acted on, and so are `service-threads` and the thread options of
 /// `psinode-rs` (plan T32); a TLS listener is one of the HTTP server's,
 /// with `tls-cert` and `tls-key`, and the node does not start with a TLS
-/// listener and no certificate. `tls-trustfile` (outgoing TLS) is still
-/// named.
+/// listener and no certificate. `tls-trustfile` is whom the node trusts
+/// when it connects with TLS.
 #[test]
 fn with_local_services_the_http_options_are_acted_on() {
     let scratch = Scratch::new("http");
@@ -382,7 +382,8 @@ fn with_local_services_the_http_options_are_acted_on() {
         ],
     );
     let settings = Settings::new(&options, &startup, Some(scratch.0.join("packages"))).unwrap();
-    assert_eq!(settings.not_implemented, ["tls-trustfile"]);
+    assert_eq!(settings.not_implemented, Vec::<String>::new());
+    assert_eq!(settings.tls_trustfiles, [scratch.0.join("ca.pem")]);
     assert_eq!(
         settings.http_listen,
         [

@@ -46,7 +46,8 @@ add_test(
     NAME rs-test-fmt
     COMMAND ${CMAKE_SOURCE_DIR}/tools/check-rustfmt.sh
 )
-set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300)
+# Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
+set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
 
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.

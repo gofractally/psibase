@@ -103,6 +103,12 @@ pub struct Settings {
     /// node starts (`http::Http::prepare`), as the C++ reads them: with or
     /// without a TLS listener, a file that cannot be used stops the node.
     pub tls: Option<TlsFiles>,
+    /// `tls-trustfile`, when the node serves HTTP: the certificates the
+    /// node trusts when it connects with TLS for a node-local service
+    /// (`psinode_http::tls::Connector`), in place of the system's store.
+    /// Read when the node starts, as the C++ reads them: a file that
+    /// cannot be used stops the node.
+    pub tls_trustfiles: Vec<PathBuf>,
     /// `service-threads`: the threads that hold the HTTP connections and
     /// run queries (plan T32). At least 1. The run queue has as many
     /// workers, at most `psinode_http::run_pool::MAX_RUN_WORKERS`.
@@ -205,8 +211,9 @@ impl Settings {
                 // The health record (`http.rs`, `psinode_http::health`):
                 // its length and whether it is kept.
                 "health-span" | "health-recorder" if http => {}
-                // The HTTP server's TLS context (`tls` below).
-                "tls-cert" | "tls-key" if http => {}
+                // The HTTP server's TLS context (`tls` below), and whom
+                // the node trusts when it connects (`tls_trustfiles`).
+                "tls-cert" | "tls-key" | "tls-trustfile" if http => {}
                 "confirm-retention" => {}
                 _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}
                 "listen" => {
@@ -278,6 +285,16 @@ impl Settings {
             certificate: startup.current_dir_join(&options.tls_cert),
             key: startup.current_dir_join(&options.tls_key),
         });
+        // C++ `for (ca : root_ca) sslContext.load_verify_file(ca);`
+        let tls_trustfiles: Vec<PathBuf> = if http {
+            options
+                .tls_trustfile
+                .iter()
+                .map(|file| startup.current_dir_join(file))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The C++ node opens a TLS listener without a certificate and
         // fails every handshake on it. Here the node does not start: a
         // listener nobody can connect to is a configuration error.
@@ -308,6 +325,7 @@ impl Settings {
             packages,
             http_listen,
             tls,
+            tls_trustfiles,
             service_threads: {
                 // 0 is taken as 1 (`http.rs` says so in the log). Too many
                 // for the store's sessions is refused, not cut down and

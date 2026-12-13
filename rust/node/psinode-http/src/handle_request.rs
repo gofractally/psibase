@@ -138,6 +138,14 @@ pub type OnShutdown = Box<dyn Fn(&Node, &ShutdownArgs)>;
 /// are always set there).
 pub struct HttpConfig {
     pub limits: Arc<Limits>,
+    /// `tls-trustfile`: whom the node trusts when it connects with TLS
+    /// (`tls::Connector`); none: the system's store.
+    pub tls_trustfiles: Vec<std::path::PathBuf>,
+    /// The connecting side of TLS, made when it is first needed (reading
+    /// the system's store takes a while, and a node that makes no such
+    /// connection does not need it), or at the start by a node that was
+    /// given `tls-trustfile`, so that a file it cannot use stops it.
+    pub tls_connector: std::sync::OnceLock<std::result::Result<Arc<crate::tls::Connector>, String>>,
     pub status: RefCell<HttpStatusFlags>,
     pub push_boot: Option<PushBoot>,
     pub get_perf: Option<NativeGet>,
@@ -203,6 +211,8 @@ impl HttpConfig {
                 idle_timeout_us: AtomicI64::new(idle_timeout_us),
                 shutdown: std::sync::atomic::AtomicBool::new(false),
             }),
+            tls_trustfiles: Vec::new(),
+            tls_connector: std::sync::OnceLock::new(),
             status: RefCell::new(HttpStatusFlags {
                 slow,
                 startup: true,
