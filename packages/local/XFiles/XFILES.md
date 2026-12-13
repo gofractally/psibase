@@ -489,11 +489,11 @@ read.
 
 ## Storing is bound as reading is (feature `write-bound`)
 
-`POST /block/<cid>` of a block the account does not keep yet is refused
-with 429 `over-allowance` (the same headers) while `owed > balance +
-grace`; an account the administrator carries is never refused. Deleting,
-root updates, permissions, statements and a block kept already do not
-stop. A client asks `GET /stats` (`owed`, `grace`, `balance`, `quota`,
+`POST /block/<cid>` is refused with 429 `over-allowance` (the same
+headers) while `owed > balance + grace`, for a block the account keeps
+already as for a new one (sending it again is traffic the host carries); an
+account the administrator carries is never refused. Deleting, root updates,
+permissions and statements do not stop. A client asks `GET /stats` (`owed`, `grace`, `balance`, `quota`,
 `bytes`) BEFORE it writes and says "full" in its own words.
 
 ## What an app's page may ask of its plugin, and what the plugin's own code may do

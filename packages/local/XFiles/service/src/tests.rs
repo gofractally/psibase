@@ -691,6 +691,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let fresh = b"one more block, while nothing is left".to_vec();
     let refused_write = ask(&chain, AT, "POST", &format!("/block/{}", cid(&fresh)), fresh.clone(), &alice);
     assert_eq!((refused_write.status, header(&refused_write, "X-Files-State").as_deref()), (429, Some(wire::state::OVER_ALLOWANCE)));
+    // A block she keeps already is refused the same: sending it again is traffic too.
+    assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(&leaves[1])), leaves[1].clone(), &alice).status, 429);
     assert_eq!(read(&at, "bytes=0-", &bob).status, 429, "signed in or not: a public file is its owner's to pay");
     assert_eq!(stats(&alice).public_out, read_so_far + 2000 + 1, "a refused read is not counted");
     // ---- THE NODE'S ADMINISTRATOR SETS WHAT ONE ACCOUNT MAY RUN UP: more, less, nothing, or no limit at all

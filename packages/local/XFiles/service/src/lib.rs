@@ -1669,13 +1669,12 @@ pub mod service {
         }
         let size = request.body.len() as u32;
         let quota = config().map_or(DEFAULT_QUOTA, |c| c.quota);
-        // THE SAME BOUND AS READS: nothing new is stored for an account that owes more than it has paid in
-        // advance and than this host lets it run up. (A block it keeps already is answered as stored.)
-        if PinTable::read().get_index_pk().get(&key).is_none() {
-            let owes = owed(&usage(who, now));
-            if owes.over() {
-                return over_allowance(owes);
-            }
+        // THE SAME BOUND AS READS: nothing is taken in for an account that owes more than it has paid in advance
+        // and than this host lets it run up. A block it keeps already is refused like a new one: sending it
+        // again is traffic the host carries, and it was counted and never refused.
+        let owes = owed(&usage(who, now));
+        if owes.over() {
+            return over_allowance(owes);
         }
         let id = Checksum256::from(digest);
         let busy = || {
