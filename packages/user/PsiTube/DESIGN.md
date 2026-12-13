@@ -770,6 +770,61 @@ costs one segment's download and is caught the same way. A ban for the
 rest of the play would need the page to remember the peer id (random, so
 a liar can change it by reloading): NOT BUILT, and of limited worth.
 
+### 4.1.1 Charging the tracker's work (DESIGN ONLY, NOT BUILT: for a ruling before anything is built)
+
+THE RULE IT FOLLOWS: whoever is signed in pays for what they do. A socket
+at the tracker exists only for a signed-in account (no pass, no socket;
+a guest cannot share), and the pass names that account (`charged`,
+always the asker). So THE VIEWER WHO TURNED SHARING ON PAYS FOR THE
+TRACKER'S WORK ON THEIR SOCKET. Never the channel (or any signed-in
+account could run up a channel's bill by joining), never the app.
+
+WHAT IS COUNTED: requests, not bytes and not time. One at admission (the
+pass's signature check and the registry read), one for each message the
+socket sends that the tracker acts on (an announce, an answer). Messages
+the tracker refuses for rate are not counted (they cost it nothing but
+the read). A socket's hour and its rate bound (a burst of 20, then 2 a
+second) cap what one socket can cost: at most about 7,200 requests an
+hour, in practice one announce a minute and a few answers.
+
+WHO IS PAID: the operator of the node that runs the tracker.
+
+WHERE IT IS WRITTEN DOWN is the open point, because the tracker has no
+ledger of its own and must not grow one (a second place where an account
+owes a node). Two ways, A recommended:
+
+A. THE SWARM OF A VIDEO IS AT ITS HOST. The page asks the tracker on the
+   node of the host that signed the pass (`wss://x-swarm.<the host's
+   domain>/v1/socket`, the domain `play` already answers), and that
+   tracker admits only passes signed by ITS OWN node's host. The
+   tracker's requests are added to the account's usage row at that host
+   (`requests`, the row its reads and passes are already counted in),
+   priced as any request there, refused when the allowance is used up
+   (the socket is closed with a cause word; the page plays from the
+   host, which will ask the person to fund it as for a read). ONE PAYEE,
+   ONE BILL, NO NEW RELATIONSHIP: the viewer already pays that host for
+   what they watch. It needs: (1) in XFiles, one action another
+   node-local service may call, `count(account, app, requests)`, taken
+   from `x-swarm` only (the Hosts builder's area: an ask, 8); (2) the
+   tracker refusing a pass whose `host` is not this node's; (3) the
+   page's tracker address from the host's domain instead of the
+   network's root, WHICH THE SITE'S CONTENT POLICY MUST ALLOW (today it
+   names `x-swarm.<root>` alone; a host of another domain means a policy
+   that names each host, or `wss:` at large: a decision, and hard to
+   take back once pages depend on it).
+B. THE NETWORK'S ONE TRACKER (as built: `x-swarm.<root>`), charged at
+   the node that runs it "as any request of a signed-in account at that
+   node". That charge is the platform's subjective billing of a node's
+   requests, which is NOT BUILT (P5); and the socket carries no session
+   of that node, only the host's pass, so the node would be charging an
+   account that has no deposit with it on the word of another host.
+   Until that billing exists the tracker would stay free under its
+   bounds.
+
+UNTIL RULED: nothing is charged; the bounds of 4.1 are the only limit.
+The count itself (requests per socket) is cheap to keep either way and
+is the same number under A and B.
+
 ### 4.2 Signalling and the limit across networks
 
 Signalling (offers and answers) goes through the tracker above and
@@ -1290,4 +1345,78 @@ are the owner's to weigh:
 
 Nothing here changes Home or the supervisor. The walk under the dock
 (10.3) therefore shows a viewer and a channel WHO SHARE A HOST.
+
+### 10.3 The page under the dock (BUILT: `ui/test/dock.mjs`; pictures in `forum-build/psitube/shots/real`)
+
+THE REAL PAGE, FRAMED BY HOME, WITH THE REAL SUPERVISOR, VAULT AND PLUGIN
+(its wasm), on the psinode-rs scratch node, headless. Two accounts, each
+in a browser profile of its own:
+
+1. the first signs up (the invite page, the vault, a passkey), presses
+   "Publish my older key roots" in Home's account panel, opens PsiTube in
+   Home; the page reads the videos through its plugin;
+2. on Publish the plugin names the account's host; the page shows the
+   card and NOTHING HAS BEEN SENT TO THE HOST; a press on its button and
+   Home asks in its bar ("Let PsiTube keep and read your files at
+   psitube.localhost? Registered as a host by hosta."), still nothing
+   sent; a press on Home's "Allow";
+3. the 32 prepared files go through the page's own file input and the
+   plugin's `upload_block` / `upload_adopt` to the host (40 requests,
+   every one `POST /v1/as` to `x-files`), then `publish`: one
+   transaction, signed with no question (the supervisor added the key
+   roots' `publishaccount` to it);
+4. the video plays from the host alone, 30 of 30 segments, no socket to
+   the tracker;
+5. sharing is turned on: Home asks once for the write to the account's
+   files ("@psitube wants to keep files in your files … up to 214 bytes
+   … only its own folder, apps/psitube"), a press on its yes, the sealed
+   file is written; the first account then plays with sharing on, at
+   `wss://x-swarm.<root>/v1/socket`, admitted by a pass the plugin asked
+   of the host;
+6. the second account signs up, sees the video, gets the same card and
+   the same question from Home, plays it from the host (30 of 30, "You
+   pay the host for what you watch from it."), turns sharing on, and
+   plays again: "24 of 30 segments came from other viewers", "You pay
+   the host for the 6 it sent." No peer's segment failed the check.
+   Nothing but the scratch node was asked for anything.
+
+WHAT THIS RUN CANNOT DRIVE, AND WHAT STANDS IN (each said in the walk's
+header too):
+
+- THE PASSKEY is the browser debugger's virtual authenticator (with
+  PRF). No platform authenticator, no person's touch, no OS dialog.
+- THE ACCOUNT'S OWN LIST OF HOSTS has no page yet and a passkey account
+  cannot sign from a script: as in the Hosts walk, the registry is asked
+  about a TWIN account of the same length, made by the command-line
+  tool, which lists `hosta`. Both people's twins list the same host
+  (10.2). The supervisor's list of outside hosts is written by Home's
+  own question, not by the walk.
+- THE HOST'S PORT: the browser is told `x-files.<name>:443` is the
+  scratch node.
+- SharedWorker is hidden, so that the supervisor's requests to the host
+  are seen (that is how "nothing sent before the yes" is known).
+- THE NODE'S `/common/common-lib.js` IS THE TREE'S, PUT THERE BY HAND.
+  PsiTube's page bundles no library: it loads the node's. The landing
+  package set's CommonApi carries a common-lib built before `dock.hosts`
+  existed, and with it the page cannot ask Home at all (found by this
+  walk: the button answered "Home did not allow it"). The walk's node has
+  the landing CommonApi.psi with the three library files built from this
+  tree (`notes/common-api.sh`). ON ANY NODE WHOSE CommonApi IS OLDER THAN
+  `dock.hosts`, PSITUBE CANNOT REACH A HOST.
+- Both browsers are on one machine: WebRTC over loopback, no NAT, no
+  STUN. Chromium only. 1280 and 600 px wide, light and dark.
+
+FOUND BY THIS WALK (and fixed): the real library carries a plugin's bytes
+as hex IN CAPITALS and the page read small letters only, so under the
+dock no block was taken, while the walk of section 10 passed because its
+stand-in answered in small letters (it answers in capitals now, and
+fails with the fault planted again); the player said only
+"fragLoadError" (it now says why the block did not come).
+
+NOT SHOWN: a guest; a video at a host that is not the viewer's (10.2);
+levels 1 and 3 from the page; a refusal by Home pressed live; more than
+two viewers; Safari, Firefox, a phone; the terminal view publishing.
+HOME'S QUESTION IS WORDED FOR FILES ("keep and read your files at …"):
+for somebody who only wants to watch a video it says more than is asked
+of them. The wording is Home's.
 
