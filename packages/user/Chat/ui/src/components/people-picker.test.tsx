@@ -9,13 +9,11 @@ import { createMemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App, routes } from "@/app";
-import { type Vault, vaultSeedStore } from "@/identity";
 import type { Rtc } from "@/rtc/types";
 import { FakePlugin } from "@/test/fake-plugin";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const vault: Vault = { seal: async (_name, bytes) => new Uint8Array([0x5e, ...bytes]), unseal: async (_name, sealed) => sealed.slice(1) };
 const rtc: Rtc = {
     start: () => () => undefined,
     startCall: async () => "",
@@ -40,9 +38,7 @@ const show = async (plugin: FakePlugin) => {
     document.body.append(host);
     root = createRoot(host);
     const router = createMemoryRouter(routes, { initialEntries: ["/new"] });
-    const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
-    const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={false} onSignIn={() => undefined} onProceed={proceed} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={false} onSignIn={() => undefined} onProceed={proceed} />));
     await settle();
     return router;
 };

@@ -4,7 +4,7 @@ version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 publish = false
-description = "Chat's crypto, pssz formats, group log, last-writer-wins state and receive rules, with no host, chain, clock or randomness of its own"
+description = "Chat's sealing and signature checks (no private key), pssz formats, group log, last-writer-wins state and receive rules, with no host, chain, clock or randomness of its own"
 
 [lib]
 crate-type = ["rlib"]
@@ -13,11 +13,13 @@ crate-type = ["rlib"]
 psio.workspace = true
 # The app's message schema: the declaration macro, the envelope, the published document.
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
-p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa"] }
+# An account's keys in an app from its published key roots: the public half (derive, seal to, verify).
+psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
+psibase_names = { path = "../../../../rust/psibase_names" }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 hkdf = "0.12"
 sha2 = { version = "0.10", default-features = false }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
-p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa"] }
+# (The tests play a vault: they make roots and use their private half, which no code of the crate does.)

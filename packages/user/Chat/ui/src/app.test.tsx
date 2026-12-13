@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 //
 // The page itself over the plugin mocked at its API (test/fake-plugin.ts),
-// a vault and a file in memory, and an rtc module that only writes down
+// and an rtc module that only writes down
 // what was pressed: what each screen draws from the plugin's answers, what
 // a press becomes as a call of the plugin, and that the page reads again
 // when the plugin says something changed.
@@ -16,7 +16,7 @@ import { DRAFT_MS } from "@/components/composer";
 import { WORDS_A_MANAGER_READS } from "@/components/fields";
 import { REACTIONS } from "@/components/message";
 import { THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
-import { type Vault, vaultSeedStore } from "@/identity";
+import { PENDING_MS } from "@/keys";
 import { ATTACHMENT_CAP } from "@/lib/attachments";
 import type { CallLine, Hex } from "@/plugin";
 import type { CallMedia, Rtc } from "@/rtc/types";
@@ -36,26 +36,6 @@ vi.mock("@/lib/group-picture", async (original) => ({
 }));
 
 // ------------------------------------------------------------ what stands in
-
-/** The vault: "sealing" puts one byte in front. Locked: it answers as the supervisor does (`code: "locked"`). */
-class FakeVault implements Vault {
-    locked = false;
-    sealed = 0;
-    opened = 0;
-    private check() {
-        if (this.locked) throw Object.assign(new Error("the vault is locked in this browser"), { code: "locked" });
-    }
-    async seal(_name: string, bytes: Uint8Array) {
-        this.check();
-        this.sealed++;
-        return new Uint8Array([0x5e, ...bytes]);
-    }
-    async unseal(_name: string, sealed: Uint8Array) {
-        this.check();
-        this.opened++;
-        return sealed.slice(1);
-    }
-}
 
 /** The carriers' module: the plugin is told what the buttons mean, and everything pressed is written down. */
 const fakeRtc = (plugin: FakePlugin) => {
@@ -98,20 +78,17 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
-const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean } = {}): Promise<Shown> => {
+type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
+const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
-    const vault = more.vault ?? new FakeVault();
     const { rtc, pressed, set, routed } = fakeRtc(plugin);
     const signIn = vi.fn();
-    const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
-    const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
     await settle();
-    return { vault, pressed, setMedia: set, routed, signIn };
+    return { pressed, setMedia: set, routed, signIn };
 };
 
 const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -164,7 +141,7 @@ const bubble = (id: Hex) => document.querySelector<HTMLElement>(`[data-testid="m
 const composer = () => find<HTMLTextAreaElement>("composer-text");
 const accountsIn = (within: Element | null) => Array.from(within?.querySelectorAll<HTMLElement>("[data-account]") ?? [], (el) => el.dataset.account);
 
-/** alice, with her keys, who knows bob ("Bobby"), carol and dave (who never opened Chat); erin is an account she does not know. */
+/** alice, with her keys, who knows bob ("Bobby"), carol and dave (who has not signed in yet); erin is an account she does not know. */
 const alice = () =>
     new FakePlugin("alice")
         .ready()
@@ -250,10 +227,19 @@ describe("the list", () => {
 // ----------------------------------------------------------- a conversation
 
 describe("a conversation", () => {
+    it("says what a message waits for in the note's own words when it waits for somebody to sign in, and after the state's word otherwise", async () => {
+        const plugin = talking();
+        plugin.say(1, "alice", "for later", NOON - 20, { state: "waiting", note: "Waiting for @bob to sign in. This waits on this device and is sent when they do." });
+        plugin.say(1, "alice", "by the channel", NOON - 10, { state: "waiting", note: "the direct channel is being made" });
+        await show(plugin, `/c/${hex16(1)}`);
+        const mine = bubbles().filter((b) => b.classList.contains("mine"));
+        expect(mine.slice(-2).map((b) => text(find("state", b)))).toEqual(["Waiting for @bob to sign in. This waits on this device and is sent when they do.", "Waiting: the direct channel is being made"]);
+    });
+
     it("marks it read when opened and draws the bubbles under their days, each with how far it got", async () => {
         const plugin = talking();
         const states = ["sending", "waiting", "sent", "delivered", "read", "failed"] as const;
-        states.forEach((state, i) => plugin.say(1, "alice", `mine ${state}`, NOON - 3000 + i, { state, note: state === "failed" ? "bob has no chat key" : "" }));
+        states.forEach((state, i) => plugin.say(1, "alice", `mine ${state}`, NOON - 3000 + i, { state, note: state === "failed" ? "bob did not sign in in 30 days, so this was never sent" : "" }));
         await show(plugin, `/c/${hex16(1)}`);
         expect(plugin.made("mark_read")).toContainEqual({ conv: hex16(1) });
         expect(plugin.made("messages")[0]).toEqual({ conv: hex16(1), page: { first: null, after: null, last: THREAD_PAGE, before: null } });
@@ -263,7 +249,7 @@ describe("a conversation", () => {
         expect(bubbles().map((b) => text(b.querySelector(".text")))).toEqual(["are you there?", "yes", "lunch?", "at one", ...states.map((s) => `mine ${s}`)]);
         const mine = bubbles().filter((b) => b.classList.contains("mine"));
         expect(mine.map((b) => b.dataset.state)).toEqual(["read", ...states]);
-        expect(mine.slice(1).map((b) => text(find("state", b)))).toEqual(["Sending", "Waiting", "Sent", "Delivered", "Read", "Not sent: bob has no chat key"]);
+        expect(mine.slice(1).map((b) => text(find("state", b)))).toEqual(["Sending", "Waiting", "Sent", "Delivered", "Read", "Not sent: bob did not sign in in 30 days, so this was never sent"]);
         // Somebody else's bubble says no state.
         expect(find("state", bubbles()[0])).toBeNull();
         expect(text(find("conv-title"))).toBe("Bobby");
@@ -314,10 +300,10 @@ describe("a conversation", () => {
         const plugin = talking();
         await show(plugin, `/c/${hex16(1)}`);
         const call = plugin.call.bind(plugin);
-        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("bob has no chat key.")) : call(method as "status", args))) as typeof plugin.call;
+        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("that is too large to send.")) : call(method as "status", args))) as typeof plugin.call;
         await type(composer(), "hello?");
         await press(find("send"));
-        expect(text(find("composer-error"))).toBe("bob has no chat key.");
+        expect(text(find("composer-error"))).toBe("that is too large to send.");
         expect(composer()!.value).toBe("hello?");
     });
 
@@ -734,7 +720,7 @@ describe("a new message", () => {
     const people = () => all("person").map((p) => p.dataset.person);
     const person = (account: string) => document.querySelector<HTMLElement>(`[data-testid="person"][data-person="${account}"]`);
 
-    it("offers the account itself first, then the people it knows with their names; one who never opened Chat can be written to", async () => {
+    it("offers the account itself first, then the people it knows with their names; one who has not signed in yet can be written to", async () => {
         const plugin = talking();
         await show(plugin, "/new");
         expect(plugin.made("people")).toContainEqual({ filter: "" });
@@ -743,7 +729,7 @@ describe("a new message", () => {
         expect(text(person("bob"))).toBe("Bobby@bob");
         expect(text(person("carol"))).toBe("Carol Jones@carol");
         expect(person("dave")!.getAttribute("aria-disabled")).toBeNull();
-        expect(text(person("dave"))).toBe("@dave@dave has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.");
+        expect(text(person("dave"))).toBe("@daveWaiting for @dave to sign in: until then nothing can be sealed to them. You can write now: the message waits on this device and is sent when they do.");
         expect(all("person").map((p) => p.dataset.state)).toEqual(["me", "ready", "ready", "no-key"]);
         expect(accountsIn(find("people"))).toEqual(["alice", "bob", "carol", "dave", "dave"]);
     });
@@ -758,12 +744,12 @@ describe("a new message", () => {
         expect(text(find("person-gone"))).toBe("No such account: nobody on this network has the account name “zed”. Check the spelling; an account name is typed exactly.");
         expect(find("people-none")).toBeNull();
         expect(find("person-waits")).toBeNull();
-        // 2. An account that exists and never opened Chat: what is true today, and what will happen.
+        // 2. An account that exists and has not signed in yet: what is true today, and what will happen.
         await type(filter(), "frank");
         expect(people()).toEqual(["frank"]);
         expect(find("person-gone")).toBeNull();
         expect(text(find("person-waits"))).toBe(
-            "@frank has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.",
+            "Waiting for @frank to sign in: until then nothing can be sealed to them. You can write now: the message waits on this device and is sent when they do.",
         );
         expect(person("frank")!.getAttribute("aria-disabled")).toBeNull();
         expect(text()).not.toContain("not an account");
@@ -779,7 +765,7 @@ describe("a new message", () => {
         expect(text(find("people-none"))).toBe('Nobody in your contacts matches "No Such!", and "No Such!" cannot be an account name.');
     });
 
-    it("writes to an account that never opened Chat: the message waits, and goes when they open it", async () => {
+    it("writes to an account that has not signed in yet: the message waits, and goes when they do", async () => {
         const plugin = talking();
         await show(plugin, "/new");
         await type(find<HTMLInputElement>("people-filter"), "frank");
@@ -790,7 +776,7 @@ describe("a new message", () => {
         await press(find("send"));
         const sent = bubbles().at(-1)!;
         expect(sent.dataset.state).toBe("waiting");
-        expect(text(find("state", sent))).toBe("Waiting: frank has not opened Chat yet. This waits on this device and is sent the first time they open Chat.");
+        expect(text(find("state", sent))).toBe("Waiting for @frank to sign in. This waits on this device and is sent when they do.");
         expect(find("retry", sent)).toBeNull();
         expect(find("waiting", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)).toBeTruthy();
         await say(() => plugin.opens("frank"));
@@ -875,9 +861,9 @@ describe("a group", () => {
         await type(find<HTMLInputElement>("group-name"), "Book club");
         await press(person("bob"));
         await press(person("carol"));
-        // Nobody is put in a group before they have opened Chat, and the account itself is in it already.
+        // Nobody is put in a group before they have signed in, and the account itself is in it already.
         expect(person("dave")!.getAttribute("aria-disabled")).toBe("true");
-        expect(text(person("dave"))).toBe("@daveHas not opened Chat yet: can be added after they do");
+        expect(text(person("dave"))).toBe("@daveHas not signed in yet: can be added after they do");
         // (What cannot be pressed does nothing when it is pressed.)
         await press(person("dave"));
         expect(formMembers()).toEqual(["alice", "bob", "carol"]);
@@ -1255,180 +1241,99 @@ describe("the layout", () => {
     });
 });
 
-// ---------------------------------------------------------- the chat key
+// ------------------------------------------------- the account's keys
 
-describe("the account's chat key", () => {
-    it("is made, saved sealed to the account's file, handed to the plugin and published, the first time", async () => {
+/** What the page asked the plugin about keys: only ever `open`. */
+const KEY_METHODS = ["open", "unlock", "publish_keys", "make_seed_needed", "settings_read", "settings_write"];
+const keyCalls = (plugin: FakePlugin) => plugin.calls.map((c) => c.method as string).filter((m) => KEY_METHODS.includes(m));
+
+/** Chat is open: no screen stands in front, and the list's page is drawn. */
+const open = () => document.querySelector('[data-testid^="gate-"]') === null && document.querySelector(".gate") === null && text() !== "";
+
+describe("the account's keys", () => {
+    it("THE FIRST RUN ASKS NOTHING ABOUT KEYS: Chat opens, with one call and no screen in between", async () => {
+        const plugin = new FakePlugin("alice").ready().contact("bob");
+        await show(plugin);
+        expect(document.querySelector('[data-testid^="gate-"]')).toBeNull();
+        expect(open()).toBe(true);
+        // (Once, and once more when the plugin says its status changed: the second finds Chat open and asks nobody.)
+        expect(keyCalls(plugin)).toEqual(["open", "open"]);
+        // Nothing of a key is anywhere on the page or kept by it.
+        expect(text()).not.toMatch(/seed|publish|your chat key|unlock/i);
+        expect(JSON.stringify({ ...localStorage })).not.toMatch(/seed|key/i);
+    });
+
+    it("an account whose key roots are not on the network yet is told to wait, and Chat opens by itself when they are", async () => {
         const plugin = new FakePlugin("alice").contact("bob");
-        const { vault } = await show(plugin);
-        const unlocked = plugin.made("unlock");
-        expect(unlocked).toHaveLength(1);
-        const seed = unlocked[0].seed as string;
-        expect(seed).toMatch(/^[0-9a-f]{64}$/);
-        expect(seed).not.toBe("00".repeat(32));
-        // The file: what the vault sealed, of a document that holds the seed. Written BEFORE the plugin was given it.
-        expect(vault.sealed).toBe(1);
-        expect(plugin.file!.startsWith("5e")).toBe(true);
-        const document_ = JSON.parse(new TextDecoder().decode(Uint8Array.from(plugin.file!.slice(2).match(/../g)!, (h) => parseInt(h, 16))));
-        expect(document_.values).toEqual({ seed });
-        const order = plugin.calls.map((c) => c.method).filter((m) => ["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"].includes(m));
-        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
-        expect(plugin.chainSeed).toBe(seed);
-        expect(find("list")).toBeTruthy();
-        // Nothing of it is kept in the browser's own stores.
-        expect(JSON.stringify({ ...localStorage })).not.toContain(seed);
-        expect(localStorage.length).toBe(0);
-        expect(sessionStorage.length).toBe(0);
-    });
-
-    it("is opened from the file on another device, and nothing is published again", async () => {
-        const first = new FakePlugin("alice");
-        await show(first);
-        const seed = first.made("unlock")[0].seed as string;
-        await act(async () => root.unmount());
-        // Another device: the same file and chain, a plugin that has no seed yet.
-        const second = new FakePlugin("alice");
-        second.file = first.file;
-        second.chainSeed = first.chainSeed;
-        second.keyVersion = first.keyVersion;
-        const { vault } = await show(second);
-        expect(second.made("unlock")).toEqual([{ seed }]);
-        expect(second.made("publish_keys")).toEqual([]);
-        expect(second.made("settings_write")).toEqual([]);
-        expect(vault.opened).toBe(1);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("asks nothing of the vault when the plugin already has the key (a reload)", async () => {
-        const plugin = alice();
-        const { vault } = await show(plugin);
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("settings_read")).toEqual([]);
-        expect(vault.opened + vault.sealed).toBe(0);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("says so when the vault is locked, makes no key, and goes on when it is unlocked", async () => {
-        const first = new FakePlugin("alice");
-        await show(first);
-        await act(async () => root.unmount());
-        const plugin = new FakePlugin("alice");
-        plugin.file = first.file;
-        plugin.chainSeed = first.chainSeed;
-        plugin.keyVersion = 1;
-        const vault = new FakeVault();
-        vault.locked = true;
-        await show(plugin, "/", { vault });
-        expect(text(find("gate-locked"))).toContain("Unlock your vault to read your messages");
-        expect(accountsIn(find("gate-locked"))).toEqual(["alice"]);
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("settings_write")).toEqual([]);
-        expect(find("list")).toBeNull();
-        vault.locked = false;
-        await press(button("Try again"));
-        expect(plugin.made("unlock")).toHaveLength(1);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("in the dock, where Files' question was put off, says what Files asks and asks again on the one press", async () => {
-        // (In the dock the dock shows Files' question over this page and the call waits; "Not now" ends it with the
-        // refusal and no hop: there is no page to go to.)
-        const plugin = new FakePlugin("alice");
-        const call = plugin.call.bind(plugin);
-        let allowed = false;
-        let asked = 0;
-        plugin.call = ((method: string, args: never) =>
-            method === "settings_write" && !allowed
-                ? (++asked, Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files")))
-                : call(method as "status", args)) as typeof plugin.call;
         await show(plugin);
-        expect(text(find("gate-grant"))).toContain("whether chat may keep files for you is yours to decide, in Files");
-        expect(text(find("gate-grant"))).not.toContain("needs-user");
-        expect(Array.from(find("gate-grant")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Ask me again"]);
-        expect(plugin.made("unlock")).toEqual([]);
-        // Nothing but the person's press asks again: a `status` event of the plugin's would put Files' question
-        // back over the page the moment they said "Not now" (seen on the scratch chain).
-        expect(asked).toBe(1);
-        await act(async () => plugin.emit("status", {}));
+        expect(text(find("gate-pending"))).toContain("Getting your account ready");
+        // Nothing to press: no button is offered.
+        expect(find("gate-pending")!.querySelectorAll("button")).toHaveLength(0);
+        plugin.ready();
+        await wait(PENDING_MS + 200);
         await settle();
-        expect(asked).toBe(1);
-        expect(find("gate-grant")).toBeTruthy();
-        allowed = true;
-        await press(button("Ask me again"));
-        expect(plugin.made("unlock")).toHaveLength(1);
-        expect(find("list")).toBeTruthy();
+        expect(find("gate-pending")).toBeNull();
+        expect(open()).toBe(true);
+        expect(keyCalls(plugin).every((m) => m === "open")).toBe(true);
     });
 
-    it("makes no key when the vault is locked and there is no file yet: a key that cannot be saved is not used", async () => {
-        const plugin = new FakePlugin("alice");
-        const vault = new FakeVault();
-        vault.locked = true;
-        await show(plugin, "/", { vault });
+    it("says so when the vault is locked, and goes on when it is unlocked", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").keysBecome("locked");
+        await show(plugin);
+        expect(text(find("gate-locked"))).toContain("Unlock your vault to read your messages");
+        expect(text(find("gate-locked"))).toContain("@alice");
+        expect(open()).toBe(false);
+        plugin.ready();
+        await press(button("Try again"));
+        expect(find("gate-locked")).toBeNull();
+        expect(open()).toBe(true);
+    });
+
+    it("a vault that locks while Chat is open closes it: the screen says so, and what was shown is gone", async () => {
+        const plugin = talking();
+        await show(plugin);
+        expect(rowsOf().length).toBeGreaterThan(0);
+        await say(() => plugin.keysBecome("locked"));
         expect(find("gate-locked")).toBeTruthy();
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("publish_keys")).toEqual([]);
-        expect(plugin.file).toBeNull();
+        expect(rowsOf()).toEqual([]);
+        plugin.ready();
+        await press(button("Try again"));
+        expect(rowsOf().length).toBeGreaterThan(0);
     });
 
-    it("says so when the chain has another key than this device's, and publishes only on the one press", async () => {
-        // This device's file holds one seed; the chain has the keys of another.
-        const first = new FakePlugin("alice");
-        await show(first);
-        await act(async () => root.unmount());
-        const plugin = new FakePlugin("alice");
-        plugin.file = first.file;
-        plugin.chainSeed = "ee".repeat(32);
-        plugin.keyVersion = 4;
+    it("says so when this device signed in with another passkey than the account's: nothing is offered that would change the account", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").keysBecome("other-passkey");
         await show(plugin);
-        expect(text(find("gate-mismatch"))).toContain("This device's chat key is not the one published for your account");
-        expect(plugin.made("publish_keys")).toEqual([]);
-        // The file was read again, once, before saying so.
-        expect(plugin.made("settings_read")).toHaveLength(2);
-        expect(find("list")).toBeNull();
-        const only = Array.from(find("gate-mismatch")!.querySelectorAll("button"));
-        expect(only).toHaveLength(1);
-        expect(text(only[0])).toBe("Publish this device's key as @alice");
-        await press(only[0]);
-        expect(plugin.made("publish_keys")).toEqual([{}]);
-        expect(plugin.chainSeed).toBe(first.chainSeed);
-        expect(find("list")).toBeTruthy();
+        const screen = find("gate-other-passkey")!;
+        expect(text(screen)).toContain("This device used a different passkey");
+        expect(text(screen)).toContain("Nothing is changed on the network from here");
+        // One button, and it only asks again.
+        expect(Array.from(screen.querySelectorAll("button")).map((b) => text(b))).toEqual(["Try again"]);
+        await press(button("Try again"));
+        expect(find("gate-other-passkey")).toBeTruthy();
+        expect(keyCalls(plugin)).toEqual(["open", "open"]);
     });
 
-    it("makes no key when the chain has one and the files have none, until the one press", async () => {
-        const plugin = new FakePlugin("alice");
-        plugin.chainSeed = "ee".repeat(32);
-        plugin.keyVersion = 2;
-        const { vault } = await show(plugin);
-        expect(text(find("gate-lost"))).toContain("Your account's chat key is not in your files");
-        expect(plugin.made("unlock")).toEqual([]);
-        expect(plugin.made("settings_write")).toEqual([]);
-        expect(vault.sealed).toBe(0);
-        const only = Array.from(find("gate-lost")!.querySelectorAll("button"));
-        expect(only).toHaveLength(1);
-        expect(text(only[0])).toBe("Make a new key and publish it as @alice");
-        await press(only[0]);
-        expect(plugin.made("settings_write")).toHaveLength(1);
-        expect(plugin.made("unlock")).toHaveLength(1);
-        expect(plugin.made("publish_keys")).toEqual([{}]);
-        expect(plugin.chainSeed).toBe(plugin.made("unlock")[0].seed);
-        expect(plugin.keyVersion).toBe(3);
-        expect(find("list")).toBeTruthy();
-    });
-
-    it("takes the seed that won when another device's key landed first", async () => {
-        // The plugin holds a seed this device made; meanwhile another device wrote the file and published.
-        const plugin = new FakePlugin("alice");
-        plugin.seed = "aa".repeat(32);
-        const other = new FakePlugin("alice");
-        await show(other);
+    it("says so when the browser keeps the vault apart from this page, and where to open Chat instead on a page of its own", async () => {
+        const plugin = new FakePlugin("alice").contact("bob").keysBecome("apart");
+        await show(plugin, "/", { ownTab: true });
+        expect(text(find("gate-apart"))).toContain("This browser keeps your vault apart from this page");
+        expect(text(find("gate-apart"))).toContain("Open Chat from the network's home page");
         await act(async () => root.unmount());
-        plugin.file = other.file;
-        plugin.chainSeed = other.chainSeed;
-        plugin.keyVersion = 1;
         await show(plugin);
-        expect(plugin.made("unlock")).toEqual([{ seed: other.chainSeed }]);
-        expect(plugin.made("publish_keys")).toEqual([]);
-        expect(find("list")).toBeTruthy();
+        expect(text(find("gate-apart"))).not.toContain("Open Chat from the network's home page");
+    });
+
+    it("says what went wrong when the plugin refuses, with the way to try again", async () => {
+        const plugin = new FakePlugin("alice").ready().contact("bob");
+        const call = plugin.call.bind(plugin);
+        let fail = true;
+        plugin.call = ((method: string, args: never) => (method === "open" && fail ? Promise.reject(new Error("the node did not answer")) : call(method as "status", args))) as typeof plugin.call;
+        await show(plugin);
+        expect(text(find("gate-error"))).toContain("the node did not answer");
+        fail = false;
+        await press(button("Try again"));
+        expect(open()).toBe(true);
     });
 
     it("asks to sign in when nobody is, with the way there only on a page of its own", async () => {
@@ -1450,12 +1355,10 @@ describe("the account's chat key", () => {
         expect(plugin.calls).toEqual([]);
     });
 
-    it("an account that has not opened its chat key on this device is told who knocked, and nothing else", async () => {
-        const plugin = new FakePlugin("alice");
+    it("an account whose Chat is not open on this device is told who knocked, and nothing else", async () => {
+        const plugin = new FakePlugin("alice").keysBecome("locked");
         plugin.knocked = ["bob"];
-        const vault = new FakeVault();
-        vault.locked = true;
-        await show(plugin, "/", { vault });
+        await show(plugin);
         const told = document.querySelector(".knocks");
         expect(text(told)).toContain("bob wants to write to you");
         expect(told?.getAttribute("data-knocks")).toBe("bob");

@@ -10,13 +10,13 @@
 //! replayed `Hello` cannot be followed by a `Proof`, which covers the
 //! fresh nonce of the other side.
 
-use crate::keys::{digest, verify_digest, Identity, PinnedKey};
+use crate::keys::{self, digest, PinnedKey, ToSign};
 use crate::wire::{self, Account, CallBind, CallBindSigned, Hello, Proof, SignedHello, Transcript};
 use crate::Id;
 
-pub const DOMAIN_HELLO: &[u8] = b"psibase chat/1/hello";
-pub const DOMAIN_PROOF: &[u8] = b"psibase chat/1/proof";
-pub const DOMAIN_CALLBIND: &[u8] = b"psibase chat/1/callbind";
+pub const DOMAIN_HELLO: &[u8] = b"psibase chat/2/hello";
+pub const DOMAIN_PROOF: &[u8] = b"psibase chat/2/proof";
+pub const DOMAIN_CALLBIND: &[u8] = b"psibase chat/2/callbind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelloError {
@@ -34,30 +34,26 @@ pub enum HelloError {
     WrongCall,
 }
 
-fn hello_digest(hello: &Hello) -> [u8; 32] {
-    digest(DOMAIN_HELLO, &wire::pack(hello).expect("a Hello is fixed-size"))
+/// What a Hello's sender signs.
+pub fn hello_to_sign(hello: &Hello) -> ToSign {
+    ToSign::of("hello", digest(DOMAIN_HELLO, &wire::pack(hello).expect("a Hello is fixed-size")))
 }
 
-fn proof_digest(signer: &Hello, peer: &Hello) -> [u8; 32] {
+/// What a Proof signs: the signer's Hello and the one it answers.
+fn proof_to_sign(signer: &Hello, peer: &Hello) -> ToSign {
     let transcript = Transcript { signer: signer.clone(), peer: peer.clone() };
-    digest(DOMAIN_PROOF, &wire::pack(&transcript).expect("a Transcript is fixed-size"))
+    ToSign::of("proof", digest(DOMAIN_PROOF, &wire::pack(&transcript).expect("a Transcript is fixed-size")))
 }
 
-/// This side's Hello. `nonce` is 32 fresh random bytes; `fp_local` and
-/// `fp_remote` are the SHA-256 DTLS fingerprints of this side's and the
-/// other side's certificate, read from the SDP actually applied.
-pub fn make_hello(
-    identity: &Identity,
-    account: Account,
-    version: u32,
-    device: Id,
-    nonce: [u8; 32],
-    fp_local: [u8; 32],
-    fp_remote: [u8; 32],
-) -> SignedHello {
+/// This side's Hello, NOT SIGNED (its `sig` is zero until the caller puts
+/// in what the account's vault signed for the [`ToSign`] answered with
+/// it). `nonce` is 32 fresh random bytes; `fp_local` and `fp_remote` are
+/// the SHA-256 DTLS fingerprints of this side's and the other side's
+/// certificate, read from the SDP actually applied.
+pub fn make_hello(account: Account, version: u32, device: Id, nonce: [u8; 32], fp_local: [u8; 32], fp_remote: [u8; 32]) -> (SignedHello, ToSign) {
     let hello = Hello { account, version, device, nonce, fp_local, fp_remote };
-    let sig = identity.sign_digest(&hello_digest(&hello));
-    SignedHello { hello, sig }
+    let what = hello_to_sign(&hello);
+    (SignedHello { hello, sig: [0u8; 64] }, what)
 }
 
 /// Checks the peer's Hello against this side's own (`mine`: this side's
@@ -76,16 +72,16 @@ pub fn verify_hello(mine: &Hello, theirs: &SignedHello, peer: &PinnedKey) -> Res
     if hello.device == mine.device || hello.nonce == mine.nonce {
         return Err(HelloError::Reflected);
     }
-    if !verify_digest(&peer.sign, &hello_digest(hello), &theirs.sig) {
+    if !keys::verify(peer, &hello_to_sign(hello), &theirs.sig) {
         return Err(HelloError::BadSignature);
     }
     Ok(())
 }
 
-/// The answer to a Hello that verified: a signature over this side's
-/// Hello and the peer's.
-pub fn make_proof(identity: &Identity, mine: &Hello, theirs: &Hello) -> Proof {
-    Proof { sig: identity.sign_digest(&proof_digest(mine, theirs)) }
+/// The answer to a Hello that verified: what the account's vault signs,
+/// over this side's Hello and the peer's. Its signature is the `Proof`.
+pub fn make_proof(mine: &Hello, theirs: &Hello) -> ToSign {
+    proof_to_sign(mine, theirs)
 }
 
 /// Checks the peer's Proof: it covers the peer's Hello and this side's,
@@ -97,31 +93,24 @@ pub fn verify_proof(mine: &Hello, theirs: &Hello, proof: &Proof, peer: &PinnedKe
     if theirs.version != peer.version {
         return Err(HelloError::WrongKeyVersion);
     }
-    if !verify_digest(&peer.sign, &proof_digest(theirs, mine), &proof.sig) {
+    if !keys::verify(peer, &proof_to_sign(theirs, mine), &proof.sig) {
         return Err(HelloError::BadSignature);
     }
     Ok(())
 }
 
-fn bind_digest(account: Account, version: u32, bind: &CallBind) -> [u8; 32] {
-    let signed =
-        CallBindSigned { account, version, call: bind.call, fp_local: bind.fp_local, fp_remote: bind.fp_remote };
-    digest(DOMAIN_CALLBIND, &wire::pack(&signed).expect("a CallBindSigned is fixed-size"))
+fn bind_to_sign(account: Account, version: u32, bind: &CallBind) -> ToSign {
+    let signed = CallBindSigned { account, version, call: bind.call, fp_local: bind.fp_local, fp_remote: bind.fp_remote };
+    ToSign::of("call-bind", digest(DOMAIN_CALLBIND, &wire::pack(&signed).expect("a CallBindSigned is fixed-size")))
 }
 
 /// Binds `call` to the DTLS session whose fingerprints are given (this
-/// side's certificate and the other side's, from the SDP in use).
-pub fn make_call_bind(
-    identity: &Identity,
-    account: Account,
-    version: u32,
-    call: Id,
-    fp_local: [u8; 32],
-    fp_remote: [u8; 32],
-) -> CallBind {
-    let mut bind = CallBind { call, fp_local, fp_remote, sig: [0u8; 64] };
-    bind.sig = identity.sign_digest(&bind_digest(account, version, &bind));
-    bind
+/// side's certificate and the other side's, from the SDP in use). NOT
+/// SIGNED: `sig` is zero until the caller puts in the vault's signature.
+pub fn make_call_bind(account: Account, version: u32, call: Id, fp_local: [u8; 32], fp_remote: [u8; 32]) -> (CallBind, ToSign) {
+    let bind = CallBind { call, fp_local, fp_remote, sig: [0u8; 64] };
+    let what = bind_to_sign(account, version, &bind);
+    (bind, what)
 }
 
 /// Checks the peer's CallBind: for this call, for the session this side
@@ -139,7 +128,7 @@ pub fn verify_call_bind(
     if &bind.fp_local != my_fp_remote || &bind.fp_remote != my_fp_local {
         return Err(HelloError::WrongFingerprint);
     }
-    if !verify_digest(&peer.sign, &bind_digest(peer.account, peer.version, bind), &bind.sig) {
+    if !keys::verify(peer, &bind_to_sign(peer.account, peer.version, bind), &bind.sig) {
         return Err(HelloError::BadSignature);
     }
     Ok(())

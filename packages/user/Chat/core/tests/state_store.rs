@@ -184,7 +184,8 @@ fn entries_that_are_not_well_formed_are_skipped_and_digests_find_entries() {
 #[test]
 fn a_row_opens_only_under_its_table_its_key_and_its_store_key() {
     let alice = who(1);
-    let key = alice.id.store_key();
+    let store = alice.store_key();
+    let key = store.bytes();
     let row = seal_row(key, "messages", b"conv1/0", b"the chunk", &[7; 12]).unwrap();
     assert_eq!(open_row(key, "messages", b"conv1/0", &row), Ok(b"the chunk".to_vec()));
     assert_eq!(open_row(key, "state", b"conv1/0", &row), Err(StoreError::Tampered));
@@ -192,7 +193,7 @@ fn a_row_opens_only_under_its_table_its_key_and_its_store_key() {
     // The boundary between table and key is part of the place.
     assert_eq!(open_row(key, "messagesc", b"onv1/0", &row), Err(StoreError::Tampered));
     assert_eq!(open_row(key, "message", b"sconv1/0", &row), Err(StoreError::Tampered));
-    assert_eq!(open_row(who(2).id.store_key(), "messages", b"conv1/0", &row), Err(StoreError::Tampered));
+    assert_eq!(open_row(who(2).store_key().bytes(), "messages", b"conv1/0", &row), Err(StoreError::Tampered));
     for i in 0..row.len() {
         let mut bad = row.clone();
         bad[i] ^= 1;

@@ -1,146 +1,102 @@
-//! The keys of an account's chat identity, all derived from one 32-byte
-//! seed, the same on every device; signing and verification.
+//! An account's keys IN CHAT: derived by anybody from the two key roots
+//! the account published (the service `key-roots`; `psibase_app_keys`),
+//! one that things are sealed to and one that its signatures are checked
+//! under. The matching private keys are in the account's vault and nowhere
+//! else: nothing here makes, holds or takes one.
+//!
+//! SO EVERY PRIVATE STEP IS TWO STEPS. This crate says WHAT is to be
+//! signed ([`ToSign`]: a digest and its context) and WHAT is to be opened
+//! (`seal::MySlot`: a box's one-time key and its context); the caller asks
+//! the vault (the client plugin: `host::app_sign`, `host::app_decap`) and
+//! hands the answer back (`sig`, a 32-byte secret). A signature is checked
+//! here, by anybody, with [`verify`].
+//!
+//! THE CONTEXT of a signature or a box is the name of the message type in
+//! Chat's published schema and the schema's version ([`context`]); it is
+//! bound into the signature and into the box's secret by the vault, with
+//! the network, the account and the app. What was signed or sealed as one
+//! kind of message never verifies or opens as another.
+//!
+//! THE DEVICE'S STORE KEY ([`StoreKey`]) and the key the devices of one
+//! account share ([`OWN_CONTEXT`]) are the account's own secrets in Chat,
+//! which its vault makes for a context (`host::app_secret`): a KDF's
+//! output from the account's root, never a key and never what opening a
+//! box answers. KEYS-DESIGN.md, "The store key and the own-device key",
+//! says exactly how and what that costs.
 
 use crate::wire::Account;
-use hkdf::Hkdf;
-use p256::ecdsa::signature::hazmat::{PrehashSigner, PrehashVerifier};
-use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
-use p256::{PublicKey, SecretKey};
+use psibase_app_keys as app_keys;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// A compressed SEC1 point of P-256.
+/// A compressed SEC1 point of secp256k1.
 pub type Key = [u8; 33];
 /// An ECDSA signature: r || s, s in the lower half.
 pub type Sig = [u8; 64];
 
-pub const INFO_ENC: &[u8] = b"psibase chat/1/enc";
-pub const INFO_SIGN: &[u8] = b"psibase chat/1/sign";
-pub const INFO_STORE: &[u8] = b"psibase chat/1/store";
-pub const INFO_OWN: &[u8] = b"psibase chat/1/own";
+/// The app: what an account's keys here are derived for.
+pub const APP: &str = "chat";
+/// The version of Chat's message schema (`crate::schema`): in every context.
+pub const SCHEMA_VERSION: u32 = 2;
 
-/// What an account publishes in the chain's key row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PublicKeys {
-    pub enc: Key,
-    pub sign: Key,
+/// The number of the account `chat` (`psibase::AccountNumber`).
+pub fn app() -> u64 {
+    psibase_names::account_number_from_str(APP)
 }
 
-/// The keys of an account as a peer pinned them: one version of its chain row.
+/// The context of a message type: `chat/<type>/<schema version>`.
+pub fn context(name: &str) -> Vec<u8> {
+    format!("{APP}/{name}/{SCHEMA_VERSION}").into_bytes()
+}
+
+/// The keys of an account in Chat as a peer pinned them: made from one
+/// version of the roots the account published, on one network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PinnedKey {
     pub account: Account,
+    /// The version of the account's roots these were made from.
     pub version: u32,
+    /// What is sealed to.
     pub enc: Key,
+    /// What the account's signatures in Chat verify under.
     pub sign: Key,
+    /// The network's id.
+    pub chain: [u8; 32],
 }
 
-/// The secret keys of one account's chat identity. The scalars and the
-/// symmetric keys are wiped when it is dropped.
-pub struct Identity {
-    enc: SecretKey,
-    sign: SigningKey,
-    store: Zeroizing<[u8; 32]>,
-    own: Zeroizing<[u8; 32]>,
-    public: PublicKeys,
-}
-
-/// A scalar: 32 HKDF bytes with a counter byte at the end of the info,
-/// the counter raised until the bytes are a valid scalar.
-pub(crate) fn scalar(hk: &Hkdf<Sha256>, label: &[u8]) -> SecretKey {
-    for counter in 0u8..=255 {
-        let mut okm = Zeroizing::new([0u8; 32]);
-        hk.expand_multi_info(&[label, &[counter]], &mut *okm).expect("32 bytes is a valid HKDF length");
-        if let Ok(key) = SecretKey::from_slice(&*okm) {
-            return key;
-        }
-    }
-    // 256 draws outside [1, n) in a row: probability below 2^-8000.
-    unreachable!("no valid scalar")
-}
-
-pub(crate) fn compress(key: &PublicKey) -> Key {
-    let point = key.to_encoded_point(true);
-    let mut out = [0u8; 33];
-    out.copy_from_slice(point.as_bytes());
-    out
-}
-
-impl Identity {
-    /// HKDF-SHA-256 with salt = the chain id and the seed as key material.
-    pub fn from_seed(seed: &[u8; 32], chain_id: &[u8]) -> Identity {
-        let hk = Hkdf::<Sha256>::new(Some(chain_id), seed);
-        let enc = scalar(&hk, INFO_ENC);
-        let sign = SigningKey::from(scalar(&hk, INFO_SIGN));
-        let mut store = Zeroizing::new([0u8; 32]);
-        hk.expand(INFO_STORE, &mut *store).expect("32 bytes is a valid HKDF length");
-        let mut own = Zeroizing::new([0u8; 32]);
-        hk.expand(INFO_OWN, &mut *own).expect("32 bytes is a valid HKDF length");
-        let public = PublicKeys {
-            enc: compress(&enc.public_key()),
-            sign: compress(&PublicKey::from(sign.verifying_key())),
-        };
-        Identity { enc, sign, store, own, public }
-    }
-
-    pub fn public(&self) -> PublicKeys {
-        self.public
-    }
-
-    /// This identity as a pinned key: what a sender needs to add the
-    /// account's own slot.
-    pub fn pinned(&self, account: Account, version: u32) -> PinnedKey {
-        PinnedKey { account, version, enc: self.public.enc, sign: self.public.sign }
-    }
-
-    /// The key that seals the rows of the local store.
-    pub fn store_key(&self) -> &[u8; 32] {
-        &self.store
-    }
-
-    /// The key shared by the devices of the account only.
-    pub fn own_key(&self) -> &[u8; 32] {
-        &self.own
-    }
-
-    /// Signs a SHA-256 digest: deterministic (RFC 6979), s in the lower half.
-    pub fn sign_digest(&self, digest: &[u8; 32]) -> Sig {
-        let sig: Signature = self.sign.sign_prehash(digest).expect("a 32-byte digest is signable");
-        let sig = sig.normalize_s().unwrap_or(sig);
-        let mut out = [0u8; 64];
-        out.copy_from_slice(&sig.to_bytes());
-        out
-    }
-
-    /// The x coordinate of ECDH between the `enc` secret and a point.
-    pub(crate) fn ecdh(&self, point: &Key) -> Option<Zeroizing<[u8; 32]>> {
-        ecdh(&self.enc, point)
+impl PinnedKey {
+    /// Whose key, in which app, on which network: what a box's secret and
+    /// a signature are bound to.
+    pub fn scope(&self) -> app_keys::Scope {
+        app_keys::Scope { chain_id: self.chain, account: self.account, app: app() }
     }
 }
 
-pub(crate) fn ecdh(secret: &SecretKey, point: &Key) -> Option<Zeroizing<[u8; 32]>> {
-    let public = PublicKey::from_sec1_bytes(point).ok()?;
-    let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), public.as_affine());
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(shared.raw_secret_bytes());
-    Some(out)
+/// What the account's vault is asked to sign: SHA-256 of the message's
+/// bytes, and the context of its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToSign {
+    pub context: Vec<u8>,
+    pub digest: [u8; 32],
 }
 
-/// Whether `sig` is a signature of `digest` under the compressed key
-/// `sign_key`. A signature with s in the upper half is refused.
-pub fn verify_digest(sign_key: &Key, digest: &[u8; 32], sig: &Sig) -> bool {
-    let Ok(key) = VerifyingKey::from_sec1_bytes(sign_key) else { return false };
-    let Ok(sig) = Signature::from_slice(sig) else { return false };
-    if sig.normalize_s().is_some() {
-        return false;
+impl ToSign {
+    pub fn of(name: &str, digest: [u8; 32]) -> ToSign {
+        ToSign { context: context(name), digest }
     }
-    key.verify_prehash(digest, &sig).is_ok()
+}
+
+/// Whether `sig` is the signature of `signer`, in Chat, over `what`. A
+/// signature with s in the upper half is refused.
+pub fn verify(signer: &PinnedKey, what: &ToSign, sig: &Sig) -> bool {
+    app_keys::verify_for(&signer.sign, &signer.scope(), &what.context, &what.digest, sig)
 }
 
 /// Whether the bytes are a point of the curve in compressed form.
 pub fn valid_key(key: &Key) -> bool {
-    (key[0] == 2 || key[0] == 3) && PublicKey::from_sec1_bytes(key).is_ok()
+    let mut root = [0u8; app_keys::XPUB_LEN];
+    root[..33].copy_from_slice(key);
+    app_keys::Xpub::decode(&root).is_ok()
 }
 
 /// SHA-256 of a domain label followed by the bytes.
@@ -149,4 +105,35 @@ pub fn digest(domain: &[u8], bytes: &[u8]) -> [u8; 32] {
     h.update(domain);
     h.update(bytes);
     h.finalize().into()
+}
+
+// ------------------------------------------- the store key, the own key
+
+/// THE CONTEXT OF THE DEVICE'S STORE KEY: the key that seals the rows of
+/// this app's store on a device is the account's own secret in Chat for
+/// this context, `host::app_secret(b"chat/store/1")`, as the vault gives
+/// it and nothing else. The `1` is the version of THE STORE's sealing (not
+/// of the message schema, which the store outlives).
+pub const STORE_CONTEXT: &[u8] = b"chat/store/1";
+/// THE CONTEXT OF THE OWN-DEVICE KEY: a key only the devices of one
+/// account have, `host::app_secret(b"chat/own/1")`. NOTHING ASKS FOR IT
+/// YET: the channel between two devices of one account is verified by the
+/// account's signatures (`crate::hello`), so no device holds this key
+/// today. Its context is fixed here so that it is one, stated.
+pub const OWN_CONTEXT: &[u8] = b"chat/own/1";
+
+/// The key that seals the rows of the store on a device: the vault's
+/// secret for [`STORE_CONTEXT`]. Every device of the account, with the
+/// same passkey, is given the same one; it changes only when the
+/// account's key roots do. Wiped when dropped.
+pub struct StoreKey(Zeroizing<[u8; 32]>);
+
+impl StoreKey {
+    /// The vault's answer for [`STORE_CONTEXT`], as it is.
+    pub fn from_secret(secret: &[u8; 32]) -> StoreKey {
+        StoreKey(Zeroizing::new(*secret))
+    }
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
 }

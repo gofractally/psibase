@@ -98,8 +98,8 @@ fn a_receiver_that_was_off_gets_the_message_when_it_starts() {
     alice.send(&conv, "while you were out");
     let bob = Peer::start(&world.chain, "bob", kept);
     let locked = bob.try_call::<_, Connection>("conversations", (psibase_client_plugin::Page::first(5),)).unwrap_err();
-    assert!(locked.contains("locked"), "locked, nothing is answered: {locked}");
-    bob.unlock();
+    assert!(locked.contains("not open"), "not open, nothing is answered: {locked}");
+    assert_eq!(bob.open().keys, "ready");
     world.settle(&[&bob, &alice]);
     assert_eq!(bob.texts(&conv), ["while you were out"]);
     assert!(world.chain(|chain| chain.mails.is_empty()));
@@ -117,7 +117,7 @@ fn an_inbox_of_sixty_mails_is_read_in_pages_at_start_and_acknowledged_in_one_tra
     }
     let before = world.chain(|chain| (chain.applied_by("bob").len(), chain.queries.len()));
     let bob = Peer::start(&world.chain, "bob", kept);
-    bob.unlock();
+    assert_eq!(bob.open().keys, "ready");
     world.settle(&[&bob]);
     let texts = bob.texts(&conv);
     assert_eq!(texts.len(), 60);

@@ -1,6 +1,6 @@
 [package]
 name = "chat-pkg"
-description = "Chat: end-to-end-encrypted messages; the chain keeps public chat keys and sealed mail for readers who are away"
+description = "Chat: end-to-end-encrypted messages, sealed to the keys an account has in Chat from its published key roots; the chain keeps sealed mail for readers who are away"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -19,6 +19,10 @@ HttpServer = "0.29.0"
 # Files: the site is the folder `site` of the `chat` account's files.
 Ipfs = "0.29.0"
 Transact = "0.29.0"
+# The account's key roots, from which its keys in Chat are derived (read by the client plugin).
+KeyRoots = "0.29.0"
+# `cleanup` asks it which of this service's tables are retiring.
+Packages = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

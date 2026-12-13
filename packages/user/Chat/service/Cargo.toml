@@ -1,6 +1,6 @@
 [package]
 name = "chat"
-description = "Chat on chain: public chat keys, sealed mail kept until it is acknowledged or expires, and live signals"
+description = "Chat on chain: sealed mail kept until it is acknowledged or expires, live signals, and the registry of rooms"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -29,6 +29,8 @@ postinstall = [{ sender = "chat", service = "chat", method = "init", data = {} }
 
 [dependencies]
 chat-wire = { path = "../wire", version = "0.29.0" }
+# `cleanup`: the rows of the retired key directory (table 0).
+psibase-retire = { path = "../../Packages/retire", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true

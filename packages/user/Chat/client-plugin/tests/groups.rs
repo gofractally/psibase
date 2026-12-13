@@ -201,10 +201,10 @@ fn a_group_made_by_a_stranger_is_a_request() {
 }
 
 #[test]
-fn nobody_is_put_in_a_group_without_a_chat_key_and_a_group_holds_at_most_32() {
+fn nobody_is_put_in_a_group_before_it_has_key_roots_and_a_group_holds_at_most_32() {
     let (_world, alice, _bob, _carol) = three();
     let refused = alice.try_call::<_, String>("create_group", ("Ghosts".to_string(), names(&["bob", "dave"]), None::<chat_client_plugin::api::OutPicture>)).unwrap_err();
-    assert!(refused.contains("no chat key"), "{refused}");
+    assert!(refused.contains("has not signed in yet"), "{refused}");
     assert!(alice.convs().iter().all(|line| !line.group));
     assert!(alice.try_call::<_, String>("create_group", (String::new(), names(&["bob"]), None::<chat_client_plugin::api::OutPicture>)).is_err());
     let many: Vec<String> = (0..32).map(|at| format!("member{at}")).collect();

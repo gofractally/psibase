@@ -156,8 +156,9 @@ export const Message = memo(({ conv, line, group, request, onReply, onJump, onEr
                     <time>{clock(ms(line.sent_ms))}</time>
                     {line.mine && (
                         <span className="state" data-testid="state" title={line.note || undefined}>
-                            {STATE_WORDS[line.state] ?? line.state}
-                            {(line.state === "failed" || line.state === "waiting") && line.note ? `: ${line.note}` : ""}
+                            {/* (What waits for somebody to sign in says so itself: "Waiting for @name to sign in. ...") */}
+                            {line.state === "waiting" && line.note.startsWith("Waiting") ? line.note : STATE_WORDS[line.state] ?? line.state}
+                            {(line.state === "failed" || (line.state === "waiting" && !line.note.startsWith("Waiting"))) && line.note ? `: ${line.note}` : ""}
                         </span>
                     )}
                 </span>

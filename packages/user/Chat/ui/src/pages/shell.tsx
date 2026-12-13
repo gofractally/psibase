@@ -93,6 +93,6 @@ export const Nothing = () => (
     <div className="nothing" data-testid="nothing">
         <MessageCircle aria-hidden />
         <p>Choose a conversation, or start a new one.</p>
-        <p className="muted small">Messages are sealed on this device to the chat keys of the people in the conversation. No node can read them.</p>
+        <p className="muted small">Messages are sealed on this device to the keys of the people in the conversation. No node can read them.</p>
     </div>
 );

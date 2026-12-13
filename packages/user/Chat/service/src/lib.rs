@@ -1,12 +1,16 @@
 //! Chat on chain.
 //!
 //! Messages are sealed by their sender's client and opened by their
-//! readers' clients; the chain never sees a message. It keeps three things:
+//! readers' clients; the chain never sees a message. It keeps two things:
 //!
-//! - THE KEY DIRECTORY: each account's public chat keys (one to seal to, one
-//!   to check signatures with). The transaction that sets them is signed by
-//!   the account, and that is the chain's word that the keys are its own.
-//!   Public.
+//! - NO KEYS. An account's keys in Chat are derived by anybody from the
+//!   key roots the account published (the service `key-roots`), so this
+//!   service keeps no key directory and asks nobody whether an account has
+//!   one: it stores opaque bytes for the accounts named, and the sender
+//!   pays for them. (A client holds what is written for an account with
+//!   no roots on the sender's device; mail that nobody can open is only
+//!   bytes its sender paid for, kept until it expires.) The table that was
+//!   the directory (number 0) is retired: `cleanup` deletes its rows.
 //! - MAIL: a sealed, opaque body for recipients who may be away, kept until
 //!   every recipient has acknowledged it or its time has run out, whichever
 //!   is first. Only a recipient can acknowledge; nobody can read another's.
@@ -52,7 +56,7 @@
 //!
 //! EVERY INPUT IS BOUNDED (`limits`), and each bound is checked before the
 //! action does anything else. No action walks more rows than a stated
-//! bound: `send` reads at most 33 key rows, removes at most 2 expired mails
+//! bound: `send` removes at most 2 expired mails
 //! (each at most 34 rows) and writes at most 35 rows; `ack` touches at most
 //! 64 mails; `sweep` at most 32. A room's name is at most 32 bytes, held to
 //! its form before anything is read by it. Of the room actions, `setAdmins` reads at
@@ -72,21 +76,10 @@ pub fn expired(expires: u32, now: u32) -> bool {
 pub mod tables {
     use psibase::AccountNumber;
 
-    /// An account's public chat keys. Public.
-    #[table(name = "KeysTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
-    pub struct Keys {
-        #[primary_key]
-        pub account: AccountNumber,
-        /// 1 for the first keys, one more with every change.
-        pub version: u32,
-        /// The key others seal to: 33 bytes, a compressed P-256 point.
-        pub enc_key: Vec<u8>,
-        /// The key others check this account's signatures with: the same form.
-        pub sign_key: Vec<u8>,
-        /// The time of the block that set them, in seconds.
-        pub set_at: u32,
-    }
+    // (Table 0 was the key directory. It is RETIRED: left out of the schema, its rows deleted by `cleanup`.
+    // Its number is not used again while `packages` lists it as retiring.)
+    #[allow(dead_code)]
+    const RETIRED_TABLES: &[u16] = &[0];
 
     /// The id of the last mail stored: one row.
     #[table(name = "CounterTable", index = 1)]
@@ -287,16 +280,8 @@ pub mod service {
         }
     }
 
-    fn a_key(key: &[u8]) -> bool {
-        key.len() == KEY_LEN && (key[0] == 2 || key[0] == 3)
-    }
-
     fn distinct(accounts: &[AccountNumber]) -> bool {
         accounts.iter().enumerate().all(|(at, account)| !accounts[..at].contains(account))
-    }
-
-    fn has_keys(keys: &KeysTable, account: AccountNumber) -> bool {
-        keys.get_index_pk().get(&account).is_some()
     }
 
     /// Removes up to `most` mails whose time has run out at `now`, the one
@@ -369,12 +354,6 @@ pub mod service {
         }
         if accent >= HUES {
             abort_message("an accent is a hue, 0 to 359");
-        }
-    }
-
-    fn check_keeper(keeper: Option<AccountNumber>) {
-        if keeper.is_some_and(|keeper| !has_keys(&KeysTable::new(), keeper)) {
-            abort_message("keeper has no chat key");
         }
     }
 
@@ -474,12 +453,12 @@ pub mod service {
     /// Makes the room `name`: a name no room has, 3 to 32 of `a` to `z`,
     /// the digits and `-`, a letter first, no `-` last and no two together
     /// (and not the one name that is the network's own room's). The
-    /// sender must have chat keys; it pays for the rows and is the room's
+    /// sender pays for the rows and is the room's
     /// creator, its first admin and its first member. `title`: 1 to 64
     /// bytes; `description`: at most 160; both one line. `picture`: the
     /// binary content id (36 bytes) of a file kept in Files, or empty.
-    /// `accent`: a hue, 0 to 359. `keeper`: an account with chat keys, or
-    /// none (stored; nothing acts on it yet). The room is public.
+    /// `accent`: a hue, 0 to 359. `keeper`: an account, or none (stored as
+    /// given; nothing acts on it yet). The room is public.
     ///
     /// A name whose last room was closed cannot be used again until every
     /// membership and ban row of that room has been removed (`sweepRoom`):
@@ -494,10 +473,6 @@ pub mod service {
             abort_message("room name is reserved");
         }
         let creator = get_sender();
-        if !has_keys(&KeysTable::new(), creator) {
-            abort_message("sender has no chat key");
-        }
-        check_keeper(keeper);
         let rooms = RoomTable::new();
         if rooms.get_index_pk().get(&name).is_some() {
             abort_message("room name is taken");
@@ -524,7 +499,6 @@ pub mod service {
         check_words(&title, &description, &picture, accent);
         let rooms = RoomTable::new();
         let mut room = admin_room(&rooms, &name);
-        check_keeper(keeper);
         room.title = title;
         room.description = description;
         room.picture = picture;
@@ -629,7 +603,7 @@ pub mod service {
         told_ban(&room, account, false);
     }
 
-    /// The sender joins the room. It must have chat keys and not be banned.
+    /// The sender joins the room. It must not be banned.
     /// Nobody joins the network's own room: everybody is in it.
     #[action]
     fn joinRoom(name: String) {
@@ -637,9 +611,6 @@ pub mod service {
             abort_message(EVERYONE);
         }
         let account = get_sender();
-        if !has_keys(&KeysTable::new(), account) {
-            abort_message("sender has no chat key");
-        }
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
         if ban_row(&BanTable::new(), &name, account).is_some() {
@@ -736,32 +707,22 @@ pub mod service {
     // not. Until then every change is a live event only, and the present
     // state is in the tables.
 
-    // ------------------------------------------------------------- keys
+    // --------------------------------------------------- the retired table
 
-    /// Sets the sender's chat keys. `expectVersion`: the version of the
-    /// keys it has now, 0 for none; the new keys have the next. Each key is
-    /// 33 bytes, a compressed P-256 point (first byte 2 or 3); whether it
-    /// is on the curve is for whoever uses it to check.
+    /// Deletes up to `max` keys of this service's RETIRED tables (the key
+    /// directory, table 0, which the schema no longer declares) and says
+    /// how many it deleted. Anybody. It does nothing, and writes nothing,
+    /// when no table is retiring; whoever calls is credited the storage
+    /// the deleted rows free, as for any delete.
     #[action]
-    fn setKeys(expectVersion: u32, encKey: Vec<u8>, signKey: Vec<u8>) {
-        if !a_key(&encKey) || !a_key(&signKey) {
-            abort_message("a key is 33 bytes, the first 2 or 3");
-        }
-        let account = get_sender();
-        let keys = KeysTable::new();
-        let version = keys.get_index_pk().get(&account).map_or(0, |row| row.version);
-        if version != expectVersion {
-            abort_message("the keys are not at the version expected");
-        }
-        let Some(version) = version.checked_add(1) else { abort_message("no more versions") };
-        let row = Keys { account, version, enc_key: encKey, sign_key: signKey, set_at: now() };
-        stored(keys.put(&row));
-        let event = events::KeysChanged { account: account.value, version, enc_key: row.enc_key, sign_key: row.sign_key };
-        emit(&Event::KeysChanged(event), &[]);
+    fn cleanup(max: u32) -> u32 {
+        psibase_retire::sweep_retired(max)
     }
 
-    /// Stores a sealed mail for `to` (1 to 32 accounts, each once, each
-    /// with chat keys; the sender may be one of them), to be kept for `ttl`
+    // ------------------------------------------------------------- mail
+
+    /// Stores a sealed mail for `to` (1 to 32 accounts, each once; the
+    /// sender may be one of them), to be kept for `ttl`
     /// seconds (0: 30 days; otherwise a minute to 30 days). Its id. Before
     /// it stores anything it removes up to 2 mails whose time has run out.
     #[action]
@@ -780,15 +741,6 @@ pub mod service {
             abort_message("a recipient is named once");
         }
         let from = get_sender();
-        let keys = KeysTable::new();
-        if !has_keys(&keys, from) {
-            abort_message("sender has no chat key");
-        }
-        for account in &to {
-            if !has_keys(&keys, *account) {
-                abort_message("recipient has no chat key");
-            }
-        }
 
         let now = now();
         clear_expired(now, CLEAR_PER_SEND);
@@ -865,9 +817,6 @@ pub mod service {
             abort_message("a reader is named once");
         }
         let from = get_sender();
-        if !has_keys(&KeysTable::new(), from) {
-            abort_message("sender has no chat key");
-        }
         emit(&Event::Signal(events::Signal { from: from.value, data }), &to);
     }
 }

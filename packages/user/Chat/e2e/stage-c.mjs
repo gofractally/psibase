@@ -269,7 +269,14 @@ const explorer = async (query) => (await (await fetch(`${originOf("explorer")}/g
 // header's is 105 or 106 bytes with none, and at least 168 with one.)
 const EMPTY_BODY = 106;
 const blocks = async (n) => (await explorer(`{ blocks(last: ${n}) { edges { node { size headerSize header { blockNum } } } } }`)).blocks.edges.map((e) => ({ num: e.node.header.blockNum, body: e.node.size - e.node.headerSize }));
-const quietChain = () => until("six empty blocks in a row", async () => ((await blocks(6)).every((x) => x.body <= EMPTY_BODY) ? true : undefined), 120000, 1000);
+/**
+ * THE NODE'S OWN PERIODIC BLOCK is no transaction: every 256th block (the numbers that are 2 above a multiple of 256) has a
+ * body of exactly 168 bytes whoever does or does not push anything (seen on this chain from block 1282 on, 33 of them in a
+ * row before any of this was installed). A measured window that happens to span one made nothing.
+ */
+const NODE_BLOCK_BODY = 168;
+const hasTransaction = (x) => x.body > EMPTY_BODY && !(x.num % 256 === 2 && x.body === NODE_BLOCK_BODY);
+const quietChain = () => until("six empty blocks in a row", async () => ((await blocks(6)).every((x) => !hasTransaction(x)) ? true : undefined), 120000, 1000);
 
 /**
  * WHAT SOMETHING COST: from a quiet chain, until `done()` is called (which waits three more seconds): the
@@ -283,7 +290,7 @@ const meter = async (list) => {
         await sleep(3000);
         const head1 = (await blocks(1))[0].num;
         const made = (await blocks(head1 - head0 + 2)).filter((x) => x.num > head0 && x.num <= head1);
-        const busy = made.filter((x) => x.body > EMPTY_BODY);
+        const busy = made.filter(hasTransaction);
         const rows = await Promise.all(
             before.map(async ({ d, pushed, did, res }) => {
                 const now = await resources(d);

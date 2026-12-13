@@ -9,8 +9,13 @@
 //! (`wasm32-unknown-unknown`).
 //!
 //! An account is its number (`u64`), the value of a psibase
-//! `AccountNumber`. Suite 1 is P-256: ECDH + HKDF-SHA-256 + AES-256-GCM to
-//! seal, ECDSA (SHA-256 digests, RFC 6979, low S, 64 bytes r||s) to sign.
+//! `AccountNumber`. Suite 2: an account's keys in Chat are derived from
+//! the key roots it published (secp256k1, `psibase_app_keys`); a message's
+//! content key is sealed to each reader's key and the envelope is signed
+//! by its sender's (ECDSA, low S, bound to the message's type). NO PRIVATE
+//! KEY IS IN THIS CRATE: signing and opening are done by the account's
+//! vault, and every function here that needs one is two steps
+//! (`crate::keys`).
 
 pub mod clear;
 pub mod conv;
@@ -27,7 +32,7 @@ pub mod state;
 pub mod store;
 pub mod wire;
 
-pub use keys::{Identity, PinnedKey, PublicKeys};
+pub use keys::{PinnedKey, StoreKey, ToSign};
 pub use wire::Account;
 
 /// A message, conversation, group, call or device id.

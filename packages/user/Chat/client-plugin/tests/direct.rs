@@ -9,7 +9,7 @@ use chat_client_plugin::api::Channel;
 use chat_client_plugin::direct::ACK_MS;
 use chat_core::schema::{self, ChatWire};
 use chat_core::wire::{self, Body, Message, Text};
-use chat_core::{conv, hello, seal, Identity};
+use chat_core::conv;
 use common::*;
 use psibase_client_plugin::message::open_envelope;
 use std::collections::BTreeMap;
@@ -248,9 +248,6 @@ fn transactions(world: &World) -> usize {
 fn typings(peer: &Peer) -> Vec<(String, String, bool)> {
     peer.on(|host| host.events.iter().filter(|(name, _)| name == "typing").map(|(_, body)| psio::from_pssz::<(String, String, bool)>(body).unwrap()).collect())
 }
-fn identity_of(user: &str) -> Identity {
-    Identity::from_seed(&seed(user).try_into().unwrap(), &psio::hex::from_hex(CHAIN_ID).unwrap())
-}
 /// A text of `from` for `to`, sealed and in its envelope, made outside any device.
 fn mail_of(from: &str, to: &str, text: &str, id: u8) -> Vec<u8> {
     mail_at(from, to, text, id, T0)
@@ -259,9 +256,8 @@ fn mail_of(from: &str, to: &str, text: &str, id: u8) -> Vec<u8> {
 const T0: u64 = 1_700_000_000_000;
 /// The same, saying it was sent at `sent_ms`.
 fn mail_at(from: &str, to: &str, text: &str, id: u8, sent_ms: u64) -> Vec<u8> {
-    let (sender, reader) = (identity_of(from), identity_of(to));
     let message = Message { id: [id; 16], conv: conv::dm(account(from), account(to)), sent_ms, body: Body::Text(Text { text: text.to_string(), ..Text::default() }) };
-    let sealed = seal::seal(&sender, account(from), 1, &[reader.pinned(account(to), 1)], &message, &[id; 64]).unwrap();
+    let sealed = vault::seal(&who(from), &[who(to).pin()], &message, &[id; 64]).unwrap();
     schema::pack(&ChatWire::Mail(sealed)).unwrap()
 }
 
@@ -363,7 +359,7 @@ fn a_hello_signed_with_another_key_is_refused_and_nothing_is_taken_before_the_pr
     assert_eq!((alice.texts(&conv), typings(&alice).len()), (Vec::<String>::new(), 0));
 
     // A HELLO WITH THE RIGHT FINGERPRINTS AND BOB'S DEVICE, SIGNED BY MALLORY'S KEY (said to be bob's): refused.
-    let forged = hello::make_hello(&identity_of("mallory"), account("bob"), 1, bob_device, [5; 32], fp_bob, fp_alice);
+    let forged = vault::make_hello(&who("mallory").claiming(account("bob"), 1), bob_device, [5; 32], fp_bob, fp_alice);
     alice.done("rtc_frame", (cid.clone(), schema::pack(&ChatWire::Hello(forged)).unwrap()));
     assert_eq!(channels(&alice), vec![], "the connection is closed");
     assert!(alice.take_events().iter().any(|(event, _)| event == "rtc_close"));
@@ -629,10 +625,10 @@ fn seen_at(peer: &Peer, conv: &str, id: &str) -> u64 {
 fn draft(peer: &Peer, conv: &str, text: &str) {
     peer.done("set_draft", (conv.to_string(), text.to_string()))
 }
-/// A second device of `user`: the same seed, nothing kept.
+/// A second device of `user`: the same passkey (so the same vault), nothing kept.
 fn second_device(world: &World, user: &str) -> Peer {
     let peer = Peer::start(&world.chain, user, psibase_client_plugin::store::Store::default());
-    assert!(peer.unlock().published, "the same seed: the chain's keys are this device's too");
+    assert_eq!(peer.open().keys, "ready", "the same passkey: the account's keys are this device's too");
     peer
 }
 

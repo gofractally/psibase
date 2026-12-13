@@ -1,7 +1,7 @@
 // Chat's page: a view of the chat app's client plugin (./plugin.ts) and of
-// nothing else. What is wired here, once: the plugin, where the account's
-// chat seed is kept (the vault's seal and the account's Files:
-// ./identity.ts), the carriers' module (./rtc), and the addresses.
+// nothing else. What is wired here, once: the plugin, the carriers' module
+// (./rtc), and the addresses. (The account's keys are its vault's: this
+// page has none and keeps none. ./keys.ts)
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router-dom";
@@ -9,7 +9,6 @@ import { createBrowserRouter } from "react-router-dom";
 import { account, clientPlugin, dock, ownsTab } from "@psibase/common-lib";
 
 import { App, routes } from "@/app";
-import { vaultSeedStore } from "@/identity";
 import type { Events, Methods } from "@/plugin";
 import { startPeer } from "@/peer";
 import { liveRtc } from "@/rtc/live";
@@ -34,7 +33,7 @@ const plugin = clientPlugin<Methods, Events>();
 const rtc: Rtc = typeof RTCPeerConnection === "function" ? liveRtc({ peer: dock.peer, every: (ms, work) => dock.every(ms, work) }) : noRtc();
 
 // THE PEER INTRODUCER (./peer.ts): Chat's page is present for the account in the dock, hands what arrives to the
-// plugin, and sends what the plugin asks: a knock at an account that has no chat key and its welcome, and the
+// plugin, and sends what the plugin asks: a knock at an account nothing can be sealed to yet and its welcome, and the
 // sealed introductions of a direct connection (a hello, an offer, an answer).
 // At this page's own address there is no introducer, and nothing is sent.
 startPeer(plugin, dock.peer);
@@ -43,21 +42,12 @@ const router = createBrowserRouter(routes);
 // The dock names a place in this app (its Back, a link from another app): the page goes there itself.
 dock.onRoute((path) => void router.navigate(path));
 
-/** The seed's store of each account, made once: `App` asks at each check. */
-const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
-const seeds = (user: string) => {
-    let store = stores.get(user);
-    if (!store) stores.set(user, (store = vaultSeedStore(plugin, plugin, user)));
-    return store;
-};
-
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
         <App
             plugin={plugin}
             rtc={rtc}
             router={router}
-            seeds={seeds}
             ownTab={ownsTab()}
             // The round is the network's: this page leaves for the sign-in page and comes back.
             onSignIn={() => void account.switchTo(undefined, {})}

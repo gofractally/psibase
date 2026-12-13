@@ -810,6 +810,7 @@ dependencies = [
  "chat-wire",
  "event-wire",
  "psibase",
+ "psibase-retire",
  "psibase-user-workspace-hack",
  "psibase_client_plugin",
  "psibase_macros",
@@ -845,12 +846,14 @@ dependencies = [
  "chat-wire",
  "contacts-client-api",
  "event-wire",
- "ipfs-client-api",
+ "key-roots-client-api",
  "profiles-client-api",
  "psibase",
+ "psibase_app_keys",
  "psibase_client_plugin",
  "psio",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -859,8 +862,9 @@ version = "0.29.0"
 dependencies = [
  "aes-gcm",
  "hkdf",
- "p256",
+ "psibase_app_keys",
  "psibase_client_plugin",
+ "psibase_names",
  "psio",
  "sha2",
  "zeroize",
@@ -1477,7 +1481,6 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
- "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",

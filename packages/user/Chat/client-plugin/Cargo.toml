@@ -1,6 +1,6 @@
 [package]
 name = "chat-client-plugin"
-description = "Chat's client plugin (/client/client-plugin.wasm): identity, pinned keys, the sealed store on the device, conversations, and mail over the chain's mailbox"
+description = "Chat's client plugin (/client/client-plugin.wasm): pinned keys from the accounts' key roots, the sealed store on the device, conversations, and mail over the chain's mailbox"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
@@ -15,17 +15,21 @@ psio.workspace = true
 psibase.workspace = true
 psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
 chat-client-api = { path = "api", version = "0.29.0" }
-# All crypto and every format. (Its p256 and aes-gcm are without default
-# features, so that no `getrandom` is linked: keep it so.)
+# Every format, sealing to public keys and checking signatures; no private
+# key. (Its aes-gcm is without default features, so that no `getrandom` is
+# linked: keep it so.)
 chat-core = { path = "../core", version = "0.29.0" }
 # The bounds and the live events, as the service packs them.
 chat-wire = { path = "../wire", version = "0.29.0" }
 event-wire = { path = "../../EventWire", version = "0.29.0" }
-# Names and pictures, nicknames, the seed's file: those apps' plugin interfaces only.
+# Names and pictures, nicknames, the accounts' key roots: those apps' plugin interfaces only.
 profiles-client-api = { path = "../../Profiles/client-plugin/api", version = "0.29.0" }
 contacts-client-api = { path = "../../Contacts/client-plugin/api", version = "0.29.0" }
-ipfs-client-api = { path = "../../Ipfs/client-plugin/api", version = "0.29.0" }
+key-roots-client-api = { path = "../../KeyRoots/client-plugin/api", version = "0.29.0" }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 serde_json.workspace = true
 
 [dev-dependencies]
 psio.workspace = true
+# (The tests play the account's vault: they make key roots and use their private half, which the plugin never does.)
+psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }

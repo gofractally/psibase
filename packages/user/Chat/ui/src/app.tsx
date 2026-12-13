@@ -1,16 +1,17 @@
-// THE PAGE: who is signed in (the plugin's state), the account's chat key
-// (./identity.ts), and then the screens (./pages) over the plugin.
+// THE PAGE: who is signed in (the plugin's state), whether Chat is open
+// for that account on this device (./keys.ts), and then the screens
+// (./pages) over the plugin.
 //
 // Everything the page is given comes through `App`'s properties, so that
-// the tests draw the same page over a plugin, a seed store and an rtc
-// module of their own.
+// the tests draw the same page over a plugin and an rtc module of their
+// own.
 import type { ClientPluginState } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type RouteObject, RouterProvider } from "react-router-dom";
 
 import { ChatProvider } from "@/hooks/use-chat";
-import { type Identity, type Memo, type SeedStore, bootstrap, publishThisDevice } from "@/identity";
+import { type Keys, PENDING_MS, openChat } from "@/keys";
 import { ConversationPage } from "@/pages/conversation";
 import { Gate, Starting } from "@/pages/gate";
 import { InfoPage } from "@/pages/info";
@@ -41,8 +42,6 @@ export type AppProps = {
     plugin: ChatPlugin;
     rtc: Rtc;
     router: Router;
-    /** Where the account's chat seed is kept (./identity.ts `vaultSeedStore`). */
-    seeds: (account: string) => SeedStore;
     /** This page is the top of its tab (common-lib `ownsTab`); false: it is in the dock's frame. */
     ownTab: boolean;
     /** The round of signing in, made by leaving for the network's sign-in page (a page of its own only). */
@@ -59,8 +58,8 @@ const behindOf = (state: ClientPluginState): string =>
           : "";
 
 /**
- * WHO KNOCKED, for an account that has no chat key yet: "X wants to write to you" and nothing else, because that
- * is all a knock says (nothing can be sealed to an account without a key, so nothing was sent but this).
+ * WHO KNOCKED, while Chat is not open here: "X wants to write to you" and nothing else, because that is all a
+ * knock says (it is sent where nothing could be sealed yet, so nothing was sent but this).
  */
 const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
     const [from, setFrom] = useState<string[]>([]);
@@ -74,96 +73,66 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
         <aside className="knocks" role="status" data-knocks={from.join(" ")}>
             {from.map((account) => (
                 <p key={account}>
-                    <strong>{account}</strong> wants to write to you. Set up Chat on this device to read it.
+                    <strong>{account}</strong> wants to write to you.
                 </p>
             ))}
         </aside>
     );
 };
 
-export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }: AppProps) => {
+export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
     const user = state.status === "starting" ? undefined : state.user;
 
-    // THE CHAT KEY: asked for when the account is known, again when the plugin says its status changed, and again
-    // when the session the page talked to is over (another account; the plugin started again).
-    const [identity, setIdentity] = useState<{ user: string; session: number; is: Identity } | null>(null);
+    // CHAT IS OPENED when the account is known, again when the plugin says its status changed (the vault locked,
+    // or opened), and again when the session the page talked to is over (another account; the plugin started
+    // again). Nobody is asked anything: `open` answers a state.
+    const [opened, setFound] = useState<{ user: string; session: number; is: Keys } | null>(null);
     const [busy, setBusy] = useState(false);
     const [asked, setAsked] = useState(0);
     const running = useRef(false);
-    /** What this page remembers of each account's key between two checks (./identity.ts `Memo`). */
-    const memos = useRef(new Map<string, Memo>());
     const again = useRef(false);
-    /**
-     * THE PERSON PUT FILES' QUESTION OFF (the account and session it was for): nothing asks it again but their own
-     * press. (A check asks Files to write, and in the dock that IS the question, over this page: one that the
-     * plugin's `status` event starts would put it back up the moment they said "Not now".)
-     */
-    const putOff = useRef("");
     const check = useCallback(() => setAsked((n) => n + 1), []);
-    const askAgain = useCallback(() => {
-        putOff.current = "";
-        check();
-    }, [check]);
     useEffect(() => plugin.on("status", check), [plugin, check]);
     useEffect(() => plugin.onSession(check), [plugin, check]);
     useEffect(() => {
         if (user === undefined) return;
         if (running.current) return void (again.current = true);
         const session = state.session;
-        if (!user) return setIdentity({ user, session, is: { kind: "signed-out" } });
-        if (putOff.current === `${user}.${session}`) return;
+        if (!user) return setFound({ user, session, is: { kind: "signed-out" } });
         running.current = true;
         setBusy(true);
-        let memo = memos.current.get(user);
-        if (!memo) memos.current.set(user, (memo = {}));
-        void bootstrap(plugin, seeds(user), memo).then((is) => {
+        void openChat(plugin).then((is) => {
             running.current = false;
             setBusy(false);
-            setIdentity({ user, session, is });
-            putOff.current = is.kind === "grant" ? `${user}.${session}` : "";
+            setFound({ user, session, is });
             if (again.current) {
                 again.current = false;
                 check();
             }
         });
-    }, [plugin, seeds, user, state.session, asked, check]);
+    }, [plugin, user, state.session, asked, check]);
 
     // (What was found for another account or an ended session is void.)
-    const found = identity && identity.user === user && identity.session === state.session ? identity.is : null;
+    const found = opened && opened.user === user && opened.session === state.session ? opened.is : null;
+    // THE ACCOUNT'S KEY ROOTS ARE NOT ON THE NETWORK YET: the platform publishes them a moment after sign-in. Chat
+    // is opened again by itself until they are; the person does nothing.
+    const pending = found?.kind === "pending";
+    useEffect(() => {
+        if (!pending) return;
+        const timer = setInterval(check, PENDING_MS);
+        return () => clearInterval(timer);
+    }, [pending, check]);
+
     if (user === undefined || !found) return <Starting />;
     if (found.kind !== "ready")
         return (
             <>
                 {/* (Nobody signed in: the plugin is asked nothing.) */}
                 {found.kind !== "signed-out" && <Knocks plugin={plugin} />}
-            <Gate
-                identity={found}
-                user={user}
-                ownTab={ownTab}
-                busy={busy}
-                onSignIn={onSignIn}
-                onRetry={askAgain}
-                onProceed={onProceed}
-                onPublish={() => {
-                    // (One thing at a time about the key: a check the plugin asks for meanwhile is made after this.)
-                    if (running.current) return;
-                    running.current = true;
-                    setBusy(true);
-                    const session = state.session;
-                    void publishThisDevice(plugin, seeds(user), memos.current.get(user)).then((is) => {
-                        running.current = false;
-                        setBusy(false);
-                        setIdentity({ user, session, is });
-                        if (again.current) {
-                            again.current = false;
-                            check();
-                        }
-                    });
-                }}
-            />
+                <Gate keys={found} user={user} ownTab={ownTab} busy={busy} onSignIn={onSignIn} onRetry={check} />
             </>
         );
     return (

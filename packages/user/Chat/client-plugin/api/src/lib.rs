@@ -1,16 +1,22 @@
 //! The interface of Chat's client plugin (`chat`'s `/client/client-plugin.wasm`).
 //!
-//! The plugin is the app: the account's chat identity, the pinned keys of
-//! everybody it talks to, the sealed store on the device, the
-//! conversations, and what travels over the chain's mailbox. A view draws
-//! what these calls return and sends what the user does; it owns only what
-//! its host alone has (the vault's seal and open of the seed, a browser's
+//! The plugin is the app: the pinned keys of everybody the account talks
+//! to, the sealed store on the device, the conversations, and what travels
+//! over the chain's mailbox. A view draws what these calls return and sends
+//! what the user does; it owns only what its host alone has (a browser's
 //! RTCPeerConnection, file pickers).
+//!
+//! THE ACCOUNT'S KEYS IN CHAT ARE NOT CHAT'S TO MAKE OR KEEP. They are
+//! derived from the account's key roots, which come from its passkey: the
+//! public halves by anybody, from what the account published (`key-roots`);
+//! the private halves in the account's vault and nowhere else. The plugin
+//! asks the vault, through its host, to sign and to open, and asks the user
+//! nothing: see [`Api::open`] and [`keys`].
 //!
 //! HOW VALUES ARE WRITTEN. An account is its name (`alice`). A conversation,
 //! a message, a call and a device are 16 bytes written as 32 lowercase hex
 //! digits (a `String` here, so that a view compares and keys by them as they
-//! are). Other bytes (`Vec<u8>`: the seed, an attachment) are hex text in
+//! are). Other bytes (`Vec<u8>`: an attachment) are hex text in
 //! JSON, as psio writes them. Times are milliseconds since 1970. Every list
 //! that can grow is a connection.
 //!
@@ -28,13 +34,6 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "chat";
 
-/// The file of the account's Files folder for this app that holds the
-/// chat seed, sealed by the vault (`settings_read`, `settings_write`).
-pub const SEED_FILE: &str = "identity";
-/// The most bytes of that file.
-pub const MAX_SEED_FILE: usize = 4096;
-/// A chat seed.
-pub const SEED_LEN: usize = 32;
 /// The most characters of `people`'s filter.
 pub const MAX_FILTER: usize = 64;
 /// The most people one `people` answers.
@@ -43,8 +42,8 @@ pub const MAX_PEOPLE: usize = 50;
 pub const MAX_CONVERSATIONS: usize = 4096;
 /// The title of the conversation of the account with itself (`open_dm` of one's own account).
 pub const NOTES_TITLE: &str = "Notes to self";
-/// For how long a message to an account that has no chat key yet is held on
-/// the device (`state::WAITING`) before it fails: 30 days, as the mailbox keeps a mail.
+/// For how long a message to an account that has published no key roots yet
+/// (it has not signed in since accounts have them) is held on the device (`state::WAITING`) before it fails: 30 days, as the mailbox keeps a mail.
 pub const HELD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// The most bytes of a group's picture (chat-core `wire::MAX_PICTURE_BYTES`):
 /// it rides, sealed, in the one message that brings its operation, which
@@ -88,8 +87,8 @@ pub mod state {
     /// Stored here; its transaction is on its way.
     pub const SENDING: &str = "sending";
     /// Kept on this device and not sent yet; `note` says why. Either its
-    /// recipient HAS NO CHAT KEY YET (it never opened Chat): the message is
-    /// sealed and sent when the key appears, and fails after 30 days
+    /// recipient HAS PUBLISHED NO KEY ROOTS YET (it has not signed in): the
+    /// message is sealed and sent when they appear, and fails after 30 days
     /// ([`super::HELD_MS`]). Or it is too large for the mailbox: it goes
     /// when a direct channel exists.
     pub const WAITING: &str = "waiting";
@@ -105,21 +104,39 @@ pub mod state {
     pub const FAILED: &str = "failed";
 }
 
+/// `Status::keys`: what stands between the account and its keys in Chat
+/// on this device. Only `READY` is Chat open; a view shows a screen that
+/// says what each of the others means and what to do.
+pub mod keys {
+    /// `open` has not been asked yet.
+    pub const NONE: &str = "";
+    /// Chat is open: the vault answered for the keys the account published.
+    pub const READY: &str = "ready";
+    /// The account's key roots are not on the chain yet. The platform
+    /// publishes them a moment after sign-in (Chat never does): `open` is
+    /// asked again shortly. The user is asked nothing.
+    pub const PENDING: &str = "pending";
+    /// The account's vault is locked on this device: it is opened with
+    /// the passkey, where the user signs in.
+    pub const LOCKED: &str = "locked";
+    /// This device's vault was opened with a passkey that is NOT the one
+    /// the account's key roots were made with: it has other keys, which
+    /// open nothing here.
+    pub const OTHER_PASSKEY: &str = "other-passkey";
+    /// This browser keeps the vault's storage apart from this page (a
+    /// partitioned embedded frame), so the vault cannot be reached here.
+    pub const APART: &str = "apart";
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Status {
     /// Who is signed in; empty: nobody.
     pub user: String,
-    /// The plugin has the account's chat seed (`unlock`).
-    pub unlocked: bool,
-    /// The chain's key row for the account holds exactly the keys of that seed.
-    pub published: bool,
-    /// The chain has a key row for the account with OTHER keys than this
-    /// seed's (another seed was published). Nothing is published over it
-    /// except by `publish_keys`, which the user asks for.
-    pub mismatch: bool,
-    /// The version of the chain's key row for the account; 0: it has none.
+    /// One of [`keys`].
+    pub keys: String,
+    /// The version of the account's key roots that Chat is open with; 0: it is not open.
     pub key_version: u32,
-    /// This device's id; empty before the first `unlock`.
+    /// This device's id; empty before the first `open`.
     pub device: String,
     /// How introductions travel: `provider` (the dock's introducer: no
     /// transaction), `chain` (the page is not in the dock: the chain's
@@ -152,8 +169,8 @@ pub struct ConvLine {
     /// direct channel to one of its devices is open, or the page said so
     /// lately (`presence`). Always false for a group.
     pub online: bool,
-    /// A message of the user's is `waiting`: for its recipient's first
-    /// chat key, or for a direct channel.
+    /// A message of the user's is `waiting`: for its recipient's key
+    /// roots, or for a direct channel.
     pub waiting: bool,
     /// A group's picture, where it has one and its bytes are on this
     /// device: their SHA-256, 64 hex digits (`group_picture` gives the
@@ -252,13 +269,14 @@ pub struct MessageLine {
 
 /// `Person::state`: what the chain says of the account.
 pub mod person {
-    /// It has chat keys: a message is sealed to it and sent at once.
+    /// It has published its key roots: a message is sealed to it and sent at once.
     pub const READY: &str = "ready";
-    /// The account EXISTS and has set no chat key (it never opened Chat;
-    /// a service's account never will). A conversation with it can be
-    /// opened and written in: the messages wait on this device
-    /// (`state::WAITING`) and are sent the first time it opens Chat. It
-    /// cannot be put in a group before that.
+    /// The account EXISTS and has published no key roots (it has not
+    /// signed in since accounts have them; a service's account never
+    /// will). A conversation with it can be opened and written in: the
+    /// messages wait on this device (`state::WAITING`, "waiting for
+    /// @name to sign in") and are sent when it does. It cannot be put in
+    /// a group before that.
     pub const NO_KEY: &str = "no-key";
     /// The network has no account of this name. Only the name that was
     /// typed is ever answered so; nothing can be done with it.
@@ -321,28 +339,17 @@ interface! {
         /// What the app says of itself on the user's landing page.
         fn card() -> psibase_client_plugin::card::Card;
 
-        // ---- identity ----
+        // ---- the account's keys ----
         fn status() -> Status;
-        /// Whether the account has no chat keys on the chain: a view that
-        /// finds no seed file then makes a seed. (With a key row and no
-        /// seed file, the seed is on another device or lost.)
-        fn make_seed_needed() -> bool;
-        /// The account's 32-byte chat seed, which the view opened with the
-        /// vault. Derives the keys, opens the store of this device, reads
-        /// the chain's key row and starts reading the inbox. The seed is
-        /// kept in memory only.
-        fn unlock(seed: Vec<u8>) -> Status;
-        /// Sets the chain's key row to this seed's keys: one transaction
-        /// (`setKeys`). Where the row holds other keys (`mismatch`) this
-        /// is the user's "use this device's key", and the version rises.
-        fn publish_keys() -> Status;
-        /// The seed's file (`apps/chat/identity` of the account's files,
-        /// the vault's sealed bytes), through the Files app's plugin.
-        /// None: there is none.
-        fn settings_read() -> Option<Vec<u8>>;
-        /// One transaction; Files asks the user once whether Chat may keep
-        /// files for the account.
-        fn settings_write(bytes: Vec<u8>);
+        /// OPENS CHAT for the signed-in account on this device, asking the
+        /// user nothing: reads the account's key roots from the chain,
+        /// asks the vault for the key of this device's store (every device
+        /// of the account, with the same passkey, is given the same one,
+        /// so there is no file to carry), reads the store and starts
+        /// reading the inbox. What stands in the way is ANSWERED
+        /// (`Status::keys`), not failed. Asked again, it tries again; where
+        /// Chat is open it does nothing.
+        fn open() -> Status;
         /// Does the work that waits for a transaction (`Status::pending`),
         /// in one: a view calls it when it hears `sync_wanted`. How many
         /// transactions it made (0: there was nothing to do).
@@ -372,11 +379,11 @@ interface! {
         /// of the account (ms); 0: it was not.
         fn seen_at(conv: String, id: String) -> u64;
         fn set_draft(conv: String, text: String);
-        /// Tries a `failed` message again (one that waited 30 days for a
-        /// chat key waits again).
+        /// Tries a `failed` message again (one that waited 30 days for its
+        /// recipient's key roots waits again).
         fn retry(conv: String, id: String);
         /// The conversation with an account, made if there is none. ANY
-        /// ACCOUNT THAT EXISTS: one with no chat key yet can be written
+        /// ACCOUNT THAT EXISTS: one with no key roots yet can be written
         /// to, and what is written waits (`state::WAITING`). The user's
         /// own account: "Notes to self". Refused for a name that is no
         /// account.
@@ -384,13 +391,13 @@ interface! {
         /// `members`: the OTHERS, none to 31 of them. With none the group
         /// is its creator alone (no transaction: there is nobody to tell)
         /// and people are added later (`add_members`). Every member named
-        /// must have a chat key. `picture`: the group's picture from the
+        /// must have published its key roots. `picture`: the group's picture from the
         /// start (as `set_group_picture`), in the same transaction.
         fn create_group(name: String, members: Vec<String>, picture: Option<OutPicture>) -> String;
         /// The added get the group's whole log, and what is written from
         /// then on: nothing that was written before they joined. Each
-        /// must have a chat key (an account that has not opened Chat yet
-        /// is added after it has).
+        /// must have published its key roots (an account that has not
+        /// signed in yet is added after it has).
         fn add_members(conv: String, members: Vec<String>);
         fn remove_members(conv: String, members: Vec<String>);
         fn rename_group(conv: String, name: String);
@@ -418,8 +425,8 @@ interface! {
         /// (`me`, where `filter` is empty or is part of its name or of
         /// "notes to self"): the accounts the user talks to whose name
         /// contains `filter`; THE ACCOUNT OF EXACTLY THAT NAME, whatever
-        /// it is (`state`: ready, no chat key yet, or no such account:
-        /// Chat's own service says, asking Accounts; Contacts is not
+        /// it is (`state`: ready, no key roots yet, or no such account:
+        /// the directory of key roots says; Contacts is not
         /// needed); and, ONLY WHERE THE USER HAS LET CHAT LOOK NAMES UP IN
         /// CONTACTS (`contacts_lookup`), the account `filter` stands for
         /// there. It never raises a question of Contacts: a view calls it
@@ -450,7 +457,7 @@ interface! {
         /// else (a knock has no content). Kept until this plugin stops.
         fn knocks() -> Vec<String>;
         /// The knocks to send now: one for each account a message is held
-        /// for (it has no chat key) that was not knocked at yet. The page
+        /// for (it has published no key roots) that was not knocked at yet. The page
         /// sends each through `dock.peer` and says `knock_sent`.
         fn knocks_out() -> Vec<PeerOut>;
         /// The node took the knock for `to`: it is not sent again.

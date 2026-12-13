@@ -78,7 +78,7 @@ const Info = ({ conv }: { conv: Hex }) => {
                 {info.safety_changed && (
                     <div className="banner warn" role="status">
                         <ShieldAlert aria-hidden />
-                        <span>Somebody here published a new chat key. The conversation says who; acknowledge it there.</span>
+                        <span>The keys of somebody here changed. The conversation says who; acknowledge it there.</span>
                     </div>
                 )}
                 {info.group && (

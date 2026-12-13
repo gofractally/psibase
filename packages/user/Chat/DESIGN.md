@@ -12,37 +12,37 @@ transaction it signs. This file is the contract between the crates; the README i
 | queries `chat+1` | `query-service/` | pql: keys, whether a name is an account (`account`, `accountsOf`: Accounts is asked), own inbox, rooms |
 | wire | `wire/` (if present) | limits, rows, events shared by chain and client |
 | core | `core/` (`chat-core`) | ALL crypto, every pssz format, group log, last-writer-wins state, reconciliation, the engine's pure logic. No host, no chain, no clock, no randomness of its own (the caller passes time and random bytes). Native tests |
-| client plugin | `client-plugin/` + `api/` | the app: identity, store (persistent tables, sealed), conversations, transports' logic, chain I/O. Its API is the UI, for the page and the terminal alike |
+| client plugin | `client-plugin/` + `api/` | the app: the account's keys as its vault uses them, store (persistent tables, sealed), conversations, transports' logic, chain I/O. Its API is the UI, for the page and the terminal alike |
 | web view | `ui/` | draws; owns only what only a browser has: RTCPeerConnection / data channels / media, the introducer socket, the vault's seal/open call, file pickers |
 | terminal view | `cli-view/` | lists conversations, shows one, sends text |
 | introducer | `packages/local/XIntro` (if buildable) | node-local, no transaction: presence and passing sealed introductions between live sockets |
 
 ## Keys
 
-- Suite 1: P-256. ECDH + HKDF-SHA-256 + AES-256-GCM to seal; ECDSA (SHA-256, RFC 6979, low S, 64 bytes r||s) to sign.
-  Public keys are compressed SEC1 (33 bytes). (The vault's own suite for app keys is P-256 too, `slip10-p256-v1`,
-  so the private halves can move into the vault when it gains an ECDH call.)
-- One 32-byte chat seed per account. From it (HKDF-SHA-256, salt = chain id, info as below), the same on every device:
-  `enc` secret scalar (`psibase chat/1/enc`), `sign` secret scalar (`psibase chat/1/sign`), store key
-  (`psibase chat/1/store`, AES-256-GCM, rows at rest), device-pairing key (`psibase chat/1/own`).
-  A scalar is the 32 HKDF bytes with a counter byte in the info, counter raised until the bytes are a valid scalar.
-- WHERE THE SEED COMES FROM (stand-in, flagged): the vault has no ECDH/sign-for-an-app call a page or client plugin
-  can reach (only `seal`/`unseal` of bytes under the app's passkey-derived settings key). So the seed is 32 random
-  bytes made once, kept as the app's settings file `identity` in the account's Files, sealed by the vault (common-lib
-  `openSettings`): every device with the passkey opens the same seed. The page opens it and hands it to the plugin
-  (`unlock`). The chain's key row is the arbiter if two devices make a seed at once: the one whose `setKeys` lands
-  wins, the other reads the file again.
-- The chain row (service `chat`, table Keys): `{ account, version, enc_key, sign_key, set_at }`, set by `setKeys`
-  in a transaction the account signs. Peers PIN `(version, enc_key, sign_key)` per account on first use; a later
-  version is accepted and the conversation shows "safety info changed" until the user acknowledges it.
+- THE ACCOUNT'S KEYS IN CHAT ARE ITS OWN, FROM ITS PASSKEY (KEYS-DESIGN.md). Every account publishes two key roots
+  (the service `key-roots`; the platform does it at sign-in); anybody derives the account's two public keys in
+  Chat from them (`psibase_app_keys`: secp256k1, compressed, 33 bytes), and only the account's vault derives the
+  private halves, which never leave it. Chat makes no key, keeps none, and publishes none.
+- Suite 2: secp256k1. A slot is the vault's KEM (ECDH + HKDF-SHA-256, bound to the network, the account, the app
+  and the message type's context `chat/<type>/<schema version>`) and AES-256-GCM; a signature is the vault's ECDSA
+  (RFC 6979, low S, 64 bytes r||s) over a digest bound the same way. The plugin asks the vault through the host:
+  `app_sign` for what `chat-core` says is to be signed, `app_decap` (ONE call for a page of the inbox) for the
+  slots of envelopes whose signature verified, `app_secret` once for the key of this device's store.
+- Peers PIN `(version, enc, sign)` per account on first use, from the directory of key roots; a later version of
+  the roots (the account was set up again with another passkey) is accepted and the conversation shows "safety
+  info changed" until the user acknowledges it; a lower one is refused.
+- An account that has published no roots yet (it has not signed in since accounts have them) can be written to:
+  the message is held on the sender's device ("Waiting for @name to sign in") and sealed when the roots appear.
+- The service keeps no keys and checks none (table 0, the old key directory, is retired).
 
 ## Formats (all pssz; defined once in `chat-core::wire`)
 
 ```
-Sealed   { suite: u8, from: Account, from_version: u32, eph: [33], slots: Vec<Slot>, nonce: [12], text: Vec<u8>, sig: [64] }
-Slot     { to: Account, version: u32, wrapped: [48] }        // AES-256-GCM(content key), key = HKDF(ECDH(eph, to.enc), info = "psibase chat/1/slot" | from | to | eph), nonce 0
-sig      = ECDSA(sign key of `from`, SHA-256("psibase chat/1/sealed" | pssz(Sealed with sig zeroed)))
-text     = AES-256-GCM(content key, nonce, pssz(Message)), AAD = SHA-256(pssz(header fields: suite, from, from_version, eph, slots))
+Sealed   { suite: u8 (2), from: Account, from_version: u32, slots: Vec<Slot>, nonce: [12], text: Vec<u8>, sig: [64] }
+Slot     { to: Account, version: u32, wrapped: [81] }        // psibase_app_keys::seal_to(to's key in Chat): a one-time public key [33] of this slot's own, then
+                                                             // AES-256-GCM(content key) [48] under the KEM's secret; context = "chat/<mail|intro>/2/slot/" | from u64le
+sig      = the vault's signature of `from` (app_sign) over SHA-256(pssz(Sealed with sig zeroed)), context "chat/<mail|intro>/2"
+text     = AES-256-GCM(content key, nonce, pssz(Message)), AAD = SHA-256(pssz(header fields: suite, from, from_version, slots))
 Message  { id: [16], conv: [16], sent_ms: u64, body: Body }
 Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachment{ name, mime, bytes }> }
                    React { target: [16], emoji: String, on: bool }
@@ -54,7 +54,7 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
                    Picture { op: SignedOp, bytes: Vec<u8> ≤ 8192 } // a group's picture: the operation that names it, and its bytes
 ```
 
-- One ephemeral key per message serves every slot. The sender has a slot of its own (its other devices).
+- Every slot has a one-time key of its own. The sender has a slot of its own (its other devices). Mail of suite 1 (the build before) is refused before any key is looked up and acknowledged: it is not read.
 - A receiver shows nothing before: the signature verifies under the PINNED sign key of `from` at `from_version`;
   its own slot opens; `Message.conv` is a conversation that `from` is a member of at the receiver's membership
   state (a 1:1 id is derived, below); `id` was not seen before (replay) — a second copy is dropped silently.
@@ -63,7 +63,7 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
 - No double ratchet and no shared long-lived group key: every message is fanned out to each member's long-term key
   with a fresh ephemeral key. (A ratchet conflicts with keys that are the same on every device and derive from
   the passkey.) Consequence, stated in the README: no forward secrecy against a later compromise of an account's
-  chat seed; compromise of one message key exposes one message.
+  passkey; compromise of one message key exposes one message.
 
 ### Groups (cap 32 members)
 
@@ -280,24 +280,20 @@ decoded, until accepted (a last-writer-wins entry, so every device agrees).
 The plugin is the brain; a view owns only what its host alone has. All lists are connections (`Page` in). This
 section is the interface as built (`client-plugin/api/src/lib.rs`, crate `chat-client-api`; interface `chat`,
 events `chat.events`). Only the app's own view is answered (but `card`, for the landing page). An id (`conv`,
-a message's `id`, `device`) is 16 bytes as 32 lowercase hex digits. Before `unlock` every method but `status`,
-`make_seed_needed`, `unlock`, `settings_read` and `settings_write` fails with "locked: ...".
+a message's `id`, `device`) is 16 bytes as 32 lowercase hex digits. Until Chat is open (`open`) every method but
+`status`, `open` and `knocks` fails with "not open: ...".
 
-Identity
-- `status() -> { user, unlocked, published, mismatch, key_version, device, introducer: "provider"|"chain"|"none", pending }`.
-  `published`: the chain's key row holds exactly this seed's keys. `mismatch`: the chain has a row with OTHER keys
-  (another seed was published); nothing is published over it except by `publish_keys`, and nothing is sent while
-  it lasts. `key_version`: the chain row's version (0: none). `introducer` is `"none"` today. `pending`: how many
-  pieces of work wait for a transaction (see `sync`).
-- `make_seed_needed() -> bool`: the account has no key row (a view that finds no seed file then makes a seed).
-- `unlock(seed) -> status`: the 32-byte seed the view opened with the vault; kept in memory only. Derives the
-  keys, opens this device's store, reads the chain's key row, reads the whole inbox (pages of 50) and subscribes.
-  It publishes nothing.
-- `publish_keys() -> status`: one transaction (`setKeys`) if the chain row is absent or differs; with `mismatch`
-  it is the user's "use this device's key" and the version rises. Nothing if the row is this seed's already.
-- `settings_read() -> bytes | null`, `settings_write(bytes)`: the seed's file (`apps/chat/identity` in the
-  account's files, the vault's sealed bytes, at most 4096), through the Files plugin (`ipfs`: `app_read`,
-  `app_write`). Files asks the user once whether Chat may keep files for the account.
+Keys
+- `status() -> { user, keys, key_version, device, introducer: "provider"|"chain"|"none", pending }`.
+  `keys`: `""` (not opened yet), `"ready"`, or what stands in the way: `"pending"` (the account's key roots are
+  not on the chain yet: the platform publishes them a moment after sign-in), `"locked"` (the vault is locked on
+  this device), `"other-passkey"` (this device's vault is of another passkey than the roots), `"apart"` (the
+  browser keeps the vault's storage apart from this page). `key_version`: the version of the roots Chat is open
+  under (0: not open). `pending`: how many pieces of work wait for a transaction (see `sync`).
+- `open() -> status`: opens Chat for the signed-in account, asking the user nothing and making no transaction:
+  reads the account's roots, asks the vault for the store key (`app_secret("chat/store/1")`), opens this device's
+  store, reads the whole inbox (pages of 50, one vault call a page) and subscribes. A vault that refuses later
+  closes Chat again (memory dropped, with the store key) and `status().keys` says why.
 - `sync() -> n`: does the work that waits for a transaction, in one; `n` transactions were made (0: nothing to
   do). A view calls it when it hears `sync_wanted`. See "Transactions" below for why a view must.
 Conversations and messages
@@ -341,19 +337,17 @@ Every mail is acknowledged whatever became of it (stored, a copy, refused, held)
 take must not come back at every start. Only a failure of the device's store or of the node leaves it.
 
 Randomness. Every host gives a plugin WASI `random_get` (Supervisor `wasm-module.ts`, clpsi, Cli), so ids,
-nonces, salts, the device id and the 64 bytes each `seal` takes come from it (`rand.rs`). `unlock` takes the
-seed and nothing else.
+nonces, salts, the device id and the 64 bytes each `seal` takes come from it (`rand.rs`). The plugin holds no private key: only the store key, in memory.
 
-Tables (persistent, on the device; `store.rs`). `Device` is plain: user -> this device's 16-byte id (needed
-before the seed). Everything else is sealed: `Pin` (pinned keys, every version seen), `Conv` (a conversation's
+Tables (persistent, on the device; `store.rs`). `Device` is plain: user -> this device's 16-byte id. Everything else is sealed: `Pin` (pinned keys, every version seen), `Conv` (a conversation's
 line and counters), `Ops` (a group's signed log), `Chunk` (messages, 32 to a chunk), `Loc` (message id -> its
 place), `Env` (the sealed envelope of every message taken, by sender and id: the replay set, and what own-device
 reconciliation will serve), `Attach` (attachment bytes), `Pic` (a group's picture bytes, by group and SHA-256; only bytes a signed operation of the group's log names), `State` (the last-writer-wins map: `accept/`, `block/`,
 `draft/`, `seen/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
-(what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient's first chat key), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
+(what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient that has published no key roots yet), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
 SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key), so the host sees neither accounts
-nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). With
-another seed the rows are not found at all.
+nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). Under
+another passkey's store key the rows are not found at all.
 
 Receiving (`engine::place`). An envelope is unpacked within its carrier's bound, its sender's key pinned at
 first use (re-read from the chain once if it names a version not pinned here), opened and checked by
@@ -405,7 +399,7 @@ The carrier seam (`carrier.rs`), for the direct carriers and calls. `carrier::ro
 (`Mailbox` | `Wait(why)`) decides which carrier takes a sealed message; a direct carrier adds `Route::Direct`
 there. A carrier reports with `engine::carried(id, Carried::Sent | Failed(why))`; the direct carrier with
 `engine::acked(id, account)` and `engine::unacked(id)`. What a carrier received goes to
-`engine::place_from(identity, bytes, carrier, source)` (the same pipeline; `source` is the mailbox, a peer's
+`engine::place_from(keyring, bytes, carrier, source)` (the same pipeline; `source` is the mailbox, a peer's
 channel, or an own device's), and `engine::offer_waiting()` hands over the `waiting` messages when a channel
 is verified. `carrier::mailbox` /
 `send_args` / `ack_args` / `set_keys_args` are the chain carrier.
