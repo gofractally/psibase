@@ -265,6 +265,10 @@ struct HubArgs {
     host_config: psibase::HostConfigRow,
     listen: Vec<ListenSpec>,
     tls: Option<Arc<dyn psinode_http::server::TlsAcceptor>>,
+    /// `tls-trustfile` and, when there is one, the connecting side of TLS
+    /// made from them at the start.
+    tls_trustfiles: Vec<std::path::PathBuf>,
+    tls_connector: Option<Arc<psinode_http::tls::Connector>>,
     threads: psinode_http::threads::ThreadsConfig,
     chain_thread: u64,
     prover: Arc<psinode_prover::CompoundProver>,
@@ -371,6 +375,10 @@ fn hub_config(
 ) -> HttpConfig {
     let mut http = HttpConfig::new(args.http_timeout, system.shared_database.is_slow())
         .with_native_defaults_for(args.chain_thread);
+    http.tls_trustfiles = args.tls_trustfiles.clone();
+    if let Some(connector) = &args.tls_connector {
+        let _ = http.tls_connector.set(Ok(connector.clone()));
+    }
     // T23: push_boot and the key endpoints of a node that produces.
     crate::producer::install_native_endpoints(
         &mut http,
@@ -758,6 +766,13 @@ impl Http {
             }
             None => None,
         };
+        // C++ `sslContext.load_verify_file(ca)` for each `tls-trustfile`:
+        // a file that cannot be used ends the start. With none the
+        // system's store is read when a service first connects with TLS.
+        let tls_connector = match settings.tls_trustfiles.is_empty() {
+            true => None,
+            false => Some(psinode_http::tls::Connector::new(&settings.tls_trustfiles)?),
+        };
         // Configuration changes, restart and shutdown through x-admin
         // (`admin_config.rs`). Made here, where the options are; its hooks
         // are installed on the HTTP thread (`hub_config`), and its check of
@@ -842,6 +857,8 @@ impl Http {
             },
             listen: settings.http_listen.clone(),
             tls,
+            tls_trustfiles: settings.tls_trustfiles.clone(),
+            tls_connector,
             threads: threads.clone(),
             chain_thread: psinode_http::perf::current_thread_id(),
             prover: hooks.prover.clone(),

@@ -94,6 +94,11 @@ def make_certificate(filename):
     builder = builder.subject_name(subject)
     builder = builder.issuer_name(subject)
     builder = builder.public_key(key.public_key())
+    # The name a client checks is the subjectAltName's (RFC 6125; browsers
+    # since 2017). OpenSSL falls back on the common name when there is
+    # none; the Rust node's TLS does not.
+    builder = builder.add_extension(
+        x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
     builder = builder.serial_number(x509.random_serial_number())
     now = datetime.datetime.now(datetime.timezone.utc)
     builder = builder.not_valid_before(now)

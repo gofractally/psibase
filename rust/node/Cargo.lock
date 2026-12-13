@@ -2801,6 +2801,7 @@ dependencies = [
  "psinode-storage",
  "psio",
  "psizam",
+ "rustls-native-certs",
  "serde_json",
  "sha2 0.10.9",
  "socket2",
