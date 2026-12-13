@@ -44,15 +44,24 @@ pub const PQL_SCHEMA: &str = "application/x-pql-schema";
 
 impl Query {
     pub fn graphql(text: impl Into<String>) -> Query {
-        Query { content_type: GRAPHQL.to_string(), body: text.into().into_bytes() }
+        Query {
+            content_type: GRAPHQL.to_string(),
+            body: text.into().into_bytes(),
+        }
     }
     /// A compiled query: `body` as `psio::graphql::service::request` wrote it.
     pub fn pql(body: Vec<u8>) -> Query {
-        Query { content_type: PQL.to_string(), body }
+        Query {
+            content_type: PQL.to_string(),
+            body,
+        }
     }
     /// The service's pql schema.
     pub fn pql_schema() -> Query {
-        Query { content_type: PQL_SCHEMA.to_string(), body: Vec::new() }
+        Query {
+            content_type: PQL_SCHEMA.to_string(),
+            body: Vec::new(),
+        }
     }
 }
 
@@ -70,8 +79,16 @@ pub struct Door {
 /// See [`Door`].
 pub fn door(content_type: &str) -> Option<Door> {
     match content_type {
-        PQL => Some(Door { method: "POST", path: "/pql", content_type: Some("application/octet-stream") }),
-        PQL_SCHEMA => Some(Door { method: "GET", path: "/pql-schema", content_type: None }),
+        PQL => Some(Door {
+            method: "POST",
+            path: "/pql",
+            content_type: Some("application/octet-stream"),
+        }),
+        PQL_SCHEMA => Some(Door {
+            method: "GET",
+            path: "/pql-schema",
+            content_type: None,
+        }),
         _ => None,
     }
 }
@@ -162,7 +179,9 @@ pub const KEY_VERIFIERS: &[&str] = &["verify-sig", "verify-k1", "verify-r1", "ve
 /// broker checks this, and the host once more before it signs.
 pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
     if evidence.len() > MAX_EVIDENCE {
-        return Some(format!("a transaction carries at most {MAX_EVIDENCE} pieces of evidence"));
+        return Some(format!(
+            "a transaction carries at most {MAX_EVIDENCE} pieces of evidence"
+        ));
     }
     for piece in evidence {
         if piece.claim.is_empty() || piece.claim.len() > MAX_CLAIM {
@@ -172,8 +191,15 @@ pub fn evidence_out_of_bounds(evidence: &[Evidence]) -> Option<String> {
             return Some(format!("a proof is at most {MAX_PROOF} bytes"));
         }
     }
-    if evidence.iter().map(|piece| piece.proof.len()).sum::<usize>() > MAX_PROOFS_TOTAL {
-        return Some(format!("the proofs of one transaction are at most {MAX_PROOFS_TOTAL} bytes together"));
+    if evidence
+        .iter()
+        .map(|piece| piece.proof.len())
+        .sum::<usize>()
+        > MAX_PROOFS_TOTAL
+    {
+        return Some(format!(
+            "the proofs of one transaction are at most {MAX_PROOFS_TOTAL} bytes together"
+        ));
     }
     None
 }
@@ -436,16 +462,31 @@ impl AppKey {
         AppKey::default()
     }
     pub fn plain(label: &str) -> AppKey {
-        AppKey { kind: app_key::PLAIN, label: label.to_string(), child: 0 }
+        AppKey {
+            kind: app_key::PLAIN,
+            label: label.to_string(),
+            child: 0,
+        }
     }
     pub fn child(label: &str, child: u64) -> AppKey {
-        AppKey { kind: app_key::CHILD, label: label.to_string(), child }
+        AppKey {
+            kind: app_key::CHILD,
+            label: label.to_string(),
+            child,
+        }
     }
     pub fn first_contact() -> AppKey {
-        AppKey { kind: app_key::FIRST_CONTACT, ..AppKey::default() }
+        AppKey {
+            kind: app_key::FIRST_CONTACT,
+            ..AppKey::default()
+        }
     }
     pub fn extended(label: &str) -> AppKey {
-        AppKey { kind: app_key::EXTENDED, label: label.to_string(), child: 0 }
+        AppKey {
+            kind: app_key::EXTENDED,
+            label: label.to_string(),
+            child: 0,
+        }
     }
 }
 
@@ -459,24 +500,36 @@ pub const MAX_APP_LABELS: usize = 32;
 pub fn is_app_label(label: &str) -> bool {
     let bytes = label.as_bytes();
     let plain = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    !bytes.is_empty() && bytes.len() <= MAX_APP_LABEL && plain(&bytes[0]) && bytes.iter().all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
+    !bytes.is_empty()
+        && bytes.len() <= MAX_APP_LABEL
+        && plain(&bytes[0])
+        && bytes
+            .iter()
+            .all(|b| plain(b) || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Why `key` is not a key a box can have been sealed to, in words;
 /// `None`: it is one. Every host holds a request to this (the broker
 /// does, for all of them).
 pub fn app_key_fault(key: &AppKey) -> Option<String> {
-    let label = || format!("a label is 1 to {MAX_APP_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit");
+    let label = || {
+        format!("a label is 1 to {MAX_APP_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit")
+    };
     match key.kind {
         app_key::ROOT | app_key::FIRST_CONTACT if key.label.is_empty() && key.child == 0 => None,
-        app_key::ROOT | app_key::FIRST_CONTACT => Some("this kind of key has no label and no child".to_string()),
+        app_key::ROOT | app_key::FIRST_CONTACT => {
+            Some("this kind of key has no label and no child".to_string())
+        }
         app_key::PLAIN if !is_app_label(&key.label) => Some(label()),
         app_key::PLAIN if key.child != 0 => Some("a plain key has no child".to_string()),
         app_key::PLAIN => None,
         app_key::CHILD if !is_app_label(&key.label) => Some(label()),
         app_key::CHILD if key.child == 0 => Some("a child is a number that is not 0".to_string()),
         app_key::CHILD => None,
-        _ => Some("a key is the app's plain key, a child of its extended key, or its first-contact key".to_string()),
+        _ => Some(
+            "a key is the app's plain key, a child of its extended key, or its first-contact key"
+                .to_string(),
+        ),
     }
 }
 
@@ -511,7 +564,11 @@ pub const MAX_APP_CONTEXT: usize = 256;
 /// [`MAX_APP_ITEMS`] items; `expected` empty or 33 bytes; a one-time key
 /// of 33 bytes, or a digest of 32; a context of 1 to [`MAX_APP_CONTEXT`]
 /// bytes. `value`: each item's one-time key or digest.
-pub fn app_request_fault<'a>(sign: bool, expected: &[u8], items: impl ExactSizeIterator<Item = (&'a [u8], &'a [u8])>) -> Option<String> {
+pub fn app_request_fault<'a>(
+    sign: bool,
+    expected: &[u8],
+    items: impl ExactSizeIterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<String> {
     if !expected.is_empty() && expected.len() != 33 {
         return Some("the expected key is 33 bytes, or empty".to_string());
     }
@@ -523,10 +580,19 @@ pub fn app_request_fault<'a>(sign: bool, expected: &[u8], items: impl ExactSizeI
     }
     for (value, context) in items {
         if value.len() != if sign { 32 } else { 33 } {
-            return Some(if sign { "a digest is 32 bytes" } else { "a box's one-time key is 33 bytes" }.to_string());
+            return Some(
+                if sign {
+                    "a digest is 32 bytes"
+                } else {
+                    "a box's one-time key is 33 bytes"
+                }
+                .to_string(),
+            );
         }
         if context.is_empty() || context.len() > MAX_APP_CONTEXT {
-            return Some(format!("a context is 1 to {MAX_APP_CONTEXT} bytes: the message type and its version"));
+            return Some(format!(
+                "a context is 1 to {MAX_APP_CONTEXT} bytes: the message type and its version"
+            ));
         }
     }
     None
@@ -818,7 +884,10 @@ pub fn read_at(query: impl Into<String>, at_least: u32) -> Call<crate::stamp::St
 
 /// A query in another form (a compiled query, say): the answer's bytes.
 pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {
-    proxy().query(Query { content_type: content_type.into(), body })
+    proxy().query(Query {
+        content_type: content_type.into(),
+        body,
+    })
 }
 
 /// The schema the plugin's own service publishes for pql: its bytes
@@ -844,7 +913,10 @@ pub const HEAD: &str = "application/x-psibase-head";
 
 /// The chain's head, block after block. See [`HEAD`].
 pub fn subscribe_head() -> Stream<Update> {
-    api::Proxy(Streaming::new(HOST)).subscribe(Query { content_type: HEAD.to_string(), body: Vec::new() })
+    api::Proxy(Streaming::new(HOST)).subscribe(Query {
+        content_type: HEAD.to_string(),
+        body: Vec::new(),
+    })
 }
 
 /// The query's answer, then the service's events after it. See [`Update`].
@@ -908,7 +980,11 @@ pub fn present(route: impl Into<String>, request: impl Into<String>) -> Call<()>
 /// this does nothing. A host takes it only on a chain of requests this
 /// plugin's OWN app's view started, and only for a path (one leading `/`,
 /// no `//`, no backslash, no control character).
-pub fn dismiss_to(request: impl Into<String>, asker: impl Into<String>, back: impl Into<String>) -> Call<()> {
+pub fn dismiss_to(
+    request: impl Into<String>,
+    asker: impl Into<String>,
+    back: impl Into<String>,
+) -> Call<()> {
     proxy().dismiss_to(request.into(), asker.into(), back.into())
 }
 
@@ -977,7 +1053,10 @@ impl Transaction {
     /// `method` is the action's name in the service; `data` its packed
     /// arguments.
     pub fn add(&mut self, method: impl Into<String>, data: Vec<u8>) -> &mut Self {
-        self.actions.push(Action { method: method.into(), data });
+        self.actions.push(Action {
+            method: method.into(),
+            data,
+        });
         self
     }
     /// Evidence the transaction carries: `claim`, checked by
@@ -985,8 +1064,17 @@ impl Transaction {
     /// [`Evidence`] for which verify service a plugin may name and for the
     /// bounds. A transaction with evidence is the plugin's own service's
     /// alone, and is not submitted under a standing permission.
-    pub fn evidence(&mut self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> &mut Self {
-        self.evidence.push(Evidence { verify_service: verify_service.into(), claim, proof });
+    pub fn evidence(
+        &mut self,
+        verify_service: impl Into<String>,
+        claim: Vec<u8>,
+        proof: Vec<u8>,
+    ) -> &mut Self {
+        self.evidence.push(Evidence {
+            verify_service: verify_service.into(),
+            claim,
+            proof,
+        });
         self
     }
     /// Shown to the user, signed, pushed. The user may take their time, so
@@ -994,9 +1082,13 @@ impl Transaction {
     /// network's part.
     pub async fn submit(self) -> Result<Applied> {
         if self.evidence.is_empty() {
-            api::Proxy(Remote::new(HOST).timeout(0)).submit(self.actions).await
+            api::Proxy(Remote::new(HOST).timeout(0))
+                .submit(self.actions)
+                .await
         } else {
-            api::Proxy(Remote::new(HOST).timeout(0)).submit_with(self.actions, self.evidence).await
+            api::Proxy(Remote::new(HOST).timeout(0))
+                .submit_with(self.actions, self.evidence)
+                .await
         }
     }
     /// Signed and pushed without a question, under a permission the user
@@ -1004,9 +1096,13 @@ impl Transaction {
     /// shows). The plugin is the one that checks the permission.
     pub async fn submit_under(self, permission: impl Into<String>) -> Result<Applied> {
         if !self.evidence.is_empty() {
-            return Err(crate::Error::new("a transaction with evidence is not submitted under a standing permission"));
+            return Err(crate::Error::new(
+                "a transaction with evidence is not submitted under a standing permission",
+            ));
         }
-        api::Proxy(Remote::new(HOST).timeout(0)).submit_under(self.actions, permission.into()).await
+        api::Proxy(Remote::new(HOST).timeout(0))
+            .submit_under(self.actions, permission.into())
+            .await
     }
 }
 
@@ -1066,7 +1162,9 @@ impl Allowed {
 
 /// Opens a transaction; the caller is its opener.
 pub async fn open_transaction() -> Result<SharedTransaction> {
-    Ok(SharedTransaction { handle: proxy().tx_open().await? })
+    Ok(SharedTransaction {
+        handle: proxy().tx_open().await?,
+    })
 }
 
 /// A transaction another plugin opened and handed over by its handle.
@@ -1081,7 +1179,15 @@ impl SharedTransaction {
     }
     /// Adds an action of this plugin's own service.
     pub async fn add(&self, method: impl Into<String>, data: Vec<u8>) -> Result<()> {
-        proxy().tx_add(self.handle, vec![Action { method: method.into(), data }]).await
+        proxy()
+            .tx_add(
+                self.handle,
+                vec![Action {
+                    method: method.into(),
+                    data,
+                }],
+            )
+            .await
     }
     /// Adds an action of this plugin's own service to a transaction ANOTHER
     /// app's plugin opened, and says that the user allowed it.
@@ -1101,8 +1207,22 @@ impl SharedTransaction {
     /// one fails it until it is added there on purpose.
     ///
     /// Refused for the opener (its own actions need no word).
-    pub async fn add_allowed(&self, method: impl Into<String>, data: Vec<u8>, how: Allowed) -> Result<()> {
-        proxy().tx_add_allowed(self.handle, vec![Action { method: method.into(), data }], how as u8).await
+    pub async fn add_allowed(
+        &self,
+        method: impl Into<String>,
+        data: Vec<u8>,
+        how: Allowed,
+    ) -> Result<()> {
+        proxy()
+            .tx_add_allowed(
+                self.handle,
+                vec![Action {
+                    method: method.into(),
+                    data,
+                }],
+                how as u8,
+            )
+            .await
     }
     /// Attaches evidence to the transaction, and NO action: `claim`,
     /// checked by `verify_service` against `proof` before any action runs.
@@ -1131,16 +1251,32 @@ impl SharedTransaction {
     ///   transaction with such an action. A transaction that has to be
     ///   confirmed, or is under a permission (`submit_under`), is refused
     ///   with evidence.
-    pub async fn evidence(&self, verify_service: impl Into<String>, claim: Vec<u8>, proof: Vec<u8>) -> Result<()> {
+    pub async fn evidence(
+        &self,
+        verify_service: impl Into<String>,
+        claim: Vec<u8>,
+        proof: Vec<u8>,
+    ) -> Result<()> {
         // (No time of the plugin's: the host may first have to read from the chain which verify services are this app's.)
-        api::Proxy(Remote::new(HOST).timeout(0)).tx_prove(self.handle, vec![Evidence { verify_service: verify_service.into(), claim, proof }]).await
+        api::Proxy(Remote::new(HOST).timeout(0))
+            .tx_prove(
+                self.handle,
+                vec![Evidence {
+                    verify_service: verify_service.into(),
+                    claim,
+                    proof,
+                }],
+            )
+            .await
     }
     /// The opener only: signed and pushed. Nobody is asked when every
     /// action is the opener's own or carries its own plugin's word that
     /// the user allowed it; otherwise a client that can ask does, and one
     /// that cannot refuses.
     pub async fn submit(self) -> Result<Applied> {
-        api::Proxy(Remote::new(HOST).timeout(0)).tx_submit(self.handle).await
+        api::Proxy(Remote::new(HOST).timeout(0))
+            .tx_submit(self.handle)
+            .await
     }
     /// The opener only: nothing is sent.
     pub async fn drop(self) -> Result<()> {

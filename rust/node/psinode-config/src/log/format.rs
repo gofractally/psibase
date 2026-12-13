@@ -129,7 +129,8 @@ impl<'a> FormatterParser<'a> {
 
     fn end_text(&mut self) {
         if !self.buffer.is_empty() {
-            self.result.push(Node::Text(std::mem::take(&mut self.buffer)));
+            self.result
+                .push(Node::Text(std::mem::take(&mut self.buffer)));
         }
     }
 
@@ -468,7 +469,9 @@ fn log_json<T: psio::json::JsonText>(value: &T, out: &mut Vec<u8>) {
 fn print_trace_console(out: &mut Vec<u8>, trace: &ActionTrace) {
     for inner in &trace.inner_traces {
         match &inner.inner {
-            InnerTraceEnum::ConsoleTrace(console) => out.extend_from_slice(console.console.as_bytes()),
+            InnerTraceEnum::ConsoleTrace(console) => {
+                out.extend_from_slice(console.console.as_bytes())
+            }
             InnerTraceEnum::ActionTrace(action) => print_trace_console(out, action),
         }
     }
@@ -565,7 +568,12 @@ fn render_json(record: &Record, out: &mut Vec<u8>) {
         }
         out.push(b'}');
     }
-    for name in ["PackTime", "ServiceLoadTime", "DatabaseTime", "WasmExecTime"] {
+    for name in [
+        "PackTime",
+        "ServiceLoadTime",
+        "DatabaseTime",
+        "WasmExecTime",
+    ] {
         if let Some(time) = micros(name) {
             out.extend_from_slice(format!(",\"{name}\":").as_bytes());
             decimal(out, time);
@@ -806,11 +814,17 @@ mod tests {
 
     #[test]
     fn default_format() {
-        assert_eq!(f(DEFAULT, &base()), "[2025-12-02T08:49:00.301Z] [info]: Produced block");
+        assert_eq!(
+            f(DEFAULT, &base()),
+            "[2025-12-02T08:49:00.301Z] [info]: Produced block"
+        );
         let block = base().with("BlockId", Value::Hash([0xab; 32]));
         assert_eq!(
             f(DEFAULT, &block),
-            format!("[2025-12-02T08:49:00.301Z] [info]: Produced block {}", "AB".repeat(32))
+            format!(
+                "[2025-12-02T08:49:00.301Z] [info]: Produced block {}",
+                "AB".repeat(32)
+            )
         );
         let http = base()
             .with("Message", "Handled HTTP request")
@@ -828,20 +842,32 @@ mod tests {
         let service = base()
             .with("Service", AccountNumber::from_exact("x-admin").unwrap())
             .with("Channel", "service");
-        assert_eq!(f(DEFAULT, &service), "[2025-12-02T08:49:00.301Z] [info] [x-admin]: Produced block");
+        assert_eq!(
+            f(DEFAULT, &service),
+            "[2025-12-02T08:49:00.301Z] [info] [x-admin]: Produced block"
+        );
     }
 
     #[test]
     fn braces_and_text() {
         assert_eq!(f("a{{b}}c", &base()), "a{b}c");
         assert_eq!(f("a}b", &base()), "a}b");
-        assert_eq!(f("{Severity}{Severity:s}{Severity:d}", &base()), "infoinfo6");
+        assert_eq!(
+            f("{Severity}{Severity:s}{Severity:d}", &base()),
+            "infoinfo6"
+        );
         assert_eq!(f("", &base()), "");
         assert_eq!(f("{Channel}|{PeerId}|", &base()), "||");
         // the type decides: an attribute with another type prints nothing
-        assert_eq!(f("{PeerId}", &base().with("PeerId", Value::Unsigned(7))), "");
+        assert_eq!(
+            f("{PeerId}", &base().with("PeerId", Value::Unsigned(7))),
+            ""
+        );
         assert_eq!(f("{PeerId}", &base().with("PeerId", Value::Int(7))), "7");
-        assert_eq!(f("{Message}", &base().with("Message", "a\nb\x07c")), "a b c");
+        assert_eq!(
+            f("{Message}", &base().with("Message", "a\nb\x07c")),
+            "a b c"
+        );
     }
 
     #[test]
@@ -854,31 +880,61 @@ mod tests {
         // ...but not the ones of a nested condition
         assert_eq!(f("{?:{Channel}{?: {RemoteEndpoint}}}", &with), "p2p");
         // presence, whatever the type
-        assert_eq!(f("{?:[{PeerId}]}", &base().with("PeerId", Value::Unsigned(1))), "[]");
-        assert_eq!(f("{?Severity >= warning:!}{?Severity < warning:.}", &base()), ".");
+        assert_eq!(
+            f("{?:[{PeerId}]}", &base().with("PeerId", Value::Unsigned(1))),
+            "[]"
+        );
+        assert_eq!(
+            f("{?Severity >= warning:!}{?Severity < warning:.}", &base()),
+            "."
+        );
         assert_eq!(f("{?Channel=p2p and PeerId=2:{PeerId}}", &with), "2");
         assert_eq!(f("{?:text only}", &base()), "text only");
     }
 
     #[test]
     fn compound_formats() {
-        assert_eq!(f("{FrameDec:{Severity} {Message}}", &base()), "19 info Produced block");
-        assert_eq!(f("{Escape:od:{Message}}", &base()), "Pr\\o\\duce\\d bl\\ock");
-        assert_eq!(f("x{Indent:2:{Message}}", &base().with("Message", "a")), "x\n  a\n");
-        assert_eq!(f("{Indent:2:{Message}}", &base().with("Message", "a")), "  a\n");
+        assert_eq!(
+            f("{FrameDec:{Severity} {Message}}", &base()),
+            "19 info Produced block"
+        );
+        assert_eq!(
+            f("{Escape:od:{Message}}", &base()),
+            "Pr\\o\\duce\\d bl\\ock"
+        );
+        assert_eq!(
+            f("x{Indent:2:{Message}}", &base().with("Message", "a")),
+            "x\n  a\n"
+        );
+        assert_eq!(
+            f("{Indent:2:{Message}}", &base().with("Message", "a")),
+            "  a\n"
+        );
         assert_eq!(f("x{Indent:2:{Channel}}", &base()), "x");
         assert_eq!(
             f("{Syslog:rfc5424}{Message}", &base().with("Channel", "chain")),
             "<134>1 2025-12-02T08:49:00.301Z node1.example.com psinode 4242 chain [timeQuality tzKnown=\"1\" isSynced=\"1\"] Produced block"
         );
         assert_eq!(
-            f("{Syslog:daemon;rfc5424}", &Record::empty().with("TimeStamp", TimeStamp(0))),
+            f(
+                "{Syslog:daemon;rfc5424}",
+                &Record::empty().with("TimeStamp", TimeStamp(0))
+            ),
             "<30>1 1970-01-01T00:00:00.000Z - - - - [timeQuality tzKnown=\"1\" isSynced=\"1\"] "
         );
         let bsd = f("{Syslog}", &base());
-        assert!(bsd.starts_with("<134>Dec  ") && bsd.ends_with(" node1 psinode[4242]: "), "{bsd}");
-        let glibc = f("{Syslog:glibc;3;user}", &base().with("Severity", Level::Critical));
-        assert!(glibc.starts_with("<10>Dec  ") && glibc.ends_with(" psinode[4242]: "), "{glibc}");
+        assert!(
+            bsd.starts_with("<134>Dec  ") && bsd.ends_with(" node1 psinode[4242]: "),
+            "{bsd}"
+        );
+        let glibc = f(
+            "{Syslog:glibc;3;user}",
+            &base().with("Severity", Level::Critical),
+        );
+        assert!(
+            glibc.starts_with("<10>Dec  ") && glibc.ends_with(" psinode[4242]: "),
+            "{glibc}"
+        );
         assert!(!glibc.contains("node1"));
     }
 
@@ -924,7 +980,10 @@ mod tests {
         assert_eq!(e("{Escape:abc}"), "Escape: missing format");
         assert_eq!(e("{Syslog:nope}"), "nope is not a valid syslog facility");
         assert_eq!(e("{Syslog:24}"), "24 is not a valid syslog facility");
-        assert_eq!(e("{Syslog:bsd;glibc}"), "Syslog: multiple formats specified");
+        assert_eq!(
+            e("{Syslog:bsd;glibc}"),
+            "Syslog: multiple formats specified"
+        );
         assert!(Format::parse("{Syslog:user;mail}").is_ok());
         assert!(Format::parse(DEFAULT).is_ok());
     }

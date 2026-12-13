@@ -42,7 +42,11 @@ pub fn event(interval: u32) -> Option<&'static str> {
 
 /// The open bar after `sample`, and the bar that closed, if one did.
 /// Arithmetic alone.
-pub fn advance(previous: Option<&Candle>, interval: u32, sample: &Sample) -> (Candle, Option<Candle>) {
+pub fn advance(
+    previous: Option<&Candle>,
+    interval: u32,
+    sample: &Sample,
+) -> (Candle, Option<Candle>) {
     let bucket = sample.time_sec / interval * interval;
     let mut candle = match previous {
         Some(previous) if previous.bucket == bucket => previous.clone(),
@@ -82,7 +86,9 @@ pub fn advance(previous: Option<&Candle>, interval: u32, sample: &Sample) -> (Ca
     candle.disk_unpaid = sample.unpaid;
     candle.disk_capacity = sample.capacity;
     candle.disk_index = sample.index;
-    let closed = previous.filter(|previous| previous.bucket != bucket).cloned();
+    let closed = previous
+        .filter(|previous| previous.bucket != bucket)
+        .cloned();
     (candle, closed)
 }
 
@@ -140,7 +146,8 @@ fn numeric(v: &Value) -> Result<u64, String> {
 fn decode(v: &Value) -> Result<Candle, String> {
     let owned;
     let v = if let Some(raw) = v.as_str() {
-        owned = serde_json::from_str::<Value>(raw).map_err(|_| "a bar in the history is not JSON")?;
+        owned =
+            serde_json::from_str::<Value>(raw).map_err(|_| "a bar in the history is not JSON")?;
         &owned
     } else {
         v
@@ -179,19 +186,26 @@ fn decode(v: &Value) -> Result<Candle, String> {
 /// event's number, and whether there are older ones. At most
 /// `CANDLE_MOST`. The history's table of a resolution holds nothing but
 /// its bars, in order, so this is a read of its newest end.
-pub fn closed(interval: u32, limit: u32, before: Option<u64>) -> Result<(Vec<(u64, Candle)>, bool), String> {
+pub fn closed(
+    interval: u32,
+    limit: u32,
+    before: Option<u64>,
+) -> Result<(Vec<(u64, Candle)>, bool), String> {
     let event = event(interval).ok_or("a bar is 7200, 28800, 86400 or 345600 seconds")?;
     let limit = limit.min(CANDLE_MOST);
     if limit == 0 {
         return Ok((vec![], false));
     }
-    let condition = before.map(|id| format!("WHERE ROWID < {id} ")).unwrap_or_default();
+    let condition = before
+        .map(|id| format!("WHERE ROWID < {id} "))
+        .unwrap_or_default();
     let sql = format!(
         "SELECT ROWID AS event_id, candle FROM \"history.vserver.{event}\" {condition}ORDER BY ROWID DESC LIMIT {}",
         limit + 1
     );
     let body = psibase::services::r_events::Wrapper::call().sqlQuery(sql, vec![]);
-    let rows: Vec<Value> = serde_json::from_slice(&body).map_err(|_| "the history did not answer rows")?;
+    let rows: Vec<Value> =
+        serde_json::from_slice(&body).map_err(|_| "the history did not answer rows")?;
     let more = rows.len() > limit as usize;
     let mut bars = Vec::with_capacity(rows.len().min(limit as usize));
     for row in rows.iter().take(limit as usize) {

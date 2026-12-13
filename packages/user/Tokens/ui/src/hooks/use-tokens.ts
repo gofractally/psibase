@@ -1,10 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import QueryKey from "@/lib/query-keys";
 import { z } from "zod";
 
 import { zPluginToken } from "@/lib/groups";
-import { FIRST_PAGE, callWallet, callWalletAs } from "@/lib/plugin";
+import {
+    FIRST_PAGE,
+    callWallet,
+    callWalletAs,
+    walletPlugin,
+} from "@/lib/plugin";
 import { TOKEN_NAME_PATTERN, followsToken, noteTokens } from "@/lib/wallet";
 
 /** A page of tokens, as the plugin answers a list. */
@@ -69,13 +75,34 @@ export const nameTokens = async (tokenIds: readonly number[]) => {
 
 /**
  * The tokens the signed-in user issues (may mint, take, freeze,
- * configure): those it created. A token's issuer never changes, so the
- * list changes only when the user creates a token, and is read again
- * then. `enabled` false holds the question back (see `Issued` in the
- * layout for why one would).
+ * configure): those it created. `enabled` false holds the question back
+ * (see `Issued` in the layout for why one would).
+ *
+ * The list is the client plugin's own table, which the plugin changes
+ * when the chain's events say so: a token the user created is put into it
+ * when the events of its block have come, which is AFTER the command that
+ * created it was answered. The plugin says each change (`issued_changed`),
+ * and the list is read again then: a read made because the command was
+ * answered is made before the table has the token, and nothing else
+ * would ask again.
  */
-export const useIssuedTokens = (user: string, enabled = true) =>
-    useQuery({
+export const useIssuedTokens = (user: string, enabled = true) => {
+    const client = useQueryClient();
+    useEffect(() => {
+        let stop = () => {};
+        try {
+            stop = walletPlugin().on("issued_changed", () => {
+                void client.invalidateQueries({
+                    queryKey: QueryKey.issuedTokens(user),
+                });
+            });
+        } catch (error) {
+            // No such frame (a test, an older host).
+            console.warn("The wallet's events are not listened to:", error);
+        }
+        return () => stop();
+    }, [client, user]);
+    return useQuery({
         queryKey: QueryKey.issuedTokens(user),
         enabled,
         queryFn: async () => {
@@ -90,3 +117,4 @@ export const useIssuedTokens = (user: string, enabled = true) =>
             return issued;
         },
     });
+};

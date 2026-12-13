@@ -153,13 +153,23 @@ pub fn instance() -> u64 {
 /// Who sent the request the running task serves: `<app>/view` for one of an
 /// app's views, `<app>` for that app's plugin, `host` for the broker.
 pub fn sender() -> String {
-    CURRENT.with(|c| c.borrow().as_ref().map(|c| c.sender.clone()).unwrap_or_default())
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|c| c.sender.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// The app whose view started the chain of requests the running task is
 /// part of.
 pub fn origin() -> String {
-    CURRENT.with(|c| c.borrow().as_ref().map(|c| c.origin.clone()).unwrap_or_default())
+    CURRENT.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|c| c.origin.clone())
+            .unwrap_or_default()
+    })
 }
 
 fn current_request() -> u64 {
@@ -185,8 +195,19 @@ pub(crate) fn send_request(to: &str, method: &str, body: Vec<u8>, timeout_ms: u6
         let mut rt = rt.borrow_mut();
         rt.next_request += 1;
         let id = rt.next_request;
-        let deadline = if timeout_ms == 0 { 0 } else { now_ms().saturating_add(timeout_ms).max(1) };
-        rt.waits.insert(id, Wait { deadline, replies: VecDeque::new(), waker: None });
+        let deadline = if timeout_ms == 0 {
+            0
+        } else {
+            now_ms().saturating_add(timeout_ms).max(1)
+        };
+        rt.waits.insert(
+            id,
+            Wait {
+                deadline,
+                replies: VecDeque::new(),
+                waker: None,
+            },
+        );
         (id, rt.instance)
     });
     let on_behalf_of = Some(current_request()).filter(|r| *r != 0);
@@ -228,7 +249,9 @@ pub(crate) enum Taken {
 pub(crate) fn take_reply(request: u64, waker: &Waker) -> Taken {
     RT.with(|rt| {
         let mut rt = rt.borrow_mut();
-        let Some(wait) = rt.waits.get_mut(&request) else { return Taken::Gone };
+        let Some(wait) = rt.waits.get_mut(&request) else {
+            return Taken::Gone;
+        };
         if let Some(reply) = wait.replies.pop_front() {
             return Taken::Reply(reply);
         }
@@ -307,7 +330,13 @@ fn spawn_with(context: TaskContext, future: impl Future<Output = ()> + 'static) 
         let mut rt = rt.borrow_mut();
         rt.next_task += 1;
         let id = rt.next_task;
-        rt.tasks.insert(id, Task { future: Box::pin(future), context });
+        rt.tasks.insert(
+            id,
+            Task {
+                future: Box::pin(future),
+                context,
+            },
+        );
         id
     });
     wake(id);
@@ -318,11 +347,17 @@ fn spawn_with(context: TaskContext, future: impl Future<Output = ()> + 'static) 
 /// task that starts it. A failure is logged.
 pub fn spawn(future: impl Future<Output = Result<()>> + 'static) {
     let context = CURRENT.with(|c| c.borrow().clone()).unwrap_or_default();
-    spawn_with(TaskContext { request: 0, ..context }, async move {
-        if let Err(error) = future.await {
-            log(&format!("task failed: {error}"));
-        }
-    });
+    spawn_with(
+        TaskContext {
+            request: 0,
+            ..context
+        },
+        async move {
+            if let Err(error) = future.await {
+                log(&format!("task failed: {error}"));
+            }
+        },
+    );
 }
 
 /// Runs every task that can run until all of them wait.
@@ -370,9 +405,13 @@ fn run() {
 
 fn run_tasks() {
     loop {
-        let Some(id) = READY.with(|r| r.borrow_mut().pop_front()) else { break };
+        let Some(id) = READY.with(|r| r.borrow_mut().pop_front()) else {
+            break;
+        };
         // Out of the table while it runs: the task may spawn, send and wait.
-        let Some(mut task) = RT.with(|rt| rt.borrow_mut().tasks.remove(&id)) else { continue };
+        let Some(mut task) = RT.with(|rt| rt.borrow_mut().tasks.remove(&id)) else {
+            continue;
+        };
         let waker = waker_of(id);
         let previous = CURRENT.with(|c| c.replace(Some(task.context.clone())));
         let poll = task.future.as_mut().poll(&mut Context::from_waker(&waker));
@@ -413,7 +452,10 @@ pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
                     None
                 }
                 Some(wait) => {
-                    wait.replies.push_back(Reply { method: envelope.method, body: envelope.body });
+                    wait.replies.push_back(Reply {
+                        method: envelope.method,
+                        body: envelope.body,
+                    });
                     wait.waker.take()
                 }
                 None => {
@@ -430,7 +472,9 @@ pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
     }
     if envelope.method == LOGIN && envelope.from == crate::envelope::HOST {
         // Once in an instance's life: who, as what, on which network.
-        if let Ok((user, service, chain)) = psio::from_pssz::<(String, String, String)>(&envelope.body) {
+        if let Ok((user, service, chain)) =
+            psio::from_pssz::<(String, String, String)>(&envelope.body)
+        {
             RT.with(|rt| {
                 let mut rt = rt.borrow_mut();
                 rt.instance = envelope.instance;
@@ -445,8 +489,16 @@ pub fn deliver(envelope: Envelope, dispatcher: Dispatcher) {
         origin: envelope.origin.clone().unwrap_or_default(),
         request: envelope.request,
     };
-    let (request, from, method) = (envelope.request, envelope.from.clone(), envelope.method.clone());
-    let incoming = Incoming { from: envelope.from, method: envelope.method, body: envelope.body };
+    let (request, from, method) = (
+        envelope.request,
+        envelope.from.clone(),
+        envelope.method.clone(),
+    );
+    let incoming = Incoming {
+        from: envelope.from,
+        method: envelope.method,
+        body: envelope.body,
+    };
     spawn_with(context, async move {
         let result = dispatcher(incoming).await;
         if request == 0 {
@@ -482,7 +534,9 @@ pub(crate) fn outcome(reply: Reply) -> (bool, Result<Vec<u8>>) {
         NEXT => (false, Ok(reply.body)),
         _ => (
             true,
-            Err(Error::from(psio::from_pssz::<String>(&reply.body).unwrap_or_else(|_| "failed".to_string()))),
+            Err(Error::from(
+                psio::from_pssz::<String>(&reply.body).unwrap_or_else(|_| "failed".to_string()),
+            )),
         ),
     }
 }

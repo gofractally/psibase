@@ -1,6 +1,6 @@
+use crate::encrypted::EncryptedStore;
 use crate::exports::host::db::store::{Database, DbMode, GuestBucket, StorageDuration};
 use crate::host::client::api::get_sender;
-use crate::encrypted::EncryptedStore;
 use crate::supervisor::bridge::intf::get_chain_id;
 use regex::Regex;
 use std::cell::RefCell;
@@ -131,12 +131,13 @@ impl Bucket {
             // the file store carries two parts of a file, 1 MiB each
             // (gofractally/psibase#2430): 8 MiB holds it in any encoding.
             StorageDuration::Ephemeral => 8 * 1024 * 1024,
-            _ => 100 * 1024,                           // 100KB
+            _ => 100 * 1024, // 100KB
         };
         assert!(
             value.len() <= max,
             "value exceeds size limit ({} bytes) for {:?}",
-            max, self.db.duration
+            max,
+            self.db.duration
         );
     }
 

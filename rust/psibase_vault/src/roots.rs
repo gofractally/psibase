@@ -129,28 +129,35 @@ pub struct Roots {
 }
 
 fn master(text: &str, chain: [u8; 32], account: u64) -> Result<keys::Master, String> {
-    let mut bytes = unhex(text).map_err(|_| "not key roots: the master is 32 bytes, hex".to_string())?;
+    let mut bytes =
+        unhex(text).map_err(|_| "not key roots: the master is 32 bytes, hex".to_string())?;
     let Ok(key) = <[u8; 32]>::try_from(&bytes[..]) else {
         bytes.fill(0);
         return Err("not key roots: the master is 32 bytes, hex".to_string());
     };
     bytes.fill(0);
     // (Generation 0: there is no other, and nothing carries one.)
-    keys::Master::handed(key, chain, account, 0).map_err(|_| "not key roots: no account".to_string())
+    keys::Master::handed(key, chain, account, 0)
+        .map_err(|_| "not key roots: no account".to_string())
 }
 
 fn xprv(text: &str) -> Result<keys::Xprv, String> {
-    let mut bytes = unhex(text).map_err(|_| "not key roots: a root is 64 bytes, hex".to_string())?;
+    let mut bytes =
+        unhex(text).map_err(|_| "not key roots: a root is 64 bytes, hex".to_string())?;
     if bytes.len() != 64 {
         bytes.fill(0);
         return Err("not key roots: a root is 64 bytes, hex".to_string());
     }
-    let mut root = keys::Xprv { key: [0; 32], chain_code: [0; 32] };
+    let mut root = keys::Xprv {
+        key: [0; 32],
+        chain_code: [0; 32],
+    };
     root.key.copy_from_slice(&bytes[..32]);
     root.chain_code.copy_from_slice(&bytes[32..]);
     bytes.fill(0);
     // A private key of the curve, or nothing is kept.
-    root.public().map_err(|_| "not key roots: not a private key of the curve".to_string())?;
+    root.public()
+        .map_err(|_| "not key roots: not a private key of the curve".to_string())?;
     Ok(root)
 }
 
@@ -158,14 +165,32 @@ impl Roots {
     /// The roots from the text they were handed over as.
     pub fn handed(text: &str) -> Result<Roots, String> {
         let handed: Handed = serde_json::from_str(text).map_err(|_| "not key roots".to_string())?;
-        let chain: [u8; 32] = unhex(&handed.chain).ok().and_then(|bytes| bytes.try_into().ok()).ok_or("not key roots: no chain id")?;
-        let account: u64 = handed.account.parse().ok().filter(|n| *n != 0).ok_or("not key roots: no account")?;
-        Ok(Roots { chain, account, enc: xprv(&handed.enc)?, sig: xprv(&handed.sig)?, master: master(&handed.master, chain, account)? })
+        let chain: [u8; 32] = unhex(&handed.chain)
+            .ok()
+            .and_then(|bytes| bytes.try_into().ok())
+            .ok_or("not key roots: no chain id")?;
+        let account: u64 = handed
+            .account
+            .parse()
+            .ok()
+            .filter(|n| *n != 0)
+            .ok_or("not key roots: no account")?;
+        Ok(Roots {
+            chain,
+            account,
+            enc: xprv(&handed.enc)?,
+            sig: xprv(&handed.sig)?,
+            master: master(&handed.master, chain, account)?,
+        })
     }
 
     /// The two PUBLIC roots, as the chain holds them: 65 + 65 bytes.
     pub fn public(&self) -> Result<Vec<u8>, String> {
-        let of = |root: &keys::Xprv| root.public().map(|public| public.encode()).map_err(|e| e.to_string());
+        let of = |root: &keys::Xprv| {
+            root.public()
+                .map(|public| public.encode())
+                .map_err(|e| e.to_string())
+        };
         Ok([of(&self.enc)?, of(&self.sig)?].concat())
     }
 
@@ -180,20 +205,36 @@ impl Roots {
             return Err(bad("1 to 256 items at a time"));
         }
         let length = if sign { 32 } else { 33 };
-        if asked.items.iter().any(|item| item.value.len() != length || item.context.is_empty() || item.context.len() > keys::MAX_CONTEXT) {
-            return Err(bad(if sign { "a digest is 32 bytes, and its context 1 to 256" } else { "a box's one-time key is 33 bytes, and its context 1 to 256" }));
+        if asked.items.iter().any(|item| {
+            item.value.len() != length
+                || item.context.is_empty()
+                || item.context.len() > keys::MAX_CONTEXT
+        }) {
+            return Err(bad(if sign {
+                "a digest is 32 bytes, and its context 1 to 256"
+            } else {
+                "a box's one-time key is 33 bytes, and its context 1 to 256"
+            }));
         }
         if !asked.expected.is_empty() && asked.expected.len() != 33 {
             return Err(bad("the expected key is 33 bytes, or empty"));
         }
-        let scope = keys::Scope { chain_id: self.chain, account: self.account, app: asked.app };
+        let scope = keys::Scope {
+            chain_id: self.chain,
+            account: self.account,
+            app: asked.app,
+        };
         // (What signs is the app's child of the `sig` root and nothing else: no key of the master's signs.)
         if sign && (asked.kind != key::ROOT || !asked.label.is_empty() || asked.child != 0) {
             return Err(bad("what signs is not chosen by the asker"));
         }
         let mut secret = self.private(sign, asked).map_err(|e| bad(&e))?;
         let public = keys::public_key(&secret);
-        if !asked.expected.is_empty() && !public.as_ref().is_ok_and(|public| asked.expected == public[..]) {
+        if !asked.expected.is_empty()
+            && !public
+                .as_ref()
+                .is_ok_and(|public| asked.expected == public[..])
+        {
             secret.fill(0);
             return Err(fault::OTHER.to_string());
         }
@@ -201,8 +242,20 @@ impl Roots {
             .items
             .iter()
             .map(|item| match sign {
-                true => keys::sign_for(&secret, &scope, &item.context, item.value[..].try_into().unwrap()).map(|signature| signature.to_vec()),
-                false => keys::decapsulate(&secret, &scope, &item.context, item.value[..].try_into().unwrap()).map(|secret| secret.to_vec()),
+                true => keys::sign_for(
+                    &secret,
+                    &scope,
+                    &item.context,
+                    item.value[..].try_into().unwrap(),
+                )
+                .map(|signature| signature.to_vec()),
+                false => keys::decapsulate(
+                    &secret,
+                    &scope,
+                    &item.context,
+                    item.value[..].try_into().unwrap(),
+                )
+                .map(|secret| secret.to_vec()),
             })
             .collect::<Result<Vec<_>, _>>();
         secret.fill(0);
@@ -215,10 +268,25 @@ impl Roots {
         let said = |e: keys::Error| e.to_string();
         let no_label = asked.label.is_empty() && asked.child == 0;
         match asked.kind {
-            key::ROOT if no_label => keys::app_private(if sign { &self.sig } else { &self.enc }, asked.app).map_err(said),
-            key::PLAIN if asked.child == 0 => self.master.extension(asked.app).and_then(|e| e.plain(&asked.label)).map_err(said),
-            key::CHILD if asked.child != 0 => self.master.extension(asked.app).and_then(|e| e.extended(&asked.label)).and_then(|x| keys::child_private(&x, asked.child)).map_err(said),
-            key::FIRST_CONTACT if no_label => self.master.first_contact().and_then(|first| keys::child_private(&first, asked.app)).map_err(said),
+            key::ROOT if no_label => {
+                keys::app_private(if sign { &self.sig } else { &self.enc }, asked.app).map_err(said)
+            }
+            key::PLAIN if asked.child == 0 => self
+                .master
+                .extension(asked.app)
+                .and_then(|e| e.plain(&asked.label))
+                .map_err(said),
+            key::CHILD if asked.child != 0 => self
+                .master
+                .extension(asked.app)
+                .and_then(|e| e.extended(&asked.label))
+                .and_then(|x| keys::child_private(&x, asked.child))
+                .map_err(said),
+            key::FIRST_CONTACT if no_label => self
+                .master
+                .first_contact()
+                .and_then(|first| keys::child_private(&first, asked.app))
+                .map_err(said),
             _ => Err("not a key of an app's that boxes are sealed to".to_string()),
         }
     }
@@ -229,18 +297,33 @@ impl Roots {
     pub fn public_key(&self, asked: &Use) -> Result<Vec<u8>, String> {
         let bad = |why: &str| format!("{}: {why}", fault::BAD);
         if !asked.items.is_empty() || !asked.expected.is_empty() || asked.child != 0 {
-            return Err(bad("a public key is asked for with a kind and a label, and nothing else"));
+            return Err(bad(
+                "a public key is asked for with a kind and a label, and nothing else",
+            ));
         }
-        let extension = self.master.extension(asked.app).map_err(|e| bad(&e.to_string()))?;
+        let extension = self
+            .master
+            .extension(asked.app)
+            .map_err(|e| bad(&e.to_string()))?;
         match asked.kind {
             key::PLAIN => {
-                let mut secret = extension.plain(&asked.label).map_err(|e| bad(&e.to_string()))?;
+                let mut secret = extension
+                    .plain(&asked.label)
+                    .map_err(|e| bad(&e.to_string()))?;
                 let public = keys::public_key(&secret);
                 secret.fill(0);
-                public.map(|public| public.to_vec()).map_err(|e| bad(&e.to_string()))
+                public
+                    .map(|public| public.to_vec())
+                    .map_err(|e| bad(&e.to_string()))
             }
-            key::EXTENDED => extension.extended(&asked.label).and_then(|x| x.public()).map(|public| public.encode().to_vec()).map_err(|e| bad(&e.to_string())),
-            _ => Err(bad("the public key of a plain key or of an extended key, under a label")),
+            key::EXTENDED => extension
+                .extended(&asked.label)
+                .and_then(|x| x.public())
+                .map(|public| public.encode().to_vec())
+                .map_err(|e| bad(&e.to_string())),
+            _ => Err(bad(
+                "the public key of a plain key or of an extended key, under a label",
+            )),
         }
     }
 }

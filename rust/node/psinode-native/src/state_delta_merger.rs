@@ -92,7 +92,10 @@ impl MergeThread {
     /// of the database). The node stops on it: a node without its merge
     /// thread makes no set, commits to none and removes no file.
     pub fn failure(&self) -> Option<String> {
-        self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The same for the node's loop, which does not hold the thread.
@@ -103,28 +106,51 @@ impl MergeThread {
     /// `deltas`: the directory of the node's block deltas.
     /// `slowest_rate`: bits a second, for the grace time of a replaced
     /// file (`state_delta_prune.rs`).
-    pub fn start(database: SharedDatabaseRef, deltas: PathBuf, params: Params, slowest_rate: u64) -> Result<MergeThread, String> {
+    pub fn start(
+        database: SharedDatabaseRef,
+        deltas: PathBuf,
+        params: Params,
+        slowest_rate: u64,
+    ) -> Result<MergeThread, String> {
         params.check()?;
         // The files are opened, and the parameters held against those the
         // files were made with, before there is a thread: a node started
         // with other parameters refuses to start (state-deltas.md,
         // section 12), with this error as its own.
-        let merger = Merger::open(params, &merged_directory(&deltas), Some(&sets_directory(&deltas)), Some(&state_file(&deltas)))?;
+        let merger = Merger::open(
+            params,
+            &merged_directory(&deltas),
+            Some(&sets_directory(&deltas)),
+            Some(&state_file(&deltas)),
+        )?;
         let slot: Slot = Arc::default();
         let failed = Failed::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let (thread_slot, thread_stop, thread_failed) = (slot.clone(), stop.clone(), failed.clone());
+        let (thread_slot, thread_stop, thread_failed) =
+            (slot.clone(), stop.clone(), failed.clone());
         let thread = std::thread::Builder::new()
             .name("state-delta-merge".to_string())
             .spawn(move || {
-                if let Err(e) = run(database, &deltas, merger, slowest_rate, &thread_slot, &thread_stop) {
+                if let Err(e) = run(
+                    database,
+                    &deltas,
+                    merger,
+                    slowest_rate,
+                    &thread_slot,
+                    &thread_stop,
+                ) {
                     // The node's loop reads this and stops the node.
                     log::error!(target: "psinode", "The merge thread has stopped: {e}");
                     *thread_failed.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
                 }
             })
             .map_err(|e| format!("state delta merge thread: {e}"))?;
-        Ok(MergeThread { slot, failed, stop, thread: Some(thread) })
+        Ok(MergeThread {
+            slot,
+            failed,
+            stop,
+            thread: Some(thread),
+        })
     }
 }
 
@@ -145,11 +171,21 @@ const STEP: usize = 4 << 20;
 
 fn publish(slot: &Slot, merger: &Merger) {
     if let Some(set) = merger.set() {
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Finished { set, state: merger.state_text() });
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Finished {
+            set,
+            state: merger.state_text(),
+        });
     }
 }
 
-fn run(database: SharedDatabaseRef, deltas: &Path, mut merger: Merger, slowest_rate: u64, slot: &Slot, stop: &AtomicBool) -> Result<(), String> {
+fn run(
+    database: SharedDatabaseRef,
+    deltas: &Path,
+    mut merger: Merger,
+    slowest_rate: u64,
+    slot: &Slot,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let shared = database.attach().map_err(|e| e.to_string())?;
     publish(slot, &merger);
     // For the tests of a merge thread that ends by itself.
@@ -202,11 +238,16 @@ fn run(database: SharedDatabaseRef, deltas: &Path, mut merger: Merger, slowest_r
                             .map(|header| header.previous)
                     };
                     let bytes = match id {
-                        Some(id) => state_deltas::read_stored(deltas, &id).map_err(|e| e.to_string())?,
+                        Some(id) => {
+                            state_deltas::read_stored(deltas, &id).map_err(|e| e.to_string())?
+                        }
                         // A node that joined by deltas has the files of
                         // blocks it never had in its block log.
                         None => match block_delta_by_number(deltas, number) {
-                            Some(path) => Some(std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?),
+                            Some(path) => Some(
+                                std::fs::read(&path)
+                                    .map_err(|e| format!("{}: {e}", path.display()))?,
+                            ),
                             None => None,
                         },
                     };
@@ -222,15 +263,27 @@ fn run(database: SharedDatabaseRef, deltas: &Path, mut merger: Merger, slowest_r
                         done = true;
                     }
                     // (a file that is still being written: looked for again)
-                    Err(e) if missing => log::debug!(target: "psinode", "checkpoint {checkpoint} waits: {e}"),
+                    Err(e) if missing => {
+                        log::debug!(target: "psinode", "checkpoint {checkpoint} waits: {e}")
+                    }
                     Err(e) => return Err(format!("checkpoint {checkpoint}: {e}")),
                 }
             }
             // What an attested set has replaced is removed. (The id of
             // block N is what the header of N + 1 builds on.)
-            pruner.pass(attested, &merger.names(), &merger.writing(), irreversible, &mut |number| {
-                reading.get_block_header(number + 1).ok().flatten().map(|header| header.previous)
-            });
+            pruner.pass(
+                attested,
+                &merger.names(),
+                &merger.writing(),
+                irreversible,
+                &mut |number| {
+                    reading
+                        .get_block_header(number + 1)
+                        .ok()
+                        .flatten()
+                        .map(|header| header.previous)
+                },
+            );
             drop(session);
         }
         if !done {

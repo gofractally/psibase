@@ -1,7 +1,6 @@
 #![allow(non_snake_case)]
 use async_graphql::{InputObject, SimpleObject};
 
-
 use crate::services::nft;
 use crate::AccountNumber;
 use nft::NID;

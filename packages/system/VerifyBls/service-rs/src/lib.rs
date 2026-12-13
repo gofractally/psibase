@@ -38,7 +38,10 @@ pub mod service {
         let mut result = blst_p1_affine::default();
         check(encoded.len() == KEY_SIZE, "invalid public key");
         unsafe {
-            check(blst_p1_uncompress(&mut result, encoded.as_ptr()) == BLST_ERROR::BLST_SUCCESS, "invalid public key");
+            check(
+                blst_p1_uncompress(&mut result, encoded.as_ptr()) == BLST_ERROR::BLST_SUCCESS,
+                "invalid public key",
+            );
             check(!blst_p1_affine_is_inf(&result), "invalid public key");
             check(blst_p1_affine_in_g1(&result), "invalid public key");
         }
@@ -49,7 +52,10 @@ pub mod service {
         let mut result = blst_p2_affine::default();
         check(encoded.len() == SIGNATURE_SIZE, "signature invalid");
         unsafe {
-            check(blst_p2_uncompress(&mut result, encoded.as_ptr()) == BLST_ERROR::BLST_SUCCESS, "signature invalid");
+            check(
+                blst_p2_uncompress(&mut result, encoded.as_ptr()) == BLST_ERROR::BLST_SUCCESS,
+                "signature invalid",
+            );
             check(!blst_p2_affine_is_inf(&result), "signature invalid");
             check(blst_p2_affine_in_g2(&result), "signature invalid");
         }

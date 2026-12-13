@@ -112,7 +112,10 @@ pub struct AppKeys {
 /// the vault's `accountNumber`); `None` for what is not a name of an
 /// account or an app: only `a-z`, `0-9` and `-`, and no sub-account.
 pub fn number_of(name: &str) -> Option<u64> {
-    if !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
         return None;
     }
     Some(psibase_names::account_number_from_str(name)).filter(|n| *n != 0)
@@ -134,9 +137,15 @@ impl Entry {
         }
         let enc = keys::Xpub::decode(&self.enc_root).map_err(|_| NoKeys::BadRoots)?;
         let sig = keys::Xpub::decode(&self.sig_root).map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(app)) else { return Err(NoKeys::Invalid) };
+        let (Some(account), Some(app)) = (number_of(&self.account), number_of(app)) else {
+            return Err(NoKeys::Invalid);
+        };
         Ok(AppKeys {
-            scope: keys::Scope { chain_id: *chain, account, app },
+            scope: keys::Scope {
+                chain_id: *chain,
+                account,
+                app,
+            },
             version: self.version,
             enc: keys::app_public(&enc, app).map_err(|_| NoKeys::BadRoots)?,
             sig: keys::app_public(&sig, app).map_err(|_| NoKeys::BadRoots)?,
@@ -148,8 +157,14 @@ impl AppKeys {
     /// `eph || box`: `plaintext` sealed to the account's key in the app,
     /// as a message of the kind `context` names. `ephemeral`: 32 fresh
     /// random bytes, used for this one box.
-    pub fn seal(&self, context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>, NoKeys> {
-        keys::seal_to(&self.enc, &self.scope, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
+    pub fn seal(
+        &self,
+        context: &[u8],
+        plaintext: &[u8],
+        ephemeral: &[u8; 32],
+    ) -> Result<Vec<u8>, NoKeys> {
+        keys::seal_to(&self.enc, &self.scope, context, plaintext, ephemeral)
+            .map_err(|_| NoKeys::Invalid)
     }
 
     /// Whether `signature` is the account's, in the app, over `digest`,
@@ -324,7 +339,10 @@ pub fn may_remember(remembered: u32, more: u32) -> bool {
 /// past the bound the key is the chain's all the same, AND THE ANSWER SAYS
 /// THAT IT WAS NOT REMEMBERED ([`KeyOf::unremembered`]).
 pub fn capped(answer: KeyOf, remembered: u32, more: u32) -> KeyOf {
-    KeyOf { unremembered: more > 0 && !may_remember(remembered, more), ..answer }
+    KeyOf {
+        unremembered: more > 0 && !may_remember(remembered, more),
+        ..answer
+    }
 }
 
 /// The app a request came from: the sender's own name, or the app whose
@@ -387,19 +405,35 @@ psibase_client_plugin::table!(DismissedAnswer as "DismissedAnswer", persistent, 
 impl DismissedAnswer {
     /// Whether `other` says the key this one dismissed.
     pub fn is(&self, other: &DifferingAnswer) -> bool {
-        (self.kind, &self.key, &self.first_contact) == (other.kind, &other.key, &other.first_contact)
+        (self.kind, &self.key, &self.first_contact)
+            == (other.kind, &other.key, &other.first_contact)
     }
 }
 
 impl From<DifferingAnswer> for DismissedAnswer {
     fn from(d: DifferingAnswer) -> Self {
-        DismissedAnswer { account: d.account, app: d.app, kind: d.kind, key: d.key, first_contact: d.first_contact, answer: d.answer }
+        DismissedAnswer {
+            account: d.account,
+            app: d.app,
+            kind: d.kind,
+            key: d.key,
+            first_contact: d.first_contact,
+            answer: d.answer,
+        }
     }
 }
 
 impl From<DifferingAnswer> for RememberedAnswer {
     fn from(d: DifferingAnswer) -> Self {
-        RememberedAnswer { account: d.account, app: d.app, kind: d.kind, key: d.key, first_contact: d.first_contact, answer: d.answer, block: d.block }
+        RememberedAnswer {
+            account: d.account,
+            app: d.app,
+            kind: d.kind,
+            key: d.key,
+            first_contact: d.first_contact,
+            answer: d.answer,
+            block: d.block,
+        }
     }
 }
 
@@ -424,7 +458,9 @@ pub const ASK_NONCE_LEN: usize = 16;
 /// Whether `answer` is of an answer's size and names `ask` (its first 16
 /// bytes are the ask's): anything else is not taken to a vault.
 pub fn answers(ask: &[u8], answer: &[u8]) -> bool {
-    ask.len() == ASK_LEN && ANSWER_LENS.contains(&answer.len()) && ask[..ASK_NONCE_LEN] == answer[..ASK_NONCE_LEN]
+    ask.len() == ASK_LEN
+        && ANSWER_LENS.contains(&answer.len())
+        && ask[..ASK_NONCE_LEN] == answer[..ASK_NONCE_LEN]
 }
 
 fn key_of_kind(kind: u8, key: &[u8]) -> bool {
@@ -440,8 +476,22 @@ fn key_of_kind(kind: u8, key: &[u8]) -> bool {
 /// account's published key as the chain has it now. So an app's row that
 /// is published AFTER an answer was taken, and is another key, is
 /// [`key_state::CHANGED`] and shown, never taken in silence.
-pub fn held_app(read: &AccountRead, row: Option<RememberedApp>, answer: Option<&RememberedAnswer>) -> Option<RememberedApp> {
-    row.or_else(|| answer.filter(|a| a.first_contact == read.first_contact).map(|a| RememberedApp { account: a.account.clone(), app: a.app.clone(), kind: a.kind, key: a.key.clone(), block: a.block }))
+pub fn held_app(
+    read: &AccountRead,
+    row: Option<RememberedApp>,
+    answer: Option<&RememberedAnswer>,
+) -> Option<RememberedApp> {
+    row.or_else(|| {
+        answer
+            .filter(|a| a.first_contact == read.first_contact)
+            .map(|a| RememberedApp {
+                account: a.account.clone(),
+                app: a.app.clone(),
+                kind: a.kind,
+                key: a.key.clone(),
+                block: a.block,
+            })
+    })
 }
 
 /// THE THIRD BRANCH of `key_of`: `base` is [`decide_app`]'s answer (the
@@ -452,17 +502,38 @@ pub fn held_app(read: &AccountRead, row: Option<RememberedApp>, answer: Option<&
 /// - the app has a published row: the row (`base`);
 /// - an answer is in use: its key, of its kind, in the child's place;
 /// - otherwise the child (`base`).
-pub fn decide_answer(base: KeyOf, read: &AccountRead, answer: Option<&RememberedAnswer>, differing: Option<&DifferingAnswer>) -> KeyOf {
+pub fn decide_answer(
+    base: KeyOf,
+    read: &AccountRead,
+    answer: Option<&RememberedAnswer>,
+    differing: Option<&DifferingAnswer>,
+) -> KeyOf {
     if base.state != key_state::KEY {
         return base;
     }
     let answer = answer.filter(|a| a.first_contact == read.first_contact);
     if let Some(other) = differing.filter(|d| d.first_contact == read.first_contact) {
-        let was = if read.kind != 0 { base.key.clone() } else { answer.map_or_else(|| base.key.clone(), |a| a.key.clone()) };
-        return KeyOf { state: key_state::CHANGED, key: Vec::new(), kind: other.kind, changed: changed::ANSWER, was, ..base };
+        let was = if read.kind != 0 {
+            base.key.clone()
+        } else {
+            answer.map_or_else(|| base.key.clone(), |a| a.key.clone())
+        };
+        return KeyOf {
+            state: key_state::CHANGED,
+            key: Vec::new(),
+            kind: other.kind,
+            changed: changed::ANSWER,
+            was,
+            ..base
+        };
     }
     match answer {
-        Some(a) if read.kind == 0 => KeyOf { key: a.key.clone(), kind: a.kind, block: a.block, ..base },
+        Some(a) if read.kind == 0 => KeyOf {
+            key: a.key.clone(),
+            kind: a.kind,
+            block: a.block,
+            ..base
+        },
         _ => base,
     }
 }
@@ -486,13 +557,36 @@ pub enum Taken {
 /// row this device remembered (an app's row that was removed since).
 /// The same key: nothing. Another: [`Taken::Differs`]. None in use:
 /// [`Taken::Remember`], as a first row is taken.
-pub fn take_answer(account: &str, app: &str, read: &AccountRead, row: Option<&RememberedApp>, answer: Option<&RememberedAnswer>, kind: u8, key: &[u8], bytes: &[u8]) -> Taken {
+pub fn take_answer(
+    account: &str,
+    app: &str,
+    read: &AccountRead,
+    row: Option<&RememberedApp>,
+    answer: Option<&RememberedAnswer>,
+    kind: u8,
+    key: &[u8],
+    bytes: &[u8],
+) -> Taken {
     if read.state != key_state::KEY || !key_of_kind(kind, key) {
         return Taken::Nothing;
     }
     let answer = answer.filter(|a| a.first_contact == read.first_contact);
-    let used: Option<(u8, &[u8])> = if read.kind != 0 { Some((read.kind, &read.key)) } else { answer.map(|a| (a.kind, &a.key[..])).or(row.map(|r| (r.kind, &r.key[..]))) };
-    let made = RememberedAnswer { account: account.into(), app: app.into(), kind, key: key.to_vec(), first_contact: read.first_contact.clone(), answer: bytes.to_vec(), block: read.block };
+    let used: Option<(u8, &[u8])> = if read.kind != 0 {
+        Some((read.kind, &read.key))
+    } else {
+        answer
+            .map(|a| (a.kind, &a.key[..]))
+            .or(row.map(|r| (r.kind, &r.key[..])))
+    };
+    let made = RememberedAnswer {
+        account: account.into(),
+        app: app.into(),
+        kind,
+        key: key.to_vec(),
+        first_contact: read.first_contact.clone(),
+        answer: bytes.to_vec(),
+        block: read.block,
+    };
     match used {
         Some(used) if used == (kind, key) => {
             // (The key of a row removed since, said again by the account itself: in use as its answer from now on.)
@@ -502,7 +596,15 @@ pub fn take_answer(account: &str, app: &str, read: &AccountRead, row: Option<&Re
                 Taken::Nothing
             }
         }
-        Some(_) => Taken::Differs(DifferingAnswer { account: made.account, app: made.app, kind, key: made.key, first_contact: made.first_contact, answer: made.answer, block: made.block }),
+        Some(_) => Taken::Differs(DifferingAnswer {
+            account: made.account,
+            app: made.app,
+            kind,
+            key: made.key,
+            first_contact: made.first_contact,
+            answer: made.answer,
+            block: made.block,
+        }),
         None => Taken::Remember(made),
     }
 }
@@ -565,8 +667,18 @@ pub fn first_contact_key(row: &[u8], app: &str) -> Result<[u8; 33], NoKeys> {
 /// NOTHING IS REMEMBERED ANEW: only [`adopted`] does that, after the
 /// person chose. A row that is gone leaves what is remembered in place,
 /// so that a key published after it is compared with the one before.
-pub fn decide(account: &str, app: &str, read: &AccountRead, remembered: Option<&Remembered>) -> Result<(KeyOf, Option<Remembered>), NoKeys> {
-    let none = |state: u8| KeyOf { account: account.into(), app: app.into(), state, ..KeyOf::default() };
+pub fn decide(
+    account: &str,
+    app: &str,
+    read: &AccountRead,
+    remembered: Option<&Remembered>,
+) -> Result<(KeyOf, Option<Remembered>), NoKeys> {
+    let none = |state: u8| KeyOf {
+        account: account.into(),
+        app: app.into(),
+        state,
+        ..KeyOf::default()
+    };
     match read.state {
         key_state::KEY => {}
         key_state::NO_KEYS => return Ok((none(key_state::NO_KEYS), None)),
@@ -578,11 +690,32 @@ pub fn decide(account: &str, app: &str, read: &AccountRead, remembered: Option<&
     }
     // (Made before anything is compared: a row that is not a key is an error whatever is remembered.)
     let key = first_contact_key(&read.first_contact, app)?;
-    let said = |block: u32| KeyOf { key: key.to_vec(), first_contact: read.first_contact.clone(), block, ..none(key_state::KEY) };
+    let said = |block: u32| KeyOf {
+        key: key.to_vec(),
+        first_contact: read.first_contact.clone(),
+        block,
+        ..none(key_state::KEY)
+    };
     match remembered {
-        None => Ok((said(read.block), Some(Remembered { account: account.into(), first_contact: read.first_contact.clone(), block: read.block }))),
+        None => Ok((
+            said(read.block),
+            Some(Remembered {
+                account: account.into(),
+                first_contact: read.first_contact.clone(),
+                block: read.block,
+            }),
+        )),
         Some(held) if held.first_contact == read.first_contact => Ok((said(held.block), None)),
-        Some(held) => Ok((KeyOf { first_contact: read.first_contact.clone(), block: read.block, was: held.first_contact.clone(), changed: 1, ..none(key_state::CHANGED) }, None)),
+        Some(held) => Ok((
+            KeyOf {
+                first_contact: read.first_contact.clone(),
+                block: read.block,
+                was: held.first_contact.clone(),
+                changed: 1,
+                ..none(key_state::CHANGED)
+            },
+            None,
+        )),
     }
 }
 
@@ -593,7 +726,11 @@ pub fn decide(account: &str, app: &str, read: &AccountRead, remembered: Option<&
 /// is used; ANOTHER is [`key_state::CHANGED`] with no key, and nothing is
 /// remembered anew. An app with no row (never published, or removed):
 /// the child, and what is remembered of a row stays for the next one.
-pub fn decide_app(base: KeyOf, read: &AccountRead, remembered: Option<&RememberedApp>) -> Result<(KeyOf, Option<RememberedApp>), NoKeys> {
+pub fn decide_app(
+    base: KeyOf,
+    read: &AccountRead,
+    remembered: Option<&RememberedApp>,
+) -> Result<(KeyOf, Option<RememberedApp>), NoKeys> {
     if base.state != key_state::KEY || read.kind == 0 {
         return Ok((base, None));
     }
@@ -605,11 +742,38 @@ pub fn decide_app(base: KeyOf, read: &AccountRead, remembered: Option<&Remembere
     if !good {
         return Err(NoKeys::BadRoots);
     }
-    let said = |block: u32| KeyOf { key: read.key.clone(), kind: read.kind, block, ..base.clone() };
+    let said = |block: u32| KeyOf {
+        key: read.key.clone(),
+        kind: read.kind,
+        block,
+        ..base.clone()
+    };
     match remembered {
-        None => Ok((said(read.block), Some(RememberedApp { account: base.account.clone(), app: base.app.clone(), kind: read.kind, key: read.key.clone(), block: read.block }))),
-        Some(held) if held.kind == read.kind && held.key == read.key => Ok((said(held.block), None)),
-        Some(held) => Ok((KeyOf { state: key_state::CHANGED, key: Vec::new(), kind: read.kind, changed: 2, block: read.block, was: held.key.clone(), ..base }, None)),
+        None => Ok((
+            said(read.block),
+            Some(RememberedApp {
+                account: base.account.clone(),
+                app: base.app.clone(),
+                kind: read.kind,
+                key: read.key.clone(),
+                block: read.block,
+            }),
+        )),
+        Some(held) if held.kind == read.kind && held.key == read.key => {
+            Ok((said(held.block), None))
+        }
+        Some(held) => Ok((
+            KeyOf {
+                state: key_state::CHANGED,
+                key: Vec::new(),
+                kind: read.kind,
+                changed: 2,
+                block: read.block,
+                was: held.key.clone(),
+                ..base
+            },
+            None,
+        )),
     }
 }
 
@@ -621,20 +785,37 @@ pub fn adopted_app(account: &str, app: &str, read: &AccountRead) -> Option<Remem
         key_kind::EXTENDED => keys::Xpub::decode(&read.key).is_ok(),
         _ => false,
     };
-    good.then(|| RememberedApp { account: account.into(), app: app.into(), kind: read.kind, key: read.key.clone(), block: read.block })
+    good.then(|| RememberedApp {
+        account: account.into(),
+        app: app.into(),
+        kind: read.kind,
+        key: read.key.clone(),
+        block: read.block,
+    })
 }
 
 /// What the device remembers once THE PERSON has said to use the
 /// account's changed key: the key the chain holds now.
 pub fn adopted(account: &str, read: &AccountRead) -> Option<Remembered> {
-    (read.state == key_state::KEY && read.suite == keys::APP_KEYS_SUITE && keys::Xpub::decode(&read.first_contact).is_ok()).then(|| Remembered { account: account.into(), first_contact: read.first_contact.clone(), block: read.block })
+    (read.state == key_state::KEY
+        && read.suite == keys::APP_KEYS_SUITE
+        && keys::Xpub::decode(&read.first_contact).is_ok())
+    .then(|| Remembered {
+        account: account.into(),
+        first_contact: read.first_contact.clone(),
+        block: read.block,
+    })
 }
 
 /// A key's fingerprint as a person compares it: the first 8 bytes of the
 /// SHA-256 of its bytes, as four groups of four hex digits.
 pub fn fingerprint(key: &[u8]) -> String {
     let digest = keys::sha256(key);
-    digest[..8].chunks(2).map(|pair| format!("{:02x}{:02x}", pair[0], pair[1])).collect::<Vec<_>>().join(" ")
+    digest[..8]
+        .chunks(2)
+        .map(|pair| format!("{:02x}{:02x}", pair[0], pair[1]))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl KeyOf {
@@ -643,7 +824,13 @@ impl KeyOf {
     /// `ephemeral`: 32 fresh random bytes, used for this one box. No key
     /// ([`NoKeys::NoRoots`]) in every state but [`key_state::KEY`]: a
     /// changed key is sealed to by nobody until the person chose.
-    pub fn seal(&self, chain: &[u8; 32], context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>, NoKeys> {
+    pub fn seal(
+        &self,
+        chain: &[u8; 32],
+        context: &[u8],
+        plaintext: &[u8],
+        ephemeral: &[u8; 32],
+    ) -> Result<Vec<u8>, NoKeys> {
         match self.state {
             key_state::KEY => {}
             key_state::NO_ACCOUNT => return Err(NoKeys::NoAccount),
@@ -654,21 +841,54 @@ impl KeyOf {
             return Err(NoKeys::Invalid);
         }
         let key: [u8; 33] = self.key[..].try_into().map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else { return Err(NoKeys::Invalid) };
-        keys::seal_to(&key, &keys::Scope { chain_id: *chain, account, app }, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
+        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else {
+            return Err(NoKeys::Invalid);
+        };
+        keys::seal_to(
+            &key,
+            &keys::Scope {
+                chain_id: *chain,
+                account,
+                app,
+            },
+            context,
+            plaintext,
+            ephemeral,
+        )
+        .map_err(|_| NoKeys::Invalid)
     }
 
     /// The same, to THE CHILD `selector` (a number that is not 0: the
     /// app's own, a room's) of the account's published EXTENDED key in
     /// the app. Only where `kind` is [`key_kind::EXTENDED`].
-    pub fn seal_child(&self, selector: u64, chain: &[u8; 32], context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>, NoKeys> {
+    pub fn seal_child(
+        &self,
+        selector: u64,
+        chain: &[u8; 32],
+        context: &[u8],
+        plaintext: &[u8],
+        ephemeral: &[u8; 32],
+    ) -> Result<Vec<u8>, NoKeys> {
         if self.state != key_state::KEY || self.kind != key_kind::EXTENDED {
             return Err(NoKeys::Invalid);
         }
         let parent = keys::Xpub::decode(&self.key).map_err(|_| NoKeys::BadRoots)?;
         let key = keys::child_public(&parent, selector).map_err(|_| NoKeys::Invalid)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else { return Err(NoKeys::Invalid) };
-        keys::seal_to(&key, &keys::Scope { chain_id: *chain, account, app }, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
+        let (Some(account), Some(app)) = (number_of(&self.account), number_of(&self.app)) else {
+            return Err(NoKeys::Invalid);
+        };
+        keys::seal_to(
+            &key,
+            &keys::Scope {
+                chain_id: *chain,
+                account,
+                app,
+            },
+            context,
+            plaintext,
+            ephemeral,
+        )
+        .map_err(|_| NoKeys::Invalid)
     }
 }
 

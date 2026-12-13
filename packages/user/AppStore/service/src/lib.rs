@@ -25,7 +25,16 @@
 
 /// The categories, in the order the store shows them. An app is in one.
 /// A category's number is its place here: never reorder, only append.
-pub const CATEGORIES: &[&str] = &["games", "productivity", "money", "social", "tools", "media", "developer", "network"];
+pub const CATEGORIES: &[&str] = &[
+    "games",
+    "productivity",
+    "money",
+    "social",
+    "tools",
+    "media",
+    "developer",
+    "network",
+];
 
 /// An app's name, in bytes.
 pub const MAX_NAME: usize = 40;
@@ -69,7 +78,10 @@ pub fn review_text_ok(text: &str) -> Result<(), &'static str> {
 /// A review's text as a person typed it, made ready to send: one kind of
 /// line break, no space at either end.
 pub fn review_text_typed(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
 }
 
 /// A rating as it may be kept, or why not.
@@ -88,7 +100,10 @@ pub const NO_REVIEW: &str = "You have not reviewed this app";
 
 /// The category's number, by its name.
 pub fn category_of(name: &str) -> Option<u8> {
-    CATEGORIES.iter().position(|c| *c == name).map(|at| at as u8)
+    CATEGORIES
+        .iter()
+        .position(|c| *c == name)
+        .map(|at| at as u8)
 }
 
 /// How a name is ordered and searched: lower case, without the spaces
@@ -100,7 +115,10 @@ pub fn name_key(name: &str) -> String {
 /// A name or a line as it may be listed: some text, no control
 /// characters, within its bound.
 pub fn text_ok(text: &str, most: usize) -> bool {
-    !text.trim().is_empty() && text.len() <= most && text == text.trim() && !text.chars().any(|c| c.is_control())
+    !text.trim().is_empty()
+        && text.len() <= most
+        && text == text.trim()
+        && !text.chars().any(|c| c.is_control())
 }
 
 #[psibase::service_tables]
@@ -109,7 +127,18 @@ pub mod tables {
 
     /// A LISTED APP. Written by `list`, removed by `unlist` and `refresh`.
     #[table(name = "ListingTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Listing {
         pub app: AccountNumber,
         /// The developer's words: name, one line, category.
@@ -147,7 +176,18 @@ pub mod tables {
 
     /// `account` added `app`.
     #[table(name = "AddedTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Added {
         pub account: AccountNumber,
         pub app: AccountNumber,
@@ -162,7 +202,18 @@ pub mod tables {
     /// How many accounts added `app`: a small row, rewritten by `add` and
     /// `remove`, gone at zero.
     #[table(name = "CountTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Count {
         #[primary_key]
         pub app: AccountNumber,
@@ -171,7 +222,19 @@ pub mod tables {
 
     /// The apps everybody has without adding them: one row.
     #[table(name = "PreAddedTable", index = 3)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct PreAdded {
         pub apps: Vec<AccountNumber>,
     }
@@ -182,7 +245,19 @@ pub mod tables {
 
     /// The apps featured at the top of the store's front page: one row.
     #[table(name = "FeaturedTable", index = 5)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Featured {
         pub apps: Vec<AccountNumber>,
     }
@@ -196,7 +271,19 @@ pub mod tables {
     /// and `removeReview`, gone when no review is left. The count and the
     /// sum are computed from it (`reviews`, `sum`), never kept beside it.
     #[table(name = "RatingTable", index = 6)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Rating {
         #[primary_key]
         pub app: AccountNumber,
@@ -208,7 +295,10 @@ pub mod tables {
     }
     impl Rating {
         pub fn of(app: AccountNumber) -> Self {
-            Rating { app, ..Default::default() }
+            Rating {
+                app,
+                ..Default::default()
+            }
         }
         /// The five counters, one star first.
         pub fn bars(&self) -> [u32; 5] {
@@ -231,7 +321,9 @@ pub mod tables {
         /// is a fault of the store, and is said: it is never passed over.
         pub fn discount(&mut self, stars: u8) -> Result<(), &'static str> {
             let bar = self.bar(stars);
-            *bar = bar.checked_sub(1).ok_or("FAULT in the app store: a rating's counter would go below zero. Report this.")?;
+            *bar = bar.checked_sub(1).ok_or(
+                "FAULT in the app store: a rating's counter would go below zero. Report this.",
+            )?;
             Ok(())
         }
         /// How many reviews there are.
@@ -240,7 +332,11 @@ pub mod tables {
         }
         /// All their stars together.
         pub fn sum(&self) -> u64 {
-            self.bars().iter().zip(1u64..).map(|(n, stars)| *n as u64 * stars).sum()
+            self.bars()
+                .iter()
+                .zip(1u64..)
+                .map(|(n, stars)| *n as u64 * stars)
+                .sum()
         }
         /// The average in tenths of a star, to the nearest (45 = 4.5); 0
         /// where there is no review.
@@ -257,7 +353,18 @@ pub mod tables {
     /// `review` (again: replaced), deleted by `removeReview`, and by
     /// nothing else.
     #[table(name = "ReviewTable", index = 7)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Review {
         pub app: AccountNumber,
         pub account: AccountNumber,
@@ -282,7 +389,18 @@ pub mod tables {
 
     /// `account` removed the pre-added `app` from its own dock.
     #[table(name = "HiddenTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Hidden {
         pub account: AccountNumber,
         pub app: AccountNumber,
@@ -298,7 +416,11 @@ pub mod tables {
 /// The apps that are pre-added.
 pub fn pre_added(service: psibase::AccountNumber) -> Vec<psibase::AccountNumber> {
     use psibase::Table;
-    tables::PreAddedTable::with_service(service).get_index_pk().get(&()).map(|row| row.apps).unwrap_or_default()
+    tables::PreAddedTable::with_service(service)
+        .get_index_pk()
+        .get(&())
+        .map(|row| row.apps)
+        .unwrap_or_default()
 }
 
 /// Whether the listing is TRUE: the account has a site, and the folder
@@ -316,19 +438,32 @@ pub fn listing_true(row: &tables::Listing, site: Option<&str>, folder: Option<&s
 
 /// Whether `account` has `app`: a pre-added app unless the account hid
 /// it; any other app if the account added it.
-pub fn has_app(service: psibase::AccountNumber, account: psibase::AccountNumber, app: psibase::AccountNumber) -> bool {
+pub fn has_app(
+    service: psibase::AccountNumber,
+    account: psibase::AccountNumber,
+    app: psibase::AccountNumber,
+) -> bool {
     use psibase::Table;
     if pre_added(service).contains(&app) {
-        tables::HiddenTable::with_service(service).get_index_pk().get(&(account, app)).is_none()
+        tables::HiddenTable::with_service(service)
+            .get_index_pk()
+            .get(&(account, app))
+            .is_none()
     } else {
-        tables::AddedTable::with_service(service).get_index_pk().get(&(account, app)).is_some()
+        tables::AddedTable::with_service(service)
+            .get_index_pk()
+            .get(&(account, app))
+            .is_some()
     }
 }
 
 #[psibase::service(name = "appstore", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{category_of, has_app, listing_true, name_key, pre_added, review_text_ok, stars_ok, text_ok, ADD_TO_REVIEW, MAX_LINE, MAX_NAME, MAX_PATH, MAX_PRE_ADDED, NO_REVIEW};
+    use crate::{
+        category_of, has_app, listing_true, name_key, pre_added, review_text_ok, stars_ok, text_ok,
+        ADD_TO_REVIEW, MAX_LINE, MAX_NAME, MAX_PATH, MAX_PRE_ADDED, NO_REVIEW,
+    };
     use psibase::services::transact::Wrapper as Transact;
     use psibase::*;
 
@@ -352,13 +487,23 @@ pub mod service {
     /// `account`'s files, as the file store has it now. None: no folder
     /// is there.
     fn folder_id(account: AccountNumber, folder: &str, path: &str) -> Option<String> {
-        r_ipfs::Wrapper::call().resolve(account, folder.to_string(), path.to_string()).filter(|found| found.kind == "folder").map(|found| found.handle)
+        r_ipfs::Wrapper::call()
+            .resolve(account, folder.to_string(), path.to_string())
+            .filter(|found| found.kind == "folder")
+            .map(|found| found.handle)
     }
 
     fn count(app: AccountNumber, up: bool) -> u64 {
         let table = CountTable::new();
-        let mut row = table.get_index_pk().get(&app).unwrap_or(Count { app, added: 0 });
-        row.added = if up { row.added + 1 } else { row.added.saturating_sub(1) };
+        let mut row = table
+            .get_index_pk()
+            .get(&app)
+            .unwrap_or(Count { app, added: 0 });
+        row.added = if up {
+            row.added + 1
+        } else {
+            row.added.saturating_sub(1)
+        };
         if row.added == 0 {
             table.erase(&app);
         } else {
@@ -390,12 +535,27 @@ pub mod service {
     #[action]
     fn list(folder: String, name: String, line: String, category: String) {
         let app = get_sender();
-        require(text_ok(&name, MAX_NAME), "an app's name is 1 to 40 bytes of text");
-        require(line.is_empty() || text_ok(&line, MAX_LINE), "the line about an app is at most 100 bytes of text");
-        let Some(category) = category_of(&category) else { abort_message("not a category of the store") };
-        require(folder.len() <= MAX_PATH && folder.starts_with('/'), "not a folder of your files");
-        let Some(site_id) = folder_id_of_site(app) else { abort_message("you have no site: the store lists apps with a site deployed") };
-        let Some(folder_id) = folder_id(app, &folder, "") else { abort_message("there is no such folder in your files") };
+        require(
+            text_ok(&name, MAX_NAME),
+            "an app's name is 1 to 40 bytes of text",
+        );
+        require(
+            line.is_empty() || text_ok(&line, MAX_LINE),
+            "the line about an app is at most 100 bytes of text",
+        );
+        let Some(category) = category_of(&category) else {
+            abort_message("not a category of the store")
+        };
+        require(
+            folder.len() <= MAX_PATH && folder.starts_with('/'),
+            "not a folder of your files",
+        );
+        let Some(site_id) = folder_id_of_site(app) else {
+            abort_message("you have no site: the store lists apps with a site deployed")
+        };
+        let Some(folder_id) = folder_id(app, &folder, "") else {
+            abort_message("there is no such folder in your files")
+        };
 
         let table = ListingTable::new();
         let now = now();
@@ -419,7 +579,16 @@ pub mod service {
             return;
         }
         table.put(&row).unwrap();
-        Wrapper::emit().history().listed(Audience::public(), app, row.name, row.line, row.category, row.folder_id, row.published, row.updated);
+        Wrapper::emit().history().listed(
+            Audience::public(),
+            app,
+            row.name,
+            row.line,
+            row.category,
+            row.folder_id,
+            row.published,
+            row.updated,
+        );
     }
 
     fn folder_id_of_site(app: AccountNumber) -> Option<String> {
@@ -436,7 +605,10 @@ pub mod service {
     #[action]
     fn unlist() {
         let app = get_sender();
-        require(ListingTable::new().get_index_pk().get(&app).is_some(), "you are not listed");
+        require(
+            ListingTable::new().get_index_pk().get(&app).is_some(),
+            "you are not listed",
+        );
         drop_listing(app);
     }
 
@@ -445,8 +617,14 @@ pub mod service {
     /// send it. Answers whether a row was removed.
     #[action]
     fn refresh(app: AccountNumber) -> bool {
-        let Some(row) = ListingTable::new().get_index_pk().get(&app) else { return false };
-        if listing_true(&row, folder_id_of_site(app).as_deref(), folder_id(app, &row.folder, "").as_deref()) {
+        let Some(row) = ListingTable::new().get_index_pk().get(&app) else {
+            return false;
+        };
+        if listing_true(
+            &row,
+            folder_id_of_site(app).as_deref(),
+            folder_id(app, &row.folder, "").as_deref(),
+        ) {
             return false;
         }
         drop_listing(app);
@@ -460,17 +638,30 @@ pub mod service {
         let account = get_sender();
         if pre_added(get_service()).contains(&app) {
             let hidden = HiddenTable::new();
-            require(hidden.get_index_pk().get(&(account, app)).is_some(), "you have that app already");
+            require(
+                hidden.get_index_pk().get(&(account, app)).is_some(),
+                "you have that app already",
+            );
             hidden.erase(&(account, app));
-            Wrapper::emit().history().shown(Audience::of(&[account]), account, app, true);
+            Wrapper::emit()
+                .history()
+                .shown(Audience::of(&[account]), account, app, true);
             return;
         }
-        require(ListingTable::new().get_index_pk().get(&app).is_some(), "that app is not in the store");
+        require(
+            ListingTable::new().get_index_pk().get(&app).is_some(),
+            "that app is not in the store",
+        );
         let table = AddedTable::new();
-        require(table.get_index_pk().get(&(account, app)).is_none(), "you have that app already");
+        require(
+            table.get_index_pk().get(&(account, app)).is_none(),
+            "you have that app already",
+        );
         table.put(&Added { account, app }).unwrap();
         let added = count(app, true);
-        Wrapper::emit().history().added(Audience::public(), account, app, true, added);
+        Wrapper::emit()
+            .history()
+            .added(Audience::public(), account, app, true, added);
     }
 
     /// The sender removes `app`. An app it added: the row is deleted and
@@ -481,26 +672,54 @@ pub mod service {
         let account = get_sender();
         if pre_added(get_service()).contains(&app) {
             let hidden = HiddenTable::new();
-            require(hidden.get_index_pk().get(&(account, app)).is_none(), "you do not have that app");
+            require(
+                hidden.get_index_pk().get(&(account, app)).is_none(),
+                "you do not have that app",
+            );
             hidden.put(&Hidden { account, app }).unwrap();
-            Wrapper::emit().history().shown(Audience::of(&[account]), account, app, false);
+            Wrapper::emit()
+                .history()
+                .shown(Audience::of(&[account]), account, app, false);
             return;
         }
         let table = AddedTable::new();
-        require(table.get_index_pk().get(&(account, app)).is_some(), "you do not have that app");
+        require(
+            table.get_index_pk().get(&(account, app)).is_some(),
+            "you do not have that app",
+        );
         table.erase(&(account, app));
         let added = count(app, false);
-        Wrapper::emit().history().added(Audience::public(), account, app, false, added);
+        Wrapper::emit()
+            .history()
+            .added(Audience::public(), account, app, false, added);
     }
 
     fn set_pre_added(apps: Vec<AccountNumber>) {
-        require(get_sender() == get_service(), "only the store's own account sets the pre-added apps");
+        require(
+            get_sender() == get_service(),
+            "only the store's own account sets the pre-added apps",
+        );
         require(apps.len() <= MAX_PRE_ADDED, "at most 24 apps are pre-added");
         for (i, app) in apps.iter().enumerate() {
-            require(app.value != 0 && !apps[..i].contains(app), "an app is named once");
+            require(
+                app.value != 0 && !apps[..i].contains(app),
+                "an app is named once",
+            );
         }
-        PreAddedTable::new().put(&PreAdded { apps: apps.clone() }).unwrap();
-        Wrapper::emit().history().preAddedSet(Audience::public(), apps);
+        // The same apps in the same order are no change: nothing is
+        // written and nothing said, so no account's `myAppsStamp` moves.
+        let table = PreAddedTable::new();
+        if table
+            .get_index_pk()
+            .get(&())
+            .is_some_and(|row| row.apps == apps)
+        {
+            return;
+        }
+        table.put(&PreAdded { apps: apps.clone() }).unwrap();
+        Wrapper::emit()
+            .history()
+            .preAddedSet(Audience::public(), apps);
     }
 
     /// Sets the apps everybody has without adding them: at most 24, each
@@ -517,7 +736,10 @@ pub mod service {
     /// network chose as it is. Only the store's own account.
     #[action]
     fn initPreAdded(apps: Vec<AccountNumber>) {
-        require(get_sender() == get_service(), "only the store's own account sets the pre-added apps");
+        require(
+            get_sender() == get_service(),
+            "only the store's own account sets the pre-added apps",
+        );
         if PreAddedTable::new().get_index_pk().get(&()).is_none() {
             set_pre_added(apps);
         }
@@ -527,7 +749,10 @@ pub mod service {
     /// came (`now`); 0 for none. The row is deleted with the last review.
     fn rate(app: AccountNumber, was: u8, now: u8) -> Rating {
         let table = RatingTable::new();
-        let mut row = table.get_index_pk().get(&app).unwrap_or_else(|| Rating::of(app));
+        let mut row = table
+            .get_index_pk()
+            .get(&app)
+            .unwrap_or_else(|| Rating::of(app));
         if was != 0 {
             if let Err(fault) = row.discount(was) {
                 abort_message(fault);
@@ -559,11 +784,31 @@ pub mod service {
         }
         require(has_app(get_service(), account, app), ADD_TO_REVIEW);
         let table = ReviewTable::new();
-        let was = table.get_index_pk().get(&(app, account)).map_or(0, |row| row.stars);
+        let was = table
+            .get_index_pk()
+            .get(&(app, account))
+            .map_or(0, |row| row.stars);
         let time = now();
-        table.put(&Review { app, account, stars, time, text }).unwrap();
+        table
+            .put(&Review {
+                app,
+                account,
+                stars,
+                time,
+                text,
+            })
+            .unwrap();
         let rating = rate(app, was, stars);
-        Wrapper::emit().history().reviewed(Audience::public(), account, app, stars, was, time, rating.reviews(), rating.sum());
+        Wrapper::emit().history().reviewed(
+            Audience::public(),
+            account,
+            app,
+            stars,
+            was,
+            time,
+            rating.reviews(),
+            rating.sum(),
+        );
     }
 
     /// The sender removes its own review of `app`. There is no other way
@@ -573,10 +818,19 @@ pub mod service {
     fn removeReview(app: AccountNumber) {
         let account = get_sender();
         let table = ReviewTable::new();
-        let Some(row) = table.get_index_pk().get(&(app, account)) else { abort_message(NO_REVIEW) };
+        let Some(row) = table.get_index_pk().get(&(app, account)) else {
+            abort_message(NO_REVIEW)
+        };
         table.erase(&(app, account));
         let rating = rate(app, row.stars, 0);
-        Wrapper::emit().history().reviewRemoved(Audience::public(), account, app, row.stars, rating.reviews(), rating.sum());
+        Wrapper::emit().history().reviewRemoved(
+            Audience::public(),
+            account,
+            app,
+            row.stars,
+            rating.reviews(),
+            rating.sum(),
+        );
     }
 
     /// `account` reviewed `app` with `stars`; `was`: the stars of the
@@ -584,23 +838,54 @@ pub mod service {
     /// reviews the app has now and all their stars together. (The text is
     /// in the review's row, not here.)
     #[event(history)]
-    pub fn reviewed(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, was: u8, time: u32, reviews: u64, sum: u64) {}
+    pub fn reviewed(
+        audience: Audience,
+        account: AccountNumber,
+        app: AccountNumber,
+        stars: u8,
+        was: u8,
+        time: u32,
+        reviews: u64,
+        sum: u64,
+    ) {
+    }
 
     /// `account` removed its review of `app`, which had `stars`.
     #[event(history)]
-    pub fn reviewRemoved(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, reviews: u64, sum: u64) {}
+    pub fn reviewRemoved(
+        audience: Audience,
+        account: AccountNumber,
+        app: AccountNumber,
+        stars: u8,
+        reviews: u64,
+        sum: u64,
+    ) {
+    }
 
     /// Sets the apps featured at the top of the front page: at most 4.
     /// Only the store's own account.
     #[action]
     fn setFeatured(apps: Vec<AccountNumber>) {
-        require(get_sender() == get_service(), "only the store's own account sets the featured apps");
-        require(apps.len() <= crate::MAX_FEATURED, "at most 4 apps are featured");
+        require(
+            get_sender() == get_service(),
+            "only the store's own account sets the featured apps",
+        );
+        require(
+            apps.len() <= crate::MAX_FEATURED,
+            "at most 4 apps are featured",
+        );
         for (i, app) in apps.iter().enumerate() {
-            require(app.value != 0 && !apps[..i].contains(app), "an app is named once");
+            require(
+                app.value != 0 && !apps[..i].contains(app),
+                "an app is named once",
+            );
         }
-        FeaturedTable::new().put(&Featured { apps: apps.clone() }).unwrap();
-        Wrapper::emit().history().featuredSet(Audience::public(), apps);
+        FeaturedTable::new()
+            .put(&Featured { apps: apps.clone() })
+            .unwrap();
+        Wrapper::emit()
+            .history()
+            .featuredSet(Audience::public(), apps);
     }
 
     /// The featured apps are now these.
@@ -609,7 +894,17 @@ pub mod service {
 
     /// `app` is listed, or its listing changed: the row's new values.
     #[event(history)]
-    pub fn listed(audience: Audience, app: AccountNumber, name: String, line: String, category: u8, folder_id: String, published: u32, updated: u32) {}
+    pub fn listed(
+        audience: Audience,
+        app: AccountNumber,
+        name: String,
+        line: String,
+        category: u8,
+        folder_id: String,
+        published: u32,
+        updated: u32,
+    ) {
+    }
 
     /// `app` is no longer listed.
     #[event(history)]
@@ -618,7 +913,14 @@ pub mod service {
     /// `account` added (`on`) or removed `app`; `count`: how many
     /// accounts have added it now.
     #[event(history)]
-    pub fn added(audience: Audience, account: AccountNumber, app: AccountNumber, on: bool, count: u64) {}
+    pub fn added(
+        audience: Audience,
+        account: AccountNumber,
+        app: AccountNumber,
+        on: bool,
+        count: u64,
+    ) {
+    }
 
     /// `account` removed the pre-added `app` from its own dock (`on`
     /// false) or took it back. To that account only.

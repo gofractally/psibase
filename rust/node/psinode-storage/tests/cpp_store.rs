@@ -94,8 +94,9 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
             3 => under(&objective, 3)
                 .into_iter()
                 .map(|(key, row)| {
-                    let block = psibase::from_stored(&row)
-                        .unwrap_or_else(|e| panic!("node {node} db 3: key {key:02x?} is not a stored block: {e}"));
+                    let block = psibase::from_stored(&row).unwrap_or_else(|e| {
+                        panic!("node {node} db 3: key {key:02x?} is not a stored block: {e}")
+                    });
                     (key, psio::to_pssz(&block))
                 })
                 .collect(),
@@ -138,7 +139,6 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
         "node {node} ({mode:?}): {total} rows of 8 databases equal to the C++ dump; {revisions} revisions by block id"
     );
 }
-
 
 #[test]
 fn a_store_written_by_cpp_psinode_reads_the_same() {

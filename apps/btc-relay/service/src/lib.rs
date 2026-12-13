@@ -8,7 +8,16 @@ use psibase::*;
 pub mod tables {
     use super::*;
     #[table(name = "RelayTable", index = 0)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Relay {
         pub network: String,
         pub checkpoint: String,
@@ -25,7 +34,16 @@ pub mod tables {
         fn pk(&self) {}
     }
     #[table(name = "HeaderTable", index = 1)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct HeaderRow {
         #[primary_key]
         pub id: String,
@@ -37,7 +55,16 @@ pub mod tables {
         pub epoch_start: u32,
     }
     #[table(name = "CanonicalTable", index = 2)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Canonical {
         #[primary_key]
         pub height: u32,
@@ -45,7 +72,16 @@ pub mod tables {
     }
     /// A signet header with the proof of its block signature: the raw coinbase transaction and the
     /// coinbase's Merkle branch (transaction-ID hex, leaf to root).
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct SignetBlock {
         pub header: String,
         pub coinbase: String,
@@ -323,7 +359,11 @@ pub mod service {
         assert!(!c.paused, "Relay paused");
         let params = must(btc::signet_params(&c.network)).expect("Not a signet relay");
         for b in blocks {
-            if !accept(&mut c, b.header, Some((&params, b.coinbase.as_str(), b.branch.as_slice()))) {
+            if !accept(
+                &mut c,
+                b.header,
+                Some((&params, b.coinbase.as_str(), b.branch.as_slice())),
+            ) {
                 break;
             }
         }

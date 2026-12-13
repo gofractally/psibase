@@ -81,7 +81,12 @@ impl Side {
     }
 
     /// `details`: the driver's own lines about a transaction are printed too.
-    pub async fn open_saying(setup: &Setup, place: &Place, approve: bool, details: bool) -> Result<Side> {
+    pub async fn open_saying(
+        setup: &Setup,
+        place: &Place,
+        approve: bool,
+        details: bool,
+    ) -> Result<Side> {
         let session = &place.session;
         let args = NodeArgs {
             api: session.api.clone().ok_or_else(|| anyhow!("no node"))?,
@@ -95,17 +100,47 @@ impl Side {
             Some(chain) => chain.clone(),
             None => node.chain_id().await?,
         };
-        let apps = Apps { engine: crate::wasm::engine()?, dev: setup.dev.clone(), node: args, home: setup.home.clone(), running: Default::default() };
-        let mut driver = Driver::new(apps, node, setup.home.clone(), place.user(), &chain, session.key.clone());
+        let apps = Apps {
+            engine: crate::wasm::engine()?,
+            dev: setup.dev.clone(),
+            node: args,
+            home: setup.home.clone(),
+            running: Default::default(),
+        };
+        let mut driver = Driver::new(
+            apps,
+            node,
+            setup.home.clone(),
+            place.user(),
+            &chain,
+            session.key.clone(),
+        );
         driver.terminal(0).unattended = Some(Unattended { approve });
         driver.terminal(0).quiet = !details;
         let bridge = reflect::Plugin::start(&mut driver, BRIDGE)?;
-        Ok(Side { place: place.clone(), driver, bridge })
+        Ok(Side {
+            place: place.clone(),
+            driver,
+            bridge,
+        })
     }
 
     /// A call of the bridge's plugin there: its answer, or its refusal as it said it.
-    pub async fn call(&mut self, method: &str, arguments: Value) -> std::result::Result<Value, String> {
-        let answer = self.bridge.call(&mut self.driver, method, &arguments.to_string(), &mut VecDeque::new()).await.map_err(|error| format!("{error:#}"))?;
+    pub async fn call(
+        &mut self,
+        method: &str,
+        arguments: Value,
+    ) -> std::result::Result<Value, String> {
+        let answer = self
+            .bridge
+            .call(
+                &mut self.driver,
+                method,
+                &arguments.to_string(),
+                &mut VecDeque::new(),
+            )
+            .await
+            .map_err(|error| format!("{error:#}"))?;
         serde_json::from_str(&answer).map_err(|_| format!("{method} answered what is not JSON"))
     }
 }
@@ -172,8 +207,16 @@ impl Unlock {
     pub fn own(home: &Home, key: &str) -> Unlock {
         use std::io::IsTerminal;
         let given = std::env::var("CLPSI_PASSPHRASE").ok();
-        let kept = if given.is_none() { crate::keep::Keep::locate(home).kept(key) } else { Vec::new() };
-        Unlock { given, kept, prompt: std::io::stdin().is_terminal() }
+        let kept = if given.is_none() {
+            crate::keep::Keep::locate(home).kept(key)
+        } else {
+            Vec::new()
+        };
+        Unlock {
+            given,
+            kept,
+            prompt: std::io::stdin().is_terminal(),
+        }
     }
 
     fn open(&self, home: &Home, key: &str) -> bool {
@@ -188,10 +231,16 @@ impl Unlock {
             return true;
         }
         // (A locked vault: its password is asked of the person here, as the key's passphrase is below.)
-        if self.prompt && vault.status().is_ok_and(|status| status.locked) && crate::unlock_vault_here(&vault).is_ok() && crate::keep::unlock_with(&vault, key, &self.kept) {
+        if self.prompt
+            && vault.status().is_ok_and(|status| status.locked)
+            && crate::unlock_vault_here(&vault).is_ok()
+            && crate::keep::unlock_with(&vault, key, &self.kept)
+        {
             return true;
         }
-        self.prompt && rpassword::prompt_password(format!("The passphrase of the key `{key}`: ")).is_ok_and(|passphrase| vault.unlock(key, &passphrase).is_ok())
+        self.prompt
+            && rpassword::prompt_password(format!("The passphrase of the key `{key}`: "))
+                .is_ok_and(|passphrase| vault.unlock(key, &passphrase).is_ok())
     }
 }
 
@@ -202,18 +251,36 @@ impl Unlock {
 /// it is (its terminals watch it). Where it cannot be done, the session
 /// as it was.
 async fn renewed(setup: &Setup, place: &Place) -> Place {
-    let (false, Some(key), Some(chain), Ok(user)) = (place.home, place.session.key.clone(), place.session.chain.clone(), psibase::AccountNumber::from_exact(place.user())) else {
+    let (false, Some(key), Some(chain), Ok(user)) = (
+        place.home,
+        place.session.key.clone(),
+        place.session.chain.clone(),
+        psibase::AccountNumber::from_exact(place.user()),
+    ) else {
         return place.clone();
     };
-    let args = NodeArgs { api: place.session.api.clone().unwrap_or_default(), proxy: place.session.proxy.clone(), cacert: place.session.cacert.clone(), local: setup.local, token: None };
-    let Ok(node) = args.node() else { return place.clone() };
+    let args = NodeArgs {
+        api: place.session.api.clone().unwrap_or_default(),
+        proxy: place.session.proxy.clone(),
+        cacert: place.session.cacert.clone(),
+        local: setup.local,
+        token: None,
+    };
+    let Ok(node) = args.node() else {
+        return place.clone();
+    };
     let vault = crate::vaultd::VaultClient::new(&setup.home);
     let mut broker = psibase_broker::broker::Broker::new(place.user(), &chain);
     let token = node
         .login(user, |transaction| {
             let (packed, digest) = vault.prepare(&key, transaction)?;
-            let call = broker.sign_in(digest.to_vec()).map_err(|why| anyhow!("{why}"))?;
-            Ok(crate::vaultd::VaultClient::assemble(packed, vault.sign_digest(&key, &call.digest)?))
+            let call = broker
+                .sign_in(digest.to_vec())
+                .map_err(|why| anyhow!("{why}"))?;
+            Ok(crate::vaultd::VaultClient::assemble(
+                packed,
+                vault.sign_digest(&key, &call.digest)?,
+            ))
         })
         .await;
     match token {
@@ -224,7 +291,10 @@ async fn renewed(setup: &Setup, place: &Place) -> Place {
             place
         }
         Err(error) => {
-            crate::dev_log(&format!("{}: not signed in again: {error:#}", place.address));
+            crate::dev_log(&format!(
+                "{}: not signed in again: {error:#}",
+                place.address
+            ));
             place.clone()
         }
     }
@@ -244,14 +314,32 @@ pub struct Finished {
 }
 
 fn waits(text: String, network: &str, link: &str, details: Vec<String>) -> Finished {
-    let more = vec![format!("It arrives when somebody with an account on {network} opens:"), format!("  {link}")];
-    Finished { arrived: false, text, more, details }
+    let more = vec![
+        format!("It arrives when somebody with an account on {network} opens:"),
+        format!("  {link}"),
+    ];
+    Finished {
+        arrived: false,
+        text,
+        more,
+        details,
+    }
 }
 
 /// Nobody is signed in on `network` in this home: said plainly, nothing tried there.
 pub fn not_signed_in(home: &Home, network: &str, link: &str) -> Finished {
-    let mut finished = waits(format!("You are not signed in on {network} in this terminal, so it waits there."), network, link, Vec::new());
-    finished.more.extend(networks::how_to_sign_in(home, network).lines().skip(1).map(str::to_string));
+    let mut finished = waits(
+        format!("You are not signed in on {network} in this terminal, so it waits there."),
+        network,
+        link,
+        Vec::new(),
+    );
+    finished.more.extend(
+        networks::how_to_sign_in(home, network)
+            .lines()
+            .skip(1)
+            .map(str::to_string),
+    );
     finished
 }
 
@@ -275,10 +363,22 @@ pub async fn finish(
     };
     let link = link(network, &this, seq, body);
     // Nobody signed in there: nothing is tried there.
-    let Some(there) = networks::on(&setup.home, network) else { return not_signed_in(&setup.home, network, &link) };
+    let Some(there) = networks::on(&setup.home, network) else {
+        return not_signed_in(&setup.home, network, &link);
+    };
     let seen = match here.call("meet", json!({ "network": network })).await {
         Ok(seen) => seen,
-        Err(refusal) => return waits(format!("{network} could not be found from here: {}", words(&refusal)), network, &link, vec![refusal]),
+        Err(refusal) => {
+            return waits(
+                format!(
+                    "{network} could not be found from here: {}",
+                    words(&refusal)
+                ),
+                network,
+                &link,
+                vec![refusal],
+            )
+        }
     };
     let from = &here.place.address;
     let yes = SentTo::of(&setup.home);
@@ -286,20 +386,36 @@ pub async fn finish(
         let lines = vec![
             format!("Finish what you send to {}", named(network, &seen)),
             format!("as your account {} there?", there.user()),
-            "Each transfer you send there is then delivered by this terminal, with that account.".to_string(),
+            "Each transfer you send there is then delivered by this terminal, with that account."
+                .to_string(),
         ];
         if !asked(lines) {
-            return waits(format!("Not finished on {network}: you did not say yes."), network, &link, Vec::new());
+            return waits(
+                format!("Not finished on {network}: you did not say yes."),
+                network,
+                &link,
+                Vec::new(),
+            );
         }
         if let Err(error) = yes.add(from, network) {
-            crate::dev_log(&format!("the yes for {network} could not be written: {error:#}"));
+            crate::dev_log(&format!(
+                "the yes for {network} could not be written: {error:#}"
+            ));
         }
     }
     let that = seen["chain"].as_str().unwrap_or_default().to_string();
     let key = there.session.key.clone().unwrap_or_default();
     if !unlock(&key).open(&setup.home, &key) {
-        let mut finished = waits(format!("Your key for {network} is locked, so it waits there."), network, &link, Vec::new());
-        finished.more.push(format!("To unlock it: clpsi login {} --network {network} --key {key}", there.user()));
+        let mut finished = waits(
+            format!("Your key for {network} is locked, so it waits there."),
+            network,
+            &link,
+            Vec::new(),
+        );
+        finished.more.push(format!(
+            "To unlock it: clpsi login {} --network {network} --key {key}",
+            there.user()
+        ));
         return finished;
     }
     said(&format!("Delivering on {network}…"));
@@ -307,34 +423,100 @@ pub async fn finish(
     // (There: nothing that crosses apps is approved.)
     let mut there = match Side::open(setup, &there, false).await {
         Ok(side) => side,
-        Err(error) => return waits(format!("{network} could not be reached, so it waits there."), network, &link, vec![format!("{error:#}")]),
+        Err(error) => {
+            return waits(
+                format!("{network} could not be reached, so it waits there."),
+                network,
+                &link,
+                vec![format!("{error:#}")],
+            )
+        }
     };
     let changes = match there.call("follows", json!({ "from_chain": this })).await {
         Ok(changes) => changes,
-        Err(refusal) => return waits(format!("{network} cannot hear from this network: {}", words(&refusal)), network, &link, vec![refusal]),
+        Err(refusal) => {
+            return waits(
+                format!(
+                    "{network} cannot hear from this network: {}",
+                    words(&refusal)
+                ),
+                network,
+                &link,
+                vec![refusal],
+            )
+        }
     };
     let started = std::time::Instant::now();
     let proof = loop {
-        match here.call("export", json!({ "to_chain": that, "seq": seq, "changes": changes })).await {
+        match here
+            .call(
+                "export",
+                json!({ "to_chain": that, "seq": seq, "changes": changes }),
+            )
+            .await
+        {
             Ok(Value::String(proof)) => break proof,
-            Ok(other) => return waits("This network could not show that it was sent.".to_string(), network, &link, vec![format!("export: {other}")]),
+            Ok(other) => {
+                return waits(
+                    "This network could not show that it was sent.".to_string(),
+                    network,
+                    &link,
+                    vec![format!("export: {other}")],
+                )
+            }
             Err(refusal) if is_kind(&refusal, "not-ready") => {
                 if started.elapsed() >= SHOWN_WITHIN {
-                    return waits("After a minute this network still cannot show that it was sent.".to_string(), network, &link, vec![refusal]);
+                    return waits(
+                        "After a minute this network still cannot show that it was sent."
+                            .to_string(),
+                        network,
+                        &link,
+                        vec![refusal],
+                    );
                 }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err(refusal) => return waits(format!("This network could not show that it was sent: {}", words(&refusal)), network, &link, vec![refusal]),
+            Err(refusal) => {
+                return waits(
+                    format!(
+                        "This network could not show that it was sent: {}",
+                        words(&refusal)
+                    ),
+                    network,
+                    &link,
+                    vec![refusal],
+                )
+            }
         }
     };
-    let received = there.call("receive_given", json!({ "from_chain": this, "seq": seq, "body": body, "proof": proof })).await;
+    let received = there
+        .call(
+            "receive_given",
+            json!({ "from_chain": this, "seq": seq, "body": body, "proof": proof }),
+        )
+        .await;
     match received {
         Ok(received) => {
-            let _ = here.call("arrived", json!({ "to_chain": that, "seq": seq })).await;
-            let details = vec![received["text"].as_str().unwrap_or_default().to_string(), format!("transfer {seq} from {this} to {that}")];
-            Finished { arrived: true, text: format!("Arrived on {network}."), more: Vec::new(), details }
+            let _ = here
+                .call("arrived", json!({ "to_chain": that, "seq": seq }))
+                .await;
+            let details = vec![
+                received["text"].as_str().unwrap_or_default().to_string(),
+                format!("transfer {seq} from {this} to {that}"),
+            ];
+            Finished {
+                arrived: true,
+                text: format!("Arrived on {network}."),
+                more: Vec::new(),
+                details,
+            }
         }
-        Err(refusal) => waits(format!("It was not received on {network}: {}", words(&refusal)), network, &link, vec![refusal]),
+        Err(refusal) => waits(
+            format!("It was not received on {network}: {}", words(&refusal)),
+            network,
+            &link,
+            vec![refusal],
+        ),
     }
 }
 
@@ -355,11 +537,23 @@ pub struct SendArgs {
 /// Which session a send leaves from: `--from account@network` names any
 /// signed-in session; without it, the home's own
 /// ([`FROM_IS_REQUIRED_WITH_SEVERAL`] makes it be said where there are several).
-pub fn source(places: &[Place], from: Option<&str>, home: &Home, required_with_several: bool) -> Result<Place> {
-    let listed = || places.iter().map(|place| format!("  --from {}@{}", place.user(), place.address)).collect::<Vec<_>>().join("\n");
+pub fn source(
+    places: &[Place],
+    from: Option<&str>,
+    home: &Home,
+    required_with_several: bool,
+) -> Result<Place> {
+    let listed = || {
+        places
+            .iter()
+            .map(|place| format!("  --from {}@{}", place.user(), place.address))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     match from {
         Some(from) => {
-            let (account, network) = networks::name_at(from).map_err(|error| anyhow!("--from is account@network: {error:#}"))?;
+            let (account, network) = networks::name_at(from)
+                .map_err(|error| anyhow!("--from is account@network: {error:#}"))?;
             match places.iter().find(|place| place.address == network) {
                 Some(place) if place.user() == account => Ok(place.clone()),
                 Some(place) => bail!(
@@ -369,11 +563,19 @@ pub fn source(places: &[Place], from: Option<&str>, home: &Home, required_with_s
                 None => bail!("this terminal is not signed in on {network}.\n{}", networks::how_to_sign_in(home, &network)),
             }
         }
-        None if required_with_several && places.len() > 1 => bail!("this terminal is signed in on more than one network: say which you send from\n{}", listed()),
+        None if required_with_several && places.len() > 1 => bail!(
+            "this terminal is signed in on more than one network: say which you send from\n{}",
+            listed()
+        ),
         None => match places.iter().find(|place| place.home) {
             Some(place) => Ok(place.clone()),
-            None if places.is_empty() => bail!("nobody is signed in: `clpsi login <account>` first"),
-            None => bail!("nobody is signed in on this terminal's own network: say which you send from\n{}", listed()),
+            None if places.is_empty() => {
+                bail!("nobody is signed in: `clpsi login <account>` first")
+            }
+            None => bail!(
+                "nobody is signed in on this terminal's own network: say which you send from\n{}",
+                listed()
+            ),
         },
     }
 }
@@ -389,7 +591,11 @@ pub fn receiver(words: &[String]) -> Result<(String, String)> {
 
 /// The first line of every send: where from, where to, what. Before anything is signed.
 pub fn from_to_line(from: &Place, name: &str, network: &str, amount: &str, token: &str) -> String {
-    format!("From {} on {} to {name} on {network}: {amount} {token}", from.user(), from.address)
+    format!(
+        "From {} on {} to {name} on {network}: {amount} {token}",
+        from.user(),
+        from.address
+    )
 }
 
 fn ask(question: &str, yes: bool) -> bool {
@@ -413,13 +619,21 @@ fn ask(question: &str, yes: bool) -> bool {
 /// plainly beforehand (nobody signed in there).
 pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
     let (name, network) = receiver(&args.to)?;
-    let from = source(&networks::signed_in(&setup.home), args.from.as_deref(), &setup.home, FROM_IS_REQUIRED_WITH_SEVERAL)?;
+    let from = source(
+        &networks::signed_in(&setup.home),
+        args.from.as_deref(),
+        &setup.home,
+        FROM_IS_REQUIRED_WITH_SEVERAL,
+    )?;
     let token = args.token.trim().to_string();
     let amount = args.amount.trim().to_string();
     if network == from.address {
         bail!("{name}@{network} is on the network you send from: that is an ordinary transfer, and your wallet makes it. Open it with `clpsi {WALLET}`.");
     }
-    println!("{}", from_to_line(&from, &name, &network, &amount, &token.to_uppercase()));
+    println!(
+        "{}",
+        from_to_line(&from, &name, &network, &amount, &token.to_uppercase())
+    );
     let mut here = Side::open_saying(setup, &from, true, args.details).await?;
     // The person typed this network's address to clpsi itself: asking it
     // which network it is needs no second question.
@@ -437,14 +651,21 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
             if args.details {
                 eprintln!("details: {refusal}");
             }
-            bail!("{network} could not be found from {}: {}", from.address, words(&refusal));
+            bail!(
+                "{network} could not be found from {}: {}",
+                from.address,
+                words(&refusal)
+            );
         }
     };
     let there = networks::on(&setup.home, &network);
     let yes = SentTo::of(&setup.home);
     let first = !yes.has(&from.address, &network);
     if first {
-        println!("You have not sent to {network} from here before. To {}.", named(&network, &seen));
+        println!(
+            "You have not sent to {network} from here before. To {}.",
+            named(&network, &seen)
+        );
     }
     match &there {
         Some(there) => println!("Your account {} on {network} completes the delivery.", there.user()),
@@ -482,7 +703,9 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
             // A network this device has not kept: the person saw it named, above.
             Err(refusal) if is_kind(&refusal, "not-met") => {
                 let keep = json!({ "provider": seen["provider"].as_str().unwrap_or(&network), "chain": seen["chain"] });
-                here.call("use_provider", keep).await.map_err(|refusal| anyhow!("{}", words(&refusal)))?;
+                here.call("use_provider", keep)
+                    .await
+                    .map_err(|refusal| anyhow!("{}", words(&refusal)))?;
             }
             // The wallet asks: its own sentence, and the decision is made in the wallet's plugin, as its own view's.
             Err(refusal) if wallet_asks(&refusal).is_some() => {
@@ -490,12 +713,24 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
                 println!("Your wallet asks: {sentence}");
                 let allow = ask("Approve?", args.yes);
                 let wallet = reflect::Plugin::join(&mut here.driver, WALLET)?;
-                let decided = wallet.call(&mut here.driver, "decide", &json!({ "id": id, "allow": allow }).to_string(), &mut VecDeque::new()).await;
+                let decided = wallet
+                    .call(
+                        &mut here.driver,
+                        "decide",
+                        &json!({ "id": id, "allow": allow }).to_string(),
+                        &mut VecDeque::new(),
+                    )
+                    .await;
                 if !allow {
                     println!("Declined. Nothing was sent.");
                     return Ok(false);
                 }
-                decided.map_err(|error| anyhow!("the wallet did not take the decision: {}", words(&format!("{error:#}"))))?;
+                decided.map_err(|error| {
+                    anyhow!(
+                        "the wallet did not take the decision: {}",
+                        words(&format!("{error:#}"))
+                    )
+                })?;
             }
             Err(refusal) => {
                 if args.details {
@@ -505,17 +740,27 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
             }
         }
     }
-    let Some(receipt) = receipt else { bail!("Nothing was sent: the wallet and the bridge did not come to agree. Try again.") };
+    let Some(receipt) = receipt else {
+        bail!("Nothing was sent: the wallet and the bridge did not come to agree. Try again.")
+    };
     println!("Sent {amount} {} to {to}.", token.to_uppercase());
     if args.details {
-        println!("details: transaction {} in block {}", receipt["id"].as_str().unwrap_or_default(), receipt["block"]);
+        println!(
+            "details: transaction {} in block {}",
+            receipt["id"].as_str().unwrap_or_default(),
+            receipt["block"]
+        );
     }
     let Some(seq) = receipt["seq"].as_u64() else {
         println!("Its number could not be read yet, so it was not finished from here: `clpsi {BRIDGE}` shows it under Sent.");
         return Ok(false);
     };
     let path = receipt["link"].as_str().unwrap_or_default();
-    let body = path.split(['?', '&']).find_map(|part| part.strip_prefix("body=")).unwrap_or_default().to_string();
+    let body = path
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("body="))
+        .unwrap_or_default()
+        .to_string();
     let home = setup.home.clone();
     let finished = finish(
         setup,
@@ -553,14 +798,25 @@ pub async fn send(setup: &Setup, args: SendArgs) -> Result<bool> {
 #[derive(Debug, Clone)]
 pub enum Reply {
     Member(u64),
-    Outside { seat: crate::views::SeatId, app: String, local: u64 },
+    Outside {
+        seat: crate::views::SeatId,
+        app: String,
+        local: u64,
+    },
 }
 
 /// What a carry's thread says to the driver's loop.
 pub enum Event {
     /// clpsi's own question for the person at `seat`; `answer` takes the yes or no.
-    Ask { seat: crate::views::SeatId, lines: Vec<String>, answer: std::sync::mpsc::Sender<bool> },
-    Done { reply: Reply, carried: psibase_client_plugin::term::Carried },
+    Ask {
+        seat: crate::views::SeatId,
+        lines: Vec<String>,
+        answer: std::sync::mpsc::Sender<bool>,
+    },
+    Done {
+        reply: Reply,
+        carried: psibase_client_plugin::term::Carried,
+    },
 }
 
 /// The questions of carries that are open, by their number.
@@ -570,11 +826,17 @@ pub struct Open {
     answers: HashMap<u64, std::sync::mpsc::Sender<bool>>,
 }
 
-fn answer(driver: &mut Driver, reply: Reply, result: std::result::Result<psibase_client_plugin::term::Carried, String>) {
+fn answer(
+    driver: &mut Driver,
+    reply: Reply,
+    result: std::result::Result<psibase_client_plugin::term::Carried, String>,
+) {
     let result = result.map(|carried| psio::to_pssz(&carried));
     match reply {
         Reply::Member(id) => match result {
-            Ok(bytes) => driver.broker.host_reply(id, psibase_client_plugin::envelope::OK, bytes),
+            Ok(bytes) => driver
+                .broker
+                .host_reply(id, psibase_client_plugin::envelope::OK, bytes),
             Err(why) => driver.broker.host_fail(id, &why),
         },
         Reply::Outside { seat, app, local } => driver.answer_view(seat, &app, local, result),
@@ -583,20 +845,44 @@ fn answer(driver: &mut Driver, reply: Reply, result: std::result::Result<psibase
 
 /// The bridge's view on `seat` asks to have a transfer finished on the
 /// network it was sent to. Answered later ([`event`]).
-pub fn asked(driver: &mut Driver, seat: crate::views::SeatId, app: &str, reply: Reply, body: &[u8]) {
+pub fn asked(
+    driver: &mut Driver,
+    seat: crate::views::SeatId,
+    app: &str,
+    reply: Reply,
+    body: &[u8],
+) {
     if app != BRIDGE {
-        return answer(driver, reply, Err("only the bridge's view asks for a transfer to be finished on another network".to_string()));
+        return answer(
+            driver,
+            reply,
+            Err(
+                "only the bridge's view asks for a transfer to be finished on another network"
+                    .to_string(),
+            ),
+        );
     }
     let Ok((network, seq, body)) = psio::from_pssz::<(String, u64, String)>(body) else {
         return answer(driver, reply, Err("carry: bad arguments".to_string()));
     };
     if networks::fault(&network).is_some() || driver.user.is_empty() {
-        return answer(driver, reply, Err(format!("`{network}` is not a network's address")));
+        return answer(
+            driver,
+            reply,
+            Err(format!("`{network}` is not a network's address")),
+        );
     }
     // Nobody signed in there: said at once; nothing is started, and nothing is tried there.
     if networks::on(&driver.apps.home, &network).is_none() {
         let finished = not_signed_in(&driver.apps.home, &network, "");
-        return answer(driver, reply, Ok(psibase_client_plugin::term::Carried { arrived: false, text: finished.text }));
+        return answer(
+            driver,
+            reply,
+            Ok(psibase_client_plugin::term::Carried {
+                arrived: false,
+                text: finished.text,
+            }),
+        );
     }
     let node = driver.apps.node.clone();
     let session = Session {
@@ -608,42 +894,97 @@ pub fn asked(driver: &mut Driver, seat: crate::views::SeatId, app: &str, reply: 
         token: node.token.clone(),
         key: driver.key.clone(),
     };
-    let here = Place { address: networks::address_of(&node.api), session, home: true };
-    let setup = Setup { home: driver.apps.home.clone(), dev: driver.apps.dev.clone(), local: node.local };
+    let here = Place {
+        address: networks::address_of(&node.api),
+        session,
+        home: true,
+    };
+    let setup = Setup {
+        home: driver.apps.home.clone(),
+        dev: driver.apps.dev.clone(),
+        local: node.local,
+    };
     // What THIS terminal gave or lends for the key there, as for a transaction of its own.
-    let key_there = networks::on(&setup.home, &network).and_then(|there| there.session.key).unwrap_or_default();
+    let key_there = networks::on(&setup.home, &network)
+        .and_then(|there| there.session.key)
+        .unwrap_or_default();
     let terminal = driver.terminal(seat);
     let given = terminal.passphrase.clone();
-    let kept = if given.is_none() { terminal.kept.of(&key_there) } else { Vec::new() };
+    let kept = if given.is_none() {
+        terminal.kept.of(&key_there)
+    } else {
+        Vec::new()
+    };
     let tx = driver.tx.clone();
     std::thread::spawn(move || {
         let send = |event| {
             let _ = tx.send(crate::driver::Msg::Across(event));
         };
-        let failed = |text: String| psibase_client_plugin::term::Carried { arrived: false, text };
-        let carried = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-            Err(error) => failed(format!("It was sent; this terminal could not finish it: {error}")),
+        let failed = |text: String| psibase_client_plugin::term::Carried {
+            arrived: false,
+            text,
+        };
+        let carried = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Err(error) => failed(format!(
+                "It was sent; this terminal could not finish it: {error}"
+            )),
             Ok(runtime) => runtime.block_on(async {
                 let mut side = match Side::open(&setup, &here, false).await {
                     Ok(side) => side,
-                    Err(error) => return failed(format!("It was sent; this terminal could not finish it: {error:#}")),
+                    Err(error) => {
+                        return failed(format!(
+                            "It was sent; this terminal could not finish it: {error:#}"
+                        ))
+                    }
                 };
-                let unlock = |key: &str| Unlock { given: given.clone(), kept: if key == key_there { kept.clone() } else { Vec::new() }, prompt: false };
+                let unlock = |key: &str| Unlock {
+                    given: given.clone(),
+                    kept: if key == key_there {
+                        kept.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    prompt: false,
+                };
                 let mut asked = |lines: Vec<String>| {
                     let (answer, answered) = std::sync::mpsc::channel();
-                    send(Event::Ask { seat, lines, answer });
+                    send(Event::Ask {
+                        seat,
+                        lines,
+                        answer,
+                    });
                     answered.recv().unwrap_or(false)
                 };
-                let finished = finish(&setup, &mut side, &network, seq, &body, &unlock, &mut asked, &mut |_| {}).await;
+                let finished = finish(
+                    &setup,
+                    &mut side,
+                    &network,
+                    seq,
+                    &body,
+                    &unlock,
+                    &mut asked,
+                    &mut |_| {},
+                )
+                .await;
                 for line in &finished.details {
                     crate::dev_log(&format!("carry to {network}: {line}"));
                 }
                 // (A view shows one line; the link is in its own list.)
-                let text = match finished.more.iter().find(|line| line.starts_with("To unlock it")) {
+                let text = match finished
+                    .more
+                    .iter()
+                    .find(|line| line.starts_with("To unlock it"))
+                {
                     Some(how) => format!("{} {how}", finished.text),
                     None => finished.text,
                 };
-                psibase_client_plugin::term::Carried { arrived: finished.arrived, text }
+                psibase_client_plugin::term::Carried {
+                    arrived: finished.arrived,
+                    text,
+                }
             }),
         };
         send(Event::Done { reply, carried });
@@ -654,10 +995,21 @@ pub fn asked(driver: &mut Driver, seat: crate::views::SeatId, app: &str, reply: 
 pub fn event(driver: &mut Driver, event: Event) {
     match event {
         Event::Done { reply, carried } => answer(driver, reply, Ok(carried)),
-        Event::Ask { seat, lines, answer } => {
+        Event::Ask {
+            seat,
+            lines,
+            answer,
+        } => {
             // A terminal that left, or one nobody sits at: nobody said yes.
             if !driver.seats().contains(&seat) || driver.term(seat).unattended.is_some() {
-                let _ = answer.send(driver.term(seat).unattended.as_ref().is_some_and(|unattended| unattended.approve) && driver.seats().contains(&seat));
+                let _ = answer.send(
+                    driver
+                        .term(seat)
+                        .unattended
+                        .as_ref()
+                        .is_some_and(|unattended| unattended.approve)
+                        && driver.seats().contains(&seat),
+                );
                 return;
             }
             driver.across.next += 1;
@@ -665,7 +1017,15 @@ pub fn event(driver: &mut Driver, event: Event) {
             driver.across.answers.insert(id, answer);
             let mut lines = lines;
             let title = lines.remove(0);
-            driver.ask(Some(seat), crate::driver::Question { app: BRIDGE.to_string(), title, lines, kind: crate::driver::QuestionKind::Across { id } });
+            driver.ask(
+                Some(seat),
+                crate::driver::Question {
+                    app: BRIDGE.to_string(),
+                    title,
+                    lines,
+                    kind: crate::driver::QuestionKind::Across { id },
+                },
+            );
         }
     }
 }
@@ -711,7 +1071,9 @@ mod tests {
         let replies = shop.replies(5);
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].0, ERROR);
-        assert!(psio::from_pssz::<String>(&replies[0].1).unwrap().contains("only the bridge's view"));
+        assert!(psio::from_pssz::<String>(&replies[0].1)
+            .unwrap()
+            .contains("only the bridge's view"));
         // What is no network's address: refused.
         carries(&mut driver, &bridge, BRIDGE, 6, "closed.localhost/../x");
         assert_eq!(bridge.replies(6)[0].0, ERROR);
@@ -726,7 +1088,15 @@ mod tests {
     }
 
     fn place(address: &str, user: &str, home: bool) -> Place {
-        Place { address: address.to_string(), session: Session { api: Some(networks::api_of(address)), user: Some(user.to_string()), ..Session::default() }, home }
+        Place {
+            address: address.to_string(),
+            session: Session {
+                api: Some(networks::api_of(address)),
+                user: Some(user.to_string()),
+                ..Session::default()
+            },
+            home,
+        }
     }
 
     fn home() -> Home {
@@ -735,51 +1105,115 @@ mod tests {
 
     #[test]
     fn a_refusal_is_read_by_its_kind_and_shown_without_it() {
-        assert!(is_kind("not-ready: this chain cannot show it yet", "not-ready"));
-        assert!(is_kind("plugin: bridge: not-met: closed.localhost was not sent to before", "not-met"));
+        assert!(is_kind(
+            "not-ready: this chain cannot show it yet",
+            "not-ready"
+        ));
+        assert!(is_kind(
+            "plugin: bridge: not-met: closed.localhost was not sent to before",
+            "not-met"
+        ));
         assert!(!is_kind("chain: it is not-ready", "not-ready"));
-        assert_eq!(words("chain: not-ready: This network cannot show it yet"), "This network cannot show it yet");
-        assert_eq!(words("The balance is too low: 3 PSI"), "The balance is too low: 3 PSI");
-        assert_eq!(words("declined: you did not approve"), "you did not approve");
+        assert_eq!(
+            words("chain: not-ready: This network cannot show it yet"),
+            "This network cannot show it yet"
+        );
+        assert_eq!(
+            words("The balance is too low: 3 PSI"),
+            "The balance is too low: 3 PSI"
+        );
+        assert_eq!(
+            words("declined: you did not approve"),
+            "you did not approve"
+        );
     }
 
     #[test]
     fn the_wallets_question_is_its_id_and_its_sentence() {
         let refusal = "needs-user: tokens 9f3a01: bridge asks to move 10 PSI out of your balance";
-        assert_eq!(wallet_asks(refusal), Some(("9f3a01".to_string(), "bridge asks to move 10 PSI out of your balance".to_string())));
+        assert_eq!(
+            wallet_asks(refusal),
+            Some((
+                "9f3a01".to_string(),
+                "bridge asks to move 10 PSI out of your balance".to_string()
+            ))
+        );
         assert_eq!(wallet_asks("needs-user: no-terminal: nobody is here"), None);
         assert_eq!(wallet_asks("declined: no"), None);
     }
 
     #[test]
     fn the_receiver_is_written_with_or_without_to() {
-        let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let words = |text: &str| {
+            text.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
         let bob = ("bob".to_string(), "closed.localhost:8843".to_string());
-        assert_eq!(receiver(&words("to bob@closed.localhost:8843")).unwrap(), bob);
+        assert_eq!(
+            receiver(&words("to bob@closed.localhost:8843")).unwrap(),
+            bob
+        );
         assert_eq!(receiver(&words("bob@closed.localhost:8843")).unwrap(), bob);
-        assert!(receiver(&words("to")).is_err() && receiver(&words("")).is_err() && receiver(&words("to bob")).is_err());
+        assert!(
+            receiver(&words("to")).is_err()
+                && receiver(&words("")).is_err()
+                && receiver(&words("to bob")).is_err()
+        );
         assert!(receiver(&words("bob@closed.localhost extra")).is_err());
     }
 
     #[test]
     fn the_source_is_the_homes_session_unless_from_names_another() {
         let home = home();
-        let places = [place("open.localhost:8841", "alice", true), place("closed.localhost:8843", "alicia", false)];
-        assert_eq!(source(&places, None, &home, false).unwrap().address, "open.localhost:8841");
+        let places = [
+            place("open.localhost:8841", "alice", true),
+            place("closed.localhost:8843", "alicia", false),
+        ];
+        assert_eq!(
+            source(&places, None, &home, false).unwrap().address,
+            "open.localhost:8841"
+        );
         let other = source(&places, Some("alicia@closed.localhost:8843"), &home, false).unwrap();
-        assert_eq!((other.address.as_str(), other.user()), ("closed.localhost:8843", "alicia"));
-        assert_eq!(source(&places, Some("alice@open.localhost:8841"), &home, true).unwrap().user(), "alice");
+        assert_eq!(
+            (other.address.as_str(), other.user()),
+            ("closed.localhost:8843", "alicia")
+        );
+        assert_eq!(
+            source(&places, Some("alice@open.localhost:8841"), &home, true)
+                .unwrap()
+                .user(),
+            "alice"
+        );
         // Not that account there; not signed in there: refused, with what to run.
-        let error = |from: Option<&str>, places: &[Place], required| format!("{:#}", source(places, from, &home, required).err().unwrap());
+        let error = |from: Option<&str>, places: &[Place], required| {
+            format!("{:#}", source(places, from, &home, required).err().unwrap())
+        };
         let wrong = error(Some("bob@closed.localhost:8843"), &places, false);
-        assert!(wrong.contains("signed in on closed.localhost:8843 as alicia, not as bob") && wrong.contains("clpsi login bob --network closed.localhost:8843"), "{wrong}");
+        assert!(
+            wrong.contains("signed in on closed.localhost:8843 as alicia, not as bob")
+                && wrong.contains("clpsi login bob --network closed.localhost:8843"),
+            "{wrong}"
+        );
         let nowhere = error(Some("alice@third.example"), &places, false);
-        assert!(nowhere.starts_with("this terminal is not signed in on third.example.") && nowhere.contains("clpsi login <account> --network third.example"), "{nowhere}");
+        assert!(
+            nowhere.starts_with("this terminal is not signed in on third.example.")
+                && nowhere.contains("clpsi login <account> --network third.example"),
+            "{nowhere}"
+        );
         assert!(error(Some("alice"), &places, false).starts_with("--from is account@network"));
         // The rule that can be switched on: with several, the source is said.
         let several = error(None, &places, true);
-        assert!(several.contains("say which you send from") && several.contains("--from alice@open.localhost:8841") && several.contains("--from alicia@closed.localhost:8843"), "{several}");
-        assert_eq!(source(&places[..1], None, &home, true).unwrap().user(), "alice");
+        assert!(
+            several.contains("say which you send from")
+                && several.contains("--from alice@open.localhost:8841")
+                && several.contains("--from alicia@closed.localhost:8843"),
+            "{several}"
+        );
+        assert_eq!(
+            source(&places[..1], None, &home, true).unwrap().user(),
+            "alice"
+        );
         // Nobody on the home's own network: never a guess.
         assert!(error(None, &places[1..], false).contains("--from alicia@closed.localhost:8843"));
         assert!(error(None, &[], false).contains("nobody is signed in"));
@@ -788,18 +1222,53 @@ mod tests {
     #[test]
     fn what_a_person_reads() {
         let from = place("open.localhost:8841", "alice", true);
-        assert_eq!(from_to_line(&from, "bob", "closed.localhost:8843", "10", "PSI"), "From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI");
-        assert_eq!(named("closed.localhost:8843", &json!({ "name": "closed-network", "same_name": false })), "closed.localhost:8843, which calls itself \"closed-network\"");
-        assert_eq!(named("closed.localhost:8843", &json!({ "name": "" })), "closed.localhost:8843 (its name is not confirmed here yet)");
-        assert!(named("x.example", &json!({ "name": "open-network", "same_name": true })).contains("another network known here uses the same name"));
-        assert_eq!(link("closed.localhost:8843", "ab12", 7, "Qk9EWQ"), "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ");
+        assert_eq!(
+            from_to_line(&from, "bob", "closed.localhost:8843", "10", "PSI"),
+            "From alice on open.localhost:8841 to bob on closed.localhost:8843: 10 PSI"
+        );
+        assert_eq!(
+            named(
+                "closed.localhost:8843",
+                &json!({ "name": "closed-network", "same_name": false })
+            ),
+            "closed.localhost:8843, which calls itself \"closed-network\""
+        );
+        assert_eq!(
+            named("closed.localhost:8843", &json!({ "name": "" })),
+            "closed.localhost:8843 (its name is not confirmed here yet)"
+        );
+        assert!(named(
+            "x.example",
+            &json!({ "name": "open-network", "same_name": true })
+        )
+        .contains("another network known here uses the same name"));
+        assert_eq!(
+            link("closed.localhost:8843", "ab12", 7, "Qk9EWQ"),
+            "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ"
+        );
         // Nobody signed in there: said plainly, with the link and the two commands; no word of how it is shown.
-        let waits = not_signed_in(&home(), "closed.localhost:8843", "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ");
+        let waits = not_signed_in(
+            &home(),
+            "closed.localhost:8843",
+            "https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ",
+        );
         assert!(!waits.arrived);
-        assert_eq!(waits.text, "You are not signed in on closed.localhost:8843 in this terminal, so it waits there.");
-        assert_eq!(waits.more[0], "It arrives when somebody with an account on closed.localhost:8843 opens:");
-        assert_eq!(waits.more[1], "  https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ");
-        assert!(waits.more.iter().any(|line| line.contains("clpsi login <account> --network closed.localhost:8843")));
+        assert_eq!(
+            waits.text,
+            "You are not signed in on closed.localhost:8843 in this terminal, so it waits there."
+        );
+        assert_eq!(
+            waits.more[0],
+            "It arrives when somebody with an account on closed.localhost:8843 opens:"
+        );
+        assert_eq!(
+            waits.more[1],
+            "  https://bridge.closed.localhost:8843/receive?from=ab12&n=7&body=Qk9EWQ"
+        );
+        assert!(waits
+            .more
+            .iter()
+            .any(|line| line.contains("clpsi login <account> --network closed.localhost:8843")));
         let all = format!("{} {}", waits.text, waits.more.join(" ")).to_lowercase();
         for jargon in ["proof", "provider", "channel", "outside host", "chain"] {
             assert!(!all.contains(jargon), "{jargon}: {all}");

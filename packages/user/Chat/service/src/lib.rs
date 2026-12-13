@@ -58,7 +58,18 @@ pub mod tables {
 
     /// An account's public chat keys. Public.
     #[table(name = "KeysTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Keys {
         #[primary_key]
         pub account: AccountNumber,
@@ -74,7 +85,19 @@ pub mod tables {
 
     /// The id of the last mail stored: one row.
     #[table(name = "CounterTable", index = 1)]
-    #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Counter {
         pub last: u64,
     }
@@ -86,7 +109,18 @@ pub mod tables {
     /// A mail, without its body. `to`: the recipients that have not
     /// acknowledged it yet, at most 32; the mail is removed with the last.
     #[table(name = "MailTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct MailHead {
         pub id: u64,
         pub from: AccountNumber,
@@ -113,7 +147,18 @@ pub mod tables {
 
     /// A mail's sealed body: opaque to the chain.
     #[table(name = "BodyTable", index = 3)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct MailBody {
         #[primary_key]
         pub id: u64,
@@ -122,7 +167,18 @@ pub mod tables {
 
     /// An account's unacknowledged mail, by id: a fact that is its key.
     #[table(name = "InboxTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Inbox {
         pub to: AccountNumber,
         pub id: u64,
@@ -136,7 +192,18 @@ pub mod tables {
 
     /// A room of the registry. Public.
     #[table(name = "RoomTable", index = 5)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Room {
         /// Unique. It has the form of an account name of 3 to 10
         /// characters and is kept as that name's number; it need not be an
@@ -173,7 +240,18 @@ pub mod tables {
 
     /// `account` joined `room`: a fact that is its key. Public.
     #[table(name = "MemberTable", index = 6)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Member {
         pub room: AccountNumber,
         pub account: AccountNumber,
@@ -193,7 +271,18 @@ pub mod tables {
 
     /// `account` is banned from `room`: a fact that is its key. Public.
     #[table(name = "BanTable", index = 7)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Ban {
         pub room: AccountNumber,
         pub account: AccountNumber,
@@ -209,7 +298,18 @@ pub mod tables {
     /// key: most members first, then newest, then by name (its number).
     /// One row for each room, replaced when the room's `members` changes.
     #[table(name = "FeaturedTable", index = 8)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Featured {
         /// `u32::MAX` less the room's `members`.
         pub fewer: u32,
@@ -228,7 +328,18 @@ pub mod tables {
     /// prefix is a range (neither is promised of the names' numbers). One
     /// row for each room.
     #[table(name = "RoomNameTable", index = 9)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RoomName {
         #[primary_key]
         pub text: String,
@@ -238,14 +349,22 @@ pub mod tables {
 
 /// A room's place in the featured order.
 pub fn featured(members: u32, created: u32, name: psibase::AccountNumber) -> tables::Featured {
-    tables::Featured { fewer: u32::MAX - members, older: u32::MAX - created, name }
+    tables::Featured {
+        fewer: u32::MAX - members,
+        older: u32::MAX - created,
+        name,
+    }
 }
 
 /// Whether `name` can be a room's: the number of an account name of 3 to
 /// 10 characters (no sub-account), and of no other text.
 pub fn a_room_name(name: psibase::AccountNumber) -> bool {
     let text = name.to_string();
-    !name.is_subaccount() && (limits::ROOM_NAME_MIN..=limits::ROOM_NAME_MAX).contains(&text.len()) && text.parse::<psibase::AccountNumber>().is_ok_and(|same| same == name)
+    !name.is_subaccount()
+        && (limits::ROOM_NAME_MIN..=limits::ROOM_NAME_MAX).contains(&text.len())
+        && text
+            .parse::<psibase::AccountNumber>()
+            .is_ok_and(|same| same == name)
 }
 
 #[psibase::service(name = "chat", tables = "tables")]
@@ -290,7 +409,10 @@ pub mod service {
     }
 
     fn distinct(accounts: &[AccountNumber]) -> bool {
-        accounts.iter().enumerate().all(|(at, account)| !accounts[..at].contains(account))
+        accounts
+            .iter()
+            .enumerate()
+            .all(|(at, account)| !accounts[..at].contains(account))
     }
 
     fn has_keys(keys: &KeysTable, account: AccountNumber) -> bool {
@@ -306,7 +428,10 @@ pub mod service {
         let inboxes = InboxTable::new();
         let mut cleared = 0;
         while cleared < most {
-            let first = mails.get_index::<(u32, u64)>(1).range(..=(now, u64::MAX)).next();
+            let first = mails
+                .get_index::<(u32, u64)>(1)
+                .range(..=(now, u64::MAX))
+                .next();
             let Some(head) = first else { break };
             for to in &head.to {
                 inboxes.erase(&(*to, head.id));
@@ -340,11 +465,26 @@ pub mod service {
     }
 
     fn told_member(room: &Room, account: AccountNumber, joined: bool) {
-        emit(&Event::RoomMember(events::RoomMember { name: room.name.value, account: account.value, joined, members: room.members }), &[]);
+        emit(
+            &Event::RoomMember(events::RoomMember {
+                name: room.name.value,
+                account: account.value,
+                joined,
+                members: room.members,
+            }),
+            &[],
+        );
     }
 
     fn told_membership(room: AccountNumber, account: AccountNumber, joined: bool) {
-        emit(&Event::RoomMembership(events::RoomMembership { name: room.value, account: account.value, joined }), &[]);
+        emit(
+            &Event::RoomMembership(events::RoomMembership {
+                name: room.value,
+                account: account.value,
+                joined,
+            }),
+            &[],
+        );
     }
 
     /// What a room says of itself, held to its bounds: before anything is read.
@@ -370,7 +510,9 @@ pub mod service {
     }
 
     fn room_of(rooms: &RoomTable, name: AccountNumber) -> Room {
-        let Some(room) = rooms.get_index_pk().get(&name) else { abort_message("no such room") };
+        let Some(room) = rooms.get_index_pk().get(&name) else {
+            abort_message("no such room")
+        };
         room
     }
 
@@ -400,11 +542,16 @@ pub mod service {
     }
 
     fn first_member(members: &MemberTable, room: AccountNumber) -> Option<Member> {
-        members.get_index_pk().range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX)).next()
+        members
+            .get_index_pk()
+            .range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX))
+            .next()
     }
 
     fn first_ban(bans: &BanTable, room: AccountNumber) -> Option<Ban> {
-        bans.get_index_pk().range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX)).next()
+        bans.get_index_pk()
+            .range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX))
+            .next()
     }
 
     /// Removes up to `most` of a room's membership rows, then ban rows.
@@ -437,7 +584,14 @@ pub mod service {
     /// membership and ban row of that room has been removed (`sweepRoom`):
     /// an old ban or member never attaches to a new room.
     #[action]
-    fn createRoom(name: AccountNumber, title: String, description: String, picture: Vec<u8>, accent: u16, keeper: Option<AccountNumber>) {
+    fn createRoom(
+        name: AccountNumber,
+        title: String,
+        description: String,
+        picture: Vec<u8>,
+        accent: u16,
+        keeper: Option<AccountNumber>,
+    ) {
         check_words(&title, &description, &picture, accent);
         if !crate::a_room_name(name) {
             abort_message("a room name is an account name of 3 to 10 characters");
@@ -455,11 +609,30 @@ pub mod service {
         if first_member(&members, name).is_some() || first_ban(&BanTable::new(), name).is_some() {
             abort_message("room name is being cleared: sweepRoom first");
         }
-        let room = Room { name, title, description, picture, accent, creator, admins: vec![creator], public: true, created: now(), keeper, members: 1, bans: 0 };
+        let room = Room {
+            name,
+            title,
+            description,
+            picture,
+            accent,
+            creator,
+            admins: vec![creator],
+            public: true,
+            created: now(),
+            keeper,
+            members: 1,
+            bans: 0,
+        };
         stored(rooms.put(&room));
         stored(FeaturedTable::new().put(&crate::featured(1, room.created, name)));
-        stored(RoomNameTable::new().put(&RoomName { text: name.to_string(), name }));
-        stored(members.put(&Member { room: name, account: creator }));
+        stored(RoomNameTable::new().put(&RoomName {
+            text: name.to_string(),
+            name,
+        }));
+        stored(members.put(&Member {
+            room: name,
+            account: creator,
+        }));
         told_room(&room);
         told_member(&room, creator, true);
         told_membership(name, creator, true);
@@ -468,7 +641,14 @@ pub mod service {
     /// Changes what the room says of itself: all of it, as in `createRoom`.
     /// An admin.
     #[action]
-    fn editRoom(name: AccountNumber, title: String, description: String, picture: Vec<u8>, accent: u16, keeper: Option<AccountNumber>) {
+    fn editRoom(
+        name: AccountNumber,
+        title: String,
+        description: String,
+        picture: Vec<u8>,
+        accent: u16,
+        keeper: Option<AccountNumber>,
+    ) {
         check_words(&title, &description, &picture, accent);
         let rooms = RoomTable::new();
         let mut room = admin_room(&rooms, name);
@@ -544,7 +724,10 @@ pub mod service {
         if room.bans >= MAX_BANS {
             abort_message("the ban list is full");
         }
-        stored(bans.put(&Ban { room: name, account }));
+        stored(bans.put(&Ban {
+            room: name,
+            account,
+        }));
         room.bans += 1;
         let members = MemberTable::new();
         let member = members.get_index_pk().get(&(name, account));
@@ -555,7 +738,16 @@ pub mod service {
         } else {
             stored(rooms.put(&room));
         }
-        emit(&Event::RoomBan(events::RoomBan { name: name.value, account: account.value, banned: true, members: room.members, bans: room.bans }), &[]);
+        emit(
+            &Event::RoomBan(events::RoomBan {
+                name: name.value,
+                account: account.value,
+                banned: true,
+                members: room.members,
+                bans: room.bans,
+            }),
+            &[],
+        );
         if member.is_some() {
             told_membership(name, account, false);
         }
@@ -567,11 +759,22 @@ pub mod service {
         let rooms = RoomTable::new();
         let mut room = admin_room(&rooms, name);
         let bans = BanTable::new();
-        let Some(row) = bans.get_index_pk().get(&(name, account)) else { abort_message("not banned") };
+        let Some(row) = bans.get_index_pk().get(&(name, account)) else {
+            abort_message("not banned")
+        };
         bans.remove(&row);
         room.bans -= 1;
         stored(rooms.put(&room));
-        emit(&Event::RoomBan(events::RoomBan { name: name.value, account: account.value, banned: false, members: room.members, bans: room.bans }), &[]);
+        emit(
+            &Event::RoomBan(events::RoomBan {
+                name: name.value,
+                account: account.value,
+                banned: false,
+                members: room.members,
+                bans: room.bans,
+            }),
+            &[],
+        );
     }
 
     /// The sender joins the room. It must have chat keys and not be banned.
@@ -583,15 +786,24 @@ pub mod service {
         }
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, name);
-        if BanTable::new().get_index_pk().get(&(name, account)).is_some() {
+        if BanTable::new()
+            .get_index_pk()
+            .get(&(name, account))
+            .is_some()
+        {
             abort_message("banned");
         }
         let members = MemberTable::new();
         if members.get_index_pk().get(&(name, account)).is_some() {
             abort_message("already a member");
         }
-        let Some(count) = room.members.checked_add(1) else { abort_message("the room is full") };
-        stored(members.put(&Member { room: name, account }));
+        let Some(count) = room.members.checked_add(1) else {
+            abort_message("the room is full")
+        };
+        stored(members.put(&Member {
+            room: name,
+            account,
+        }));
         room.members = count;
         put_counted(&rooms, &room, count - 1);
         told_member(&room, account, true);
@@ -606,7 +818,9 @@ pub mod service {
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, name);
         let members = MemberTable::new();
-        let Some(row) = members.get_index_pk().get(&(name, account)) else { abort_message("not a member") };
+        let Some(row) = members.get_index_pk().get(&(name, account)) else {
+            abort_message("not a member")
+        };
         if room.creator == account {
             abort_message("the creator cannot leave");
         }
@@ -639,7 +853,13 @@ pub mod service {
         FeaturedTable::new().remove(&crate::featured(room.members, room.created, name));
         RoomNameTable::new().erase(&name.to_string());
         clear_room(name, CLOSE_SWEEP);
-        emit(&Event::RoomChanged(events::RoomChanged { name: name.value, ..Default::default() }), &[]);
+        emit(
+            &Event::RoomChanged(events::RoomChanged {
+                name: name.value,
+                ..Default::default()
+            }),
+            &[],
+        );
     }
 
     /// Removes up to `n` (1 to 64) membership and ban rows left by a room
@@ -679,14 +899,30 @@ pub mod service {
         }
         let account = get_sender();
         let keys = KeysTable::new();
-        let version = keys.get_index_pk().get(&account).map_or(0, |row| row.version);
+        let version = keys
+            .get_index_pk()
+            .get(&account)
+            .map_or(0, |row| row.version);
         if version != expectVersion {
             abort_message("the keys are not at the version expected");
         }
-        let Some(version) = version.checked_add(1) else { abort_message("no more versions") };
-        let row = Keys { account, version, enc_key: encKey, sign_key: signKey, set_at: now() };
+        let Some(version) = version.checked_add(1) else {
+            abort_message("no more versions")
+        };
+        let row = Keys {
+            account,
+            version,
+            enc_key: encKey,
+            sign_key: signKey,
+            set_at: now(),
+        };
         stored(keys.put(&row));
-        let event = events::KeysChanged { account: account.value, version, enc_key: row.enc_key, sign_key: row.sign_key };
+        let event = events::KeysChanged {
+            account: account.value,
+            version,
+            enc_key: row.enc_key,
+            sign_key: row.sign_key,
+        };
         emit(&Event::KeysChanged(event), &[]);
     }
 
@@ -733,13 +969,31 @@ pub mod service {
         for account in &to {
             stored(inboxes.put(&Inbox { to: *account, id }));
         }
-        let head = MailHead { id, from, sent: now, expires, size, to };
+        let head = MailHead {
+            id,
+            from,
+            sent: now,
+            expires,
+            size,
+            to,
+        };
         stored(MailTable::new().put(&head));
         let row = MailBody { id, body };
         stored(BodyTable::new().put(&row));
 
-        let inline = if row.body.len() <= EVENT_INLINE_BODY { row.body } else { Vec::new() };
-        let event = events::Mail { id, from: from.value, sent: now, expires, size, body: inline };
+        let inline = if row.body.len() <= EVENT_INLINE_BODY {
+            row.body
+        } else {
+            Vec::new()
+        };
+        let event = events::Mail {
+            id,
+            from: from.value,
+            sent: now,
+            expires,
+            size,
+            body: inline,
+        };
         emit(&Event::Mail(event), &head.to);
         id
     }
@@ -756,8 +1010,12 @@ pub mod service {
         let mails = MailTable::new();
         let inboxes = InboxTable::new();
         for id in &ids {
-            let Some(mut head) = mails.get_index_pk().get(id) else { abort_message("no such mail") };
-            let Some(at) = head.to.iter().position(|to| *to == account) else { abort_message("not addressed to you") };
+            let Some(mut head) = mails.get_index_pk().get(id) else {
+                abort_message("no such mail")
+            };
+            let Some(at) = head.to.iter().position(|to| *to == account) else {
+                abort_message("not addressed to you")
+            };
             inboxes.erase(&(account, *id));
             if head.to.len() == 1 {
                 BodyTable::new().erase(id);
@@ -767,7 +1025,13 @@ pub mod service {
                 stored(mails.put(&head));
             }
         }
-        emit(&Event::Acked(events::Acked { account: account.value, ids }), &[]);
+        emit(
+            &Event::Acked(events::Acked {
+                account: account.value,
+                ids,
+            }),
+            &[],
+        );
     }
 
     /// Removes up to `n` (1 to 32) mails whose time has run out, the one
@@ -798,7 +1062,13 @@ pub mod service {
         if !has_keys(&KeysTable::new(), from) {
             abort_message("sender has no chat key");
         }
-        emit(&Event::Signal(events::Signal { from: from.value, data }), &to);
+        emit(
+            &Event::Signal(events::Signal {
+                from: from.value,
+                data,
+            }),
+            &to,
+        );
     }
 }
 

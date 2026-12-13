@@ -88,7 +88,10 @@ fn forget(ptr: *mut u8) {
 }
 
 fn site(ptr: *mut u8, size: usize) {
-    if !TRACING.load(Ordering::Relaxed) || NOT_TRACED.with(|n| n.get()) || IN_TRACE.with(|t| t.replace(true)) {
+    if !TRACING.load(Ordering::Relaxed)
+        || NOT_TRACED.with(|n| n.get())
+        || IN_TRACE.with(|t| t.replace(true))
+    {
         return;
     }
     let trace = std::backtrace::Backtrace::force_capture().to_string();
@@ -99,14 +102,32 @@ fn site(ptr: *mut u8, size: usize) {
         let Some((_, symbol)) = line.split_once(": ") else {
             continue;
         };
-        if line.starts_with("at ") || symbol.contains("alloc::") || symbol.contains("Counting") || symbol.contains("backtrace") {
+        if line.starts_with("at ")
+            || symbol.contains("alloc::")
+            || symbol.contains("Counting")
+            || symbol.contains("backtrace")
+        {
             continue;
         }
         let bare = symbol.trim_start_matches(['<', '&', '(', '[', '*']);
-        let bare = bare.strip_prefix("mut ").or(bare.strip_prefix("dyn ")).unwrap_or(bare);
-        if ["psinode_", "psibase", "psio", "wasmtime", "psitri", "tokio", "httparse", "serde_json", "hashbrown", "bytes"]
-            .iter()
-            .any(|c| bare.starts_with(c))
+        let bare = bare
+            .strip_prefix("mut ")
+            .or(bare.strip_prefix("dyn "))
+            .unwrap_or(bare);
+        if [
+            "psinode_",
+            "psibase",
+            "psio",
+            "wasmtime",
+            "psitri",
+            "tokio",
+            "httparse",
+            "serde_json",
+            "hashbrown",
+            "bytes",
+        ]
+        .iter()
+        .any(|c| bare.starts_with(c))
         {
             found = Some(symbol.to_string());
             break;
@@ -115,10 +136,14 @@ fn site(ptr: *mut u8, size: usize) {
     let key = found.unwrap_or_else(|| "(elsewhere)".to_string());
     if TRACK_LIVE.load(Ordering::Relaxed) {
         if let Ok(mut live) = LIVE.lock() {
-            live.get_or_insert_with(HashMap::new).insert(ptr as usize, (key, size));
+            live.get_or_insert_with(HashMap::new)
+                .insert(ptr as usize, (key, size));
         }
     } else if let Ok(mut sites) = SITES.lock() {
-        *sites.get_or_insert_with(HashMap::new).entry(key).or_insert(0) += 1;
+        *sites
+            .get_or_insert_with(HashMap::new)
+            .entry(key)
+            .or_insert(0) += 1;
     }
     IN_TRACE.with(|t| t.set(false));
 }
@@ -129,14 +154,17 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let s = &COUNTS[slot()];
         s.allocations.fetch_add(1, Ordering::Relaxed);
-        s.live_bytes.fetch_add(layout.size() as i64, Ordering::Relaxed);
+        s.live_bytes
+            .fetch_add(layout.size() as i64, Ordering::Relaxed);
         // SAFETY: the caller's contract is the system allocator's.
         let ptr = unsafe { System.alloc(layout) };
         site(ptr, layout.size());
         ptr
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        COUNTS[slot()].live_bytes.fetch_sub(layout.size() as i64, Ordering::Relaxed);
+        COUNTS[slot()]
+            .live_bytes
+            .fetch_sub(layout.size() as i64, Ordering::Relaxed);
         forget(ptr);
         // SAFETY: as above.
         unsafe { System.dealloc(ptr, layout) }
@@ -160,14 +188,23 @@ static ALLOCATOR: Counting = Counting;
 fn snapshot() -> Vec<(u64, i64)> {
     COUNTS
         .iter()
-        .map(|s| (s.allocations.load(Ordering::Relaxed), s.live_bytes.load(Ordering::Relaxed)))
+        .map(|s| {
+            (
+                s.allocations.load(Ordering::Relaxed),
+                s.live_bytes.load(Ordering::Relaxed),
+            )
+        })
         .collect()
 }
 
 /// `count` keep-alive requests on one connection, replies read into a
 /// buffer that is not reallocated. What every thread but this one
 /// allocated: (slot, allocations, change of bytes allocated minus freed).
-fn window(node: &TestNode, stream: &mut std::os::unix::net::UnixStream, count: u64) -> Vec<(usize, u64, i64)> {
+fn window(
+    node: &TestNode,
+    stream: &mut std::os::unix::net::UnixStream,
+    count: u64,
+) -> Vec<(usize, u64, i64)> {
     let request = get("x-admin", "/common/rootdomain");
     let mine = slot();
     let before = snapshot();
@@ -191,7 +228,12 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// Bytes allocated and not freed, by every thread but this one.
 fn held_by_others() -> i64 {
     let mine = slot();
-    snapshot().iter().enumerate().filter(|(i, _)| *i != mine).map(|(_, s)| s.1).sum()
+    snapshot()
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != mine)
+        .map(|(_, s)| s.1)
+        .sum()
 }
 
 /// Plan T32, requirement 5: what a connection that is doing nothing holds
@@ -228,23 +270,35 @@ fn an_idle_connection_holds_a_small_fixed_amount() {
             .collect()
     };
     drop(open(N));
-    node.eventually("the warm-up connections are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    node.eventually("the warm-up connections are closed", || {
+        node.stats.open.load(Ordering::Relaxed) == 0
+    });
     settle();
     let before = held_by_others();
     let connections = open(N);
     settle();
     let held = held_by_others() - before;
     let per_connection = held as f64 / N as f64;
-    println!("an idle keep-alive HTTP connection holds {per_connection:.0} bytes ({held} bytes for {N})");
+    println!(
+        "an idle keep-alive HTTP connection holds {per_connection:.0} bytes ({held} bytes for {N})"
+    );
     drop(connections);
-    node.eventually("the connections are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    node.eventually("the connections are closed", || {
+        node.stats.open.load(Ordering::Relaxed) == 0
+    });
     settle();
     let after = held_by_others() - before;
     println!("after they closed: {after} bytes more than before they were opened");
     // No read buffer (16 kB before phase 2), no timer entry: the task,
     // the stream's registration and its entry in the thread's table.
-    assert!(per_connection < IDLE_HTTP_BYTES, "{per_connection} bytes per idle connection");
-    assert!(after < 16 * 1024, "{after} bytes kept after {N} connections closed");
+    assert!(
+        per_connection < IDLE_HTTP_BYTES,
+        "{per_connection} bytes per idle connection"
+    );
+    assert!(
+        after < 16 * 1024,
+        "{after} bytes kept after {N} connections closed"
+    );
 }
 
 /// The ceiling of the test above: the measured amount and a margin.
@@ -259,19 +313,32 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
     use std::io::Read;
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     NOT_TRACED.with(|n| n.set(true));
-    let Some(package) = support::prefix().map(|p| p.join("test-packages/WSEcho.psi")).filter(|p| p.exists()) else {
+    let Some(package) = support::prefix()
+        .map(|p| p.join("test-packages/WSEcho.psi"))
+        .filter(|p| p.exists())
+    else {
         support::missing(
             "no test-packages/WSEcho.psi; PSINODE_CPP_BUILD (or PSINODE_HTTP_PREFIX) must name a C++ build directory with test-packages/",
         );
         return;
     };
-    let Some(node) = TestNode::start("idle-ws", Setup { service_threads: Some(1), ..Setup::default() }) else {
+    let Some(node) = TestNode::start(
+        "idle-ws",
+        Setup {
+            service_threads: Some(1),
+            ..Setup::default()
+        },
+    ) else {
         return;
     };
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&package).unwrap()).unwrap();
     let mut read = |name: &str| {
         let mut out = Vec::new();
-        archive.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
         out
     };
     let code = read("service/x-echo.wasm");
@@ -279,15 +346,28 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
     if let Some(server) = info["server"].as_str() {
         let body = format!(r#"{{"service":"x-echo","server":"{server}"}}"#);
         let reply = node
-            .exchange(&support::post("x-http", "/register_server", "application/json", body.as_bytes()))
+            .exchange(&support::post(
+                "x-http",
+                "/register_server",
+                "application/json",
+                body.as_bytes(),
+            ))
             .unwrap();
         assert_eq!(reply.status, 200, "{}", reply.text());
     }
     let flags: Vec<String> = info["flags"]
         .as_array()
-        .map(|f| f.iter().map(|f| format!("{}=1", f.as_str().unwrap())).collect())
+        .map(|f| {
+            f.iter()
+                .map(|f| format!("{}=1", f.as_str().unwrap()))
+                .collect()
+        })
         .unwrap_or_default();
-    let query = if flags.is_empty() { String::new() } else { format!("?{}", flags.join("&")) };
+    let query = if flags.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", flags.join("&"))
+    };
     let mut raw = format!(
         "PUT /services/x-echo{query} HTTP/1.1\r\nHost: x-admin.{}\r\nContent-Type: application/wasm\r\nContent-Length: {}\r\n\r\n",
         support::ROOT,
@@ -332,7 +412,9 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
     const N: usize = 300;
     let settle = || std::thread::sleep(std::time::Duration::from_millis(500));
     drop(open(N));
-    node.eventually("the warm-up sockets are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    node.eventually("the warm-up sockets are closed", || {
+        node.stats.open.load(Ordering::Relaxed) == 0
+    });
     node.eventually("and removed", || node.sockets() == (1, 1));
     settle();
     let before = held_by_others();
@@ -342,10 +424,15 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
     let per_socket = held as f64 / N as f64;
     println!("an idle WebSocket holds {per_socket:.0} bytes ({held} bytes for {N})");
     drop(sockets);
-    node.eventually("the sockets are closed", || node.stats.open.load(Ordering::Relaxed) == 0);
+    node.eventually("the sockets are closed", || {
+        node.stats.open.load(Ordering::Relaxed) == 0
+    });
     node.eventually("and removed", || node.sockets() == (1, 1));
     settle();
-    println!("after they closed: {} bytes more than before", held_by_others() - before);
+    println!(
+        "after they closed: {} bytes more than before",
+        held_by_others() - before
+    );
     // Where it is: every allocation of 20 more sockets that is still
     // there while they are idle.
     TRACK_LIVE.store(true, Ordering::SeqCst);
@@ -365,10 +452,17 @@ fn an_idle_websocket_holds_a_small_fixed_amount() {
     by_site.sort_by_key(|site| std::cmp::Reverse(site.1 .1));
     println!("held per idle WebSocket, by the site that allocated it (bytes, allocations; over 20 sockets):");
     for (site, (count, bytes)) in &by_site {
-        println!("  {:8.0} {:6.2}  {site}", *bytes as f64 / 20.0, *count as f64 / 20.0);
+        println!(
+            "  {:8.0} {:6.2}  {site}",
+            *bytes as f64 / 20.0,
+            *count as f64 / 20.0
+        );
     }
     drop(traced);
-    assert!(per_socket < IDLE_WEBSOCKET_BYTES, "{per_socket} bytes per idle WebSocket");
+    assert!(
+        per_socket < IDLE_WEBSOCKET_BYTES,
+        "{per_socket} bytes per idle WebSocket"
+    );
 }
 
 /// Measured, with a margin. (Before phase 2: about 133,000, of which
@@ -401,12 +495,23 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
     // requests, and how often anything took its mutex.
     let usage = |node: &TestNode| {
         node.on_node(|node| {
-            let meter = node.system.usage.borrow().clone().expect("the test node has a meter");
+            let meter = node
+                .system
+                .usage
+                .borrow()
+                .clone()
+                .expect("the test node has a meter");
             let requests: Vec<(String, u64, u64)> = meter
                 .rows()
                 .into_iter()
                 .filter(|row| row.total.requests != 0)
-                .map(|row| (format!("{}:{}", row.kind, row.id), row.total.requests, row.total.requestNs))
+                .map(|row| {
+                    (
+                        format!("{}:{}", row.kind, row.id),
+                        row.total.requests,
+                        row.total.requestNs,
+                    )
+                })
                 .collect();
             (meter.lookups(), requests)
         })
@@ -415,7 +520,10 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
     let first = window(&node, &mut stream, N);
     let second = window(&node, &mut stream, N);
     let (lookups_after, counted_after) = usage(&node);
-    println!("usage meter: {} lookups under its mutex in 20,000 requests", lookups_after - lookups_before);
+    println!(
+        "usage meter: {} lookups under its mutex in 20,000 requests",
+        lookups_after - lookups_before
+    );
     println!("  counted before: {counted_before:?}");
     println!("  counted after:  {counted_after:?}");
     // No request took the meter's mutex: the connection keeps its record
@@ -425,10 +533,19 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
     // `local:unix`) and against the host it asked (kind 5), with its time.
     for kind in ["0:", "5:"] {
         let of = |rows: &[(String, u64, u64)]| {
-            rows.iter().find(|row| row.0.starts_with(kind)).map_or((0, 0), |row| (row.1, row.2))
+            rows.iter()
+                .find(|row| row.0.starts_with(kind))
+                .map_or((0, 0), |row| (row.1, row.2))
         };
-        assert_eq!(of(&counted_after).0 - of(&counted_before).0, 2 * N, "{kind} {counted_after:?}");
-        assert!(of(&counted_after).1 > of(&counted_before).1, "{kind} {counted_after:?}");
+        assert_eq!(
+            of(&counted_after).0 - of(&counted_before).0,
+            2 * N,
+            "{kind} {counted_after:?}"
+        );
+        assert!(
+            of(&counted_after).1 > of(&counted_before).1,
+            "{kind} {counted_after:?}"
+        );
     }
     println!("allocations of 10,000 keep-alive GETs, by thread (slot, allocations, bytes kept):");
     println!("  first window:  {first:?}");
@@ -452,13 +569,29 @@ fn an_inline_query_allocates_a_bounded_number_of_times_and_nothing_accumulates()
     assert_eq!(serving(&first), 1, "{first:?}");
     assert_eq!(serving(&second), 1, "{second:?}");
     // Nothing accumulates: not in count, not in bytes.
-    assert!(per(&second) <= per(&first) + 0.05, "{} then {}", per(&first), per(&second));
-    assert!(kept(&second).abs() < 64 * 1024, "{} bytes kept over 10,000 requests", kept(&second));
+    assert!(
+        per(&second) <= per(&first) + 0.05,
+        "{} then {}",
+        per(&first),
+        per(&second)
+    );
+    assert!(
+        kept(&second).abs() < 64 * 1024,
+        "{} bytes kept over 10,000 requests",
+        kept(&second)
+    );
     // The ceiling: see the module documentation.
-    assert!(per(&second) < CEILING, "{} allocations per request", per(&second));
+    assert!(
+        per(&second) < CEILING,
+        "{} allocations per request",
+        per(&second)
+    );
     // All of it inline, none through the node thread.
     let sum = |field: fn(&psinode_http::threads::ThreadStats) -> &AtomicU64| node.status.sum(field);
-    assert_eq!(sum(|s| &s.effects) + sum(|s| &s.to_node) + sum(|s| &s.to_worker), 0);
+    assert_eq!(
+        sum(|s| &s.effects) + sum(|s| &s.to_node) + sum(|s| &s.to_worker),
+        0
+    );
 
     // The sites.
     const TRACED: u64 = 30;
@@ -507,7 +640,14 @@ fn the_health_counters_allocate_nothing() {
         }
     }
     let after = COUNTS[mine].allocations.load(Ordering::Relaxed);
-    assert_eq!(after - before, 0, "allocations in 100,000 rounds of the node thread's counters");
+    assert_eq!(
+        after - before,
+        0,
+        "allocations in 100,000 rounds of the node thread's counters"
+    );
     let totals = counters.sample();
-    assert_eq!((totals.blocks_applied, totals.transactions_applied), (100_000, 300_000));
+    assert_eq!(
+        (totals.blocks_applied, totals.transactions_applied),
+        (100_000, 300_000)
+    );
 }

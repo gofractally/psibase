@@ -186,7 +186,11 @@ fn check_recorded(group: &str, units: impl Iterator<Item = Unit>, scopes: &[Scop
             text.push('\n');
         }
         std::fs::write(&path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        println!("{group}: {} units written to {}", units.len(), path.display());
+        println!(
+            "{group}: {} units written to {}",
+            units.len(),
+            path.display()
+        );
         return;
     }
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

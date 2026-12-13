@@ -14,7 +14,9 @@ use crate::services::token_types::{Precision, Quantity, TokensError};
 /// For PSIO a decimal is the record of its two members in pSSZ and in a key,
 /// and its text is the decimal number ([`Display`](std::fmt::Display) writes
 /// it, [`FromStr`] reads it).
-#[derive(psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::Serde)]
+#[derive(
+    psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::Serde,
+)]
 #[psio(custom = "Decimal")]
 pub struct Decimal {
     pub quantity: Quantity,

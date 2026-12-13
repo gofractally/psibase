@@ -465,6 +465,11 @@ std::uint32_t psibase::raw::eventsWait(char* region, std::uint32_t size, std::ui
    psibase::abortMessage("Tester does not support eventsWait");
 }
 
+std::uint32_t psibase::raw::vault(const char* request, std::uint32_t size)
+{
+   psibase::abortMessage("Tester does not support vault");
+}
+
 // PSIBASE_NATIVE(setMaxCpuTime) void setMaxCpuTime(uint64_t ns);
 
 void psibase::raw::checkoutSubjective()

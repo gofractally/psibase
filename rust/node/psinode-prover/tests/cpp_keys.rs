@@ -57,7 +57,10 @@ fn config_lines_written_by_the_node() {
         prover.get_claim_keys(&mut claim_keys);
         assert_eq!(claim_keys.len(), 1);
         let signature = prover.prove(b"some data", &expected).unwrap();
-        assert_eq!(psinode_prover::verify(&expected.rawData, b"some data", &signature), Ok(()));
+        assert_eq!(
+            psinode_prover::verify(&expected.rawData, b"some data", &signature),
+            Ok(())
+        );
         if v["origin"] == "node generated" {
             // generateKey calls setCompressedKey
             assert!(prover.private_key().compressed());
@@ -98,7 +101,8 @@ fn key_encodings_the_node_was_given() {
         }
         assert_eq!(ours.is_ok(), node_accepts, "{name}");
         if let Ok(prover) = ours {
-            let node: serde_json::Value = serde_json::from_str(entry["node"].as_str().unwrap()).unwrap();
+            let node: serde_json::Value =
+                serde_json::from_str(entry["node"].as_str().unwrap()).unwrap();
             assert_eq!(prover.claim(), claim(&node), "{name}");
         }
     }
@@ -122,7 +126,12 @@ fn the_recorded_run_passed() {
     };
     assert!(count("Rust-signed transaction applied", true) >= 30);
     assert!(count("the high-S twin is refused by the node and by Rust", true) >= 6);
-    assert!(count("a flipped bit in r is refused by the node and by Rust", true) >= 6);
+    assert!(
+        count(
+            "a flipped bit in r is refused by the node and by Rust",
+            true
+        ) >= 6
+    );
     assert_eq!(count("Rust-signed transaction applied", false), 0);
 }
 
@@ -141,9 +150,13 @@ fn wif_vectors() {
         let compressed = v["compressed"].as_bool().unwrap();
         let prover = prover_from_key_option(wif).unwrap();
         let point = unhex(
-            v[if compressed { "publicKeyCompressed" } else { "publicKeyUncompressed" }]
-                .as_str()
-                .unwrap(),
+            v[if compressed {
+                "publicKeyCompressed"
+            } else {
+                "publicKeyUncompressed"
+            }]
+            .as_str()
+            .unwrap(),
         );
         let expected = psinode_prover::spki_from_point(psibase::KeyType::Secp256k1, &point);
         assert_eq!(prover.claim().rawData, expected, "{wif}");
@@ -173,7 +186,11 @@ fn key_option_errors() {
     );
     // a K1 key under an R1 verifier
     let key = psinode_prover::PrivateKey::generate(psibase::KeyType::Secp256k1);
-    let hex: String = key.to_sec1_der().iter().map(|b| format!("{b:02X}")).collect();
+    let hex: String = key
+        .to_sec1_der()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
     assert_eq!(
         e(&format!(r#"{{"service":"verify-r1","rawData":"{hex}"}}"#)),
         "verify-r1 does not verify this kind of key"

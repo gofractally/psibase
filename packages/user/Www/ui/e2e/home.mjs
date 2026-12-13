@@ -10,12 +10,17 @@
 // the wallet, makes a token and sends B some. Every step asserts what it says
 // and prints PASS or FAIL. Screenshots go to SHOTS (default /tmp/www-shots).
 //
-// Environment: SHOTS, CHROME (default: Chrome for Testing 1255), DEBUG.
+// Environment: SHOTS, CHROME (default: Chrome for Testing 1255), DEBUG;
+// PSIBASE (the psibase command) and CHAIN_DIR (the node's directory, which
+// holds its socket): fuel for the two from the treasury, and the identity
+// gate, which only the node's admin changes.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 import { findCli } from "../../../Tokens/ui/e2e/chain-cli.mjs";
 
 const pwHome =
@@ -96,8 +101,8 @@ const person = async (label, colorScheme = "light") => {
         new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     });
     /** A new tab, watched: its requests, its problems, how often it loaded. */
-    p.newPage = async () => {
-        const page = await context.newPage();
+    /** Watches a tab: its requests, its problems, how often it loaded. */
+    p.watch = (page) => {
         page.seen = { requests: [], problems: [], loads: 0 };
         page.on("load", () => page.seen.loads++);
         page.on("console", (m) => {
@@ -113,14 +118,22 @@ const person = async (label, colorScheme = "light") => {
             } catch {
                 // A request that belongs to no frame (a worker's).
             }
-            page.seen.requests.push({ url: r.url(), method: r.method(), type: r.resourceType(), main, navigation: r.isNavigationRequest() });
+            page.seen.requests.push({ url: r.url(), method: r.method(), type: r.resourceType(), main, navigation: r.isNavigationRequest(), body: r.postData() ?? "" });
         });
         page.on("response", (r) => {
             if (r.status() >= 400) page.seen.problems.push(`http ${r.status()} ${r.request().method()} ${r.url().slice(0, 160)}`);
         });
+        return page;
+    };
+    /**
+     * A new tab, watched, with the device's passkeys of its own (a virtual
+     * authenticator is one page's): `page.device`.
+     */
+    p.newPage = async () => {
+        const page = p.watch(await context.newPage());
         const cdp = await context.newCDPSession(page);
         await cdp.send("WebAuthn.enable");
-        await cdp.send("WebAuthn.addVirtualAuthenticator", {
+        const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
             options: {
                 protocol: "ctap2",
                 ctap2Version: "ctap2_1",
@@ -133,6 +146,7 @@ const person = async (label, colorScheme = "light") => {
                 automaticPresenceSimulation: true,
             },
         });
+        page.device = { cdp, authenticatorId };
         return page;
     };
     p.page = await p.newPage();
@@ -197,8 +211,15 @@ const shot = async (page, name, options = {}) => {
  * Goes to `url` and answers whatever the sign-in page asks until the
  * browser is on `url`'s host: creating the account `name` if it does not
  * exist on this device, choosing it if it does.
+ *
+ * A NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the
+ * sign-up service's page, the invite's own page where the name is chosen,
+ * the vault's window where the passkey is made, Home, and on to `host`
+ * (Supervisor e2e/signup-steps.mjs). The person's page is then THE VAULT'S
+ * WINDOW, the one their passkey is in: `p`, whose page it becomes, watched
+ * as every tab of theirs. What was done is returned, as before.
  */
-const enter = async (page, url, name, host = new URL(url).host) => {
+const enter = async (page, url, name, host = new URL(url).host, p) => {
     await visit(page, url);
     const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
     const end = Date.now() + 120000;
@@ -227,14 +248,16 @@ const enter = async (page, url, name, host = new URL(url).host) => {
             // Not an account yet. A first account is signed up for with the
             // provider's button under "New here?", then the username the
             // provider's handle proposes, then its passkey.
-            await once("provider", () => page.click("#start-providers button >> nth=0"));
-        } else if (await visible("#login")) {
-            await once("login", async () => {
-                await page.fill("#login", name);
-                await page.click("#approve");
-            });
-        } else if (await visible("#acct-create:not([disabled])")) {
-            await once("create", () => page.click("#acct-create"));
+            if (!p) throw new Error(`${name} is not an account, and nobody was named to sign up as it`);
+            await page.click("#start-providers button >> nth=0");
+            const visitor = { context: page.context(), page, ...page.device, log: p.log, visited: [], hasPrf: true, handle: name };
+            for (const what of await carryOn(visitor, name, { host })) did.add(what);
+            const window = visitor.page;
+            if (!window.seen) p.watch(window);
+            window.device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
+            if (window !== page) await page.close().catch(() => {});
+            p.page = window;
+            return did;
         }
         await page.waitForTimeout(300);
     }
@@ -258,6 +281,9 @@ const createToken = async (page, precision, max) => {
     await nav(page, "Issue");
     await see(page, "Create a token");
     const known = new Set(await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token"))));
+    // What its issuer calls it: the token is then shown as "<issuer>.<name>".
+    await page.fill("#create-name", TOKEN_NAME.toLowerCase());
+    await main(page).locator('[data-testid="create-name-hint"]').getByText(`Your token will be shown as ${tokenShown}.`).waitFor({ timeout: T });
     await page.fill("#create-precision", precision);
     await page.fill("#create-max", max);
     await page.getByRole("button", { name: "Create token" }).click();
@@ -269,11 +295,6 @@ const createToken = async (page, precision, max) => {
         const all = await main(page).locator("[data-token]").evaluateAll((els) => els.map((e) => e.getAttribute("data-token")));
         id = Number(all.find((t) => !known.has(t)) ?? 0);
         if (!id) await page.waitForTimeout(250);
-    }
-    const waiting = main(page).locator(`[data-testid="pending-ownership"][data-token="${id}"]`);
-    if (await waiting.count()) {
-        await waiting.getByRole("button", { name: "Accept ownership" }).click();
-        await toast(page, "You own the token");
     }
     await main(page).locator(`[data-testid="owned-token"][data-token="${id}"]`).getByRole("button", { name: "Mint" }).waitFor({ timeout: T });
     return id;
@@ -291,9 +312,9 @@ const send = async (page, to, amount, memo) => {
     // The form opens on the first token the sender holds, which on a
     // network with a token of its own is that one: this script's is chosen.
     const chosen = page.locator("#send-token");
-    if (!(await chosen.innerText()).includes(`Token #${token}`)) {
+    if (!(await chosen.innerText()).includes(tokenShown)) {
         await chosen.click();
-        await page.getByRole("option", { name: new RegExp(`Token #${token}\\b`) }).click();
+        await page.getByRole("option", { name: new RegExp(`${tokenShown}\\b`) }).click();
     }
     await page.fill("#send-to", to);
     await page.fill("#send-amount", amount);
@@ -315,11 +336,14 @@ const statesSince = (page, from = 0) => page.evaluate((n) => window.__states.sli
 const a = await person("A", "dark");
 const b = await person("B", "light");
 let token = 0;
+// The token A makes: its issuer calls it TA, and it is shown as "<issuer>.TA".
+const TOKEN_NAME = "TA";
+const tokenShown = `${A}.${TOKEN_NAME}`;
 
 if (
     !(await step("0a", `A signs up as ${A} at the token wallet`, a, async (page) => {
-        await enter(page, `${WALLET}/`, A);
-        await see(page, "Your tokens", 60000);
+        await enter(page, `${WALLET}/`, A, undefined, a);
+        await see(a.page, "Your tokens", 60000);
     })) ||
     !(await step("0b", `B, not signed in, visits ${HOME}/ and is served the landing page (www is public, gofractally/psibase#2329); signs up as ${B} from it and lands on the home page`, b, async (page) => {
         const first = await api.get(`${HOME}/`, { maxRedirects: 0, headers: { Accept: "text/html" } });
@@ -327,8 +351,8 @@ if (
         await visit(page, `${HOME}/`);
         const signIn = await page.locator("#landing .lp-hero [data-sign-in]").first().getAttribute("href");
         check(signIn?.includes(`${SUPERVISOR_HOST}/sign-in.html`), `the landing page's call to action goes to ${signIn}`);
-        await enter(page, signIn, B, new URL(HOME).host);
-        await page.locator("#h-apps").waitFor({ timeout: T });
+        await enter(page, signIn, B, new URL(HOME).host, b);
+        await b.page.locator("#h-apps").waitFor({ timeout: T });
         return `the node answered ${first.status()} with the landing page`;
     }))
 ) {
@@ -356,132 +380,13 @@ await step("0c", "B has never opened the wallet on this device: the Tokens card 
     return `"${text.slice(0, 120)}"; ${await shot(page, "00-B-first-visit-tokens-filled")}`;
 });
 
-// Different apps may be different accounts, and each keeps its own until
-// it is switched there (gofractally/psibase#2328; sign-in/device.ts
-// accountFor). The wallet, while it has none, is entered as who the
-// browser is signed in as.
-await step("i", "B makes a second account at the home page: the wallet, which has no account yet, opens as it with nothing asked; B switches the home page back to the first: the wallet stays the second; B switches the wallet at the wallet, and the home page stays as it is", b, async (page) => {
-    const B2 = B.slice(0, -1) + (B.endsWith("z") ? "y" : "z");
-    const signIn = `https://${SUPERVISOR_HOST}/sign-in.html`;
-    const homeHost = new URL(HOME).host;
-    // On B's first page: it is the one with B's passkey (each page of
-    // this script has its own authenticator).
-    const said = [];
-    page.on("console", (m) => said.push(`${m.type()} ${m.text().slice(0, 200)}`));
-    page.on("response", (r) => r.status() >= 400 && said.push(`http ${r.status()} ${r.url().slice(0, 120)}`));
-    const home = (what) =>
-        page.waitForURL((u) => u.host === homeHost, { timeout: 60000 }).catch(async () => {
-            throw new Error(`${what}: still at ${page.url()}: ${(await page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 200)} || ${said.slice(-14).join(" | ")}`);
-        });
-    const walletAs = async (name) => {
-        const w = await b.newPage();
-        const did = await enter(w, `${WALLET}/`, name);
-        check(did.size === 0, `opening the wallet as ${name}, the sign-in page asked for: ${[...did].join(", ")}`);
-        await see(w, "Your tokens", 60000);
-        await w.getByText(name, { exact: true }).first().waitFor({ timeout: T });
-        await w.close();
-    };
-    await visit(page, `${signIn}?step=manage&app=www&path=/&account=${B}`);
-    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
-    // A new account is always made the same way: a name on the first
-    // screen, a passkey of its own, then created by the account signed in.
-    await page.click("text=Create another account");
-    await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    await page.fill("#start-name", B2);
-    await page.waitForFunction(() => document.getElementById("btn-create-label")?.textContent?.trim() === "Sign up", null, { timeout: T });
-    await page.click("#btn-create:not([disabled])", { timeout: 4000 }).catch(() => {});
-    await page.locator(`#acct-list button:has-text("with ${B}")`).click({ timeout: 60000 });
-    await home("after creating the second account");
-    await walletAs(B2);
-    await visit(page, `${signIn}?step=account&app=www&path=/`);
-    await page.click(`text=Continue as ${B}`);
-    await home("after switching back");
-    const sub = async (host) => {
-        const c = (await page.context().cookies(`https://${host}/`)).find((c) => c.name === "__Host-SESSION");
-        return c?.value ? JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub : undefined;
-    };
-    check((await sub(homeHost)) === B, `the home page's session is ${await sub(homeHost)}`);
-    // The wallet is still the second account: the home page's switch was
-    // the home page's.
-    await walletAs(B2);
-    // Switched at the wallet, it is the first; the home page is not touched.
-    const w = await b.newPage();
-    await visit(w, `${signIn}?step=account&app=tokens&path=/`);
-    await w.click(`text=Continue as ${B}`);
-    await w.waitForURL((u) => u.host === new URL(WALLET).host, { timeout: 60000 });
-    await see(w, "Your tokens", 60000);
-    await w.close();
-    await walletAs(B);
-    check((await sub(homeHost)) === B, `the home page's session changed to ${await sub(homeHost)}`);
-    await page.locator("#h-apps").waitFor({ timeout: T });
-    return `wallet ${B2} while the home page went back to ${B}; then the wallet switched to ${B} at the wallet`;
-});
-
-// One account per app, in every tab of it (gofractally/psibase#2328): an
-// app can see the accounts it may be switched to, and a switch reaches
-// all of its tabs.
-await step("i2", "the wallet's account menu lists the other account it has been entered as; switching to it there changes every open tab of the wallet, and the home page stays as it is", b, async (page) => {
-    const B2 = B.slice(0, -1) + (B.endsWith("z") ? "y" : "z");
-    const homeHost = new URL(HOME).host;
-    const walletHost = new URL(WALLET).host;
-    const sub = async (host) => {
-        const c = (await page.context().cookies(`https://${host}/`)).find((c) => c.name === "__Host-SESSION");
-        return c?.value ? JSON.parse(Buffer.from(c.value.split(".")[1], "base64url").toString()).sub : undefined;
-    };
-    const tabs = [await b.newPage(), await b.newPage()];
-    for (const w of tabs) {
-        const did = await enter(w, `${WALLET}/`, B);
-        check(did.size === 0, `opening the wallet, the sign-in page asked for: ${[...did].join(", ")}`);
-        await see(w, "Your tokens", 60000);
-        await w.getByText(B, { exact: true }).first().waitFor({ timeout: T });
-    }
-    const [one, two] = tabs;
-    await one.getByRole("button", { name: "Account menu" }).click();
-    await one.getByRole("menuitem", { name: "Switch account" }).click();
-    const list = one.locator('[data-testid="switch-account"]');
-    await list.getByRole("menuitem", { name: B2, exact: true }).waitFor({ timeout: T });
-    const offered = (await list.getByRole("menuitem").allInnerTexts()).map((t) => t.trim());
-    check(!offered.includes(B), `the account the wallet already is, is offered: ${offered.join(", ")}`);
-    check(offered.includes("Another account"), `no way to another account: ${offered.join(", ")}`);
-    await list.getByRole("menuitem", { name: B2, exact: true }).click();
-    // Both tabs, the one that switched and the one that did not.
-    const becomes = async (w, which, now, before) => {
-        await see(w, "Your tokens", 60000);
-        await w.getByText(now, { exact: true }).first().waitFor({ timeout: 60000 });
-        const old = w.getByText(before, { exact: true });
-        await old.first().waitFor({ state: "detached", timeout: T }).catch(async () => {
-            const where = await old.evaluateAll((els) => els.map((e) => e.outerHTML.slice(0, 160)));
-            throw new Error(`the ${which} wallet tab still shows ${before}: ${where.join(" | ")}`);
-        });
-    };
-    // Both tabs, the one that switched and the one that did not.
-    await becomes(one, "switching", B2, B);
-    await becomes(two, "other", B2, B);
-    check((await sub(walletHost)) === B2, `the wallet's session is ${await sub(walletHost)}`);
-    check((await sub(homeHost)) === B, `the home page's session changed to ${await sub(homeHost)}`);
-    // And back, from the other tab, so that what follows finds the wallet
-    // as it was.
-    await two.getByRole("button", { name: "Account menu" }).click();
-    await two.getByRole("menuitem", { name: "Switch account" }).click();
-    await two.locator('[data-testid="switch-account"]').getByRole("menuitem", { name: B, exact: true }).click();
-    await becomes(two, "switching", B, B2);
-    await becomes(one, "other", B, B2);
-    check((await sub(walletHost)) === B, `the wallet's session is ${await sub(walletHost)}`);
-    for (const w of tabs) await w.close();
-    // An address cannot switch an app to an account it has never been
-    // entered as: the sign-in app asks, as for any first entry.
-    const probe = await b.newPage();
-    await visit(probe, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=chainmail&path=/&switch=${B2}`);
-    await probe.locator('#acct-list button:has-text("Continue as")').first().waitFor({ timeout: T });
-    await probe.waitForTimeout(1500);
-    check(new URL(probe.url()).host === SUPERVISOR_HOST, `the app was entered without asking: ${probe.url()}`);
-    check(!new URL(probe.url()).searchParams.has("switch"), "the request to switch stays in the address, to be tried again on a reload");
-    const never = (await probe.context().cookies("https://chainmail." + SUPERVISOR_HOST.split(".").slice(1).join(".") + "/")).find((c) => c.name === "__Host-SESSION");
-    check(!never?.value, "an app the account never entered was given a session");
-    await probe.close();
-    return `offered: ${offered.join(", ")}; both tabs became ${B2}, and ${B} again when switched back from the other tab; the home page stayed ${B}; an app never entered as ${B2} asks before it is`;
-});
-
+// (Two steps were here about a second account on the same device: made on
+// the sign-in app's "Create another account" screen, then the wallet and
+// the home page switched apart. That screen is gone: every new account
+// enters by an invite, gofractally/psibase#2532. One account for each app,
+// and a switch that reaches every tab of it, are the sign-in app's and the
+// wallet's own, and are walked there: Supervisor e2e/client-host.mjs,
+// Tokens e2e/wallet.mjs.)
 let bWallet;
 await step("0d", "B opens the wallet in another tab and is in it as the account already signed in: no account is asked for, nothing is created", b, async (page) => {
     bWallet = await b.newPage();
@@ -572,11 +477,11 @@ await step("b2", `A creates a token, mints 1000 and sends ${B} 25.5 at the walle
     token = await createToken(page, "4", "1000000");
     await mint(page, token, "1000");
     await send(page, B, "25.5", "lunch on friday");
-    return `Token #${token}`;
+    return `token #${token}, shown as ${tokenShown}`;
 });
 
 await step("b3", "B's home page, WITHOUT a reload, shows Waiting for you on the card and the notice in Activity, which links into the wallet", b, async (page) => {
-    const title = `${A} sent you 25.5000 Token #${token}`;
+    const title = `${A} sent you 25.5000 ${tokenShown}`;
     const notice = notices(page).filter({ hasText: title });
     await notice.waitFor({ timeout: 60000 });
     await tokensCard(page).locator(".line", { hasText: "Waiting for you" }).waitFor({ timeout: T });
@@ -605,7 +510,7 @@ await step("b4", "B accepts it in the wallet tab: the home page's card shows the
     await claim.waitFor({ timeout: T });
     await claim.click();
     await toast(bWallet, "It is in your balance");
-    const line = tokensCard(page).locator(".line", { hasText: `Token #${token}` });
+    const line = tokensCard(page).locator(".line", { hasText: `${tokenShown}` });
     await line.waitFor({ timeout: 60000 });
     check((await line.locator("dd").innerText()).trim() === "25.5000", `the card says ${await line.innerText()}`);
     await tokensCard(page).locator(".line", { hasText: "Waiting for you" }).waitFor({ state: "detached", timeout: T });
@@ -678,15 +583,21 @@ await step("h", "How this page loaded lists the supervisor's counters; the page 
     return `${text}; ${files.join(", ")}`;
 });
 
-await step("e", "the page itself opened no WebSocket and asked for nothing but its own static files and whose session this is", b, async (page) => {
+await step("e", "the page itself opened no WebSocket and asked for nothing but its own static files, whose session this is, and whether the network has the dock", b, async (page) => {
     const own = page.seen.requests.filter((r) => r.main);
     check(own.length >= 3, `only ${own.length} requests were seen`);
     const allowed = (r) => {
         const u = new URL(r.url);
-        return u.origin === HOME && r.method === "GET" && (u.pathname === "/" || u.pathname === "/common/whoami" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js") && !u.search;
+        if (u.origin !== HOME || u.search) return false;
+        // Its one question of the chain, asked of its own service: is the dock (the app `home`) installed, for
+        // the link "Open your desktop". Nothing else is posted, and nothing of the user is in it.
+        if (r.method === "POST") return u.pathname === "/graphql" && /^query \{ dock: installed\(account: "[a-z0-9-]+"\) \}$/.test(r.body);
+        // The node's two modules every page has: the library, and the account (who is signed in, signing out).
+        return r.method === "GET" && (u.pathname === "/" || u.pathname === "/common/whoami" || /^\/assets\/[\w.-]+\.js$/.test(u.pathname) || u.pathname === "/common/common-lib.js" || u.pathname === "/common/account.js");
     };
     const other = own.filter((r) => !allowed(r));
-    check(other.length === 0, `the page asked for ${other.map((r) => `${r.method} ${r.url}`).join(", ")}`);
+    check(other.length === 0, `the page asked for ${other.map((r) => `${r.method} ${r.url} ${r.body}`).join(", ")}`);
+    check(own.filter((r) => r.method === "POST").length <= 1, "the page posted more than its one question");
     const kinds = new Set(own.map((r) => r.type));
     check([...kinds].every((k) => ["document", "script", "fetch"].includes(k)), `request kinds: ${[...kinds]}`);
     const sockets = b.opened.filter((o) => o.page === page);
@@ -702,146 +613,15 @@ await step("f", "no console error, page error or failed request on the home page
     check(problems.length === 0, problems.join(" | "));
 });
 
-// An app takes payments within a standing permission. The home page's own
-// app (www) stands for it: B is in it, and its account is the one paid.
-// The app's calls are made from a second tab of it, through the
-// supervisor, as any app's page makes them.
-const fromApp = (page, intf, method, params) =>
-    page.evaluate(
-        async ({ intf, method, params }) => {
-            const lib = await import("/common/common-lib.js");
-            try {
-                return { ok: await lib.getSupervisor().functionCall({ service: "tokens", plugin: "plugin", intf, method, params }) };
-            } catch (e) {
-                return { error: String(e?.message ?? e) };
-            }
-        },
-        { intf, method, params },
-    );
-let appTab;
-// What the plugin returns has 64-bit numbers in it (times).
+// (Four steps were here, s1 to s4, in which www stood for "an app" that
+// takes payments under a standing permission. They asked the legacy
+// plugin's `standing` interface, which is dead: an app's own client plugin
+// asks the wallet's (`request_permission`, `pay`, Tokens/APP-REQUESTS.md),
+// and www takes no payments. The wallet's permission request and standing
+// payments are the wallet's to walk, Tokens/ui/e2e.)
+
+// What the node answers has 64-bit numbers in it (times).
 const show = (value) => JSON.stringify(value, (_, x) => (typeof x === "bigint" ? Number(x) : x));
-const pay = (amount, memo, as = B) => fromApp(appTab, "standing", "pay", [token, amount, memo, as]);
-const balanceOfB = async () => {
-    const got = await fromApp(appTab, "helpers", "getUserBalances", []);
-    check(!got.error, `B's balances: ${got.error}`);
-    return got.ok.find((line) => line.tokenId === token)?.balance ?? "0";
-};
-const standingRow = () => main(bWallet).locator('[data-testid="standing-row"]', { hasText: "www" });
-
-await step("s1", "an app B gave no permission is refused a payment, is told of none, and can neither allow itself one nor read what B allowed others", b, async () => {
-    appTab = await b.newPage();
-    await enter(appTab, `${HOME}/`, B);
-    const mine = await fromApp(appTab, "standing", "mine", [token]);
-    check(!mine.error && (mine.ok === null || mine.ok === undefined), `mine: ${show(mine)}`);
-    const refused = await pay("1.5", "coffee");
-    check(/has no permission to take payments/.test(refused.error ?? ""), `a payment with no permission: ${show(refused)}`);
-    const self = await fromApp(appTab, "standing", "allow", ["www", token, "100", "1000", 30]);
-    check(self.error, "an app allowed itself a permission");
-    const all = await fromApp(appTab, "standing", "all", []);
-    check(all.error, `an app was told what B allowed: ${show(all.ok)}`);
-    const still = await pay("1.5", "coffee");
-    check(/has no permission to take payments/.test(still.error ?? ""), `after trying to allow itself: ${show(still)}`);
-    check(new URL(appTab.url()).host === new URL(HOME).host, `the app's tab was taken to ${appTab.url()}`);
-    return `"${refused.error.slice(0, 90)}"; allowing itself: "${self.error.slice(0, 60)}"`;
-});
-
-await step("s2", "the app sends B to the wallet to ask: the wallet shows the app, the token and both limits; a request that does not say everything, or asks as another account, cannot be allowed; B allows it and is sent back to the app's site", b, async () => {
-    const back = `${HOME}/?shop=1`;
-    const ask = (query) => `${WALLET}/permission-request?app=www&token=${token}&${query}`;
-    const allow = main(bWallet).getByRole("button", { name: "Allow", exact: true });
-    await visit(bWallet, ask("each=2&days=30"));
-    await main(bWallet).locator('[data-testid="permission-problem"]').getByText("It does not say how much may be taken in all.").waitFor({ timeout: 60000 });
-    check((await allow.count()) === 0, "a request that does not say everything can be allowed");
-    // Asked as an account this wallet is not.
-    await visit(bWallet, ask(`each=2&total=5&days=30&user=${A}`));
-    await main(bWallet).locator('[data-testid="permission-other-account"]').getByText(`asked as ${A}`).waitFor({ timeout: 60000 });
-    check(await allow.isDisabled(), "a request made as another account can be allowed");
-    // Less in all than one payment.
-    await visit(bWallet, ask("each=6&total=5&days=30"));
-    await main(bWallet).locator('[data-testid="permission-problem"]').getByText("less in all than for one payment").waitFor({ timeout: 60000 });
-    check(await allow.isDisabled(), "limits that make no sense can be allowed");
-    // As the app asks it.
-    await visit(bWallet, ask(`each=2&total=5&days=30&user=${B}&return=${encodeURIComponent(back)}`));
-    const box = main(bWallet).locator('[data-testid="permission-request"]');
-    await box.getByText("www", { exact: true }).waitFor({ timeout: 60000 });
-    await box.locator('[data-testid="permission-each"]').getByText(`2.0000 Token #${token}`).waitFor({ timeout: T });
-    await box.locator('[data-testid="permission-total"]').getByText(`5.0000 Token #${token}`).waitFor({ timeout: T });
-    check((await box.locator('[data-testid="permission-total"]').innerText()).includes("in any 30 days"), "the days are not shown");
-    await main(bWallet).locator('[data-testid="permission-return"]').getByText(`you go back to www.${root}`).waitFor({ timeout: T });
-    const file = await shot(bWallet, "08-permission-request");
-    // Nothing is allowed by opening the page.
-    const before = await pay("1", "too soon");
-    check(/has no permission/.test(before.error ?? ""), `before B allowed anything: ${show(before)}`);
-    const left = bWallet.waitForRequest((r) => r.url().startsWith(`${back}&status=allowed`), { timeout: 60000 });
-    await allow.click();
-    const went = (await left).url();
-    // The way back to the app is a navigation of its own, asked for and
-    // not yet done: it is let to land before the page is sent on, or it
-    // cuts the next navigation off.
-    await bWallet.waitForURL((url) => String(url).startsWith(back), { timeout: 60000 });
-    await visit(bWallet, `${WALLET}/settings`);
-    await standingRow().getByText(`Up to 2.0000 Token #${token} in one payment, 5.0000 in any 30 days`).waitFor({ timeout: 60000 });
-    await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 0.0000").waitFor({ timeout: T });
-    return `sent back to ${went}; ${file}`;
-});
-
-await step("s3", "the app takes payments with nobody asked and no visit to the wallet, each within one payment's limit and all within the total; more than either is refused and counts for nothing; a page that shows another account is refused", b, async () => {
-    const had = Number(await balanceOfB());
-    const navigations = appTab.seen.requests.filter((r) => r.navigation && r.main).length;
-    const one = await pay("1.5", "coffee");
-    check(!one.error, `the first payment: ${one.error}`);
-    const tooMuch = await pay("2.5", "too much at once");
-    check(/One payment may be at most 2\.0000/.test(tooMuch.error ?? ""), `more than one payment may be: ${show(tooMuch)}`);
-    const two = await pay("2", "tea");
-    check(!two.error, `the second payment: ${two.error}`);
-    const overAll = await pay("2", "over the total");
-    check(/More than is left.*1\.5000/.test(overAll.error ?? ""), `more than is left: ${show(overAll)}`);
-    const other = await pay("1", "as somebody else", A);
-    check(/from the account its page showed/.test(other.error ?? ""), `as another account: ${show(other)}`);
-    const mine = await fromApp(appTab, "standing", "mine", [token]);
-    check(mine.ok?.taken === "3.5000" && mine.ok?.left === "1.5000", `the app is told: ${show(mine.ok ?? mine.error)}`);
-    check(mine.ok.payments.map((paid) => paid.memo).join(",") === "tea,coffee", `the payments kept: ${show(mine.ok.payments)}`);
-    // B's balance is less by the two payments and by nothing else.
-    const end = Date.now() + 60000;
-    let has;
-    for (;;) {
-        has = Number(await balanceOfB());
-        if (Math.abs(had - has - 3.5) < 1e-9) break;
-        check(Date.now() < end, `B had ${had} and has ${has}: not 3.5 less`);
-        await appTab.waitForTimeout(500);
-    }
-    check(new URL(appTab.url()).host === new URL(HOME).host, `the app's tab was taken to ${appTab.url()}`);
-    check(appTab.seen.requests.filter((r) => r.navigation && r.main).length === navigations, "the app's tab went somewhere to pay");
-    // The wallet shows what was taken, with what each was for.
-    await visit(bWallet, `${WALLET}/settings`);
-    await standingRow().locator('[data-testid="standing-taken"]').getByText("Taken: 3.5000").waitFor({ timeout: 60000 });
-    await standingRow().locator('[data-testid="standing-taken"]').getByText("Left for now: 1.5000").waitFor({ timeout: T });
-    await standingRow().locator('[data-testid="standing-payments"] summary').click();
-    for (const memo of ["coffee", "tea"]) await standingRow().locator('[data-testid="standing-payments"] li', { hasText: memo }).waitFor({ timeout: T });
-    check((await standingRow().locator('[data-testid="standing-payments"] li').count()) === 2, "a refused payment is listed");
-    return `B had ${had} and has ${has}; refused: "${tooMuch.error.slice(0, 50)}", "${overAll.error.slice(0, 70)}", "${other.error.slice(0, 70)}"; ${await shot(bWallet, "09-standing-in-settings")}`;
-});
-
-await step("s4", "asked again with wider limits, the wallet says what the app already may take and has taken, and what it took stays counted; B takes the permission back in Settings and the app is refused at once", b, async () => {
-    await visit(bWallet, `${WALLET}/permission-request?app=www&token=${token}&each=3&total=10&days=7`);
-    const existing = main(bWallet).locator('[data-testid="permission-existing"]');
-    await existing.getByText("has taken 3.5000 of that").waitFor({ timeout: 60000 });
-    await main(bWallet).getByRole("button", { name: "Allow", exact: true }).click();
-    await main(bWallet).locator('[data-testid="permission-allowed"]').waitFor({ timeout: 60000 });
-    const wider = await fromApp(appTab, "standing", "mine", [token]);
-    check(wider.ok?.each === "3.0000" && wider.ok?.taken === "3.5000" && wider.ok?.left === "6.5000" && wider.ok?.days === 7, `after asking again: ${show(wider.ok ?? wider.error)}`);
-    await visit(bWallet, `${WALLET}/settings`);
-    await standingRow().getByRole("button", { name: "Take back" }).click();
-    await standingRow().waitFor({ state: "detached", timeout: 60000 });
-    await main(bWallet).locator('[data-testid="standing"]').getByText("No app takes payments without asking you.").waitFor({ timeout: T });
-    const after = await pay("1", "after it was taken back");
-    check(/has no permission to take payments/.test(after.error ?? ""), `after it was taken back: ${show(after)}`);
-    const mine = await fromApp(appTab, "standing", "mine", [token]);
-    check(!mine.error && (mine.ok === null || mine.ok === undefined), `the app is still told of one: ${show(mine)}`);
-    await appTab.close();
-    return `wider: ${wider.ok.each} a payment, ${wider.ok.left} left of ${wider.ok.total}; then "${after.error.slice(0, 60)}"`;
-});
 
 // The node knows an app's requests by its host's session cookie, which
 // the page cannot see. A page that is open when the cookie goes shows an
@@ -949,10 +729,14 @@ await step("w2", "the wallet's cookie names another account while its page shows
 
 // Signed out. With the identity gate on the node itself sends a signed-out
 // visitor to sign in (step 0b); with it off the page is served and says so.
-const X_HTTP = `https://x-http.${root}/identity_gate`;
+// (The gate is the node's admin's to change: asked over the node's own
+// socket, CHAIN_DIR/socket, as tools/page-load/boot-chain.sh does.)
 const setGate = async (required) => {
-    const r = await api.put(X_HTTP, { data: { required } });
-    check(r.ok(), `the identity gate answered ${r.status()}`);
+    const socket = `${process.env.CHAIN_DIR ?? ""}/socket`;
+    check(process.env.CHAIN_DIR && fs.existsSync(socket), "CHAIN_DIR is not the node's directory: the identity gate cannot be changed");
+    const host = (process.env.PSIBASE_HOST ?? "psibase.localhost");
+    const status = execFileSync("curl", ["-sS", "--unix-socket", socket, "-X", "PUT", `http://x-http.${host}/identity_gate`, "-H", "Content-Type: application/json", "-d", JSON.stringify({ required }), "-o", "/dev/null", "-w", "%{http_code}"], { encoding: "utf8" });
+    check(status === "200", `the identity gate answered ${status}`);
 };
 await step("g", "with the identity gate off too, a signed-out visitor gets the landing page, whose Sign in leads to the standard sign-in for this app; its featured apps link to their hosts", null, async () => {
     const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, colorScheme: "light" });

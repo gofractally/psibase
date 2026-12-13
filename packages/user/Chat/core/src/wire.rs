@@ -260,7 +260,12 @@ pub struct SignedOp {
 
 impl Default for SignedOp {
     fn default() -> Self {
-        SignedOp { op: Op::default(), by: 0, by_version: 0, sig: [0; 64] }
+        SignedOp {
+            op: Op::default(),
+            by: 0,
+            by_version: 0,
+            sig: [0; 64],
+        }
     }
 }
 
@@ -330,11 +335,17 @@ impl PictureRef {
     }
     /// What names `bytes`.
     pub fn of(bytes: &[u8], mime: &str) -> PictureRef {
-        PictureRef { hash: crate::keys::digest(b"", bytes), mime: mime.to_string(), size: bytes.len() as u32 }
+        PictureRef {
+            hash: crate::keys::digest(b"", bytes),
+            mime: mime.to_string(),
+            size: bytes.len() as u32,
+        }
     }
     /// Whether `bytes` are the picture this names.
     pub fn names(&self, bytes: &[u8]) -> bool {
-        !self.is_none() && bytes.len() == self.size as usize && crate::keys::digest(b"", bytes) == self.hash
+        !self.is_none()
+            && bytes.len() == self.size as usize
+            && crate::keys::digest(b"", bytes) == self.hash
     }
 }
 
@@ -461,7 +472,21 @@ pub const SPACE_STATE: u8 = 1;
 /// A set of ids two devices of one account make equal: the messages of a
 /// conversation (`SPACE_MESSAGES`), or the digests of the state entries
 /// (`SPACE_STATE`, `conv` zero).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    PsszPack,
+    PsszUnpack,
+    ToPsszSchema,
+    JsonText,
+)]
 #[psio(definition_will_not_change)]
 pub struct Space {
     pub kind: u8,

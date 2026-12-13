@@ -24,7 +24,11 @@ fn parse(source: &'static str) -> impl Iterator<Item = App> {
         }
         let mut parts = line.splitn(3, '|').map(str::trim);
         let (account, name) = (parts.next()?, parts.next()?);
-        (!account.is_empty() && !name.is_empty()).then(|| App { account, name, about: parts.next().unwrap_or("") })
+        (!account.is_empty() && !name.is_empty()).then(|| App {
+            account,
+            name,
+            about: parts.next().unwrap_or(""),
+        })
     })
 }
 
@@ -47,9 +51,43 @@ pub fn name_of(account: &str) -> &str {
     }
 }
 
+/// THE ORDER APPS ARE SHOWN IN, wherever a list of them is numbered (the
+/// landing page on a terminal, clpsi's own home): the one list's, then the
+/// accounts it does not name, by name. It does not depend on the order
+/// they come in, so it is the same in every run.
+pub fn in_order<T>(mut apps: Vec<T>, account: impl Fn(&T) -> &str) -> Vec<T> {
+    let key = |app: &T| {
+        let account = account(app);
+        (
+            all()
+                .position(|listed| listed.account == account)
+                .unwrap_or(usize::MAX),
+            account.to_string(),
+        )
+    };
+    apps.sort_by_key(key);
+    apps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apps_are_ordered_as_the_one_list_then_by_name_whatever_order_they_come_in() {
+        let expected = ["tokens", "symbol", "ipfs", "profiles", "future", "shop"];
+        for given in [
+            ["shop", "profiles", "tokens", "future", "symbol", "ipfs"],
+            ["future", "ipfs", "symbol", "shop", "profiles", "tokens"],
+        ] {
+            assert_eq!(in_order(given.to_vec(), |app| app), expected);
+        }
+        // The list's own order, not the alphabet's.
+        let listed: Vec<&str> = all().map(|app| app.account).collect();
+        let mut reversed = listed.clone();
+        reversed.reverse();
+        assert_eq!(in_order(reversed, |app| app), listed);
+    }
 
     #[test]
     fn the_names_a_person_reads() {
@@ -71,12 +109,40 @@ mod tests {
         let apps: Vec<App> = all().collect();
         assert!(apps.len() >= 10);
         for app in &apps {
-            assert!(app.account.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{}", app.account);
-            assert!(!app.name.is_empty() && !app.about.is_empty() && !app.about.contains('|'), "{}", app.account);
-            assert_eq!(apps.iter().filter(|other| other.account == app.account).count(), 1, "{}", app.account);
-            assert_eq!(apps.iter().filter(|other| other.name == app.name).count(), 1, "{}", app.name);
+            assert!(
+                app.account
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{}",
+                app.account
+            );
+            assert!(
+                !app.name.is_empty() && !app.about.is_empty() && !app.about.contains('|'),
+                "{}",
+                app.account
+            );
+            assert_eq!(
+                apps.iter()
+                    .filter(|other| other.account == app.account)
+                    .count(),
+                1,
+                "{}",
+                app.account
+            );
+            assert_eq!(
+                apps.iter().filter(|other| other.name == app.name).count(),
+                1,
+                "{}",
+                app.name
+            );
         }
         // Written the same number of times as read: no line was dropped for its form.
-        assert_eq!(apps.len(), SOURCE.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count());
+        assert_eq!(
+            apps.len(),
+            SOURCE
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .count()
+        );
     }
 }

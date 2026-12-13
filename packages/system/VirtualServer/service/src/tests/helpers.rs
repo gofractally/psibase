@@ -1,10 +1,11 @@
 use crate::Wrapper;
 use psibase::{
-    AccountNumber, ChainEmptyResult, InnerTraceEnum, Push, ServiceWrapper, account,
+    account,
     services::token_types::{Precision, Quantity, TID},
     services::tokens::{self, Address, STATE_ACCEPT},
     services::virtual_server::{fees_address, fuel_address},
     tester::PRODUCER_ACCOUNT,
+    AccountNumber, ChainEmptyResult, InnerTraceEnum, Push, ServiceWrapper,
 };
 
 use super::query::get_user_resources;
@@ -94,7 +95,10 @@ pub(super) fn buy_fuel(
 
 pub(super) fn accept(chain: &psibase::Chain, token: TID, account: AccountNumber) {
     // (Accepting the token, then letting what is sent land.)
-    Tokens::push_from(chain, account).accept(token).get().unwrap();
+    Tokens::push_from(chain, account)
+        .accept(token)
+        .get()
+        .unwrap();
     Tokens::push_from(chain, account)
         .setState(token, STATE_ACCEPT)
         .get()
@@ -122,7 +126,9 @@ pub(super) fn initial_setup(chain: &psibase::Chain) -> Result<TID, psibase::Erro
     // Billing takes only a token whose issuer gave up taking, freezing
     // and cancelling (and that can never be proxied: `create`).
     for setting in [0u8, 1, 2] {
-        Tokens::push_from(chain, ISSUER).setTokenConf(token, setting, true).get()?;
+        Tokens::push_from(chain, ISSUER)
+            .setTokenConf(token, setting, true)
+            .get()?;
     }
 
     for account in [alice, bob, FEES, PRODUCER_ACCOUNT] {
@@ -168,7 +174,14 @@ pub(super) fn enable_billing_with_receiver(
         .value;
 
     send(chain, token, alice, PRODUCER_ACCOUNT, min_resource_buffer).get()?;
-    buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, min_resource_buffer).get()?;
+    buy_fuel(
+        chain,
+        token,
+        PRODUCER_ACCOUNT,
+        PRODUCER_ACCOUNT,
+        min_resource_buffer,
+    )
+    .get()?;
 
     // Give producer account some more tokens for general use
     send(chain, token, alice, PRODUCER_ACCOUNT, 50_000_0000).get()?;
@@ -197,9 +210,19 @@ pub(super) fn enable_billing_with_receiver(
 /// from the table, before the transaction (`records`, taken by
 /// [`records`]) and after it. (A sequenced transaction leaves no row and
 /// removes none: its account's row is rewritten at the size it has.)
-pub(super) fn system_writes(records: &Records, chain: &psibase::Chain, trace: &psibase::TransactionTrace) -> SystemWrites {
-    let settled = trace.storage_settled().expect("the transaction was settled");
-    SystemWrites(settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64 - records.net_of_one(chain))
+pub(super) fn system_writes(
+    records: &Records,
+    chain: &psibase::Chain,
+    trace: &psibase::TransactionTrace,
+) -> SystemWrites {
+    let settled = trace
+        .storage_settled()
+        .expect("the transaction was settled");
+    SystemWrites(
+        settled.system.objectiveAdded as i64
+            - settled.system.objectiveRemoved as i64
+            - records.net_of_one(chain),
+    )
 }
 
 /// See [`system_writes`]: the system's net besides the transaction's record.
@@ -243,8 +266,14 @@ impl Records {
     pub(super) fn net_of_one(&self, chain: &psibase::Chain) -> i64 {
         assert_eq!(TRANSACTION_RECORD, 51);
         let (gone, new) = self.changed(chain);
-        assert_eq!(new, 1, "one transaction that is not sequenced was applied: one row");
-        assert!(gone <= 2, "a transaction removes at most two expired rows, not {gone}");
+        assert_eq!(
+            new, 1,
+            "one transaction that is not sequenced was applied: one row"
+        );
+        assert!(
+            gone <= 2,
+            "a transaction removes at most two expired rows, not {gone}"
+        );
         let net = rows_bytes(&transaction_record_rows(chain)) - rows_bytes(&self.0);
         assert_eq!(net, (1 - gone as i64) * TRANSACTION_RECORD);
         net
@@ -260,7 +289,8 @@ pub(super) fn stored_after(trace: &psibase::TransactionTrace) -> i64 {
         let own = if action.service == Wrapper::SERVICE
             && action.method == psibase::MethodNumber::from("sysStored")
         {
-            let args = psio::from_pssz::<crate::action_structs::sysStored>(&action.rawData).unwrap();
+            let args =
+                psio::from_pssz::<crate::action_structs::sysStored>(&action.rawData).unwrap();
             args.storage.objectiveAdded as i64 - args.storage.objectiveRemoved as i64
         } else {
             0
@@ -298,13 +328,23 @@ pub(super) fn fees_held(chain: &psibase::Chain, token_id: TID, receiver: Account
 }
 
 /// The account's row (its fuel and its disk), as the node holds it.
-pub(super) fn account_row(chain: &psibase::Chain, account: AccountNumber) -> Option<crate::tables::tables::DiskAccountRow> {
+pub(super) fn account_row(
+    chain: &psibase::Chain,
+    account: AccountNumber,
+) -> Option<crate::tables::tables::DiskAccountRow> {
     use psibase::Table;
-    chain.open::<_, crate::tables::tables::DiskAccountTable>().get_index_pk().get(&account)
+    chain
+        .open::<_, crate::tables::tables::DiskAccountTable>()
+        .get_index_pk()
+        .get(&account)
 }
 
 /// The row of the fuel of the account's reserve named `sub`.
-pub(super) fn reserve_row(chain: &psibase::Chain, account: AccountNumber, sub: &str) -> Option<crate::tables::tables::Credit> {
+pub(super) fn reserve_row(
+    chain: &psibase::Chain,
+    account: AccountNumber,
+    sub: &str,
+) -> Option<crate::tables::tables::Credit> {
     use psibase::Table;
     chain
         .open::<_, crate::tables::tables::CreditTable>()
@@ -314,34 +354,52 @@ pub(super) fn reserve_row(chain: &psibase::Chain, account: AccountNumber, sub: &
 
 /// What an account's row is billed as (`psibase::storage_cost` of its
 /// key and value): what writing it for the first time adds.
-pub(super) fn account_row_bytes(chain: &psibase::Chain, row: &crate::tables::tables::DiskAccountRow) -> i64 {
+pub(super) fn account_row_bytes(
+    chain: &psibase::Chain,
+    row: &crate::tables::tables::DiskAccountRow,
+) -> i64 {
     use crate::tables::tables::DiskAccountTable;
     use psibase::{Table, TableRecord};
     let table = chain.open::<_, DiskAccountTable>();
     let prefix = psio::to_key(&(DiskAccountTable::SERVICE, DiskAccountTable::TABLE_INDEX));
     let key = table.serialize_key(0, &row.get_primary_key());
-    psibase::storage_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(row).len() as u64) as i64
+    psibase::storage_cost(
+        (prefix.len() + key.data.len()) as u64,
+        psio::to_pssz(row).len() as u64,
+    ) as i64
 }
 
 /// What a row of a table is billed as, whether or not it is there: the
 /// table's prefix, the primary index and the row's key, and its value.
-pub(super) fn table_row_bytes<R: psibase::TableRecord, T: psibase::Table<R>>(chain: &psibase::Chain, row: &R) -> i64 {
+pub(super) fn table_row_bytes<R: psibase::TableRecord, T: psibase::Table<R>>(
+    chain: &psibase::Chain,
+    row: &R,
+) -> i64 {
     let table = chain.open::<_, T>();
     let prefix = psio::to_key(&(T::SERVICE, T::TABLE_INDEX));
     let key = table.serialize_key(0, &row.get_primary_key());
-    psibase::storage_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(row).len() as u64) as i64
+    psibase::storage_cost(
+        (prefix.len() + key.data.len()) as u64,
+        psio::to_pssz(row).len() as u64,
+    ) as i64
 }
 
 /// Every row there is under a prefix of the objective database of
 /// services (a service's account; with a table's number, that table): its
 /// key and the size of its value.
 pub(super) fn rows_under(chain: &psibase::Chain, prefix: &[u8]) -> Vec<(Vec<u8>, usize)> {
-    chain.database_rows(psibase::DbId::Service).into_iter().filter(|(key, _)| key.starts_with(prefix)).collect()
+    chain
+        .database_rows(psibase::DbId::Service)
+        .into_iter()
+        .filter(|(key, _)| key.starts_with(prefix))
+        .collect()
 }
 
 /// What rows are billed as, in all.
 pub(super) fn rows_bytes(rows: &[(Vec<u8>, usize)]) -> i64 {
-    rows.iter().map(|(key, value)| psibase::storage_cost(key.len() as u64, *value as u64) as i64).sum()
+    rows.iter()
+        .map(|(key, value)| psibase::storage_cost(key.len() as u64, *value as u64) as i64)
+        .sum()
 }
 
 /// `transact`'s rows of applied transactions (its table 3, the primary
@@ -352,7 +410,11 @@ pub(super) fn transaction_record_rows(chain: &psibase::Chain) -> Vec<(Vec<u8>, u
     prefix.push(0);
     let rows = rows_under(chain, &prefix);
     for (key, value) in &rows {
-        assert_eq!((key.len(), *value), (23, 12), "a row of an applied transaction");
+        assert_eq!(
+            (key.len(), *value),
+            (23, 12),
+            "a row of an applied transaction"
+        );
     }
     rows
 }
@@ -371,8 +433,18 @@ pub(super) fn credit_of(chain: &psibase::Chain, account: AccountNumber, sub: Opt
 pub(super) fn block_cpu_cost(chain: &psibase::Chain) -> u64 {
     use crate::tables::tables::{NetworkSpecsTable, RateLimitPricingTable};
     use psibase::Table;
-    let cpu_ns = chain.open::<_, NetworkSpecsTable>().get_index_pk().get(&()).expect("network specs").cpu_ns;
-    let unit = chain.open::<_, RateLimitPricingTable>().get_index_pk().get(&0u8).expect("cpu pricing").billable_unit;
+    let cpu_ns = chain
+        .open::<_, NetworkSpecsTable>()
+        .get_index_pk()
+        .get(&())
+        .expect("network specs")
+        .cpu_ns;
+    let unit = chain
+        .open::<_, RateLimitPricingTable>()
+        .get_index_pk()
+        .get(&0u8)
+        .expect("cpu pricing")
+        .billable_unit;
     let whole = cpu_ns / unit * unit;
     let trace = chain.run_action(
         psibase::RunMode::RPC,
@@ -380,7 +452,9 @@ pub(super) fn block_cpu_cost(chain: &psibase::Chain) -> u64 {
         Wrapper::pack_from(PRODUCER_ACCOUNT).get_cpu_cost(whole),
     );
     assert!(trace.error.is_none(), "{:?}", trace.error_text());
-    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval).unwrap().value
+    psio::from_pssz::<Quantity>(&trace.action_traces[0].raw_retval)
+        .unwrap()
+        .value
 }
 
 /// Every call the billing service made into the token service in one
@@ -411,7 +485,10 @@ pub(super) fn token_calls(trace: &psibase::TransactionTrace) -> Vec<String> {
 /// Finishes the block being built: an event is read back once its block is
 /// the head.
 pub(super) struct BillingEvents {
-    pub ui: Vec<(Vec<AccountNumber>, psibase::services::virtual_server::Billed)>,
+    pub ui: Vec<(
+        Vec<AccountNumber>,
+        psibase::services::virtual_server::Billed,
+    )>,
     pub history: usize,
     /// The UI events of the blocks' starts, to everybody.
     pub summaries: Vec<psibase::services::virtual_server::Summary>,
@@ -421,8 +498,13 @@ pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
     use psibase::services::virtual_server::{Billed, Summary, UI_EVENT_BILLED, UI_EVENT_SUMMARY};
     chain.finish_block();
     let u16_at = |bytes: &[u8], at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize;
-    let u64_at = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-    let mut events = BillingEvents { ui: Vec::new(), history: 0, summaries: Vec::new() };
+    let u64_at =
+        |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    let mut events = BillingEvents {
+        ui: Vec::new(),
+        history: 0,
+        summaries: Vec::new(),
+    };
     for emitted in chain.take_events() {
         if emitted.service != Wrapper::SERVICE {
             continue;
@@ -435,7 +517,9 @@ pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
         let event_bit = u64_at(event, body + 10) & ((1u64 << 56) - 1);
         if emitted.kind == 0 && event_bit == UI_EVENT_SUMMARY {
             assert_eq!(event[6], 1, "the summary of a block is for everybody");
-            events.summaries.push(Summary::unpack(data).expect("a summary"));
+            events
+                .summaries
+                .push(Summary::unpack(data).expect("a summary"));
         } else if emitted.kind == 0 {
             assert_eq!(event_bit, UI_EVENT_BILLED);
             assert_eq!(event[6], 0, "a billing event is never public");
@@ -443,7 +527,9 @@ pub(super) fn billing_events(chain: &psibase::Chain) -> BillingEvents {
                 .chunks(8)
                 .map(|account| AccountNumber::new(u64::from_le_bytes(account.try_into().unwrap())))
                 .collect();
-            events.ui.push((readers, Billed::unpack(data).expect("a billing event")));
+            events
+                .ui
+                .push((readers, Billed::unpack(data).expect("a billing event")));
         } else if u64_at(data, 0) == psibase::MethodNumber::from("billed").value {
             events.history += 1;
         }
@@ -476,8 +562,8 @@ pub(super) fn refused_at(trace: &psibase::TransactionTrace) -> String {
 pub(super) fn called_in(trace: &psibase::TransactionTrace, within: &str, method: &str) -> usize {
     fn walk(atrace: &psibase::ActionTrace, inside: bool, within: &str, method: &str) -> usize {
         let action = &atrace.action;
-        let inside = inside
-            || (action.service == Wrapper::SERVICE && action.method.to_string() == within);
+        let inside =
+            inside || (action.service == Wrapper::SERVICE && action.method.to_string() == within);
         let own = (inside
             && action.sender == Wrapper::SERVICE
             && action.service == Tokens::SERVICE
@@ -491,7 +577,11 @@ pub(super) fn called_in(trace: &psibase::TransactionTrace, within: &str, method:
             })
             .sum::<usize>()
     }
-    trace.action_traces.iter().map(|atrace| walk(atrace, false, within, method)).sum()
+    trace
+        .action_traces
+        .iter()
+        .map(|atrace| walk(atrace, false, within, method))
+        .sum()
 }
 
 /// `sender` stores `bytes` billed bytes of new objective state in one
@@ -549,12 +639,21 @@ pub(super) fn unstore(
 ) -> psibase::TransactionTrace {
     push_actions(
         chain,
-        (first..first + count).map(|id| t_storage::Wrapper::pack_from(sender).remove(id, 20)).collect(),
+        (first..first + count)
+            .map(|id| t_storage::Wrapper::pack_from(sender).remove(id, 20))
+            .collect(),
     )
 }
 
-pub(super) fn push_actions(chain: &psibase::Chain, actions: Vec<psibase::Action>) -> psibase::TransactionTrace {
-    let mut trx = psibase::Transaction { tapos: Default::default(), actions, claims: vec![] };
+pub(super) fn push_actions(
+    chain: &psibase::Chain,
+    actions: Vec<psibase::Action>,
+) -> psibase::TransactionTrace {
+    let mut trx = psibase::Transaction {
+        tapos: Default::default(),
+        actions,
+        claims: vec![],
+    };
     chain.fill_tapos(&mut trx, 2);
     chain.push(&psibase::SignedTransaction {
         transaction: psio::pssz::Nested::new(&trx).unwrap(),

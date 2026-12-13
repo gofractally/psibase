@@ -31,7 +31,18 @@ pub mod ui {
 
     use psibase::AccountNumber;
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Stepped {
         pub ticket: String,
         pub token: u32,
@@ -50,7 +61,18 @@ pub mod ui {
         pub data: Vec<u8>,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AgentSet {
         pub agent: AccountNumber,
         pub registered: bool,
@@ -66,7 +88,18 @@ pub mod tables {
     /// is the token service's row), no memo, no history. Removed by the
     /// action that closes it.
     #[table(name = "TicketTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TicketRow {
         pub id_hi: u64,
         pub id_lo: u64,
@@ -92,7 +125,16 @@ pub mod tables {
 
     /// A registered agent. Read by `open`.
     #[table(name = "AgentTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AgentRow {
         #[primary_key]
         pub account: AccountNumber,
@@ -101,7 +143,16 @@ pub mod tables {
     /// DISPLAY, NOT OBJECTIVE STATE: what an agent says of itself. No
     /// action reads it.
     #[table(name = "AgentInfoTable", index = 2, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AgentInfoRow {
         #[primary_key]
         pub account: AccountNumber,
@@ -112,7 +163,16 @@ pub mod tables {
     /// account, whatever its part in them. Written at `open`, removed at
     /// closing, read by queries only.
     #[table(name = "ByPartyTable", index = 3, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ByPartyRow {
         pub account: AccountNumber,
         pub id_hi: u64,
@@ -173,8 +233,26 @@ pub mod service {
     /// seconds until the seller may claim what is held, and the time the
     /// seller has to collect what is released to it; 0 for 14 days.
     #[action]
-    fn open(seed: u32, agent: AccountNumber, seller: AccountNumber, token_id: u32, amount: Quantity, term: u32, memo: Memo, data: Vec<u8>) -> String {
-        let action = Action::Open { seed, agent: agent.value, seller: seller.value, token: token_id, amount: amount.value, term, memo: memo.to_string(), data };
+    fn open(
+        seed: u32,
+        agent: AccountNumber,
+        seller: AccountNumber,
+        token_id: u32,
+        amount: Quantity,
+        term: u32,
+        memo: Memo,
+        data: Vec<u8>,
+    ) -> String {
+        let action = Action::Open {
+            seed,
+            agent: agent.value,
+            seller: seller.value,
+            token: token_id,
+            amount: amount.value,
+            term,
+            memo: memo.to_string(),
+            data,
+        };
         match execute(&mut OnChain, get_sender().value, &action) {
             Ok(Some(id)) => crate::id_text(id),
             Ok(None) => abort_message("no such ticket"),
@@ -186,55 +264,99 @@ pub mod service {
     /// `{escrow, seller, 17, ticket}`, which the seller collects); 0 for all.
     #[action]
     fn release(ticket: String, amount: Quantity, memo: Memo, data: Vec<u8>) {
-        run(Action::Release { ticket: id(&ticket), amount: amount.value, memo: memo.to_string(), data });
+        run(Action::Release {
+            ticket: id(&ticket),
+            amount: amount.value,
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The seller pays the buyer back `amount`; 0 for all.
     #[action]
     fn refund(ticket: String, amount: Quantity, memo: Memo, data: Vec<u8>) {
-        run(Action::Refund { ticket: id(&ticket), amount: amount.value, memo: memo.to_string(), data });
+        run(Action::Refund {
+            ticket: id(&ticket),
+            amount: amount.value,
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The buyer (before the expiry) or the seller asks the agent in.
     #[action]
     fn dispute(ticket: String, memo: Memo, data: Vec<u8>) {
-        run(Action::Dispute { ticket: id(&ticket), memo: memo.to_string(), data });
+        run(Action::Dispute {
+            ticket: id(&ticket),
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The agent divides all that is held of a disputed ticket.
     #[action]
     fn resolve(ticket: String, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
-        run(Action::Resolve { ticket: id(&ticket), to_seller: to_seller.value, to_buyer: to_buyer.value, memo: memo.to_string(), data });
+        run(Action::Resolve {
+            ticket: id(&ticket),
+            to_seller: to_seller.value,
+            to_buyer: to_buyer.value,
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The buyer or the seller proposes a division of what is held.
     #[action]
     fn propose(ticket: String, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
-        run(Action::Propose { ticket: id(&ticket), to_seller: to_seller.value, to_buyer: to_buyer.value, memo: memo.to_string(), data });
+        run(Action::Propose {
+            ticket: id(&ticket),
+            to_seller: to_seller.value,
+            to_buyer: to_buyer.value,
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The proposer takes its proposal back.
     #[action]
     fn withdraw(ticket: String, memo: Memo, data: Vec<u8>) {
-        run(Action::Withdraw { ticket: id(&ticket), memo: memo.to_string(), data });
+        run(Action::Withdraw {
+            ticket: id(&ticket),
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The other party accepts the proposal, naming its parts.
     #[action]
     fn accept(ticket: String, to_seller: Quantity, to_buyer: Quantity, memo: Memo, data: Vec<u8>) {
-        run(Action::Accept { ticket: id(&ticket), to_seller: to_seller.value, to_buyer: to_buyer.value, memo: memo.to_string(), data });
+        run(Action::Accept {
+            ticket: id(&ticket),
+            to_seller: to_seller.value,
+            to_buyer: to_buyer.value,
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The seller takes what is held, after the expiry, unless disputed.
     #[action]
     fn claim(ticket: String, memo: Memo, data: Vec<u8>) {
-        run(Action::Claim { ticket: id(&ticket), memo: memo.to_string(), data });
+        run(Action::Claim {
+            ticket: id(&ticket),
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// Closes a ticket whose token is cancelled or gone. A party or the agent.
     #[action]
     fn abandon(ticket: String, memo: Memo, data: Vec<u8>) {
-        run(Action::Abandon { ticket: id(&ticket), memo: memo.to_string(), data });
+        run(Action::Abandon {
+            ticket: id(&ticket),
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// The buyer takes back what was released to the seller and the
@@ -242,14 +364,20 @@ pub mod service {
     /// release. The only way the escrow ever takes from a released row.
     #[action]
     fn reclaim(ticket: String, memo: Memo, data: Vec<u8>) {
-        run(Action::Reclaim { ticket: id(&ticket), memo: memo.to_string(), data });
+        run(Action::Reclaim {
+            ticket: id(&ticket),
+            memo: memo.to_string(),
+            data,
+        });
     }
 
     /// Removes a ticket of which nothing is held and nothing released to
     /// the seller is uncollected. Anyone.
     #[action]
     fn finish(ticket: String) {
-        run(Action::Finish { ticket: id(&ticket) });
+        run(Action::Finish {
+            ticket: id(&ticket),
+        });
     }
 
     /// THE HISTORY EVENT OF A STEP THAT MOVED NOTHING (a dispute, a

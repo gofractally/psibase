@@ -16,8 +16,9 @@ mod common;
 use common::{open, Harness};
 use psibase::{
     AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, CftConsensus, Checksum256, Claim,
-    Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer, ProducerChangeFinality,
-    ProducerChangeRecord, SignedBlock, StateChecksum, StateSignature, StatusRow,
+    Consensus, ConsensusData, DbId, JointConsensus, PendingConsensus, Producer,
+    ProducerChangeFinality, ProducerChangeRecord, SignedBlock, StateChecksum, StateSignature,
+    StatusRow,
 };
 use psinode_native::db::Database;
 use psinode_native::fork_db::{
@@ -84,11 +85,20 @@ fn confirm(num: u32, commits: &[&str], next_commits: Option<&[&str]>) -> Vec<u8>
 fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
     Box::new(move |prev, block| {
         let shared = &system_context.shared_database;
-        let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
-        let session = db.start_write(shared.create_writer()).map_err(psinode_native::Error::from)?;
+        let db = Database::new(
+            shared.clone(),
+            prev.revision
+                .clone()
+                .expect("the block before was executed"),
+        );
+        let session = db
+            .start_write(shared.create_writer())
+            .map_err(psinode_native::Error::from)?;
         let num = block.block.header.blockNum;
-        db.put_block(&block.block).map_err(psinode_native::Error::from)?;
-        db.kv_put(DbId::BlockProof, &num, &block.signature).map_err(psinode_native::Error::from)?;
+        db.put_block(&block.block)
+            .map_err(psinode_native::Error::from)?;
+        db.kv_put(DbId::BlockProof, &num, &block.signature)
+            .map_err(psinode_native::Error::from)?;
         // The status row, as far as the fork database reads it: the head,
         // the chain id, and the consensus the headers imply.
         let before: Option<StatusRow> = db
@@ -116,7 +126,9 @@ fn executor(system_context: Rc<SystemContext>) -> TestExecutor {
         status.head = Some(info);
         db.kv_put(StatusRow::DB, &psibase::status_key(), &status)
             .map_err(psinode_native::Error::from)?;
-        let revision = db.get_modified_revision().map_err(psinode_native::Error::from)?;
+        let revision = db
+            .get_modified_revision()
+            .map_err(psinode_native::Error::from)?;
         drop(session);
         Ok(revision)
     })
@@ -278,7 +290,11 @@ impl Script {
 
     fn no_errors(&self) {
         let chain = &self.harness.node.chain;
-        assert_eq!(chain.light_record_errors, 0, "{:?}", chain.last_light_record_error);
+        assert_eq!(
+            chain.light_record_errors, 0,
+            "{:?}",
+            chain.last_light_record_error
+        );
     }
 }
 
@@ -308,7 +324,10 @@ fn the_fork_database_reads_a_block_confirm_as_the_consensus_writes_it() {
         assert_eq!(ours.blockNum, theirs.blockNum);
         assert_eq!(ours.commits.len(), theirs.commits.len());
         assert_eq!(psio::to_pssz(&ours), bytes);
-        assert_eq!(psinode_native::fork_db::confirm_block_num(&bytes), Some(theirs.blockNum));
+        assert_eq!(
+            psinode_native::fork_db::confirm_block_num(&bytes),
+            Some(theirs.blockNum)
+        );
     }
     assert_eq!(psinode_native::fork_db::confirm_block_num(&[1, 2, 3]), None);
 }
@@ -355,7 +374,11 @@ fn the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id()
 
     let (mut held, mut with_delta, mut with_code) = (0, 0, 0);
     for s in [&cft, &bft] {
-        let mut stored: Vec<Vec<u8>> = s.rows(DbId::FirstBlock).into_iter().map(|(_, row)| row).collect();
+        let mut stored: Vec<Vec<u8>> = s
+            .rows(DbId::FirstBlock)
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect();
         assert_eq!(stored.len(), 1);
         for start in s.keys(DbId::ProducerChange) {
             let record = s.change(start);
@@ -368,7 +391,11 @@ fn the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id()
             let id = psibase::block_id(header);
             // Exactly `hashed`: of the header as the block has it ...
             let packed = psio::to_pssz(header);
-            assert_eq!(&psibase::header_without_auth_code(&packed).unwrap()[..], &bytes[..], "block {num}");
+            assert_eq!(
+                &psibase::header_without_auth_code(&packed).unwrap()[..],
+                &bytes[..],
+                "block {num}"
+            );
             // ... and the function leaves the stored bytes as they are.
             assert!(matches!(
                 psibase::header_without_auth_code(&bytes).unwrap(),
@@ -378,8 +405,16 @@ fn the_headers_the_records_hold_are_the_bytes_hashed_and_hash_to_the_blocks_id()
             let mut read = psibase::sha256(&bytes);
             read[..4].copy_from_slice(&num.to_be_bytes());
             assert_eq!(read, id, "block {num}");
-            assert_eq!(psibase::packed_header_block_id(&bytes).unwrap(), id, "block {num}");
-            assert_eq!(read_light_header(&bytes).unwrap().blockId, id, "block {num}");
+            assert_eq!(
+                psibase::packed_header_block_id(&bytes).unwrap(),
+                id,
+                "block {num}"
+            );
+            assert_eq!(
+                read_light_header(&bytes).unwrap().blockId,
+                id,
+                "block {num}"
+            );
             held += 1;
             with_delta += usize::from(header.previousDelta.is_some());
             with_code += usize::from(header.authCode.is_some());
@@ -404,14 +439,20 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
     // Block 2 is the head and not irreversible: nothing is written.
     assert_eq!(s.chain().commit_index(), 1);
     for db in [DbId::FirstBlock, DbId::ProducerChange, DbId::BlockConfirm] {
-        assert!(s.rows(db).is_empty(), "{db:?} has rows before block 2 is irreversible");
+        assert!(
+            s.rows(db).is_empty(),
+            "{db:?} has rows before block 2 is irreversible"
+        );
     }
     s.block(commit(2));
     assert_eq!(s.chain().commit_index(), 2);
     let first = s.rows(DbId::FirstBlock);
     assert_eq!(first, [(2, light_header_bytes(&genesis.block.header))]);
     // Its id is the chain id.
-    assert_eq!(read_light_header(&first[0].1).unwrap().blockId, s.chain().chain_id().unwrap());
+    assert_eq!(
+        read_light_header(&first[0].1).unwrap().blockId,
+        s.chain().chain_id().unwrap()
+    );
     // The first change: out of the set with no producers, in one block.
     let record = s.change(2);
     assert_eq!((record.start, record.commit, record.end), (2, 2, 2));
@@ -449,8 +490,17 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
     assert_eq!(record.commitHeader, record.startHeader);
     assert_eq!(record.endHeader, light_header_bytes(s.header(6)));
     // The headers are their blocks': the ids are the chain's.
-    assert_eq!(read_light_header(&record.endHeader).unwrap().blockId, psibase::block_id(s.header(6)));
-    assert_eq!(read_light_header(&record.startHeader).unwrap().header.newConsensus, s.header(4).newConsensus);
+    assert_eq!(
+        read_light_header(&record.endHeader).unwrap().blockId,
+        psibase::block_id(s.header(6))
+    );
+    assert_eq!(
+        read_light_header(&record.startHeader)
+            .unwrap()
+            .header
+            .newConsensus,
+        s.header(4).newConsensus
+    );
     // The block after the end is under the new set alone.
     assert_ne!(s.header(7).consensusState, s.header(6).consensusState);
     // No confirms on a CFT chain.
@@ -461,16 +511,27 @@ fn a_change_out_of_a_cft_set_is_recorded_when_its_end_is_irreversible() {
     // written at once; one that is of another block, or for a block that
     // is not this chain's, is not.
     let id4 = psibase::block_id(s.header(4));
-    s.chain().set_block_data(&id4, confirm(5, &["a"], None)).unwrap();
+    s.chain()
+        .set_block_data(&id4, confirm(5, &["a"], None))
+        .unwrap();
     assert!(s.rows(DbId::BlockConfirm).is_empty());
     let mut other = id4;
     other[31] ^= 1;
-    s.chain().set_block_data(&other, confirm(4, &["a"], None)).unwrap();
+    s.chain()
+        .set_block_data(&other, confirm(4, &["a"], None))
+        .unwrap();
     assert!(s.rows(DbId::BlockConfirm).is_empty());
     let of_the_head = psibase::block_id(s.header(8));
-    s.chain().set_block_data(&of_the_head, confirm(8, &["a"], None)).unwrap();
-    assert!(s.rows(DbId::BlockConfirm).is_empty(), "the head is not irreversible");
-    s.chain().set_block_data(&id4, confirm(4, &["a"], None)).unwrap();
+    s.chain()
+        .set_block_data(&of_the_head, confirm(8, &["a"], None))
+        .unwrap();
+    assert!(
+        s.rows(DbId::BlockConfirm).is_empty(),
+        "the head is not irreversible"
+    );
+    s.chain()
+        .set_block_data(&id4, confirm(4, &["a"], None))
+        .unwrap();
     assert_eq!(s.rows(DbId::BlockConfirm), [(4, confirm(4, &["a"], None))]);
     s.no_errors();
 }
@@ -507,7 +568,13 @@ fn bft_chain(retention: Option<Duration>, last: u32) -> Script {
         ..commit(5)
     });
     assert_eq!(s.chain().commit_index(), 6);
-    assert!(s.harness.node.chain.light_record(DbId::ProducerChange, 5).unwrap().is_none());
+    assert!(s
+        .harness
+        .node
+        .chain
+        .light_record(DbId::ProducerChange, 5)
+        .unwrap()
+        .is_none());
     // Block 7 is still under both sets.
     s.block(Next {
         aux: Some(confirm(7, &old, Some(&new))),
@@ -535,12 +602,18 @@ fn a_change_out_of_a_bft_set_is_recorded_with_the_confirm_its_end_carried() {
     assert_eq!(s.keys(DbId::FirstBlock), [2]);
     assert_eq!(s.keys(DbId::ProducerChange), [2, 5]);
     let first = s.change(2);
-    assert_eq!((first.start, first.commit, first.end, first.proofKind), (2, 2, 2, ProducerChangeRecord::END_SIGNATURE));
+    assert_eq!(
+        (first.start, first.commit, first.end, first.proofKind),
+        (2, 2, 2, ProducerChangeRecord::END_SIGNATURE)
+    );
 
     let record = s.change(5);
     assert_eq!((record.start, record.commit, record.end), (5, 6, 7));
     assert_eq!(record.proofKind, ProducerChangeRecord::BLOCK_CONFIRM);
-    assert_eq!(record.proof, confirm(6, &["a", "b", "c"], Some(&["a", "b", "e"])));
+    assert_eq!(
+        record.proof,
+        confirm(6, &["a", "b", "c"], Some(&["a", "b", "e"]))
+    );
     assert_eq!(record.startHeader, light_header_bytes(s.header(5)));
     assert_eq!(record.commitHeader, light_header_bytes(s.header(6)));
     assert_eq!(record.endHeader, light_header_bytes(s.header(7)));
@@ -550,16 +623,26 @@ fn a_change_out_of_a_bft_set_is_recorded_with_the_confirm_its_end_carried() {
     // (None of 2: its outgoing set has no producers. None of 5: no block
     // carried one.)
     let confirms = s.rows(DbId::BlockConfirm);
-    assert_eq!(confirms.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [3, 4, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(
+        confirms.iter().map(|(num, _)| *num).collect::<Vec<_>>(),
+        [3, 4, 6, 7, 8, 9, 10, 11]
+    );
     for (num, bytes) in &confirms {
         let decoded: BlockConfirm = psio::from_pssz(bytes).unwrap();
         assert_eq!(decoded.blockNum, *num);
         // A block of the joint period is confirmed by both sets.
-        assert_eq!(decoded.nextCommits.is_some(), (5..=7).contains(num), "block {num}");
+        assert_eq!(
+            decoded.nextCommits.is_some(),
+            (5..=7).contains(num),
+            "block {num}"
+        );
     }
     assert_eq!(confirms[2].1, record.proof);
     // The default: 30 days.
-    assert_eq!(psinode_native::fork_db::DEFAULT_CONFIRM_RETENTION_SECS, 2_592_000);
+    assert_eq!(
+        psinode_native::fork_db::DEFAULT_CONFIRM_RETENTION_SECS,
+        2_592_000
+    );
 }
 
 /// Confirms past the retention go, by block time; the confirm a producer
@@ -570,7 +653,10 @@ fn old_confirms_are_pruned_and_the_confirm_of_a_producer_change_is_kept() {
     // block; five seconds are kept.
     let s = bft_chain(Some(Duration::from_secs(5)), 25);
     // (3 and 7: what the `finality` parts of the two changes rest on.)
-    assert_eq!(s.keys(DbId::BlockConfirm), [3, 6, 7, 19, 20, 21, 22, 23, 24]);
+    assert_eq!(
+        s.keys(DbId::BlockConfirm),
+        [3, 6, 7, 19, 20, 21, 22, 23, 24]
+    );
     // (4, and 8 to 18)
     assert_eq!(s.harness.node.chain.confirms_pruned, 1 + 11);
     assert_eq!(s.change(2).finality.unwrap().blockNum, 3);
@@ -599,7 +685,13 @@ fn headers_for_a_new_node(source: &Script) -> Vec<SignedBlock> {
 fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
     nums.iter()
         .map(|num| {
-            let stored = source.harness.node.chain.get_block_by_num(*num).unwrap().unwrap();
+            let stored = source
+                .harness
+                .node
+                .chain
+                .get_block_by_num(*num)
+                .unwrap()
+                .unwrap();
             SignedBlock {
                 block: Block::header_only(stored.block.block.header.clone()),
                 signature: stored.block.signature.clone(),
@@ -611,7 +703,11 @@ fn headers_of(source: &Script, nums: &[u32]) -> Vec<SignedBlock> {
 
 /// A new node is given `headers` and then a snapshot whose state is of
 /// block `head` of `source`'s chain. Returns the node, and how it ended.
-fn join(source: &Script, headers: &[SignedBlock], head: u32) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
+fn join(
+    source: &Script,
+    headers: &[SignedBlock],
+    head: u32,
+) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
     let (dir, chain, result) = join_with(source, headers, head, &[], None);
     (dir, chain, result.map(|_| ()))
 }
@@ -638,9 +734,12 @@ fn join_with(
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
-                .push_light_header(&mut validator, header, &psio::to_pssz(header), &mut |c, s, i, b| {
-                    psinode::snapshot::light_verify(c, s, i, b)
-                })
+                .push_light_header(
+                    &mut validator,
+                    header,
+                    &psio::to_pssz(header),
+                    &mut |c, s, i, b| psinode::snapshot::light_verify(c, s, i, b),
+                )
                 .map_err(|e| e.to_string())?;
         }
         // The state: a status row whose head is the snapshot's block.
@@ -659,7 +758,13 @@ fn join_with(
         let key = psio::to_key(&psibase::status_key());
         let value = psio::to_pssz(&status);
         chain
-            .add_to_snapshot(&mut loader, DbId::Service as u32, Vec::new(), Vec::new(), std::iter::empty())
+            .add_to_snapshot(
+                &mut loader,
+                DbId::Service as u32,
+                Vec::new(),
+                Vec::new(),
+                std::iter::empty(),
+            )
             .map_err(|e| e.to_string())?;
         chain
             .add_to_snapshot(
@@ -677,7 +782,8 @@ fn join_with(
                     *db,
                     low.clone(),
                     high.clone(),
-                    rows.iter().map(|(key, value)| (key.as_slice(), value.as_slice())),
+                    rows.iter()
+                        .map(|(key, value)| (key.as_slice(), value.as_slice())),
                 )
                 .map_err(|e| e.to_string())?;
         }
@@ -689,7 +795,10 @@ fn join_with(
             // takes the signed checksum's word for it.)
             None => build_state_checksum(&system_context, &loader.revision)
                 .map_err(|e| e.to_string())?
-                .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 })),
+                .with_head_delta(Some(psibase::StateDeltaRef {
+                    id: [0xd1; 32].into(),
+                    size: 1,
+                })),
         };
         let signatures: Vec<StateSignature> = ["a", "e"]
             .iter()
@@ -699,7 +808,9 @@ fn join_with(
                 rawData: Vec::new(),
             })
             .collect();
-        let applied = chain.apply_snapshot(loader, &hash, &signatures).map_err(|e| e.to_string())?;
+        let applied = chain
+            .apply_snapshot(loader, &hash, &signatures)
+            .map_err(|e| e.to_string())?;
         assert_eq!(applied, Some(info.blockId));
         Ok(hash)
     })();
@@ -734,14 +845,20 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     // The first block: the source's, and the chain id's.
     let first = chain.light_records(DbId::FirstBlock).unwrap();
     assert_eq!(first, source.rows(DbId::FirstBlock));
-    assert_eq!(read_light_header(&first[0].1).unwrap().blockId, chain.chain_id().unwrap());
+    assert_eq!(
+        read_light_header(&first[0].1).unwrap().blockId,
+        chain.chain_id().unwrap()
+    );
 
     // The producer changes. The first is the source's record byte for
     // byte. The second proves the same change by the confirm the sender
     // held for the end block: of block 7 itself, where the source, which
     // was sent block 7, recorded the confirm block 7 carried, of block 6.
     let changes = chain.light_records(DbId::ProducerChange).unwrap();
-    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 5]);
+    assert_eq!(
+        changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(),
+        [2, 5]
+    );
     // (Without the `finality` part: the headers that come with a snapshot
     // end at the change.)
     let without_finality = |rows: Vec<(u32, Vec<u8>)>| -> Vec<(u32, Vec<u8>)> {
@@ -765,9 +882,15 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     assert_eq!(record.endHeader, theirs.endHeader);
     assert_eq!(record.commitHeader, record.endHeader);
     assert_eq!(record.proofKind, ProducerChangeRecord::BLOCK_CONFIRM);
-    assert_eq!(record.proof, confirm(7, &["a", "b", "c"], Some(&["a", "b", "e"])));
+    assert_eq!(
+        record.proof,
+        confirm(7, &["a", "b", "c"], Some(&["a", "b", "e"]))
+    );
     // The confirm the record rests on is in blockConfirm.
-    assert_eq!(chain.light_records(DbId::BlockConfirm).unwrap(), [(7, record.proof.clone())]);
+    assert_eq!(
+        chain.light_records(DbId::BlockConfirm).unwrap(),
+        [(7, record.proof.clone())]
+    );
 
     // With the end block as the source was sent it (the confirm of block
     // 6), the record is the source's, byte for byte.
@@ -775,21 +898,36 @@ fn a_node_that_joins_from_a_snapshot_has_the_first_block_and_the_producer_change
     as_sent[3].auxConsensusData = source.blocks[7 - 2].auxConsensusData.clone();
     let (_dir, chain, result) = join(&source, &as_sent, 10);
     result.unwrap();
-    assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source_changes);
-    assert_eq!(chain.light_records(DbId::BlockConfirm).unwrap(), [(6, theirs.proof.clone())]);
+    assert_eq!(
+        chain.light_records(DbId::ProducerChange).unwrap(),
+        source_changes
+    );
+    assert_eq!(
+        chain.light_records(DbId::BlockConfirm).unwrap(),
+        [(6, theirs.proof.clone())]
+    );
 
     // After a restart the records are there.
     drop(chain);
     let (system_context, _shared) = open(_dir.path(), OpenMode::ReadWrite);
     let chain = ForkDb::new(system_context).unwrap();
-    assert_eq!(chain.light_records(DbId::ProducerChange).unwrap(), source_changes);
-    assert_eq!(chain.light_records(DbId::FirstBlock).unwrap(), source.rows(DbId::FirstBlock));
+    assert_eq!(
+        chain.light_records(DbId::ProducerChange).unwrap(),
+        source_changes
+    );
+    assert_eq!(
+        chain.light_records(DbId::FirstBlock).unwrap(),
+        source.rows(DbId::FirstBlock)
+    );
 }
 
 /// The rows of one database of the node's head state.
 fn head_rows(chain: &ForkDb, db: DbId) -> Vec<(Vec<u8>, Vec<u8>)> {
     let state = chain.get_head_state();
-    let database = Database::new(chain.system_context().shared_database.clone(), state.revision.clone().unwrap());
+    let database = Database::new(
+        chain.system_context().shared_database.clone(),
+        state.revision.clone().unwrap(),
+    );
     let _session = database.start_read().unwrap();
     let mut rows = Vec::new();
     let mut from = Vec::new();
@@ -853,10 +991,16 @@ fn a_snapshot_through_the_loader_brings_the_events_databases() {
     let (dir, chain, signed) = join_with(&source, &headers, 10, &parts, None);
     let signed = signed.unwrap();
     assert_eq!(chain.get_head().blockNum, 10);
-    let roots = signed.eventsRoots.clone().expect("the roots of the events databases");
+    let roots = signed
+        .eventsRoots
+        .clone()
+        .expect("the roots of the events databases");
     assert_ne!(roots.events1, roots.events2);
     assert_ne!(roots.events3, roots.events2);
-    assert_eq!((signed.serviceRoot, signed.nativeRoot), (plain.serviceRoot, plain.nativeRoot));
+    assert_eq!(
+        (signed.serviceRoot, signed.nativeRoot),
+        (plain.serviceRoot, plain.nativeRoot)
+    );
     let check = |chain: &ForkDb| {
         for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
             let mut expected = rows(db);
@@ -867,8 +1011,15 @@ fn a_snapshot_through_the_loader_brings_the_events_databases() {
         // (The roots are of the state; what names the state delta of the
         // head is what the node holds for its head, here and after a
         // restart.)
-        let head_delta = chain.head_delta_of(chain.get_head_state().block_id()).unwrap();
-        assert_eq!(build_state_checksum(chain.system_context(), &head).unwrap().with_head_delta(head_delta), signed);
+        let head_delta = chain
+            .head_delta_of(chain.get_head_state().block_id())
+            .unwrap();
+        assert_eq!(
+            build_state_checksum(chain.system_context(), &head)
+                .unwrap()
+                .with_head_delta(head_delta),
+            signed
+        );
     };
     check(&chain);
     drop(chain);
@@ -904,7 +1055,12 @@ fn a_snapshot_through_the_loader_brings_the_events_databases() {
     refused(&[], Some(&signed), "State checksum does not match");
     // Rows in a database the signed checksum has as empty
     let mut other = parts.clone();
-    other.push((DbId::Events2 as u32, Vec::new(), Vec::new(), vec![(b"x".to_vec(), b"y".to_vec())]));
+    other.push((
+        DbId::Events2 as u32,
+        Vec::new(),
+        Vec::new(),
+        vec![(b"x".to_vec(), b"y".to_vec())],
+    ));
     refused(&other, Some(&signed), "State checksum does not match");
     // Rows that were signed by nobody: the plain checksum
     refused(&parts, Some(&plain), "State checksum does not match");
@@ -920,7 +1076,12 @@ fn a_snapshot_through_the_loader_brings_the_events_databases() {
     // The history index, and a database that is not chain state
     for db in [16u32, 20, DbId::Subjective as u32, DbId::BlockLog as u32] {
         let mut wrong = parts.clone();
-        wrong.push((db, Vec::new(), Vec::new(), vec![(b"x".to_vec(), b"y".to_vec())]));
+        wrong.push((
+            db,
+            Vec::new(),
+            Vec::new(),
+            vec![(b"x".to_vec(), b"y".to_vec())],
+        ));
         refused(&wrong, None, "Wrong database in snapshot");
     }
 }
@@ -943,21 +1104,37 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     // four, then the old set's; then it names a block that was not sent.
     let mut changed = headers.clone();
     changed[3].auxConsensusData = Some(confirm(7, &["a", "b", "c"], Some(&["a", "b"])));
-    refused("no quorum of the new set", changed, "Not enough confirmations");
+    refused(
+        "no quorum of the new set",
+        changed,
+        "Not enough confirmations",
+    );
     let mut changed = headers.clone();
     changed[3].auxConsensusData = Some(confirm(7, &["a", "b"], Some(&["a", "b", "e"])));
-    refused("no quorum of the old set", changed, "Not enough confirmations");
+    refused(
+        "no quorum of the old set",
+        changed,
+        "Not enough confirmations",
+    );
     let mut changed = headers.clone();
     changed[3].auxConsensusData = Some(confirm(7, &["a", "b", "c"], None));
     refused("no commits of the new set", changed, "nextCommits required");
     let mut changed = headers.clone();
     changed[3].auxConsensusData = Some(confirm(7, &["a", "b", "x"], Some(&["a", "b", "e"])));
-    refused("a signer that is no producer", changed, "Not a valid producer");
+    refused(
+        "a signer that is no producer",
+        changed,
+        "Not a valid producer",
+    );
     let mut changed = headers.clone();
     changed[3].auxConsensusData = Some(confirm(4, &["a", "b", "c"], Some(&["a", "b", "e"])));
     // (a block before the change is also below the header's `commitNum`,
     // and the range is looked at first)
-    refused("a confirm of a block before the change", changed, "blockNum out of range");
+    refused(
+        "a confirm of a block before the change",
+        changed,
+        "blockNum out of range",
+    );
     let mut changed = headers.clone();
     changed[3].auxConsensusData = None;
     refused("no confirm", changed, "Consensus data missing");
@@ -971,7 +1148,11 @@ fn a_changed_header_or_confirm_is_refused_and_nothing_is_recorded() {
     // it), and it is not the block the chain id names.
     let mut changed = headers.clone();
     changed[0].block.header.time = psibase::BlockTime::from_ticks(1);
-    refused("another first block", changed, "not the first block of the chain");
+    refused(
+        "another first block",
+        changed,
+        "not the first block of the chain",
+    );
 
     // A snapshot that comes without the first block leaves a new node
     // without it: refused.
@@ -1018,7 +1199,13 @@ fn the_first_confirm_at_or_after_the_end_is_added_to_the_record() {
     // and block 9 carries the confirm of block 8, by the new set alone.
     let mut s = bft_chain_to_the_end(Some(Duration::from_secs(5)));
     assert_eq!(s.chain().commit_index(), 6);
-    assert!(s.harness.node.chain.light_record(DbId::ProducerChange, 5).unwrap().is_none());
+    assert!(s
+        .harness
+        .node
+        .chain
+        .light_record(DbId::ProducerChange, 5)
+        .unwrap()
+        .is_none());
     s.block(commit(6));
     assert_eq!(s.chain().commit_index(), 6);
     s.block(Next {
@@ -1044,10 +1231,12 @@ fn the_first_confirm_at_or_after_the_end_is_added_to_the_record() {
             ..commit(num - 1)
         });
     }
-    assert_eq!(s.keys(DbId::BlockConfirm), [3, 6, 8, 19, 20, 21, 22, 23, 24]);
+    assert_eq!(
+        s.keys(DbId::BlockConfirm),
+        [3, 6, 8, 19, 20, 21, 22, 23, 24]
+    );
     assert_eq!(s.change(5), record);
     s.no_errors();
-
 }
 
 /// The chain of [`bft_chain`] up to block 7, the end of the change.
@@ -1091,7 +1280,9 @@ fn a_confirm_without_a_quorum_is_not_the_finality_of_a_change() {
     // What the node holds for block 8 is not a quorum's. (The consensus
     // code stores only what it has verified; this is put there.)
     let id8 = psibase::block_id(s.header(8));
-    s.chain().set_block_data(&id8, confirm(8, &["a", "b"], None)).unwrap();
+    s.chain()
+        .set_block_data(&id8, confirm(8, &["a", "b"], None))
+        .unwrap();
     // Block 10 carries the confirm of block 9: 7, 8 and 9 are irreversible.
     s.block(Next {
         aux: Some(confirm(9, &new, None)),
@@ -1106,35 +1297,68 @@ fn a_confirm_without_a_quorum_is_not_the_finality_of_a_change() {
     assert_eq!(chain.block_data_removed, 1);
     assert_eq!(chain.get_block_data(&id8).unwrap(), None);
     assert_eq!(chain.light_record(DbId::BlockConfirm, 8).unwrap(), None);
-    assert_eq!(chain.light_record_errors, 0, "{:?}", chain.last_light_record_error);
+    assert_eq!(
+        chain.light_record_errors, 0,
+        "{:?}",
+        chain.last_light_record_error
+    );
     // The record got the next confirm that passed: of block 9.
     let record = s.change(5);
     let finality = record.finality.clone().unwrap();
     assert_eq!(finality.blockNum, 9);
-    assert_eq!(finality.headers, [light_header_bytes(s.header(8)), light_header_bytes(s.header(9))]);
+    assert_eq!(
+        finality.headers,
+        [
+            light_header_bytes(s.header(8)),
+            light_header_bytes(s.header(9))
+        ]
+    );
     assert_eq!(finality.confirm, confirm(9, &new, None));
 
     // The check of the node on a confirm, as it is run before the part
     // is written.
-    let state = chain.get_state(&psibase::block_id(s.header(9))).cloned().unwrap();
-    let verify = |bytes: Vec<u8>| psinode::snapshot::verify_block_confirm(chain, &state, &bytes).map_err(|e| e.to_string());
+    let state = chain
+        .get_state(&psibase::block_id(s.header(9)))
+        .cloned()
+        .unwrap();
+    let verify = |bytes: Vec<u8>| {
+        psinode::snapshot::verify_block_confirm(chain, &state, &bytes).map_err(|e| e.to_string())
+    };
     verify(confirm(9, &new, None)).unwrap();
-    assert!(verify(confirm(9, &["a", "b"], None)).unwrap_err().contains("Not enough confirmations"));
-    assert!(verify(confirm(9, &["a", "b", "x"], None)).unwrap_err().contains("Not a valid producer"));
-    assert!(verify(confirm(8, &new, None)).unwrap_err().contains("another block"));
-    assert!(verify(confirm(9, &new, Some(&new))).unwrap_err().contains("Unexpected nextCommits"));
+    assert!(verify(confirm(9, &["a", "b"], None))
+        .unwrap_err()
+        .contains("Not enough confirmations"));
+    assert!(verify(confirm(9, &["a", "b", "x"], None))
+        .unwrap_err()
+        .contains("Not a valid producer"));
+    assert!(verify(confirm(8, &new, None))
+        .unwrap_err()
+        .contains("another block"));
+    assert!(verify(confirm(9, &new, Some(&new)))
+        .unwrap_err()
+        .contains("Unexpected nextCommits"));
 
     // What a reader checks without knowing any producer.
     let refused = |change: &dyn Fn(&mut ProducerChangeFinality), why: &str| {
         let mut changed = record.clone();
         change(changed.finality.as_mut().unwrap());
-        let error = check_producer_change_shape(&changed).unwrap_err().to_string();
+        let error = check_producer_change_shape(&changed)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(why), "{error}");
     };
     refused(&|f| f.headers.swap(0, 1), "not a chain from its end");
-    refused(&|f| { f.headers.remove(0); }, "does not hold the headers");
+    refused(
+        &|f| {
+            f.headers.remove(0);
+        },
+        "does not hold the headers",
+    );
     refused(&|f| f.blockNum = 8, "does not hold the headers");
-    refused(&|f| f.confirm = confirm(8, &new, None), "is not of its block");
+    refused(
+        &|f| f.confirm = confirm(8, &new, None),
+        "is not of its block",
+    );
     refused(
         &|f| {
             let mut header = read_light_header(&f.headers[0]).unwrap().header;
@@ -1159,7 +1383,10 @@ fn with_wasm_config(mut consensus: Consensus, memories: u32) -> Consensus {
     consensus
 }
 
-fn verify_service(name: &str, code: &[u8]) -> (psibase::BlockHeaderAuthAccount, psibase::BlockHeaderCode) {
+fn verify_service(
+    name: &str,
+    code: &[u8],
+) -> (psibase::BlockHeaderAuthAccount, psibase::BlockHeaderCode) {
     (
         psibase::BlockHeaderAuthAccount {
             codeNum: account(name),
@@ -1210,7 +1437,11 @@ fn a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending()
         .map(|_| ())
     };
     // the same again; other producers; what it changes from
-    for second in [consensus(true, &["a", "b", "c", "e"]), consensus(true, &["a", "b", "c", "f"]), consensus(true, &["a", "b", "c", "d"])] {
+    for second in [
+        consensus(true, &["a", "b", "c", "e"]),
+        consensus(true, &["a", "b", "c", "f"]),
+        consensus(true, &["a", "b", "c", "d"]),
+    ] {
         let error = bft(second).expect_err("a second announcement");
         assert!(error.contains(CHANGE_PENDING), "{error}");
     }
@@ -1246,7 +1477,10 @@ fn a_node_that_follows_refuses_a_second_announcement_while_a_change_is_pending()
     };
     for (second, code) in [
         (with_services(&[&x, &y]), vec![y_code.clone()]),
-        (with_services(&[&x, &y]), vec![x_code.clone(), y_code.clone()]),
+        (
+            with_services(&[&x, &y]),
+            vec![x_code.clone(), y_code.clone()],
+        ),
         (with_wasm_config(with_services(&[&x]), 7), Vec::new()),
         (with_services(&[]), Vec::new()),
     ] {
@@ -1266,7 +1500,10 @@ fn a_node_that_joins_refuses_a_second_announcement_while_a_change_is_pending() {
     headers[2].block.header.newConsensus = headers[1].block.header.newConsensus.clone();
     let (_dir, chain, result) = join(&source, &headers, 9);
     let error = result.expect_err("a second announcement");
-    assert!(error.contains(psinode_native::header_validation::CHANGE_PENDING), "{error}");
+    assert!(
+        error.contains(psinode_native::header_validation::CHANGE_PENDING),
+        "{error}"
+    );
     nothing_recorded(&chain);
 }
 
@@ -1306,10 +1543,20 @@ fn a_joiner_takes_a_change_announced_after_the_end_of_another() {
     source.no_errors();
     assert_eq!(source.keys(DbId::ProducerChange), [2, 5, 10]);
     let record = source.change(10);
-    let (_dir, chain, result) = join(&source, &headers_of(&source, &[2, 5, 6, 7, record.start, record.commit, record.end]), 14);
+    let (_dir, chain, result) = join(
+        &source,
+        &headers_of(
+            &source,
+            &[2, 5, 6, 7, record.start, record.commit, record.end],
+        ),
+        14,
+    );
     result.unwrap();
     let changes = chain.light_records(DbId::ProducerChange).unwrap();
-    assert_eq!(changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(), [2, 5, 10]);
+    assert_eq!(
+        changes.iter().map(|(num, _)| *num).collect::<Vec<_>>(),
+        [2, 5, 10]
+    );
     let joined: ProducerChangeRecord = psio::from_pssz(&changes[2].1).unwrap();
     assert_eq!((joined.start, joined.end), (record.start, record.end));
     assert_eq!(joined.startHeader, record.startHeader);
@@ -1322,7 +1569,10 @@ fn keyed(mut consensus: Consensus, service: &str) -> Consensus {
         ConsensusData::CftConsensus(c) => &mut c.producers,
     };
     for producer in producers {
-        producer.auth = Claim { service: account(service), rawData: producer.name.to_string().into_bytes().into() };
+        producer.auth = Claim {
+            service: account(service),
+            rawData: producer.name.to_string().into_bytes().into(),
+        };
     }
     consensus
 }
@@ -1335,49 +1585,73 @@ fn keyed(mut consensus: Consensus, service: &str) -> Consensus {
 fn a_node_that_follows_takes_a_header_that_changes_one_thing() {
     let (x, x_code) = verify_service("verify-x", b"code of x");
     let (y, y_code) = verify_service("verify-y", b"code of y");
-    let with_services = |mut consensus: Consensus, services: &[&psibase::BlockHeaderAuthAccount]| {
+    let with_services = |mut consensus: Consensus,
+                         services: &[&psibase::BlockHeaderAuthAccount]| {
         consensus.services = services.iter().map(|s| (*s).clone()).collect();
         consensus.services.sort_by_key(|s| s.codeNum);
         consensus
     };
     // A CFT chain of one producer with the verify service x (announced by
     // block 3, in force from block 5). `change`: what block 5 announces.
-    let run = |change: Consensus, code: Option<Vec<psibase::BlockHeaderCode>>| -> Result<(), String> {
-        let mut s = Script::new();
-        // (the first change of a chain sets both sides)
-        s.block(Next {
-            new_consensus: Some(consensus(false, &["a"])),
-            ..commit(2)
-        });
-        s.block(Next {
-            new_consensus: Some(with_services(consensus(false, &["a"]), &[&x])),
-            auth_code: Some(vec![x_code.clone()]),
-            ..commit(2)
-        });
-        s.block(commit(3));
-        s.try_block(Next {
-            new_consensus: Some(change),
-            auth_code: code,
-            ..commit(4)
-        })
-        .map(|_| ())
-    };
+    let run =
+        |change: Consensus, code: Option<Vec<psibase::BlockHeaderCode>>| -> Result<(), String> {
+            let mut s = Script::new();
+            // (the first change of a chain sets both sides)
+            s.block(Next {
+                new_consensus: Some(consensus(false, &["a"])),
+                ..commit(2)
+            });
+            s.block(Next {
+                new_consensus: Some(with_services(consensus(false, &["a"]), &[&x])),
+                auth_code: Some(vec![x_code.clone()]),
+                ..commit(2)
+            });
+            s.block(commit(3));
+            s.try_block(Next {
+                new_consensus: Some(change),
+                auth_code: code,
+                ..commit(4)
+            })
+            .map(|_| ())
+        };
     let one = || consensus(false, &["a"]);
     let three = || consensus(false, &["a", "b", "c"]);
     // the verify services alone
     run(with_services(one(), &[&x, &y]), Some(vec![y_code.clone()])).unwrap();
-    run(with_wasm_config(with_services(one(), &[&x]), 7), Some(Vec::new())).unwrap();
+    run(
+        with_wasm_config(with_services(one(), &[&x]), 7),
+        Some(Vec::new()),
+    )
+    .unwrap();
     // the producers alone, with claims under the service that is there
     run(with_services(three(), &[&x]), None).unwrap();
     run(keyed(with_services(three(), &[&x]), "verify-x"), None).unwrap();
     // both
-    let error = run(with_services(three(), &[&x, &y]), Some(vec![y_code.clone()])).expect_err("both");
-    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
-    let error = run(keyed(with_services(one(), &[&x, &y]), "verify-y"), Some(vec![y_code.clone()])).expect_err("both");
-    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    let error = run(
+        with_services(three(), &[&x, &y]),
+        Some(vec![y_code.clone()]),
+    )
+    .expect_err("both");
+    assert!(
+        error.contains(psinode_native::header_validation::CHANGES_BOTH),
+        "{error}"
+    );
+    let error = run(
+        keyed(with_services(one(), &[&x, &y]), "verify-y"),
+        Some(vec![y_code.clone()]),
+    )
+    .expect_err("both");
+    assert!(
+        error.contains(psinode_native::header_validation::CHANGES_BOTH),
+        "{error}"
+    );
     // the producers, with claims under a service that is not there
-    let error = run(keyed(with_services(three(), &[&x]), "verify-y"), None).expect_err("a claim under y");
-    assert!(error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{error}");
+    let error =
+        run(keyed(with_services(three(), &[&x]), "verify-y"), None).expect_err("a claim under y");
+    assert!(
+        error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE),
+        "{error}"
+    );
 }
 
 /// The same for a node that joins from a snapshot (the light validator):
@@ -1390,16 +1664,29 @@ fn a_node_that_joins_takes_a_header_that_changes_one_thing() {
     result.unwrap();
     let changed = |change: &dyn Fn(&mut Consensus)| {
         let mut headers = headers_for_a_new_node(&source);
-        change(headers[1].block.header.newConsensus.as_mut().expect("block 5 announces"));
+        change(
+            headers[1]
+                .block
+                .header
+                .newConsensus
+                .as_mut()
+                .expect("block 5 announces"),
+        );
         let (_dir, chain, result) = join(&source, &headers, 9);
         let error = result.expect_err("the header is not the chain's");
         nothing_recorded(&chain);
         error
     };
     let error = changed(&|consensus| consensus.wasmConfig.numExecutionMemories = 7);
-    assert!(error.contains(psinode_native::header_validation::CHANGES_BOTH), "{error}");
+    assert!(
+        error.contains(psinode_native::header_validation::CHANGES_BOTH),
+        "{error}"
+    );
     let error = changed(&|consensus| *consensus = keyed(consensus.clone(), "verify-x"));
-    assert!(error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{error}");
+    assert!(
+        error.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE),
+        "{error}"
+    );
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1438,12 +1725,26 @@ fn the_worked_examples_of_the_write_up() {
     assert_eq!(
         hex(&block_confirm),
         concat!(
-            "0c000000", "06000000", "0c000000", "36000000",
-            "08000000", "19000000",
-            "0c000000", "005bb9fde21e9804", "0c000000", "a1",
-            "0c000000", "00e44b4a93bb0d05", "0c000000", "b1",
-            "01", "04000000",
-            "0c000000", "005bb9fde21e9804", "0c000000", "a2a3",
+            "0c000000",
+            "06000000",
+            "0c000000",
+            "36000000",
+            "08000000",
+            "19000000",
+            "0c000000",
+            "005bb9fde21e9804",
+            "0c000000",
+            "a1",
+            "0c000000",
+            "00e44b4a93bb0d05",
+            "0c000000",
+            "b1",
+            "01",
+            "04000000",
+            "0c000000",
+            "005bb9fde21e9804",
+            "0c000000",
+            "a2a3",
         )
     );
 
@@ -1504,18 +1805,23 @@ fn the_worked_examples_of_the_write_up() {
     // every case of doc/consensus/vectors/block-header-v2.json.
     let vectors: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/block-header-v2.json"),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../doc/consensus/vectors/block-header-v2.json"),
         )
         .unwrap(),
     )
     .unwrap();
     let unhex = |text: &str| -> Vec<u8> {
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     };
     let mut with_delta = 0;
     for case in vectors["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        let header: BlockHeader = psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
+        let header: BlockHeader =
+            psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
         let held = light_header_bytes(&header);
         assert_eq!(hex(&held), case["hashed"].as_str().unwrap(), "{name}");
         let read = psinode_native::fork_db::read_light_header(&held).unwrap();
@@ -1539,12 +1845,14 @@ fn the_worked_examples_of_the_write_up() {
     assert_eq!(
         hex(&psio::to_pssz(&record)),
         concat!(
-            "1d000000", "05000000", "06000000", "07000000",
-            "1d000000", "20000000", "22000000", "01", "23000000",
-            "050505", "0606", "07", "cccccccc",
+            "1d000000", "05000000", "06000000", "07000000", "1d000000", "20000000", "22000000",
+            "01", "23000000", "050505", "0606", "07", "cccccccc",
         )
     );
-    assert_eq!(psio::from_pssz::<ProducerChangeRecord>(&psio::to_pssz(&record)).unwrap(), record);
+    assert_eq!(
+        psio::from_pssz::<ProducerChangeRecord>(&psio::to_pssz(&record)).unwrap(),
+        record
+    );
     // The same record with the optional `finality` part.
     let with_finality = ProducerChangeRecord {
         finality: Some(ProducerChangeFinality {
@@ -1559,32 +1867,49 @@ fn the_worked_examples_of_the_write_up() {
     assert_eq!(
         hex(&psio::to_pssz(&with_finality)),
         concat!(
-            "21000000", "05000000", "06000000", "07000000",
-            "21000000", "24000000", "26000000", "01", "27000000", "2b000000",
-            "050505", "0606", "07", "cccccccc",
+            "21000000", "05000000", "06000000", "07000000", "21000000", "24000000", "26000000",
+            "01", "27000000", "2b000000", "050505", "0606", "07", "cccccccc",
             // ProducerChangeFinality
             "0c000000", "09000000", "0c000000", "17000000",
             // headers: two offsets from the start of the list, the bytes
-            "08000000", "0a000000", "0808", "09",
-            "dddddd",
+            "08000000", "0a000000", "0808", "09", "dddddd",
         )
     );
-    assert_eq!(psio::from_pssz::<ProducerChangeRecord>(&psio::to_pssz(&with_finality)).unwrap(), with_finality);
+    assert_eq!(
+        psio::from_pssz::<ProducerChangeRecord>(&psio::to_pssz(&with_finality)).unwrap(),
+        with_finality
+    );
     // What a commit is a signature of: the type byte 39, then the message.
-    let signed = psinode_net::commit_signed_bytes(&psibase::block_id(&header), account("a"), &Claim::default());
+    let signed = psinode_net::commit_signed_bytes(
+        &psibase::block_id(&header),
+        account("a"),
+        &Claim::default(),
+    );
     assert_eq!(signed[0], 0x27);
-    assert_eq!(&psibase::BlockSignatureInfo::new(&[0x55; 32]).data[..5], [0x00, 0xce, 0xa8, 0x42, 0x55]);
+    assert_eq!(
+        &psibase::BlockSignatureInfo::new(&[0x55; 32]).data[..5],
+        [0x00, 0xce, 0xa8, 0x42, 0x55]
+    );
 }
 
 // ---- the proof of an attested delta set (delta-set-attestation.md, L1 and section 10) ----
 
 fn reveal_record(s: &Script, num: u32) -> psibase::DeltaRevealRecord {
-    let bytes = s.harness.node.chain.light_record(DbId::DeltaReveal, num).unwrap().expect("the record of the revealing block");
+    let bytes = s
+        .harness
+        .node
+        .chain
+        .light_record(DbId::DeltaReveal, num)
+        .unwrap()
+        .expect("the record of the revealing block");
     psio::from_pssz(&bytes).unwrap()
 }
 
 fn a_set(through: u32) -> psibase::DeltaSetRef {
-    psibase::DeltaSetRef { through, id: psibase::sha256(&through.to_be_bytes()) }
+    psibase::DeltaSetRef {
+        through,
+        id: psibase::sha256(&through.to_be_bytes()),
+    }
 }
 
 /// `bft_chain` to block 12 (the producers are a, b, c, e from block 8),
@@ -1594,13 +1919,30 @@ fn a_set(through: u32) -> psibase::DeltaSetRef {
 fn attested_bft_chain() -> Script {
     let new = ["a", "b", "e"];
     let mut s = bft_chain(None, 12);
-    s.block(Next { aux: Some(confirm(12, &new, None)), delta_set: Some(a_set(9)), ..commit(12) });
-    s.block(Next { aux: Some(confirm(13, &new, None)), ..commit(13) });
-    s.block(Next { aux: Some(confirm(14, &new, None)), ..commit(14) });
-    s.block(Next { aux: Some(confirm(15, &new, None)), delta_set: Some(a_set(13)), ..commit(15) });
+    s.block(Next {
+        aux: Some(confirm(12, &new, None)),
+        delta_set: Some(a_set(9)),
+        ..commit(12)
+    });
+    s.block(Next {
+        aux: Some(confirm(13, &new, None)),
+        ..commit(13)
+    });
+    s.block(Next {
+        aux: Some(confirm(14, &new, None)),
+        ..commit(14)
+    });
+    s.block(Next {
+        aux: Some(confirm(15, &new, None)),
+        delta_set: Some(a_set(13)),
+        ..commit(15)
+    });
     // (17 carries nothing: 16 becomes irreversible with 17, by 18)
     s.block(commit(15));
-    s.block(Next { aux: Some(confirm(17, &new, None)), ..commit(17) });
+    s.block(Next {
+        aux: Some(confirm(17, &new, None)),
+        ..commit(17)
+    });
     assert_eq!(s.chain().commit_index(), 17);
     s.no_errors();
     s
@@ -1614,7 +1956,10 @@ fn empty_node() -> (tempfile::TempDir, ForkDb) {
     (dir, chain)
 }
 
-fn checked(genesis: &Checksum256, proof: &psibase::DeltaSetProof) -> Result<psinode::delta_proof::Attested, String> {
+fn checked(
+    genesis: &Checksum256,
+    proof: &psibase::DeltaSetProof,
+) -> Result<psinode::delta_proof::Attested, String> {
     let (_dir, chain) = empty_node();
     psinode::delta_proof::verify(&chain, genesis, proof)
 }
@@ -1627,14 +1972,23 @@ fn a_revealing_block_is_recorded_with_its_proof_of_finality() {
     let s = attested_bft_chain();
     assert_eq!(s.keys(DbId::DeltaReveal), [13, 16]);
     let first = reveal_record(&s, 13);
-    assert_eq!((first.reveal, first.through, first.id), (13, 9, a_set(9).id));
+    assert_eq!(
+        (first.reveal, first.through, first.id),
+        (13, 9, a_set(9).id)
+    );
     assert_eq!(first.proofKind, psibase::DeltaRevealRecord::BLOCK_CONFIRM);
     assert_eq!(first.headers, [light_header_bytes(s.header(13))]);
     assert_eq!(first.proof, confirm(13, &["a", "b", "e"], None));
     // No block carried a confirm of 16: the proof is the confirm of 17.
     let second = reveal_record(&s, 16);
     assert_eq!((second.reveal, second.through), (16, 13));
-    assert_eq!(second.headers, [light_header_bytes(s.header(16)), light_header_bytes(s.header(17))]);
+    assert_eq!(
+        second.headers,
+        [
+            light_header_bytes(s.header(16)),
+            light_header_bytes(s.header(17))
+        ]
+    );
     assert_eq!(second.proof, confirm(17, &["a", "b", "e"], None));
     assert_eq!(s.harness.node.chain.delta_reveals_recorded, 2);
 
@@ -1642,9 +1996,16 @@ fn a_revealing_block_is_recorded_with_its_proof_of_finality() {
     // confirms go and the records stay whole.
     let mut s = bft_chain(Some(Duration::from_secs(5)), 12);
     let new = ["a", "b", "e"];
-    s.block(Next { aux: Some(confirm(12, &new, None)), delta_set: Some(a_set(9)), ..commit(12) });
+    s.block(Next {
+        aux: Some(confirm(12, &new, None)),
+        delta_set: Some(a_set(9)),
+        ..commit(12)
+    });
     for num in 14..=40 {
-        s.block(Next { aux: Some(confirm(num - 1, &new, None)), ..commit(num - 1) });
+        s.block(Next {
+            aux: Some(confirm(num - 1, &new, None)),
+            ..commit(num - 1)
+        });
     }
     assert!(!s.keys(DbId::BlockConfirm).contains(&13));
     assert_eq!(reveal_record(&s, 13).proof, confirm(13, &new, None));
@@ -1657,9 +2018,15 @@ fn a_revealing_block_is_recorded_with_its_proof_of_finality() {
 fn a_reveal_inside_a_change_of_the_producers_has_no_proof() {
     let old = ["a", "b", "c"];
     let mut s = Script::new();
-    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(Next {
+        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+        ..commit(2)
+    });
     s.block(commit(2));
-    s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+    s.block(Next {
+        aux: Some(confirm(3, &old, None)),
+        ..commit(3)
+    });
     // Block 5 starts a change and reveals.
     s.block(Next {
         aux: Some(confirm(4, &old, None)),
@@ -1668,13 +2035,25 @@ fn a_reveal_inside_a_change_of_the_producers_has_no_proof() {
         ..commit(4)
     });
     s.block(commit(4));
-    s.block(Next { aux: Some(confirm(6, &old, Some(&["a", "b", "e"]))), ..commit(5) });
-    s.block(Next { aux: Some(confirm(7, &old, Some(&["a", "b", "e"]))), ..commit(7) });
+    s.block(Next {
+        aux: Some(confirm(6, &old, Some(&["a", "b", "e"]))),
+        ..commit(5)
+    });
+    s.block(Next {
+        aux: Some(confirm(7, &old, Some(&["a", "b", "e"]))),
+        ..commit(7)
+    });
     for num in 9..=12 {
-        s.block(Next { aux: Some(confirm(num - 1, &["a", "b", "e"], None)), ..commit(num - 1) });
+        s.block(Next {
+            aux: Some(confirm(num - 1, &["a", "b", "e"], None)),
+            ..commit(num - 1)
+        });
     }
     let record = reveal_record(&s, 5);
-    assert_eq!((record.proofKind, record.headers.len()), (psibase::DeltaRevealRecord::NONE, 0));
+    assert_eq!(
+        (record.proofKind, record.headers.len()),
+        (psibase::DeltaRevealRecord::NONE, 0)
+    );
     // So this node has nothing to give a joiner.
     assert_eq!(psinode::delta_proof::build(&s.shared).unwrap(), None);
     s.no_errors();
@@ -1687,14 +2066,22 @@ fn a_reveal_inside_a_change_of_the_producers_has_no_proof() {
 fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     let s = attested_bft_chain();
     let genesis = psibase::block_id(s.header(2));
-    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let proof = psinode::delta_proof::build(&s.shared)
+        .unwrap()
+        .expect("a proof");
     // The newest reveal that has a proof, and the headers of both
     // changes of the producers: 2, and 5, 6, 7.
     assert_eq!(proof.reveal, reveal_record(&s, 16));
     let nums: Vec<u32> = proof
         .changes
         .iter()
-        .map(|bytes| psio::from_pssz::<SignedBlock>(bytes).unwrap().block.header.blockNum)
+        .map(|bytes| {
+            psio::from_pssz::<SignedBlock>(bytes)
+                .unwrap()
+                .block
+                .header
+                .blockNum
+        })
         .collect();
     assert_eq!(nums, [2, 5, 6, 7]);
 
@@ -1705,7 +2092,10 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     assert_eq!((found.proven, found.changes), (17, 2));
 
     // An older reveal is as true (it costs a longer tail).
-    let older = psibase::DeltaSetProof { changes: proof.changes.clone(), reveal: reveal_record(&s, 13) };
+    let older = psibase::DeltaSetProof {
+        changes: proof.changes.clone(),
+        reveal: reveal_record(&s, 13),
+    };
     assert_eq!(checked(&genesis, &older).unwrap().set, a_set(9));
 
     let refused = |proof: &psibase::DeltaSetProof, genesis: &Checksum256, why: &str| {
@@ -1713,12 +2103,20 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
         assert!(e.contains(why), "{e}: expected {why}");
     };
     // Another chain.
-    refused(&proof, &psibase::sha256(b"another chain"), "not at the chain's first block");
+    refused(
+        &proof,
+        &psibase::sha256(b"another chain"),
+        "not at the chain's first block",
+    );
     // A change of the producers left out: the revealing block is not
     // under the producers the headers lead to.
     let mut short = proof.clone();
     short.changes.truncate(1);
-    refused(&short, &genesis, "a change of the producers is missing or under way");
+    refused(
+        &short,
+        &genesis,
+        "a change of the producers is missing or under way",
+    );
     // The headers stop inside the change.
     let mut inside = proof.clone();
     inside.changes.truncate(2);
@@ -1738,7 +2136,10 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     for (wrong, why) in [
         (confirm(17, &["a", "b"], None), "Not enough confirmations"),
         (confirm(17, &["a", "b", "d"], None), "Not a valid producer"),
-        (confirm(17, &["a", "a", "b"], None), "Confirmations must be ordered"),
+        (
+            confirm(17, &["a", "a", "b"], None),
+            "Confirmations must be ordered",
+        ),
         (confirm(16, &["a", "b", "e"], None), "of another block"),
     ] {
         let mut bad = proof.clone();
@@ -1781,9 +2182,11 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     };
     refused(&bad, &genesis, "not after the last change of the producers");
     // A database with a state is not checked from the first block.
-    assert!(psinode::delta_proof::verify(&s.harness.node.chain, &genesis, &proof)
-        .unwrap_err()
-        .contains("the database has a state"));
+    assert!(
+        psinode::delta_proof::verify(&s.harness.node.chain, &genesis, &proof)
+            .unwrap_err()
+            .contains("the database has a state")
+    );
     // A proof that is refused after its headers were taken leaves no row
     // in the node's own database; one that holds leaves what its headers
     // gave (the changes of the producers, the consensus data of their
@@ -1793,7 +2196,12 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
         chain
             .system_context()
             .shared_database
-            .kv_scan_subjective(chain.writer(), psibase::DbId::NativeSubjective, &[], |_, _| rows += 1)
+            .kv_scan_subjective(
+                chain.writer(),
+                psibase::DbId::NativeSubjective,
+                &[],
+                |_, _| rows += 1,
+            )
             .unwrap();
         rows
     };
@@ -1801,7 +2209,11 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
     let mut bad = proof.clone();
     bad.reveal.through = 12;
     assert!(psinode::delta_proof::verify(&chain, &genesis, &bad).is_err());
-    assert_eq!(own(&chain), 0, "a refused proof left rows in the node's own database");
+    assert_eq!(
+        own(&chain),
+        0,
+        "a refused proof left rows in the node's own database"
+    );
     psinode::delta_proof::verify(&chain, &genesis, &proof).unwrap();
     assert!(own(&chain) > 0);
 }
@@ -1811,33 +2223,54 @@ fn the_proof_of_an_attested_set_from_the_chains_first_block() {
 #[test]
 fn the_proof_of_an_attested_set_under_cft() {
     let mut s = Script::new();
-    s.block(Next { new_consensus: Some(consensus(false, &["a"])), ..commit(2) });
+    s.block(Next {
+        new_consensus: Some(consensus(false, &["a"])),
+        ..commit(2)
+    });
     for num in 3..=5 {
         s.block(commit(num - 1));
     }
-    s.block(Next { delta_set: Some(a_set(3)), ..commit(5) });
+    s.block(Next {
+        delta_set: Some(a_set(3)),
+        ..commit(5)
+    });
     // Block 7 does not commit 6; block 8 does; block 9 makes 8 irreversible.
     s.block(commit(5));
     s.block(commit(7));
-    assert_eq!(reveal_record(&s, 6).proofKind, psibase::DeltaRevealRecord::NONE);
+    assert_eq!(
+        reveal_record(&s, 6).proofKind,
+        psibase::DeltaRevealRecord::NONE
+    );
     s.block(commit(8));
     let record = reveal_record(&s, 6);
     assert_eq!(record.proofKind, psibase::DeltaRevealRecord::END_SIGNATURE);
-    assert_eq!(record.headers, [6, 7, 8].map(|num| light_header_bytes(s.header(num))));
+    assert_eq!(
+        record.headers,
+        [6, 7, 8].map(|num| light_header_bytes(s.header(num)))
+    );
     s.no_errors();
 
     let genesis = psibase::block_id(s.header(2));
-    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let proof = psinode::delta_proof::build(&s.shared)
+        .unwrap()
+        .expect("a proof");
     let found = checked(&genesis, &proof).unwrap();
-    assert_eq!((found.reveal, found.proven, found.set.clone()), (6, 8, a_set(3)));
+    assert_eq!(
+        (found.reveal, found.proven, found.set.clone()),
+        (6, 8, a_set(3))
+    );
     // Without the header that commits it.
     let mut bad = proof.clone();
     bad.reveal.headers.pop();
-    assert!(checked(&genesis, &bad).unwrap_err().contains("does not commit the revealing block"));
+    assert!(checked(&genesis, &bad)
+        .unwrap_err()
+        .contains("does not commit the revealing block"));
     // The kind of the other consensus.
     let mut bad = proof.clone();
     bad.reveal.proofKind = psibase::DeltaRevealRecord::BLOCK_CONFIRM;
-    assert!(checked(&genesis, &bad).unwrap_err().contains("not of the kind"));
+    assert!(checked(&genesis, &bad)
+        .unwrap_err()
+        .contains("not of the kind"));
 }
 
 /// A node that joined by a proof keeps the headers it was given. It has
@@ -1849,7 +2282,9 @@ fn the_proof_of_an_attested_set_under_cft() {
 fn a_node_that_joined_gives_the_headers_it_was_given() {
     let s = attested_bft_chain();
     let genesis = psibase::block_id(s.header(2));
-    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let proof = psinode::delta_proof::build(&s.shared)
+        .unwrap()
+        .expect("a proof");
 
     // A node with no state: it checks the proof and keeps it.
     let dir = tempfile::tempdir().unwrap();
@@ -1860,7 +2295,11 @@ fn a_node_that_joined_gives_the_headers_it_was_given() {
     psinode::delta_proof::keep(&shared, &proof).unwrap();
     // It has the record, and no block after the set's checkpoint.
     assert!(shared
-        .kv_get_subjective(&shared.create_writer(), DbId::DeltaReveal, &psio::to_key(&16u32))
+        .kv_get_subjective(
+            &shared.create_writer(),
+            DbId::DeltaReveal,
+            &psio::to_key(&16u32)
+        )
         .unwrap()
         .is_some());
     assert!(psinode::delta_proof::build(&shared).unwrap().is_none());
@@ -1871,13 +2310,20 @@ fn a_node_that_joined_gives_the_headers_it_was_given() {
     let later = attested_bft_chain();
     let writer = later.shared.create_writer();
     for start in [2u32, 5] {
-        later.shared.kv_remove_subjective(&writer, DbId::ProducerChange, &psio::to_key(&start)).unwrap();
+        later
+            .shared
+            .kv_remove_subjective(&writer, DbId::ProducerChange, &psio::to_key(&start))
+            .unwrap();
     }
-    assert!(psinode::delta_proof::build(&later.shared).unwrap_err().contains("no record of the chain's first producers"));
+    assert!(psinode::delta_proof::build(&later.shared)
+        .unwrap_err()
+        .contains("no record of the chain's first producers"));
     let mut given = proof.clone();
     given.reveal = reveal_record(&s, 13);
     psinode::delta_proof::keep(&later.shared, &given).unwrap();
-    let passed_on = psinode::delta_proof::build(&later.shared).unwrap().expect("a proof");
+    let passed_on = psinode::delta_proof::build(&later.shared)
+        .unwrap()
+        .expect("a proof");
     assert_eq!(passed_on.changes, proof.changes);
     assert_eq!(passed_on.reveal, reveal_record(&later, 16));
     assert_eq!(checked(&genesis, &passed_on).unwrap().set, a_set(13));
@@ -1888,17 +2334,24 @@ fn a_node_that_joined_gives_the_headers_it_was_given() {
 #[test]
 fn a_joiner_keeps_the_proof_it_was_given_last() {
     let s = attested_bft_chain();
-    let newer = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let newer = psinode::delta_proof::build(&s.shared)
+        .unwrap()
+        .expect("a proof");
     let mut older = newer.clone();
     older.reveal = reveal_record(&s, 13);
-    older.changes.truncate(older.changes.len().saturating_sub(1));
+    older
+        .changes
+        .truncate(older.changes.len().saturating_sub(1));
     assert!(older.reveal.reveal < newer.reveal.reveal);
     assert_ne!(older.changes, newer.changes);
     let dir = tempfile::tempdir().unwrap();
     let (_system_context, shared) = open(dir.path(), OpenMode::CreateNew);
     let keep = psinode::delta_proof::keep_alone;
     keep(&shared, &newer).unwrap();
-    assert_eq!(psinode::delta_proof::kept(&shared).unwrap(), Some(newer.clone()));
+    assert_eq!(
+        psinode::delta_proof::kept(&shared).unwrap(),
+        Some(newer.clone())
+    );
     keep(&shared, &older).unwrap();
     assert_eq!(psinode::delta_proof::kept(&shared).unwrap(), Some(older));
 }
@@ -1922,31 +2375,70 @@ fn a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven() {
         ..commit(18)
     });
     s.block(commit(18));
-    s.block(Next { aux: Some(confirm(20, &p1, Some(&p2))), ..commit(19) });
-    s.block(Next { aux: Some(confirm(21, &p1, Some(&p2))), ..commit(21) });
+    s.block(Next {
+        aux: Some(confirm(20, &p1, Some(&p2))),
+        ..commit(19)
+    });
+    s.block(Next {
+        aux: Some(confirm(21, &p1, Some(&p2))),
+        ..commit(21)
+    });
     for num in 23..=24 {
-        s.block(Next { aux: Some(confirm(num - 1, &p2, None)), ..commit(num - 1) });
+        s.block(Next {
+            aux: Some(confirm(num - 1, &p2, None)),
+            ..commit(num - 1)
+        });
     }
     s.no_errors();
     assert_eq!(s.keys(DbId::ProducerChange), [2, 5, 19]);
-    assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
+    assert_eq!(
+        reveal_record(&s, 19).proofKind,
+        psibase::DeltaRevealRecord::NONE
+    );
     // The joiner gets the reveal of block 16 (the set at 13), with the
     // headers of the two changes before it, and accepts it.
-    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
-    assert_eq!((proof.reveal.reveal, proof.reveal.through, proof.changes.len()), (16, 13, 4));
+    let proof = psinode::delta_proof::build(&s.shared)
+        .unwrap()
+        .expect("a proof");
+    assert_eq!(
+        (
+            proof.reveal.reveal,
+            proof.reveal.through,
+            proof.changes.len()
+        ),
+        (16, 13, 4)
+    );
     let found = checked(&genesis, &proof).unwrap();
-    assert_eq!((found.reveal, found.set.clone(), found.changes), (16, a_set(13), 2));
+    assert_eq!(
+        (found.reveal, found.set.clone(), found.changes),
+        (16, a_set(13), 2)
+    );
 
     // A reveal after the change, and its confirm.
-    s.block(Next { aux: Some(confirm(24, &p2, None)), delta_set: Some(a_set(21)), ..commit(24) });
-    s.block(Next { aux: Some(confirm(25, &p2, None)), ..commit(25) });
+    s.block(Next {
+        aux: Some(confirm(24, &p2, None)),
+        delta_set: Some(a_set(21)),
+        ..commit(24)
+    });
+    s.block(Next {
+        aux: Some(confirm(25, &p2, None)),
+        ..commit(25)
+    });
     s.no_errors();
-    let proof = psinode::delta_proof::build(&s.shared).unwrap().expect("a proof");
+    let proof = psinode::delta_proof::build(&s.shared)
+        .unwrap()
+        .expect("a proof");
     assert_eq!((proof.reveal.reveal, proof.reveal.through), (25, 21));
     let found = checked(&genesis, &proof).unwrap();
-    assert_eq!((found.reveal, found.set.clone(), found.changes), (25, a_set(21), 3));
+    assert_eq!(
+        (found.reveal, found.set.clone(), found.changes),
+        (25, a_set(21), 3)
+    );
     // The record of block 19 never gets one.
-    assert_eq!(reveal_record(&s, 19).proofKind, psibase::DeltaRevealRecord::NONE);
+    assert_eq!(
+        reveal_record(&s, 19).proofKind,
+        psibase::DeltaRevealRecord::NONE
+    );
 }
 
 /// The chain of the other tests up to block 6, where the change of the
@@ -1955,9 +2447,15 @@ fn a_joiner_is_given_the_reveal_before_a_change_until_one_after_it_is_proven() {
 fn bft_chain_with_a_change_pending() -> Script {
     let mut s = Script::new();
     let old = ["a", "b", "c"];
-    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(Next {
+        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+        ..commit(2)
+    });
     s.block(commit(2));
-    s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
+    s.block(Next {
+        aux: Some(confirm(3, &old, None)),
+        ..commit(3)
+    });
     s.block(Next {
         aux: Some(confirm(4, &old, None)),
         new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
@@ -1971,7 +2469,10 @@ fn bft_chain_with_a_change_pending() -> Script {
 
 /// A node joins from a snapshot of block 6 of that chain, given
 /// `headers`. Returns the node and how it ended.
-fn join_inside_a_change(source: &Script, headers: &[SignedBlock]) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
+fn join_inside_a_change(
+    source: &Script,
+    headers: &[SignedBlock],
+) -> (tempfile::TempDir, ForkDb, Result<(), String>) {
     let dir = tempfile::tempdir().unwrap();
     let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
     let mut chain = ForkDb::new(system_context.clone()).unwrap();
@@ -1979,9 +2480,12 @@ fn join_inside_a_change(source: &Script, headers: &[SignedBlock]) -> (tempfile::
         let mut validator = Box::new(chain.light_validate().map_err(|e| e.to_string())?);
         for header in headers {
             chain
-                .push_light_header(&mut validator, header, &psio::to_pssz(header), &mut |c, s, i, b| {
-                    psinode::snapshot::light_verify(c, s, i, b)
-                })
+                .push_light_header(
+                    &mut validator,
+                    header,
+                    &psio::to_pssz(header),
+                    &mut |c, s, i, b| psinode::snapshot::light_verify(c, s, i, b),
+                )
                 .map_err(|e| e.to_string())?;
         }
         let info = BlockInfo::new(source.header(6).clone());
@@ -1992,26 +2496,50 @@ fn join_inside_a_change(source: &Script, headers: &[SignedBlock]) -> (tempfile::
             head: Some(info.clone()),
             consensus: JointConsensus {
                 current: consensus(true, &["a", "b", "c", "d"]),
-                next: Some(PendingConsensus { consensus: consensus(true, &["a", "b", "c", "e"]), blockNum: 5 }),
+                next: Some(PendingConsensus {
+                    consensus: consensus(true, &["a", "b", "c", "e"]),
+                    blockNum: 5,
+                }),
             },
         };
         let mut loader = chain.start_snapshot(validator, &info.blockId);
         let key = psio::to_key(&psibase::status_key());
         let value = psio::to_pssz(&status);
         chain
-            .add_to_snapshot(&mut loader, DbId::Service as u32, Vec::new(), Vec::new(), std::iter::empty())
+            .add_to_snapshot(
+                &mut loader,
+                DbId::Service as u32,
+                Vec::new(),
+                Vec::new(),
+                std::iter::empty(),
+            )
             .map_err(|e| e.to_string())?;
         chain
-            .add_to_snapshot(&mut loader, DbId::Native as u32, Vec::new(), Vec::new(), [(key.as_slice(), value.as_slice())].into_iter())
+            .add_to_snapshot(
+                &mut loader,
+                DbId::Native as u32,
+                Vec::new(),
+                Vec::new(),
+                [(key.as_slice(), value.as_slice())].into_iter(),
+            )
             .map_err(|e| e.to_string())?;
         let hash = build_state_checksum(&system_context, &loader.revision)
             .map_err(|e| e.to_string())?
-            .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 }));
+            .with_head_delta(Some(psibase::StateDeltaRef {
+                id: [0xd1; 32].into(),
+                size: 1,
+            }));
         let signatures: Vec<StateSignature> = ["a", "b"]
             .iter()
-            .map(|name| StateSignature { account: account(name), claim: Claim::default(), rawData: Vec::new() })
+            .map(|name| StateSignature {
+                account: account(name),
+                claim: Claim::default(),
+                rawData: Vec::new(),
+            })
             .collect();
-        let applied = chain.apply_snapshot(loader, &hash, &signatures).map_err(|e| e.to_string())?;
+        let applied = chain
+            .apply_snapshot(loader, &hash, &signatures)
+            .map_err(|e| e.to_string())?;
         assert_eq!(applied, Some(info.blockId));
         Ok(())
     })();
@@ -2042,21 +2570,36 @@ fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
     };
     // What a producer that counted the commits of block 6 holds of it.
     let of_6 = confirm(6, &old, Some(&new));
-    let (_dir, chain, result) = join_inside_a_change(&source, &headers(Some(confirm(5, &old, Some(&new))), Some(of_6.clone())));
+    let (_dir, chain, result) = join_inside_a_change(
+        &source,
+        &headers(Some(confirm(5, &old, Some(&new))), Some(of_6.clone())),
+    );
     result.unwrap();
     assert_eq!(chain.commit_index(), 6);
     // The data of the block the joiner's next block commits:
-    assert_eq!(chain.get_block_data(&id(6)).unwrap(), Some(of_6.clone()), "the confirm of the snapshot's block");
+    assert_eq!(
+        chain.get_block_data(&id(6)).unwrap(),
+        Some(of_6.clone()),
+        "the confirm of the snapshot's block"
+    );
     assert!(chain.get_block_data(&id(5)).unwrap().is_some());
     // The next block of the chain, as the joiner makes it (it commits
     // block 6, which ends the change, and carries the data of block 6):
     // a node of the chain takes it with the data and not without.
     let carried = chain.get_block_data(&id(6)).unwrap();
     let mut with = bft_chain_with_a_change_pending();
-    with.block(Next { aux: carried, ..commit(6) });
+    with.block(Next {
+        aux: carried,
+        ..commit(6)
+    });
     let mut without = bft_chain_with_a_change_pending();
-    let refused = without.try_block(commit(6)).expect_err("a block that ends the change without its proof");
-    assert!(refused.contains("Missing irreversibility proof"), "{refused}");
+    let refused = without
+        .try_block(commit(6))
+        .expect_err("a block that ends the change without its proof");
+    assert!(
+        refused.contains("Missing irreversibility proof"),
+        "{refused}"
+    );
 
     // Data that is no confirm of a pending block by both sets is not kept
     // (and does not refuse the transfer): bytes that are no BlockConfirm,
@@ -2067,7 +2610,10 @@ fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
         ("no quorum before", confirm(6, &["a", "b"], Some(&new))),
         ("no producers after", confirm(6, &old, None)),
         ("no quorum after", confirm(6, &old, Some(&["a", "e"]))),
-        ("of a block that is not pending", confirm(4, &old, Some(&new))),
+        (
+            "of a block that is not pending",
+            confirm(4, &old, Some(&new)),
+        ),
     ] {
         let (_dir, chain, result) = join_inside_a_change(&source, &headers(None, Some(aux)));
         result.unwrap_or_else(|e| panic!("{what}: {e}"));
@@ -2081,7 +2627,10 @@ fn a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs() {
     // check refuses the transfer.
     {
         let mut ended = bft_chain_with_a_change_pending();
-        ended.block(Next { aux: Some(of_6.clone()), ..commit(6) });
+        ended.block(Next {
+            aux: Some(of_6.clone()),
+            ..commit(6)
+        });
         let mut given = headers_of(&ended, &[2, 5, 6, 7]);
         given[0].auxConsensusData = None;
         assert_eq!(given[3].auxConsensusData, Some(of_6.clone()));
@@ -2111,7 +2660,10 @@ fn file_inside_a_change(source: &Script, data: &[(u32, Vec<u8>)]) -> Vec<u8> {
         head: Some(info),
         consensus: JointConsensus {
             current: consensus(true, &["a", "b", "c", "d"]),
-            next: Some(PendingConsensus { consensus: consensus(true, &["a", "b", "c", "e"]), blockNum: 5 }),
+            next: Some(PendingConsensus {
+                consensus: consensus(true, &["a", "b", "c", "e"]),
+                blockNum: 5,
+            }),
         },
     };
     let mut rows: Vec<(u32, Vec<u8>, Vec<u8>)> = Vec::new();
@@ -2120,22 +2672,49 @@ fn file_inside_a_change(source: &Script, data: &[(u32, Vec<u8>)]) -> Vec<u8> {
     native.push(&key, &value).unwrap();
     rows.push((DbId::Native as u32, key, value));
     for num in [2u32, 5, 6] {
-        rows.push((DbId::BlockLog as u32, psio::to_key(&num), psio::to_pssz(&Block::header_only(source.header(num).clone()))));
+        rows.push((
+            DbId::BlockLog as u32,
+            psio::to_key(&num),
+            psio::to_pssz(&Block::header_only(source.header(num).clone())),
+        ));
     }
     for (num, aux) in data {
         let id = psibase::block_id(source.header(*num));
-        let row = psibase::BlockDataRow { blockId: id, auxConsensusData: Some(aux.clone()) };
-        rows.push((DbId::NativeSubjective as u32, psio::to_key(&psibase::block_data_key(&id)), psio::to_pssz(&row)));
+        let row = psibase::BlockDataRow {
+            blockId: id,
+            auxConsensusData: Some(aux.clone()),
+        };
+        rows.push((
+            DbId::NativeSubjective as u32,
+            psio::to_key(&psibase::block_data_key(&id)),
+            psio::to_pssz(&row),
+        ));
     }
     let empty = || psibase::KvMerkle::new().root();
     // (what the producers sign names the state delta of the head too:
     // a name the test makes up, as `join_with` does)
-    let checksum = StateChecksum::with_events(Checksum256::default(), native.root(), [empty(), empty(), empty()], [0; 3])
-        .with_head_delta(Some(psibase::StateDeltaRef { id: [0xd1; 32].into(), size: 1 }));
+    let checksum = StateChecksum::with_events(
+        Checksum256::default(),
+        native.root(),
+        [empty(), empty(), empty()],
+        [0; 3],
+    )
+    .with_head_delta(Some(psibase::StateDeltaRef {
+        id: [0xd1; 32].into(),
+        size: 1,
+    }));
     let footer = psibase::snapshot::SNAPSHOT_FOOTER_ID;
-    rows.push((footer, vec![0, StateChecksum::TABLE as u8, 0], psio::to_pssz(&checksum)));
+    rows.push((
+        footer,
+        vec![0, StateChecksum::TABLE as u8, 0],
+        psio::to_pssz(&checksum),
+    ));
     for name in ["a", "b"] {
-        let signature = StateSignature { account: account(name), claim: Claim::default(), rawData: Vec::new() };
+        let signature = StateSignature {
+            account: account(name),
+            claim: Claim::default(),
+            rawData: Vec::new(),
+        };
         let mut key = vec![0, StateSignature::TABLE as u8, 0];
         key.extend_from_slice(&account(name).value.to_be_bytes());
         rows.push((footer, key, psio::to_pssz(&signature)));
@@ -2168,27 +2747,47 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
         let dir = tempfile::tempdir().unwrap();
         let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
         let mut notes = Vec::new();
-        psinode::load_snapshot::load_snapshot(&system_context, &file_inside_a_change(&source, data), &mut notes)
-            .unwrap_or_else(|e| panic!("{}: {notes:?}", e.0));
+        psinode::load_snapshot::load_snapshot(
+            &system_context,
+            &file_inside_a_change(&source, data),
+            &mut notes,
+        )
+        .unwrap_or_else(|e| panic!("{}: {notes:?}", e.0));
         (dir, ForkDb::new(system_context).unwrap())
     };
     let of_5 = confirm(5, &old, Some(&new));
     let of_6 = confirm(6, &old, Some(&new));
     let (_dir, chain) = load(&[(5, of_5.clone()), (6, of_6.clone())]);
     assert_eq!(chain.get_head().blockNum, 6);
-    assert_eq!(chain.get_block_data(&id(6)).unwrap(), Some(of_6.clone()), "the confirm of the snapshot's block");
+    assert_eq!(
+        chain.get_block_data(&id(6)).unwrap(),
+        Some(of_6.clone()),
+        "the confirm of the snapshot's block"
+    );
     assert_eq!(chain.get_block_data(&id(5)).unwrap(), Some(of_5));
     drop(chain);
     for (what, num, aux) in [
         ("bytes", 6, vec![1u8; 64]),
         ("no quorum before", 6, confirm(6, &["a", "b"], Some(&new))),
         ("no producers after", 6, confirm(6, &old, None)),
-        ("of a block that is not pending", 6, confirm(4, &old, Some(&new))),
-        ("bytes, at the block that announces the change", 5, vec![1u8; 64]),
+        (
+            "of a block that is not pending",
+            6,
+            confirm(4, &old, Some(&new)),
+        ),
+        (
+            "bytes, at the block that announces the change",
+            5,
+            vec![1u8; 64],
+        ),
         ("the data of a block outside a change", 2, of_6.clone()),
     ] {
         let (_dir, chain) = load(&[(num, aux)]);
-        assert_eq!(chain.get_block_data(&id(num)).unwrap(), None, "{what}: kept");
+        assert_eq!(
+            chain.get_block_data(&id(num)).unwrap(),
+            None,
+            "{what}: kept"
+        );
     }
 }
 
@@ -2197,9 +2796,15 @@ fn a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data() 
 /// Four BFT producers; block 3 is irreversible and block 4 is the head.
 fn bft_chain_with_block_4_at_the_head() -> Script {
     let mut s = Script::new();
-    s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    s.block(Next {
+        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+        ..commit(2)
+    });
     s.block(commit(2));
-    s.block(Next { aux: Some(confirm(3, &["a", "b", "c"], None)), ..commit(3) });
+    s.block(Next {
+        aux: Some(confirm(3, &["a", "b", "c"], None)),
+        ..commit(3)
+    });
     assert_eq!(s.chain().commit_index(), 3);
     assert_eq!(s.chain().get_head_state().block_num(), 4);
     s.no_errors();
@@ -2217,7 +2822,12 @@ fn from_the_log(s: &mut Script, num: u32) -> SignedBlock {
 
 fn give(node: &mut Script, block: &SignedBlock) -> Result<(), String> {
     node.harness
-        .recv(PEER, Message::Block(BlockMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(block)) }))
+        .recv(
+            PEER,
+            Message::Block(BlockMessage {
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(block)),
+            }),
+        )
         .unwrap();
     if !node.harness.disconnected.is_empty() {
         return Err(format!("{:?}", node.harness.node.stats.last_peer_error));
@@ -2239,15 +2849,34 @@ fn a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible() {
     let planted = confirm(4, &["b"], None);
     s.chain().set_block_data(&id4, planted.clone()).unwrap();
     s.block(commit(3));
-    s.block(Next { aux: Some(confirm(5, &old, None)), ..commit(5) });
+    s.block(Next {
+        aux: Some(confirm(5, &old, None)),
+        ..commit(5)
+    });
     assert_eq!(s.chain().commit_index(), 5);
-    assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "the row that was put under block 4");
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (1, 0));
+    assert_eq!(
+        s.chain().get_block_data(&id4).unwrap(),
+        None,
+        "the row that was put under block 4"
+    );
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (1, 0)
+    );
     assert_eq!(s.chain().light_record(DbId::BlockConfirm, 4).unwrap(), None);
-    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 5).unwrap(), Some(confirm(5, &old, None)));
+    assert_eq!(
+        s.chain().light_record(DbId::BlockConfirm, 5).unwrap(),
+        Some(confirm(5, &old, None))
+    );
     s.no_errors();
     let line = "the stored consensus data of block 4 does not verify; removed";
-    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.contains(line)).count(), 1);
+    assert_eq!(
+        common::logged()
+            .iter()
+            .filter(|(_, _, text)| text.contains(line))
+            .count(),
+        1
+    );
 
     // What a node is given from this node's log, and what it would have
     // been given had the row stayed.
@@ -2255,7 +2884,8 @@ fn a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible() {
     assert_eq!(served[2].auxConsensusData, None);
     let mut fresh = Script::new();
     for block in &served {
-        give(&mut fresh, block).unwrap_or_else(|e| panic!("block {}: {e}", block.block.header.blockNum));
+        give(&mut fresh, block)
+            .unwrap_or_else(|e| panic!("block {}: {e}", block.block.header.blockNum));
     }
     assert_eq!(fresh.chain().get_head_state().block_num(), 6);
     // (block 4 is irreversible there too: the confirm of block 5 came
@@ -2288,17 +2918,30 @@ fn the_row_of_a_block_that_ends_a_change_is_kept() {
     let new = ["a", "b", "e"];
     let mut s = bft_chain_with_a_change_pending();
     let of_6 = confirm(6, &old, Some(&new));
-    s.block(Next { aux: Some(of_6.clone()), ..commit(6) });
+    s.block(Next {
+        aux: Some(of_6.clone()),
+        ..commit(6)
+    });
     let id7 = psibase::block_id(s.header(7));
     assert_eq!(s.chain().commit_index(), 6);
-    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6.clone()), "the data the end came with");
+    assert_eq!(
+        s.chain().get_block_data(&id7).unwrap(),
+        Some(of_6.clone()),
+        "the data the end came with"
+    );
     assert!(s.chain().verified_block_data.contains(&id7));
     s.chain().verified_block_data.clear();
     s.block(commit(6));
-    s.block(Next { aux: Some(confirm(8, &new, None)), ..commit(8) });
+    s.block(Next {
+        aux: Some(confirm(8, &new, None)),
+        ..commit(8)
+    });
     assert_eq!(s.chain().commit_index(), 8);
     assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6));
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (0, 0)
+    );
     assert_eq!(s.change(5).end, 7);
     s.no_errors();
 }
@@ -2312,21 +2955,44 @@ fn the_row_of_a_block_that_ends_a_change_is_kept() {
 fn verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify() {
     let mut s = bft_chain_with_block_4_at_the_head();
     let id4 = psibase::block_id(s.header(4));
-    let (one, other) = (confirm(4, &["a", "b", "c"], None), confirm(4, &["a", "b", "d"], None));
-    s.chain().set_verified_block_data(&id4, one.clone()).unwrap();
+    let (one, other) = (
+        confirm(4, &["a", "b", "c"], None),
+        confirm(4, &["a", "b", "d"], None),
+    );
+    s.chain()
+        .set_verified_block_data(&id4, one.clone())
+        .unwrap();
     // (as after a restart: the node no longer knows it verified the row)
     s.chain().verified_block_data.clear();
-    s.chain().set_verified_block_data(&id4, other.clone()).unwrap();
+    s.chain()
+        .set_verified_block_data(&id4, other.clone())
+        .unwrap();
     assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(other));
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (0, 0)
+    );
 
     s.chain().verified_block_data.clear();
-    s.chain().set_block_data(&id4, confirm(4, &["b"], None)).unwrap();
-    s.chain().set_verified_block_data(&id4, one.clone()).unwrap();
+    s.chain()
+        .set_block_data(&id4, confirm(4, &["b"], None))
+        .unwrap();
+    s.chain()
+        .set_verified_block_data(&id4, one.clone())
+        .unwrap();
     assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(one));
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 1));
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (0, 1)
+    );
     let line = "the stored consensus data of block 4 was not what this node verified; replaced";
-    assert_eq!(common::logged().iter().filter(|(_, _, text)| text.contains(line)).count(), 1);
+    assert_eq!(
+        common::logged()
+            .iter()
+            .filter(|(_, _, text)| text.contains(line))
+            .count(),
+        1
+    );
 }
 
 /// In steady state (each block comes with the confirm of the block
@@ -2339,13 +3005,27 @@ fn a_row_the_node_verified_is_not_checked_again() {
     let mut s = bft_chain_with_block_4_at_the_head();
     let before = s.chain().block_data_checks.get();
     for num in 5..=12 {
-        s.block(Next { aux: Some(confirm(num - 1, &old, None)), ..commit(num - 1) });
+        s.block(Next {
+            aux: Some(confirm(num - 1, &old, None)),
+            ..commit(num - 1)
+        });
         assert_eq!(s.chain().commit_index(), num - 1);
     }
-    assert_eq!(s.chain().block_data_checks.get() - before, 0, "checks of a stored row over eight blocks");
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+    assert_eq!(
+        s.chain().block_data_checks.get() - before,
+        0,
+        "checks of a stored row over eight blocks"
+    );
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (0, 0)
+    );
     for num in 4..=11 {
-        assert_eq!(s.chain().light_record(DbId::BlockConfirm, num).unwrap(), Some(confirm(num, &old, None)), "block {num}");
+        assert_eq!(
+            s.chain().light_record(DbId::BlockConfirm, num).unwrap(),
+            Some(confirm(num, &old, None)),
+            "block {num}"
+        );
     }
     s.no_errors();
 }
@@ -2364,9 +3044,16 @@ fn the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_reco
     s.chain().set_block_data(&id5, planted.clone()).unwrap();
     assert!(s.chain().commit(5).unwrap());
     assert_eq!(s.chain().commit_index(), 5);
-    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 5).unwrap(), None, "the record of block 5 has the row that was planted");
+    assert_eq!(
+        s.chain().light_record(DbId::BlockConfirm, 5).unwrap(),
+        None,
+        "the record of block 5 has the row that was planted"
+    );
     assert_eq!(s.chain().get_block_data(&id5).unwrap(), None);
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (1, 0));
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (1, 0)
+    );
 
     // And a row that passes is in the record, checked once.
     let mut s = bft_chain_with_block_4_at_the_head();
@@ -2376,13 +3063,26 @@ fn the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_reco
     s.chain().set_block_data(&id5, good.clone()).unwrap();
     let before = s.chain().block_data_checks.get();
     assert!(s.chain().commit(5).unwrap());
-    assert_eq!(s.chain().light_record(DbId::BlockConfirm, 5).unwrap(), Some(good.clone()));
+    assert_eq!(
+        s.chain().light_record(DbId::BlockConfirm, 5).unwrap(),
+        Some(good.clone())
+    );
     s.block(commit(5));
-    s.block(Next { aux: Some(confirm(6, &["a", "b", "c"], None)), ..commit(6) });
+    s.block(Next {
+        aux: Some(confirm(6, &["a", "b", "c"], None)),
+        ..commit(6)
+    });
     assert_eq!(s.chain().commit_index(), 6);
     assert_eq!(s.chain().get_block_data(&id5).unwrap(), Some(good));
-    assert_eq!(s.chain().block_data_checks.get() - before, 1, "checks of the row of block 5");
-    assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0));
+    assert_eq!(
+        s.chain().block_data_checks.get() - before,
+        1,
+        "checks of the row of block 5"
+    );
+    assert_eq!(
+        (s.chain().block_data_removed, s.chain().block_data_replaced),
+        (0, 0)
+    );
 }
 
 /// A row is removed only when the check ANSWERS no. Where the node could
@@ -2406,19 +3106,53 @@ fn a_row_the_node_could_not_check_is_left_and_checked_again() {
         let before = s.chain().block_data_checks.get();
         block_data_fault::arm(kind, 1);
         assert!(s.chain().commit(5).unwrap(), "{kind}");
-        assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(row.clone()), "{kind}: the row");
-        assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0), "{kind}");
+        assert_eq!(
+            s.chain().get_block_data(&id4).unwrap(),
+            Some(row.clone()),
+            "{kind}: the row"
+        );
+        assert_eq!(
+            (s.chain().block_data_removed, s.chain().block_data_replaced),
+            (0, 0),
+            "{kind}"
+        );
         assert_eq!(s.chain().block_data_checks_put_off, 1, "{kind}");
-        assert_eq!(s.chain().light_record(DbId::BlockConfirm, 4).unwrap(), None, "{kind}: a record from a row that was not checked");
+        assert_eq!(
+            s.chain().light_record(DbId::BlockConfirm, 4).unwrap(),
+            None,
+            "{kind}: a record from a row that was not checked"
+        );
         assert_eq!(s.chain().store_failed(), None, "{kind}");
         // The next commit: the row is checked, passes, and its record is made.
-        s.block(Next { aux: Some(confirm(5, &old, None)), ..commit(5) });
-        s.block(Next { aux: Some(confirm(6, &old, None)), ..commit(6) });
+        s.block(Next {
+            aux: Some(confirm(5, &old, None)),
+            ..commit(5)
+        });
+        s.block(Next {
+            aux: Some(confirm(6, &old, None)),
+            ..commit(6)
+        });
         assert_eq!(s.chain().commit_index(), 6, "{kind}");
-        assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(row.clone()), "{kind}");
-        assert_eq!(s.chain().light_record(DbId::BlockConfirm, 4).unwrap(), Some(row), "{kind}: the record after the row was checked");
-        assert_eq!(s.chain().block_data_checks.get() - before, 2, "{kind}: checks of the row of block 4");
-        assert_eq!((s.chain().block_data_removed, s.chain().block_data_replaced), (0, 0), "{kind}");
+        assert_eq!(
+            s.chain().get_block_data(&id4).unwrap(),
+            Some(row.clone()),
+            "{kind}"
+        );
+        assert_eq!(
+            s.chain().light_record(DbId::BlockConfirm, 4).unwrap(),
+            Some(row),
+            "{kind}: the record after the row was checked"
+        );
+        assert_eq!(
+            s.chain().block_data_checks.get() - before,
+            2,
+            "{kind}: checks of the row of block 4"
+        );
+        assert_eq!(
+            (s.chain().block_data_removed, s.chain().block_data_replaced),
+            (0, 0),
+            "{kind}"
+        );
         s.no_errors();
     }
 
@@ -2431,8 +3165,15 @@ fn a_row_the_node_could_not_check_is_left_and_checked_again() {
     s.chain().set_block_data(&id4, row.clone()).unwrap();
     block_data_fault::arm("store", 1);
     assert!(s.chain().commit(5).is_err());
-    let (what, why) = s.chain().store_failed().cloned().expect("the node was not told that its store failed");
-    assert!(what.contains("block 4") && what.contains("its stored consensus data was not checked"), "{what}");
+    let (what, why) = s
+        .chain()
+        .store_failed()
+        .cloned()
+        .expect("the node was not told that its store failed");
+    assert!(
+        what.contains("block 4") && what.contains("its stored consensus data was not checked"),
+        "{what}"
+    );
     assert!(why.contains("the store fails"), "{why}");
     assert_eq!(s.chain().get_block_data(&id4).unwrap(), Some(row));
     assert_eq!(s.chain().block_data_removed, 0);
@@ -2454,10 +3195,23 @@ fn data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data() {
         let mut s = bft_chain_with_block_4_at_the_head();
         let id4 = psibase::block_id(s.header(4));
         block_data_fault::arm(kind, 1);
-        let block = s.try_block(Next { aux: Some(confirm(4, &old, None)), ..commit(4) }).unwrap_or_else(|e| panic!("{kind}: {e}"));
-        assert_eq!(held(&mut s, &block), Some((psio::to_pssz(&block), Some(confirm(4, &old, None)))), "{kind}: the block as the node holds it");
+        let block = s
+            .try_block(Next {
+                aux: Some(confirm(4, &old, None)),
+                ..commit(4)
+            })
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert_eq!(
+            held(&mut s, &block),
+            Some((psio::to_pssz(&block), Some(confirm(4, &old, None)))),
+            "{kind}: the block as the node holds it"
+        );
         assert_eq!(s.harness.node.peers[0].data_failures, 0, "{kind}");
-        assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "{kind}: a row from data that was not checked");
+        assert_eq!(
+            s.chain().get_block_data(&id4).unwrap(),
+            None,
+            "{kind}: a row from data that was not checked"
+        );
         assert_eq!(s.chain().commit_index(), 3, "{kind}");
     }
 }
@@ -2476,7 +3230,12 @@ fn an_end_of_a_change_whose_data_the_node_could_not_check_is_not_taken_yet() {
     use psinode_native::fork_db::block_data_fault;
     let old = ["a", "b", "c"];
     let new = ["a", "b", "e"];
-    let _clock = psinode::clock::mock::install(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap(), 1);
+    let _clock = psinode::clock::mock::install(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap(),
+        1,
+    );
     let seconds = |n| psinode::clock::mock::advance(std::time::Duration::from_secs(n));
     for (kind, faults, by_a_child) in [
         ("engine", 1, false),
@@ -2491,21 +3250,56 @@ fn an_end_of_a_change_whose_data_the_node_could_not_check_is_not_taken_yet() {
         let id6 = psibase::block_id(s.header(6));
         let of_6 = confirm(6, &old, Some(&new));
         let not_taken = |s: &mut Script, id7: &Checksum256, attempts: u64| {
-            assert!(s.harness.disconnected.is_empty(), "{what}: the peer is dropped: {:?}", s.harness.node.stats.last_peer_error);
+            assert!(
+                s.harness.disconnected.is_empty(),
+                "{what}: the peer is dropped: {:?}",
+                s.harness.node.stats.last_peer_error
+            );
             assert_eq!(s.harness.node.peers[0].data_failures, 0, "{what}");
-            assert!(s.chain().get_state(id7).is_some(), "{what}: the block is not kept");
-            assert_eq!(*s.chain().get_head_state().block_id(), id6, "{what}: the head");
-            assert_eq!(s.chain().get_block_data(id7).unwrap(), None, "{what}: a row from data that was not checked");
+            assert!(
+                s.chain().get_state(id7).is_some(),
+                "{what}: the block is not kept"
+            );
+            assert_eq!(
+                *s.chain().get_head_state().block_id(),
+                id6,
+                "{what}: the head"
+            );
+            assert_eq!(
+                s.chain().get_block_data(id7).unwrap(),
+                None,
+                "{what}: a row from data that was not checked"
+            );
             assert!(!s.chain().verified_block_data.contains(id7), "{what}");
-            let untaken = s.chain().untaken().map(|untaken| (untaken.id, untaken.attempts));
-            assert_eq!(untaken, Some((*id7, attempts)), "{what}: the block the status names as not executed");
+            let untaken = s
+                .chain()
+                .untaken()
+                .map(|untaken| (untaken.id, untaken.attempts));
+            assert_eq!(
+                untaken,
+                Some((*id7, attempts)),
+                "{what}: the block the status names as not executed"
+            );
             assert_eq!(s.chain().commit_index(), 4, "{what}");
         };
         block_data_fault::arm(kind, 1);
         // (the script takes a block that is not the head for a refusal)
-        let refused = s.try_block(Next { aux: Some(of_6.clone()), ..commit(6) }).err();
-        assert_eq!(refused.as_deref(), Some("block 7 is not the head"), "{what}");
-        let id7 = *s.chain().untaken().map(|untaken| &untaken.id).unwrap_or_else(|| panic!("{what}: no block is named as not executed"));
+        let refused = s
+            .try_block(Next {
+                aux: Some(of_6.clone()),
+                ..commit(6)
+            })
+            .err();
+        assert_eq!(
+            refused.as_deref(),
+            Some("block 7 is not the head"),
+            "{what}"
+        );
+        let id7 = *s
+            .chain()
+            .untaken()
+            .map(|untaken| &untaken.id)
+            .unwrap_or_else(|| panic!("{what}: no block is named as not executed"));
         assert_eq!(s.chain().get_state(&id7).unwrap().block_num(), 7, "{what}");
         not_taken(&mut s, &id7, 1);
         // Too soon: nothing is tried.
@@ -2529,18 +3323,40 @@ fn an_end_of_a_change_whose_data_the_node_could_not_check_is_not_taken_yet() {
             seconds(1);
             s.previous = id7;
             s.previous_commit = 6;
-            let child = s.try_block(commit(6)).unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert_eq!(*s.chain().get_head_state().block_id(), psibase::block_id(&child.block.header), "{what}");
+            let child = s
+                .try_block(commit(6))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(
+                *s.chain().get_head_state().block_id(),
+                psibase::block_id(&child.block.header),
+                "{what}"
+            );
         } else {
             seconds(5);
             s.harness.node.on_deadline().unwrap();
-            assert_eq!(*s.chain().get_head_state().block_id(), id7, "{what}: the block is not taken when the check can run");
+            assert_eq!(
+                *s.chain().get_head_state().block_id(),
+                id7,
+                "{what}: the block is not taken when the check can run"
+            );
         }
         assert!(s.harness.disconnected.is_empty(), "{what}");
         assert_eq!(s.harness.node.peers[0].data_failures, 0, "{what}");
-        assert!(s.chain().untaken().is_none(), "{what}: still named as not executed");
-        assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6.clone()), "{what}: the row of the block");
-        assert!(s.chain().get_state(&id7).is_some_and(|state| state.revision.is_some()), "{what}: not executed");
+        assert!(
+            s.chain().untaken().is_none(),
+            "{what}: still named as not executed"
+        );
+        assert_eq!(
+            s.chain().get_block_data(&id7).unwrap(),
+            Some(of_6.clone()),
+            "{what}: the row of the block"
+        );
+        assert!(
+            s.chain()
+                .get_state(&id7)
+                .is_some_and(|state| state.revision.is_some()),
+            "{what}: not executed"
+        );
     }
 }
 
@@ -2552,40 +3368,82 @@ fn the_row_of_a_block_on_a_fork_that_dies_goes_with_the_block() {
     let old = ["a", "b", "c"];
     let new = ["a", "b", "e"];
     let mut maker = Script::new();
-    maker.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+    maker.block(Next {
+        new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+        ..commit(2)
+    });
     maker.block(commit(2));
-    maker.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
-    maker.block(Next { aux: Some(confirm(4, &old, None)), new_consensus: Some(consensus(true, &["a", "b", "c", "e"])), ..commit(4) });
+    maker.block(Next {
+        aux: Some(confirm(3, &old, None)),
+        ..commit(3)
+    });
+    maker.block(Next {
+        aux: Some(confirm(4, &old, None)),
+        new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+        ..commit(4)
+    });
     let six = maker.block(commit(3));
     let of_6 = confirm(6, &old, Some(&new));
-    let end = maker.block(Next { aux: Some(of_6.clone()), ..commit(6) });
-    let (id6_fork, id7_fork) = (psibase::block_id(&six.block.header), psibase::block_id(&end.block.header));
+    let end = maker.block(Next {
+        aux: Some(of_6.clone()),
+        ..commit(6)
+    });
+    let (id6_fork, id7_fork) = (
+        psibase::block_id(&six.block.header),
+        psibase::block_id(&end.block.header),
+    );
 
     // The node has the end of the change on its own block 6, with the
     // data that end came with (a confirm of block 5, which both have).
     let mut s = bft_chain_with_a_change_pending();
     let of_5 = confirm(5, &old, Some(&new));
-    let own_end = s.block(Next { aux: Some(of_5.clone()), ..commit(5) });
-    let (id6, id7) = (psibase::block_id(s.header(6)), psibase::block_id(&own_end.block.header));
+    let own_end = s.block(Next {
+        aux: Some(of_5.clone()),
+        ..commit(5)
+    });
+    let (id6, id7) = (
+        psibase::block_id(s.header(6)),
+        psibase::block_id(&own_end.block.header),
+    );
     assert_eq!(s.chain().commit_index(), 5);
-    assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_5), "the data the end came with");
+    assert_eq!(
+        s.chain().get_block_data(&id7).unwrap(),
+        Some(of_5),
+        "the data the end came with"
+    );
     // The other block 6 is the one that becomes irreversible: the node's
     // own blocks 6 and 7 are a fork that died.
     give(&mut s, &six).unwrap();
     give(&mut s, &end).unwrap();
     assert_eq!(s.chain().commit_index(), 6);
     assert_eq!(s.chain().get_block_id(6).unwrap(), id6_fork);
-    assert!(s.chain().get_state(&id7).is_none() && s.chain().get_state(&id6).is_none(), "the fork that died is still held");
-    assert_eq!(s.chain().get_block_data(&id7).unwrap(), None, "the row under the end of the fork that died");
+    assert!(
+        s.chain().get_state(&id7).is_none() && s.chain().get_state(&id6).is_none(),
+        "the fork that died is still held"
+    );
+    assert_eq!(
+        s.chain().get_block_data(&id7).unwrap(),
+        None,
+        "the row under the end of the fork that died"
+    );
     // (the row of the end that lives stays)
     assert_eq!(s.chain().get_block_data(&id7_fork).unwrap(), Some(of_6));
 }
 
 // ---- the consensus data a block arrives with (gofractally/psibase#2504) ----
 
-fn give_from(node: &mut Script, peer: psinode_net::PeerId, block: &SignedBlock) -> Result<(), String> {
+fn give_from(
+    node: &mut Script,
+    peer: psinode_net::PeerId,
+    block: &SignedBlock,
+) -> Result<(), String> {
     node.harness
-        .recv(peer, Message::Block(BlockMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(block)) }))
+        .recv(
+            peer,
+            Message::Block(BlockMessage {
+                block: psio::pssz::Nested::unchecked(psio::to_pssz(block)),
+            }),
+        )
         .unwrap();
     if node.harness.disconnected.contains(&peer) {
         return Err(format!("{:?}", node.harness.node.stats.last_peer_error));
@@ -2595,16 +3453,26 @@ fn give_from(node: &mut Script, peer: psinode_net::PeerId, block: &SignedBlock) 
 
 fn held(node: &mut Script, block: &SignedBlock) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let id = psibase::block_id(&block.block.header);
-    node.chain().get(&id).unwrap().map(|stored| ((*stored.packed).clone(), stored.block.auxConsensusData.clone()))
+    node.chain().get(&id).unwrap().map(|stored| {
+        (
+            (*stored.packed).clone(),
+            stored.block.auxConsensusData.clone(),
+        )
+    })
 }
 
 /// The held copy of `block` is the block without data: the record of the
 /// block's and the signature's bytes as they came.
 fn held_without_data(node: &mut Script, block: &SignedBlock, what: &str) {
     let came = psio::to_pssz(block);
-    let (packed, aux) = held(node, block).unwrap_or_else(|| panic!("{what}: the block is not held"));
+    let (packed, aux) =
+        held(node, block).unwrap_or_else(|| panic!("{what}: the block is not held"));
     assert_eq!(aux, None, "{what}");
-    assert_eq!(packed, psibase::packed_signed_block_without_data(&came).unwrap(), "{what}");
+    assert_eq!(
+        packed,
+        psibase::packed_signed_block_without_data(&came).unwrap(),
+        "{what}"
+    );
     assert_eq!(
         psibase::packed_signed_block_block_bytes(&packed).unwrap(),
         psibase::packed_signed_block_block_bytes(&came).unwrap(),
@@ -2612,7 +3480,14 @@ fn held_without_data(node: &mut Script, block: &SignedBlock, what: &str) {
     );
     let again: SignedBlock = psibase::exact_pssz(&packed).unwrap();
     assert_eq!(again.signature, block.signature, "{what}: the signature");
-    assert_eq!(packed, psio::to_pssz(&SignedBlock { auxConsensusData: None, ..block.clone() }), "{what}");
+    assert_eq!(
+        packed,
+        psio::to_pssz(&SignedBlock {
+            auxConsensusData: None,
+            ..block.clone()
+        }),
+        "{what}"
+    );
 }
 
 /// E3, E4 of the scenario list (SNAPSHOT-AND-BLOCKLOG.md): the block that
@@ -2628,7 +3503,11 @@ fn the_data_of_an_end_block_is_checked_when_the_block_it_names_is_let_go() {
     let of_5 = confirm(5, &old, Some(&new));
     // The end block: block 7, which commits block 5 and carries its confirm.
     let mut maker = bft_chain_with_a_change_pending();
-    let end = maker.block(Next { aux: Some(of_5.clone()), signature: &[1, 2, 3], ..commit(5) });
+    let end = maker.block(Next {
+        aux: Some(of_5.clone()),
+        signature: &[1, 2, 3],
+        ..commit(5)
+    });
     let id7 = psibase::block_id(&end.block.header);
 
     let mut s = bft_chain_with_a_change_pending();
@@ -2636,16 +3515,26 @@ fn the_data_of_an_end_block_is_checked_when_the_block_it_names_is_let_go() {
     s.chain().commit(6).unwrap();
     s.chain().gc().unwrap();
     let id5 = psibase::block_id(s.header(5));
-    assert!(s.chain().get_state(&id5).is_none(), "the state of block 5 is still held");
+    assert!(
+        s.chain().get_state(&id5).is_none(),
+        "the state of block 5 is still held"
+    );
 
-    let made_up = SignedBlock { auxConsensusData: Some(confirm(5, &["b"], Some(&new))), ..end.clone() };
+    let made_up = SignedBlock {
+        auxConsensusData: Some(confirm(5, &["b"], Some(&new))),
+        ..end.clone()
+    };
     let refused = give_from(&mut s, PEER, &made_up).expect_err("an end block with made-up data");
     assert!(refused.contains("Not enough confirmations"), "{refused}");
     assert_eq!(held(&mut s, &end), None, "the block was kept");
     assert_eq!(s.chain().get_block_data(&id7).unwrap(), None);
 
     give_from(&mut s, 1, &end).unwrap();
-    assert_eq!(held(&mut s, &end), Some((psio::to_pssz(&end), Some(of_5.clone()))), "held as it came");
+    assert_eq!(
+        held(&mut s, &end),
+        Some((psio::to_pssz(&end), Some(of_5.clone()))),
+        "held as it came"
+    );
     assert_eq!(*s.chain().get_head_state().block_id(), id7);
     assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_5));
     s.no_errors();
@@ -2660,10 +3549,20 @@ fn the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork() {
     let old = ["a", "b", "c"];
     let new = ["a", "b", "e"];
     let fork = |s: &mut Script| {
-        s.block(Next { new_consensus: Some(consensus(true, &["a", "b", "c", "d"])), ..commit(2) });
+        s.block(Next {
+            new_consensus: Some(consensus(true, &["a", "b", "c", "d"])),
+            ..commit(2)
+        });
         s.block(commit(2));
-        s.block(Next { aux: Some(confirm(3, &old, None)), ..commit(3) });
-        s.block(Next { aux: Some(confirm(4, &old, None)), new_consensus: Some(consensus(true, &["a", "b", "c", "e"])), ..commit(4) });
+        s.block(Next {
+            aux: Some(confirm(3, &old, None)),
+            ..commit(3)
+        });
+        s.block(Next {
+            aux: Some(confirm(4, &old, None)),
+            new_consensus: Some(consensus(true, &["a", "b", "c", "e"])),
+            ..commit(4)
+        });
     };
     // The fork: block 6 with a signature the best chain's block 6 has
     // not... the header must differ, so it commits block 3 where the
@@ -2672,8 +3571,14 @@ fn the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork() {
     fork(&mut maker);
     let six = maker.block(commit(3));
     let of_6 = confirm(6, &old, Some(&new));
-    let end = maker.block(Next { aux: Some(of_6.clone()), ..commit(6) });
-    let (id6_fork, id7) = (psibase::block_id(&six.block.header), psibase::block_id(&end.block.header));
+    let end = maker.block(Next {
+        aux: Some(of_6.clone()),
+        ..commit(6)
+    });
+    let (id6_fork, id7) = (
+        psibase::block_id(&six.block.header),
+        psibase::block_id(&end.block.header),
+    );
 
     // The node's chain is one block longer when the fork comes.
     let mut s = bft_chain_with_a_change_pending();
@@ -2681,22 +3586,42 @@ fn the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork() {
     assert_ne!(id6, id6_fork);
     let best = s.block(commit(4));
     give(&mut s, &six).unwrap();
-    assert_eq!(*s.chain().get_head_state().block_id(), psibase::block_id(&best.block.header), "the fork became the best chain before its end came");
+    assert_eq!(
+        *s.chain().get_head_state().block_id(),
+        psibase::block_id(&best.block.header),
+        "the fork became the best chain before its end came"
+    );
     assert_eq!(s.chain().get_block_id(6).unwrap(), id6);
     give(&mut s, &end).unwrap();
-    assert_eq!(held(&mut s, &end), Some((psio::to_pssz(&end), Some(of_6.clone()))));
+    assert_eq!(
+        held(&mut s, &end),
+        Some((psio::to_pssz(&end), Some(of_6.clone())))
+    );
     assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6));
     let state = s.chain().get_state(&id7).cloned().unwrap();
-    assert_eq!(psinode::snapshot::ancestor_id(s.chain(), &state, 6).unwrap(), id6_fork);
-    assert_eq!(psinode::snapshot::ancestor_id(s.chain(), &state, 5).unwrap(), psibase::block_id(s.header(5)));
-    assert_eq!(psinode::snapshot::ancestor_id(s.chain(), &state, 2).unwrap(), psibase::block_id(s.header(2)));
+    assert_eq!(
+        psinode::snapshot::ancestor_id(s.chain(), &state, 6).unwrap(),
+        id6_fork
+    );
+    assert_eq!(
+        psinode::snapshot::ancestor_id(s.chain(), &state, 5).unwrap(),
+        psibase::block_id(s.header(5))
+    );
+    assert_eq!(
+        psinode::snapshot::ancestor_id(s.chain(), &state, 2).unwrap(),
+        psibase::block_id(s.header(2))
+    );
 }
 
 #[test]
 fn the_counts_of_a_block_confirm_are_read_from_its_bytes() {
-    let counts = |bytes: Vec<u8>| psinode::snapshot::confirm_counts(&bytes).map_err(|e| e.to_string());
+    let counts =
+        |bytes: Vec<u8>| psinode::snapshot::confirm_counts(&bytes).map_err(|e| e.to_string());
     assert_eq!(counts(confirm(4, &["a", "b", "c"], None)), Ok((4, 3, None)));
-    assert_eq!(counts(confirm(9, &["a"], Some(&["a", "b", "c", "d", "e"]))), Ok((9, 1, Some(5))));
+    assert_eq!(
+        counts(confirm(9, &["a"], Some(&["a", "b", "c", "d", "e"]))),
+        Ok((9, 1, Some(5)))
+    );
     assert_eq!(counts(confirm(7, &[], Some(&[]))), Ok((7, 0, Some(0))));
     assert!(counts(vec![1; 3]).is_err());
 }
@@ -2713,22 +3638,40 @@ fn an_ordinary_block_is_taken_without_data_that_does_not_hold() {
     let id4 = psibase::block_id(s.header(4));
     let failures = |s: &Script| s.harness.node.peers[0].data_failures;
     let cases: Vec<(&str, Vec<u8>)> = vec![
-        ("O2: a confirm of block 4 by one producer", confirm(4, &["b"], None)),
+        (
+            "O2: a confirm of block 4 by one producer",
+            confirm(4, &["b"], None),
+        ),
         ("O4: bytes that are no BlockConfirm", vec![1; 64]),
-        ("O4: a confirm of a block before the block's commitNum", confirm(2, &old, None)),
-        ("more signatures than the set has producers", confirm(4, &["a", "b", "c", "d", "e"], None)),
+        (
+            "O4: a confirm of a block before the block's commitNum",
+            confirm(2, &old, None),
+        ),
+        (
+            "more signatures than the set has producers",
+            confirm(4, &["a", "b", "c", "d", "e"], None),
+        ),
         ("data larger than a node sends on", vec![0; (1 << 20) + 1]),
     ];
     let mut first = None;
     for (count, (what, aux)) in cases.into_iter().enumerate() {
-        let block = s.try_block(Next { aux: Some(aux), signature: &[1, 2, 3], ..commit(3) }).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let block = s
+            .try_block(Next {
+                aux: Some(aux),
+                signature: &[1, 2, 3],
+                ..commit(3)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
         held_without_data(&mut s, &block, what);
         assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "{what}");
         assert_eq!(s.chain().commit_index(), 3, "{what}");
         assert_eq!(failures(&s), count as u32 + 1, "{what}");
         first.get_or_insert(block);
     }
-    let lines: Vec<String> = common::logged().into_iter().map(|(_, _, text)| text).collect();
+    let lines: Vec<String> = common::logged()
+        .into_iter()
+        .map(|(_, _, text)| text)
+        .collect();
     for line in [
         "the consensus data of block 5 does not verify and is not used: Not enough confirmations",
         "the consensus data of block 7 does not verify and is not used: blockNum out of range",
@@ -2747,7 +3690,10 @@ fn an_ordinary_block_is_taken_without_data_that_does_not_hold() {
     }
     // the seventeenth time
     let dropped = give(&mut s, &first).expect_err("data that does not verify, once more");
-    assert!(dropped.contains("this peer sent consensus data that does not verify too many times"), "{dropped}");
+    assert!(
+        dropped.contains("this peer sent consensus data that does not verify too many times"),
+        "{dropped}"
+    );
     assert_eq!(s.chain().get_head_state().block_num(), 9);
     s.no_errors();
 }
@@ -2757,11 +3703,17 @@ fn an_ordinary_block_is_taken_without_data_that_does_not_hold() {
 #[test]
 fn a_one_producer_block_is_taken_without_data_that_does_not_hold() {
     let mut s = Script::new();
-    s.block(Next { new_consensus: Some(consensus(true, &["a"])), ..commit(2) });
+    s.block(Next {
+        new_consensus: Some(consensus(true, &["a"])),
+        ..commit(2)
+    });
     s.block(commit(2));
     s.block(commit(3));
     assert_eq!(s.chain().commit_index(), 3);
-    let block = s.block(Next { aux: Some(confirm(4, &["b"], None)), ..commit(4) });
+    let block = s.block(Next {
+        aux: Some(confirm(4, &["b"], None)),
+        ..commit(4)
+    });
     held_without_data(&mut s, &block, "S2");
     assert_eq!(s.chain().commit_index(), 4);
     let id4 = psibase::block_id(s.header(4));
@@ -2777,7 +3729,10 @@ fn a_one_producer_block_is_taken_without_data_that_does_not_hold() {
 #[test]
 fn data_a_relay_cannot_check_is_checked_by_the_node_that_can() {
     let old = ["a", "b", "c"];
-    for (what, aux, moves) in [("F1", confirm(4, &old, None), true), ("F2", confirm(4, &["b"], None), false)] {
+    for (what, aux, moves) in [
+        ("F1", confirm(4, &old, None), true),
+        ("F2", confirm(4, &["b"], None), false),
+    ] {
         let mut relay = bft_chain_with_block_4_at_the_head();
         relay.block(commit(3));
         let id4 = psibase::block_id(relay.header(4));
@@ -2788,25 +3743,49 @@ fn data_a_relay_cannot_check_is_checked_by_the_node_that_can() {
         assert_eq!(follower.chain().commit_index(), 3);
         relay.chain().commit(5).unwrap();
         relay.chain().gc().unwrap();
-        assert!(relay.chain().get_state(&id4).is_none(), "{what}: the relay holds the state of block 4");
+        assert!(
+            relay.chain().get_state(&id4).is_none(),
+            "{what}: the relay holds the state of block 4"
+        );
         let before = relay.chain().get_block_data(&id4).unwrap();
 
-        let block = relay.block(Next { aux: Some(aux.clone()), signature: &[1, 2, 3], ..commit(4) });
+        let block = relay.block(Next {
+            aux: Some(aux.clone()),
+            signature: &[1, 2, 3],
+            ..commit(4)
+        });
         let (sent_on, relay_aux) = held(&mut relay, &block).unwrap();
-        assert_eq!((&sent_on, &relay_aux), (&psio::to_pssz(&block), &Some(aux.clone())), "{what}: the relay's copy is not as it came");
-        assert_eq!(relay.chain().get_block_data(&id4).unwrap(), before, "{what}: the relay stored something");
+        assert_eq!(
+            (&sent_on, &relay_aux),
+            (&psio::to_pssz(&block), &Some(aux.clone())),
+            "{what}: the relay's copy is not as it came"
+        );
+        assert_eq!(
+            relay.chain().get_block_data(&id4).unwrap(),
+            before,
+            "{what}: the relay stored something"
+        );
         assert_eq!(relay.harness.node.peers[0].data_failures, 0, "{what}");
 
         let relayed: SignedBlock = psibase::exact_pssz(&sent_on).unwrap();
-        give(&mut follower, &relayed).unwrap_or_else(|e| panic!("{what}: the follower dropped the relay: {e}"));
+        give(&mut follower, &relayed)
+            .unwrap_or_else(|e| panic!("{what}: the follower dropped the relay: {e}"));
         assert_eq!(follower.chain().get_head_state().block_num(), 6, "{what}");
         if moves {
             assert_eq!(follower.chain().commit_index(), 4, "{what}");
-            assert_eq!(follower.chain().get_block_data(&id4).unwrap(), Some(aux), "{what}");
+            assert_eq!(
+                follower.chain().get_block_data(&id4).unwrap(),
+                Some(aux),
+                "{what}"
+            );
             assert_eq!(held(&mut follower, &block).unwrap().1, relay_aux, "{what}");
         } else {
             assert_eq!(follower.chain().commit_index(), 3, "{what}");
-            assert_eq!(follower.chain().get_block_data(&id4).unwrap(), None, "{what}");
+            assert_eq!(
+                follower.chain().get_block_data(&id4).unwrap(),
+                None,
+                "{what}"
+            );
             held_without_data(&mut follower, &block, what);
             assert_eq!(follower.harness.node.peers[0].data_failures, 1, "{what}");
         }

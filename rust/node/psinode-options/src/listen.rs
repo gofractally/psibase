@@ -187,7 +187,8 @@ impl ListenSpec {
             let host = host.strip_suffix('/').unwrap_or(host);
             parse_listen_tcp(host, true).map(|(a, p)| ListenSpec::Https(a, p))
         } else if s.contains('/') {
-            (s.len() <= max_local_path() && !s.contains('\0')).then(|| ListenSpec::Local(s.to_string()))
+            (s.len() <= max_local_path() && !s.contains('\0'))
+                .then(|| ListenSpec::Local(s.to_string()))
         } else {
             parse_listen_tcp(s, false).map(|(a, p)| ListenSpec::Http(a, p))
         }
@@ -206,7 +207,10 @@ impl ListenSpec {
                 out.set("protocol", if secure { "https" } else { "http" });
                 out.set("path", null());
                 out.set("address", addr.to_string());
-                out.set("port", JsonNumber::new(port.to_string()).expect("digits are a number"));
+                out.set(
+                    "port",
+                    JsonNumber::new(port.to_string()).expect("digits are a number"),
+                );
             }
             ListenSpec::Local(path) => {
                 out.set("protocol", "local");
@@ -224,7 +228,10 @@ impl ListenSpec {
         let string = |name: &str| -> Result<Option<&str>, String> {
             match member(name) {
                 None => Ok(None),
-                Some(v) => v.as_str().map(Some).ok_or_else(|| format!("listen: {name}: expected a string")),
+                Some(v) => v
+                    .as_str()
+                    .map(Some)
+                    .ok_or_else(|| format!("listen: {name}: expected a string")),
             }
         };
         if json.as_object().is_none() {
@@ -239,7 +246,8 @@ impl ListenSpec {
                 .and_then(|n| n.as_u64())
                 .and_then(|n| u16::try_from(n).ok())
                 .ok_or("listen: port: expected a number up to 65535")?;
-            let addr = make_address(address).ok_or_else(|| format!("listen: invalid address: {address}"))?;
+            let addr = make_address(address)
+                .ok_or_else(|| format!("listen: invalid address: {address}"))?;
             Ok((addr, port))
         };
         match protocol {
@@ -294,14 +302,35 @@ mod tests {
         assert_eq!(p("::1").as_deref(), Some("[::1]:80"));
         assert_eq!(p("[::1]:8080").as_deref(), Some("[::1]:8080"));
         assert_eq!(p("[::]").as_deref(), Some("[::]:80"));
-        assert_eq!(p("http://127.0.0.1:8080/").as_deref(), Some("127.0.0.1:8080"));
+        assert_eq!(
+            p("http://127.0.0.1:8080/").as_deref(),
+            Some("127.0.0.1:8080")
+        );
         assert_eq!(p("http://8080").as_deref(), Some("0.0.0.0:8080"));
         assert_eq!(p("https://0.0.0.0").as_deref(), Some("https://0.0.0.0:443"));
-        assert_eq!(p("https://[::1]:8443/").as_deref(), Some("https://[::1]:8443"));
+        assert_eq!(
+            p("https://[::1]:8443/").as_deref(),
+            Some("https://[::1]:8443")
+        );
         assert_eq!(p("/tmp/socket").as_deref(), Some("/tmp/socket"));
         assert_eq!(p("./socket").as_deref(), Some("./socket"));
-        for bad in ["", "localhost:8080", "localhost", ":8080", "127.0.0.1:", "65536", "-1", "1.2.3.4:x",
-                    "[::1", "[::1]8080", "[::1]:", "8080 ", "http://localhost/", "0x50", "+80"] {
+        for bad in [
+            "",
+            "localhost:8080",
+            "localhost",
+            ":8080",
+            "127.0.0.1:",
+            "65536",
+            "-1",
+            "1.2.3.4:x",
+            "[::1",
+            "[::1]8080",
+            "[::1]:",
+            "8080 ",
+            "http://localhost/",
+            "0x50",
+            "+80",
+        ] {
             assert_eq!(p(bad), None, "{bad}");
         }
         assert!(ListenSpec::parse(&format!("/{}", "x".repeat(200))).is_none());
@@ -311,17 +340,40 @@ mod tests {
     fn json() {
         let text = |l: &ListenSpec| psio::json::encode::<psio::json::IJson, _>(&l.to_json());
         let tcp = ListenSpec::parse("https://127.0.0.1:8443").unwrap();
-        assert_eq!(text(&tcp), r#"{"protocol":"https","path":null,"address":"127.0.0.1","port":8443}"#);
+        assert_eq!(
+            text(&tcp),
+            r#"{"protocol":"https","path":null,"address":"127.0.0.1","port":8443}"#
+        );
         let local = ListenSpec::parse("/tmp/s").unwrap();
-        assert_eq!(text(&local), r#"{"protocol":"local","path":"/tmp/s","address":null,"port":null}"#);
+        assert_eq!(
+            text(&local),
+            r#"{"protocol":"local","path":"/tmp/s","address":null,"port":null}"#
+        );
         for spec in [tcp, local, ListenSpec::parse("[::1]:1").unwrap()] {
             assert_eq!(ListenSpec::from_json(&spec.to_json()).unwrap(), spec);
         }
-        let j = |t: &str| ListenSpec::from_json(&psio::json::decode::<psio::json::IJson, _>(t).unwrap());
-        assert_eq!(j(r#"{"protocol":"http","port":1}"#).unwrap_err(), "listen: address expected");
-        assert_eq!(j(r#"{"protocol":"http","address":"::"}"#).unwrap_err(), "listen: port expected");
-        assert_eq!(j(r#"{"protocol":"http","address":"x","port":1}"#).unwrap_err(), "listen: invalid address: x");
-        assert_eq!(j(r#"{"protocol":"local"}"#).unwrap_err(), "listen: path expected");
-        assert_eq!(j(r#"{"protocol":"ftp"}"#).unwrap_err(), "listen: unknown protocol: ftp");
+        let j = |t: &str| {
+            ListenSpec::from_json(&psio::json::decode::<psio::json::IJson, _>(t).unwrap())
+        };
+        assert_eq!(
+            j(r#"{"protocol":"http","port":1}"#).unwrap_err(),
+            "listen: address expected"
+        );
+        assert_eq!(
+            j(r#"{"protocol":"http","address":"::"}"#).unwrap_err(),
+            "listen: port expected"
+        );
+        assert_eq!(
+            j(r#"{"protocol":"http","address":"x","port":1}"#).unwrap_err(),
+            "listen: invalid address: x"
+        );
+        assert_eq!(
+            j(r#"{"protocol":"local"}"#).unwrap_err(),
+            "listen: path expected"
+        );
+        assert_eq!(
+            j(r#"{"protocol":"ftp"}"#).unwrap_err(),
+            "listen: unknown protocol: ftp"
+        );
     }
 }

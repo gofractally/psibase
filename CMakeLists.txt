@@ -488,7 +488,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk ServerId
         UiEmitter VerifyMirror Nest Calls GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -934,7 +934,7 @@ psibase_package(
     NAME Kvtests
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "KvStore tests"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Chainmail(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE kvtests
         DATA ${Plugins_OUTPUT_FILE_kvtests} /plugin.wasm
     DEPENDS ${Plugins_DEP}
@@ -1016,12 +1016,6 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthRecover.psi
     PATH packages/system/AuthRecover
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Chainmail.psi
-    PATH packages/user/Chainmail
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
 cargo_psibase_package(
@@ -1172,7 +1166,7 @@ cargo_psibase_package(
 )
 
 # The app store (gofractally/psibase#2485): the `appstore` service, its query
-# service, its client plugin and its pages. In no default package set yet.
+# service, its client plugin and its pages. In DevDefault; in no production set.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AppStore.psi
     PATH packages/user/AppStore
@@ -1898,7 +1892,6 @@ psibase_package(
         "StagedTx(^${PSIBASE_VERSION}.0)" 
         "Transact(^${PSIBASE_VERSION}.0)"
         "SetCode(^${PSIBASE_VERSION}.0)"
-        "Chainmail(^${PSIBASE_VERSION}.0)"
         "ClientData(^${PSIBASE_VERSION}.0)"
         "Permissions(^${PSIBASE_VERSION}.0)"
     SERVICE workshop
@@ -1931,7 +1924,6 @@ psibase_package(
         "Symbol(^${PSIBASE_VERSION})"
         "Tokens(^${PSIBASE_VERSION})"
         "VirtualServer(^${PSIBASE_VERSION})"
-        "Chainmail(^${PSIBASE_VERSION})"
         "ClientData(^${PSIBASE_VERSION})"
     SERVICE config
         DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Config/ui/dist/* /
@@ -2236,9 +2228,13 @@ psibase_package(
     # The apps the landing page shows someone signed in (gofractally/psibase#2438)
     # are here and in no production set: Ipfs (Files), Favor, Exchange,
     # Contacts, Profiles.
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
+    # AppStore: Home's welcome and its dock ask the store's client plugin, so
+    # a development chain has the store from its boot. Everything the AppStore
+    # package depends on (Accounts AuthDelegate AuthSig Events EventsService
+    # HttpServer Ipfs Profiles Transact) is in this set already.
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
 )
 
 psibase_package(
@@ -2246,10 +2242,10 @@ psibase_package(
     NAME ProdDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps, secure authentication, and no governance."
-    # KeyRoots (each account's key roots, published by the platform at its
-    # first signed-in page) keeps its site, one client-plugin file, in
-    # Files: Ipfs is here for it.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
+    # KeyRoots (each account's key roots, published on the person's press
+    # in the dock's account panel) keeps its site, one client-plugin file,
+    # in Files: Ipfs is here for it.
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
 )
@@ -2260,7 +2256,7 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
     # KeyRoots, and Ipfs for its site, as in ProdDefault.
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config CpuLimit Credentials Db
                     Docs DiffAdjust Events Explorer Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
                     Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli SingleProd
 )
@@ -2330,7 +2326,7 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
@@ -2352,7 +2348,6 @@ install(
           ${SERVICE_DIR}/Branding.psi
           ${SERVICE_DIR}/BrotliCodec.psi
           ${SERVICE_DIR}/BrotliSvc.psi
-          ${SERVICE_DIR}/Chainmail.psi
           ${SERVICE_DIR}/ClientData.psi
           ${SERVICE_DIR}/CommonApi.psi
           ${SERVICE_DIR}/Credentials.psi
@@ -2615,6 +2610,20 @@ psibase_package(
     DEPENDS wasm
 )
 
+# Asks the node's vault what a test hands it (the host function `vault`)
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XVaultAsk.psi
+    NAME XVaultAsk
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Asks the node's vault, for tests"
+    LOCAL
+    SERVICE x-vaultask
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk-schema.json
+        SERVER x-vaultask
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XWithServer.psi
     NAME XWithServer
@@ -2671,7 +2680,7 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror Nest Calls)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XWithServer UiEmitter VerifyMirror Nest Calls)
 
 ExternalProject_Add(
     reserved-names

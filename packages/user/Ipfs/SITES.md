@@ -149,7 +149,7 @@ file is read: on a node that asks who is asking, a visitor with no session
 is sent to sign in (a page load) or gets `401` (anything else), unless the
 account called `setPublic(true)` on the http service.
 
-## Settings: two files in the folder
+## Settings: three files in the folder
 
 A setting is a file in the site folder, so it changes with the site, in
 the one write that changes it, and is part of the version.
@@ -158,8 +158,9 @@ the one write that changes it, and is part of the version.
 |---|---|
 | `_spa` (any content, may be empty) | single-page mode: a path with no extension in its last name that names nothing is answered with the folder's `index.html` (200). A file's name that names nothing is still 404 |
 | `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. A file that is not that is not used (the default applies) |
+| `_immutable.txt` | the files the site's build named by their content: one path a line, from the site's top, no leading `/` (`assets/index-B7hKq2Lx.js`). A file on the list whose name also has a bundler's shape (under `assets`; before the extension `-` or `.` and eight base64url characters with a digit or a capital) is answered `Cache-Control: max-age=31536000, immutable`: a browser keeps it and does not ask again. Anything else of the site is `no-cache` (kept, asked about each time, 304), except at `?v=<its id>`. One chunk, stored as it is, at most 64 KiB; a list that is not that lists nothing. The shape alone is not taken at its word: a name given by hand can have it (`assets/photo-20240101.jpg`). `packages/vite.shared.ts` writes the list for every page built with it |
 
-Neither is served as a page of the site.
+None is served as a page of the site.
 
 Why files and not fields of the account's row: they are found in the row
 of the site folder, which every request reads anyway. `_spa` costs no read;

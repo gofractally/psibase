@@ -34,7 +34,9 @@ impl Store {
     /// A page of a table in key order; a row's cursor is the hex of its key.
     pub fn range(&self, table: &str, page: &Page) -> Result<Connection<Vec<u8>>> {
         static EMPTY: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-        page_of(self.tables.get(table).unwrap_or(&EMPTY), page, |_, row| row.clone())
+        page_of(self.tables.get(table).unwrap_or(&EMPTY), page, |_, row| {
+            row.clone()
+        })
     }
 
     /// Applies all of `writes`, or none: `false` if a checked row is not as

@@ -1,6 +1,5 @@
 use async_graphql::{InputObject, SimpleObject};
 
-
 use crate::AccountNumber;
 
 pub type NID = u32;
@@ -157,7 +156,9 @@ mod service {
     }
 
     #[action]
-    fn getCredRecord(nftId: crate::services::nft::NID) -> Option<crate::services::nft::CreditRecord> {
+    fn getCredRecord(
+        nftId: crate::services::nft::NID,
+    ) -> Option<crate::services::nft::CreditRecord> {
         unimplemented!()
     }
 

@@ -16,10 +16,18 @@ const QUERY: &str = "/common/rootdomain";
 const ANSWER: &str = "\"psibase.localhost\"";
 
 fn service(status: &ThreadsStatus, field: impl Fn(&ThreadStats) -> &AtomicU64) -> u64 {
-    status.service.iter().map(|t| field(&t.stats).load(Ordering::Relaxed)).sum()
+    status
+        .service
+        .iter()
+        .map(|t| field(&t.stats).load(Ordering::Relaxed))
+        .sum()
 }
 fn workers(status: &ThreadsStatus, field: impl Fn(&ThreadStats) -> &AtomicU64) -> u64 {
-    status.workers.iter().map(|t| field(&t.stats).load(Ordering::Relaxed)).sum()
+    status
+        .workers
+        .iter()
+        .map(|t| field(&t.stats).load(Ordering::Relaxed))
+        .sum()
 }
 
 fn with_budget(target: &str, millis: &str) -> Vec<u8> {
@@ -81,7 +89,10 @@ fn a_query_runs_on_the_thread_that_owns_its_connection() {
     assert_eq!(service(status, |s| &s.effects), 0);
     assert_eq!(service(status, |s| &s.to_node), 0);
     assert_eq!(service(status, |s| &s.to_worker), 0);
-    assert_eq!(service(status, |s| &s.restarts) + service(status, |s| &s.timeouts), 0);
+    assert_eq!(
+        service(status, |s| &s.restarts) + service(status, |s| &s.timeouts),
+        0
+    );
     // The service threads opened sections (x-http does, for every
     // request); none published or wrote the store. (Each was the
     // node-local root's writer while it was open.)
@@ -167,7 +178,12 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
         let reply = query(&node);
         assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
         let now = service(status, |s| &s.restarts);
-        assert!(now - restarted <= 1, "one query, {} restarts; {}", now - restarted, status.json());
+        assert!(
+            now - restarted <= 1,
+            "one query, {} restarts; {}",
+            now - restarted,
+            status.json()
+        );
         restarted = now;
         if restarted >= 20 {
             break;
@@ -181,8 +197,14 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // or socket row is left, and neither kind of thread wrote the store.
     assert_eq!(node_thread(&node), before);
     assert_eq!(node.sockets(), (1, 1));
-    assert_eq!(service(status, |s| &s.published_sections) + workers(status, |s| &s.published_sections), 0);
-    assert_eq!(service(status, |s| &s.direct_writes) + workers(status, |s| &s.direct_writes), 0);
+    assert_eq!(
+        service(status, |s| &s.published_sections) + workers(status, |s| &s.published_sections),
+        0
+    );
+    assert_eq!(
+        service(status, |s| &s.direct_writes) + workers(status, |s| &s.direct_writes),
+        0
+    );
 
     // A hint at or under the inline budget: run inline, cut off at the
     // hint, and that is the answer. The connection serves the next
@@ -207,11 +229,48 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
             // It answered before the clock looked.
             assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
         }
-        assert_eq!(service(status, |s| &s.timeouts), timed_out, "after {sent}; {}", status.json());
+        assert_eq!(
+            service(status, |s| &s.timeouts),
+            timed_out,
+            "after {sent}; {}",
+            status.json()
+        );
     }
     assert!(timed_out >= 25, "{timed_out} of {sent}; {}", status.json());
     assert_eq!(service(status, |s| &s.timeouts), timed_out);
-    assert_eq!(service(status, |s| &s.restarts), restarted, "a query with a hint is not run again");
+    assert_eq!(
+        service(status, |s| &s.restarts),
+        restarted,
+        "a query with a hint is not run again"
+    );
+
+    // A header is no way around the limit: a request with an Upgrade
+    // header is the node thread's, and its run is cut off at the hint
+    // there too, with the same answer.
+    let upgrade = format!(
+        "GET {QUERY} HTTP/1.1\r\nHost: {}\r\nUpgrade: none\r\n{BUDGET_HEADER}: 0.001\r\n\r\n",
+        host("x-admin")
+    );
+    let to_node = service(status, |s| &s.to_node);
+    let mut timed_out_on_node = 0;
+    let mut sent = 0;
+    while sent < 50 || (timed_out_on_node < 25 && sent < 5000) {
+        sent += 1;
+        stream.write_all(upgrade.as_bytes()).unwrap();
+        let reply = read_reply(&mut stream).unwrap();
+        if reply.status == 500 {
+            assert_eq!(reply.text(), TIMED_OUT);
+            timed_out_on_node += 1;
+        } else {
+            assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
+        }
+    }
+    assert!(
+        timed_out_on_node >= 25,
+        "{timed_out_on_node} of {sent}; {}",
+        status.json()
+    );
+    assert_eq!(service(status, |s| &s.to_node), to_node + sent);
 
     // A hint over the inline budget that the query exceeds on the worker:
     // the timeout, from the worker.
@@ -235,11 +294,21 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
             status.json()
         );
     }
-    assert!(timed_out_there >= 25, "{timed_out_there} of {sent}; {}", status.json());
-    assert_eq!(workers(status, |s| &s.timeouts) - worker_timeouts, timed_out_there);
+    assert!(
+        timed_out_there >= 25,
+        "{timed_out_there} of {sent}; {}",
+        status.json()
+    );
+    assert_eq!(
+        workers(status, |s| &s.timeouts) - worker_timeouts,
+        timed_out_there
+    );
     // The service thread counts those too, when it sends the answer, and
     // ran none of them again.
-    assert_eq!(service(status, |s| &s.timeouts), timed_out + timed_out_there);
+    assert_eq!(
+        service(status, |s| &s.timeouts),
+        timed_out + timed_out_there
+    );
     assert_eq!(service(status, |s| &s.restarts), restarted);
     // The threads go on serving.
     let reply = node.exchange(&with_budget(QUERY, "60000")).unwrap();
@@ -247,7 +316,11 @@ fn the_budget_decides_where_a_query_runs_and_when_it_is_cut_off() {
     // A hint that is not a positive number is no hint.
     for hint in ["0", "-3", "soon", ""] {
         let reply = node.exchange(&with_budget(QUERY, hint)).unwrap();
-        assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER), "{hint:?}");
+        assert_eq!(
+            (reply.status, reply.text().as_str()),
+            (200, ANSWER),
+            "{hint:?}"
+        );
     }
     assert_eq!(node.sockets(), (1, 1));
 }
@@ -258,7 +331,14 @@ fn a_full_queue_is_a_503_and_nothing_grows() {
     let Some(node) = TestNode::start(
         "busy",
         Setup {
-            args: &["--query-inline-budget", "1", "--query-threads", "1", "--query-queue-size", "1"],
+            args: &[
+                "--query-inline-budget",
+                "1",
+                "--query-threads",
+                "1",
+                "--query-queue-size",
+                "1",
+            ],
             service_threads: Some(1),
             ..Setup::default()
         },

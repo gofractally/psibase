@@ -51,7 +51,8 @@ pub struct Identity {
 pub(crate) fn scalar(hk: &Hkdf<Sha256>, label: &[u8]) -> SecretKey {
     for counter in 0u8..=255 {
         let mut okm = Zeroizing::new([0u8; 32]);
-        hk.expand_multi_info(&[label, &[counter]], &mut *okm).expect("32 bytes is a valid HKDF length");
+        hk.expand_multi_info(&[label, &[counter]], &mut *okm)
+            .expect("32 bytes is a valid HKDF length");
         if let Ok(key) = SecretKey::from_slice(&*okm) {
             return key;
         }
@@ -74,14 +75,22 @@ impl Identity {
         let enc = scalar(&hk, INFO_ENC);
         let sign = SigningKey::from(scalar(&hk, INFO_SIGN));
         let mut store = Zeroizing::new([0u8; 32]);
-        hk.expand(INFO_STORE, &mut *store).expect("32 bytes is a valid HKDF length");
+        hk.expand(INFO_STORE, &mut *store)
+            .expect("32 bytes is a valid HKDF length");
         let mut own = Zeroizing::new([0u8; 32]);
-        hk.expand(INFO_OWN, &mut *own).expect("32 bytes is a valid HKDF length");
+        hk.expand(INFO_OWN, &mut *own)
+            .expect("32 bytes is a valid HKDF length");
         let public = PublicKeys {
             enc: compress(&enc.public_key()),
             sign: compress(&PublicKey::from(sign.verifying_key())),
         };
-        Identity { enc, sign, store, own, public }
+        Identity {
+            enc,
+            sign,
+            store,
+            own,
+            public,
+        }
     }
 
     pub fn public(&self) -> PublicKeys {
@@ -91,7 +100,12 @@ impl Identity {
     /// This identity as a pinned key: what a sender needs to add the
     /// account's own slot.
     pub fn pinned(&self, account: Account, version: u32) -> PinnedKey {
-        PinnedKey { account, version, enc: self.public.enc, sign: self.public.sign }
+        PinnedKey {
+            account,
+            version,
+            enc: self.public.enc,
+            sign: self.public.sign,
+        }
     }
 
     /// The key that seals the rows of the local store.
@@ -106,7 +120,10 @@ impl Identity {
 
     /// Signs a SHA-256 digest: deterministic (RFC 6979), s in the lower half.
     pub fn sign_digest(&self, digest: &[u8; 32]) -> Sig {
-        let sig: Signature = self.sign.sign_prehash(digest).expect("a 32-byte digest is signable");
+        let sig: Signature = self
+            .sign
+            .sign_prehash(digest)
+            .expect("a 32-byte digest is signable");
         let sig = sig.normalize_s().unwrap_or(sig);
         let mut out = [0u8; 64];
         out.copy_from_slice(&sig.to_bytes());
@@ -130,8 +147,12 @@ pub(crate) fn ecdh(secret: &SecretKey, point: &Key) -> Option<Zeroizing<[u8; 32]
 /// Whether `sig` is a signature of `digest` under the compressed key
 /// `sign_key`. A signature with s in the upper half is refused.
 pub fn verify_digest(sign_key: &Key, digest: &[u8; 32], sig: &Sig) -> bool {
-    let Ok(key) = VerifyingKey::from_sec1_bytes(sign_key) else { return false };
-    let Ok(sig) = Signature::from_slice(sig) else { return false };
+    let Ok(key) = VerifyingKey::from_sec1_bytes(sign_key) else {
+        return false;
+    };
+    let Ok(sig) = Signature::from_slice(sig) else {
+        return false;
+    };
     if sig.normalize_s().is_some() {
         return false;
     }

@@ -301,7 +301,10 @@ async fn connect(args: &Args) -> io::Result<Box<dyn Stream>> {
                 Err(e) => Err(e),
             },
             (None, None) => {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--unix or --connect"))
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--unix or --connect",
+                ))
             }
         };
         match result {
@@ -339,7 +342,10 @@ async fn read_head(stream: &mut dyn Stream, buf: &mut Vec<u8>) -> io::Result<usi
             return Ok(pos + 4);
         }
         if buf.len() > 64 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "reply head too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "reply head too large",
+            ));
         }
         let n = stream.read_buf(buf).await?;
         if n == 0 {
@@ -458,7 +464,10 @@ async fn websocket_run(args: &Args, shared: &Shared, index: usize) -> io::Result
         if !buf.starts_with(b"HTTP/1.1 101") {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("no upgrade: {}", String::from_utf8_lossy(&buf[..head.min(120)])),
+                format!(
+                    "no upgrade: {}",
+                    String::from_utf8_lossy(&buf[..head.min(120)])
+                ),
             ));
         }
         buf.drain(..head);
@@ -478,7 +487,11 @@ async fn websocket_run(args: &Args, shared: &Shared, index: usize) -> io::Result
 
     let mask = (index as u32).wrapping_mul(0x9e37_79b9).to_be_bytes();
     let second = index >= args.stalled && index < args.stalled + args.hello2_count;
-    let hello = if second { &shared.hello2 } else { &shared.hello };
+    let hello = if second {
+        &shared.hello2
+    } else {
+        &shared.hello
+    };
     if !hello.is_empty() {
         let mut frame = Vec::with_capacity(hello.len() + 14);
         client_frame(&mut frame, 0x2, hello, mask);
@@ -519,9 +532,8 @@ async fn websocket_run(args: &Args, shared: &Shared, index: usize) -> io::Result
     let period = (args.rate > 0.0).then(|| Duration::from_secs_f64(1.0 / args.rate));
     // Each socket starts at its own point of the period, so that the load is
     // even and not a burst a second.
-    let mut next_send = period.map(|p| {
-        tokio::time::Instant::now() + p.mul_f64((index as f64 * 0.618_033_988_75) % 1.0)
-    });
+    let mut next_send = period
+        .map(|p| tokio::time::Instant::now() + p.mul_f64((index as f64 * 0.618_033_988_75) % 1.0));
     let mut outstanding = 0u64;
     let result: io::Result<()> = loop {
         if shared.stop.load(Relaxed) {
@@ -553,9 +565,12 @@ async fn websocket_run(args: &Args, shared: &Shared, index: usize) -> io::Result
                             }
                         }
                     } else if broadcast_us.is_none() {
-                        let _ = shared
-                            .broadcast_first_us
-                            .compare_exchange(0, now.max(1), Relaxed, Relaxed);
+                        let _ = shared.broadcast_first_us.compare_exchange(
+                            0,
+                            now.max(1),
+                            Relaxed,
+                            Relaxed,
+                        );
                         broadcast_us = Some(now);
                     }
                 }
@@ -622,7 +637,11 @@ fn finish(
     }
     if let Some(at) = broadcast_us {
         let first = shared.broadcast_first_us.load(Relaxed);
-        shared.broadcast.lock().unwrap().record(at.saturating_sub(first));
+        shared
+            .broadcast
+            .lock()
+            .unwrap()
+            .record(at.saturating_sub(first));
     }
     result
 }
@@ -741,7 +760,8 @@ async fn run_ws(args: Arc<Args>) {
         let block = events[at].0;
         let end = at + events[at..].iter().take_while(|e| e.0 == block).count();
         let times: Vec<u64> = events[at..end].iter().map(|e| e.1).collect();
-        let pick = |p: f64| times[(((times.len() as f64) * p).ceil() as usize).clamp(1, times.len()) - 1];
+        let pick =
+            |p: f64| times[(((times.len() as f64) * p).ceil() as usize).clamp(1, times.len()) - 1];
         blocks.push(format!(
             r#"{{"block":{block},"sockets":{},"first_us":{},"p50_us":{},"p99_us":{},"last_us":{}}}"#,
             times.len(),
@@ -930,7 +950,9 @@ async fn run_get(args: Arc<Args>) {
 fn main() {
     let args = Arc::new(Args::parse());
     let (before, now, hard) = raise_nofile();
-    println!(r#"{{"event":"limits","nofile_before":{before},"nofile":{now},"nofile_hard":{hard}}}"#);
+    println!(
+        r#"{{"event":"limits","nofile_before":{before},"nofile":{now},"nofile_hard":{hard}}}"#
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(args.threads.max(1))
         .enable_all()

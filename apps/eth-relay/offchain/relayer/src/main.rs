@@ -87,7 +87,10 @@ async fn main() -> anyhow::Result<()> {
                 "Auth key must be a private regular file (0600)"
             );
         }
-        keys.push(load_private_key(path.to_str().ok_or_else(||anyhow::anyhow!("Auth key path must be UTF-8"))?)?);
+        keys.push(load_private_key(
+            path.to_str()
+                .ok_or_else(|| anyhow::anyhow!("Auth key path must be UTF-8"))?,
+        )?);
     }
     let mut claims: Vec<_> = keys.iter().map(|k| k.get_claim()).collect();
     let mut extra = vec![];
@@ -110,7 +113,9 @@ async fn main() -> anyhow::Result<()> {
     // the HEAD BLOCK'S time, read with the reference block in one answer of
     // the node; this computer's clock is not read.
     let trx = Transaction {
-        tapos: get_tapos_for_head(&base, client.clone()).await?.hash_tapos(),
+        tapos: get_tapos_for_head(&base, client.clone())
+            .await?
+            .hash_tapos(),
         actions,
         claims,
     };
@@ -148,8 +153,10 @@ async fn main() -> anyhow::Result<()> {
         let status = response.status();
         let body = response.text().await?;
         // The reply says an outcome: "ok" when the transaction is in a block.
-        let reply = serde_json::from_str::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
-        let failed = !status.is_success() || reply.get("outcome").and_then(|o| o.as_str()) != Some("ok");
+        let reply =
+            serde_json::from_str::<serde_json::Value>(&body).unwrap_or(serde_json::Value::Null);
+        let failed =
+            !status.is_success() || reply.get("outcome").and_then(|o| o.as_str()) != Some("ok");
         if failed && attempt < 2 {
             attempt += 1;
             tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
@@ -159,7 +166,10 @@ async fn main() -> anyhow::Result<()> {
     };
     println!("{body}");
     anyhow::ensure!(status.is_success(), "Transaction rejected: {status}");
-    let outcome = reply.get("outcome").and_then(|o| o.as_str()).unwrap_or("no outcome in the reply");
+    let outcome = reply
+        .get("outcome")
+        .and_then(|o| o.as_str())
+        .unwrap_or("no outcome in the reply");
     anyhow::ensure!(
         outcome == "ok",
         "Transaction not applied ({outcome}): {}",

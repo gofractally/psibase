@@ -13,7 +13,7 @@ use crate::action_context::ActionContext;
 use crate::block_context::BlockContext;
 use crate::bucket_set::{call_flags, Bucket};
 use crate::db_mode::DbMode;
-use crate::error::{Cause, check, check_as, Error, Result};
+use crate::error::{check, check_as, Cause, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO};
 use crate::native_functions::vm_options;
 use crate::socket::SocketAutoCloseSet;
@@ -21,9 +21,9 @@ use crate::vm_engine::set_code;
 use crate::watchdog::Watchdog;
 use psibase as nt;
 use psibase::{
-    AccountNumber, Action, ActionTrace, Checksum256, Claim, CodeRow,
-    ConfigRow, GenesisActionData, MethodNumber, ProcessTransactionArgs, SignedTransaction,
-    TransactionTrace, VMOptions, VerifyArgs, WasmConfigRow,
+    AccountNumber, Action, ActionTrace, Checksum256, Claim, CodeRow, ConfigRow, GenesisActionData,
+    MethodNumber, ProcessTransactionArgs, SignedTransaction, TransactionTrace, VMOptions,
+    VerifyArgs, WasmConfigRow,
 };
 use psizam::admission::Scope;
 use std::cell::{Cell, RefCell};
@@ -247,7 +247,10 @@ impl TransactionContext {
         let mut trace = std::mem::replace(&mut *self.transaction_trace.borrow_mut(), empty_trace());
         // For `error::fail_trace`: the failure, if there is one, is a
         // service's own abort
-        let failed = trace.action_traces.iter().any(|action| action.error.is_some());
+        let failed = trace
+            .action_traces
+            .iter()
+            .any(|action| action.error.is_some());
         trace.cause = (failed && self.service_abort.get()).then_some(0);
         trace
     }
@@ -264,10 +267,13 @@ impl TransactionContext {
             const CAUSE: &str = "a service went on after it was told of an abort";
             // A developer (a trace is kept) also sees where it began
             let first = self.first_abort.borrow();
-            return Err(Error::caused(Cause::Refused, match (&*first, self.tracing) {
-                (Some(first), true) => format!("{CAUSE}: {first}"),
-                _ => CAUSE.to_string(),
-            }));
+            return Err(Error::caused(
+                Cause::Refused,
+                match (&*first, self.tracing) {
+                    (Some(first), true) => format!("{CAUSE}: {first}"),
+                    _ => CAUSE.to_string(),
+                },
+            ));
         }
         Ok(())
     }
@@ -279,9 +285,10 @@ impl TransactionContext {
     pub fn enter_call(&self) -> Result<CallOpen<'_>> {
         let limit = self.config.borrow().call_depth_limit();
         if self.call_depth.get() >= limit {
-            return Err(Error::caused(Cause::Stack, format!(
-                "call depth exceeded: at most {limit} nested calls"
-            )));
+            return Err(Error::caused(
+                Cause::Stack,
+                format!("call depth exceeded: at most {limit} nested calls"),
+            ));
         }
         self.call_depth.set(self.call_depth.get() + 1);
         Ok(CallOpen(&self.call_depth))
@@ -301,14 +308,22 @@ impl TransactionContext {
         if called.contains(&service) {
             return Ok(());
         }
-        let limit = if alt { self.imp.alt_service_limit.get() } else { self.imp.service_limit.get() };
+        let limit = if alt {
+            self.imp.alt_service_limit.get()
+        } else {
+            self.imp.service_limit.get()
+        };
         if called.len() >= limit as usize {
             if !alt && self.imp.service_limit_is_chains.get() {
-                return Err(Error::caused(Cause::Limit, format!(
-                    "service limit exceeded: at most {limit} services in one transaction"
-                )));
+                return Err(Error::caused(
+                    Cause::Limit,
+                    format!("service limit exceeded: at most {limit} services in one transaction"),
+                ));
             }
-            return Err(Error::caused(Cause::Node, "exceeded maximum number of running services"));
+            return Err(Error::caused(
+                Cause::Node,
+                "exceeded maximum number of running services",
+            ));
         }
         called.insert(service);
         Ok(())
@@ -388,8 +403,8 @@ impl TransactionContext {
 
     fn load_wasm_config(&self, table: nt::NativeTable) -> Result<()> {
         let db = &self.block_context.db;
-        let wasm_config =
-            db.kv_get_or_default::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?;
+        let wasm_config = db
+            .kv_get_or_default::<WasmConfigRow, _>(WasmConfigRow::DB, &WasmConfigRow::key(table))?;
         *self.imp.wasm_config.borrow_mut() = wasm_config;
         Ok(())
     }
@@ -451,9 +466,10 @@ impl TransactionContext {
                 Some(first) => check(first == debug, "the genesis records differ in debug")?,
                 None => {
                     self.block_context.genesis_debug.set(Some(debug));
-                    if let Some(mut status) =
-                        db.kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &nt::status_key())?
-                    {
+                    if let Some(mut status) = db.kv_get::<psibase::StatusRow, _>(
+                        psibase::StatusRow::DB,
+                        &nt::status_key(),
+                    )? {
                         status.debug = debug.then_some(true);
                         db.kv_put(psibase::StatusRow::DB, &nt::status_key(), &status)?;
                     }
@@ -501,7 +517,10 @@ impl TransactionContext {
         if let Err(e) = &result {
             atrace.error = Some(e.what().into());
         }
-        self.transaction_trace.borrow_mut().action_traces.push(atrace);
+        self.transaction_trace
+            .borrow_mut()
+            .action_traces
+            .push(atrace);
         result
     }
 
@@ -542,7 +561,10 @@ impl TransactionContext {
             // with the error.
             self.close_owned_sockets(Some(&e.what()));
         }
-        self.transaction_trace.borrow_mut().action_traces.push(atrace);
+        self.transaction_trace
+            .borrow_mut()
+            .action_traces
+            .push(atrace);
         result
     }
 
@@ -623,7 +645,11 @@ impl TransactionContext {
 
     /// A service calls a service. The trace comes back whether or not the
     /// call failed; if it failed its `error` is set.
-    pub fn exec_called_action(&self, caller_flags: u64, action: Action) -> (ActionTrace, Result<()>) {
+    pub fn exec_called_action(
+        &self,
+        caller_flags: u64,
+        action: Action,
+    ) -> (ActionTrace, Result<()>) {
         let db = &self.block_context.db;
         let service = action.service;
         let ac = ActionContext::new(db, action, self.tracing);
@@ -813,7 +839,10 @@ impl TransactionContext {
     /// An instance of this context was made: the watchdog stops it too
     /// (C++ `ExecutionContextImpl::interrupter`, fired at once if the
     /// context has timed out already).
-    pub fn watch_instance(&self, instance: &mut psizam::engine::Instance<crate::native_functions::NativeFunctions>) {
+    pub fn watch_instance(
+        &self,
+        instance: &mut psizam::engine::Instance<crate::native_functions::NativeFunctions>,
+    ) {
         match &self.imp.budget {
             // The thread's flag stops the instance: nothing is registered.
             Some(budget) => instance.set_interrupt_flag(budget.flag().clone()),
@@ -866,7 +895,9 @@ impl TransactionContext {
     pub fn unbilled<R>(&self, f: impl FnOnce() -> R) -> R {
         let begin = Instant::now();
         let result = self.unbilled_inner(f);
-        self.imp.unbilled_time.set(self.imp.unbilled_time.get() + begin.elapsed());
+        self.imp
+            .unbilled_time
+            .set(self.imp.unbilled_time.get() + begin.elapsed());
         result
     }
 
@@ -922,7 +953,8 @@ impl TransactionContext {
         let memories = self.block_context.system_context.execution_memories;
         check_as(
             self.imp.execution_contexts.borrow().len() < memories,
-            Cause::Node, "exceeded maximum number of running services",
+            Cause::Node,
+            "exceeded maximum number of running services",
         )?;
         if self.imp.execution_contexts.borrow().len() + self.imp.alt_exec_contexts.borrow().len()
             >= memories
@@ -941,7 +973,10 @@ impl TransactionContext {
             {
                 self.clear_alt_execution_contexts();
             } else {
-                return Err(Error::caused(Cause::Node, "exceeded maximum number of running services"));
+                return Err(Error::caused(
+                    Cause::Node,
+                    "exceeded maximum number of running services",
+                ));
             }
         }
         let options = self.imp.wasm_config.borrow().vmOptions.clone();
@@ -1000,7 +1035,12 @@ impl TransactionContext {
     /// node-local root (the installation of the node-local services):
     /// nothing slow runs while the root is held. On a thread that does not
     /// load modules it does nothing.
-    pub fn precompile_for_serve(&self, hash: &Checksum256, vm_version: u8, code: &[u8]) -> Result<()> {
+    pub fn precompile_for_serve(
+        &self,
+        hash: &Checksum256,
+        vm_version: u8,
+        code: &[u8],
+    ) -> Result<()> {
         // (as exec_serve prepares: the node's own bound, not a consensus count)
         self.prepare(nt::TRANSACTION_WASM_CONFIG_TABLE, ServiceCount::Node)?;
         let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
@@ -1013,7 +1053,9 @@ impl TransactionContext {
             return Ok(());
         }
         let compiled = cache
-            .obtain(&key, &options, Scope::Local, || -> Result<Vec<u8>> { Ok(code.to_vec()) })
+            .obtain(&key, &options, Scope::Local, || -> Result<Vec<u8>> {
+                Ok(code.to_vec())
+            })
             .map_err(|e| match e {
                 psizam::engine::ObtainError::Code(error) => error,
                 other => Error::caused(Cause::Code, other.to_string()),
@@ -1032,13 +1074,20 @@ impl TransactionContext {
         Ok(())
     }
 
-    /// C++ `getBillableTime`: the watchdog's elapsed time. Without a
-    /// watchdog, the time since the context was made (nothing is paused for
-    /// compiles).
+    /// C++ `getBillableTime`: the watchdog's elapsed time, which is paused
+    /// while a service's module is loaded or compiled. Without a watchdog
+    /// (a thread with a budget has none) it is the time since the context
+    /// was made, less what [`TransactionContext::unbilled`] took: the same
+    /// time on either kind of thread. It is what a service reads as its
+    /// CPU clock, and so what a transaction is charged for.
     pub fn get_billable_time(&self) -> std::time::Duration {
         match &self.imp.watchdog {
             Some(watchdog) => watchdog.elapsed(),
-            None => self.imp.started.elapsed(),
+            None => self
+                .imp
+                .started
+                .elapsed()
+                .saturating_sub(self.imp.unbilled_time.get()),
         }
     }
 

@@ -49,32 +49,63 @@ fn the_vault_process_refuses_a_program_that_is_not_clpsi_and_answers_clpsi() {
     let home = PathBuf::from(format!("/tmp/clpsi-vp-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let socket = home.join("vault.sock");
-    let _served = Served(clpsi(&home).args(["vault", "serve"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap(), home.clone());
+    let _served = Served(
+        clpsi(&home)
+            .args(["vault", "serve"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+        home.clone(),
+    );
     let end = Instant::now() + Duration::from_secs(60);
     while UnixStream::connect(&socket).is_err() {
-        assert!(Instant::now() < end, "the vault process did not open its socket");
+        assert!(
+            Instant::now() < end,
+            "the vault process did not open its socket"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 
     // THIS PROGRAM asks: one frame (its length, then what a request would be). It is told off, and nothing else.
     let mut stream = UnixStream::connect(&socket).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
     let asked = b"status";
-    let _ = stream.write_all(&(asked.len() as u32).to_le_bytes()).and_then(|_| stream.write_all(asked));
+    let _ = stream
+        .write_all(&(asked.len() as u32).to_le_bytes())
+        .and_then(|_| stream.write_all(asked));
     let mut length = [0u8; 4];
-    stream.read_exact(&mut length).expect("the vault process said nothing to a program that is not clpsi");
+    stream
+        .read_exact(&mut length)
+        .expect("the vault process said nothing to a program that is not clpsi");
     let mut answer = vec![0u8; u32::from_le_bytes(length) as usize];
     stream.read_exact(&mut answer).unwrap();
     let said = String::from_utf8_lossy(&answer);
-    assert!(said.contains("the vault process answers clpsi only"), "another program was answered: {said}");
+    assert!(
+        said.contains("the vault process answers clpsi only"),
+        "another program was answered: {said}"
+    );
     // And nothing more comes: the connection is closed.
-    assert_eq!(stream.read(&mut [0u8; 1]).unwrap_or(0), 0, "the connection of another program stays open");
+    assert_eq!(
+        stream.read(&mut [0u8; 1]).unwrap_or(0),
+        0,
+        "the connection of another program stays open"
+    );
 
     // clpsi ITSELF is answered by the same process.
     let status = clpsi(&home).args(["vault", "status"]).output().unwrap();
-    let told = String::from_utf8_lossy(&status.stdout).to_string() + &String::from_utf8_lossy(&status.stderr);
-    assert!(status.status.success() && told.contains("the vault process runs"), "clpsi vault status: {told}");
-    assert!(!told.contains("answers clpsi only"), "clpsi itself was refused: {told}");
+    let told = String::from_utf8_lossy(&status.stdout).to_string()
+        + &String::from_utf8_lossy(&status.stderr);
+    assert!(
+        status.status.success() && told.contains("the vault process runs"),
+        "clpsi vault status: {told}"
+    );
+    assert!(
+        !told.contains("answers clpsi only"),
+        "clpsi itself was refused: {told}"
+    );
 
     let _ = clpsi(&home).args(["vault", "stop"]).output();
 }

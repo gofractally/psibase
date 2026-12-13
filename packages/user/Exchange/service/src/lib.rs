@@ -7,8 +7,8 @@
 pub mod candles;
 pub mod custody;
 pub mod ledger;
-pub mod outbox;
 pub mod math;
+pub mod outbox;
 pub mod stops;
 pub mod tables;
 // Actual-chain fixtures require the WASI tester; pure math tests also run on host.
@@ -18,17 +18,14 @@ pub mod trades;
 
 #[psibase::service(name = "exchange", tables = "tables::tables")]
 pub mod service {
-    use exchange_core::events::activity as kinds;
     use crate::{
         custody::{not_held, state_of, FUNDS_TERMS, KIND_FUNDS},
         ledger::{give, take, take_to_exit, token_intact as token_solvent},
         math::*,
         tables::tables::*,
     };
-    use psibase::{
-        services::tokens::Wrapper as Tokens,
-        *,
-    };
+    use exchange_core::events::activity as kinds;
+    use psibase::{services::tokens::Wrapper as Tokens, *};
     const MAX_LOAN_PRICES: usize = 64;
     pub(crate) fn now() -> u64 {
         crate::outbox::now()
@@ -85,8 +82,20 @@ pub mod service {
     fn finish() {
         let (moved, held) = crate::ledger::settle();
         for (owner, market, token, kept, short) in held {
-            let base = MarketTable::read().get_index_pk().get(&market).is_some_and(|m| m.base == token);
-            crate::outbox::did(owner, kinds::PAYOUT_HELD, market, base, 0, kept, short, token as u64);
+            let base = MarketTable::read()
+                .get_index_pk()
+                .get(&market)
+                .is_some_and(|m| m.base == token);
+            crate::outbox::did(
+                owner,
+                kinds::PAYOUT_HELD,
+                market,
+                base,
+                0,
+                kept,
+                short,
+                token as u64,
+            );
         }
         crate::outbox::flush(moved);
     }
@@ -119,7 +128,10 @@ pub mod service {
     // borrow a token know what its issuer may do to it. What happens to
     // them if it does is the recourse rule (`ledger`).
     fn credit_assets(m: &Market) {
-        assert!(m.margin_enabled == Some(true), "this market takes no credit");
+        assert!(
+            m.margin_enabled == Some(true),
+            "this market takes no credit"
+        );
     }
     fn loan_rows(m: u64, long: bool) -> Vec<LoanBook> {
         LoanBookTable::read()
@@ -325,17 +337,29 @@ pub mod service {
             .get(&pos.generation)
             .unwrap();
         // (exchange-core: the same functions an owner's client computes with.)
-        let earned = exchange_core::claims::earned_scaled(pos.shares, pool.index.get(), pos.debt.get())
-            .expect("order accounting");
+        let earned =
+            exchange_core::claims::earned_scaled(pos.shares, pool.index.get(), pos.debt.get())
+                .expect("order accounting");
         let paid = amount(earned / Q);
-        let refund = amount(exchange_core::claims::remaining(pos.shares, pool.outgoing, pool.shares) as u128);
+        let refund = amount(
+            exchange_core::claims::remaining(pos.shares, pool.outgoing, pool.shares) as u128,
+        );
         pool.outgoing -= refund;
         pool.incoming -= paid;
         pool.shares -= pos.shares;
         pool.dust = (pool.dust.get() + earned % Q).into();
         table.erase(&key);
         crate::outbox::order(&pos, true);
-        crate::outbox::did(user, kinds::ORDER_CANCELLED, m.id, bid, p, refund, paid, pos.generation);
+        crate::outbox::did(
+            user,
+            kinds::ORDER_CANCELLED,
+            m.id,
+            bid,
+            p,
+            refund,
+            paid,
+            pos.generation,
+        );
         give(user, m.id, if bid { m.quote } else { m.base }, refund);
         give(user, m.id, if bid { m.base } else { m.quote }, paid);
         if pool.shares == 0 {
@@ -508,8 +532,19 @@ pub mod service {
         // running `init` once more.
         let events = psibase::services::events::Wrapper::call();
         let activity = psibase::MethodNumber::from("activity");
-        events.addIndex(psibase::services::events::EventDb::HistoryEvent, Wrapper::SERVICE, activity, 1);
-        events.addCompositeIndex(psibase::services::events::EventDb::HistoryEvent, Wrapper::SERVICE, activity, 1, 2);
+        events.addIndex(
+            psibase::services::events::EventDb::HistoryEvent,
+            Wrapper::SERVICE,
+            activity,
+            1,
+        );
+        events.addCompositeIndex(
+            psibase::services::events::EventDb::HistoryEvent,
+            Wrapper::SERVICE,
+            activity,
+            1,
+            2,
+        );
     }
     /// Makes the exchange take deposits of a token: it accepts the token
     /// and offers trading balances in it in the token ledger. Anybody may
@@ -534,9 +569,27 @@ pub mod service {
         let user = get_sender();
         let m = self::market(market);
         let (paid, short) = crate::ledger::collect(user, market, token);
-        crate::outbox::did(user, kinds::PAYOUT_COLLECTED, market, m.base == token, 0, 0, paid, token as u64);
+        crate::outbox::did(
+            user,
+            kinds::PAYOUT_COLLECTED,
+            market,
+            m.base == token,
+            0,
+            0,
+            paid,
+            token as u64,
+        );
         if short > 0 {
-            crate::outbox::did(user, kinds::PAYOUT_HELD, market, m.base == token, 0, 0, short, token as u64);
+            crate::outbox::did(
+                user,
+                kinds::PAYOUT_HELD,
+                market,
+                m.base == token,
+                0,
+                0,
+                short,
+                token as u64,
+            );
         }
         crate::outbox::flush(vec![(user, token, -(paid as i128))]);
         paid
@@ -553,7 +606,16 @@ pub mod service {
         for token in [m.base, m.quote] {
             let state = state_of(Tokens::call().getToken(token).as_ref());
             let table = EscrowTable::read_write();
-            let mut row = table.get_index_pk().get(&(market, token)).unwrap_or(Escrow { market, token, balance: 0, short: 0, state });
+            let mut row = table
+                .get_index_pk()
+                .get(&(market, token))
+                .unwrap_or(Escrow {
+                    market,
+                    token,
+                    balance: 0,
+                    short: 0,
+                    state,
+                });
             if row.state != state {
                 row.state = state;
                 table.put(&row).unwrap();
@@ -586,12 +648,29 @@ pub mod service {
         // kept with the book, so that no action need ask again.
         for tid in [base, quote] {
             let state = state_of(Some(&list_token(tid)));
-            EscrowTable::read_write().put(&Escrow { market: id, token: tid, balance: 0, short: 0, state }).unwrap();
+            EscrowTable::read_write()
+                .put(&Escrow {
+                    market: id,
+                    token: tid,
+                    balance: 0,
+                    short: 0,
+                    state,
+                })
+                .unwrap();
         }
         let margin_enabled = Some(true);
         take(owner, id, base, base_amount);
         take(owner, id, quote, quote_amount);
-        crate::outbox::did(owner, kinds::MARKET_CREATED, id, false, 0, base_amount, quote_amount, 0);
+        crate::outbox::did(
+            owner,
+            kinds::MARKET_CREATED,
+            id,
+            false,
+            0,
+            base_amount,
+            quote_amount,
+            0,
+        );
         let k = base_amount as u128 * quote_amount as u128;
         let shares = sqrt(k);
         assert!(shares > 1, "initial liquidity too small");
@@ -661,7 +740,16 @@ pub mod service {
                 true,
             );
             save(&m);
-            crate::outbox::did(get_sender(), kinds::TRADE, market, sell_base, 0, result.0, result.1, 0);
+            crate::outbox::did(
+                get_sender(),
+                kinds::TRADE,
+                market,
+                sell_base,
+                0,
+                result.0,
+                result.1,
+                0,
+            );
             return result;
         }
         let result = route(
@@ -675,7 +763,16 @@ pub mod service {
             true,
         );
         save(&m);
-        crate::outbox::did(get_sender(), kinds::TRADE, market, sell_base, 0, result.0, result.1, 0);
+        crate::outbox::did(
+            get_sender(),
+            kinds::TRADE,
+            market,
+            sell_base,
+            0,
+            result.0,
+            result.1,
+            0,
+        );
         result
     }
     fn do_limit(market: u64, bid: bool, price: u64, amount: u64) -> u64 {
@@ -727,7 +824,16 @@ pub mod service {
             save(&m);
             // What crossed on the way in is the sender's execution as a
             // taker, within its limit.
-            crate::outbox::did(get_sender(), kinds::TRADE, market, !bid, price, used, out, 0);
+            crate::outbox::did(
+                get_sender(),
+                kinds::TRADE,
+                market,
+                !bid,
+                price,
+                used,
+                out,
+                0,
+            );
         }
         let lot = if bid {
             mul(price, m.quote_tick)
@@ -861,7 +967,16 @@ pub mod service {
         pool.outgoing = add(pool.outgoing, amount);
         MakerTable::read_write().put(&pos).unwrap();
         crate::outbox::order(&pos, false);
-        crate::outbox::did(user, kinds::ORDER_PLACED, m.id, bid, price, amount, 0, pool.id);
+        crate::outbox::did(
+            user,
+            kinds::ORDER_PLACED,
+            m.id,
+            bid,
+            price,
+            amount,
+            0,
+            pool.id,
+        );
         pool_save(&mut pool);
         shares
     }
@@ -887,7 +1002,16 @@ pub mod service {
         pool.incoming -= paid;
         MakerTable::read_write().put(&pos).unwrap();
         crate::outbox::order(&pos, false);
-        crate::outbox::did(get_sender(), kinds::ORDER_PROCEEDS, m.id, bid, price, 0, paid, pos.generation);
+        crate::outbox::did(
+            get_sender(),
+            kinds::ORDER_PROCEEDS,
+            m.id,
+            bid,
+            price,
+            0,
+            paid,
+            pos.generation,
+        );
         PoolTable::read_write().put(&pool).unwrap();
         give(get_sender(), m.id, if bid { m.base } else { m.quote }, paid);
         paid
@@ -1045,7 +1169,16 @@ pub mod service {
         pos.units = add(pos.units, units);
         BorrowerTable::read_write().put(&pos).unwrap();
         crate::outbox::loan(&pos, false);
-        crate::outbox::did(user, kinds::BORROWED, m.id, long, price, collateral, advance, units);
+        crate::outbox::did(
+            user,
+            kinds::BORROWED,
+            m.id,
+            long,
+            price,
+            collateral,
+            advance,
+            units,
+        );
         put_loan(&g);
         save(&m);
         give(user, m.id, repay_asset, advance);
@@ -1138,7 +1271,16 @@ pub mod service {
         pos.shares = add(pos.shares, shares);
         LiquidityTable::read_write().put(&pos).unwrap();
         crate::outbox::liquidity(&pos);
-        crate::outbox::did(get_sender(), kinds::LIQUIDITY_ADDED, m.id, false, 0, dx, dy, shares);
+        crate::outbox::did(
+            get_sender(),
+            kinds::LIQUIDITY_ADDED,
+            m.id,
+            false,
+            0,
+            dx,
+            dy,
+            shares,
+        );
         if crate::stops::armed(market) {
             crate::stops::execute(&mut m, get_sender(), None, true);
         }
@@ -1187,7 +1329,16 @@ pub mod service {
         let (out_x, out_y) = (dx, dy);
         give(get_sender(), m.id, m.base, out_x);
         give(get_sender(), m.id, m.quote, out_y);
-        crate::outbox::did(get_sender(), kinds::LIQUIDITY_REMOVED, m.id, false, 0, out_x, out_y, shares);
+        crate::outbox::did(
+            get_sender(),
+            kinds::LIQUIDITY_REMOVED,
+            m.id,
+            false,
+            0,
+            out_x,
+            out_y,
+            shares,
+        );
         (out_x, out_y)
     }
     fn do_renew(market: u64) {
@@ -1297,7 +1448,16 @@ pub mod service {
         pos.shares = add(pos.shares, amount);
         StopPositionTable::read_write().put(&pos).unwrap();
         crate::outbox::stop(&pos, &pool, false);
-        crate::outbox::did(owner, kinds::STOP_PLACED, market, sell_base, trigger, amount, 0, pool.id);
+        crate::outbox::did(
+            owner,
+            kinds::STOP_PLACED,
+            market,
+            sell_base,
+            trigger,
+            amount,
+            0,
+            pool.id,
+        );
         StopPoolTable::read_write().put(&pool).unwrap();
         StopBookTable::read_write()
             .put(&StopBook {
@@ -1363,9 +1523,27 @@ pub mod service {
         // A stop that triggered: what it spent and what that bought. One
         // that did not: what comes back.
         if pool.batch.is_some() {
-            crate::outbox::did(owner, kinds::STOP_CLAIMED, m.id, pool.sell_base, pool.trigger, pos.shares - refund, output, generation);
+            crate::outbox::did(
+                owner,
+                kinds::STOP_CLAIMED,
+                m.id,
+                pool.sell_base,
+                pool.trigger,
+                pos.shares - refund,
+                output,
+                generation,
+            );
         } else {
-            crate::outbox::did(owner, kinds::STOP_CANCELLED, m.id, pool.sell_base, pool.trigger, refund, 0, generation);
+            crate::outbox::did(
+                owner,
+                kinds::STOP_CANCELLED,
+                m.id,
+                pool.sell_base,
+                pool.trigger,
+                refund,
+                0,
+                generation,
+            );
         }
         give(
             owner,
@@ -1429,13 +1607,26 @@ pub mod service {
     // Every action that can move funds or change what a view shows is its
     // body (`do_<name>`) and then `finish`.
     #[action]
-    fn create(base: u32, quote: u32, base_amount: u64, quote_amount: u64, base_lot: u64, quote_tick: u64) -> u64 {
+    fn create(
+        base: u32,
+        quote: u32,
+        base_amount: u64,
+        quote_amount: u64,
+        base_lot: u64,
+        quote_tick: u64,
+    ) -> u64 {
         let result = do_create(base, quote, base_amount, quote_amount, base_lot, quote_tick);
         finish();
         result
     }
     #[action]
-    fn trade(market: u64, sell_base: bool, amount: u64, min_output: u64, max_events: u32) -> (u64, u64, u32) {
+    fn trade(
+        market: u64,
+        sell_base: bool,
+        amount: u64,
+        min_output: u64,
+        max_events: u32,
+    ) -> (u64, u64, u32) {
         let result = do_trade(market, sell_base, amount, min_output, max_events);
         finish();
         result
@@ -1586,7 +1777,8 @@ pub mod service {
     pub fn levelsChanged(who: Audience, market: u64, levels: Vec<exchange_core::events::Level>) {}
     /// A taker's execution, whole: what it gave and got. Not who.
     #[event(history, public)]
-    pub fn traded(who: Audience, market: u64, sell_base: bool, input: u64, output: u64, time: u64) {}
+    pub fn traded(who: Audience, market: u64, sell_base: bool, input: u64, output: u64, time: u64) {
+    }
     /// A loan cohort was liquidated: all `units` of it at once. Not whose.
     /// A borrower of the cohort then claims `surplus * its units / units`.
     #[event(history, public)]

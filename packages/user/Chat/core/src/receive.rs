@@ -34,7 +34,9 @@ pub trait Lookup {
     /// The pinned sign key of an account at a version of its key row, for
     /// membership operations (which may be older than the current pin).
     fn sign_key(&self, account: Account, version: u32) -> Option<Key> {
-        self.pin(account).filter(|p| p.version == version).map(|p| p.sign)
+        self.pin(account)
+            .filter(|p| p.version == version)
+            .map(|p| p.sign)
     }
     fn membership(&self, conv: &Id, account: Account) -> Membership;
     /// Whether a message with this id from this sender was accepted before.
@@ -76,7 +78,13 @@ pub enum Received {
 /// For an accepted `Body::Group` the caller applies the operations with
 /// `Group::apply`, which checks each; this function only decides whether
 /// the sender may bring them.
-pub fn receive(identity: &Identity, me: Account, my_version: u32, sealed: &Sealed, lookup: &impl Lookup) -> Received {
+pub fn receive(
+    identity: &Identity,
+    me: Account,
+    my_version: u32,
+    sealed: &Sealed,
+    lookup: &impl Lookup,
+) -> Received {
     match check(identity, me, my_version, sealed, lookup) {
         Ok(Some(message)) => Received::Accepted(message),
         Ok(None) => Received::Duplicate,

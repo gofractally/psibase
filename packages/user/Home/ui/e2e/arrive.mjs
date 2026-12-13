@@ -6,8 +6,12 @@
 // opened only after the person adds the app there.
 //
 //   signed out, at the address       nothing of the app is asked for; the dock says where the person was going
-//   sign-up from there               comes back to the address, which is read again: the store's page of the app,
-//                                    the dock's line with the place as text, no frame, no request, no record
+//   sign-up from there               every new account enters by an invite (gofractally/psibase#2532): the name is
+//                                    chosen on the invite's page and the passkey is made in the vault's window,
+//                                    which ends in Home at /?welcome=<inviter>&invite=<id>, signed in. The place
+//                                    asked for before is not opened by that and nothing of the app is loaded
+//   the address again, signed in     it is read again there: the store's page of the app, the dock's line with
+//                                    the place as text, no frame, no request, no record
 //   "Not now"                        the line goes, the store stays, nothing loads
 //   again, then Home                 the place is let go, nothing loads
 //   again, then the store's "Add"    the dock goes on to the app at the place asked for
@@ -33,6 +37,14 @@
 //
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
 //                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
+//
+// THE CHAIN IT NEEDS IS NOT WHAT demo-chain.sh BOOTS (that chain's store lists no app, and pre-adds the wallet and
+// Contacts; this walk then breaks at "the store's page of contacts is in front…"). It needs:
+//   - each app named above, AND THE APP STORE ITSELF (`appstore`: the bar names it by its listing, with its icon),
+//     LISTED in the store, the listing written by the app's own account, which needs fuel:
+//     psibase files upload packages/user/AppStore/listings/<app> -S <app> --to /listing, then `files list` the same;
+//   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
+//     none of the apps named above, and not tokens.
 //
 // Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
@@ -76,8 +88,8 @@ const hold = (ok, what, seen = "") => {
 
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-const page = await context.newPage();
-const first = page;
+// (The tab the person is on. A sign-up moves them to the vault's window, which is their tab from then on.)
+let page = await context.newPage();
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message.slice(0, 200)));
 /** A virtual passkey device for a tab. */
@@ -136,48 +148,66 @@ const atStoreFor = (app, place) => until(async () => {
     return d.active === "appstore" && d.carried?.app === app && d.carried.path === place ? d : undefined;
 });
 
-/** Sign-up with the development provider, begun by the dock's own "Sign in". Ends back at Home, signed in. */
-const signUp = async (name, page = first) => {
-    await page.locator('#welcome button[data-do="sign-in"]').click({ timeout: T });
-    await page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
+/**
+ * Sign-up with the development provider, begun by the dock's own "Sign in" in `tab`. The sign-up service makes an
+ * invite; the name is chosen on the invite's own page, whose button opens the vault's window for the passkey. THE
+ * PERSON GOES ON IN THAT WINDOW: it ends in Home, signed in. The invite's page (what `tab` became) is closed.
+ * Returns `{ tab, landed }`: the window, with its passkeys, and the first address of Home it was at.
+ */
+const signUp = async (name, tab) => {
+    await tab.locator('#welcome button[data-do="sign-in"]').click({ timeout: T });
+    await tab.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await sleep(800);
     const end = Date.now() + 150000;
-    let started = false, how = false, named = false, kept = false, continued = 0;
+    let started = false, how = false, kept = false, continued = 0;
+    let invitePage;
+    let landed;
     for (;;) {
-        if (Date.now() > end) throw new Error(`the sign-up did not end; at ${page.url()}`);
-        const host = new URL(page.url()).host;
-        if (host === `home.${root}` && named) break;
+        if (Date.now() > end) throw new Error(`the sign-up did not end; at ${tab.url()}`);
+        const host = new URL(tab.url()).host;
+        if (host === `home.${root}` && invitePage) break;
         const signup = host.startsWith("x-signup.");
-        const go = page.locator("button.si-btn", { hasText: `Continue as ${name}` });
-        if (host === `supervisor.${root}` && named && continued < 3 && (await visible(go))) {
+        const go = tab.locator("button.si-btn", { hasText: `Continue as ${name}` });
+        if (host === `supervisor.${root}` && invitePage && continued < 3 && (await visible(go))) {
             await go.click().catch(() => {});
             continued++;
-        } else if (!started && !signup && (await visible(page.locator("#view-welcome:not([hidden]) #start-providers button")))) {
-            await page.locator("#start-providers button >> nth=0").click();
+        } else if (!started && !signup && (await visible(tab.locator("#view-welcome:not([hidden]) #start-providers button")))) {
+            await tab.locator("#start-providers button >> nth=0").click();
             started = true;
             await sleep(800);
-        } else if (!started && host === `supervisor.${root}` && (await visible(page.locator('#acct-list button[data-signup="provider"]')))) {
+        } else if (!started && host === `supervisor.${root}` && (await visible(tab.locator('#acct-list button[data-signup="provider"]')))) {
             // (A browser that already knows an account: the chooser's own "New account" with the sign-in provider.)
-            await page.locator('#acct-list button[data-signup="provider"] >> nth=0').click();
+            await tab.locator('#acct-list button[data-signup="provider"] >> nth=0').click();
             started = true;
             await sleep(800);
-        } else if (!how && signup && (await visible(page.locator("#providers button")))) {
-            await page.locator("#providers button >> nth=0").click();
+        } else if (!how && signup && (await visible(tab.locator("#providers button")))) {
+            await tab.locator("#providers button >> nth=0").click();
             how = true;
             await sleep(800);
-        } else if (!named && signup && (await visible(page.locator("#form:not([hidden]) #create")))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.locator("#create").click();
-            named = true;
+        } else if (!invitePage && host.startsWith("invite.") && (await visible(tab.locator("form #name:not([disabled])")))) {
+            await tab.fill("#name", name);
+            await tab.waitForFunction((want) => document.getElementById("name-says")?.textContent?.includes(`${want} is free`), name, { timeout: T });
+            const [vault] = await Promise.all([context.waitForEvent("page", { timeout: T }), tab.click('form button[type="submit"]')]);
+            vault.on("pageerror", (e) => errors.push(e.message.slice(0, 200)));
+            vault.on("framenavigated", (f) => {
+                if (f === vault.mainFrame() && landed === undefined && new URL(f.url()).host === `home.${root}` && !new URL(f.url()).pathname.startsWith("/common/")) landed = f.url();
+            });
+            await passkeys(vault);
+            invitePage = tab;
+            tab = vault;
             await sleep(1200);
-        } else if (!kept && (await visible(page.locator("#fb-keep:not([hidden]) #fb-kept")))) {
-            await page.click("#fb-kept");
+        } else if (invitePage && host.startsWith("vault.") && (await visible(tab.locator("#act:not([hidden])")))) {
+            // (A passkey asked for before this window had the device, or without a press: the page offers the press.)
+            await tab.click("#act").catch(() => {});
+        } else if (!kept && (await visible(tab.locator("#fb-keep:not([hidden]) #fb-kept")))) {
+            await tab.click("#fb-kept");
             kept = true;
         }
         await sleep(300);
     }
+    await invitePage.close().catch(() => {});
     await sleep(1500);
+    return { tab, landed: landed ?? tab.url() };
 };
 
 try {
@@ -193,9 +223,30 @@ try {
     hold(going.includes(`@${APP}`) && going.includes(PLACE), "signed out: the dock says where the person was going, as text", going);
     hold(await visible(page.locator('#welcome button[data-do="sign-in"]')), "signed out: Sign in is offered");
 
-    // ---- sign-up from there: back at the address, read again ----
-    await signUp(name);
-    let d = await atStoreFor(APP, PLACE);
+    // ---- sign-up from there: by an invite, into the vault's window, which ends in Home ----
+    const inviter = (await (await context.request.get(`${originOf("x-signup")}/status`)).json()).inviter;
+    const made = await signUp(name, page);
+    page = made.tab;
+    const landed = new URL(made.landed);
+    hold(
+        landed.host === `home.${root}` && landed.pathname === "/" && landed.searchParams.get("welcome") === inviter && (landed.searchParams.get("invite") ?? "") !== "",
+        `the sign-up ends in the vault's window, in Home at /?welcome=${inviter}&invite=<id>`,
+        made.landed,
+    );
+    // `next`: WHERE THE VISITOR WAS GOING when they chose to sign up, as the sign-up service kept it: the dock's own
+    // address of the app and the place, WITHOUT ITS FRAGMENT (a fragment is never sent to a server, and the service
+    // cuts one that is written into the value). One value, every byte but letters, digits and -._~/ percent-encoded.
+    const carriedNext = `home/@${APP}${PLACE.split("#")[0]}`;
+    hold(landed.searchParams.get("next") === carriedNext && landed.search.endsWith(`&next=${carriedNext.replace(/[^A-Za-z0-9._~/-]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)}`), `the arrival carries where the visitor was going, without the fragment: next=${carriedNext}`, made.landed);
+    await page.waitForFunction((who) => window.__home?.account === who, name, { timeout: T }).catch(() => {});
+    let d = await dock();
+    hold(d.account === name, "the dock there is the new account's", d.account);
+    hold(d.carried === null && d.active !== APP, `the place asked for before the sign-up is not opened by it`, d);
+    hold(framesOf(APP).length === 0 && askedOf(APP).length === 0, `through the whole sign-up nothing of ${APP} was framed or asked for`, askedOf(APP).slice(0, 3));
+
+    // ---- the address again, as the new account: read again ----
+    await fromOutside(`${HOME}/@${APP}${PLACE}`);
+    d = await atStoreFor(APP, PLACE);
     hold(!!d, `signed in as a new account: the address is read again, and the dock shows the App Store with the place kept`, await dock());
     d = await dock();
     hold(d.account === name, "the dock is the new account's", d.account);
@@ -575,8 +626,8 @@ try {
         hold(framesOf(other).length === 0 && askedOf(other).length === before, `nothing of ${other} was loaded by it`);
         const name2 = `arr${rand()}`;
         await until(async () => (new URL(tab.url()).host === `home.${root}` && (await visible(tab.locator('#welcome button[data-do="sign-in"]'))) ? true : undefined), 30000);
-        await signUp(name2, tab);
-        await tab.close();
+        // (That sign-up ends in the vault's window; `tab` became the invite's page, which signUp closes.)
+        await (await signUp(name2, tab)).tab.close();
         // (The first tab, at an address of the app the FIRST account installed.)
         await fromOutside(`${HOME}/@${APP}/second?a=2`);
         d = await atStoreFor(APP, "/second?a=2");

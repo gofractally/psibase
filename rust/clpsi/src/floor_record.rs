@@ -36,8 +36,12 @@ pub fn file(user_dir: &Path) -> PathBuf {
 /// less than `FLOOR_STATED_MS` before `now`; otherwise 0.
 fn fresh(text: &str, now: u64) -> u32 {
     let mut words = text.split_ascii_whitespace();
-    let (Some(block), Some(at), None) = (words.next(), words.next(), words.next()) else { return 0 };
-    let (Ok(block), Ok(at)) = (block.parse::<u32>(), at.parse::<u64>()) else { return 0 };
+    let (Some(block), Some(at), None) = (words.next(), words.next(), words.next()) else {
+        return 0;
+    };
+    let (Ok(block), Ok(at)) = (block.parse::<u32>(), at.parse::<u64>()) else {
+        return 0;
+    };
     if at > now || now - at >= FLOOR_STATED_MS {
         return 0;
     }
@@ -46,7 +50,13 @@ fn fresh(text: &str, now: u64) -> u32 {
 
 /// The floor a driver starts with: the block written down a moment ago, or 0.
 pub fn stated(file: &Path, now: u64) -> u32 {
-    std::fs::read_to_string(file).map_or(0, |text| if text.len() > 100 { 0 } else { fresh(&text, now) })
+    std::fs::read_to_string(file).map_or(0, |text| {
+        if text.len() > 100 {
+            0
+        } else {
+            fresh(&text, now)
+        }
+    })
 }
 
 /// Writes down the block a transaction was applied in. (Not being able to
@@ -65,9 +75,25 @@ mod tests {
     fn a_record_is_taken_for_ten_seconds_and_only_if_it_is_two_whole_numbers() {
         assert_eq!(fresh("58 1000\n", 1000), 58);
         assert_eq!(fresh("58 1000\n", 1000 + FLOOR_STATED_MS - 1), 58);
-        assert_eq!(fresh("58 1000\n", 1000 + FLOOR_STATED_MS), 0, "an old record is never taken");
-        assert_eq!(fresh("58 2000\n", 1000), 0, "nor one of a time that has not come");
-        for text in ["", "58", "58 1000 7", "-1 1000", "4294967296 1000", "x 1000", "58 y"] {
+        assert_eq!(
+            fresh("58 1000\n", 1000 + FLOOR_STATED_MS),
+            0,
+            "an old record is never taken"
+        );
+        assert_eq!(
+            fresh("58 2000\n", 1000),
+            0,
+            "nor one of a time that has not come"
+        );
+        for text in [
+            "",
+            "58",
+            "58 1000 7",
+            "-1 1000",
+            "4294967296 1000",
+            "x 1000",
+            "58 y",
+        ] {
             assert_eq!(fresh(text, 1000), 0, "{text}");
         }
     }

@@ -16,7 +16,16 @@ fn n(a: Account) -> AccountNumber {
 }
 
 fn address(a: &Addr) -> Address {
-    Address { trustee: n(a.trustee), beneficiary: n(a.beneficiary), kind: a.kind, tag: if a.tag == 0 { String::new() } else { id_text(a.tag) } }
+    Address {
+        trustee: n(a.trustee),
+        beneficiary: n(a.beneficiary),
+        kind: a.kind,
+        tag: if a.tag == 0 {
+            String::new()
+        } else {
+            id_text(a.tag)
+        },
+    }
 }
 
 fn row(t: &Ticket) -> TicketRow {
@@ -55,7 +64,11 @@ pub fn ticket(r: &TicketRow) -> Ticket {
 }
 
 fn index(t: &Ticket) -> [ByPartyRow; 3] {
-    t.parties().map(|account| ByPartyRow { account: n(account), id_hi: (t.id >> 64) as u64, id_lo: t.id as u64 })
+    t.parties().map(|account| ByPartyRow {
+        account: n(account),
+        id_hi: (t.id >> 64) as u64,
+        id_lo: t.id as u64,
+    })
 }
 
 fn stream(audience: &Audience, index: u8, data: &[u8]) {
@@ -78,7 +91,10 @@ impl Chain for OnChain {
         (micros / 1_000_000) as u32
     }
     fn ticket(&self, id: u128) -> Option<Ticket> {
-        TicketTable::new().get_index_pk().get(&((id >> 64) as u64, id as u64)).map(|r| ticket(&r))
+        TicketTable::new()
+            .get_index_pk()
+            .get(&((id >> 64) as u64, id as u64))
+            .map(|r| ticket(&r))
     }
     fn put_ticket(&mut self, t: &Ticket, opened: bool) {
         TicketTable::new().put(&row(t)).unwrap();
@@ -103,18 +119,38 @@ impl Chain for OnChain {
         let info = AgentInfoTable::with_mode(psibase::KvMode::Write);
         match description {
             Some(description) => {
-                AgentTable::new().put(&AgentRow { account: n(account) }).unwrap();
-                info.put(&AgentInfoRow { account: n(account), description: description.to_string() }).unwrap();
+                AgentTable::new()
+                    .put(&AgentRow {
+                        account: n(account),
+                    })
+                    .unwrap();
+                info.put(&AgentInfoRow {
+                    account: n(account),
+                    description: description.to_string(),
+                })
+                .unwrap();
             }
             None => {
-                AgentTable::new().remove(&AgentRow { account: n(account) });
-                info.remove(&AgentInfoRow { account: n(account), description: String::new() });
+                AgentTable::new().remove(&AgentRow {
+                    account: n(account),
+                });
+                info.remove(&AgentInfoRow {
+                    account: n(account),
+                    description: String::new(),
+                });
             }
         }
     }
     fn emit(&mut self, event: Event) {
         match event {
-            Event::Stepped { ticket: t, by, step, closed, memo, data } => {
+            Event::Stepped {
+                ticket: t,
+                by,
+                step,
+                closed,
+                memo,
+                data,
+            } => {
                 let e = ui::Stepped {
                     ticket: id_text(t.id),
                     token: t.token,
@@ -134,17 +170,44 @@ impl Chain for OnChain {
                 };
                 stream(&Audience::of(&t.readers()), ui::STEPPED, &psio::to_pssz(&e));
                 crate::Wrapper::emit().history().stepped(
-                    e.ticket, e.token, e.buyer, e.seller, e.agent, e.by, e.step, e.expires, e.disputed, e.proposer, e.prop_seller, e.prop_buyer, e.closed,
-                    e.memo, e.data,
+                    e.ticket,
+                    e.token,
+                    e.buyer,
+                    e.seller,
+                    e.agent,
+                    e.by,
+                    e.step,
+                    e.expires,
+                    e.disputed,
+                    e.proposer,
+                    e.prop_seller,
+                    e.prop_buyer,
+                    e.closed,
+                    e.memo,
+                    e.data,
                 );
             }
             Event::Changed { ticket, readers } => {
-                stream(&Audience::of(&readers), ui::CHANGED, &psio::to_pssz(&id_text(ticket)));
+                stream(
+                    &Audience::of(&readers),
+                    ui::CHANGED,
+                    &psio::to_pssz(&id_text(ticket)),
+                );
             }
-            Event::AgentSet { agent, registered, description } => {
-                let e = ui::AgentSet { agent: n(agent), registered, description };
+            Event::AgentSet {
+                agent,
+                registered,
+                description,
+            } => {
+                let e = ui::AgentSet {
+                    agent: n(agent),
+                    registered,
+                    description,
+                };
                 stream(&Audience::Public, ui::AGENT_SET, &psio::to_pssz(&e));
-                crate::Wrapper::emit().history().agentSet(e.agent, e.registered, e.description);
+                crate::Wrapper::emit()
+                    .history()
+                    .agentSet(e.agent, e.registered, e.description);
             }
         }
     }
@@ -152,7 +215,9 @@ impl Chain for OnChain {
     // The token service, as the escrow. A refusal there aborts the
     // transaction with the token service's own message.
     fn token_live(&mut self, token: Tid) -> bool {
-        Tokens::call().getToken(token).is_some_and(|t| t.cancelled == 0)
+        Tokens::call()
+            .getToken(token)
+            .is_some_and(|t| t.cancelled == 0)
     }
     fn accept(&mut self, token: Tid) -> Result<()> {
         Tokens::call().accept(token);
@@ -160,11 +225,33 @@ impl Chain for OnChain {
     }
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
         let row = Tokens::call().getEscrow(token, address(addr));
-        Ok(Look { amount: row.amount.value, terms: row.terms, exists: row.exists })
+        Ok(Look {
+            amount: row.amount.value,
+            terms: row.terms,
+            exists: row.exists,
+        })
     }
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8], terms: u8) -> Result<()> {
+    fn transfer(
+        &mut self,
+        token: Tid,
+        from: &Addr,
+        to: &Addr,
+        amount: Amount,
+        memo: &str,
+        data: &[u8],
+        terms: u8,
+    ) -> Result<()> {
         let memo = psibase::Memo::new(memo.to_string()).unwrap();
-        Tokens::call().transfer(token, address(from), address(to), amount.into(), memo, data.to_vec(), 0, terms);
+        Tokens::call().transfer(
+            token,
+            address(from),
+            address(to),
+            amount.into(),
+            memo,
+            data.to_vec(),
+            0,
+            terms,
+        );
         Ok(())
     }
 }

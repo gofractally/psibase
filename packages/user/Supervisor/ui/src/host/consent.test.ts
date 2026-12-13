@@ -903,6 +903,6 @@ describe("the pinned memo is the resource app's client plugin's ONE constant", (
         expect(constant?.[1]).toBe(FUEL_MEMO);
         // The automatic refill passes the constant to the wallet's `refuel`, and no literal.
         const topUp = source.slice(source.indexOf("async fn top_up("));
-        expect(topUp.slice(0, topUp.indexOf("\n    }\n"))).toMatch(/wallet\.refuel\(tx, token, missing\.to_string\(\), REFILL_MEMO\.to_string\(\)\)/);
+        expect(topUp.slice(0, topUp.indexOf("\n    }\n"))).toMatch(/wallet\s*\.refuel\(tx, token, missing\.to_string\(\), REFILL_MEMO\.to_string\(\)\)/);
     });
 });

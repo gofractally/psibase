@@ -571,7 +571,7 @@ TEST_CASE("auth-sig: the verifier is stored with each key")
    auto bob        = AccountNumber{"bobbobbob"};
    REQUIRE(t.from(f.alice)
                .to<AuthSig>()
-               .newAccount(bob, KeySpec::of(owner), KeySpec::of(active))
+               .newAccount(bob, KeySpec::of(owner), KeySpec::of(active), f.alice)
                .succeeded());
 
    // What auth-sig's query service reports: this is where a signer learns
@@ -739,13 +739,13 @@ TEST_CASE("auth-sig: only keys that have a verifier are stored")
          CHECK(authSig.setKeys(KeySpec{SubjectPublicKeyInfo{key}, 0, VerifyR1::service}, ok)
                    .failed("unsupported public key"));
          t.startBlock(0);
-         CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, bad, ok)
+         CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, bad, ok, std::nullopt)
                    .failed("unsupported public key"));
          t.startBlock(0);
-         CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, bad)
+         CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, bad, std::nullopt)
                    .failed("unsupported public key"));
          t.startBlock(0);
       }
-      CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, ok).succeeded());
+      CHECK(authSig.newAccount(AccountNumber{"carolcarol"}, ok, ok, std::nullopt).succeeded());
    }
 }

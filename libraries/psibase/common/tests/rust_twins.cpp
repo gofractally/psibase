@@ -649,7 +649,8 @@ namespace
            NewAccountMode::requireNew);
       CALL(AuthSigService, "auth-sig", newAccount, alice,
            SystemService::AuthSig::KeySpec{spki, 7, AccountNumber{"verify-r1"}},
-           SystemService::AuthSig::KeySpec::of(spki));
+           SystemService::AuthSig::KeySpec::of(spki),
+           std::optional<AccountNumber>{AccountNumber{"bob"}});
       CALL(Packages, "packages", postinstall, meta, bytes);
       CALL(Packages, "packages", setSchema, setcodeSchema);
       CALL(Sites, "sites", storeSys, "/index.html", "text/html", std::optional<std::string>{"gzip"},
@@ -711,8 +712,8 @@ namespace
       // and the Rust view mirrors it); the second is implemented in Rust and
       // mirrored by a C++ header (the Rust view is checked against the
       // header, which was renamed to the Rust service's names). Not here:
-      // brotli-svc, chainmail and subgroups, whose C++ headers are not on
-      // this target's include path.
+      // brotli-svc and subgroups, whose C++ headers are not on this target's
+      // include path.
       f.interfaceNames<SystemService::Accounts>("accounts");
       f.interfaceNames<SystemService::AuthAny>("auth-any");
       f.interfaceNames<SystemService::AuthDelegate>("auth-delg");

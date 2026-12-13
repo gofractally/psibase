@@ -190,7 +190,7 @@ def seed():
     psibase('install', '--package-source', wt.NODE + '/share/psibase/packages', '--package-source', SOURCE, '-y', 'Exchange')
     for name in ('maker', 'taker'):
         psibase('create', '-i', name)
-        push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
+        wt.welcome(name)
     # Which numbers the two new tokens get: the next two after the last.
     alice = wt.USERS[0]
     last = 0
@@ -455,7 +455,7 @@ def x5_no_session(market):
     # then answers nobody. It is not the package's default: whether the
     # exchange serves visitors who are not signed in is its owner's to decide.
     # (The exchange's account pays for that action: it is given fuel first.)
-    push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': 'exchange'}}])
+    wt.welcome('exchange')
     push([{'sender': 'exchange', 'service': 'http', 'method': 'setPublic', 'data': {'isPublic': True}}])
     # Whatever happens from here to the end of this phase, the test puts
     # the host back as it found it: not public.

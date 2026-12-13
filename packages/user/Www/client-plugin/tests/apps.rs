@@ -27,7 +27,13 @@ struct Host {
 impl Host {
     fn start(user: &str, sites: &[&str]) -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), sites: sites.iter().map(|s| s.to_string()).collect(), refuses: false, queries: Vec::new(), next: 10 };
+        let mut host = Host {
+            store: Store::default(),
+            sites: sites.iter().map(|s| s.to_string()).collect(),
+            refuses: false,
+            queries: Vec::new(),
+            next: 10,
+        };
         broker::login(plugin, user, "www", "c0ffee");
         host.serve(None);
         host
@@ -42,7 +48,10 @@ impl Host {
         let mut fields = Vec::new();
         for (i, part) in query.split("installed(account: \"").skip(1).enumerate() {
             let account = part.split('"').next().unwrap();
-            fields.push(format!(r#""a{i}":{}"#, self.sites.iter().any(|site| site == account)));
+            fields.push(format!(
+                r#""a{i}":{}"#,
+                self.sites.iter().any(|site| site == account)
+            ));
         }
         format!("{{\"data\":{{{}}}}}", fields.join(","))
     }
@@ -90,11 +99,25 @@ impl Host {
         panic!("the plugin never came to rest");
     }
 
-    fn call(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn call(
+        &mut self,
+        origin: &str,
+        from: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         self.next += 1;
         let request = self.next;
         rt::deliver(
-            Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() },
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
             plugin,
         );
         let reply = self.serve(Some(request)).expect("an answer");
@@ -107,7 +130,9 @@ impl Host {
 
     /// `apps`, as the landing page's own view asks: the accounts, in order.
     fn apps(&mut self) -> Vec<NetworkApp> {
-        let body = self.call("www", VIEW, "apps", psio::to_pssz(&(Page::first(50),))).unwrap();
+        let body = self
+            .call("www", VIEW, "apps", psio::to_pssz(&(Page::first(50),)))
+            .unwrap();
         let page: Connection<NetworkApp> = psio::from_pssz(&body).unwrap();
         page.edges.into_iter().map(|edge| edge.node).collect()
     }
@@ -119,17 +144,43 @@ impl Host {
 
 #[test]
 fn every_candidate_installed_is_listed_in_order_with_its_name_and_line() {
-    let mut host = Host::start("alice", &["ipfs", "favor", "exchange", "contacts", "profiles", "vserver", "cli", "tokens"]);
+    let mut host = Host::start(
+        "alice",
+        &[
+            "ipfs", "favor", "exchange", "contacts", "profiles", "vserver", "cli", "tokens",
+        ],
+    );
     let apps = host.apps();
-    assert_eq!(apps.iter().map(|a| a.app.as_str()).collect::<Vec<_>>(), ["ipfs", "favor", "exchange", "contacts", "profiles", "vserver", "cli"]);
-    assert_eq!(apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Files", "Favor", "Exchange", "Contacts", "Profile", "Resources", "Terminal"]);
+    assert_eq!(
+        apps.iter().map(|a| a.app.as_str()).collect::<Vec<_>>(),
+        ["ipfs", "favor", "exchange", "contacts", "profiles", "vserver", "cli"]
+    );
+    assert_eq!(
+        apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        [
+            "Files",
+            "Favor",
+            "Exchange",
+            "Contacts",
+            "Profile",
+            "Resources",
+            "Terminal"
+        ]
+    );
     for app in &apps {
-        assert!(!app.about.is_empty() && !app.about.contains('\n'), "{}: one line saying what it is", app.app);
+        assert!(
+            !app.about.is_empty() && !app.about.contains('\n'),
+            "{}: one line saying what it is",
+            app.app
+        );
     }
     // Nothing in an answer is an address: the page makes it from its own host.
     for app in &apps {
         for text in [&app.app, &app.name, &app.about] {
-            assert!(!text.contains("://") && !text.contains(".me") && !text.contains("localhost"), "{text}");
+            assert!(
+                !text.contains("://") && !text.contains(".me") && !text.contains("localhost"),
+                "{text}"
+            );
         }
     }
 }
@@ -161,7 +212,11 @@ fn only_the_candidates_are_asked_about_in_one_query_once_a_session() {
     assert_eq!(host.names(), ["ipfs"]);
     assert_eq!(host.names(), ["ipfs"]);
     assert_eq!(host.queries.len(), 1, "asked once: {:?}", host.queries);
-    let asked: Vec<&str> = host.queries[0].split("account: \"").skip(1).map(|part| part.split('"').next().unwrap()).collect();
+    let asked: Vec<&str> = host.queries[0]
+        .split("account: \"")
+        .skip(1)
+        .map(|part| part.split('"').next().unwrap())
+        .collect();
     assert_eq!(asked, CANDIDATES.to_vec());
 }
 

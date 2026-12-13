@@ -10,8 +10,8 @@
 use crate::logger::{self, ChainScope};
 use psibase::{
     AccountNumber, BlockInfo, BlockNum, BlockTime, Checksum256, Claim, HttpReply, HttpSocketInfo,
-    LocalEndpoint, ProducerMulticastSocketInfo, SignedBlock, SignedTransaction, SocketEndpoint, SocketInfo,
-    SocketRow, StatusRow, TermNum, TransactionTrace,
+    LocalEndpoint, ProducerMulticastSocketInfo, SignedBlock, SignedTransaction, SocketEndpoint,
+    SocketInfo, SocketRow, StatusRow, TermNum, TransactionTrace,
 };
 use psinode_config::log::{Level, Record, TimeStamp, Value};
 use psinode_native::block_context::BlockContext;
@@ -225,7 +225,9 @@ impl HttpSocket {
         }
         let failed = {
             let trace = self.trace.borrow();
-            trace.error_text().map(|text| (u32::from(trace.cause.unwrap_or(12)), text.to_string()))
+            trace
+                .error_text()
+                .map(|text| (u32::from(trace.cause.unwrap_or(12)), text.to_string()))
         };
         let reply = match failed {
             Some((cause, text)) => HttpReply {
@@ -400,6 +402,9 @@ fn empty_trace() -> TransactionTrace {
 }
 
 /// `test_chain`
+/// The unlock secret of every test chain's vault. Not a secret.
+pub const TEST_VAULT_SECRET: [u8; 32] = *b"psitest vault unlock secret v1.\0";
+
 pub struct TestChain {
     pub db: SharedDatabase,
     pub writer: WriterPtr,
@@ -419,10 +424,63 @@ pub struct TestChain {
 }
 
 impl TestChain {
-    fn with_database(shared: &Shared, db: SharedDatabase) -> Result<TestChain> {
+    /// `testerVault`: the chain's vault (`psinode/VAULT.md`, section 9).
+    /// A new chain has none, as a node that nobody signed in to. Mode 1
+    /// makes it (the first time) and unlocks it with the fixed test
+    /// secret, so that a service that keeps its keys in the node's vault
+    /// can be tested; nobody signed in, and the vault says `development`.
+    /// Mode 2 locks it.
+    pub fn set_vault(&self, mode: u32) -> Result<()> {
+        let vault = self.sys.vault.borrow();
+        let Some(vault) = &*vault else {
+            return Err(Error::msg("this chain has no vault to ask"));
+        };
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        match mode {
+            1 => vault
+                .unlock_for_development(&TEST_VAULT_SECRET)
+                .map(|_| ())
+                .map_err(|e| Error::msg(format!("the test vault: {e}"))),
+            2 => {
+                vault.lock();
+                Ok(())
+            }
+            other => Err(Error::msg(format!(
+                "testerVault: {other} is not a mode (1 unlocks, 2 locks)"
+            ))),
+        }
+    }
+
+    /// `testerVaultSecret`: a typed secret of the chain's vault (what an
+    /// admin sets on a node with a passkey touch), for the service that
+    /// owns `label` to read. The vault is one this test unlocked.
+    pub fn set_vault_secret(&self, label: &str, value: &[u8]) -> Result<()> {
+        let vault = self.sys.vault.borrow();
+        let Some(vault) = &*vault else {
+            return Err(Error::msg("this chain has no vault to ask"));
+        };
+        let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
+        let set = vault.set_secret_for_development(label, value);
+        set.map_err(|e| Error::msg(format!("testerVaultSecret: {e}")))
+    }
+
+    fn with_database(shared: &Shared, db: SharedDatabase, fork: bool) -> Result<TestChain> {
         let writer = db.create_writer();
         let sockets = Sockets::new(db.clone())?;
         let mut sys = SystemContext::new(db.clone(), shared.wasm_cache.clone());
+        // A chain is a node of its own, and so is its vault. A chain that
+        // is a fork of another shares that one's database directory (every
+        // chain of `Chain::new` is a fork of one prototype), and with the
+        // database's vault it would be unlocked by a test that ran before
+        // it. So a fork gets a vault of its own, and starts with none.
+        if fork {
+            static NEXT_VAULT: AtomicU32 = AtomicU32::new(0);
+            let number = NEXT_VAULT.fetch_add(1, Ordering::Relaxed);
+            *sys.vault.borrow_mut() = Some(psinode_native::system_context::vault_of_its_own(
+                &db.directory().join("vaults").join(number.to_string()),
+            ));
+        }
+        let vault = sys.vault.borrow().clone();
         *sys.watchdog_manager.borrow_mut() = Some(shared.watchdog_manager.clone());
         *sys.sockets.borrow_mut() = Some(sockets.clone());
         // A test sees the trace of what it runs unless it is told not to
@@ -449,12 +507,14 @@ impl TestChain {
         // asks for history gets it.
         {
             let db = db.clone();
+            let vault = vault.clone();
             let wasm_cache = shared.wasm_cache.clone();
             let watchdog_manager = shared.watchdog_manager.clone();
             let sockets = sockets.clone();
             *sys.event_indexer.borrow_mut() =
                 Some(Rc::new(EventIndexer::new(Box::new(move || {
                     let mut context = SystemContext::new(db.clone(), wasm_cache.clone());
+                    *context.vault.borrow_mut() = vault.clone();
                     *context.watchdog_manager.borrow_mut() = Some(watchdog_manager.clone());
                     *context.sockets.borrow_mut() = Some(sockets.clone());
                     context.trace = false;
@@ -475,8 +535,9 @@ impl TestChain {
         {
             use psinode_native::index_threads::{IndexThreads, Spawn};
             let db = db.clone();
-            *sys.index_threads.borrow_mut() =
-                Some(Rc::new(IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
+            let vault = vault.clone();
+            *sys.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::new(Spawn::Inline(
+                Box::new(move |metered| {
                     // (made when the chain first has an index request)
                     let artifacts = crate::engine::artifact_directory()
                         .map(psizam::engine::ArtifactCache::in_directory);
@@ -486,9 +547,11 @@ impl TestChain {
                         WasmCache::new(128, artifacts)?
                     };
                     let mut context = SystemContext::new(db.clone(), cache);
+                    *context.vault.borrow_mut() = vault.clone();
                     context.trace = false;
                     Ok(context)
-                })))));
+                }),
+            ))));
         }
         let head = db.get_head();
         // State deltas, as on a node (doc/consensus/state-deltas.md): the
@@ -496,10 +559,11 @@ impl TestChain {
         // header of a block names the delta of the block before it, and
         // the head's entry names the head's. A chain a test writes is one
         // a node runs and other nodes take.
-        *sys.state_deltas.borrow_mut() = Some(Rc::new(psinode_native::state_deltas::StateDeltas::new(
-            db.share(),
-            Some(psinode_native::state_deltas::directory_of(&db.directory())),
-        )?));
+        *sys.state_deltas.borrow_mut() =
+            Some(Rc::new(psinode_native::state_deltas::StateDeltas::new(
+                db.share(),
+                Some(psinode_native::state_deltas::directory_of(&db.directory())),
+            )?));
         Ok(TestChain {
             db,
             writer,
@@ -543,7 +607,8 @@ impl TestChain {
         config: &DatabaseConfig,
         mode: OpenMode,
     ) -> Result<TestChain> {
-        let chain = TestChain::with_database(shared, SharedDatabase::open(path, config, mode)?)?;
+        let chain =
+            TestChain::with_database(shared, SharedDatabase::open(path, config, mode)?, false)?;
         if mode != OpenMode::ReadOnly {
             chain.set_reserved_sockets()?;
         }
@@ -552,7 +617,7 @@ impl TestChain {
 
     /// `test_chain(const test_chain&)`: a fork of the chain's database.
     pub fn clone_of(shared: &Shared, other: &TestChain) -> Result<TestChain> {
-        let chain = TestChain::with_database(shared, other.db.clone_database())?;
+        let chain = TestChain::with_database(shared, other.db.clone_database(), true)?;
         chain.set_reserved_sockets()?;
         Ok(chain)
     }
@@ -617,7 +682,11 @@ impl TestChain {
     /// state delta (`fork_db::previous_delta_of`).
     fn previous_delta(&self) -> Result<Option<Option<psibase::StateDeltaRef>>> {
         match self.head.block_id() {
-            Some(id) => Ok(psinode_native::fork_db::previous_delta_of(&self.sys, &self.writer, &id)?),
+            Some(id) => Ok(psinode_native::fork_db::previous_delta_of(
+                &self.sys,
+                &self.writer,
+                &id,
+            )?),
             None => Ok(Some(None)),
         }
     }
@@ -696,10 +765,14 @@ impl TestChain {
         let _scope = self.scope();
         self.reset_contexts();
         self.alt_block_context = None;
-        let refused = |e: psibase::StoredBlockError| Error::msg(format!("not a stored block: {}", e.0));
+        let refused =
+            |e: psibase::StoredBlockError| Error::msg(format!("not a stored block: {}", e.0));
         let block = psibase::from_stored(row).map_err(refused)?;
         let id = psibase::stored_block_id(row).map_err(refused)?;
-        let info = BlockInfo { header: block.header.clone(), blockId: id };
+        let info = BlockInfo {
+            header: block.header.clone(),
+            blockId: id,
+        };
         let prev = {
             let db = psinode_native::db::Database::new(self.db.clone(), self.head.clone());
             let _session = db.start_read()?;
@@ -719,10 +792,26 @@ impl TestChain {
             "block does not follow the block before",
         )?;
         let state = BlockHeaderState::next(&self.sys, &self.writer, &prev, info, None)?;
-        let signed = SignedBlock { block, signature: Vec::new(), auxConsensusData: None };
-        let executed = execute_block_state(&self.sys, &self.writer, &prev, state, &signed, true, false, false)
-            .map_err(|failure| failure.error)?;
-        check(*executed.state.block_id() == id, "the block run has another id than the row's header")?;
+        let signed = SignedBlock {
+            block,
+            signature: Vec::new(),
+            auxConsensusData: None,
+        };
+        let executed = execute_block_state(
+            &self.sys,
+            &self.writer,
+            &prev,
+            state,
+            &signed,
+            true,
+            false,
+            false,
+        )
+        .map_err(|failure| failure.error)?;
+        check(
+            *executed.state.block_id() == id,
+            "the block run has another id than the row's header",
+        )?;
         let revision = executed
             .state
             .revision
@@ -793,8 +882,12 @@ impl TestChain {
         } else if let Some(delta) = delta {
             // Nothing was written since the head was published: the
             // head again, with the reference.
-            check(self.head.block_id().is_some(), "the chain has no head to name the state delta of")?;
-            self.db.set_head_with_delta(&self.writer, self.head.clone(), delta)?;
+            check(
+                self.head.block_id().is_some(),
+                "the chain has no head to name the state delta of",
+            )?;
+            self.db
+                .set_head_with_delta(&self.writer, self.head.clone(), delta)?;
         }
         Ok(())
     }
@@ -865,30 +958,46 @@ mod tests {
             // the run: its close first
             (socket.clone() as Rc<dyn Socket>).on_close(closed.map(String::from));
             // then the run's trace, and the answer
-            *socket.trace.borrow_mut() =
-                TransactionTrace { action_traces: Vec::new(), error: error.map(|e| e.to_string().into()), cause };
+            *socket.trace.borrow_mut() = TransactionTrace {
+                action_traces: Vec::new(),
+                error: error.map(|e| e.to_string().into()),
+                cause,
+            };
             socket.answer_failure();
             let reply = psio::from_pssz(&socket.response.borrow()).unwrap();
             reply
         };
         let words = "account bob does not exist";
         let reply = answer(Some(0), Some(words), Some(words));
-        assert_eq!((reply.status, reply.contentType.as_str()), (500, "application/json"));
+        assert_eq!(
+            (reply.status, reply.contentType.as_str()),
+            (500, "application/json")
+        );
         assert_eq!(
             String::from_utf8(reply.body).unwrap(),
             format!(
                 r#"{{"cause":"service","error":{{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"{}"}},"text":"{words}"}}"#,
-                words.bytes().map(|b| format!("{b:02x}")).collect::<String>()
+                words
+                    .bytes()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
             )
         );
-        let reply = answer(Some(10), Some("unknown service account: db"), Some("unknown service account: db"));
+        let reply = answer(
+            Some(10),
+            Some("unknown service account: db"),
+            Some("unknown service account: db"),
+        );
         assert_eq!(
             String::from_utf8(reply.body).unwrap(),
             r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: db"}"#
         );
         // A service that sent nothing and did not fail: the node's words
         let reply = answer(None, None, None);
-        assert_eq!((reply.status, reply.contentType.as_str()), (500, "text/html"));
+        assert_eq!(
+            (reply.status, reply.contentType.as_str()),
+            (500, "text/html")
+        );
         assert_eq!(reply.body, b"service did not send a response");
     }
     use psibase::AccountNumber;

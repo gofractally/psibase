@@ -31,9 +31,14 @@ pub use contacts_client_api as api;
 
 mod text;
 
-use api::{events, problem, what, ApiHandler, Asking, Contact, Granted, Imported, Outcome, Skipped, Status};
+use api::{
+    events, problem, what, ApiHandler, Asking, Contact, Granted, Imported, Outcome, Skipped, Status,
+};
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Batch, Connection, Edge, Error, Notify, Page, PageInfo, Remote, Result, Signal, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, table, Batch, Connection, Edge, Error, Notify, Page,
+    PageInfo, Remote, Result, Signal, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -58,7 +63,10 @@ pub struct Listed {
     pub sort: String,
     pub contact: Kept,
 }
-table!(Listed, transient, (String, String), |row| (row.sort.clone(), row.contact.account.clone()));
+table!(Listed, transient, (String, String), |row| (
+    row.sort.clone(),
+    row.contact.account.clone()
+));
 
 /// Whose a nickname is (in lower case): a nickname is one contact's.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -229,7 +237,10 @@ fn sort_of(row: &Kept) -> String {
 }
 
 fn listed(row: &Kept) -> Listed {
-    Listed { sort: sort_of(row), contact: row.clone() }
+    Listed {
+        sort: sort_of(row),
+        contact: row.clone(),
+    }
 }
 
 /// Reads the persistent table into memory, once. Every method that looks
@@ -244,7 +255,13 @@ async fn loaded() -> Result<()> {
     }
     state(|s| s.phase = Phase::Loading);
     let result = load().await;
-    state(|s| s.phase = if result.is_ok() { Phase::Loaded } else { Phase::New });
+    state(|s| {
+        s.phase = if result.is_ok() {
+            Phase::Loaded
+        } else {
+            Phase::New
+        }
+    });
     LOADED.with(|signal| signal.notify_all());
     result
 }
@@ -256,7 +273,12 @@ async fn load() -> Result<()> {
         for row in rows.nodes() {
             Table::<Listed>::new().put(&listed(row)).await?;
             if !row.nickname.is_empty() {
-                Table::<Nick>::new().put(&Nick { nick: row.nickname.to_lowercase(), account: row.account.clone() }).await?;
+                Table::<Nick>::new()
+                    .put(&Nick {
+                        nick: row.nickname.to_lowercase(),
+                        account: row.account.clone(),
+                    })
+                    .await?;
             }
         }
         if !rows.page_info.has_next_page {
@@ -267,16 +289,29 @@ async fn load() -> Result<()> {
     // PEOPLE ARE SHOWN THROUGH PROFILES unless the user turned that off
     // here (2026-12-10; until then it was off until turned on). Whether
     // Contacts may read is Profiles' to decide, and the user's there.
-    let on = Table::<Setting>::new().get(&SHOW_PROFILES.to_string()).await?.map_or(true, |s| s.on);
+    let on = Table::<Setting>::new()
+        .get(&SHOW_PROFILES.to_string())
+        .await?
+        .map_or(true, |s| s.on);
     state(|s| s.profiles_on = on);
     // A choice nobody came for is nothing.
     let now = pcp::now_ms();
-    let chosen = Table::<Chosen>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
-    for row in chosen.nodes().filter(|row| now.saturating_sub(row.chosen_at) > CHOICE_GOOD_MS) {
+    let chosen = Table::<Chosen>::new()
+        .range(Page::first(pcp::page::MAX_PAGE))
+        .await?;
+    for row in chosen
+        .nodes()
+        .filter(|row| now.saturating_sub(row.chosen_at) > CHOICE_GOOD_MS)
+    {
         Table::<Chosen>::new().erase_if(&row.app, row).await?;
     }
-    let suggested = Table::<Suggested>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
-    for row in suggested.nodes().filter(|row| now.saturating_sub(row.answered_at) > CHOICE_GOOD_MS) {
+    let suggested = Table::<Suggested>::new()
+        .range(Page::first(pcp::page::MAX_PAGE))
+        .await?;
+    for row in suggested
+        .nodes()
+        .filter(|row| now.saturating_sub(row.answered_at) > CHOICE_GOOD_MS)
+    {
         Table::<Suggested>::new().erase_if(&row.app, row).await?;
     }
     Ok(())
@@ -294,15 +329,28 @@ async fn known(names: &BTreeSet<String>) -> Result<BTreeMap<String, bool>> {
     let names: Vec<&String> = names.iter().collect();
     let mut all = BTreeMap::new();
     for some in names.chunks(KNOWN_AT_ONCE) {
-        let fields: String = some.iter().enumerate().map(|(i, name)| format!(r#" a{i}: exists(account: "{name}")"#)).collect();
+        let fields: String = some
+            .iter()
+            .enumerate()
+            .map(|(i, name)| format!(r#" a{i}: exists(account: "{name}")"#))
+            .collect();
         let answer = host::query(format!("query {{{fields} }}")).await?;
-        let answer: Answer = serde_json::from_str(&answer).map_err(|e| Error::new(format!("the contacts service's answer: {e}")))?;
+        let answer: Answer = serde_json::from_str(&answer)
+            .map_err(|e| Error::new(format!("the contacts service's answer: {e}")))?;
         let Some(data) = answer.data else {
-            return Err(Error::of(kind::REFUSED, format!("the contacts service refused the query: {}", answer.errors.unwrap_or_default())));
+            return Err(Error::of(
+                kind::REFUSED,
+                format!(
+                    "the contacts service refused the query: {}",
+                    answer.errors.unwrap_or_default()
+                ),
+            ));
         };
         for (i, name) in some.iter().enumerate() {
             let Some(exists) = data.get(&format!("a{i}")) else {
-                return Err(Error::new("the contacts service's answer leaves an account out"));
+                return Err(Error::new(
+                    "the contacts service's answer leaves an account out",
+                ));
             };
             all.insert((*name).clone(), *exists);
         }
@@ -316,7 +364,10 @@ fn account_name(text: &str) -> Option<String> {
 }
 
 fn trouble(problem: &str, text: impl Into<String>) -> Outcome {
-    Outcome { problem: problem.to_string(), text: text.into() }
+    Outcome {
+        problem: problem.to_string(),
+        text: text.into(),
+    }
 }
 
 /// What was typed for a contact, made ready: the account's name as an
@@ -324,24 +375,38 @@ fn trouble(problem: &str, text: impl Into<String>) -> Outcome {
 /// Nothing is asked of anybody here.
 fn clean(account: &str, nickname: &str, note: &str) -> core::result::Result<Kept, Outcome> {
     let Some(name) = account_name(account) else {
-        return Err(trouble(problem::NOT_AN_ACCOUNT_NAME, format!("“{}” is not a name an account can have.", account.trim())));
+        return Err(trouble(
+            problem::NOT_AN_ACCOUNT_NAME,
+            format!("“{}” is not a name an account can have.", account.trim()),
+        ));
     };
     let mut nickname = nickname.trim().to_string();
     let note = note.trim().to_string();
     if nickname.chars().count() > api::MAX_NICKNAME {
-        return Err(trouble(problem::TOO_LONG, format!("A nickname is at most {} characters.", api::MAX_NICKNAME)));
+        return Err(trouble(
+            problem::TOO_LONG,
+            format!("A nickname is at most {} characters.", api::MAX_NICKNAME),
+        ));
     }
     if nickname.chars().any(char::is_control) {
         return Err(trouble(problem::TOO_LONG, "A nickname is one line."));
     }
     if note.chars().count() > api::MAX_NOTE {
-        return Err(trouble(problem::TOO_LONG, format!("A note is at most {} characters.", api::MAX_NOTE)));
+        return Err(trouble(
+            problem::TOO_LONG,
+            format!("A note is at most {} characters.", api::MAX_NOTE),
+        ));
     }
     // An account's own name as its nickname says nothing.
     if nickname.to_lowercase() == name {
         nickname.clear();
     }
-    Ok(Kept { account: name, nickname, note, added_at: 0 })
+    Ok(Kept {
+        account: name,
+        nickname,
+        note,
+        added_at: 0,
+    })
 }
 
 /// The names `known` must be asked about before `row` can be placed: the
@@ -363,18 +428,37 @@ async fn place(mut row: Kept, add: bool, exist: &BTreeMap<String, bool>) -> Resu
     let table = Table::<Kept>::new();
     let before = table.get(&row.account).await?;
     match (&before, add) {
-        (Some(_), true) => return Ok(trouble(problem::ALREADY_A_CONTACT, format!("{} is in your contacts already.", row.account))),
-        (None, false) => return Ok(trouble(problem::NOT_A_CONTACT, format!("{} is not in your contacts.", row.account))),
+        (Some(_), true) => {
+            return Ok(trouble(
+                problem::ALREADY_A_CONTACT,
+                format!("{} is in your contacts already.", row.account),
+            ))
+        }
+        (None, false) => {
+            return Ok(trouble(
+                problem::NOT_A_CONTACT,
+                format!("{} is not in your contacts.", row.account),
+            ))
+        }
         _ => {}
     }
     if let Some(before) = &before {
         row.added_at = before.added_at;
     } else {
         if exist.get(&row.account) != Some(&true) {
-            return Ok(trouble(problem::NO_SUCH_ACCOUNT, format!("There is no account named {} on this network.", row.account)));
+            return Ok(trouble(
+                problem::NO_SUCH_ACCOUNT,
+                format!("There is no account named {} on this network.", row.account),
+            ));
         }
         if Table::<Listed>::new().len() >= api::MAX_CONTACTS {
-            return Ok(trouble(problem::LIST_FULL, format!("Your list holds {} contacts, and that is the most.", api::MAX_CONTACTS)));
+            return Ok(trouble(
+                problem::LIST_FULL,
+                format!(
+                    "Your list holds {} contacts, and that is the most.",
+                    api::MAX_CONTACTS
+                ),
+            ));
         }
         if row.added_at == 0 {
             row.added_at = pcp::now_ms() / 1000;
@@ -396,19 +480,44 @@ async fn place(mut row: Kept, add: bool, exist: &BTreeMap<String, bool>) -> Resu
     // and taken in one step, and given back if the write does not happen.
     let nicks = Table::<Nick>::new();
     if !nick.is_empty() {
-        if let Some(taken) = nicks.get(&nick).await?.filter(|taken| taken.account != row.account) {
-            return Ok(trouble(problem::NICKNAME_TAKEN, format!("You already call {} “{}”. A nickname is one contact's.", taken.account, row.nickname)));
+        if let Some(taken) = nicks
+            .get(&nick)
+            .await?
+            .filter(|taken| taken.account != row.account)
+        {
+            return Ok(trouble(
+                problem::NICKNAME_TAKEN,
+                format!(
+                    "You already call {} “{}”. A nickname is one contact's.",
+                    taken.account, row.nickname
+                ),
+            ));
         }
     }
-    if let Some(taken) = nicks.get(&row.account).await?.filter(|taken| taken.account != row.account) {
+    if let Some(taken) = nicks
+        .get(&row.account)
+        .await?
+        .filter(|taken| taken.account != row.account)
+    {
         return Ok(trouble(
             problem::NICKNAME_TAKEN,
-            format!("You call {} “{}”, which is this account's name. Change that nickname first.", taken.account, row.account),
+            format!(
+                "You call {} “{}”, which is this account's name. Change that nickname first.",
+                taken.account, row.account
+            ),
         ));
     }
-    let old_nick = before.as_ref().map(|b| b.nickname.to_lowercase()).unwrap_or_default();
+    let old_nick = before
+        .as_ref()
+        .map(|b| b.nickname.to_lowercase())
+        .unwrap_or_default();
     if !nick.is_empty() {
-        nicks.put(&Nick { nick: nick.clone(), account: row.account.clone() }).await?;
+        nicks
+            .put(&Nick {
+                nick: nick.clone(),
+                account: row.account.clone(),
+            })
+            .await?;
     }
     let written = table.put_if(&row, before.as_ref()).await;
     if !matches!(written, Ok(true)) {
@@ -424,7 +533,9 @@ async fn place(mut row: Kept, add: bool, exist: &BTreeMap<String, bool>) -> Resu
     }
     let shown = Table::<Listed>::new();
     if let Some(before) = &before {
-        shown.erase(&(sort_of(before), before.account.clone())).await?;
+        shown
+            .erase(&(sort_of(before), before.account.clone()))
+            .await?;
     }
     shown.put(&listed(&row)).await?;
     Ok(Outcome::default())
@@ -437,7 +548,13 @@ fn profiles() -> profiles_client_api::api::Proxy<Remote> {
 /// A contact as a view shows it: with what is held of its profile, unless
 /// the user turned that off. Nothing is awaited from anybody.
 async fn shown(row: Kept) -> Result<Contact> {
-    let mut contact = Contact { account: row.account, nickname: row.nickname, note: row.note, added_at: row.added_at, ..Contact::default() };
+    let mut contact = Contact {
+        account: row.account,
+        nickname: row.nickname,
+        note: row.note,
+        added_at: row.added_at,
+        ..Contact::default()
+    };
     if state(|s| s.profiles_on) {
         if let Some(seen) = Table::<Seen>::new().get(&contact.account).await? {
             contact.display_name = seen.display_name;
@@ -451,10 +568,17 @@ async fn shown(row: Kept) -> Result<Contact> {
 async fn shown_page(rows: Connection<Kept>) -> Result<Connection<Contact>> {
     let mut edges = Vec::with_capacity(rows.edges.len());
     for edge in rows.edges {
-        edges.push(Edge { node: shown(edge.node).await?, cursor: edge.cursor });
+        edges.push(Edge {
+            node: shown(edge.node).await?,
+            cursor: edge.cursor,
+        });
     }
     want_profiles(edges.iter().map(|edge| edge.node.account.clone()).collect()).await?;
-    Ok(Connection { edges, page_info: rows.page_info, block: 0 })
+    Ok(Connection {
+        edges,
+        page_info: rows.page_info,
+        block: 0,
+    })
 }
 
 /// The profiles of these accounts are wanted: they are read AFTER the
@@ -467,7 +591,10 @@ async fn want_profiles(accounts: Vec<String>) -> Result<()> {
     }
     let now = pcp::now_ms();
     for account in accounts {
-        let fresh = Table::<Seen>::new().get(&account).await?.is_some_and(|seen| now.saturating_sub(seen.read_at) < PROFILE_FRESH_MS);
+        let fresh = Table::<Seen>::new()
+            .get(&account)
+            .await?
+            .is_some_and(|seen| now.saturating_sub(seen.read_at) < PROFILE_FRESH_MS);
         if !fresh {
             state(|s| s.wanted.insert(account));
         }
@@ -487,8 +614,18 @@ async fn want_profiles(accounts: Vec<String>) -> Result<()> {
 async fn keep_profile(profile: profiles_client_api::Profile) -> Result<bool> {
     let table = Table::<Seen>::new();
     let before = table.get(&profile.account).await?;
-    let changed = before.map_or(true, |b| b.display_name != profile.display_name || b.avatar != profile.avatar || b.bio != profile.bio);
-    table.put(&Seen { account: profile.account, display_name: profile.display_name, avatar: profile.avatar, bio: profile.bio, read_at: pcp::now_ms() }).await?;
+    let changed = before.map_or(true, |b| {
+        b.display_name != profile.display_name || b.avatar != profile.avatar || b.bio != profile.bio
+    });
+    table
+        .put(&Seen {
+            account: profile.account,
+            display_name: profile.display_name,
+            avatar: profile.avatar,
+            bio: profile.bio,
+            read_at: pcp::now_ms(),
+        })
+        .await?;
     Ok(changed)
 }
 
@@ -496,7 +633,11 @@ async fn keep_profile(profile: profiles_client_api::Profile) -> Result<bool> {
 /// is held of it changed.
 async fn read_profile(account: &str) -> Result<bool> {
     let profile = profiles().profile(account.to_string()).await?;
-    keep_profile(profile.unwrap_or_else(|| profiles_client_api::Profile { account: account.to_string(), ..Default::default() })).await
+    keep_profile(profile.unwrap_or_else(|| profiles_client_api::Profile {
+        account: account.to_string(),
+        ..Default::default()
+    }))
+    .await
 }
 
 /// The wanted profiles, read from Profiles' plugin A LIST AT A TIME
@@ -546,7 +687,14 @@ async fn read_profiles() -> Result<()> {
 }
 
 fn asking(row: Asked) -> Asking {
-    Asking { id: row.id, app: row.app, origin: row.origin, what: row.what, text: row.text, asked_at: row.asked_at }
+    Asking {
+        id: row.id,
+        app: row.app,
+        origin: row.origin,
+        what: row.what,
+        text: row.text,
+        asked_at: row.asked_at,
+    }
 }
 
 /// Writes down that `app` asks for `what` (once for an app and a thing,
@@ -554,8 +702,12 @@ fn asking(row: Asked) -> Asking {
 /// Contacts' view to the front for it, and gives the refusal the caller is
 /// answered with at once: the user has to decide first. Nothing waits here.
 async fn ask_user(app: &str, what: &str, text: &str, sentence: &str) -> Result<Error> {
-    let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
-    let before = waiting.nodes().find(|row| row.app == app && row.what == what);
+    let waiting = Table::<Asked>::new()
+        .range(Page::first(pcp::page::MAX_PAGE))
+        .await?;
+    let before = waiting
+        .nodes()
+        .find(|row| row.app == app && row.what == what);
     // (A suggestion is of ONE account: an app that suggests another while
     // the first waits has the first taken back. One waits for an app.)
     if let Some(row) = before.filter(|row| what == what::ADD && row.text != text) {
@@ -566,7 +718,14 @@ async fn ask_user(app: &str, what: &str, text: &str, sentence: &str) -> Result<E
         None => {
             let id = format!("{app}-{what}-{}", pcp::now_ms());
             Table::<Asked>::new()
-                .put(&Asked { id: id.clone(), app: app.to_string(), origin: host::origin(), what: what.to_string(), text: text.to_string(), asked_at: pcp::now_ms() / 1000 })
+                .put(&Asked {
+                    id: id.clone(),
+                    app: app.to_string(),
+                    origin: host::origin(),
+                    what: what.to_string(),
+                    text: text.to_string(),
+                    asked_at: pcp::now_ms() / 1000,
+                })
                 .await?;
             emit().requests_changed();
             id
@@ -577,7 +736,11 @@ async fn ask_user(app: &str, what: &str, text: &str, sentence: &str) -> Result<E
     // caller is refused, so that the refusal is sent knowing which.
     let _ = host::present(what, id.clone()).await;
     let service = host::service();
-    Ok(Error::needs_user(&service, &id, format!("{sentence}, in {service}")))
+    Ok(Error::needs_user(
+        &service,
+        &id,
+        format!("{sentence}, in {service}"),
+    ))
 }
 
 /// The account `text` stands for, in the user's list or on the network.
@@ -589,12 +752,27 @@ async fn resolve_text(text: &str) -> Result<Option<String>> {
             return Ok(Some(name.clone()));
         }
     }
-    if let Some(nick) = Table::<Nick>::new().get(&text.trim().to_lowercase()).await? {
+    if let Some(nick) = Table::<Nick>::new()
+        .get(&text.trim().to_lowercase())
+        .await?
+    {
         return Ok(Some(nick.account));
     }
     let Some(name) = name else { return Ok(None) };
     let exist = known(&BTreeSet::from([name.clone()])).await?;
     Ok((exist.get(&name) == Some(&true)).then_some(name))
+}
+
+/// The invite app's plugin's one method this one calls, declared here so
+/// that this crate does not link the invite app's.
+mod invite_app {
+    use psibase_client_plugin::interface;
+    pub const INVITE: &str = "invite";
+    interface! {
+        pub trait Invite = "invite" {
+            fn made_me(id: u32) -> bool;
+        }
+    }
 }
 
 impl ApiHandler for Contacts {
@@ -606,7 +784,10 @@ impl ApiHandler for Contacts {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
-        let mut card = pcp::card::Card { title: "Contacts".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Contacts".to_string(),
+            ..Default::default()
+        };
         if host::user().is_empty() {
             card.lines.push("Sign in to see your contacts".to_string());
             return Ok(card);
@@ -617,7 +798,11 @@ impl ApiHandler for Contacts {
             1 => "1 contact, kept on this device".to_string(),
             n => format!("{n} contacts, kept on this device"),
         });
-        let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len();
+        let waiting = Table::<Asked>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .edges
+            .len();
         if waiting > 0 {
             card.notice = format!("{waiting} waiting for you to decide");
         }
@@ -629,14 +814,22 @@ impl ApiHandler for Contacts {
         // What the user chose for this app, if they did: taken once.
         let chosen = Table::<Chosen>::new();
         if let Some(choice) = chosen.get(&app).await? {
-            if chosen.erase_if(&app, &choice).await? && pcp::now_ms().saturating_sub(choice.chosen_at) <= CHOICE_GOOD_MS {
+            if chosen.erase_if(&app, &choice).await?
+                && pcp::now_ms().saturating_sub(choice.chosen_at) <= CHOICE_GOOD_MS
+            {
                 if choice.account.is_empty() {
                     return Err(Error::of(kind::DECLINED, "you chose no contact"));
                 }
                 return Ok(choice.account);
             }
         }
-        Err(ask_user(&app, what::PICK, "", &format!("choose the contact {app} gets")).await?)
+        Err(ask_user(
+            &app,
+            what::PICK,
+            "",
+            &format!("choose the contact {app} gets"),
+        )
+        .await?)
     }
 
     async fn resolve(&self, text: String) -> Result<Option<String>> {
@@ -647,9 +840,18 @@ impl ApiHandler for Contacts {
         let app = other_app()?;
         if Table::<Permission>::new().get(&app).await?.is_none() {
             if state(|s| s.refused.contains(&app)) {
-                return Err(Error::of(kind::DECLINED, format!("you did not let {app} look up your contacts' names")));
+                return Err(Error::of(
+                    kind::DECLINED,
+                    format!("you did not let {app} look up your contacts' names"),
+                ));
             }
-            return Err(ask_user(&app, what::RESOLVE, text.trim(), &format!("whether {app} may look up names in your contacts is yours to decide")).await?);
+            return Err(ask_user(
+                &app,
+                what::RESOLVE,
+                text.trim(),
+                &format!("whether {app} may look up names in your contacts is yours to decide"),
+            )
+            .await?);
         }
         resolve_text(&text).await
     }
@@ -668,23 +870,50 @@ impl ApiHandler for Contacts {
         // and only as the answer about the account it was about.
         let answered = Table::<Suggested>::new();
         if let Some(answer) = answered.get(&app).await? {
-            if answered.erase_if(&app, &answer).await? && answer.account == name && pcp::now_ms().saturating_sub(answer.answered_at) <= CHOICE_GOOD_MS {
+            if answered.erase_if(&app, &answer).await?
+                && answer.account == name
+                && pcp::now_ms().saturating_sub(answer.answered_at) <= CHOICE_GOOD_MS
+            {
                 if answer.added {
                     return Ok(true);
                 }
-                return Err(Error::of(kind::DECLINED, format!("you did not add {name} to your contacts")));
+                return Err(Error::of(
+                    kind::DECLINED,
+                    format!("you did not add {name} to your contacts"),
+                ));
             }
         }
         // The nickname is an offer: one line, cut to what a nickname may be.
-        let nickname: String = nickname.trim().chars().filter(|c| !c.is_control()).take(api::MAX_NICKNAME).collect();
-        let back = if suggestion_back(&back) { back } else { String::new() };
-        Err(ask_user(&app, what::ADD, &format!("{name}\n{nickname}\n{back}"), &format!("adding {name} to your contacts is yours to decide")).await?)
+        let nickname: String = nickname
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(api::MAX_NICKNAME)
+            .collect();
+        let back = if suggestion_back(&back) {
+            back
+        } else {
+            String::new()
+        };
+        Err(ask_user(
+            &app,
+            what::ADD,
+            &format!("{name}\n{nickname}\n{back}"),
+            &format!("adding {name} to your contacts is yours to decide"),
+        )
+        .await?)
     }
 
     async fn contacts(&self, page: Page) -> Result<Connection<Contact>> {
         mine()?;
         loaded().await?;
-        shown_page(Table::<Listed>::new().range(page).await?.map(|row| row.contact)).await
+        shown_page(
+            Table::<Listed>::new()
+                .range(page)
+                .await?
+                .map(|row| row.contact),
+        )
+        .await
     }
 
     async fn find(&self, prefix: String, page: Page) -> Result<Connection<Contact>> {
@@ -692,14 +921,20 @@ impl ApiHandler for Contacts {
         loaded().await?;
         let (size, forward) = page.size()?;
         if !forward {
-            return Err(Error::new("what is found is paged from the front: `first` (+ `after`)"));
+            return Err(Error::new(
+                "what is found is paged from the front: `first` (+ `after`)",
+            ));
         }
         let prefix = prefix.trim().to_lowercase();
         // The nicknames, in their order, from where the page begins. The
         // list is in memory and bounded: it is walked, not searched on the
         // node.
         let mut found: Vec<Edge<Kept>> = Vec::new();
-        let mut walk = Page { first: Some(pcp::page::MAX_PAGE), after: page.after.clone(), ..Page::default() };
+        let mut walk = Page {
+            first: Some(pcp::page::MAX_PAGE),
+            after: page.after.clone(),
+            ..Page::default()
+        };
         let mut more = false;
         'walk: loop {
             let nicks = Table::<Nick>::new().range(walk).await?;
@@ -711,8 +946,14 @@ impl ApiHandler for Contacts {
                     more = true;
                     break 'walk;
                 }
-                if let Some(row) = Table::<Listed>::new().get(&(edge.node.nick.clone(), edge.node.account.clone())).await? {
-                    found.push(Edge { node: row.contact, cursor: edge.cursor.clone() });
+                if let Some(row) = Table::<Listed>::new()
+                    .get(&(edge.node.nick.clone(), edge.node.account.clone()))
+                    .await?
+                {
+                    found.push(Edge {
+                        node: row.contact,
+                        cursor: edge.cursor.clone(),
+                    });
                 }
             }
             if !nicks.page_info.has_next_page {
@@ -722,18 +963,30 @@ impl ApiHandler for Contacts {
         }
         let page_info = PageInfo {
             has_next_page: more,
-            has_previous_page: page.after.as_deref().is_some_and(|cursor| !cursor.is_empty()),
+            has_previous_page: page
+                .after
+                .as_deref()
+                .is_some_and(|cursor| !cursor.is_empty()),
             start_cursor: found.first().map(|e| e.cursor.clone()).unwrap_or_default(),
             end_cursor: found.last().map(|e| e.cursor.clone()).unwrap_or_default(),
         };
-        shown_page(Connection { edges: found, page_info, block: 0 }).await
+        shown_page(Connection {
+            edges: found,
+            page_info,
+            block: 0,
+        })
+        .await
     }
 
     async fn contact(&self, account: String) -> Result<Option<Contact>> {
         mine()?;
         loaded().await?;
-        let Some(name) = account_name(&account) else { return Ok(None) };
-        let Some(row) = Table::<Kept>::new().get(&name).await? else { return Ok(None) };
+        let Some(name) = account_name(&account) else {
+            return Ok(None);
+        };
+        let Some(row) = Table::<Kept>::new().get(&name).await? else {
+            return Ok(None);
+        };
         let contact = shown(row).await?;
         // ONE CONTACT LOOKED UP ALONE RAISES NO QUESTION: Profiles is asked
         // for it only once Profiles has answered a list (so a page that
@@ -788,14 +1041,21 @@ impl ApiHandler for Contacts {
             None => None,
         };
         let Some(before) = before else {
-            return Ok(trouble(problem::NOT_A_CONTACT, format!("{} is not in your contacts.", account.trim())));
+            return Ok(trouble(
+                problem::NOT_A_CONTACT,
+                format!("{} is not in your contacts.", account.trim()),
+            ));
         };
         if !table.erase_if(&before.account, &before).await? {
             return Err(Error::new("the contact was changed meanwhile: try again"));
         }
-        Table::<Listed>::new().erase(&(sort_of(&before), before.account.clone())).await?;
+        Table::<Listed>::new()
+            .erase(&(sort_of(&before), before.account.clone()))
+            .await?;
         if !before.nickname.is_empty() {
-            Table::<Nick>::new().erase(&before.nickname.to_lowercase()).await?;
+            Table::<Nick>::new()
+                .erase(&before.nickname.to_lowercase())
+                .await?;
         }
         emit().contacts_changed();
         Ok(Outcome::default())
@@ -823,7 +1083,10 @@ impl ApiHandler for Contacts {
         let mut imported = Imported::default();
         if text.len() > api::MAX_IMPORT {
             imported.problem = problem::NOT_A_LIST.to_string();
-            imported.text = format!("That is more than {} KB: too much for a list of contacts.", api::MAX_IMPORT / 1024);
+            imported.text = format!(
+                "That is more than {} KB: too much for a list of contacts.",
+                api::MAX_IMPORT / 1024
+            );
             return Ok(imported);
         }
         let entries = match text::read(&text) {
@@ -845,7 +1108,11 @@ impl ApiHandler for Contacts {
                     to_ask(&row, true, &mut names);
                     rows.push(row);
                 }
-                Err(outcome) => imported.skipped.push(Skipped { account: entry.account.trim().to_string(), problem: outcome.problem, text: outcome.text }),
+                Err(outcome) => imported.skipped.push(Skipped {
+                    account: entry.account.trim().to_string(),
+                    problem: outcome.problem,
+                    text: outcome.text,
+                }),
             }
         }
         let exist = known(&names).await?;
@@ -858,7 +1125,11 @@ impl ApiHandler for Contacts {
             }
             let outcome = place(row, !there, &exist).await?;
             if !outcome.done() {
-                imported.skipped.push(Skipped { account, problem: outcome.problem, text: outcome.text });
+                imported.skipped.push(Skipped {
+                    account,
+                    problem: outcome.problem,
+                    text: outcome.text,
+                });
             } else if there {
                 imported.changed += 1;
             } else {
@@ -871,17 +1142,41 @@ impl ApiHandler for Contacts {
         Ok(imported)
     }
 
+    async fn made_by_invite(&self, id: u32) -> Result<bool> {
+        if !own_view() {
+            return Err(Error::new("this is for the Contacts app's own view"));
+        }
+        // The invite app's word, about who is signed in: nothing is asked of the node from here.
+        invite_app::invite::Proxy(psibase_client_plugin::Remote::new(invite_app::INVITE))
+            .made_me(id)
+            .await
+    }
+
     async fn status(&self) -> Result<Status> {
         mine()?;
         loaded().await?;
-        let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?.edges.len() as u32;
-        Ok(state(|s| Status { contacts: Table::<Listed>::new().len() as u32, profiles_on: s.profiles_on, profiles_refused: s.profiles_on && s.profiles_refused, waiting }))
+        let waiting = Table::<Asked>::new()
+            .range(Page::first(pcp::page::MAX_PAGE))
+            .await?
+            .edges
+            .len() as u32;
+        Ok(state(|s| Status {
+            contacts: Table::<Listed>::new().len() as u32,
+            profiles_on: s.profiles_on,
+            profiles_refused: s.profiles_on && s.profiles_refused,
+            waiting,
+        }))
     }
 
     async fn show_profiles(&self, on: bool) -> Result<bool> {
         let user = mine()?;
         loaded().await?;
-        Table::<Setting>::new().put(&Setting { name: SHOW_PROFILES.to_string(), on }).await?;
+        Table::<Setting>::new()
+            .put(&Setting {
+                name: SHOW_PROFILES.to_string(),
+                on,
+            })
+            .await?;
         state(|s| {
             s.profiles_on = on;
             s.profiles_refused = false;
@@ -911,7 +1206,14 @@ impl ApiHandler for Contacts {
 
     async fn permissions(&self, page: Page) -> Result<Connection<Granted>> {
         mine()?;
-        Ok(Table::<Permission>::new().range(page).await?.map(|row| Granted { app: row.app, what: row.what, since: row.since }))
+        Ok(Table::<Permission>::new()
+            .range(page)
+            .await?
+            .map(|row| Granted {
+                app: row.app,
+                what: row.what,
+                since: row.since,
+            }))
     }
 
     async fn revoke(&self, app: String) -> Result<()> {
@@ -938,12 +1240,22 @@ impl ApiHandler for Contacts {
         // The decision is the user's, made in this app's own view: no
         // other app's plugin, and no other app's view, can give it.
         mine()?;
-        let Some(row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.what == what::RESOLVE) else {
+        let Some(row) = Table::<Asked>::new()
+            .get(&id)
+            .await?
+            .filter(|row| row.what == what::RESOLVE)
+        else {
             return Err(Error::new("that request is not waiting any more"));
         };
         let done = Batch::new().erase::<Asked>(&id);
         if allow {
-            done.put(&Permission { app: row.app.clone(), what: row.what.clone(), since: pcp::now_ms() / 1000 }).commit().await?;
+            done.put(&Permission {
+                app: row.app.clone(),
+                what: row.what.clone(),
+                since: pcp::now_ms() / 1000,
+            })
+            .commit()
+            .await?;
             state(|s| s.refused.remove(&row.app));
         } else {
             // Refused: nothing is saved; not asked about again in this session.
@@ -960,7 +1272,11 @@ impl ApiHandler for Contacts {
     async fn choose(&self, id: String, account: String) -> Result<()> {
         mine()?;
         loaded().await?;
-        let Some(row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.what == what::PICK) else {
+        let Some(row) = Table::<Asked>::new()
+            .get(&id)
+            .await?
+            .filter(|row| row.what == what::PICK)
+        else {
             return Err(Error::new("that request is not waiting any more"));
         };
         let account = account.trim().to_string();
@@ -970,7 +1286,15 @@ impl ApiHandler for Contacts {
         // The request is done and the choice is on record together: the
         // app takes it when its call is delivered once more (or, where
         // the user decided on another page, when it asks again).
-        Batch::new().erase::<Asked>(&id).put(&Chosen { app: row.app, account, chosen_at: pcp::now_ms() }).commit().await?;
+        Batch::new()
+            .erase::<Asked>(&id)
+            .put(&Chosen {
+                app: row.app,
+                account,
+                chosen_at: pcp::now_ms(),
+            })
+            .commit()
+            .await?;
         emit().requests_changed();
         host::dismiss(id).await
     }
@@ -979,7 +1303,11 @@ impl ApiHandler for Contacts {
         // As every decision: the user's, made in this app's own view.
         mine()?;
         loaded().await?;
-        let Some(row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.what == what::ADD) else {
+        let Some(row) = Table::<Asked>::new()
+            .get(&id)
+            .await?
+            .filter(|row| row.what == what::ADD)
+        else {
             return Err(Error::new("that request is not waiting any more"));
         };
         let (account, _, back) = suggestion(&row.text);
@@ -1004,12 +1332,25 @@ impl ApiHandler for Contacts {
             }
             added = true;
         }
-        Batch::new().erase::<Asked>(&id).put(&Suggested { app: row.app.clone(), account, added, answered_at: pcp::now_ms() }).commit().await?;
+        Batch::new()
+            .erase::<Asked>(&id)
+            .put(&Suggested {
+                app: row.app.clone(),
+                account,
+                added,
+                answered_at: pcp::now_ms(),
+            })
+            .commit()
+            .await?;
         emit().requests_changed();
         host::dismiss(id.clone()).await?;
         // (On a page of its own the host sends the person back to the app that asked; in the dock nobody navigates.)
         if !back.is_empty() {
-            let asker = if row.origin.is_empty() { row.app } else { row.origin };
+            let asker = if row.origin.is_empty() {
+                row.app
+            } else {
+                row.origin
+            };
             let _ = host::dismiss_to(id, asker, back).await;
         }
         Ok(Outcome::default())
@@ -1018,7 +1359,11 @@ impl ApiHandler for Contacts {
 
 /// A path of the asking app's site, and nothing that could name another.
 fn suggestion_back(back: &str) -> bool {
-    back.len() <= 512 && back.starts_with('/') && !back.starts_with("//") && !back.contains('\\') && !back.chars().any(char::is_control)
+    back.len() <= 512
+        && back.starts_with('/')
+        && !back.starts_with("//")
+        && !back.contains('\\')
+        && !back.chars().any(char::is_control)
 }
 
 /// The account, the nickname offered and the way back of a `what::ADD` request's text.

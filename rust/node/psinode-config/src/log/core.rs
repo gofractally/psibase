@@ -59,8 +59,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// The channels with a row of their own in the table. A record of any
 /// other channel is looked up in the row [`OTHER`], one with none in
 /// [`NO_CHANNEL`].
-pub const CHANNELS: [&str; 9] =
-    ["chain", "block", "consensus", "p2p", "p2p-link", "http", "service", "transaction", "log"];
+pub const CHANNELS: [&str; 9] = [
+    "chain",
+    "block",
+    "consensus",
+    "p2p",
+    "p2p-link",
+    "http",
+    "service",
+    "transaction",
+    "log",
+];
 pub const NO_CHANNEL: usize = CHANNELS.len();
 pub const OTHER: usize = CHANNELS.len() + 1;
 const SLOTS: usize = CHANNELS.len() + 2;
@@ -171,7 +180,9 @@ impl Out for Pipe {
     fn close(&mut self) {
         // Closing its input ends a well-behaved command; give it a moment
         // and then stop it, as the C++ does when a logger is replaced.
-        let Some(mut child) = self.child.take() else { return };
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
         drop(child.stdin.take());
         // (The C++ waits 100 ms. A second: on a loaded machine a command
         // that was about to write what it had read is not cut short.)
@@ -227,7 +238,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `Severity` warning, `Channel` `log`.
 pub fn lost_marker(count: u64, error: &str) -> Record {
     let plural = if count == 1 { "" } else { "s" };
-    Record::new(Level::Warning, format!("{count} log record{plural} lost: {error}")).with("Channel", "log")
+    Record::new(
+        Level::Warning,
+        format!("{count} log record{plural} lost: {error}"),
+    )
+    .with("Channel", "log")
 }
 
 impl Sink {
@@ -240,7 +255,12 @@ impl Sink {
     }
 
     fn offer(&self, record: &Record) {
-        if self.config.filter.as_ref().is_some_and(|f| !f.passes(record)) {
+        if self
+            .config
+            .filter
+            .as_ref()
+            .is_some_and(|f| !f.passes(record))
+        {
             return;
         }
         let text = self.render(record);
@@ -326,7 +346,10 @@ impl Logger {
         Logger {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(State {
-                snapshot: Arc::new(Snapshot { sinks: Vec::new(), subscribers: Vec::new() }),
+                snapshot: Arc::new(Snapshot {
+                    sinks: Vec::new(),
+                    subscribers: Vec::new(),
+                }),
                 sinks: BTreeMap::new(),
                 readers: BTreeMap::new(),
                 root: PathBuf::new(),
@@ -361,8 +384,13 @@ impl Logger {
     /// The least severity anything wants, on any channel; `None`: nothing
     /// is logged at all.
     pub fn least_wanted(&self) -> Option<Level> {
-        let all = self.wanted.iter().fold(0u8, |bits, slot| bits | slot.load(Ordering::Relaxed));
-        Level::ALL.into_iter().find(|level| all & (1 << *level as u32) != 0)
+        let all = self
+            .wanted
+            .iter()
+            .fold(0u8, |bits, slot| bits | slot.load(Ordering::Relaxed));
+        Level::ALL
+            .into_iter()
+            .find(|level| all & (1 << *level as u32) != 0)
     }
 
     fn snapshot(&self) -> Arc<Snapshot> {
@@ -405,14 +433,19 @@ impl Logger {
     fn publish(&self, state: &mut State) {
         let snapshot = Snapshot {
             sinks: state.sinks.values().cloned().collect(),
-            subscribers: state.readers.values().filter_map(|r| r.subscriber.clone()).collect(),
+            subscribers: state
+                .readers
+                .values()
+                .filter_map(|r| r.subscriber.clone())
+                .collect(),
         };
         let mut table = [0u8; SLOTS];
-        let rows = snapshot
-            .sinks
-            .iter()
-            .map(|s| s.wanted)
-            .chain(snapshot.subscribers.iter().map(|s| wanted_by(s.filter.as_ref())));
+        let rows = snapshot.sinks.iter().map(|s| s.wanted).chain(
+            snapshot
+                .subscribers
+                .iter()
+                .map(|s| wanted_by(s.filter.as_ref())),
+        );
         for row in rows {
             for (bits, wanted) in table.iter_mut().zip(row) {
                 *bits |= wanted;
@@ -459,7 +492,10 @@ impl Logger {
         }
         let mut plans = Vec::new();
         for (name, sink) in &config.sinks {
-            let kept = state.sinks.get(name).is_some_and(|old| same_output(&old.config, sink, &old.output));
+            let kept = state
+                .sinks
+                .get(name)
+                .is_some_and(|old| same_output(&old.config, sink, &old.output));
             plans.push(match (kept, &sink.backend) {
                 (true, _) => Plan::Keep,
                 (false, Backend::File(file)) => {
@@ -497,9 +533,11 @@ impl Logger {
                     Plan::StartFile => {
                         output.out.close();
                         match &sink.backend {
-                            Backend::File(file) => FileSink::new(file, self.clock.clone(), self.files.clone())
-                                .ok()
-                                .map(|file| Box::new(file) as Box<dyn Out>),
+                            Backend::File(file) => {
+                                FileSink::new(file, self.clock.clone(), self.files.clone())
+                                    .ok()
+                                    .map(|file| Box::new(file) as Box<dyn Out>)
+                            }
                             _ => None,
                         }
                     }
@@ -511,7 +549,11 @@ impl Logger {
             }
             state.sinks.insert(
                 name.clone(),
-                Arc::new(Sink { config: sink.clone(), wanted: wanted_by(sink.filter.as_ref()), output }),
+                Arc::new(Sink {
+                    config: sink.clone(),
+                    wanted: wanted_by(sink.filter.as_ref()),
+                    output,
+                }),
             );
         }
         // 3. The loggers that are no more.
@@ -530,13 +572,23 @@ impl Logger {
     /// The configuration of the running loggers (C++ `Config::get`)
     pub fn config(&self) -> Config {
         let state = lock(&self.state);
-        Config { sinks: state.sinks.iter().map(|(name, sink)| (name.clone(), sink.config.clone())).collect() }
+        Config {
+            sinks: state
+                .sinks
+                .iter()
+                .map(|(name, sink)| (name.clone(), sink.config.clone()))
+                .collect(),
+        }
     }
 
     /// What each logger has written and lost, by name
     pub fn stats(&self) -> BTreeMap<String, SinkStats> {
         let state = lock(&self.state);
-        state.sinks.iter().map(|(name, sink)| (name.clone(), lock(&sink.output).stats)).collect()
+        state
+            .sinks
+            .iter()
+            .map(|(name, sink)| (name.clone(), lock(&sink.output).stats))
+            .collect()
     }
 
     /// Stops every logger (a file that has records is rotated, a `pipe`
@@ -562,7 +614,13 @@ impl Logger {
     /// [`Logger::stream_deliver`].
     pub fn stream_open(&self, id: u64, wake: Wake) {
         let mut state = lock(&self.state);
-        if let Some(old) = state.readers.insert(id, Reader { queue: Queue::new(wake), subscriber: None }) {
+        if let Some(old) = state.readers.insert(
+            id,
+            Reader {
+                queue: Queue::new(wake),
+                subscriber: None,
+            },
+        ) {
             old.queue.close();
             self.publish(&mut state);
         }
@@ -607,16 +665,29 @@ impl Logger {
     }
 
     /// The same for every reader: `send_to_subscriber(id, record)`.
-    pub fn stream_deliver_all(&self, send_to_subscriber: &mut dyn FnMut(u64, &[u8]) -> Sent) -> usize {
-        let queues: Vec<(u64, Arc<Queue>)> =
-            lock(&self.state).readers.iter().map(|(id, r)| (*id, r.queue.clone())).collect();
-        queues.iter().map(|(id, queue)| queue.drain(&mut |frame| send_to_subscriber(*id, frame))).sum()
+    pub fn stream_deliver_all(
+        &self,
+        send_to_subscriber: &mut dyn FnMut(u64, &[u8]) -> Sent,
+    ) -> usize {
+        let queues: Vec<(u64, Arc<Queue>)> = lock(&self.state)
+            .readers
+            .iter()
+            .map(|(id, r)| (*id, r.queue.clone()))
+            .collect();
+        queues
+            .iter()
+            .map(|(id, queue)| queue.drain(&mut |frame| send_to_subscriber(*id, frame)))
+            .sum()
     }
 
     /// For each reader: records waiting, records it was not given
     pub fn stream_stats(&self) -> BTreeMap<u64, (usize, u64)> {
         let state = lock(&self.state);
-        state.readers.iter().map(|(id, r)| (*id, (r.queue.len(), r.queue.dropped_total()))).collect()
+        state
+            .readers
+            .iter()
+            .map(|(id, r)| (*id, (r.queue.len(), r.queue.dropped_total())))
+            .collect()
     }
 }
 
@@ -695,11 +766,35 @@ mod tests {
         assert!(!logger.enabled());
         logger.reload(&config, &dir).unwrap();
         assert!(logger.enabled());
-        logger.log(&Record::empty().with("Message", "one").with("Severity", Level::Info));
-        logger.log(&Record::empty().with("Message", "two").with("Severity", Level::Error));
-        logger.log(&Record::empty().with("Message", "three\n").with("Severity", Level::Critical));
-        assert_eq!(logger.stats()["f"], SinkStats { written: 2, lost: 0 });
-        assert_eq!(logger.stats()["p"], SinkStats { written: 3, lost: 0 });
+        logger.log(
+            &Record::empty()
+                .with("Message", "one")
+                .with("Severity", Level::Info),
+        );
+        logger.log(
+            &Record::empty()
+                .with("Message", "two")
+                .with("Severity", Level::Error),
+        );
+        logger.log(
+            &Record::empty()
+                .with("Message", "three\n")
+                .with("Severity", Level::Critical),
+        );
+        assert_eq!(
+            logger.stats()["f"],
+            SinkStats {
+                written: 2,
+                lost: 0
+            }
+        );
+        assert_eq!(
+            logger.stats()["p"],
+            SinkStats {
+                written: 3,
+                lost: 0
+            }
+        );
         logger.shutdown();
         assert!(!logger.enabled());
         assert_eq!(read(dir.join("out.log")), "error: two\ncritical: three \n");
@@ -712,7 +807,10 @@ mod tests {
         let dir = temp_dir("wanted");
         let logger = Logger::new();
         let all = |logger: &Logger, slot: usize| -> Vec<Level> {
-            Level::ALL.into_iter().filter(|l| logger.wants(slot, *l)).collect()
+            Level::ALL
+                .into_iter()
+                .filter(|l| logger.wants(slot, *l))
+                .collect()
         };
         // No logger: nothing, on any channel
         for slot in 0..SLOTS {
@@ -750,7 +848,10 @@ mod tests {
                 &config(
                     &dir,
                     &[
-                        ("logger.a.filter", "PeerId = 3 and Severity >= warning and Channel = p2p"),
+                        (
+                            "logger.a.filter",
+                            "PeerId = 3 and Severity >= warning and Channel = p2p",
+                        ),
                         ("logger.a.type", "pipe"),
                         ("logger.a.command", "cat > /dev/null"),
                         ("logger.b.filter", "Message and Severity >= debug"),
@@ -770,7 +871,9 @@ mod tests {
         // A reader of the stream counts, from its first configuration on
         logger.stream_open(7, Box::new(|| {}));
         assert!(all(&logger, slot(Some("chain"))).is_empty());
-        logger.stream_configure(7, r#"{"filter":"Channel = chain and Severity < info"}"#).unwrap();
+        logger
+            .stream_configure(7, r#"{"filter":"Channel = chain and Severity < info"}"#)
+            .unwrap();
         assert_eq!(all(&logger, slot(Some("chain"))), [Level::Debug]);
         logger.stream_close(7);
         assert!(all(&logger, slot(Some("chain"))).is_empty());
@@ -788,7 +891,10 @@ mod tests {
     fn full_disk_loses_records_and_says_so() {
         let dir = temp_dir("corefull");
         let full = Arc::new(AtomicBool::new(false));
-        let logger = Logger::with(FakeClock::at("2026-12-06T10:00:00Z"), Arc::new(FullDisk(full.clone())));
+        let logger = Logger::with(
+            FakeClock::at("2026-12-06T10:00:00Z"),
+            Arc::new(FullDisk(full.clone())),
+        );
         logger
             .reload(
                 &config(
@@ -812,13 +918,25 @@ mod tests {
         for i in 0..3 {
             logger.log(&record(Level::Info, None, &format!("lost {i}")));
         }
-        assert_eq!(logger.stats()["f"], SinkStats { written: 1, lost: 3 });
+        assert_eq!(
+            logger.stats()["f"],
+            SinkStats {
+                written: 1,
+                lost: 3
+            }
+        );
         // (the other logger was not written to: nothing lost there)
         assert_eq!(logger.stats()["g"], SinkStats::default());
         full.store(false, Ordering::SeqCst);
         logger.log(&record(Level::Info, None, "after"));
         logger.log(&record(Level::Error, None, "later"));
-        assert_eq!(logger.stats()["f"], SinkStats { written: 3, lost: 3 });
+        assert_eq!(
+            logger.stats()["f"],
+            SinkStats {
+                written: 3,
+                lost: 3
+            }
+        );
         assert_eq!(
             read(dir.join("node.log")),
             "[info] before\n[warning] 3 log records lost: No space left on device (os error 28)\n[info] after\n[error] later\n"
@@ -868,8 +986,14 @@ mod tests {
         )
         .unwrap();
         let error = logger.reload(&bad, &dir).unwrap_err();
-        assert_eq!(error.0, "file logger: unsupported placeholder in the file name pattern: bad-%Q.log");
-        assert_eq!(logger.config().sinks.keys().collect::<Vec<_>>(), ["cmd", "gone", "keep", "moved"]);
+        assert_eq!(
+            error.0,
+            "file logger: unsupported placeholder in the file name pattern: bad-%Q.log"
+        );
+        assert_eq!(
+            logger.config().sinks.keys().collect::<Vec<_>>(),
+            ["cmd", "gone", "keep", "moved"]
+        );
         logger.log(&record(Level::Info, None, "b"));
         assert_eq!(read(dir.join("keep.log")), "1 a\n1 b\n");
         assert!(!dir.join("elsewhere.log").exists());
@@ -899,7 +1023,10 @@ mod tests {
             ],
         );
         logger.reload(&second, &dir).unwrap();
-        assert_eq!(logger.config().sinks.keys().collect::<Vec<_>>(), ["cmd", "keep", "moved", "new"]);
+        assert_eq!(
+            logger.config().sinks.keys().collect::<Vec<_>>(),
+            ["cmd", "keep", "moved", "new"]
+        );
         assert_eq!(logger.config().sinks["keep"].format_str, "2 {Message}");
         logger.log(&record(Level::Info, None, "c"));
         logger.log(&record(Level::Debug, None, "d"));
@@ -947,7 +1074,9 @@ mod tests {
                 });
             }
             for i in 0..100 {
-                logger.reload(if i % 2 == 0 { &b } else { &a }, &dir).unwrap();
+                logger
+                    .reload(if i % 2 == 0 { &b } else { &a }, &dir)
+                    .unwrap();
             }
         });
         logger.shutdown();
@@ -956,7 +1085,9 @@ mod tests {
             .flat_map(|text| text.lines().map(String::from).collect::<Vec<_>>())
             .collect();
         lines.sort();
-        let mut expected: Vec<String> = (0..4).flat_map(|t| (0..500).map(move |i| format!("{t}-{i}"))).collect();
+        let mut expected: Vec<String> = (0..4)
+            .flat_map(|t| (0..500).map(move |i| format!("{t}-{i}")))
+            .collect();
         expected.sort();
         assert_eq!(lines, expected);
         let _ = std::fs::remove_dir_all(&dir);
@@ -987,14 +1118,18 @@ mod tests {
         assert!(!logger.wants(slot(Some("chain")), Level::Error));
 
         // A configuration that is refused: the text to close with
-        let refused = logger.stream_configure(1, r#"{"filter":"Severity >= loud"}"#).unwrap_err();
+        let refused = logger
+            .stream_configure(1, r#"{"filter":"Severity >= loud"}"#)
+            .unwrap_err();
         assert_eq!(refused.0, "not a valid log level: \"loud\"");
         assert!(logger.stream_configure(1, "not json").is_err());
         assert!(logger.stream_configure(2, "{}").is_err());
 
         // The default: every record, as JSON
         logger.stream_configure(1, "{}").unwrap();
-        logger.log(&record(Level::Debug, Some("p2p"), "hello").with("PeerId", crate::log::Value::Int(3)));
+        logger.log(
+            &record(Level::Debug, Some("p2p"), "hello").with("PeerId", crate::log::Value::Int(3)),
+        );
         assert_eq!(woken.load(Ordering::SeqCst), 1);
         let got = take(1);
         assert_eq!(got.len(), 1);
@@ -1002,14 +1137,20 @@ mod tests {
         assert_eq!(json["Message"], "hello");
         assert_eq!(json["Severity"], "debug");
         assert_eq!(json["Channel"], serde_json::Value::Null);
-        assert!(json["TimeStamp"].is_string() && json["Host"].is_string() && json["ProcessId"].is_number());
+        assert!(
+            json["TimeStamp"].is_string()
+                && json["Host"].is_string()
+                && json["ProcessId"].is_number()
+        );
 
         // A filter and a format of its own; a second reader with another
         logger
             .stream_configure(1, r#"{"filter":"Severity >= warning or Channel = block","format":"{Severity} {Channel}: {Message}"}"#)
             .unwrap();
         logger.stream_open(2, Box::new(|| {}));
-        logger.stream_configure(2, r#"{"filter":"Channel = p2p","format":"{Message}"}"#).unwrap();
+        logger
+            .stream_configure(2, r#"{"filter":"Channel = p2p","format":"{Message}"}"#)
+            .unwrap();
         logger.log(&record(Level::Info, Some("chain"), "not this"));
         logger.log(&record(Level::Info, Some("block"), "a block"));
         logger.log(&record(Level::Warning, Some("p2p"), "a warning"));
@@ -1027,7 +1168,10 @@ mod tests {
             Sent::Yes
         });
         assert_eq!(sent, 2);
-        assert_eq!(all, [(1, "error p2p: both".to_string()), (2, "both".to_string())]);
+        assert_eq!(
+            all,
+            [(1, "error p2p: both".to_string()), (2, "both".to_string())]
+        );
 
         // A reader that does not read: the node holds its capacity and no
         // more, and the reader is told what it missed, in its format
@@ -1039,9 +1183,15 @@ mod tests {
         let got = take(2);
         assert_eq!(got.len(), crate::log::stream::CAPACITY_FRAMES + 1);
         assert_eq!(got[0], "r0");
-        assert_eq!(got.last().unwrap(), "50 log records dropped: this reader is slow");
+        assert_eq!(
+            got.last().unwrap(),
+            "50 log records dropped: this reader is slow"
+        );
         let got = take(1);
-        assert_eq!(got.last().unwrap(), "warning log: 50 log records dropped: this reader is slow");
+        assert_eq!(
+            got.last().unwrap(),
+            "warning log: 50 log records dropped: this reader is slow"
+        );
 
         // Gone: nothing is kept for it, nothing is wanted for it
         logger.stream_close(1);

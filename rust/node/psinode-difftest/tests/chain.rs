@@ -68,7 +68,12 @@ where
 /// bytes.
 fn key_round_trip<K: psio::key::KeyUnpack + psio::key::KeyPack>(what: &str, key: &[u8]) -> K {
     let value: K = psio::from_key(key).unwrap_or_else(|e| panic!("{}: key: {}", what, e));
-    assert_eq!(psio::to_key(&value), key, "{}: key re-encoding differs", what);
+    assert_eq!(
+        psio::to_key(&value),
+        key,
+        "{}: key re-encoding differs",
+        what
+    );
     value
 }
 
@@ -221,13 +226,27 @@ fn native_rows_decode_as_their_tables() {
 fn check_native_row(name: &str, db: DbId, row: &Row) -> u16 {
     assert!(row.key.len() >= 3, "{}: short native key", name);
     let table = u16::from_be_bytes([row.key[0], row.key[1]]);
-    assert_eq!(row.key[2], NATIVE_TABLE_PRIMARY_INDEX, "{}: index byte", name);
-    let what = format!("{} db {:?} table {} key {}", name, db, table, psio::to_hex(&row.key));
+    assert_eq!(
+        row.key[2], NATIVE_TABLE_PRIMARY_INDEX,
+        "{}: index byte",
+        name
+    );
+    let what = format!(
+        "{} db {:?} table {} key {}",
+        name,
+        db,
+        table,
+        psio::to_hex(&row.key)
+    );
     let v = &row.value;
     let k = &row.key;
     // `prevAuthServices` holds a copy of part of `native` (the code of the
     // verify services as of the last irreversible block): the same tables.
-    let db = if db == DbId::PrevAuthServices { DbId::Native } else { db };
+    let db = if db == DbId::PrevAuthServices {
+        DbId::Native
+    } else {
+        db
+    };
     match (db, table) {
         (DbId::Native, STATUS_TABLE) => {
             let r: StatusRow = round_trip(&what, v);
@@ -275,7 +294,12 @@ fn check_native_row(name: &str, db: DbId, row: &Row) -> u16 {
         (DbId::Native, DELTA_COMMIT_TABLE) => {
             let r: DeltaCommitRow = round_trip(&what, v);
             key_round_trip::<(u16, u8, u32, AccountNumber)>(&what, k);
-            assert_eq!(psio::to_key(&delta_commit_key(r.through, r.producer)), *k, "{}", what);
+            assert_eq!(
+                psio::to_key(&delta_commit_key(r.through, r.producer)),
+                *k,
+                "{}",
+                what
+            );
         }
         (DbId::Native, DELTA_ATTEST_TABLE) => {
             let _: DeltaAttestRow = round_trip(&what, v);
@@ -375,7 +399,12 @@ fn status_row_matches_the_chain() {
         assert_eq!(status.current.previous, head.blockId, "{}", name);
         assert_eq!(status.current.blockNum, head.header.blockNum + 1);
         if let Some(genesis) = chain.blocks.get(&2) {
-            assert_eq!(status.chainId, block_id(&genesis.header), "{}: chainId", name);
+            assert_eq!(
+                status.chainId,
+                block_id(&genesis.header),
+                "{}: chainId",
+                name
+            );
             assert_eq!(genesis.header.previous, [0u8; 32]);
         }
         println!(
@@ -423,12 +452,18 @@ fn state_root_matches_the_signed_checksum() {
     if corpus::full_corpus().is_some() {
         assert!(checked > 0, "the full corpus has no complete snapshot file");
     } else {
-        println!("state roots need a full capture (PSINODE_DIFFTEST_CORPUS); {} checked", checked);
+        println!(
+            "state roots need a full capture (PSINODE_DIFFTEST_CORPUS); {} checked",
+            checked
+        );
     }
 }
 
 /// Every producer key that ever appears in the chain, by producer.
-fn producer_claims(chain: &Chain, status: Option<&StatusRow>) -> BTreeMap<AccountNumber, Vec<Claim>> {
+fn producer_claims(
+    chain: &Chain,
+    status: Option<&StatusRow>,
+) -> BTreeMap<AccountNumber, Vec<Claim>> {
     let mut result: BTreeMap<AccountNumber, Vec<Claim>> = BTreeMap::new();
     let mut add = |consensus: &Consensus| {
         for producer in consensus.data.producers() {
@@ -480,7 +515,10 @@ fn signatures_verify_over_rust_preimages() {
                 continue;
             }
             let preimage = BlockSignatureInfo::new(&block_id(&block.header));
-            let keys = claims.get(&block.header.producer).cloned().unwrap_or_default();
+            let keys = claims
+                .get(&block.header.producer)
+                .cloned()
+                .unwrap_or_default();
             let verdicts: Vec<Verdict> = keys
                 .iter()
                 .map(|claim| verify_k1(claim, preimage.as_ref(), signature))

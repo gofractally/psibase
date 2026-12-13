@@ -65,7 +65,10 @@ pub fn api_of(address: &str) -> String {
 /// `name@network`, as a person writes who receives: the account and the
 /// network's address (lower case).
 pub fn name_at(text: &str) -> Result<(String, String)> {
-    let (name, network) = text.trim().split_once('@').ok_or_else(|| anyhow!("write it as name@network, as in bob@closed.localhost"))?;
+    let (name, network) = text
+        .trim()
+        .split_once('@')
+        .ok_or_else(|| anyhow!("write it as name@network, as in bob@closed.localhost"))?;
     let (name, network) = (name.trim().to_string(), network.trim().to_lowercase());
     if psibase::AccountNumber::from_exact(&name).is_err() || name.is_empty() {
         bail!("`{name}` is not an account name");
@@ -78,12 +81,14 @@ pub fn name_at(text: &str) -> Result<(String, String)> {
 
 fn file(home: &Home, address: &str) -> PathBuf {
     // (A colon is not a character for a file's name everywhere.)
-    home.path("networks").join(format!("{}.json", address.replace(':', "_")))
+    home.path("networks")
+        .join(format!("{}.json", address.replace(':', "_")))
 }
 
 /// The session beside the home's own for the network at `address`.
 pub fn side(home: &Home, address: &str) -> Option<Session> {
-    let session: Session = serde_json::from_slice(&std::fs::read(file(home, address)).ok()?).ok()?;
+    let session: Session =
+        serde_json::from_slice(&std::fs::read(file(home, address)).ok()?).ok()?;
     (session.api.as_deref().map(address_of).as_deref() == Some(address)).then_some(session)
 }
 
@@ -104,18 +109,34 @@ pub fn signed_in(home: &Home) -> Vec<Place> {
     let mut places = Vec::new();
     let own = Session::load(home);
     if let (Some(api), Some(_)) = (&own.api, &own.user) {
-        places.push(Place { address: address_of(api), session: own, home: true });
+        places.push(Place {
+            address: address_of(api),
+            session: own,
+            home: true,
+        });
     }
     let mut sides = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home.path("networks")) {
         for entry in entries.flatten() {
-            let Ok(bytes) = std::fs::read(entry.path()) else { continue };
-            let Ok(session) = serde_json::from_slice::<Session>(&bytes) else { continue };
-            let (Some(api), Some(_)) = (&session.api, &session.user) else { continue };
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(session) = serde_json::from_slice::<Session>(&bytes) else {
+                continue;
+            };
+            let (Some(api), Some(_)) = (&session.api, &session.user) else {
+                continue;
+            };
             let address = address_of(api);
             // (The file is the address's own: a copy under another name is nobody's.)
-            if entry.path() == file(home, &address) && !places.iter().any(|place: &Place| place.address == address) {
-                sides.push(Place { address, session, home: false });
+            if entry.path() == file(home, &address)
+                && !places.iter().any(|place: &Place| place.address == address)
+            {
+                sides.push(Place {
+                    address,
+                    session,
+                    home: false,
+                });
             }
         }
     }
@@ -126,7 +147,9 @@ pub fn signed_in(home: &Home) -> Vec<Place> {
 
 /// The session signed in on the network at `address`, if there is one.
 pub fn on(home: &Home, address: &str) -> Option<Place> {
-    signed_in(home).into_iter().find(|place| place.address == address)
+    signed_in(home)
+        .into_iter()
+        .find(|place| place.address == address)
 }
 
 /// `clpsi whoami`: one line for each network, the home's own first.
@@ -141,7 +164,11 @@ pub fn whoami(home: &Home) -> Vec<String> {
         _ => {}
     }
     for place in places.iter().filter(|place| !place.home) {
-        lines.push(format!("{} on {}", place.user(), place.session.api.as_deref().unwrap_or_default()));
+        lines.push(format!(
+            "{} on {}",
+            place.user(),
+            place.session.api.as_deref().unwrap_or_default()
+        ));
     }
     lines
 }
@@ -149,7 +176,10 @@ pub fn whoami(home: &Home) -> Vec<String> {
 /// What to say where nobody is signed in on `address`: the two commands
 /// that sign in there, and the networks this terminal is signed in on.
 pub fn how_to_sign_in(home: &Home, address: &str) -> String {
-    let known: Vec<String> = signed_in(home).iter().map(|place| format!("{} on {}", place.user(), place.address)).collect();
+    let known: Vec<String> = signed_in(home)
+        .iter()
+        .map(|place| format!("{} on {}", place.user(), place.address))
+        .collect();
     let known = match known.is_empty() {
         true => "This terminal is signed in nowhere.".to_string(),
         false => format!("This terminal is signed in as {}.", known.join(", ")),
@@ -184,10 +214,15 @@ impl SentTo {
         SentTo(home.path("networks/sent-to.json"))
     }
     fn read(&self) -> BTreeMap<String, Vec<String>> {
-        std::fs::read(&self.0).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        std::fs::read(&self.0)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
     }
     pub fn has(&self, from: &str, to: &str) -> bool {
-        self.read().get(from).is_some_and(|list| list.iter().any(|address| address == to))
+        self.read()
+            .get(from)
+            .is_some_and(|list| list.iter().any(|address| address == to))
     }
     pub fn add(&self, from: &str, to: &str) -> Result<()> {
         let mut all = self.read();
@@ -204,21 +239,36 @@ mod tests {
     use super::*;
 
     fn home(name: &str) -> Home {
-        let dir = std::env::temp_dir().join(format!("clpsi-networks-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("clpsi-networks-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Home(dir)
     }
 
     fn session(api: &str, user: &str) -> Session {
-        Session { api: Some(api.to_string()), user: Some(user.to_string()), key: Some(user.to_string()), ..Session::default() }
+        Session {
+            api: Some(api.to_string()),
+            user: Some(user.to_string()),
+            key: Some(user.to_string()),
+            ..Session::default()
+        }
     }
 
     #[test]
     fn a_network_is_named_by_its_address() {
-        assert_eq!(address_of("https://closed.localhost:8843"), "closed.localhost:8843");
+        assert_eq!(
+            address_of("https://closed.localhost:8843"),
+            "closed.localhost:8843"
+        );
         assert_eq!(address_of("https://psibase.example/"), "psibase.example");
-        assert_eq!(api_of("closed.localhost:8843"), "https://closed.localhost:8843");
-        assert_eq!(name_at(" bob@Closed.localhost:8843 ").unwrap(), ("bob".to_string(), "closed.localhost:8843".to_string()));
+        assert_eq!(
+            api_of("closed.localhost:8843"),
+            "https://closed.localhost:8843"
+        );
+        assert_eq!(
+            name_at(" bob@Closed.localhost:8843 ").unwrap(),
+            ("bob".to_string(), "closed.localhost:8843".to_string())
+        );
         assert!(name_at("bob").is_err());
         assert!(name_at("Bob Smith@closed.localhost").is_err());
         assert!(name_at("bob@closed").is_err());
@@ -229,27 +279,73 @@ mod tests {
     #[test]
     fn sessions_are_kept_side_by_side_and_the_homes_own_is_untouched() {
         let home = home("side");
-        session("https://open.localhost:8841", "alice").save(&home).unwrap();
-        save_side(&home, "closed.localhost:8843", &session("https://closed.localhost:8843", "alicia")).unwrap();
-        save_side(&home, "third.example", &session("https://third.example", "al")).unwrap();
+        session("https://open.localhost:8841", "alice")
+            .save(&home)
+            .unwrap();
+        save_side(
+            &home,
+            "closed.localhost:8843",
+            &session("https://closed.localhost:8843", "alicia"),
+        )
+        .unwrap();
+        save_side(
+            &home,
+            "third.example",
+            &session("https://third.example", "al"),
+        )
+        .unwrap();
         let places = signed_in(&home);
-        let named: Vec<(&str, &str, bool)> = places.iter().map(|place| (place.address.as_str(), place.user(), place.home)).collect();
-        assert_eq!(named, [("open.localhost:8841", "alice", true), ("closed.localhost:8843", "alicia", false), ("third.example", "al", false)]);
-        assert_eq!(whoami(&home), ["alice on https://open.localhost:8841", "alicia on https://closed.localhost:8843", "al on https://third.example"]);
+        let named: Vec<(&str, &str, bool)> = places
+            .iter()
+            .map(|place| (place.address.as_str(), place.user(), place.home))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("open.localhost:8841", "alice", true),
+                ("closed.localhost:8843", "alicia", false),
+                ("third.example", "al", false)
+            ]
+        );
+        assert_eq!(
+            whoami(&home),
+            [
+                "alice on https://open.localhost:8841",
+                "alicia on https://closed.localhost:8843",
+                "al on https://third.example"
+            ]
+        );
         assert_eq!(on(&home, "closed.localhost:8843").unwrap().user(), "alicia");
         // (The address is exact: the port is part of it.)
         assert!(on(&home, "closed.localhost").is_none());
         assert_eq!(Session::load(&home).user.as_deref(), Some("alice"));
         // Signed out there: the home's own stays.
-        assert_eq!(remove_side(&home, "closed.localhost:8843").unwrap().user.as_deref(), Some("alicia"));
-        assert!(on(&home, "closed.localhost:8843").is_none() && remove_side(&home, "closed.localhost:8843").is_none());
+        assert_eq!(
+            remove_side(&home, "closed.localhost:8843")
+                .unwrap()
+                .user
+                .as_deref(),
+            Some("alicia")
+        );
+        assert!(
+            on(&home, "closed.localhost:8843").is_none()
+                && remove_side(&home, "closed.localhost:8843").is_none()
+        );
         assert_eq!(signed_in(&home).len(), 2);
         // A file that names another network than its own name says is nobody's session.
-        std::fs::copy(home.path("networks/third.example.json"), home.path("networks/evil.example.json")).unwrap();
+        std::fs::copy(
+            home.path("networks/third.example.json"),
+            home.path("networks/evil.example.json"),
+        )
+        .unwrap();
         assert_eq!(signed_in(&home).len(), 2);
         assert!(side(&home, "evil.example").is_none());
         let said = how_to_sign_in(&home, "closed.localhost:8843");
-        assert!(said.contains("alice on open.localhost:8841") && said.contains("clpsi login <account> --network closed.localhost:8843"), "{said}");
+        assert!(
+            said.contains("alice on open.localhost:8841")
+                && said.contains("clpsi login <account> --network closed.localhost:8843"),
+            "{said}"
+        );
         let _ = std::fs::remove_dir_all(&home.0);
     }
 
@@ -257,9 +353,25 @@ mod tests {
     fn nobody_signed_in_on_the_home_and_somebody_beside_it() {
         let home = home("nobody");
         assert_eq!(whoami(&home), ["not signed in anywhere"]);
-        Session { api: Some("https://open.localhost:8841".into()), ..Session::default() }.save(&home).unwrap();
-        save_side(&home, "closed.localhost:8843", &session("https://closed.localhost:8843", "bob")).unwrap();
-        assert_eq!(whoami(&home), ["nobody on https://open.localhost:8841", "bob on https://closed.localhost:8843"]);
+        Session {
+            api: Some("https://open.localhost:8841".into()),
+            ..Session::default()
+        }
+        .save(&home)
+        .unwrap();
+        save_side(
+            &home,
+            "closed.localhost:8843",
+            &session("https://closed.localhost:8843", "bob"),
+        )
+        .unwrap();
+        assert_eq!(
+            whoami(&home),
+            [
+                "nobody on https://open.localhost:8841",
+                "bob on https://closed.localhost:8843"
+            ]
+        );
         assert_eq!(signed_in(&home).len(), 1);
         let _ = std::fs::remove_dir_all(&home.0);
     }
@@ -272,7 +384,10 @@ mod tests {
         yes.add("open.localhost", "closed.localhost").unwrap();
         yes.add("open.localhost", "closed.localhost").unwrap();
         assert!(yes.has("open.localhost", "closed.localhost"));
-        assert!(!yes.has("closed.localhost", "open.localhost") && !yes.has("open.localhost", "third.example"));
+        assert!(
+            !yes.has("closed.localhost", "open.localhost")
+                && !yes.has("open.localhost", "third.example")
+        );
         let _ = std::fs::remove_dir_all(&home.0);
     }
 }

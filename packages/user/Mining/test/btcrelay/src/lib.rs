@@ -7,7 +7,16 @@
 #[psibase::service_tables]
 pub mod tables {
     #[table(name = "TipTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Tip {
         pub height: u32,
         /// The header at that height: 80 bytes as hex. Empty: the relay
@@ -35,12 +44,30 @@ pub mod service {
     #[action]
     fn findState() -> Option<Relay> {
         let tip = TipTable::read().get_index_pk().get(&())?;
-        Some(Relay { network: "bitcoin".into(), checkpoint: String::new(), checkpoint_height: 0, tip: String::new(), height: tip.height, required: 6, protected_height: 0, paused: false, reason: String::new() })
+        Some(Relay {
+            network: "bitcoin".into(),
+            checkpoint: String::new(),
+            checkpoint_height: 0,
+            tip: String::new(),
+            height: tip.height,
+            required: 6,
+            protected_height: 0,
+            paused: false,
+            reason: String::new(),
+        })
     }
 
     #[action]
     fn findAt(height: u32) -> Option<HeaderRow> {
         let tip = TipTable::read().get_index_pk().get(&())?;
-        (tip.height == height && !tip.raw.is_empty()).then(|| HeaderRow { id: String::new(), parent: String::new(), height, raw: tip.raw, chainwork: String::new(), times: Vec::new(), epoch_start: 0 })
+        (tip.height == height && !tip.raw.is_empty()).then(|| HeaderRow {
+            id: String::new(),
+            parent: String::new(),
+            height,
+            raw: tip.raw,
+            chainwork: String::new(),
+            times: Vec::new(),
+            epoch_start: 0,
+        })
     }
 }

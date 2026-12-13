@@ -75,21 +75,41 @@ fn short(key: &[u8]) -> String {
 
 /// The screen as lines: all of what is shown, for the drawing and for tests.
 pub fn lines(n: &Notes, app: &str) -> Vec<(String, Tone)> {
-    let mut lines = vec![(format!("Key notes: {app}"), Tone::Head), (String::new(), Tone::Plain)];
+    let mut lines = vec![
+        (format!("Key notes: {app}"), Tone::Head),
+        (String::new(), Tone::Plain),
+    ];
     match (&n.mine, &n.mine_failed) {
-        (_, Some(why)) => lines.push((format!("  Your key in this app could not be read: {why}"), Tone::Bad)),
+        (_, Some(why)) => lines.push((
+            format!("  Your key in this app could not be read: {why}"),
+            Tone::Bad,
+        )),
         (None, None) => lines.push(("  Reading your key in this app…".to_string(), Tone::Dim)),
         (Some(mine), None) if mine.state == ROOTS => {
             // (`key`: the key this app publishes for the user, as their vault says it. `sig`: the older root's, which signs.)
-            lines.push((format!("  Your key in {app}: sealed to {}   signs {}", short(&mine.key), short(&mine.sig)), Tone::Plain));
-            lines.push(("  It is yours in this app only: in another app the same account has another key.".to_string(), Tone::Dim));
+            lines.push((
+                format!(
+                    "  Your key in {app}: sealed to {}   signs {}",
+                    short(&mine.key),
+                    short(&mine.sig)
+                ),
+                Tone::Plain,
+            ));
+            lines.push((
+                "  It is yours in this app only: in another app the same account has another key."
+                    .to_string(),
+                Tone::Dim,
+            ));
         }
         (Some(mine), None) if mine.state == NO_ROOTS => {
             // (The vault here did not say the user's key in this app. What is PUBLISHED for the account is another
             // matter, and is not what this line is about.)
             lines.push(("  This terminal's vault did not say your key in this app: what is sealed to you here cannot be opened. Sign in through the browser again.".to_string(), Tone::Bad))
         }
-        (Some(_), None) => lines.push(("  The network does not know your account.".to_string(), Tone::Bad)),
+        (Some(_), None) => lines.push((
+            "  The network does not know your account.".to_string(),
+            Tone::Bad,
+        )),
     }
     lines.push((String::new(), Tone::Plain));
     lines.push((format!("  To      {}", n.fields[0]), Tone::Plain));
@@ -102,21 +122,41 @@ pub fn lines(n: &Notes, app: &str) -> Vec<(String, Tone)> {
         },
         Tone::Dim,
     ));
-    lines.push((format!("  {}", n.message), if n.failed { Tone::Bad } else { Tone::Good }));
+    lines.push((
+        format!("  {}", n.message),
+        if n.failed { Tone::Bad } else { Tone::Good },
+    ));
     lines.push((String::new(), Tone::Plain));
     if !keeps {
         return lines;
     }
     match &n.inbox_failed {
         // Not "none": the notes are not known, or could not be opened.
-        Some(why) => lines.push((format!("  The notes sealed to you could not be opened: {why}"), Tone::Bad)),
-        None if n.inbox.is_empty() => lines.push(("  No notes are sealed to you here.".to_string(), Tone::Dim)),
+        Some(why) => lines.push((
+            format!("  The notes sealed to you could not be opened: {why}"),
+            Tone::Bad,
+        )),
+        None if n.inbox.is_empty() => {
+            lines.push(("  No notes are sealed to you here.".to_string(), Tone::Dim))
+        }
         None => {
-            lines.push(("  Sealed to you here, the newest first:".to_string(), Tone::Plain));
+            lines.push((
+                "  Sealed to you here, the newest first:".to_string(),
+                Tone::Plain,
+            ));
             for note in &n.inbox {
                 match note.opened {
-                    true => lines.push((format!("  {:>3}  {}: {}", note.n, note.from, note.text), Tone::Plain)),
-                    false => lines.push((format!("  {:>3}  {}: (not opened: {})", note.n, note.from, note.problem), Tone::Bad)),
+                    true => lines.push((
+                        format!("  {:>3}  {}: {}", note.n, note.from, note.text),
+                        Tone::Plain,
+                    )),
+                    false => lines.push((
+                        format!(
+                            "  {:>3}  {}: (not opened: {})",
+                            note.n, note.from, note.problem
+                        ),
+                        Tone::Bad,
+                    )),
                 }
             }
         }
@@ -127,22 +167,30 @@ pub fn lines(n: &Notes, app: &str) -> Vec<(String, Tone)> {
 fn redraw() {
     let app = host::service();
     with(|n| {
-        let Some(mut screen) = n.screen.take() else { return };
+        let Some(mut screen) = n.screen.take() else {
+            return;
+        };
         let shown = lines(n, &app);
         // The row of each field, for the cursor: they follow the key's lines.
-        let to_row = shown.iter().position(|(line, _)| line.starts_with("  To      ")).unwrap_or(0) as u16;
+        let to_row = shown
+            .iter()
+            .position(|(line, _)| line.starts_with("  To      "))
+            .unwrap_or(0) as u16;
         screen.draw(|frame| {
             let area = frame.area();
             let styled: Vec<Line> = shown
                 .iter()
                 .map(|(text, tone)| {
-                    Line::styled(text.clone(), match tone {
-                        Tone::Head => Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                        Tone::Plain => Style::new(),
-                        Tone::Dim => Style::new().fg(Color::DarkGray),
-                        Tone::Good => Style::new().fg(Color::Green),
-                        Tone::Bad => Style::new().fg(Color::LightRed),
-                    })
+                    Line::styled(
+                        text.clone(),
+                        match tone {
+                            Tone::Head => Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                            Tone::Plain => Style::new(),
+                            Tone::Dim => Style::new().fg(Color::DarkGray),
+                            Tone::Good => Style::new().fg(Color::Green),
+                            Tone::Bad => Style::new().fg(Color::LightRed),
+                        },
+                    )
                 })
                 .collect();
             frame.render_widget(Paragraph::new(styled).wrap(Wrap { trim: false }), area);
@@ -161,14 +209,20 @@ async fn load() {
         Err(error) => with(|n| (n.mine, n.mine_failed) = (None, Some(error.text().to_string()))),
     }
     redraw();
-    if with(|n| n.mine.as_ref().is_some_and(|mine| mine.keeps && mine.state == ROOTS)) {
+    if with(|n| {
+        n.mine
+            .as_ref()
+            .is_some_and(|mine| mine.keeps && mine.state == ROOTS)
+    }) {
         match plugin().inbox().await {
             Ok(mut inbox) => with(|n| {
                 inbox.sort_by(|a, b| b.n.cmp(&a.n));
                 (n.inbox, n.inbox_failed) = (inbox, None);
             }),
             // The host's sentence (the vault is locked here; this terminal was not given the roots): shown as it is.
-            Err(error) => with(|n| (n.inbox, n.inbox_failed) = (Vec::new(), Some(error.text().to_string()))),
+            Err(error) => {
+                with(|n| (n.inbox, n.inbox_failed) = (Vec::new(), Some(error.text().to_string())))
+            }
         }
     }
     redraw();
@@ -180,7 +234,13 @@ fn say(text: impl Into<String>, failed: bool) {
 }
 
 async fn send() {
-    let (to, note, keeps) = with(|n| (n.fields[0].trim().to_string(), n.fields[1].clone(), n.mine.as_ref().map_or(true, |mine| mine.keeps)));
+    let (to, note, keeps) = with(|n| {
+        (
+            n.fields[0].trim().to_string(),
+            n.fields[1].clone(),
+            n.mine.as_ref().map_or(true, |mine| mine.keeps),
+        )
+    });
     if to.is_empty() || note.is_empty() {
         return say("To: an account's name. Note: what to seal for them.", true);
     }
@@ -201,8 +261,14 @@ async fn send() {
             );
         }
         // No roots: said as that. Nothing was sealed, to anything.
-        Ok(sealed) if sealed.state == NO_ROOTS => say(format!("{to} has published no key roots: nothing was sealed and nothing was sent."), true),
-        Ok(_) => say(format!("There is no account {to}: nothing was sealed."), true),
+        Ok(sealed) if sealed.state == NO_ROOTS => say(
+            format!("{to} has published no key roots: nothing was sealed and nothing was sent."),
+            true,
+        ),
+        Ok(_) => say(
+            format!("There is no account {to}: nothing was sealed."),
+            true,
+        ),
         Err(error) => say(error.text().to_string(), true),
     }
 }
@@ -278,46 +344,108 @@ mod tests {
     use super::*;
 
     fn text(n: &Notes) -> String {
-        lines(n, "notes-x").into_iter().map(|(line, _)| line).collect::<Vec<_>>().join("\n")
+        lines(n, "notes-x")
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn mine(state: u8, keeps: bool) -> Mine {
-        Mine { app: "notes-x".into(), state, enc: vec![2; 33], sig: vec![3; 33], keeps, key: vec![4; 33], published: 1 }
+        Mine {
+            app: "notes-x".into(),
+            state,
+            enc: vec![2; 33],
+            sig: vec![3; 33],
+            keeps,
+            key: vec![4; 33],
+            published: 1,
+        }
     }
 
     #[test]
     fn the_screen_shows_the_users_key_in_the_app_and_the_notes_opened() {
-        let mut n = Notes { mine: Some(mine(ROOTS, true)), ..Notes::default() };
+        let mut n = Notes {
+            mine: Some(mine(ROOTS, true)),
+            ..Notes::default()
+        };
         n.inbox = vec![
-            Read { n: 2, from: "carol".into(), opened: false, problem: "not sealed to your key in this app".into(), ..Read::default() },
-            Read { n: 1, from: "alice".into(), opened: true, text: "for bob only".into(), ..Read::default() },
+            Read {
+                n: 2,
+                from: "carol".into(),
+                opened: false,
+                problem: "not sealed to your key in this app".into(),
+                ..Read::default()
+            },
+            Read {
+                n: 1,
+                from: "alice".into(),
+                opened: true,
+                text: "for bob only".into(),
+                ..Read::default()
+            },
         ];
         let shown = text(&n);
-        assert!(shown.contains("Your key in notes-x: sealed to 0404040404…04040404   signs 0303030303…03030303"), "{shown}");
+        assert!(
+            shown.contains(
+                "Your key in notes-x: sealed to 0404040404…04040404   signs 0303030303…03030303"
+            ),
+            "{shown}"
+        );
         assert!(shown.contains("    1  alice: for bob only"));
         assert!(shown.contains("    2  carol: (not opened: not sealed to your key in this app)"));
         // A note that did not open is said in its own tone, not passed over.
-        assert!(lines(&n, "notes-x").iter().any(|(line, tone)| line.contains("carol") && *tone == Tone::Bad));
+        assert!(lines(&n, "notes-x")
+            .iter()
+            .any(|(line, tone)| line.contains("carol") && *tone == Tone::Bad));
     }
 
     #[test]
     fn a_vault_that_cannot_use_the_key_is_said_in_the_hosts_sentence_and_never_as_no_notes() {
-        let mut n = Notes { mine: Some(mine(ROOTS, true)), ..Notes::default() };
+        let mut n = Notes {
+            mine: Some(mine(ROOTS, true)),
+            ..Notes::default()
+        };
         assert!(text(&n).contains("No notes are sealed to you here."));
-        n.inbox_failed = Some("the key of bob is locked in this terminal's vault: unlock it with its passphrase".into());
+        n.inbox_failed = Some(
+            "the key of bob is locked in this terminal's vault: unlock it with its passphrase"
+                .into(),
+        );
         let shown = text(&n);
-        assert!(shown.contains("could not be opened: the key of bob is locked in this terminal's vault") && !shown.contains("No notes"), "{shown}");
+        assert!(
+            shown
+                .contains("could not be opened: the key of bob is locked in this terminal's vault")
+                && !shown.contains("No notes"),
+            "{shown}"
+        );
         // The vault did not say the user's key in the app: said as that, and never as "you have published nothing".
-        let none = Notes { mine: Some(mine(NO_ROOTS, true)), ..Notes::default() };
-        assert!(text(&none).contains("This terminal's vault did not say your key in this app") && !text(&none).contains("published"));
-        let failed = Notes { mine_failed: Some("sign in first".into()), ..Notes::default() };
+        let none = Notes {
+            mine: Some(mine(NO_ROOTS, true)),
+            ..Notes::default()
+        };
+        assert!(
+            text(&none).contains("This terminal's vault did not say your key in this app")
+                && !text(&none).contains("published")
+        );
+        let failed = Notes {
+            mine_failed: Some("sign in first".into()),
+            ..Notes::default()
+        };
         assert!(text(&failed).contains("could not be read: sign in first"));
     }
 
     #[test]
     fn an_app_that_keeps_no_notes_shows_no_inbox_and_says_what_enter_does() {
-        let n = Notes { mine: Some(mine(ROOTS, false)), ..Notes::default() };
+        let n = Notes {
+            mine: Some(mine(ROOTS, false)),
+            ..Notes::default()
+        };
         let shown = text(&n);
-        assert!(shown.contains("This app keeps no notes") && !shown.contains("Sealed to you here") && !shown.contains("No notes are sealed"), "{shown}");
+        assert!(
+            shown.contains("This app keeps no notes")
+                && !shown.contains("Sealed to you here")
+                && !shown.contains("No notes are sealed"),
+            "{shown}"
+        );
     }
 }

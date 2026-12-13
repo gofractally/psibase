@@ -39,6 +39,16 @@ add_test(
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
+# One style for the tree's Rust (rustfmt.toml at the root). Fails when a file
+# is not formatted and names it; needs no build. The script says what it
+# covers and what it leaves alone; `--write` formats.
+add_test(
+    NAME rs-test-fmt
+    COMMAND ${CMAKE_SOURCE_DIR}/tools/check-rustfmt.sh
+)
+# Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
+set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
+
 # The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
 # to find the build's packages.
 set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2
@@ -615,6 +625,52 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_block_reply --time-limit 300
 )
 set_tests_properties(rust-node-block-reply PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The node's file store (<db>/files, FileStore.hpp): a node-local service
+# (x-ipfs) stores a block, it is one file under the service's name with
+# the layout the C++ node has, and the reply that names it is sent from
+# the file (programs/psinode/tests/test_file_store.py).
+add_test(
+    NAME rust-node-file-store
+    COMMAND ${rust_node_python_test} --test test_file_store --time-limit 300
+)
+set_tests_properties(rust-node-file-store PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The node's vault (node/psinode/VAULT.md): the block-signing key is the
+# vault's; the node holds its claim and produces while the vault is
+# unlocked, holds none and produces nothing when started locked, and is
+# stopped by a secret that does not unlock it. psinode-rs only: the C++
+# node has no vault yet (programs/psinode/tests/test_vault.py).
+add_test(
+    NAME rust-node-vault
+    COMMAND ${rust_node_python_test} --test test_vault --time-limit 300
+)
+set_tests_properties(rust-node-vault PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The host function `vault` as a node-local service calls it, on a node
+# whose vault has not been made: the test service x-vaultask hands the
+# node byte strings and both nodes answer them alike
+# (programs/psinode/tests/test_vault_ask.py, the C++ node's test too).
+add_test(
+    NAME rust-node-vault-ask
+    COMMAND ${rust_node_python_test} --test test_vault_ask --time-limit 300
+)
+set_tests_properties(rust-node-vault-ask PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE
     LABELS rust-node

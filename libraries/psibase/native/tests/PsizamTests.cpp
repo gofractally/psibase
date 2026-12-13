@@ -15,17 +15,20 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <psibase/indexGas.hpp>
 #include <psibase/UiEvents.hpp>
 #include <psibase/PsizamPolicy.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
 #include <psibase/NativeHostFunctions.hpp>
+#include <psibase/Prover.hpp>
 #include <psibase/ActionContext.hpp>
 #include <psibase/TransactionContext.hpp>
 #include <psibase/Watchdog.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/indexRequests.hpp>
+#include <psibase/vault.hpp>
 #include <psio/pssz.hpp>
 #include <psio/pssz_view.hpp>
 #include <psibase/VmEngine.hpp>
@@ -33,6 +36,7 @@
 #include <psizam/debug/debug.hpp>
 #include <rapidjson/document.h>
 #include <thread>
+#include "HostOfATest.hpp"
 #include "TempDirectory.hpp"
 
 namespace
@@ -497,24 +501,15 @@ namespace
          }();
          (void)registered;
          auto code = psizam::read_wasm(PSIBASE_PSIZAM_SERVICE_WASM);
-         // Pass the same SDK-produced Action bytes through the real WASM host
-         // span ABI, without teaching the fixture the serialization layout.
-         auto patch = [&](std::string_view marker, std::uint64_t sender)
+         // The service calls its peer by its number, which the test gives it:
+         // the module has eight bytes for it.
          {
-            auto nested = psio::to_pssz(
-                psibase::Action{.sender = psibase::AccountNumber{sender}, .service = peer});
+            const std::string_view marker = "PSIZPEER";
             auto slot = std::search(code.begin(), code.end(), marker.begin(), marker.end());
             REQUIRE(slot != code.end());
-            REQUIRE(code.end() - slot >= 64);
-            REQUIRE(nested.size() + 4 <= 64);
-            std::fill_n(slot, 64, 0);
-            auto size = static_cast<std::uint32_t>(nested.size());
-            std::memcpy(std::addressof(*slot), &size, sizeof(size));
-            std::memcpy(std::addressof(*(slot + 4)), nested.data(), nested.size());
-         };
-         patch("PSIZAM_NESTED_ACTION", service.value);
-         patch("PSIZAM_LOOP_ACTION", 2);
-         patch("PSIZAM_THROW_ACTION", 7);
+            REQUIRE(std::search(slot + 1, code.end(), marker.begin(), marker.end()) == code.end());
+            std::memcpy(std::addressof(*slot), &peer.value, sizeof(peer.value));
+         }
          for (auto account : {service, peer})
          {
             // The alt-context probes call the peer in callback and subjective
@@ -606,9 +601,9 @@ TEST_CASE("Native config writes reject VM limits that cannot be instantiated")
       auto action = fixture.action();
       psibase::ActionTrace trace;
       psibase::ActionContext context{transaction, action, trace};
-      psibase::NativeFunctions host{
+      HostOfATest host{{
           fixture.block.db, transaction, mode,
-          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context};
+          {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context}};
       auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                                 static_cast<uint32_t>(psibase::KvMode::write));
       auto                   key    = psio::encode(psio::key{}, psibase::WasmConfigRow::key(table));
@@ -646,9 +641,9 @@ TEST_CASE("A service neither puts nor removes a row of a native table the node a
    auto                     action = fixture.action();
    psibase::ActionTrace     trace;
    psibase::ActionContext   context{transaction, action, trace};
-   psibase::NativeFunctions host{
+   HostOfATest host{{
        fixture.block.db, transaction, mode,
-       {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context};
+       {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged}, &context}};
    auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                              static_cast<uint32_t>(psibase::KvMode::write));
    const auto refused = Catch::Matchers::ContainsSubstring("Unrecognized key in nativeConstrained");
@@ -742,12 +737,12 @@ TEST_CASE("A service's writes to the rows of attesting are as the vectors say",
    auto                        action = fixture.action();
    psibase::ActionTrace        trace;
    psibase::ActionContext      context{transaction, action, trace};
-   psibase::NativeFunctions    host{
+   HostOfATest    host{{
        fixture.block.db,
        transaction,
        mode,
           {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
-       &context};
+       &context}};
    auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                              static_cast<uint32_t>(psibase::KvMode::write));
    // (lower-case hex, or null)
@@ -841,12 +836,12 @@ TEST_CASE("A service writes and removes the row of the index settings",
    auto                        action = fixture.action();
    psibase::ActionTrace        trace;
    psibase::ActionContext      context{transaction, action, trace};
-   psibase::NativeFunctions    host{
+   HostOfATest    host{{
        fixture.block.db,
        transaction,
        mode,
           {.codeNum = fixture.service, .flags = psibase::CodeRow::isPrivileged},
-       &context};
+       &context}};
    auto       handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                                    static_cast<uint32_t>(psibase::KvMode::write));
    const auto stored = [&](const std::vector<char>& key) -> std::optional<std::vector<char>>
@@ -917,11 +912,11 @@ TEST_CASE("Native rows written by a service are validated against their declarat
    auto                   action = fixture.action();
    psibase::ActionTrace   trace;
    psibase::ActionContext context{transaction, action, trace};
-   psibase::NativeFunctions host{fixture.block.db, transaction, mode,
+   HostOfATest host{{fixture.block.db, transaction, mode,
                                  {.codeNum = fixture.service,
                                   .flags   = psibase::CodeRow::isPrivileged |
                                              psibase::ExecutionContext::isLocal},
-                                 &context};
+                                 &context}};
    auto handle = host.kvOpen(static_cast<uint32_t>(psibase::HostConfigRow::db), {},
                              static_cast<uint32_t>(psibase::KvMode::write));
    auto key    = psio::to_key(psibase::hostConfigKey());
@@ -965,6 +960,83 @@ TEST_CASE("Node host bounds traps and watchdog timeouts leave cached code reusab
          CHECK(NativeService::value(fixture.run(next)) == 8);
       }
       CHECK_FALSE(psizam::detail::timed_run_has_timed_out.load());
+   }
+}
+
+TEST_CASE("A span of no bytes is checked where it starts in a 16-bit memory only")
+{
+   NativeService fixture;
+   // A module of psizam's memory16 profile, and the ordinary module that is
+   // left when the custom section saying so is taken off its end.
+   const auto small = psizam::read_wasm(PSIBASE_PSIZAM_MEMORY16_SERVICE_WASM);
+   auto       plain = small;
+   {
+      const std::string_view name = "psizam.execution";
+      auto at = std::search(plain.begin(), plain.end(), name.begin(), name.end());
+      REQUIRE(at != plain.end());
+      // (a custom section: its number 0, its size, the length of its name)
+      REQUIRE(at - plain.begin() >= 3);
+      REQUIRE(at[-3] == 0);
+      REQUIRE(at[-1] == name.size());
+      REQUIRE(at - 1 + at[-2] == plain.end());
+      plain.erase(at - 3, plain.end());
+   }
+   const psibase::AccountNumber smallService{"vm-small"};
+   const psibase::AccountNumber plainService{"vm-plain"};
+   REQUIRE(smallService.str() == "vm-small");
+   REQUIRE(plainService.str() == "vm-plain");
+   for (const auto& [account, code] : {std::pair{smallService, &small}, {plainService, &plain}})
+   {
+      psibase::CodeRow row{.codeNum = account};
+      fixture.block.db.kvPut(row.db, row.key(), row);
+      psibase::setCode(
+          fixture.block.db, account, 0, 0,
+          std::span<const char>(reinterpret_cast<const char*>(code->data()), code->size()));
+   }
+   // What the service is told when it hands setRetval `length` bytes at
+   // `start`: how many were taken, or the cause and the text of the failure.
+   auto span = [&](psibase::AccountNumber account, std::uint32_t start, std::uint32_t length)
+   {
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, psibase::DbMode::transaction()};
+      psibase::Action             request{
+          .sender  = psibase::AccountNumber{std::uint64_t{length} << 32 | start},
+          .service = account};
+      psibase::ActionTrace        result;
+      try
+      {
+         transaction.execNonTrxAction(0, request, result);
+         return "took " + std::to_string(result.rawRetval.size());
+      }
+      catch (const std::exception& e)
+      {
+         const auto cause = psibase::causeInFlight();
+         return (cause ? "cause " + std::to_string(static_cast<std::uint32_t>(*cause))
+                       : std::string("no cause")) +
+                ": " + e.what();
+      }
+   };
+   const std::string outside = "cause 8: host span is outside linear memory";
+   // The memory is one page in both. Bytes are checked alike in both.
+   for (auto account : {smallService, plainService})
+   {
+      INFO(account.str());
+      CHECK(span(account, 0, 0) == "took 0");
+      CHECK(span(account, 65535, 1) == "took 1");
+      CHECK(span(account, 65536, 0) == "took 0");
+      CHECK(span(account, 65536, 1) == outside);
+      CHECK(span(account, 65537, 1) == outside);
+      CHECK(span(account, 0xffffffffu, 1) == outside);
+   }
+   // No bytes that start past the end: an ordinary memory is not looked at,
+   // a 16-bit one refuses them. It is psizam's rule for a span
+   // (wasmtime_backend.hpp, value_traits<std::span>::load) and the Rust
+   // engine's (check_span); the node's own engines and the Rust node agree.
+   for (std::uint32_t start : {65537u, 0x80000000u, 0xffffffffu})
+   {
+      INFO(start);
+      CHECK(span(smallService, start, 0) == outside);
+      CHECK(span(plainService, start, 0) == "took 0");
    }
 }
 
@@ -1066,7 +1138,13 @@ TEST_CASE("Alt context deadlines and errors preserve transaction and cache owner
          CHECK_THROWS_WITH(fixture.run(transaction, sender),
                            Catch::Matchers::ContainsSubstring("alt fixture failure"));
          CHECK(transaction.remainingStack == transaction.getWasmConfig().vmOptions.max_stack_bytes);
-         CHECK(NativeService::value(fixture.called(transaction, fixture.service)) == 8);
+         // An execution in which a caller was told of an abort never
+         // succeeds: whatever is entered in it again is refused at its first
+         // host call. (The next execution is not: below.)
+         CHECK_THROWS_WITH(fixture.called(transaction, fixture.service),
+                           Catch::Matchers::ContainsSubstring(
+                               "a service went on after it was told of an abort"));
+         CHECK(transaction.remainingStack == transaction.getWasmConfig().vmOptions.max_stack_bytes);
          CHECK(fixture.cache.span().empty());
       }
       {
@@ -1166,14 +1244,14 @@ namespace
       psibase::Action             action = fixture.action();
       psibase::ActionTrace        trace;
       psibase::ActionContext      context{transaction, action, trace};
-      psibase::NativeFunctions    host{
+      HostOfATest    host{{
           fixture.block.db,
           transaction,
           mode,
           {.codeNum = fixture.service,
            .flags   = psibase::CodeRow::isPrivileged |
                       (mode.isSubjective ? psibase::ExecutionContext::isLocal : 0)},
-          &context};
+          &context}};
       // What the cache had done once this writer was ready.
       psibase::WasmCacheStats before;
 
@@ -1222,6 +1300,13 @@ namespace
          }
       }
       void put(psibase::DbId db, const std::vector<std::uint8_t>& code) { put(db, row(code)); }
+      // Any row, as a service writes it
+      void putRaw(psibase::DbId db, std::span<const char> key, std::span<const char> value)
+      {
+         auto handle = host.kvOpen(static_cast<uint32_t>(db), {},
+                                   static_cast<uint32_t>(psibase::KvMode::write));
+         host.kvPut(handle, key, value);
+      }
       bool stored(psibase::DbId db, const std::vector<std::uint8_t>& code)
       {
          auto& database = fixture.block.db;
@@ -1270,16 +1355,18 @@ namespace
       out.insert(out.end(), body.begin(), body.end());
    }
 
-   // What a module built by hand needs to be admitted as a service: the two
-   // entry points every service exports, `start` and `called`, with empty
-   // bodies. The caller appends `types` to its type section (they become
-   // types `firstType` and `firstType + 1`) and `bodies` to its code
-   // section, and emits `functions` and `exports` as given if it declares
-   // no other function or export; the two functions are then
-   // `firstFunction` and `firstFunction + 1`.
+   // What a module built by hand needs to be admitted as a service, and one
+   // entry more: `called`, which every service exports, and `start`, which
+   // the node calls where there is one, with empty bodies. The caller
+   // appends `types` to its type section (they become types `firstType` and
+   // `firstType + 1`) and `bodies` to its code section, and emits
+   // `functions` and `exports` as given if it declares no other function or
+   // export; the two functions are then `firstFunction` (start) and
+   // `firstFunction + 1` (called).
    struct EntryPoints
    {
-      std::vector<std::uint8_t> types{0x60, 1, 0x7e, 0, 0x60, 2, 0x7e, 0x7e, 0};
+      std::vector<std::uint8_t> types{0x60, 1,    0x7e, 0,    0x60, 5,
+                                      0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0};
       std::vector<std::uint8_t> functions, exports;
       std::vector<std::uint8_t> bodies{2, 0, 0x0b, 2, 0, 0x0b};
       EntryPoints(std::uint32_t firstType, std::uint32_t firstFunction)
@@ -1544,6 +1631,32 @@ TEST_CASE("Code the engine's compiler refuses after admission is stored, not a t
 
 namespace
 {
+   struct NullProver : psibase::Prover
+   {
+      std::vector<char> prove(std::span<const char>, const psibase::Claim&) const override
+      {
+         return {};
+      }
+      bool remove(const psibase::Claim&) override { return false; }
+      void get(std::vector<psibase::Claim>&) const override {}
+      void get(std::vector<psibase::ClaimKey>&) const override {}
+   };
+
+   // What a chain that is not a debug chain answers to code that imports
+   // writeConsole: the text of both nodes.
+   const std::string consoleRefused =
+       "native WASM imports env.writeConsole, which only a service of a debug chain may";
+
+   // The status row as it was before it had `debug`
+   struct StatusRowBefore
+   {
+      psibase::Checksum256              chainId;
+      psibase::BlockHeader              current;
+      std::optional<psibase::BlockInfo> head;
+      psibase::JointConsensus           consensus;
+      PSIO_REFLECT(StatusRowBefore, chainId, current, head, consensus)
+   };
+
    struct Import
    {
       std::string               module, name;
@@ -1551,7 +1664,7 @@ namespace
       std::uint8_t              kind = 0;  // 0 function, 1 table, 2 memory, 3 global
    };
    // A service that only imports: one function type per function import,
-   // and the two entry points every service must have.
+   // and the entry points of EntryPoints.
    std::vector<std::uint8_t> importing(const std::vector<Import>& imports)
    {
       std::vector<std::uint8_t> types, section;
@@ -1603,6 +1716,100 @@ namespace
    constexpr std::uint8_t i32 = 0x7f, i64 = 0x7e;
 }  // namespace
 
+// doc/consensus/host-api.json is the one table both nodes, both SDKs and the
+// import gate (tools/check-wasm-imports.py) read. This holds the node's own
+// tables to it: what a service may import and with which signature, and what
+// an index service's call of each pays. (The Rust node's is
+// psinode-native/tests/host_api_table.rs.)
+TEST_CASE("The tables of host functions are those of doc/consensus/host-api.json")
+{
+   std::ifstream in(PSIBASE_HOST_API_TABLE, std::ios::binary);
+   REQUIRE(in.good());
+   const std::string   text{std::istreambuf_iterator<char>{in}, {}};
+   rapidjson::Document doc;
+   doc.Parse(text.data(), text.size());
+   REQUIRE(!doc.HasParseError());
+   REQUIRE(doc.HasMember("imports"));
+   const auto& imports = doc["imports"];
+   REQUIRE(imports.IsArray());
+   auto types = [](const rapidjson::Value& list)
+   {
+      std::vector<std::uint8_t> result;
+      for (const auto& type : list.GetArray())
+      {
+         const std::string name = type.GetString();
+         REQUIRE((name == "i32" || name == "i64"));
+         result.push_back(name == "i32" ? 0x7f : 0x7e);
+      }
+      return result;
+   };
+   // The file's imports that `ofTable` chooses, in its order, are one of the
+   // node's tables: name, module and signature.
+   auto agree = [&](auto ofTable, const std::vector<psibase::NativeHostFunction>& own)
+   {
+      std::vector<const rapidjson::Value*> listed;
+      for (const auto& import : imports.GetArray())
+         if (ofTable(std::string_view{import["gate"].GetString()}))
+            listed.push_back(&import);
+      std::vector<std::string> names, ownNames;
+      for (auto import : listed)
+         names.push_back((*import)["name"].GetString());
+      for (const auto& function : own)
+         ownNames.push_back(std::string(function.name));
+      CHECK(names == ownNames);
+      REQUIRE(listed.size() == own.size());
+      for (std::size_t i = 0; i < own.size(); ++i)
+      {
+         INFO(own[i].name);
+         CHECK((*listed[i])["module"].GetString() == own[i].module);
+         CHECK(types((*listed[i])["params"]) == own[i].params);
+         CHECK(types((*listed[i])["results"]) == own[i].results);
+      }
+   };
+   // What a chain's service imports. The node's table holds the one
+   // function of a debug chain too, where the file has it: admission
+   // tells them apart by the chain.
+   agree([](std::string_view gate) { return gate == "chain" || gate == "debug"; },
+         psibase::nativeHostFunctions());
+   std::vector<std::string> debug;
+   for (const auto& import : imports.GetArray())
+      if (import["gate"].GetString() == std::string_view{"debug"})
+         debug.push_back(import["name"].GetString());
+   CHECK(debug == std::vector<std::string>{std::string(psibase::debugHostFunction)});
+   agree([](std::string_view gate) { return gate == "local"; }, psibase::localHostFunctions());
+   // (no import with a gate that no table of the node has)
+   CHECK(imports.Size() ==
+         psibase::nativeHostFunctions().size() + psibase::localHostFunctions().size());
+
+   // What an index service's call pays
+   namespace index_gas = psibase::index_gas;
+   REQUIRE(doc.HasMember("numbers"));
+   const auto& numbers = doc["numbers"];
+   auto        number  = [&](const char* name)
+   {
+      REQUIRE(numbers.HasMember(name));
+      return numbers[name]["value"].GetUint64();
+   };
+   CHECK(number("HOST_CALL") == index_gas::hostCall);
+   CHECK(number("DATABASE_CALL") == index_gas::databaseCall);
+   CHECK(number("HOST_BYTE") == index_gas::hostByte);
+   CHECK(number("SHA256_BYTE") == index_gas::sha256Byte);
+   CHECK(number("SCAN_ROW") == index_gas::scanRow);
+   CHECK(number("REMOVE_ROW") == index_gas::removeRow);
+   // One rule for each import
+   CHECK(imports.Size() == std::size(index_gas::rules));
+   for (const auto& import : imports.GetArray())
+   {
+      const std::string name = import["name"].GetString();
+      const std::string pays = import["indexGas"].GetString();
+      INFO(name << " " << pays);
+      const auto want = pays == "refused" ? index_gas::Rule{}
+                        : pays == "free"  ? index_gas::charged(0)
+                                          : index_gas::charged(number(pays.c_str()));
+      CHECK(index_gas::rule(name) == want);
+   }
+}
+
 TEST_CASE("The host functions a service may import are a fixed table")
 {
    // A consensus rule: this list changes only with the chain's rules.
@@ -1626,16 +1833,16 @@ TEST_CASE("The host functions a service may import are a fixed table")
    }
    // i is i32, I is i64.
    CHECK(table ==
-         "env.getResult(iii)i env.getKey(ii)i env.writeConsole(ii) env.abortMessage(ii) "
-         "env.clockTimeGet(ii)i env.getRandom(ii) env.setMaxCpuTime(I) env.getCurrentAction()i "
-         "env.call(iiI)i env.setRetval(ii) env.kvOpen(iiii)i env.kvOpenAt(iiii)i env.kvClose(i) "
-         "env.exportHandles(ii) env.importHandles()i env.kvPut(iiiii) env.kvRemove(iii) "
-         "env.kvGet(iii)i env.kvGreaterEqual(iiii)i env.kvLessThan(iiii)i env.kvMax(iii)i "
-         "env.kvGetStorageUsage()i env.checkoutSubjective() env.commitSubjective()i "
-         "env.abortSubjective() "
-         "env.socketOpen(ii)i env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(ii)i "
-         "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i env.indexSetRoot(ii) "
-         "env.indexGasStated()I ");
+         "env.getResult(iii)I env.writeConsole(ii) env.abortMessage(ii) "
+         "env.clockTimeGet(ii)i env.getRandom(ii) env.setMaxCpuTime(I) "
+         "env.call(IIIiiIii)I env.setRetval(ii) env.kvOpen(iiii)i env.kvOpenAt(iiii)i "
+         "env.kvClose(i) env.exportHandles(ii) env.importHandles(ii)I env.kvPut(iiiiii)I "
+         "env.kvRemove(iii) env.kvRemoveRange(iiiiiii)I env.kvGet(iiiiii)I "
+         "env.kvScan(iiiiiiiiii)I env.kvGetStorageUsage(ii)I env.checkoutSubjective() "
+         "env.commitSubjective()i env.abortSubjective() env.socketOpen(ii)i "
+         "env.socketSend(iiii)i env.socketSetFlags(iii)i env.readFile(iiii)I "
+         "env.emitEvent(iii) env.sha256(iii) env.indexEvent(IiIiiiii)i "
+         "env.indexSetRoot(ii) env.indexGasStated()I ");
 
    // A module that imports every one of them, as the table has it, is
    // admitted; so is one that imports the same function twice.
@@ -1643,17 +1850,28 @@ TEST_CASE("The host functions a service may import are a fixed table")
    for (const auto& function : psibase::nativeHostFunctions())
       all.push_back({std::string(function.module), std::string(function.name), function.params,
                      function.results});
-   CHECK(all.size() == 34);
-   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
+   CHECK(all.size() == 31);
+   // (writeConsole is one of them: the rule of a debug chain)
+   using psibase::AdmissionScope;
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));
    all.push_back(all.front());
    all.push_back(all.back());
-   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0));
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(all), {}, 0, AdmissionScope::debugChain));
 
    // And the engine this node runs links and instantiates that module: the
    // engine provides what admission promises.
    NativeService fixture;
    CodeWriter    writer{fixture};
    auto          code = importing(all);
+   // On a chain that is not a debug chain the code is not set
+   CHECK_THROWS_WITH(writer.put(psibase::DbId::native, code),
+                     Catch::Matchers::Equals(consoleRefused));
+   CHECK_FALSE(writer.stored(psibase::DbId::native, code));
+   {
+      psibase::StatusRow status;
+      status.debug = true;
+      fixture.block.db.kvPut(status.db, status.key(), status);
+   }
    CHECK_NOTHROW(writer.put(psibase::DbId::native, code));
    const psibase::AccountNumber account{"vm-imports"};
    psibase::CodeRow row{.codeNum = account, .codeHash = CodeWriter::row(code).codeHash};
@@ -1841,6 +2059,366 @@ TEST_CASE("The host function sha256 gives the digests both nodes are held to")
    CHECK_THROWS(run(hashing({}, empty, 2 * 65536 - 31)));
 }
 
+// The host function `vault` (doc/consensus/host-api.md, section 17) on a
+// node that has no vault: the bytes are the ones the Rust node's test
+// the_reply_of_a_node_without_a_vault holds psinode-vault to
+// (rust/node/psinode-vault/src/tests.rs), and the words of the three
+// refusals are those of its native_functions.rs.
+//
+// No service that a node admits reaches a refusal: code that imports
+// `vault` is stored for a node-local service only, a node-local service is
+// loaded in subjective execution only, and an index thread runs a chain's
+// services. They are held here by calling the function as a service of each
+// kind would.
+TEST_CASE("The vault of a node that has none: the reply says so, and who may not ask is refused")
+{
+   auto unhexed = [](std::string_view text)
+   {
+      auto digit = [](char c) -> int { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      std::vector<char> result;
+      for (std::size_t i = 0; i + 1 < text.size(); i += 2)
+         result.push_back(static_cast<char>(digit(text[i]) << 4 | digit(text[i + 1])));
+      return result;
+   };
+   auto hexed = [](std::span<const char> bytes)
+   {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           result;
+      for (unsigned char byte : bytes)
+      {
+         result += digits[byte >> 4];
+         result += digits[byte & 15];
+      }
+      return result;
+   };
+   // The request `spki` of the name `host`, and the two replies
+   const std::string_view request =
+       "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374";
+   const std::string_view noVault =
+       "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420"
+       "796574";
+   const std::string_view notARequest =
+       "11000000110000002c0000002c0000002c00000000016e6f742061207265717565737420746f207468652076"
+       "61756c74";
+   // A reply that says nothing, and one of the replies to a method that is
+   // not a service's to ask (the Rust node's bytes for `public`)
+   const std::string_view nothingSaid = "11000000110000001200000012000000120000000000";
+   const std::string_view publicIsNotAServices =
+       "110000001100000047000000470000004700000000017075626c6963206973206e6f742061206d6574686f64"
+       "20612073657276696365206d61792061736b206f6620746865207661756c74";
+   // (the types pack to them)
+   CHECK(hexed(psio::to_pssz(psibase::VaultRequest{.method = "spki", .name = "host"})) == request);
+   CHECK(hexed(psio::to_pssz(psibase::VaultReply{.error = std::string(psibase::vaultNoVault)})) ==
+         noVault);
+   CHECK(hexed(psio::to_pssz(
+             psibase::VaultReply{.error = std::string(psibase::vaultNotARequest)})) == notARequest);
+   CHECK(hexed(psio::to_pssz(psibase::VaultReply{})) == nothingSaid);
+   // What a service that asks `method` is told when the method is not one
+   // of a service's
+   auto notAServices = [&](std::string_view method)
+   {
+      return hexed(psio::to_pssz(psibase::VaultReply{
+          .error = std::string(method) + std::string(psibase::vaultNotAServicesMethod)}));
+   };
+   CHECK(notAServices("public") == publicIsNotAServices);
+
+   NativeService fixture;
+   const auto    local = psibase::ExecutionContext::isLocal;
+   // The call as a service with `flags` makes it in `mode`: the reply in
+   // hex, or the failure
+   struct Outcome
+   {
+      std::string                   reply;
+      std::uint32_t                 size = 0;
+      std::optional<psibase::Cause> cause;
+      std::string                   error;
+   };
+   auto ask = [&](psibase::DbMode mode, std::uint64_t flags, std::span<const char> bytes,
+                  psibase::AccountNumber caller = {})
+   {
+      if (caller == psibase::AccountNumber{})
+         caller = fixture.service;
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, mode};
+      auto                        action = fixture.action();
+      psibase::ActionTrace        trace;
+      psibase::ActionContext      context{transaction, action, trace};
+      HostOfATest                 host{
+          {fixture.block.db, transaction, mode, {.codeNum = caller, .flags = flags}, &context}};
+      Outcome result;
+      try
+      {
+         result.size  = host.vault(bytes);
+         result.reply = hexed(host.result_value);
+      }
+      catch (const psibase::Failure& failure)
+      {
+         result.cause = failure.cause;
+         result.error = failure.what();
+      }
+      return result;
+   };
+   const auto rpc = psibase::DbMode::rpc();
+
+   // A node-local service, in the two subjective modes, privileged or not
+   for (auto mode : {psibase::DbMode::rpc(), psibase::DbMode::callback()})
+      for (auto flags : {local, local | psibase::CodeRow::isPrivileged})
+      {
+         const auto answered = ask(mode, flags, unhexed(request));
+         CHECK(!answered.cause);
+         CHECK(answered.reply == noVault);
+         // What is returned is the size of the result
+         CHECK(answered.size == noVault.size() / 2);
+      }
+   // What a request asks decides the answer, as on the Rust node before a
+   // vault is made; the other members do not
+   auto asking = [](std::string_view method)
+   {
+      return psio::to_pssz(psibase::VaultRequest{.method     = std::string(method),
+                                                 .name       = "any.name",
+                                                 .passphrase = "zz",
+                                                 .text       = "x",
+                                                 .bytes      = std::vector<char>(5, 'd'),
+                                                 .file       = {'f'},
+                                                 .entropy    = {'e'}});
+   };
+   const auto xAdmin = psibase::AccountNumber{"x-admin"};
+   // Whether it is unlocked: it is not, and that is no error. For any caller
+   for (auto caller : {fixture.service, xAdmin})
+   {
+      const auto answered = ask(rpc, local, asking("unlocked"), caller);
+      CHECK(!answered.cause);
+      CHECK(answered.reply == nothingSaid);
+      CHECK(answered.size == nothingSaid.size() / 2);
+   }
+   // What needs the vault: there is none. For any caller
+   for (const char* method : {"spki", "sign", "mac", "secret", "epoch"})
+      for (auto caller : {fixture.service, xAdmin})
+      {
+         INFO(method);
+         CHECK(ask(rpc, local, asking(method), caller).reply == noVault);
+      }
+   // What is not a service's to ask: the methods of an admin, those of the
+   // vault module that the node does not give a service, and what is no
+   // method at all. A service is told so, by the method's name
+   const char* const others[] = {"public",
+                                 "seal",
+                                 "open",
+                                 "app-sign",
+                                 "app-decap",
+                                 "challenge",
+                                 "unlock",
+                                 "state",
+                                 "lock",
+                                 "approve",
+                                 "remove-admin",
+                                 "set-secret",
+                                 "remove-secret",
+                                 "import",
+                                 "export",
+                                 "prepare",
+                                 "activate",
+                                 "no such method",
+                                 "",
+                                 "UNLOCKED",
+                                 "unlocked ",
+                                 "\xc3\xa9\xc3\xa8"};
+   for (const char* method : others)
+   {
+      INFO(method);
+      const auto answered = ask(rpc, local, asking(method));
+      CHECK(!answered.cause);
+      CHECK(answered.reply == notAServices(method));
+      CHECK(answered.size == answered.reply.size() / 2);
+      // x-admin asks the same of a node that cannot make a vault yet
+      CHECK(ask(rpc, local, asking(method), xAdmin).reply == noVault);
+   }
+   CHECK(ask(rpc, local, asking("public")).reply == publicIsNotAServices);
+   {
+      // The whole method is in the reply, however long
+      const std::string long300(300, 'm');
+      CHECK(ask(rpc, local, asking(long300)).reply == notAServices(long300));
+   }
+
+   // Bytes that are no request are told that; the call does not fail. Which
+   // bytes are one, and what each is answered: these 25 were given to the
+   // Rust node's psinode-vault (a vault in the state "none", asked by a
+   // service) and it answers each with the bytes expected here.
+   enum class Told
+   {
+      notARequest,
+      noVault,
+      nothing,
+      notAServices,  // (of the method "")
+   };
+   struct Bytes
+   {
+      const char*      what;
+      std::string_view hex;
+      Told             told;
+   };
+   const Bytes cases[] = {
+       {"no bytes", "", Told::notARequest},
+       {"three bytes", "010203", Told::notARequest},
+       {"the request", request, Told::noVault},
+       {"a reply", noVault, Told::notARequest},
+       {"a reply with no error", "11000000110000001200000012000000120000000000", Told::notARequest},
+       {"the request without its last byte",
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f73",
+        Told::notARequest},
+       {"method not UTF-8",
+        "1c0000001c000000200000002400000024000000240000002400000024000000ff706b69686f7374",
+        Told::notARequest},
+       {"name not UTF-8",
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69ff6f7374",
+        Told::notARequest},
+       {"passphrase not UTF-8",
+        "1c0000001c00000020000000240000002500000025000000250000002500000073706b69686f7374"
+        "ff",
+        Told::notARequest},
+       {"text not UTF-8",
+        "1c0000001c00000020000000240000002400000025000000250000002500000073706b69686f7374"
+        "ff",
+        Told::notARequest},
+       {"bytes of one byte ff",
+        "1c0000001c00000020000000240000002400000024000000250000002500000073706b69686f7374"
+        "ff",
+        Told::noVault},
+       {"an offset before the one before it",
+        "1c0000001c00000020000000240000002000000024000000240000002400000073706b69686f7374",
+        Told::notARequest},
+       {"an offset past the end",
+        "1c0000001c00000020000000240000002400000024000000240000002800000073706b69686f7374",
+        Told::notARequest},
+       // (what follows the name is the last member's: its end is the end)
+       {"the request and one byte",
+        "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374"
+        "00",
+        Told::noVault},
+       // (a request of a later text, with a member more, is still a request)
+       {"8 members, the last an optional that is there",
+        "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
+        "686f73740178",
+        Told::noVault},
+       {"8 members, the last a text",
+        "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
+        "686f737478",
+        Told::noVault},
+       {"8 members, the last empty",
+        "20000000200000002400000028000000280000002800000028000000280000002800000073706b69"
+        "686f7374",
+        Told::noVault},
+       // (one with a member less is not)
+       {"6 members", "18000000180000001c0000002000000020000000200000002000000073706b69686f7374",
+        Told::notARequest},
+       // (the header says where the members begin, and the first begins there)
+       {"a gap before the first member",
+        "1c000000200000002400000028000000280000002800000028000000280000000000000073706b69"
+        "686f7374",
+        Told::notARequest},
+       {"a header that cuts a member",
+        "1d0000001d0000002100000025000000250000002500000025000000250000000073706b69686f73"
+        "74",
+        Told::notARequest},
+       {"a header of 0xffffffff",
+        "ffffffff1c00000020000000240000002400000024000000240000002400000073706b69686f7374",
+        Told::notARequest},
+       {"a header of zero", "00000000", Told::notARequest},
+       {"the header alone", "1c000000", Told::notARequest},
+       {"all members empty", "1c0000001c0000001c0000001c0000001c0000001c0000001c0000001c000000",
+        Told::notAServices},
+       {"method unlocked",
+        "1c0000001c000000240000002400000024000000240000002400000024000000756e6c6f636b6564",
+        Told::nothing},
+   };
+   for (const auto& item : cases)
+   {
+      INFO(item.what);
+      const auto answered = ask(rpc, local, unhexed(item.hex));
+      CHECK(!answered.cause);
+      switch (item.told)
+      {
+         case Told::notARequest:
+            CHECK(answered.reply == notARequest);
+            break;
+         case Told::noVault:
+            CHECK(answered.reply == noVault);
+            break;
+         case Told::nothing:
+            CHECK(answered.reply == nothingSaid);
+            break;
+         case Told::notAServices:
+            CHECK(answered.reply == notAServices(""));
+            break;
+      }
+      CHECK(answered.size == answered.reply.size() / 2);
+   }
+
+   // Who may not ask at all: the call fails, with the cause `refused`.
+   // Not in subjective execution, whoever asks
+   for (auto mode :
+        {psibase::DbMode::transaction(), psibase::DbMode::speculative(), psibase::DbMode::verify()})
+      for (auto flags : {std::uint64_t{0}, local, local | psibase::CodeRow::isPrivileged})
+      {
+         const auto refused = ask(mode, flags, unhexed(request));
+         CHECK(refused.cause == psibase::Cause::refused);
+         CHECK(refused.error == "The vault is only available during subjective execution");
+      }
+   // A service of the chain, privileged or not
+   for (auto mode : {psibase::DbMode::rpc(), psibase::DbMode::callback()})
+      for (auto flags : {std::uint64_t{0}, std::uint64_t{psibase::CodeRow::isPrivileged}})
+      {
+         const auto refused = ask(mode, flags, unhexed(request));
+         CHECK(refused.cause == psibase::Cause::refused);
+         CHECK(refused.error == "Service is not allowed to ask the node's vault");
+      }
+   // On an index thread, by the rule every index service's call is held to
+   {
+      const auto refused = ask(psibase::DbMode::index(0), 0, unhexed(request));
+      CHECK(refused.cause == psibase::Cause::refused);
+      CHECK(refused.error == "an index service cannot call vault");
+      CHECK(psibase::index_gas::rule("vault").refused);
+   }
+   // The one who may not ask is refused before the bytes are looked at: a
+   // span that is not in the caller's memory fails the call of one who may
+   {
+      const auto                  mode = psibase::DbMode::rpc();
+      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                              fixture.trace, mode};
+      auto                        action = fixture.action();
+      psibase::ActionTrace        trace;
+      psibase::ActionContext      context{transaction, action, trace};
+      for (auto flags : {std::uint64_t{0}, local})
+      {
+         HostOfATest host{{fixture.block.db,
+                           transaction,
+                           mode,
+                           {.codeNum = fixture.service, .flags = flags},
+                           &context}};
+         host.begin();
+         try
+         {
+            host.psibase::NativeFunctions::vault(4, 1 << 20);
+            FAIL("the call was answered");
+         }
+         catch (const psibase::Failure& failure)
+         {
+            if (flags & local)
+            {
+               CHECK(failure.cause == psibase::Cause::argument);
+               CHECK(std::string(failure.what()) == "host span is outside linear memory");
+            }
+            else
+            {
+               CHECK(failure.cause == psibase::Cause::refused);
+               CHECK(std::string(failure.what()) ==
+                     "Service is not allowed to ask the node's vault");
+            }
+         }
+      }
+   }
+}
+
 TEST_CASE("The host functions of node-local services are not part of the chain's rule")
 {
    // What only a node-local service may import (the node's file store) is
@@ -1851,7 +2429,7 @@ TEST_CASE("The host functions of node-local services are not part of the chain's
    for (const auto& function : psibase::localHostFunctions())
       names += std::string(function.name) + " ";
    CHECK(names == "fileAppend fileCommit fileRemove fileSize fileRead socketSubscribe eventsRegion "
-                  "eventsWait ");
+                  "eventsWait vault ");
 
    for (const auto& function : psibase::localHostFunctions())
    {
@@ -1862,9 +2440,257 @@ TEST_CASE("The host functions of node-local services are not part of the chain's
       // The chain's rule
       CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(one), {}, 0),
                         Catch::Matchers::ContainsSubstring("is not a host function"));
+      // no more a debug chain's
+      CHECK_THROWS_WITH(
+          psibase::admitNativeWasm(importing(one), {}, 0, psibase::AdmissionScope::debugChain),
+          Catch::Matchers::ContainsSubstring("is not a host function"));
       // A node-local service
-      CHECK_NOTHROW(psibase::admitNativeWasm(importing(one), {}, 0, true));
+      CHECK_NOTHROW(
+          psibase::admitNativeWasm(importing(one), {}, 0, psibase::AdmissionScope::local));
    }
+}
+
+// doc/consensus/host-api.md, section 6. The texts are the Rust node's
+// (psinode-native, write_console_is_imported_on_a_debug_chain_only).
+TEST_CASE("writeConsole is imported by a service of a debug chain only")
+{
+   using psibase::AdmissionScope;
+   const auto refused = Catch::Matchers::Equals(consoleRefused);
+   const psibase::NativeHostFunction* console = nullptr;
+   for (const auto& function : psibase::nativeHostFunctions())
+      if (function.name == psibase::debugHostFunction)
+         console = &function;
+   REQUIRE(console);
+   CHECK(console->name == "writeConsole");
+   const std::vector<Import> one{{"env", "writeConsole", console->params, console->results}};
+   CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(one), {}, 0), refused);
+   CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(one), {}, 0, AdmissionScope::chain),
+                     refused);
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(one), {}, 0, AdmissionScope::debugChain));
+   CHECK_NOTHROW(psibase::admitNativeWasm(importing(one), {}, 0, AdmissionScope::local));
+   // It is refused before its signature is looked at
+   const std::vector<Import> wrong{{"env", "writeConsole", {0x7f}, {}}};
+   CHECK_THROWS_WITH(psibase::admitNativeWasm(importing(wrong), {}, 0), refused);
+   CHECK_THROWS_WITH(
+       psibase::admitNativeWasm(importing(wrong), {}, 0, AdmissionScope::debugChain),
+       Catch::Matchers::ContainsSubstring("with a signature that is not the host function's"));
+   // Every other function of the table is a chain's whatever its status
+   for (const auto& function : psibase::nativeHostFunctions())
+   {
+      if (function.name == psibase::debugHostFunction)
+         continue;
+      INFO(function.name);
+      const std::vector<Import> other{{std::string(function.module), std::string(function.name),
+                                       function.params, function.results}};
+      CHECK_NOTHROW(psibase::admitNativeWasm(importing(other), {}, 0));
+      CHECK_NOTHROW(psibase::admitNativeWasm(importing(other), {}, 0, AdmissionScope::debugChain));
+   }
+}
+
+TEST_CASE("The chain's debug status is the genesis record's")
+{
+   static const bool registered = []
+   {
+      psibase::ExecutionContext::registerHostFunctions();
+      return true;
+   }();
+   (void)registered;
+   const psibase::NativeHostFunction* console = nullptr;
+   for (const auto& function : psibase::nativeHostFunctions())
+      if (function.name == psibase::debugHostFunction)
+         console = &function;
+   REQUIRE(console);
+   // Two services that do nothing; one imports writeConsole
+   const auto quiet = importing({});
+   const auto loud =
+       importing({{std::string(console->module), "writeConsole", console->params, console->results}});
+
+   struct Booted
+   {
+      // Of the genesis transaction, or of the end of its block
+      std::string error;
+      // The status row of the block that was written
+      std::optional<psibase::StatusRow> status;
+      std::vector<char>                 row;
+   };
+   // A genesis block. A genesis transaction has one action, and a block
+   // one genesis transaction that is applied, so a block sees a second
+   // record only after the transaction of the first failed: each of
+   // `records` but the last is the record of a genesis transaction whose
+   // one service is no module (it fails after its `debug` was taken); the
+   // last installs `code` as the transaction service.
+   auto boot = [&](const std::vector<std::uint8_t>&                           code,
+                   const std::vector<std::optional<bool>>&                    records,
+                   const std::function<void(psibase::BlockContext&)>&         beforeEnd = {}) -> Booted
+   {
+      TempDirectory           directory;
+      psibase::SharedDatabase database{directory.path,
+                                       {64ull << 20, 64ull << 20, 64ull << 20, 64ull << 20}};
+      psibase::WasmCache      cache{4};
+      psibase::SystemContext  system{database,
+                                     cache,
+                                     {},
+                                     std::make_shared<psibase::WatchdogManager>(),
+                                     std::make_shared<psibase::Sockets>(database)};
+      auto                    writer = database.createWriter();
+      psibase::BlockContext   block{system, database.getHead(), writer, true};
+      block.start();
+      block.callStartBlock();
+      Booted result;
+      for (std::size_t i = 0; i < records.size(); ++i)
+      {
+         const bool                      last = i + 1 == records.size();
+         const std::vector<std::uint8_t> none{'n', 'o', ' ', 'm', 'o', 'd', 'u', 'l', 'e'};
+         const auto&                     stored = last ? code : none;
+         psibase::GenesisActionData      genesis;
+         genesis.debug = records[i];
+         genesis.services.push_back(
+             {.service   = psibase::transactionServiceNum,
+              .flags     = psibase::CodeRow::isPrivileged,
+              .vmVersion = 0,
+              .code      = {reinterpret_cast<const char*>(stored.data()),
+                            reinterpret_cast<const char*>(stored.data()) + stored.size()}});
+         psibase::Transaction transaction;
+         transaction.actions.push_back(psibase::Action{.rawData = psio::to_pssz(genesis)});
+         psibase::SignedTransaction signedTransaction;
+         signedTransaction.transaction = psio::shared_pssz<psibase::Transaction>{transaction};
+         psibase::TransactionTrace trace;
+         result.error.clear();
+         try
+         {
+            block.pushTransaction(std::move(signedTransaction), trace, std::nullopt, true, true);
+            if (trace.error)
+               result.error = *trace.error;
+         }
+         catch (const std::exception& e)
+         {
+            result.error = trace.error.value_or(e.what());
+         }
+         // (a record that is not the last fails, for its code or because it
+         // differs; the block goes on to the next either way)
+         if (!last)
+         {
+            INFO("record " << i);
+            CHECK(!result.error.empty());
+            CHECK(block.needGenesisAction);
+         }
+      }
+      if (!result.error.empty())
+         return result;
+      try
+      {
+         if (beforeEnd)
+            beforeEnd(block);
+         auto [revision, id] = block.writeRevision(NullProver{}, psibase::Claim{});
+         database.setHead(*writer, revision);
+      }
+      catch (const std::exception& e)
+      {
+         result.error = e.what();
+         return result;
+      }
+      psibase::BlockContext head{system, database.getHead()};
+      if (auto row = head.db.kvGetRaw(psibase::StatusRow::db, psio::to_key(psibase::statusKey())))
+      {
+         result.row.assign(row->begin(), row->end());
+         result.status = psio::from_pssz<psibase::StatusRow>(psio::trusted{result.row});
+      }
+      return result;
+   };
+
+   // A genesis service that imports writeConsole, on a chain that is not a
+   // debug chain: absent is false
+   for (std::optional<bool> debug : {std::optional<bool>{}, std::optional<bool>{false}})
+   {
+      auto booted = boot(loud, {debug});
+      CHECK(booted.error == consoleRefused);
+      CHECK_FALSE(booted.status.has_value());
+   }
+   // A chain that is not a debug chain: its row does not have the member,
+   // so it has the bytes it had before there was one
+   for (std::optional<bool> debug : {std::optional<bool>{}, std::optional<bool>{false}})
+   {
+      auto booted = boot(quiet, {debug});
+      CHECK(booted.error == "");
+      REQUIRE(booted.status.has_value());
+      CHECK_FALSE(booted.status->isDebug());
+      CHECK_FALSE(booted.status->debug.has_value());
+      StatusRowBefore before{booted.status->chainId, booted.status->current,
+                             booted.status->head, booted.status->consensus};
+      CHECK(psio::to_pssz(before) == booted.row);
+   }
+   // A debug chain: the service is admitted, and the row says so
+   for (const auto& code : {loud, quiet})
+   {
+      auto booted = boot(code, {true});
+      CHECK(booted.error == "");
+      REQUIRE(booted.status.has_value());
+      CHECK(booted.status->isDebug());
+      CHECK(booted.status->debug == std::optional<bool>{true});
+   }
+   // One block has one status: every genesis record of it says the same,
+   // by meaning
+   CHECK(boot(quiet, {true, true}).error == "");
+   CHECK(boot(quiet, {{}, false, {}}).error == "");
+   CHECK(boot(quiet, {true, false}).error == "the genesis records differ in debug");
+   CHECK(boot(quiet, {true, {}}).error == "the genesis records differ in debug");
+   CHECK(boot(quiet, {{}, true}).error == "the genesis records differ in debug");
+   CHECK(boot(quiet, {false, false, true}).error == "the genesis records differ in debug");
+   // The genesis block's services write the row unchecked; at the end of
+   // the block it is the record's or there is no block
+   auto set = [](std::optional<bool> debug)
+   {
+      return [debug](psibase::BlockContext& block)
+      {
+         auto status = block.db.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey());
+         REQUIRE(status.has_value());
+         status->debug = debug;
+         block.db.kvPut(psibase::StatusRow::db, status->key(), *status);
+      };
+   };
+   const std::string differs = "the status row's debug is not the genesis record's";
+   CHECK(boot(quiet, {true}, set({})).error == differs);
+   CHECK(boot(quiet, {true}, set(false)).error == differs);
+   CHECK(boot(quiet, {{}}, set(true)).error == differs);
+   CHECK(boot(quiet, {false}, set(true)).error == differs);
+   CHECK(boot(quiet, {{}}, set(false)).error == "");
+   CHECK(boot(quiet, {true}, set(true)).error == "");
+}
+
+TEST_CASE("No write of the status row changes the chain's debug status")
+{
+   const auto fixed = Catch::Matchers::Equals("the chain's debug status does not change");
+   NativeService fixture;
+   CodeWriter    writer{fixture};
+   auto&         db  = fixture.block.db;
+   const auto    key = psio::to_key(psibase::statusKey());
+   auto stored = [&]
+   { return db.kvGet<psibase::StatusRow>(psibase::StatusRow::db, psibase::statusKey()).value(); };
+   auto put = [&](const psibase::StatusRow& row)
+   { writer.putRaw(psibase::DbId::native, key, psio::to_pssz(row)); };
+
+   // A chain that is not a debug chain: no write makes it one
+   psibase::StatusRow row;
+   db.kvPut(psibase::StatusRow::db, row.key(), row);
+   CHECK_FALSE(stored().isDebug());
+   CHECK_NOTHROW(put(row));
+   row.debug = false;
+   CHECK_NOTHROW(put(row));  // absent is false
+   CHECK(stored().debug == std::optional<bool>{false});
+   row.debug = true;
+   CHECK_THROWS_WITH(put(row), fixed);
+   CHECK_FALSE(stored().isDebug());
+
+   // A debug chain: no write ends it
+   db.kvPut(psibase::StatusRow::db, row.key(), row);
+   CHECK(stored().isDebug());
+   CHECK_NOTHROW(put(row));
+   for (std::optional<bool> debug : {std::optional<bool>{}, std::optional<bool>{false}})
+   {
+      row.debug = debug;
+      CHECK_THROWS_WITH(put(row), fixed);
+   }
+   CHECK(stored().isDebug());
 }
 
 TEST_CASE("Code that imports what the node does not provide is refused when it is stored")
@@ -1995,8 +2821,11 @@ namespace
 
 TEST_CASE("The entry points a service exports have their fixed signatures")
 {
-   const Export start{"start", {i64}, {}}, called{"called", {i64, i64}, {}}, serve{"serve", {}, {}},
-       processTransaction{"processTransaction", {}, {}};
+   // doc/consensus/host-api.md, section 9, and the exports of host-api.json
+   const Export called{"called", {i64, i64, i64, i32, i32}, {}},
+       alloc{"psibase_alloc", {i32}, {i32}}, start{"start", {i64}, {}},
+       serve{"serve", {i32, i32}, {}}, processTransaction{"processTransaction", {i32, i32}, {}},
+       recv{"recv", {i32, i32}, {}}, close{"close", {i32, i32}, {}};
 
    // Admitted, and where admission says they are. Function indices count
    // the imported functions first.
@@ -2009,31 +2838,41 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
                   exporting({serve, {"other", {i32}, {i32}}, called, start}, 3), {}, 0)
                   .entryPoints;
       CHECK(found == psibase::NativeEntryPoints{6u, 5u, 3u, std::nullopt});
-      // start and called are all a service must have; other exports are its own.
+      // called is all a service must have; other exports are its own.
       found = psibase::admitNativeWasm(
                   exporting({{"other", {i64}, {i64}}, called, {"memory", {}, {}, 2}, start}, 1),
                   {}, 0)
                   .entryPoints;
       CHECK(found == psibase::NativeEntryPoints{3u, 2u, std::nullopt, std::nullopt});
+      found = psibase::admitNativeWasm(
+                  exporting({{"other", {i64}, {i64}}, called, {"memory", {}, {}, 2}}, 1), {}, 0)
+                  .entryPoints;
+      CHECK(found == psibase::NativeEntryPoints{std::nullopt, 2u});
+      // Every entry the node knows, each where it is
+      found = psibase::admitNativeWasm(
+                  exporting({called, alloc, start, serve, processTransaction, recv, close}, 2),
+                  {}, 0)
+                  .entryPoints;
+      CHECK(found == psibase::NativeEntryPoints{4u, 2u, 5u, 6u, 7u, 8u, 3u});
    }
 
-   // A module without start, without called, or without either is refused,
-   // by name; serve and processTransaction do not stand in for them.
+   // A module without called is refused, by name: no other entry stands in
+   // for it. start is required of no module.
    struct Missing
    {
       std::string         what;
       std::vector<Export> exports;
       std::string         reason;
    };
-   const std::string       noStart  = "native WASM must export start, a function (i64) -> ()";
-   const std::string       noCalled = "native WASM must export called, a function (i64, i64) -> ()";
+   const std::string noCalled =
+       "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()";
    const std::vector<Missing> missing = {
-       {"no start", {called, serve, processTransaction}, noStart},
        {"no called", {start, serve, processTransaction}, noCalled},
-       {"neither", {serve, processTransaction, {"other", {i64}, {i64}}}, noStart},
-       {"no export at all", {}, noStart},
+       {"every entry but called", {alloc, start, serve, processTransaction, recv, close}, noCalled},
+       {"no entry", {{"other", {i64}, {i64}}}, noCalled},
+       {"no export at all", {}, noCalled},
        // The name on something that is not the entry point does not count.
-       {"start under another name", {{"Start", {i64}, {}}, called}, noStart},
+       {"called under another name", {{"Called", {i64, i64, i64, i32, i32}, {}}, start}, noCalled},
    };
    for (const auto& [what, exports, reason] : missing)
    {
@@ -2042,7 +2881,7 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
                         Catch::Matchers::ContainsSubstring(reason));
    }
    CHECK_THROWS_WITH(psibase::admitNativeWasm(wasmModule({}), {}, 0),
-                     Catch::Matchers::ContainsSubstring(noStart));
+                     Catch::Matchers::ContainsSubstring(noCalled));
 
    struct Refused
    {
@@ -2052,29 +2891,30 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
    };
    std::vector<Refused> refused;
    for (const auto& [entry, signature] :
-        {std::pair{start, "(i64) -> ()"}, std::pair{called, "(i64, i64) -> ()"},
-         std::pair{serve, "() -> ()"}, std::pair{processTransaction, "() -> ()"}})
+        {std::pair{called, "(i64, i64, i64, i32, i32) -> ()"}, std::pair{alloc, "(i32) -> i32"},
+         std::pair{start, "(i64) -> ()"}, std::pair{serve, "(i32, i32) -> ()"},
+         std::pair{processTransaction, "(i32, i32) -> ()"}, std::pair{recv, "(i32, i32) -> ()"},
+         std::pair{close, "(i32, i32) -> ()"}})
    {
       const auto reason =
           "native WASM export " + entry.name + " must be a function " + signature;
-      auto wrongType = entry;
-      if (wrongType.params.empty())
-         wrongType.params = {i32};
-      else
-         wrongType.params.back() = i32;
-      auto extra = entry;
+      // (every entry has a parameter)
+      auto wrongType          = entry;
+      wrongType.params.back() = entry.params.back() == i32 ? i64 : i32;
+      auto extra              = entry;
       extra.params.push_back(i64);
-      auto result    = entry;
-      result.results = {i32};
+      auto missing = entry;
+      missing.params.pop_back();
+      // A result where there is none, none where there is one
+      auto result = entry;
+      if (entry.results.empty())
+         result.results = {i32};
+      else
+         result.results.clear();
       refused.push_back({entry.name + ": wrong parameter type", wrongType, reason});
       refused.push_back({entry.name + ": one parameter too many", extra, reason});
-      if (!entry.params.empty())
-      {
-         auto missing = entry;
-         missing.params.pop_back();
-         refused.push_back({entry.name + ": one parameter too few", missing, reason});
-      }
-      refused.push_back({entry.name + ": a result", result, reason});
+      refused.push_back({entry.name + ": one parameter too few", missing, reason});
+      refused.push_back({entry.name + ": another result", result, reason});
       refused.push_back({entry.name + ": a global", {entry.name, {}, {}, 3}, reason});
       refused.push_back({entry.name + ": a memory", {entry.name, {}, {}, 2}, reason});
    }
@@ -2117,8 +2957,8 @@ TEST_CASE("The entry points a service exports have their fixed signatures")
          CHECK_FALSE(writer.stored(db, code));
       }
       CHECK(writer.compiled() == 0);
-      // Both required ones and neither optional one: admitted.
-      const auto least = exporting({start, called}, 1);
+      // The required one and no other: admitted.
+      const auto least = exporting({called}, 1);
       CHECK_NOTHROW(writer.put(db, least));
       CHECK(writer.stored(db, least));
       const auto good = exporting({start, called, serve, processTransaction}, 1);
@@ -2759,23 +3599,31 @@ TEST_CASE("A deferred transaction leaves no result and is applied once its code 
    if (!isWasmtime())
       SKIP("observes compiles, which only the wasmtime engine reports");
    // A transaction service that accepts everything: start, called and
-   // processTransaction, all empty.
+   // processTransaction, all empty, and psibase_alloc with one page of
+   // memory, since the node places the transaction for processTransaction.
    const EntryPoints         entry{0, 0};
-   std::vector<std::uint8_t> types{3}, declared{3}, exported{3}, bodies{3};
+   std::vector<std::uint8_t> types{4}, declared{4}, exported{4}, bodies{4};
    types.insert(types.end(), entry.types.begin(), entry.types.end());
-   types.insert(types.end(), {0x60, 0, 0});
+   types.insert(types.end(), {0x60, 2, 0x7f, 0x7f, 0});
+   types.insert(types.end(), {0x60, 1, 0x7f, 1, 0x7f});
    declared.insert(declared.end(), entry.functions.begin(), entry.functions.end());
-   declared.push_back(2);
+   declared.insert(declared.end(), {2, 3});
    exported.insert(exported.end(), entry.exports.begin(), entry.exports.end());
-   const std::string name = "processTransaction";
-   exported.push_back(static_cast<std::uint8_t>(name.size()));
-   exported.insert(exported.end(), name.begin(), name.end());
-   exported.insert(exported.end(), {0, 2});
+   for (auto [name, function] : {std::pair<std::string, std::uint8_t>{"processTransaction", 2},
+                                 std::pair<std::string, std::uint8_t>{"psibase_alloc", 3}})
+   {
+      exported.push_back(static_cast<std::uint8_t>(name.size()));
+      exported.insert(exported.end(), name.begin(), name.end());
+      exported.insert(exported.end(), {0, function});
+   }
    bodies.insert(bodies.end(), entry.bodies.begin(), entry.bodies.end());
    bodies.insert(bodies.end(), {2, 0, 0x0b});
+   // (psibase_alloc: every size is given the bytes from 16 on)
+   bodies.insert(bodies.end(), {4, 0, 0x41, 16, 0x0b});
    auto code = wasmModule({});
    section(code, 1, types);
    section(code, 3, declared);
+   section(code, 5, {1, 0, 1});
    section(code, 7, exported);
    section(code, 10, bodies);
    const auto hash = CodeWriter::row(code).codeHash;
@@ -3338,10 +4186,9 @@ TEST_CASE("the node counts what a transaction stores and frees", "[storage-billi
 
    auto usage = [&]
    {
-      auto size = host.kvGetStorageUsage();
-      REQUIRE(size == 32);
-      std::vector<char> bytes(size);
-      REQUIRE(host.getResult(bytes, 0) == size);
+      // (read as a service reads it: into a destination with room to spare)
+      const auto bytes = host.kvGetStorageUsage();
+      REQUIRE(bytes.size() == 32);
       // Four u64, little endian
       StorageUsage result;
       std::memcpy(&result.objectiveAdded, bytes.data(), 8);
@@ -3407,11 +4254,11 @@ TEST_CASE("the node counts what a transaction stores and frees", "[storage-billi
    CHECK(since() == StorageUsage{658, 646, 2282, 0});
 
    // Only a privileged service may ask
-   psibase::NativeFunctions other{fixture.block.db,
+   HostOfATest other{{fixture.block.db,
                                   writer.transaction,
                                   writer.mode,
                                   {.codeNum = fixture.service, .flags = 0},
-                                  &writer.context};
+                                  &writer.context}};
    CHECK_THROWS_WITH(other.kvGetStorageUsage(),
                      Catch::Matchers::ContainsSubstring("kvGetStorageUsage requires privileges"));
 }
@@ -3505,12 +4352,10 @@ namespace
       return {v["objectiveAdded"].GetUint64(), v["objectiveRemoved"].GetUint64(),
               v["writeOnlyAdded"].GetUint64(), v["writeOnlyRemoved"].GetUint64()};
    }
-   psibase::StorageUsage storageUsage(psibase::NativeFunctions& host)
+   psibase::StorageUsage storageUsage(HostOfATest& host)
    {
-      auto size = host.kvGetStorageUsage();
-      REQUIRE(size == 32);
-      std::vector<char> bytes(size);
-      REQUIRE(host.getResult(bytes, 0) == size);
+      const auto bytes = host.kvGetStorageUsage();
+      REQUIRE(bytes.size() == 32);
       return psio::from_pssz<psibase::StorageUsage>(bytes);
    }
 }  // namespace
@@ -3781,12 +4626,12 @@ TEST_CASE("a config row with a storage number of the rule before: refused when w
          auto                        action = fixture.action();
          psibase::ActionTrace        trace;
          psibase::ActionContext      context{transaction, action, trace};
-         psibase::NativeFunctions    host{fixture.block.db,
+         HostOfATest    host{{fixture.block.db,
                                           transaction,
                                           mode,
                                           {.codeNum = fixture.service,
                                            .flags   = psibase::CodeRow::isPrivileged},
-                                          &context};
+                                          &context}};
          auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
                                    static_cast<uint32_t>(psibase::KvMode::write));
          // Written by a service: refused, by the check of the row's form
@@ -3831,12 +4676,12 @@ TEST_CASE("a config row with a storage number of the rule before: refused when w
       auto                     action = fixture.action();
       psibase::ActionTrace     trace;
       psibase::ActionContext   context{later, action, trace};
-      psibase::NativeFunctions host{fixture.block.db,
+      HostOfATest host{{fixture.block.db,
                                     later,
                                     mode,
                                     {.codeNum = fixture.service,
                                      .flags   = psibase::CodeRow::isPrivileged},
-                                    &context};
+                                    &context}};
       auto service = host.kvOpen(static_cast<uint32_t>(psibase::DbId::service), {},
                                  static_cast<uint32_t>(psibase::KvMode::write));
       // A key of two bytes: over the last case's stored maxKeySize (1),

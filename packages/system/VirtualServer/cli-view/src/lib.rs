@@ -84,7 +84,13 @@ fn typed_units(text: &str, decimals: usize) -> Option<String> {
         return Some(String::new());
     }
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-    if whole.is_empty() || fraction.len() > decimals || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+    if whole.is_empty()
+        || fraction.len() > decimals
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     let units: u64 = format!("{whole}{fraction:0<decimals$}").parse().ok()?;
@@ -93,10 +99,20 @@ fn typed_units(text: &str, decimals: usize) -> Option<String> {
 
 /// What the three fields say, as the plugin's `set_auto_fill` takes them
 /// (on, percent, top-up level in units), or why not in words.
-fn typed_setting(fields: &[String; 3], decimals: usize) -> std::result::Result<(bool, u32, String), String> {
+fn typed_setting(
+    fields: &[String; 3],
+    decimals: usize,
+) -> std::result::Result<(bool, u32, String), String> {
     let on = on_off(&fields[0]).ok_or("auto-fill is on or off")?;
-    let percent = fields[1].trim().parse::<u32>().ok().filter(|p| (1..=100).contains(p)).ok_or("fill when below: a number from 1 to 100")?;
-    let top_up = typed_units(&fields[2], decimals).ok_or(format!("top up to: an amount with at most {decimals} decimals, or empty for your first fuel"))?;
+    let percent = fields[1]
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|p| (1..=100).contains(p))
+        .ok_or("fill when below: a number from 1 to 100")?;
+    let top_up = typed_units(&fields[2], decimals).ok_or(format!(
+        "top up to: an amount with at most {decimals} decimals, or empty for your first fuel"
+    ))?;
     Ok((on, percent, top_up))
 }
 
@@ -147,14 +163,29 @@ fn written(units: i64, decimals: usize) -> String {
 
 /// A count of bytes or of nanoseconds as a person reads it.
 fn amount(n: u64, units: &[(&str, u64)]) -> String {
-    let (name, size) = units.iter().rev().find(|(_, size)| n >= *size).copied().unwrap_or(units[0]);
+    let (name, size) = units
+        .iter()
+        .rev()
+        .find(|(_, size)| n >= *size)
+        .copied()
+        .unwrap_or(units[0]);
     match size {
         1 => format!("{n} {name}"),
         _ => format!("{}.{} {name}", n / size, n % size * 10 / size),
     }
 }
-const BYTES: &[(&str, u64)] = &[("B", 1), ("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)];
-const TIME: &[(&str, u64)] = &[("ns", 1), ("µs", 1_000), ("ms", 1_000_000), ("s", 1_000_000_000)];
+const BYTES: &[(&str, u64)] = &[
+    ("B", 1),
+    ("KiB", 1 << 10),
+    ("MiB", 1 << 20),
+    ("GiB", 1 << 30),
+];
+const TIME: &[(&str, u64)] = &[
+    ("ns", 1),
+    ("µs", 1_000),
+    ("ms", 1_000_000),
+    ("s", 1_000_000_000),
+];
 
 #[derive(Default)]
 struct Page {
@@ -201,9 +232,15 @@ fn with<R>(f: impl FnOnce(&mut Page) -> R) -> R {
 }
 
 /// A call of the app's own plugin: the only thing a view may call.
-async fn ask<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(method: &str, args: Vec<u8>) -> Result<T> {
+async fn ask<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::Pssz>>(
+    method: &str,
+    args: Vec<u8>,
+) -> Result<T> {
     // (Filling asks the user: no limit of this view's on that.)
-    let bytes = Remote::to(host::service()).timeout(0).call_raw(method, args).await?;
+    let bytes = Remote::to(host::service())
+        .timeout(0)
+        .call_raw(method, args)
+        .await?;
     psio::from_pssz::<T>(&bytes).map_err(|e| pcp::Error::new(format!("{method}: {e}")))
 }
 
@@ -213,7 +250,14 @@ const AMOUNT_HINT: &str = "type megabytes   Enter send   Esc cancel";
 const EDIT_HINT: &str = "Tab the next field   Enter keep on this device   Esc cancel";
 
 /// The Disk screen's lines, the rows that take a click, and the cursor.
-fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usize, &'static str)>, Option<(u16, u16)>) {
+fn disk_lines(
+    d: &DiskScreen,
+    signed_in: bool,
+) -> (
+    Vec<Line<'static>>,
+    Vec<(usize, &'static str)>,
+    Option<(u16, u16)>,
+) {
     let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
     let dim = Style::new().fg(Color::DarkGray);
     let bold = Style::new().add_modifier(Modifier::BOLD);
@@ -224,12 +268,23 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
         return (lines, hits, cursor);
     };
     if !o.billing {
-        lines.push(Line::from("  This network does not bill: disk has no price, and none is sold or reserved."));
+        lines.push(Line::from(
+            "  This network does not bill: disk has no price, and none is sold or reserved.",
+        ));
         return (lines, hits, cursor);
     }
     lines.push(Line::styled("The network's disk", head));
-    lines.push(Line::from(format!("  {}% of {} is allocated", o.allocated_pct, o.capacity_text)));
-    lines.push(Line::styled(format!("  in use {}  ·  reserved {}  ·  system, unpaid {}  ·  left {}", o.in_use_text, o.reserved_text, o.system_text, o.left_text), dim));
+    lines.push(Line::from(format!(
+        "  {}% of {} is allocated",
+        o.allocated_pct, o.capacity_text
+    )));
+    lines.push(Line::styled(
+        format!(
+            "  in use {}  ·  reserved {}  ·  system, unpaid {}  ·  left {}",
+            o.in_use_text, o.reserved_text, o.system_text, o.left_text
+        ),
+        dim,
+    ));
     if o.pool > 0 {
         lines.push(Line::styled(format!("  {} was freed and waits to become the reservations of the accounts it is shared among", o.pool_text), dim));
     }
@@ -238,31 +293,71 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
     match &d.one {
         Some(q) => {
             lines.push(Line::from(format!("  {:<16}{:>22}", "Curve", q.curve_text)));
-            lines.push(Line::from(format!("  {:<16}{:>22}   {}", "Network surge", q.network_surge_text, if o.surge_on { format!("{} on top of the curve's price", o.surge_pct) } else { "none now".to_string() })));
-            lines.push(Line::from(format!("  {:<16}{:>22}", "Your surge", if signed_in { q.account_surge_text.clone() } else { "sign in to see".to_string() })));
-            lines.push(Line::styled(format!("  {:<16}{:>22}", "In all, about", q.total_text), bold));
+            lines.push(Line::from(format!(
+                "  {:<16}{:>22}   {}",
+                "Network surge",
+                q.network_surge_text,
+                if o.surge_on {
+                    format!("{} on top of the curve's price", o.surge_pct)
+                } else {
+                    "none now".to_string()
+                }
+            )));
+            lines.push(Line::from(format!(
+                "  {:<16}{:>22}",
+                "Your surge",
+                if signed_in {
+                    q.account_surge_text.clone()
+                } else {
+                    "sign in to see".to_string()
+                }
+            )));
+            lines.push(Line::styled(
+                format!("  {:<16}{:>22}", "In all, about", q.total_text),
+                bold,
+            ));
         }
         None => {
             lines.push(Line::from(format!("  {:<16}{:>22}", "Curve", o.spot_text)));
-            lines.push(Line::from(format!("  {:<16}{:>22}", "Network surge", o.surge_text)));
+            lines.push(Line::from(format!(
+                "  {:<16}{:>22}",
+                "Network surge", o.surge_text
+            )));
         }
     }
-    lines.push(Line::styled(format!("  The index ({} average of the curve's price) is {}. A surge fee is never returned.", o.index_window, o.index_text), dim));
+    lines.push(Line::styled(
+        format!(
+            "  The index ({} average of the curve's price) is {}. A surge fee is never returned.",
+            o.index_window, o.index_text
+        ),
+        dim,
+    ));
     lines.push(Line::from(""));
     lines.push(Line::styled("Your disk", head));
     match &d.holding {
-        None => lines.push(Line::from(if signed_in { "  …" } else { "  Sign in to see the disk you use and hold reserved." })),
+        None => lines.push(Line::from(if signed_in {
+            "  …"
+        } else {
+            "  Sign in to see the disk you use and hold reserved."
+        })),
         Some(h) => {
             lines.push(Line::from(format!(
                 "  Reserved  {:>12}{}",
                 h.reserved_text,
-                if h.avg_cost_text.is_empty() { String::new() } else { format!("   average cost {}", h.avg_cost_text) }
+                if h.avg_cost_text.is_empty() {
+                    String::new()
+                } else {
+                    format!("   average cost {}", h.avg_cost_text)
+                }
             )));
             lines.push(Line::from(format!("  In use    {:>12}", h.in_use_text)));
             if h.waiting > 0 {
                 lines.push(Line::from(format!("  Waiting   {:>12}   your share of freed disk: becomes reserved with your next transaction", h.waiting_text)));
             }
-            lines.push(Line::from(format!("  Giving all of the reservation back pays {} now.", h.give_back_text)));
+            lines.push(Line::from(format!(
+                "  Giving all of the reservation back pays {} now.",
+                h.give_back_text
+            )));
             lines.push(Line::styled(format!("  That is your average cost less {}, never more than the curve releases: a rise in the price adds nothing.", h.give_back_fee_pct), dim));
             lines.push(Line::styled(
                 match h.cost_in_use_per_mb_text.is_empty() {
@@ -284,15 +379,32 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
                         Asking::Reserve => "  Reserve how many MB?    ",
                         Asking::GiveBack => "  Give back how many MB?  ",
                     };
-                    cursor = Some(((ask.chars().count() + typed.chars().count()) as u16, lines.len() as u16));
+                    cursor = Some((
+                        (ask.chars().count() + typed.chars().count()) as u16,
+                        lines.len() as u16,
+                    ));
                     lines.push(Line::styled(format!("{ask}{typed}"), bold));
                     match (what, quote) {
-                        (_, None) => lines.push(Line::styled("    megabytes, as a number: 64, or 0.5", dim)),
+                        (_, None) => {
+                            lines.push(Line::styled("    megabytes, as a number: 64, or 0.5", dim))
+                        }
                         (Asking::Reserve, Some(q)) => {
-                            lines.push(Line::from(format!("    {:<18}{:>22}", "Curve", q.curve_text)));
-                            lines.push(Line::from(format!("    {:<18}{:>22}", "Network surge", q.network_surge_text)));
-                            lines.push(Line::from(format!("    {:<18}{:>22}", "Your surge", q.account_surge_text)));
-                            lines.push(Line::styled(format!("    {:<18}{:>22}", "You pay, about", q.total_text), bold));
+                            lines.push(Line::from(format!(
+                                "    {:<18}{:>22}",
+                                "Curve", q.curve_text
+                            )));
+                            lines.push(Line::from(format!(
+                                "    {:<18}{:>22}",
+                                "Network surge", q.network_surge_text
+                            )));
+                            lines.push(Line::from(format!(
+                                "    {:<18}{:>22}",
+                                "Your surge", q.account_surge_text
+                            )));
+                            lines.push(Line::styled(
+                                format!("    {:<18}{:>22}", "You pay, about", q.total_text),
+                                bold,
+                            ));
                             lines.push(Line::styled(format!("    Giving these {} back straight away would pay about {}. The surge fee is not returned.", q.disk_text, q.back_text), dim));
                             lines.push(Line::styled(format!("    {}", q.estimate), dim));
                         }
@@ -300,8 +412,17 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
                             if q.give_back_bytes < q.bytes {
                                 lines.push(Line::styled(format!("    You hold {} reserved: that is the most you can give back.", q.give_back_disk_text), Style::new().fg(Color::LightRed)));
                             }
-                            lines.push(Line::styled(format!("    {:<22}{:>22}", "You are paid, about", q.give_back_text), bold));
-                            lines.push(Line::from(format!("    {:<22}{:>22}", "The network keeps", q.give_back_fee_text)));
+                            lines.push(Line::styled(
+                                format!(
+                                    "    {:<22}{:>22}",
+                                    "You are paid, about", q.give_back_text
+                                ),
+                                bold,
+                            ));
+                            lines.push(Line::from(format!(
+                                "    {:<22}{:>22}",
+                                "The network keeps", q.give_back_fee_text
+                            )));
                             lines.push(Line::styled(format!("    {}", q.estimate), dim));
                         }
                     }
@@ -314,11 +435,20 @@ fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usiz
 
 fn redraw() {
     with(|p| {
-        let Some(mut screen) = p.screen.take() else { return };
+        let Some(mut screen) = p.screen.take() else {
+            return;
+        };
         if let Some(d) = &p.disk {
             let (mut lines, hits, cursor) = disk_lines(d, !host::user().is_empty());
             lines.push(Line::from(""));
-            lines.push(Line::styled(format!("  {}", p.message), Style::new().fg(if p.failed { Color::LightRed } else { Color::Green })));
+            lines.push(Line::styled(
+                format!("  {}", p.message),
+                Style::new().fg(if p.failed {
+                    Color::LightRed
+                } else {
+                    Color::Green
+                }),
+            ));
             screen.draw(|frame| {
                 let area = frame.area();
                 for (line, key) in hits {
@@ -344,18 +474,38 @@ fn redraw() {
         let mut cursor = None;
         match &p.fuel {
             None => lines.push(Line::styled("  …", dim)),
-            Some(fuel) if !fuel.enabled => lines.push(Line::from("  This network does not bill: there is no fuel to keep.")),
+            Some(fuel) if !fuel.enabled => lines.push(Line::from(
+                "  This network does not bill: there is no fuel to keep.",
+            )),
             Some(fuel) => {
-                let (balance, capacity): (u64, u64) = (fuel.balance.parse().unwrap_or(0), fuel.capacity.parse().unwrap_or(0));
-                let percent = if capacity == 0 { 0 } else { (balance as u128 * 100 / capacity as u128).min(100) as usize };
+                let (balance, capacity): (u64, u64) = (
+                    fuel.balance.parse().unwrap_or(0),
+                    fuel.capacity.parse().unwrap_or(0),
+                );
+                let percent = if capacity == 0 {
+                    0
+                } else {
+                    (balance as u128 * 100 / capacity as u128).min(100) as usize
+                };
                 let filled = percent * 40 / 100;
                 lines.push(Line::from(match capacity {
                     0 => format!("  Fuel   {}   (token #{})", fuel.balance_text, fuel.token),
-                    _ => format!("  Fuel   {} of {}, what it is topped up to   (token #{})", fuel.balance_text, fuel.capacity_text, fuel.token),
+                    _ => format!(
+                        "  Fuel   {} of {}, what it is topped up to   (token #{})",
+                        fuel.balance_text, fuel.capacity_text, fuel.token
+                    ),
                 }));
                 lines.push(Line::styled(
-                    format!("  [{}{}] {percent}%", "█".repeat(filled), "·".repeat(40 - filled)),
-                    Style::new().fg(if percent < 10 { Color::LightRed } else { Color::Green }),
+                    format!(
+                        "  [{}{}] {percent}%",
+                        "█".repeat(filled),
+                        "·".repeat(40 - filled)
+                    ),
+                    Style::new().fg(if percent < 10 {
+                        Color::LightRed
+                    } else {
+                        Color::Green
+                    }),
                 ));
                 // Where it is (gofractally/psibase#2408): the credit is what
                 // transactions are charged to; what was bought since waits.
@@ -387,11 +537,29 @@ fn redraw() {
                 lines.push(Line::from(""));
                 match &p.edit {
                     Some((fields, focus)) => {
-                        lines.push(Line::from(format!("  Auto-fill (on / off)                    {}", fields[0])));
-                        lines.push(Line::from(format!("  Fill when below (percent, 1 to 100)     {}", fields[1])));
-                        lines.push(Line::from(format!("  Top up to (empty: your first fuel)      {}", fields[2])));
-                        lines.push(Line::styled(format!("  At least {}. A fill takes only what your balance has.", fuel.least_text), dim));
-                        cursor = Some((42 + fields[*focus].chars().count() as u16, (lines.len() - 4 + *focus) as u16));
+                        lines.push(Line::from(format!(
+                            "  Auto-fill (on / off)                    {}",
+                            fields[0]
+                        )));
+                        lines.push(Line::from(format!(
+                            "  Fill when below (percent, 1 to 100)     {}",
+                            fields[1]
+                        )));
+                        lines.push(Line::from(format!(
+                            "  Top up to (empty: your first fuel)      {}",
+                            fields[2]
+                        )));
+                        lines.push(Line::styled(
+                            format!(
+                                "  At least {}. A fill takes only what your balance has.",
+                                fuel.least_text
+                            ),
+                            dim,
+                        ));
+                        cursor = Some((
+                            42 + fields[*focus].chars().count() as u16,
+                            (lines.len() - 4 + *focus) as u16,
+                        ));
                     }
                     None => {
                         hits.push((lines.len(), "f"));
@@ -399,18 +567,42 @@ fn redraw() {
                         hits.push((lines.len(), "t"));
                         lines.push(Line::styled("  t   Auto-fill: on or off, when, and up to what (kept on this device)", bold));
                         hits.push((lines.len(), "d"));
-                        lines.push(Line::styled("  d   Disk: its price, what you hold reserved, reserve and give back", bold));
+                        lines.push(Line::styled(
+                            "  d   Disk: its price, what you hold reserved, reserve and give back",
+                            bold,
+                        ));
                     }
                 }
                 // The token's decimals, as the fuel is written.
-                let decimals = fuel.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+                let decimals = fuel
+                    .balance_text
+                    .split_once('.')
+                    .map_or(0, |(_, fraction)| fraction.len());
                 if let Some(prices) = &p.prices {
                     lines.push(Line::from(""));
                     lines.push(Line::styled("What the network charges now", head));
-                    let per = |price: u64, unit: u64, units: &[(&str, u64)]| format!("{} per {}", written(price as i64, decimals), amount(unit.max(1), units));
-                    lines.push(Line::from(format!("  Network   {:<28} in use {}%", per(prices.net_price, (prices.net_unit / 8).max(1), BYTES), prices.net_usage_pct)));
-                    lines.push(Line::from(format!("  CPU       {:<28} in use {}%", per(prices.cpu_price, prices.cpu_unit, TIME), prices.cpu_usage_pct)));
-                    lines.push(Line::from(format!("  Storage   {:<28} taken  {}%", format!("{} per 1.0 KiB", prices.disk_kib), prices.disk_usage_pct)));
+                    let per = |price: u64, unit: u64, units: &[(&str, u64)]| {
+                        format!(
+                            "{} per {}",
+                            written(price as i64, decimals),
+                            amount(unit.max(1), units)
+                        )
+                    };
+                    lines.push(Line::from(format!(
+                        "  Network   {:<28} in use {}%",
+                        per(prices.net_price, (prices.net_unit / 8).max(1), BYTES),
+                        prices.net_usage_pct
+                    )));
+                    lines.push(Line::from(format!(
+                        "  CPU       {:<28} in use {}%",
+                        per(prices.cpu_price, prices.cpu_unit, TIME),
+                        prices.cpu_usage_pct
+                    )));
+                    lines.push(Line::from(format!(
+                        "  Storage   {:<28} taken  {}%",
+                        format!("{} per 1.0 KiB", prices.disk_kib),
+                        prices.disk_usage_pct
+                    )));
                 }
                 if p.edit.is_none() {
                     lines.push(Line::from(""));
@@ -418,7 +610,13 @@ fn redraw() {
                     if p.charges.is_empty() {
                         lines.push(Line::styled("  None yet on this device: a charge is listed as the service says it, from now on.", dim));
                     } else {
-                        lines.push(Line::styled(format!("  {:>9}  {:>10}  {:>10}  {:>11}  {:>12}  {:>14}", "block", "network", "CPU", "storage", "cost", "credit left"), dim));
+                        lines.push(Line::styled(
+                            format!(
+                                "  {:>9}  {:>10}  {:>10}  {:>11}  {:>12}  {:>14}",
+                                "block", "network", "CPU", "storage", "cost", "credit left"
+                            ),
+                            dim,
+                        ));
                     }
                     for charge in &p.charges {
                         let disk = match charge.disk_bytes < 0 {
@@ -439,7 +637,14 @@ fn redraw() {
             }
         }
         lines.push(Line::from(""));
-        lines.push(Line::styled(format!("  {}", p.message), Style::new().fg(if p.failed { Color::LightRed } else { Color::Green })));
+        lines.push(Line::styled(
+            format!("  {}", p.message),
+            Style::new().fg(if p.failed {
+                Color::LightRed
+            } else {
+                Color::Green
+            }),
+        ));
         screen.draw(|frame| {
             let area = frame.area();
             for (line, key) in hits {
@@ -488,7 +693,9 @@ async fn reload() {
     // The prices and the statement: shown where they are had, and no
     // failure of theirs takes the fuel off the screen.
     let prices = ask::<Prices>("prices", psio::to_pssz(&())).await.ok();
-    let charges = ask::<Vec<Charge>>("statement", psio::to_pssz(&(CHARGES,))).await.unwrap_or_default();
+    let charges = ask::<Vec<Charge>>("statement", psio::to_pssz(&(CHARGES,)))
+        .await
+        .unwrap_or_default();
     with(|p| {
         p.prices = prices;
         p.charges = charges;
@@ -507,13 +714,22 @@ async fn reload_disk() {
         Err(error) => say(Err(error)),
     }
     redraw();
-    if !with(|p| p.disk.as_ref().and_then(|d| d.overview.as_ref()).is_some_and(|o| o.billing)) {
+    if !with(|p| {
+        p.disk
+            .as_ref()
+            .and_then(|d| d.overview.as_ref())
+            .is_some_and(|o| o.billing)
+    }) {
         return;
     }
-    let one = ask::<disk::Quote>("quote", psio::to_pssz(&(disk::MB,))).await.ok();
+    let one = ask::<disk::Quote>("quote", psio::to_pssz(&(disk::MB,)))
+        .await
+        .ok();
     let holding = match host::user().is_empty() {
         true => None,
-        false => ask::<disk::Holding>("holding", psio::to_pssz(&())).await.ok(),
+        false => ask::<disk::Holding>("holding", psio::to_pssz(&()))
+            .await
+            .ok(),
     };
     with(|p| {
         if let Some(d) = &mut p.disk {
@@ -526,9 +742,17 @@ async fn reload_disk() {
 
 /// The quote for what is typed, if it is an amount.
 async fn requote() {
-    let Some(typed) = with(|p| p.disk.as_ref().and_then(|d| d.asking.as_ref().map(|(_, typed, _)| typed.clone()))) else { return };
+    let Some(typed) = with(|p| {
+        p.disk
+            .as_ref()
+            .and_then(|d| d.asking.as_ref().map(|(_, typed, _)| typed.clone()))
+    }) else {
+        return;
+    };
     let quote = match disk::bytes_of(&typed) {
-        Some(bytes) => ask::<disk::Quote>("quote", psio::to_pssz(&(bytes,))).await.ok(),
+        Some(bytes) => ask::<disk::Quote>("quote", psio::to_pssz(&(bytes,)))
+            .await
+            .ok(),
         None => None,
     };
     with(|p| {
@@ -545,7 +769,13 @@ async fn requote() {
 /// A key on the Disk screen.
 async fn disk_key(key: Key) {
     let code = key.code.as_str();
-    if let Some((what, typed)) = with(|p| p.disk.as_ref().and_then(|d| d.asking.as_ref().map(|(what, typed, _)| (*what, typed.clone())))) {
+    if let Some((what, typed)) = with(|p| {
+        p.disk.as_ref().and_then(|d| {
+            d.asking
+                .as_ref()
+                .map(|(what, typed, _)| (*what, typed.clone()))
+        })
+    }) {
         fn asking(p: &mut Page) -> Option<&mut (Asking, String, Option<disk::Quote>)> {
             p.disk.as_mut().and_then(|d| d.asking.as_mut())
         }
@@ -557,7 +787,9 @@ async fn disk_key(key: Key) {
             }),
             "Enter" => {
                 let Some(bytes) = disk::bytes_of(&typed) else {
-                    say(Err(pcp::Error::new("An amount is megabytes, as a number: 64, or 0.5.")));
+                    say(Err(pcp::Error::new(
+                        "An amount is megabytes, as a number: 64, or 0.5.",
+                    )));
                     return;
                 };
                 let (method, done) = match what {
@@ -567,7 +799,13 @@ async fn disk_key(key: Key) {
                 say(Ok("Waiting for the network…".to_string()));
                 let result = ask::<String>(method, psio::to_pssz(&(bytes,))).await;
                 let sent = result.is_ok();
-                say(result.map(|id| format!("{done} {}  ·  transaction {}…", disk::disk(bytes), id.chars().take(12).collect::<String>())));
+                say(result.map(|id| {
+                    format!(
+                        "{done} {}  ·  transaction {}…",
+                        disk::disk(bytes),
+                        id.chars().take(12).collect::<String>()
+                    )
+                }));
                 if sent {
                     with(|p| {
                         if let Some(d) = &mut p.disk {
@@ -595,7 +833,16 @@ async fn disk_key(key: Key) {
             }
             _ => {}
         }
-        term::client().hint(with(|p| if p.disk.as_ref().is_some_and(|d| d.asking.is_some()) { AMOUNT_HINT } else { DISK_HINT }).to_string());
+        term::client().hint(
+            with(|p| {
+                if p.disk.as_ref().is_some_and(|d| d.asking.is_some()) {
+                    AMOUNT_HINT
+                } else {
+                    DISK_HINT
+                }
+            })
+            .to_string(),
+        );
         redraw();
         return;
     }
@@ -612,7 +859,11 @@ async fn disk_key(key: Key) {
             reload_disk().await;
         }
         "b" | "g" => {
-            let what = if code == "b" { Asking::Reserve } else { Asking::GiveBack };
+            let what = if code == "b" {
+                Asking::Reserve
+            } else {
+                Asking::GiveBack
+            };
             let open = with(|p| match &mut p.disk {
                 Some(d) if d.holding.is_some() => {
                     d.asking = Some((what, "1".to_string(), None));
@@ -676,19 +927,31 @@ impl ViewHandler for View {
                     }
                 }),
                 "Enter" => {
-                    let Some((fields, _)) = with(|p| p.edit.take()) else { return Ok(()) };
-                    let decimals = with(|p| p.fuel.as_ref().map_or(0, |f| f.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len())));
+                    let Some((fields, _)) = with(|p| p.edit.take()) else {
+                        return Ok(());
+                    };
+                    let decimals = with(|p| {
+                        p.fuel.as_ref().map_or(0, |f| {
+                            f.balance_text
+                                .split_once('.')
+                                .map_or(0, |(_, fraction)| fraction.len())
+                        })
+                    });
                     let result = match typed_setting(&fields, decimals) {
                         // (It answers nothing: there is no body to read. Read as a value, the empty answer was
                         // said as a failure, "record header truncated", though the row was kept.)
                         Ok((on, percent, top_up)) => Remote::to(host::service())
                             .timeout(0)
-                            .call_raw("set_auto_fill", psio::to_pssz(&(on, percent, top_up, pcp::now_ms())))
+                            .call_raw(
+                                "set_auto_fill",
+                                psio::to_pssz(&(on, percent, top_up, pcp::now_ms())),
+                            )
                             .await
                             .map(|_| ()),
                         Err(why) => Err(pcp::Error::new(why)),
                     };
-                    say(result.map(|()| "Kept on this device. No transaction was sent.".to_string()));
+                    say(result
+                        .map(|()| "Kept on this device. No transaction was sent.".to_string()));
                     reload().await;
                 }
                 "Backspace" => with(|p| {
@@ -703,7 +966,8 @@ impl ViewHandler for View {
                 }),
                 _ => {}
             }
-            term::client().hint(with(|p| if p.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
+            term::client()
+                .hint(with(|p| if p.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
             redraw();
             return Ok(());
         }
@@ -718,8 +982,12 @@ impl ViewHandler for View {
                 say(Ok("Filling…".to_string()));
                 let result = ask::<String>("fill", psio::to_pssz(&())).await;
                 say(result.map(|id| match id.is_empty() {
-                    true => "Nothing to fill: it is full, or you hold none of the network's token.".to_string(),
-                    false => format!("Filled  ·  transaction {}…", id.chars().take(12).collect::<String>()),
+                    true => "Nothing to fill: it is full, or you hold none of the network's token."
+                        .to_string(),
+                    false => format!(
+                        "Filled  ·  transaction {}…",
+                        id.chars().take(12).collect::<String>()
+                    ),
                 }));
                 reload().await;
             }
@@ -732,13 +1000,31 @@ impl ViewHandler for View {
             "t" => {
                 with(|p| {
                     if let Some(fuel) = p.fuel.as_ref().filter(|f| f.enabled) {
-                        let decimals = fuel.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-                        let kept = p.setting.clone().unwrap_or(Setting { on: true, threshold_percent: 20, ..Default::default() });
-                        let level = kept.top_up.parse::<i64>().map_or(String::new(), |units| written(units, decimals));
-                        p.edit = Some(([if kept.on { "on" } else { "off" }.to_string(), kept.threshold_percent.to_string(), level], 0));
+                        let decimals = fuel
+                            .balance_text
+                            .split_once('.')
+                            .map_or(0, |(_, fraction)| fraction.len());
+                        let kept = p.setting.clone().unwrap_or(Setting {
+                            on: true,
+                            threshold_percent: 20,
+                            ..Default::default()
+                        });
+                        let level = kept
+                            .top_up
+                            .parse::<i64>()
+                            .map_or(String::new(), |units| written(units, decimals));
+                        p.edit = Some((
+                            [
+                                if kept.on { "on" } else { "off" }.to_string(),
+                                kept.threshold_percent.to_string(),
+                                level,
+                            ],
+                            0,
+                        ));
                     }
                 });
-                term::client().hint(with(|p| if p.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
+                term::client()
+                    .hint(with(|p| if p.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
             }
             _ => {}
         }
@@ -774,21 +1060,52 @@ mod tests {
     #[test]
     fn what_is_typed_is_the_three_things_the_plugin_keeps() {
         // On, 20 percent, the first fuel (nothing typed): the defaults as they are shown.
-        assert_eq!(typed_setting(&fields("on", "20", ""), 4), Ok((true, 20, String::new())));
+        assert_eq!(
+            typed_setting(&fields("on", "20", ""), 4),
+            Ok((true, 20, String::new()))
+        );
         // A level is typed in the token, and kept in its smallest unit.
-        assert_eq!(typed_setting(&fields("off", "35", "40"), 4), Ok((false, 35, "400000".to_string())));
-        assert_eq!(typed_setting(&fields(" On ", " 100 ", " 40.5 "), 4), Ok((true, 100, "405000".to_string())));
-        assert_eq!(typed_setting(&fields("on", "1", "7"), 0), Ok((true, 1, "7".to_string())));
+        assert_eq!(
+            typed_setting(&fields("off", "35", "40"), 4),
+            Ok((false, 35, "400000".to_string()))
+        );
+        assert_eq!(
+            typed_setting(&fields(" On ", " 100 ", " 40.5 "), 4),
+            Ok((true, 100, "405000".to_string()))
+        );
+        assert_eq!(
+            typed_setting(&fields("on", "1", "7"), 0),
+            Ok((true, 1, "7".to_string()))
+        );
     }
 
     #[test]
     fn what_cannot_be_kept_is_said_in_words() {
-        assert!(typed_setting(&fields("maybe", "20", ""), 4).unwrap_err().contains("on or off"));
+        assert!(typed_setting(&fields("maybe", "20", ""), 4)
+            .unwrap_err()
+            .contains("on or off"));
         for percent in ["0", "101", "", "a", "-5", "20.5"] {
-            assert!(typed_setting(&fields("on", percent, ""), 4).unwrap_err().contains("1 to 100"), "{percent}");
+            assert!(
+                typed_setting(&fields("on", percent, ""), 4)
+                    .unwrap_err()
+                    .contains("1 to 100"),
+                "{percent}"
+            );
         }
-        for level in ["1.23456", "abc", ".5", "1e3", "-4", "99999999999999999999999"] {
-            assert!(typed_setting(&fields("on", "20", level), 4).unwrap_err().contains("top up to"), "{level}");
+        for level in [
+            "1.23456",
+            "abc",
+            ".5",
+            "1e3",
+            "-4",
+            "99999999999999999999999",
+        ] {
+            assert!(
+                typed_setting(&fields("on", "20", level), 4)
+                    .unwrap_err()
+                    .contains("top up to"),
+                "{level}"
+            );
         }
     }
 

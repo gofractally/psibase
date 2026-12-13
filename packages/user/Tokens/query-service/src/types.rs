@@ -70,7 +70,11 @@ impl Token {
             retired: info.retired.to_string(),
             max_issued: info.max_issued.to_string(),
             icon_hash: info.icon.as_ref().map(|hash| psio::to_hex(hash)),
-            symbol: if info.symbol == 0 { String::new() } else { name(info.symbol) },
+            symbol: if info.symbol == 0 {
+                String::new()
+            } else {
+                name(info.symbol)
+            },
             name: info.name.map(|n| n.name().to_string()).unwrap_or_default(),
             group: info.name.map(|n| n.group().to_string()).unwrap_or_default(),
             issuer_name: tokens_core::name::issuer_name(&name(info.issuer), info.name.as_ref(), id),
@@ -225,7 +229,9 @@ pub fn days_from_rows(json: &str) -> Vec<TokenDay> {
         serde_json::Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    let digits = |row: &serde_json::Value, name: &str| text(row, name).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    let digits = |row: &serde_json::Value, name: &str| {
+        text(row, name).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+    };
     let mut points: Vec<TokenDay> = rows
         .iter()
         .filter_map(|row| {
@@ -258,9 +264,20 @@ mod stats_tests {
             {"something":"else"}
         ]"#;
         let points = days_from_rows(rows);
-        assert_eq!(points.iter().map(|p| p.day).collect::<Vec<_>>(), [20000, 20002]);
+        assert_eq!(
+            points.iter().map(|p| p.day).collect::<Vec<_>>(),
+            [20000, 20002]
+        );
         assert_eq!(points[1].volume, "340282366920938463463374607431768211455");
-        assert_eq!((points[0].transfers.as_str(), points[0].custody_moves.as_str(), points[0].holders, points[0].retired.as_str()), ("3", "1", 2, "0"));
+        assert_eq!(
+            (
+                points[0].transfers.as_str(),
+                points[0].custody_moves.as_str(),
+                points[0].holders,
+                points[0].retired.as_str()
+            ),
+            ("3", "1", 2, "0")
+        );
         assert!(days_from_rows("not json").is_empty());
     }
 }

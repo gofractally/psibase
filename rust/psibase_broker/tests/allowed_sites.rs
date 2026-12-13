@@ -25,22 +25,42 @@ use std::path::{Path, PathBuf};
 /// consulted before the word is said.
 const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
     // The wallet's one helper that makes the call; reached only from the two lines below.
-    ("packages/user/Tokens/client-plugin/src/plugin.rs", "add_allowed", 1),
+    (
+        "packages/user/Tokens/client-plugin/src/plugin.rs",
+        "add_allowed",
+        1,
+    ),
     // 1. `Allowed::Once`: after `erase_if` used up the record of exactly this request, approved by the user on
     //    the wallet's own page. 2. `Allowed::Standing`: after `put_if` counted the payment against a standing
     //    permission of the user's for this app, token and destination.
-    ("packages/user/Tokens/client-plugin/src/plugin.rs", "request_payment", 2),
+    (
+        "packages/user/Tokens/client-plugin/src/plugin.rs",
+        "request_payment",
+        2,
+    ),
     // `Allowed::Once`: after `erase_if` used up the record of exactly this request (kind `accept`, this asker, this
     // token), approved by the user on the wallet's own page. Nothing is added where the user holds the token
     // already, and a rejected token is refused before anything.
-    ("packages/user/Tokens/client-plugin/src/plugin.rs", "accept_into", 1),
+    (
+        "packages/user/Tokens/client-plugin/src/plugin.rs",
+        "accept_into",
+        1,
+    ),
     // relay. `Allowed::Once`, said on RELAY'S OWN RULE and no approval of the user's: `needs_no_person` (same
     // file) is consulted first and allows only `register` and `setName`, for any calling app, because they move
     // nothing of the signer's, anyone may send them, the chain checks the proof, and what they cost is bounded
     // (32 KiB handed over; at most 256 signatures a claim). The host has no word of its own for "the owning
     // app's rule allows it": `once` is used until it has.
-    ("packages/user/Relay/client-plugin/src/lib.rs", "register_from", 1),
-    ("packages/user/Relay/client-plugin/src/lib.rs", "set_name_from", 1),
+    (
+        "packages/user/Relay/client-plugin/src/lib.rs",
+        "register_from",
+        1,
+    ),
+    (
+        "packages/user/Relay/client-plugin/src/lib.rs",
+        "set_name_from",
+        1,
+    ),
 ];
 
 /// (file, function): adds to a joined transaction WITHOUT the word. What
@@ -67,15 +87,23 @@ const ADDS_WITHOUT_THE_WORD: &[(&str, &str)] = &[
     // submitted; the chain checks every proof.
     ("packages/user/Relay/client-plugin/src/lib.rs", "prove_from"),
     // The resource app: its own `refresh_res`, in the broker's own transaction for fuel.
-    ("packages/system/VirtualServer/client-plugin/src/lib.rs", "top_up"),
+    (
+        "packages/system/VirtualServer/client-plugin/src/lib.rs",
+        "top_up",
+    ),
 ];
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -91,7 +119,9 @@ fn plugins() -> Vec<(String, String)> {
     let root = root();
     let mut files = Vec::new();
     for group in ["packages/user", "packages/system"] {
-        let Ok(apps) = std::fs::read_dir(root.join(group)) else { continue };
+        let Ok(apps) = std::fs::read_dir(root.join(group)) else {
+            continue;
+        };
         for app in apps.flatten() {
             sources(&app.path().join("client-plugin/src"), &mut files);
         }
@@ -99,14 +129,31 @@ fn plugins() -> Vec<(String, String)> {
     files.sort();
     files
         .into_iter()
-        .map(|path| (path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read_to_string(&path).unwrap()))
+        .map(|path| {
+            (
+                path.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                std::fs::read_to_string(&path).unwrap(),
+            )
+        })
         .collect()
 }
 
 /// The name a line declares as a function, if it declares one.
 fn declared(line: &str) -> Option<&str> {
     let line = line.trim_start();
-    let rest = ["pub async fn ", "pub(crate) async fn ", "async fn ", "pub fn ", "pub(crate) fn ", "fn "].iter().find_map(|start| line.strip_prefix(start))?;
+    let rest = [
+        "pub async fn ",
+        "pub(crate) async fn ",
+        "async fn ",
+        "pub fn ",
+        "pub(crate) fn ",
+        "fn ",
+    ]
+    .iter()
+    .find_map(|start| line.strip_prefix(start))?;
     let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'))?;
     Some(&rest[..end])
 }
@@ -139,14 +186,23 @@ fn sites(needle: &str) -> BTreeMap<(String, String), usize> {
 #[test]
 fn some_client_plugins_were_read() {
     let files = plugins();
-    assert!(files.iter().any(|(file, _)| file == "packages/user/Tokens/client-plugin/src/plugin.rs"), "the wallet's plugin was not found from {:?}", root());
+    assert!(
+        files
+            .iter()
+            .any(|(file, _)| file == "packages/user/Tokens/client-plugin/src/plugin.rs"),
+        "the wallet's plugin was not found from {:?}",
+        root()
+    );
     assert!(files.len() >= 10, "only {} files read", files.len());
 }
 
 #[test]
 fn the_call_sites_that_say_the_user_allowed_an_action_are_these() {
     let found = sites("add_allowed(");
-    let listed: BTreeMap<(String, String), usize> = SAYS_THE_USER_ALLOWED.iter().map(|(file, function, times)| ((file.to_string(), function.to_string()), *times)).collect();
+    let listed: BTreeMap<(String, String), usize> = SAYS_THE_USER_ALLOWED
+        .iter()
+        .map(|(file, function, times)| ((file.to_string(), function.to_string()), *times))
+        .collect();
     assert_eq!(
         found, listed,
         "\nA line that says the user allowed an action (`add_allowed`) is signed on by both hosts, unasked.\n\
@@ -161,9 +217,16 @@ fn a_new_place_that_adds_to_a_joined_transaction_without_the_word_is_flagged() {
     let known: Vec<(String, String)> = ADDS_WITHOUT_THE_WORD
         .iter()
         .map(|(file, function)| (file.to_string(), function.to_string()))
-        .chain(SAYS_THE_USER_ALLOWED.iter().map(|(file, function, _)| (file.to_string(), function.to_string())))
+        .chain(
+            SAYS_THE_USER_ALLOWED
+                .iter()
+                .map(|(file, function, _)| (file.to_string(), function.to_string())),
+        )
         .collect();
-    let new: Vec<_> = said.into_iter().filter(|site| !known.contains(site)).collect();
+    let new: Vec<_> = said
+        .into_iter()
+        .filter(|site| !known.contains(site))
+        .collect();
     assert!(
         new.is_empty(),
         "\nThese join another app's transaction and are in neither list of this file: {new:?}\n\

@@ -23,7 +23,9 @@ pub fn fill(bytes: &mut [u8]) -> Result<()> {
 #[cfg(not(target_os = "wasi"))]
 pub fn fill(bytes: &mut [u8]) -> Result<()> {
     use std::io::Read;
-    std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(bytes)).map_err(|_| Error::new("no randomness"))
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(bytes))
+        .map_err(|_| Error::new("no randomness"))
 }
 
 pub fn bytes<const N: usize>() -> Result<[u8; N]> {

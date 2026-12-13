@@ -65,7 +65,11 @@ impl SignetParams {
         if ops.len() < 4 || ops[ops.len() - 1].0 != OP_CHECKMULTISIG {
             return Err(UNSUPPORTED.into());
         }
-        let small = |op: u8| (OP_1..=OP_16).contains(&op).then(|| (op - OP_1 + 1) as usize);
+        let small = |op: u8| {
+            (OP_1..=OP_16)
+                .contains(&op)
+                .then(|| (op - OP_1 + 1) as usize)
+        };
         let required = small(ops[0].0).ok_or(UNSUPPORTED)?;
         let count = small(ops[ops.len() - 2].0).ok_or(UNSUPPORTED)?;
         let mut keys = Vec::new();
@@ -210,9 +214,8 @@ pub fn signet_txs(
         return Err("Coinbase proof does not match header".into());
     }
     let index = commitment_index(&coinbase).ok_or("Signet block has no witness commitment")?;
-    let (replacement, solution) =
-        split_commitment(coinbase.output[index].script_pubkey.as_bytes())
-            .ok_or("Signet block has no solution")?;
+    let (replacement, solution) = split_commitment(coinbase.output[index].script_pubkey.as_bytes())
+        .ok_or("Signet block has no solution")?;
     // "The scriptSig is serialized by first encoding its length as CompactSize. The scriptWitness
     // stack is serialized as described in BIP 141." Nothing may follow.
     let (script_sig, used): (ScriptBuf, usize) =
@@ -294,7 +297,8 @@ fn strict_der(sig: &[u8]) -> bool {
             && bytes[0] & 0x80 == 0
             && !(bytes.len() > 1 && bytes[0] == 0 && bytes[1] & 0x80 == 0)
     };
-    integer(sig[2], &sig[4..4 + len_r]) && integer(sig[4 + len_r], &sig[6 + len_r..6 + len_r + len_s])
+    integer(sig[2], &sig[4..4 + len_r])
+        && integer(sig[4 + len_r], &sig[6 + len_r..6 + len_r + len_s])
 }
 
 /// Verify a signet block's signature. `Ok` means `to_sign` is a valid spend of `to_spend` under the

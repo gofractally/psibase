@@ -7,7 +7,9 @@ use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 /// One price of one side of a book, as it is after an action: what all its
 /// makers offer together, and the two figures from which each maker
 /// computes its own position (`claims::remaining`, `claims::proceeds`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
 #[cfg_attr(feature = "graphql", derive(async_graphql::SimpleObject))]
 pub struct Level {
     pub bid: bool,
@@ -40,7 +42,9 @@ pub const MAX_LEVELS: usize = 36;
 
 /// What the exchange moved between an account's trading balance and a
 /// book in one action, in one token, net: one of the two is zero.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+)]
 #[cfg_attr(feature = "graphql", derive(async_graphql::SimpleObject))]
 pub struct FundsMove {
     pub token: u32,
@@ -286,7 +290,11 @@ impl Event {
     /// the stored ones that are streamed to nobody) or bytes that are not
     /// its arguments.
     pub fn unpack(name: &str, args: &[u8]) -> Option<Event> {
-        fn of<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>>(args: &[u8]) -> Option<T> {
+        fn of<
+            T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszUnpack<psio::pssz::Pssz>,
+        >(
+            args: &[u8],
+        ) -> Option<T> {
             psio::from_pssz::<T>(args).ok()
         }
         Some(match name.to_ascii_lowercase().as_str() {

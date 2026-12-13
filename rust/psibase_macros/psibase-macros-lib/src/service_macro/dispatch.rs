@@ -33,7 +33,8 @@ pub fn process_dispatch_body(
         }
     };
 
-    let method_comparison = quote! { method == #psibase_mod::MethodNumber::new(#psibase_mod::method_raw!(#name_str)) };
+    let method_comparison =
+        quote! { method == #psibase_mod::MethodNumber::new(#psibase_mod::method_raw!(#name_str)) };
 
     let if_block = if dispatch_body.is_empty() {
         quote! { if }

@@ -133,7 +133,10 @@ impl LightPart {
     /// The key of an auth-service row: the prefix and the row's key in
     /// `native`.
     pub fn auth_key(self, native_key: &[u8]) -> Vec<u8> {
-        debug_assert!(matches!(self, LightPart::AuthCurrent | LightPart::AuthPrevious));
+        debug_assert!(matches!(
+            self,
+            LightPart::AuthCurrent | LightPart::AuthPrevious
+        ));
         let mut key = Vec::with_capacity(1 + native_key.len());
         key.push(self as u8);
         key.extend_from_slice(native_key);
@@ -225,19 +228,63 @@ mod tests {
             ("blocks begin", hex(&BLOCKS_BEGIN), "01".to_string()),
             ("blocks end", hex(&BLOCKS_END), "02".to_string()),
             ("height 7", hex(&height_prefix(7)), "0100000007".to_string()),
-            ("height 0x01020304", hex(&height_prefix(0x0102_0304)), "0101020304".to_string()),
+            (
+                "height 0x01020304",
+                hex(&height_prefix(0x0102_0304)),
+                "0101020304".to_string(),
+            ),
             ("block", hex(&block_prefix(&id)), block.to_string()),
-            ("light", hex(&block_part_key(&id, BlockPart::Light)), format!("{block}00")),
-            ("objective", hex(&block_part_key(&id, BlockPart::Objective)), format!("{block}01")),
-            ("event index 0", hex(&block_part_key(&id, BlockPart::EventIndex(0))), format!("{block}10")),
-            ("event index 3", hex(&block_part_key(&id, BlockPart::EventIndex(3))), format!("{block}13")),
-            ("block log", hex(&block_part_key(&id, BlockPart::BlockLog)), format!("{block}20")),
+            (
+                "light",
+                hex(&block_part_key(&id, BlockPart::Light)),
+                format!("{block}00"),
+            ),
+            (
+                "objective",
+                hex(&block_part_key(&id, BlockPart::Objective)),
+                format!("{block}01"),
+            ),
+            (
+                "event index 0",
+                hex(&block_part_key(&id, BlockPart::EventIndex(0))),
+                format!("{block}10"),
+            ),
+            (
+                "event index 3",
+                hex(&block_part_key(&id, BlockPart::EventIndex(3))),
+                format!("{block}13"),
+            ),
+            (
+                "block log",
+                hex(&block_part_key(&id, BlockPart::BlockLog)),
+                format!("{block}20"),
+            ),
             // (Rust only: the C++ node has no state deltas)
-            ("delta reference", hex(&block_part_key(&id, BlockPart::DeltaRef)), format!("{block}21")),
-            ("light: auth current", hex(&LightPart::AuthCurrent.prefix()), "00".to_string()),
-            ("light: auth previous", hex(&LightPart::AuthPrevious.prefix()), "01".to_string()),
-            ("light: consensus", hex(&LightPart::Consensus.prefix()), "02".to_string()),
-            ("light: header", hex(&LightPart::Header.prefix()), "03".to_string()),
+            (
+                "delta reference",
+                hex(&block_part_key(&id, BlockPart::DeltaRef)),
+                format!("{block}21"),
+            ),
+            (
+                "light: auth current",
+                hex(&LightPart::AuthCurrent.prefix()),
+                "00".to_string(),
+            ),
+            (
+                "light: auth previous",
+                hex(&LightPart::AuthPrevious.prefix()),
+                "01".to_string(),
+            ),
+            (
+                "light: consensus",
+                hex(&LightPart::Consensus.prefix()),
+                "02".to_string(),
+            ),
+            (
+                "light: header",
+                hex(&LightPart::Header.prefix()),
+                "03".to_string(),
+            ),
         ];
         for (name, got, want) in &lines {
             println!("{name:<22} {got}");
@@ -247,8 +294,14 @@ mod tests {
 
     #[test]
     fn an_auth_row_keeps_its_native_key_behind_the_prefix() {
-        assert_eq!(LightPart::AuthCurrent.auth_key(&[0x00, 0x02, 0x7f]), [0x00, 0x00, 0x02, 0x7f]);
-        assert_eq!(LightPart::AuthPrevious.auth_key(&[0x00, 0x02, 0x7f]), [0x01, 0x00, 0x02, 0x7f]);
+        assert_eq!(
+            LightPart::AuthCurrent.auth_key(&[0x00, 0x02, 0x7f]),
+            [0x00, 0x00, 0x02, 0x7f]
+        );
+        assert_eq!(
+            LightPart::AuthPrevious.auth_key(&[0x00, 0x02, 0x7f]),
+            [0x01, 0x00, 0x02, 0x7f]
+        );
     }
 
     #[test]

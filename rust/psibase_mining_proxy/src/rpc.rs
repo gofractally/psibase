@@ -65,8 +65,18 @@ impl Work {
         if w.is_null() {
             return Ok((None, due));
         }
-        let hash = |name: &str| w[name].as_str().and_then(unhex32).ok_or(format!("the node's answer has no {name}"));
-        let number = |name: &str| w[name].as_u64().map(|n| n as u32).ok_or(format!("the node's answer has no {name}"));
+        let hash = |name: &str| {
+            w[name]
+                .as_str()
+                .and_then(unhex32)
+                .ok_or(format!("the node's answer has no {name}"))
+        };
+        let number = |name: &str| {
+            w[name]
+                .as_u64()
+                .map(|n| n as u32)
+                .ok_or(format!("the node's answer has no {name}"))
+        };
         let work = Work {
             chain_number: number("chainNumber")?,
             block_id: hash("blockId")?,
@@ -74,10 +84,16 @@ impl Work {
             target: hash("target")?,
             commitment: hash("commitment")?,
             fresh_through: number("freshThrough")?,
-            pot: w["pot"].as_str().and_then(|p| p.parse().ok()).ok_or("the node's answer has no pot")?,
+            pot: w["pot"]
+                .as_str()
+                .and_then(|p| p.parse().ok())
+                .ok_or("the node's answer has no pot")?,
         };
         if work.commitment != mining_core::commitment(&hash("chainId")?, &work.block_id, account) {
-            return Err("the node's commitment is not that of its chain id, block id and the account".into());
+            return Err(
+                "the node's commitment is not that of its chain id, block id and the account"
+                    .into(),
+            );
         }
         Ok((Some(work), due))
     }
@@ -134,7 +150,11 @@ const NO_METHOD: i64 = -32601;
 
 impl<C: Chain> Rpc<C> {
     pub fn new(chain: C, account: u64) -> Self {
-        Rpc { chain, account, given: HashMap::new() }
+        Rpc {
+            chain,
+            account,
+            given: HashMap::new(),
+        }
     }
 
     async fn create(&mut self, address: Option<&str>) -> Result<Value, Fault> {
@@ -143,37 +163,86 @@ impl<C: Chain> Rpc<C> {
             // paid. Anything else a pool's configuration holds (a
             // bitcoin address copied from another chain's line) is not
             // guessed at.
-            Some(name) if !name.is_empty() => psibase::AccountNumber::from_exact(name).map_err(|_| Fault(INVALID_PARAMETER, format!("{name} is not an account name of this chain")))?.value,
+            Some(name) if !name.is_empty() => {
+                psibase::AccountNumber::from_exact(name)
+                    .map_err(|_| {
+                        Fault(
+                            INVALID_PARAMETER,
+                            format!("{name} is not an account name of this chain"),
+                        )
+                    })?
+                    .value
+            }
             _ => self.account,
         };
-        let work = match self.chain.work(account).await.map_err(|why| Fault(MISC, why))? {
+        let work = match self
+            .chain
+            .work(account)
+            .await
+            .map_err(|why| Fault(MISC, why))?
+        {
             (Some(work), false) => work,
             // The newest noted block is getting old, or there is none: have the newest block noted, and ask again.
             (held, true) => {
                 let noted = self.chain.note().await;
-                match (self.chain.work(account).await.map_err(|why| Fault(MISC, why))?.0.or(held), noted) {
+                match (
+                    self.chain
+                        .work(account)
+                        .await
+                        .map_err(|why| Fault(MISC, why))?
+                        .0
+                        .or(held),
+                    noted,
+                ) {
                     (Some(work), _) => work,
-                    (None, Err(why)) => return Err(Fault(MISC, format!("no block to commit to, and noting one failed: {why}"))),
+                    (None, Err(why)) => {
+                        return Err(Fault(
+                            MISC,
+                            format!("no block to commit to, and noting one failed: {why}"),
+                        ))
+                    }
                     (None, Ok(())) => return Err(Fault(MISC, "no block to commit to".into())),
                 }
             }
             (None, false) => return Err(Fault(MISC, "no block to commit to".into())),
         };
-        self.given.retain(|_, given| given.fresh_through + 1 >= work.block_num);
-        self.given.insert(work.commitment, Given { block_id: work.block_id, account, fresh_through: work.fresh_through });
+        self.given
+            .retain(|_, given| given.fresh_through + 1 >= work.block_num);
+        self.given.insert(
+            work.commitment,
+            Given {
+                block_id: work.block_id,
+                account,
+                fresh_through: work.fresh_through,
+            },
+        );
         Ok(work.aux_block())
     }
 
     async fn submit(&mut self, hash: &Value, auxpow: &Value) -> Result<Value, Fault> {
         // The hash comes back as it was given: reversed.
-        let mut commitment = hash.as_str().and_then(unhex32).ok_or(Fault(INVALID_PARAMETER, "hash must be 64 hex digits".into()))?;
+        let mut commitment = hash.as_str().and_then(unhex32).ok_or(Fault(
+            INVALID_PARAMETER,
+            "hash must be 64 hex digits".into(),
+        ))?;
         commitment.reverse();
         let Some(given) = self.given.get(&commitment) else {
             return Err(Fault(INVALID_PARAMETER, "block hash unknown".into()));
         };
-        let proof = auxpow.as_str().and_then(unhex).and_then(|bytes| AuxPow::parse(&bytes)).ok_or(Fault(INVALID_PARAMETER, "the auxpow is not a serialized auxiliary proof of work".into()))?;
+        let proof = auxpow
+            .as_str()
+            .and_then(unhex)
+            .and_then(|bytes| AuxPow::parse(&bytes))
+            .ok_or(Fault(
+                INVALID_PARAMETER,
+                "the auxpow is not a serialized auxiliary proof of work".into(),
+            ))?;
         // As Namecoin: a proof the chain refuses is `false`, not an error.
-        match self.chain.submit(proof.into_proof(), given.block_id, given.account).await {
+        match self
+            .chain
+            .submit(proof.into_proof(), given.block_id, given.account)
+            .await
+        {
             Ok(()) => Ok(json!(true)),
             Err(why) => {
                 eprintln!("refused: {why}");
@@ -203,9 +272,14 @@ impl<C: Chain> Rpc<C> {
         let id = request["id"].clone();
         let none = Vec::new();
         let params = request["params"].as_array().unwrap_or(&none);
-        match self.call(request["method"].as_str().unwrap_or(""), params).await {
+        match self
+            .call(request["method"].as_str().unwrap_or(""), params)
+            .await
+        {
             Ok(result) => json!({ "result": result, "error": null, "id": id }),
-            Err(Fault(code, message)) => json!({ "result": null, "error": { "code": code, "message": message }, "id": id }),
+            Err(Fault(code, message)) => {
+                json!({ "result": null, "error": { "code": code, "message": message }, "id": id })
+            }
         }
     }
 }

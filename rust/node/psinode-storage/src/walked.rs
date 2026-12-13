@@ -214,11 +214,20 @@ impl Walked {
         // No row before the new one, and none after it, as far as was known
         let whole = self.stretches.remove(at);
         if whole.from.as_slice() < key {
-            self.insert(Stretch { from: whole.from, to: key.to_vec(), ..Default::default() });
+            self.insert(Stretch {
+                from: whole.from,
+                to: key.to_vec(),
+                ..Default::default()
+            });
         }
         let next = key_after(key);
         if whole.to_end || next < whole.to {
-            self.insert(Stretch { from: next, to: whole.to, to_end: whole.to_end, ..Default::default() });
+            self.insert(Stretch {
+                from: next,
+                to: whole.to,
+                to_end: whole.to_end,
+                ..Default::default()
+            });
         }
     }
 
@@ -255,7 +264,10 @@ impl Walked {
     /// the tree) found `found` (`None`: nothing). No row from `asked` up to
     /// the row found; or, with nothing found, up to `upper` and no further.
     pub fn forward_found(&mut self, asked: &[u8], upper: &[u8], found: Option<&[u8]>) {
-        let mut made = Stretch { from: asked.to_vec(), ..Default::default() };
+        let mut made = Stretch {
+            from: asked.to_vec(),
+            ..Default::default()
+        };
         // The stretch the search was asked from inside of is the start of
         // this one
         let at = self.at_or_before(asked);
@@ -342,7 +354,8 @@ impl Walked {
             Some(asked) => {
                 let at = self.before(asked);
                 (at != 0
-                    && (self.stretches[at - 1].to_end || self.stretches[at - 1].to.as_slice() >= asked))
+                    && (self.stretches[at - 1].to_end
+                        || self.stretches[at - 1].to.as_slice() >= asked))
                     .then(|| at - 1)
             }
         };

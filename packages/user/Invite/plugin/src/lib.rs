@@ -40,11 +40,11 @@ use transact::hooks::*;
 
 use rand::{rngs::OsRng, Rng, TryRngCore};
 
+use psibase_plugin::Error;
 use psibase_plugin::{
     trust::{self, *},
     *,
 };
-use psibase_plugin::Error;
 
 struct InvitePlugin;
 
@@ -103,9 +103,7 @@ fn prepare_new_invite_impl(
         "0".to_string()
     };
 
-    let fingerprint = psibase::sha256(&host::crypto::to_der(&keypair.public_key)?)
-
-        .to_vec();
+    let fingerprint = psibase::sha256(&host::crypto::to_der(&keypair.public_key)?).to_vec();
 
     let min_cost_u64 = Decimal::from_str(&min_cost).unwrap().quantity.value;
     if sys.is_some() && min_cost_u64 > 0 {
@@ -290,8 +288,9 @@ impl Inviter for InvitePlugin {
 
 impl HookActionsSender for InvitePlugin {
     fn on_actions_sender(service: String, method: String) -> Result<Option<String>, Error> {
-        let create_account_method =
-            MethodNumber::from(<Invite::action_structs::createAccount as psio::interface::Method>::NAME);
+        let create_account_method = MethodNumber::from(
+            <Invite::action_structs::createAccount as psio::interface::Method>::NAME,
+        );
         if service == Invite::SERVICE.to_string()
             && MethodNumber::from(method.as_str()) == create_account_method
         {

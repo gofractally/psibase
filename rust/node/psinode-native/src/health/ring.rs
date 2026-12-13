@@ -101,23 +101,27 @@ fn carry_over(
     mut write: impl FnMut(u32, &[u8; RECORD_SIZE]) -> io::Result<()>,
 ) -> io::Result<u32> {
     let mut buffer = vec![0u8; RUN * RECORD_SIZE];
-    let mut each = |visit: &mut dyn FnMut(u64, &[u8; RECORD_SIZE]) -> io::Result<()>| -> io::Result<()> {
-        let mut slot = 0u32;
-        while slot < old_capacity {
-            let run = ((old_capacity - slot) as usize).min(RUN);
-            let bytes = &mut buffer[..run * RECORD_SIZE];
-            read(slot, bytes)?;
-            for (i, chunk) in bytes.chunks_exact(RECORD_SIZE).enumerate() {
-                let record: &[u8; RECORD_SIZE] = chunk.try_into().expect("a record");
-                let time = time_of(record);
-                if time != 0 && time % old_capacity as u64 == slot as u64 + i as u64 && is_valid(record) {
-                    visit(time, record)?;
+    let mut each =
+        |visit: &mut dyn FnMut(u64, &[u8; RECORD_SIZE]) -> io::Result<()>| -> io::Result<()> {
+            let mut slot = 0u32;
+            while slot < old_capacity {
+                let run = ((old_capacity - slot) as usize).min(RUN);
+                let bytes = &mut buffer[..run * RECORD_SIZE];
+                read(slot, bytes)?;
+                for (i, chunk) in bytes.chunks_exact(RECORD_SIZE).enumerate() {
+                    let record: &[u8; RECORD_SIZE] = chunk.try_into().expect("a record");
+                    let time = time_of(record);
+                    if time != 0
+                        && time % old_capacity as u64 == slot as u64 + i as u64
+                        && is_valid(record)
+                    {
+                        visit(time, record)?;
+                    }
                 }
+                slot += run as u32;
             }
-            slot += run as u32;
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     let mut newest = 0u64;
     each(&mut |time, _| {
         newest = newest.max(time);
@@ -242,9 +246,14 @@ impl Ring {
                 match found {
                     Ok(found) if found == capacity => return Ok((ring(file), Opened::Existing)),
                     Ok(found) => {
-                        let offset = |slot: u32| HEADER_SIZE as u64 + slot as u64 * RECORD_SIZE as u64;
+                        let offset =
+                            |slot: u32| HEADER_SIZE as u64 + slot as u64 * RECORD_SIZE as u64;
                         let created = u64::from_le_bytes(h[24..32].try_into().expect("8 bytes"));
-                        let new = OpenOptions::new().read(true).write(true).create_new(true).open(&temporary)?;
+                        let new = OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .create_new(true)
+                            .open(&temporary)?;
                         new.set_len(Self::file_size(capacity))?;
                         new.write_all_at(&header(capacity, created), 0)?;
                         // (only records are written: the rest of the new
@@ -272,7 +281,11 @@ impl Ring {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(path)?;
         file.set_len(Self::file_size(capacity))?;
         file.write_all_at(&header(capacity, now), 0)?;
         Ok((ring(file), opened))
@@ -315,12 +328,14 @@ impl Ring {
 
     /// Writes a record into the slot of its time. One `pwrite`, no `fsync`.
     pub fn write(&self, record: &[u8; RECORD_SIZE]) -> io::Result<()> {
-        self.file.write_all_at(record, self.offset(self.slot(time_of(record))))
+        self.file
+            .write_all_at(record, self.offset(self.slot(time_of(record))))
     }
     /// What lies in `slot`, whatever it is.
     pub fn read_slot(&self, slot: u32) -> io::Result<[u8; RECORD_SIZE]> {
         let mut b = [0u8; RECORD_SIZE];
-        self.file.read_exact_at(&mut b, self.offset(slot % self.capacity))?;
+        self.file
+            .read_exact_at(&mut b, self.offset(slot % self.capacity))?;
         Ok(b)
     }
     /// The record of `second`, if its slot holds it.
@@ -365,7 +380,8 @@ mod tests {
     use super::*;
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("psinode-health-ring-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psinode-health-ring-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -389,8 +405,14 @@ mod tests {
         let mut h = [0u8; HEADER_SIZE];
         ring.file.read_exact_at(&mut h, 0).unwrap();
         assert_eq!(&h[0..8], b"psihlth1");
-        assert_eq!(h[8..24], [1, 0, 0x80, 1, 0, 0x10, 0, 0, 0x80, 0x3a, 9, 0, 0xe8, 3, 0, 0]);
-        assert_eq!(u64::from_le_bytes(h[24..32].try_into().unwrap()), 1_800_000_000);
+        assert_eq!(
+            h[8..24],
+            [1, 0, 0x80, 1, 0, 0x10, 0, 0, 0x80, 0x3a, 9, 0, 0xe8, 3, 0, 0]
+        );
+        assert_eq!(
+            u64::from_le_bytes(h[24..32].try_into().unwrap()),
+            1_800_000_000
+        );
         assert_eq!(h[32], 1);
         assert!(h[33..].iter().all(|b| *b == 0));
         ring.write(&record(1_800_000_123, 7)).unwrap();
@@ -399,7 +421,10 @@ mod tests {
         let (ring, opened) = Ring::open(&path, CAPACITY, 1_800_000_500).unwrap();
         assert_eq!(opened, Opened::Existing);
         assert_eq!(ring.created().unwrap(), 1_800_000_000);
-        assert_eq!(Record::decode(&ring.read(1_800_000_123).unwrap().unwrap()).seq, 7);
+        assert_eq!(
+            Record::decode(&ring.read(1_800_000_123).unwrap().unwrap()).seq,
+            7
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -409,7 +434,10 @@ mod tests {
         let path = dir.join(FILE_NAME);
         let cases: Vec<(&str, Vec<u8>)> = vec![
             ("shorter than a header", b"something else".to_vec()),
-            ("not the magic", vec![7u8; Ring::file_size(TEST_CAPACITY) as usize]),
+            (
+                "not the magic",
+                vec![7u8; Ring::file_size(TEST_CAPACITY) as usize],
+            ),
             ("another version", {
                 let mut h = header(TEST_CAPACITY, 5).to_vec();
                 h[8] = 2;
@@ -432,8 +460,15 @@ mod tests {
             let (ring, opened) = Ring::open(&path, TEST_CAPACITY, now).unwrap();
             let aside = dir.join(format!("health.ring.bad-{now}"));
             assert_eq!(opened, Opened::Replaced(why, aside.clone()));
-            assert_eq!(std::fs::read(&aside).unwrap(), bytes, "the old file is kept as it was");
-            assert_eq!(std::fs::metadata(&path).unwrap().len(), Ring::file_size(TEST_CAPACITY));
+            assert_eq!(
+                std::fs::read(&aside).unwrap(),
+                bytes,
+                "the old file is kept as it was"
+            );
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().len(),
+                Ring::file_size(TEST_CAPACITY)
+            );
             assert_eq!(ring.created().unwrap(), now);
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -452,15 +487,22 @@ mod tests {
         for second in 1004..1020u64 {
             let at = HEADER_SIZE + (second % 16) as usize * RECORD_SIZE;
             assert_eq!(&file[at..at + 8], &second.to_le_bytes());
-            assert_eq!(Record::decode(&ring.read(second).unwrap().unwrap()).seq, second as u32);
+            assert_eq!(
+                Record::decode(&ring.read(second).unwrap().unwrap()).seq,
+                second as u32
+            );
         }
         for second in 1000..1004u64 {
-            assert!(ring.read(second).unwrap().is_none(), "its slot holds a later second");
+            assert!(
+                ring.read(second).unwrap().is_none(),
+                "its slot holds a later second"
+            );
         }
         assert!(ring.read(1020).unwrap().is_none(), "the slot holds 1004");
         // a run over the wrap, oldest first
         let mut seen = Vec::new();
-        ring.for_each(1004, 1020, |r| seen.push(time_of(r))).unwrap();
+        ring.for_each(1004, 1020, |r| seen.push(time_of(r)))
+            .unwrap();
         assert_eq!(seen, (1004..1020).collect::<Vec<_>>());
         // a record whose check is wrong is no record
         let mut bad = record(1010, 1);
@@ -468,7 +510,8 @@ mod tests {
         ring.write(&bad).unwrap();
         assert!(ring.read(1010).unwrap().is_none());
         let mut seen = Vec::new();
-        ring.for_each(1008, 1013, |r| seen.push(time_of(r))).unwrap();
+        ring.for_each(1008, 1013, |r| seen.push(time_of(r)))
+            .unwrap();
         assert_eq!(seen, [1008, 1009, 1011, 1012]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -498,20 +541,40 @@ mod tests {
 
         // shorter: the last 120 seconds up to the newest record
         let (ring, opened) = Ring::open(&path, 120, 1_800_000_500).unwrap();
-        assert_eq!(opened, Opened::Resized { from: 600, kept: 120 });
+        assert_eq!(
+            opened,
+            Opened::Resized {
+                from: 600,
+                kept: 120
+            }
+        );
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 4096 + 120 * 384);
         assert_eq!(ring.capacity(), 120);
-        assert_eq!(ring.created().unwrap(), 1_800_000_000, "the ring's, not the resize's");
+        assert_eq!(
+            ring.created().unwrap(),
+            1_800_000_000,
+            "the ring's, not the resize's"
+        );
         assert!(!Ring::resize_path(&path).exists());
-        let mut expected: Vec<(u32, u64, u32)> =
-            (1_800_000_281..=1_800_000_400u64).map(|t| ((t % 120) as u32, t, t as u32)).collect();
+        let mut expected: Vec<(u32, u64, u32)> = (1_800_000_281..=1_800_000_400u64)
+            .map(|t| ((t % 120) as u32, t, t as u32))
+            .collect();
         expected.sort();
         assert_eq!(held(&ring), expected);
-        assert!(ring.read(1_800_000_280).unwrap().is_none(), "older than the span");
-        assert_eq!(Record::decode(&ring.read(1_800_000_281).unwrap().unwrap()).seq, 1_800_000_281u64 as u32);
+        assert!(
+            ring.read(1_800_000_280).unwrap().is_none(),
+            "older than the span"
+        );
+        assert_eq!(
+            Record::decode(&ring.read(1_800_000_281).unwrap().unwrap()).seq,
+            1_800_000_281u64 as u32
+        );
         // the ring goes on
         ring.write(&record(1_800_000_401, 9)).unwrap();
-        assert!(ring.read(1_800_000_281).unwrap().is_none(), "its slot holds 401 now");
+        assert!(
+            ring.read(1_800_000_281).unwrap().is_none(),
+            "its slot holds 401 now"
+        );
         drop(ring);
         // opened again with the same span: as it is
         let (ring, opened) = Ring::open(&path, 120, 1_800_000_600).unwrap();
@@ -520,10 +583,17 @@ mod tests {
 
         // longer: everything is kept, each record in its new slot
         let (ring, opened) = Ring::open(&path, 3600, 1_800_000_700).unwrap();
-        assert_eq!(opened, Opened::Resized { from: 120, kept: 120 });
+        assert_eq!(
+            opened,
+            Opened::Resized {
+                from: 120,
+                kept: 120
+            }
+        );
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 4096 + 3600 * 384);
-        let mut expected: Vec<(u32, u64, u32)> =
-            (1_800_000_282..=1_800_000_400u64).map(|t| ((t % 3600) as u32, t, t as u32)).collect();
+        let mut expected: Vec<(u32, u64, u32)> = (1_800_000_282..=1_800_000_400u64)
+            .map(|t| ((t % 3600) as u32, t, t as u32))
+            .collect();
         expected.push(((1_800_000_401u64 % 3600) as u32, 1_800_000_401, 9));
         expected.sort();
         assert_eq!(held(&ring), expected);
@@ -543,7 +613,9 @@ mod tests {
         bad[200] ^= 4;
         ring.write(&bad).unwrap();
         // a right check in the wrong slot (second 6100 lies in slot 40)
-        ring.file.write_all_at(&record(6100, 2), ring.offset(5)).unwrap();
+        ring.file
+            .write_all_at(&record(6100, 2), ring.offset(5))
+            .unwrap();
         // a record of long before, never overwritten (slot 30)
         ring.write(&record(1230, 3)).unwrap();
         drop(ring);
@@ -595,7 +667,10 @@ mod tests {
             let (expected, kept) = resized(&old, capacity);
             let (_, opened) = Ring::open(&path, capacity, 12).unwrap();
             assert_eq!(opened, Opened::Resized { from: 2500, kept });
-            assert!(std::fs::read(&path).unwrap() == expected, "capacity {capacity}");
+            assert!(
+                std::fs::read(&path).unwrap() == expected,
+                "capacity {capacity}"
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -642,8 +717,10 @@ mod tests {
         std::fs::write(dir.join("health.ring.bad-5"), b"kept").unwrap();
         std::fs::write(dir.join("config"), b"kept").unwrap();
         assert!(Ring::remove(&path).unwrap());
-        let mut left: Vec<String> =
-            std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
         left.sort();
         assert_eq!(left, ["config", "health.ring.bad-5"]);
         std::fs::remove_dir_all(&dir).unwrap();

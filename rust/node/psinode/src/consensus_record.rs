@@ -291,10 +291,14 @@ impl<'a> Reader<'a> {
         Ok(self.take(1)?[0])
     }
     fn u32(&mut self) -> Result<u32, String> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4 bytes")))
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().expect("4 bytes"),
+        ))
     }
     fn u64(&mut self) -> Result<u64, String> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8 bytes")))
+        Ok(u64::from_le_bytes(
+            self.take(8)?.try_into().expect("8 bytes"),
+        ))
     }
     fn block(&mut self) -> Result<BlockOrder, String> {
         let term: TermNum = self.u32()?;
@@ -401,7 +405,10 @@ pub struct Image {
 /// state.)
 pub fn read(data: &[u8]) -> Result<Image, String> {
     if data.len() != FILE_SIZE {
-        return Err(invalid(&format!("the file has {} bytes, not {FILE_SIZE}", data.len())));
+        return Err(invalid(&format!(
+            "the file has {} bytes, not {FILE_SIZE}",
+            data.len()
+        )));
     }
     if &data[..MAGIC.len()] != MAGIC {
         return Err(invalid("not a consensus record file"));
@@ -411,9 +418,14 @@ pub fn read(data: &[u8]) -> Result<Image, String> {
     };
     let version = head.u32()?;
     if version != VERSION {
-        return Err(invalid(&format!("version {version}, this node reads version {VERSION}")));
+        return Err(invalid(&format!(
+            "version {version}, this node reads version {VERSION}"
+        )));
     }
-    if head.u32()? as usize != HEADER_SIZE || head.u32()? as usize != SLOT_SIZE || head.u32()? as usize != SLOT_COUNT {
+    if head.u32()? as usize != HEADER_SIZE
+        || head.u32()? as usize != SLOT_SIZE
+        || head.u32()? as usize != SLOT_COUNT
+    {
         return Err(invalid("unexpected layout"));
     }
     let mut result = Image::default();
@@ -423,7 +435,8 @@ pub fn read(data: &[u8]) -> Result<Image, String> {
         let slot = &data[HEADER_SIZE + i * SLOT_SIZE..][..SLOT_SIZE];
         let sequence = u64::from_le_bytes(slot[32..40].try_into().expect("8 bytes"));
         let size = u32::from_le_bytes(slot[40..44].try_into().expect("4 bytes")) as usize;
-        let valid = size <= MAX_PAYLOAD && psibase::sha256(&slot[32..SLOT_HEADER + size])[..] == slot[..32];
+        let valid =
+            size <= MAX_PAYLOAD && psibase::sha256(&slot[32..SLOT_HEADER + size])[..] == slot[..32];
         if !valid {
             // (a slot that was never written is all zero)
             if slot[..SLOT_HEADER].iter().any(|b| *b != 0) {
@@ -455,7 +468,14 @@ mod sys {
     use std::ffi::c_void;
     use std::os::raw::c_int;
     extern "C" {
-        pub fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+        pub fn mmap(
+            addr: *mut c_void,
+            len: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            offset: i64,
+        ) -> *mut c_void;
         pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
         pub fn msync(addr: *mut c_void, len: usize, flags: c_int) -> c_int;
         pub fn fsync(fd: c_int) -> c_int;
@@ -520,7 +540,11 @@ impl ConsensusRecordStore {
             lock: None,
             writes: 0,
         };
-        if locked && file.parent().is_none_or(|dir| dir.as_os_str().is_empty() || dir.is_dir()) {
+        if locked
+            && file
+                .parent()
+                .is_none_or(|dir| dir.as_os_str().is_empty() || dir.is_dir())
+        {
             store.lock()?;
         }
         if file.exists() {
@@ -617,7 +641,9 @@ impl ConsensusRecordStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(&name).map_err(|e| format!("cannot open {}: {e}", name.display()))?;
+        let file = options
+            .open(&name)
+            .map_err(|e| format!("cannot open {}: {e}", name.display()))?;
         // (flock, LOCK_EX | LOCK_NB: what the C++ node takes)
         match file.try_lock() {
             Ok(()) => {
@@ -625,7 +651,9 @@ impl ConsensusRecordStore {
                 Ok(())
             }
             Err(std::fs::TryLockError::WouldBlock) => Err(in_use(&self.file)),
-            Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", name.display())),
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(format!("cannot lock {}: {e}", name.display()))
+            }
         }
     }
 
@@ -638,7 +666,10 @@ impl ConsensusRecordStore {
     /// meanwhile: this one holds the lock.)
     pub fn set_aside(&mut self, chain: &Checksum256) -> Result<PathBuf, String> {
         let mut base = self.file.clone().into_os_string();
-        base.push(format!(".chain-{}", psio::hex::to_hex(&self.image.chain[..8]).to_uppercase()));
+        base.push(format!(
+            ".chain-{}",
+            psio::hex::to_hex(&self.image.chain[..8]).to_uppercase()
+        ));
         let mut aside = PathBuf::from(&base);
         let mut n = 1;
         while aside.symlink_metadata().is_ok() {
@@ -651,7 +682,8 @@ impl ConsensusRecordStore {
             self.lock()?;
         }
         self.unmap();
-        std::fs::rename(&self.file, &aside).map_err(|e| format!("cannot rename {}: {e}", self.file.display()))?;
+        std::fs::rename(&self.file, &aside)
+            .map_err(|e| format!("cannot rename {}: {e}", self.file.display()))?;
         if self.sync != RecordSync::None {
             self.sync_directory()?;
         }
@@ -663,7 +695,11 @@ impl ConsensusRecordStore {
     }
 
     /// The update: into the slot that does not hold the state.
-    fn update(&mut self, chain: &Checksum256, mut records: Vec<ConsensusRecord>) -> Result<(), String> {
+    fn update(
+        &mut self,
+        chain: &Checksum256,
+        mut records: Vec<ConsensusRecord>,
+    ) -> Result<(), String> {
         let mut payload = encode(chain, &records);
         if payload.len() > MAX_PAYLOAD {
             // The prepares constrain nothing
@@ -697,10 +733,15 @@ impl ConsensusRecordStore {
             // (the whole slot: it starts and ends on a page boundary)
             // SAFETY: a mapped range.
             if unsafe { sys::msync(slot.cast(), SLOT_SIZE, sys::MS_SYNC) } != 0 {
-                return Err(format!("cannot sync {}: {}", self.file.display(), std::io::Error::last_os_error()));
+                return Err(format!(
+                    "cannot sync {}: {}",
+                    self.file.display(),
+                    std::io::Error::last_os_error()
+                ));
             }
             let handle = self.handle.as_ref().expect("a mapped file is open");
-            Self::sync_file(self.sync, handle).map_err(|e| format!("cannot sync {}: {e}", self.file.display()))?;
+            Self::sync_file(self.sync, handle)
+                .map_err(|e| format!("cannot sync {}: {e}", self.file.display()))?;
         }
         self.image = Image {
             chain: *chain,
@@ -741,7 +782,9 @@ impl ConsensusRecordStore {
         let mut tmp = self.file.clone().into_os_string();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
-        let failed = |what: &str, path: &Path, e: std::io::Error| format!("cannot {what} {}: {e}", path.display());
+        let failed = |what: &str, path: &Path, e: std::io::Error| {
+            format!("cannot {what} {}: {e}", path.display())
+        };
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(true);
         {
@@ -762,7 +805,9 @@ impl ConsensusRecordStore {
             .map_err(|e| failed("write", &tmp, e))
             .and_then(|()| Self::sync_file(self.sync, &file).map_err(|e| failed("sync", &tmp, e)));
         drop(file);
-        let made = written.and_then(|()| std::fs::rename(&tmp, &self.file).map_err(|e| failed("replace", &self.file, e)));
+        let made = written.and_then(|()| {
+            std::fs::rename(&tmp, &self.file).map_err(|e| failed("replace", &self.file, e))
+        });
         if let Err(e) = made {
             // (what there is of it holds blocks that a full disk needs)
             let _ = std::fs::remove_file(&tmp);
@@ -781,9 +826,14 @@ impl ConsensusRecordStore {
             .write(true)
             .open(&self.file)
             .map_err(|e| format!("the file cannot be opened: {e}"))?;
-        let size = file.metadata().map_err(|e| format!("the file cannot be opened: {e}"))?.len();
+        let size = file
+            .metadata()
+            .map_err(|e| format!("the file cannot be opened: {e}"))?
+            .len();
         if size != FILE_SIZE as u64 {
-            return Err(invalid(&format!("the file has {size} bytes, not {FILE_SIZE}")));
+            return Err(invalid(&format!(
+                "the file has {size} bytes, not {FILE_SIZE}"
+            )));
         }
         // SAFETY: a new shared mapping of an open file of that size.
         let map = unsafe {
@@ -797,7 +847,10 @@ impl ConsensusRecordStore {
             )
         };
         if map as isize == -1 {
-            return Err(format!("the file cannot be mapped: {}", std::io::Error::last_os_error()));
+            return Err(format!(
+                "the file cannot be mapped: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         self.map = map.cast();
         self.handle = Some(file);
@@ -1170,8 +1223,10 @@ pub fn set_skip_wait(skip: bool) {
 /// (`consensus-record-wait-min`, `consensus-record-wait-max`: config file
 /// or command line, read when the node starts). The defaults are
 /// [`MISSING_RECORD_WAIT_MIN`] and [`MISSING_RECORD_WAIT_MAX`].
-static WAIT_MIN_SECONDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MISSING_RECORD_WAIT_MIN.as_secs());
-static WAIT_MAX_SECONDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MISSING_RECORD_WAIT_MAX.as_secs());
+static WAIT_MIN_SECONDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(MISSING_RECORD_WAIT_MIN.as_secs());
+static WAIT_MAX_SECONDS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(MISSING_RECORD_WAIT_MAX.as_secs());
 
 pub const WAIT_MIN_OPTION: &str = "consensus-record-wait-min";
 pub const WAIT_MAX_OPTION: &str = "consensus-record-wait-max";
@@ -1190,7 +1245,10 @@ pub fn set_wait_bounds(min_seconds: u64, max_seconds: u64) {
 /// signed earlier is decided, at every start, which is what the override
 /// is kept out of the config file to prevent.
 pub fn short_wait_warning(max_seconds: u64) -> Option<String> {
-    let (min, max) = (MISSING_RECORD_WAIT_MIN.as_secs(), MISSING_RECORD_WAIT_MAX.as_secs());
+    let (min, max) = (
+        MISSING_RECORD_WAIT_MIN.as_secs(),
+        MISSING_RECORD_WAIT_MAX.as_secs(),
+    );
     (max_seconds < min).then(|| {
         format!(
             "{WAIT_MAX_OPTION} is {max_seconds} s, below the default minimum of {min} s: a producer of this node that has lost its consensus record may then sign before what it signed earlier is decided. The default wait ({min} to {max} s) is there to prevent that"
@@ -1242,8 +1300,12 @@ impl Default for RecordState {
             wait: None,
             abstain_until: None,
             wait_over_pending: false,
-            wait_min: std::time::Duration::from_secs(WAIT_MIN_SECONDS.load(std::sync::atomic::Ordering::Relaxed)),
-            wait_max: std::time::Duration::from_secs(WAIT_MAX_SECONDS.load(std::sync::atomic::Ordering::Relaxed)),
+            wait_min: std::time::Duration::from_secs(
+                WAIT_MIN_SECONDS.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            wait_max: std::time::Duration::from_secs(
+                WAIT_MAX_SECONDS.load(std::sync::atomic::Ordering::Relaxed),
+            ),
             draw_wait,
             skip_wait: SKIP_WAIT.load(std::sync::atomic::Ordering::Relaxed),
             booting_chain: false,
@@ -1268,7 +1330,10 @@ impl RecordState {
     /// about the failures since the last one.
     fn error_due(&mut self) -> Option<String> {
         let now = (self.now)();
-        if self.error_at.is_some_and(|at| now.duration_since(at) < RECORD_ERROR_INTERVAL) {
+        if self
+            .error_at
+            .is_some_and(|at| now.duration_since(at) < RECORD_ERROR_INTERVAL)
+        {
             self.errors_held += 1;
             return None;
         }
@@ -1365,7 +1430,8 @@ impl Node {
     /// C++ `record_waiting`: whether this producer waits to start its
     /// record (the "consensus-record-wait" condition of the node's status).
     pub fn record_waiting(&self) -> bool {
-        self.cft.record.abstain_until.is_some() && self.state != crate::blocknet::ProducerState::Shutdown
+        self.cft.record.abstain_until.is_some()
+            && self.state != crate::blocknet::ProducerState::Shutdown
     }
 
     /// C++ `may_sign_now`: whether this producer may sign now, without
@@ -1382,7 +1448,10 @@ impl Node {
         }
         // (`recall_open`: a producer that has not been let through
         // `save_consensus_record` yet)
-        record.applied && record.abstain_until.is_none() && !record.failed && !(record.recall_open && self.is_producer(self.self_))
+        record.applied
+            && record.abstain_until.is_none()
+            && !record.failed
+            && !(record.recall_open && self.is_producer(self.self_))
     }
 
     /// C++ `bft::recall_holds`: whether the first signature of this
@@ -1396,7 +1465,9 @@ impl Node {
         }
         if self.cft.record.recall_asked.is_none() {
             self.cft.record.recall_asked = Some(now);
-            self.multicast(&psinode_net::Message::RequestView(psinode_net::RequestViewMessage {}));
+            self.multicast(&psinode_net::Message::RequestView(
+                psinode_net::RequestViewMessage {},
+            ));
         }
         self.recall_hold_until(now).is_some()
     }
@@ -1420,7 +1491,12 @@ impl Node {
         let end = (answered + record.recall_sync_time).min(bound);
         if now < end {
             let head = self.chain.get_head().blockNum;
-            if self.bft.recall_pending.keys().any(|id| psibase::get_block_num(id) > head) {
+            if self
+                .bft
+                .recall_pending
+                .keys()
+                .any(|id| psibase::get_block_num(id) > head)
+            {
                 return Some(end.min(now + std::time::Duration::from_millis(250)));
             }
         }
@@ -1454,7 +1530,12 @@ impl Node {
     /// held back: by the wait, or by the answers of its peers.
     pub fn record_held(&mut self) -> bool {
         let now = (self.cft.record.now)();
-        if self.cft.record.abstain_until.is_some_and(|until| now < until) {
+        if self
+            .cft
+            .record
+            .abstain_until
+            .is_some_and(|until| now < until)
+        {
             return true;
         }
         self.cft.record.recall_open && self.recall_holds(now)
@@ -1608,7 +1689,10 @@ impl Node {
     /// get is not known then; and a node without a chain has nothing to
     /// sign.)
     pub(crate) fn match_consensus_record(&mut self) -> bool {
-        if self.cft.record.applied || self.cft.record.store.is_none() || self.self_ == AccountNumber::default() {
+        if self.cft.record.applied
+            || self.cft.record.store.is_none()
+            || self.self_ == AccountNumber::default()
+        {
             return true;
         }
         let Ok(chain) = self.chain.chain_id() else {
@@ -1675,7 +1759,9 @@ impl Node {
                     );
                 }
                 let record = &mut self.cft.record;
-                let wait = *record.wait.get_or_insert_with(|| (record.draw_wait)(record.wait_min, record.wait_max));
+                let wait = *record
+                    .wait
+                    .get_or_insert_with(|| (record.draw_wait)(record.wait_min, record.wait_max));
                 let until = record.name_taken + wait;
                 let now = (record.now)();
                 // (what it signed before is not known: see `recall_open`)
@@ -1698,7 +1784,9 @@ impl Node {
                     record.wait_over_pending = true;
                     let left = until - now;
                     let end = crate::clock::system_now() + left;
-                    let end = end.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let end = end
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
                     let text = format!(
                         "No consensus record for {} on this chain: what it signed before, if anything, is not known. It signs nothing for another {} s, until about {} ({} s after it took the name), and then starts a record. If this producer has signed nothing that is still undecided and the node was started with this name, restart it with {SKIP_WAIT_OPTION} to end the wait. (The wait is drawn between {} and {} s: {WAIT_MIN_OPTION}, {WAIT_MAX_OPTION})",
                         self.self_,
@@ -1800,7 +1888,8 @@ impl Node {
             .is_some_and(|p| p.algorithm == psinode_native::fork_db::ConsensusAlgorithm::Bft);
         if bft
             && self.is_producer(self.self_)
-            && (self.state == crate::blocknet::ProducerState::Follower || self.state == crate::blocknet::ProducerState::Leader)
+            && (self.state == crate::blocknet::ProducerState::Follower
+                || self.state == crate::blocknet::ProducerState::Leader)
         {
             self.sync_current_term()?;
         }
@@ -1983,7 +2072,10 @@ mod tests {
     #[test]
     fn the_bounds_of_the_wait_are_the_configured_ones() {
         let state = RecordState::default();
-        assert_eq!((state.wait_min.as_secs(), state.wait_max.as_secs()), (300, 600));
+        assert_eq!(
+            (state.wait_min.as_secs(), state.wait_max.as_secs()),
+            (300, 600)
+        );
         set_wait_bounds(7, 9);
         let state = RecordState::default();
         assert_eq!((state.wait_min.as_secs(), state.wait_max.as_secs()), (7, 9));
@@ -1993,8 +2085,14 @@ mod tests {
         }
         set_wait_bounds(0, 0);
         let state = RecordState::default();
-        assert_eq!((state.draw_wait)(state.wait_min, state.wait_max), std::time::Duration::ZERO);
-        set_wait_bounds(MISSING_RECORD_WAIT_MIN.as_secs(), MISSING_RECORD_WAIT_MAX.as_secs());
+        assert_eq!(
+            (state.draw_wait)(state.wait_min, state.wait_max),
+            std::time::Duration::ZERO
+        );
+        set_wait_bounds(
+            MISSING_RECORD_WAIT_MIN.as_secs(),
+            MISSING_RECORD_WAIT_MAX.as_secs(),
+        );
 
         assert_eq!(short_wait_warning(600), None);
         assert_eq!(short_wait_warning(300), None);
@@ -2007,8 +2105,12 @@ mod tests {
 
     #[test]
     fn the_wait_is_drawn_between_its_bounds() {
-        let draws: Vec<_> = (0..50).map(|_| draw_wait(MISSING_RECORD_WAIT_MIN, MISSING_RECORD_WAIT_MAX)).collect();
-        assert!(draws.iter().all(|d| (MISSING_RECORD_WAIT_MIN..=MISSING_RECORD_WAIT_MAX).contains(d)));
+        let draws: Vec<_> = (0..50)
+            .map(|_| draw_wait(MISSING_RECORD_WAIT_MIN, MISSING_RECORD_WAIT_MAX))
+            .collect();
+        assert!(draws
+            .iter()
+            .all(|d| (MISSING_RECORD_WAIT_MIN..=MISSING_RECORD_WAIT_MAX).contains(d)));
         assert!(draws.iter().any(|d| *d != draws[0]));
         assert_eq!(MISSING_RECORD_WAIT_MIN.as_secs(), 300);
         assert_eq!(MISSING_RECORD_WAIT_MAX.as_secs(), 600);
@@ -2052,14 +2154,14 @@ mod tests {
         assert_eq!(decode(&payload).unwrap(), (chain, records.clone()));
         let expected = concat!(
             "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE", // chain id
-            "02000000", // two records
+            "02000000",                                                         // two records
             "00B82A1B83AEDF04", // alice: term 7, voted for bob, nothing else
             "07000000",
             "0029A41B0B345E05",
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000", // bestConfirm
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000", // bestPrepared
-            "00000000", // no prepares
-            "00", // no nextPrepares
+            "00000000",         // no prepares
+            "00",               // no nextPrepares
             "0029A41B0B345E05", // bob: term 0x01020304, no vote
             "04030201",
             "0000000000000000",
@@ -2082,7 +2184,7 @@ mod tests {
             concat!(
                 "01C12320B5424A4CB62D11F7641FCF8E19133EFC3CE103800CB32C1427F22BA1", // sha256 of the rest
                 "0504030201000000", // sequence number
-                "22010000", // size of the payload
+                "22010000",         // size of the payload
             )
         );
         assert_eq!(&slot[44..44 + payload.len()], &payload[..]);
@@ -2148,8 +2250,17 @@ mod tests {
         };
         let mut image = header();
         image.resize(FILE_SIZE, 0);
-        let write = |image: &mut Vec<u8>, slot: usize, sequence: u64, payload: &[u8], limit: usize| unsafe {
-            write_slot(image.as_mut_ptr().add(HEADER_SIZE + slot * SLOT_SIZE), sequence, payload, limit)
+        let write = |image: &mut Vec<u8>,
+                     slot: usize,
+                     sequence: u64,
+                     payload: &[u8],
+                     limit: usize| unsafe {
+            write_slot(
+                image.as_mut_ptr().add(HEADER_SIZE + slot * SLOT_SIZE),
+                sequence,
+                payload,
+                limit,
+            )
         };
         // The state before: two updates, so that both slots hold something
         // (the slot that the next update writes holds an older record, of
@@ -2173,7 +2284,10 @@ mod tests {
                         "stopped after {stop} of {total} bytes: not the state before"
                     );
                 } else {
-                    assert_eq!((state.records, state.sequence, state.slot), (after.clone(), 3, Some(0)));
+                    assert_eq!(
+                        (state.records, state.sequence, state.slot),
+                        (after.clone(), 3, Some(0))
+                    );
                 }
             }
         }
@@ -2185,14 +2299,21 @@ mod tests {
             let mut copy = image.clone();
             write(&mut copy, 0, 3, &payload, stop);
             let state = read(&copy).unwrap();
-            assert!(state.records == before && state.sequence == 2, "stopped after {stop} bytes");
+            assert!(
+                state.records == before && state.sequence == 2,
+                "stopped after {stop} bytes"
+            );
         }
         // and the very first update of a file: nothing, or the record
         image[HEADER_SIZE + SLOT_SIZE..].fill(0);
         for stop in 0..total {
             let mut copy = image.clone();
             write(&mut copy, 0, 1, &payload, stop);
-            assert_eq!(read(&copy).unwrap(), Image::default(), "stopped after {stop} bytes");
+            assert_eq!(
+                read(&copy).unwrap(),
+                Image::default(),
+                "stopped after {stop} bytes"
+            );
         }
     }
 
@@ -2261,10 +2382,17 @@ mod tests {
                 use std::os::unix::fs::MetadataExt;
                 let meta = std::fs::metadata(&file).unwrap();
                 assert_eq!(meta.len(), FILE_SIZE as u64);
-                assert!(meta.blocks() * 512 >= FILE_SIZE as u64, "{} blocks", meta.blocks());
+                assert!(
+                    meta.blocks() * 512 >= FILE_SIZE as u64,
+                    "{} blocks",
+                    meta.blocks()
+                );
             }
             assert_eq!(store.writes(), 0);
-            assert!(ConsensusRecordStore::peek(&file).unwrap().records().is_empty());
+            assert!(ConsensusRecordStore::peek(&file)
+                .unwrap()
+                .records()
+                .is_empty());
             store.store(&alice).unwrap();
             store.store(&bob).unwrap();
             alice.term = 5;
@@ -2277,13 +2405,23 @@ mod tests {
             // the page cache holds is what a process that starts next reads
             alice.term = 6;
             store.store(&alice).unwrap();
-            assert_eq!(ConsensusRecordStore::peek(&file).unwrap().find(alice.producer).unwrap().term, 6);
+            assert_eq!(
+                ConsensusRecordStore::peek(&file)
+                    .unwrap()
+                    .find(alice.producer)
+                    .unwrap()
+                    .term,
+                6
+            );
             // One process has the file. A second store on it does not
             // open, and says why (the node then does not start as a
             // producer)
             let refused = ConsensusRecordStore::open(&file).unwrap_err();
             assert_eq!(refused, in_use(&file));
-            assert!(refused.contains("is in use by another process"), "{refused}");
+            assert!(
+                refused.contains("is in use by another process"),
+                "{refused}"
+            );
         }
         // (the lock goes with the store, as with the process)
         assert!(ConsensusRecordStore::open(&file).is_ok());
@@ -2300,7 +2438,10 @@ mod tests {
             std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(!sub.join(FILE_NAME).exists());
             store.store(&alice).unwrap();
-            assert!(ConsensusRecordStore::peek(&sub.join(FILE_NAME)).unwrap().find(alice.producer).is_some());
+            assert!(ConsensusRecordStore::peek(&sub.join(FILE_NAME))
+                .unwrap()
+                .find(alice.producer)
+                .is_some());
         }
         {
             let store = ConsensusRecordStore::open(&file).unwrap();
@@ -2326,7 +2467,10 @@ mod tests {
             assert_eq!(again.find(alice.producer), None);
             // A file of another chain is renamed, not removed
             let aside = store.set_aside(&other).unwrap();
-            assert_eq!(aside, dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A"));
+            assert_eq!(
+                aside,
+                dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A")
+            );
             assert!(!file.exists());
             let old = peek(&aside);
             assert_eq!(*old.chain_id(), chain);
@@ -2337,16 +2481,28 @@ mod tests {
             // and never over a file that was set aside before: the
             // directory goes back and forth between two chains
             let aside2 = store.set_aside(&chain).unwrap();
-            assert_eq!(aside2, dir.path().join("consensus-record.chain-7777777777777777"));
+            assert_eq!(
+                aside2,
+                dir.path().join("consensus-record.chain-7777777777777777")
+            );
             store.store(&alice).unwrap();
             let aside3 = store.set_aside(&other).unwrap();
-            assert_eq!(aside3, dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A.1"));
+            assert_eq!(
+                aside3,
+                dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A.1")
+            );
             store.store(&alice).unwrap();
             let aside4 = store.set_aside(&chain).unwrap();
-            assert_eq!(aside4, dir.path().join("consensus-record.chain-7777777777777777.1"));
+            assert_eq!(
+                aside4,
+                dir.path().join("consensus-record.chain-7777777777777777.1")
+            );
             store.store(&alice).unwrap();
             let aside5 = store.set_aside(&other).unwrap();
-            assert_eq!(aside5, dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A.2"));
+            assert_eq!(
+                aside5,
+                dir.path().join("consensus-record.chain-5A5A5A5A5A5A5A5A.2")
+            );
             // each is what it was when it was set aside
             assert_eq!(peek(&aside).find(bob.producer), Some(&bob));
             assert_eq!(peek(&aside).find(alice.producer), None);
@@ -2387,7 +2543,10 @@ mod tests {
             std::fs::write(&file, content).unwrap();
             let message = ConsensusRecordStore::open(&file).unwrap_err();
             assert!(
-                message.starts_with(&format!("The consensus record {} cannot be read (", file.display())),
+                message.starts_with(&format!(
+                    "The consensus record {} cannot be read (",
+                    file.display()
+                )),
                 "{message}"
             );
             assert!(
@@ -2418,7 +2577,12 @@ mod tests {
             store.set_sync(sync);
             store.store(&alice).unwrap();
             store.store(&bob).unwrap();
-            assert_eq!(ConsensusRecordStore::peek(&file).unwrap().find(bob.producer), Some(&bob));
+            assert_eq!(
+                ConsensusRecordStore::peek(&file)
+                    .unwrap()
+                    .find(bob.producer),
+                Some(&bob)
+            );
         }
         // Records that do not fit a slot: the prepares are left out; what
         // constrains the producer is kept
@@ -2443,7 +2607,8 @@ mod tests {
         }
         std::fs::remove_file(&file).unwrap();
         // A record that cannot be written is reported
-        let mut nowhere = ConsensusRecordStore::open(&dir.path().join("missing").join(FILE_NAME)).unwrap();
+        let mut nowhere =
+            ConsensusRecordStore::open(&dir.path().join("missing").join(FILE_NAME)).unwrap();
         assert!(nowhere.store(&alice).is_err());
         assert_eq!(nowhere.find(alice.producer), None);
     }

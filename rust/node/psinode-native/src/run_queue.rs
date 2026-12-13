@@ -60,7 +60,6 @@
 //!
 //! [`DatabaseCallbacks::run_queue`]: crate::db::DatabaseCallbacks
 
-use crate::usage::UsageField;
 use crate::action_context::empty_action_trace;
 use crate::block_context::BlockContext;
 use crate::db::{Database, WriterPtr};
@@ -68,6 +67,7 @@ use crate::db_mode::DbMode;
 use crate::error::{Error, Result};
 use crate::system_context::SystemContext;
 use crate::transaction_context::{monotonic_nanos, TransactionContext};
+use crate::usage::UsageField;
 use psibase as nt;
 use psibase::{
     AccountNumber, Action, Checksum256, RunMode, RunRow, SignedTransaction, TimerRow,
@@ -103,11 +103,15 @@ pub struct ActionResult {
 pub enum Taken {
     /// Nothing to run. Look again when the queue is notified, or at the
     /// timer's expiration if there is one.
-    Idle { timer_at_micros: Option<i64> },
+    Idle {
+        timer_at_micros: Option<i64>,
+    },
     /// The next row is one for a worker and the caller said none is free
     /// (C++: every thread of the pool is busy). It was not taken. Look
     /// again when a worker is free.
-    Held { timer_at_micros: Option<i64> },
+    Held {
+        timer_at_micros: Option<i64>,
+    },
     Timer(TimerRow),
     /// The row is marked running until [`RunQueue::finish`] or
     /// [`RunQueue::run_taken`] has run its continuation.
@@ -213,7 +217,11 @@ impl RunQueue {
     }
 
     /// C++ `Impl::popTimer`.
-    fn pop_timer(&self, db: &Database, next_expiration: &mut Option<i64>) -> Result<Option<TimerRow>> {
+    fn pop_timer(
+        &self,
+        db: &Database,
+        next_expiration: &mut Option<i64>,
+    ) -> Result<Option<TimerRow>> {
         if self.timer_running.get() {
             return Ok(None);
         }
@@ -288,7 +296,12 @@ impl RunQueue {
 
     /// Runs what [`RunQueue::take`] took, whole, on this thread (C++
     /// `WasmThreadPool::Impl::run`, the body of its loop).
-    pub fn run_taken(&self, system: &Rc<SystemContext>, writer: &WriterPtr, taken: Taken) -> Result<Polled> {
+    pub fn run_taken(
+        &self,
+        system: &Rc<SystemContext>,
+        writer: &WriterPtr,
+        taken: Taken,
+    ) -> Result<Polled> {
         match taken {
             Taken::Idle { timer_at_micros } | Taken::Held { timer_at_micros } => {
                 Ok(Polled::Idle { timer_at_micros })
@@ -302,7 +315,10 @@ impl RunQueue {
                 self.timer_running.set(true);
                 let trace = call_timer(&bc, &row);
                 self.timer_running.set(false);
-                self.report(format!("timer callback {}::{}", row.service, row.method), trace);
+                self.report(
+                    format!("timer callback {}::{}", row.service, row.method),
+                    trace,
+                );
                 Ok(Polled::Ran)
             }
         }
@@ -331,7 +347,9 @@ impl RunQueue {
                 None => run_action(&bc, row, self.proof_timeout, usage.as_ref()),
             };
             self.report(action_report(row, &done), done.trace.clone());
-            deliver(&bc, row, done, usage.as_ref(), &|what, trace| self.report(what, trace));
+            deliver(&bc, row, done, usage.as_ref(), &|what, trace| {
+                self.report(what, trace)
+            });
             Ok(())
         })();
         self.running.borrow_mut().retain(|id| *id != row.id);
@@ -350,7 +368,11 @@ impl RunQueue {
 /// inherits it. `begins`: the run begins here, so the meter's quota is
 /// enforced (once per run: [`origin`] has done it for a row that was given
 /// to a worker).
-pub fn run_usage(bc: &Rc<BlockContext>, row: &RunRow, begins: bool) -> Option<crate::usage_meter::UsageHandle> {
+pub fn run_usage(
+    bc: &Rc<BlockContext>,
+    row: &RunRow,
+    begins: bool,
+) -> Option<crate::usage_meter::UsageHandle> {
     let usage = bc.system_context.usage_meter().and_then(|meter| {
         let usage = meter.run_origin(row.id);
         if begins {
@@ -390,7 +412,11 @@ fn action_report(row: &RunRow, done: &ActionResult) -> String {
         "async {}::{}{}",
         row.action.service,
         row.action.method,
-        if done.trace.error.is_some() { " failed" } else { " succeeded" }
+        if done.trace.error.is_some() {
+            " failed"
+        } else {
+            " succeeded"
+        }
     )
 }
 
@@ -432,7 +458,11 @@ pub fn run_action(
     };
     let Some(writer) = bc.writer.clone() else {
         return ActionResult {
-            trace: TransactionTrace { action_traces: vec![empty_action_trace()], error: None, cause: None },
+            trace: TransactionTrace {
+                action_traces: vec![empty_action_trace()],
+                error: None,
+                cause: None,
+            },
             token: Err(Error::msg("block context has no writer")),
         };
     };
@@ -477,7 +507,8 @@ pub fn run_action(
                 bc.db.checkout_empty_subjective()?;
                 // What it changes is never written and is held in memory:
                 // bounded, the same on whichever thread this is.
-                bc.db.set_change_limit(Some(crate::db::SPECULATIVE_CHANGE_LIMIT));
+                bc.db
+                    .set_change_limit(Some(crate::db::SPECULATIVE_CHANGE_LIMIT));
                 // The index requests it makes are run too, here, after
                 // it, where this thread can (`IndexThreads::trial`): what
                 // they take is what a producer allows for them.
@@ -508,13 +539,16 @@ pub fn run_action(
             // and compiling services taken out. For a pushed transaction
             // that part is charged too, as its own counter (C++
             // `reportSpeculativeCompile`, gofractally/psibase#2256).
-            let mut time = tc.get_billable_time();
-            if budget.is_some() {
-                // (No watchdog was paused for it.)
-                time = time.saturating_sub(tc.unbilled_time());
-            }
+            let time = tc.get_billable_time();
             if row.mode == RunMode::SPECULATIVE {
-                usage.add(if result.is_err() { UsageField::TrialFailed } else { UsageField::TrialOk }, 1);
+                usage.add(
+                    if result.is_err() {
+                        UsageField::TrialFailed
+                    } else {
+                        UsageField::TrialOk
+                    },
+                    1,
+                );
                 usage.add_time(UsageField::TrialNs, time);
                 usage.add_time(UsageField::CompileNs, tc.unbilled_time());
             } else if row.mode == RunMode::VERIFY {
@@ -540,7 +574,11 @@ pub fn run_continuation(
     usage: Option<&crate::usage_meter::UsageHandle>,
 ) -> TransactionTrace {
     let Some(writer) = bc.writer.clone() else {
-        return TransactionTrace { action_traces: vec![empty_action_trace()], error: None, cause: None };
+        return TransactionTrace {
+            action_traces: vec![empty_action_trace()],
+            error: None,
+            cause: None,
+        };
     };
     let ActionResult { trace, token } = done;
     let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), DbMode::rpc());
@@ -630,7 +668,11 @@ pub fn deliver(
                 "async continuation {}::{}{}",
                 row.continuation.service,
                 row.continuation.method,
-                if failed.is_some() { " failed" } else { " succeeded" }
+                if failed.is_some() {
+                    " failed"
+                } else {
+                    " succeeded"
+                }
             ),
             continuation,
         );
@@ -648,8 +690,15 @@ pub fn deliver(
     let Some(failed) = attempt(done) else {
         return true;
     };
-    let cut = outcome.cut(&format!("was refused by the continuation of its run ({failed})"));
-    if attempt(ActionResult { trace: cut, token: Ok(token) }).is_none() {
+    let cut = outcome.cut(&format!(
+        "was refused by the continuation of its run ({failed})"
+    ));
+    if attempt(ActionResult {
+        trace: cut,
+        token: Ok(token),
+    })
+    .is_none()
+    {
         return true;
     }
     // "... failed with the outcome alone: the run is removed"
@@ -662,7 +711,11 @@ pub fn deliver(
         if let Err(e) = removed {
             report(
                 format!("run {} could not be removed: {e}", row.id),
-                TransactionTrace { action_traces: vec![empty_action_trace()], error: Some(e.to_string().into()), cause: Some(12) },
+                TransactionTrace {
+                    action_traces: vec![empty_action_trace()],
+                    error: Some(e.to_string().into()),
+                    cause: Some(12),
+                },
             );
         }
     }

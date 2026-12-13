@@ -14,11 +14,15 @@
 //! open is `tests/data/standard-open-vectors.txt`.
 
 mod common;
-use common::index_services::{account, assemble, escaped, sha256_check, sha256_pattern, IMPORTS, SHA256_IMPORT};
+use common::index_services::{
+    account, assemble, escaped, sha256_check, sha256_pattern, IMPORTS, SHA256_IMPORT,
+};
 use common::Scratch;
 use psibase::{AccountNumber, Action, BlockTime, Checksum256, CodeByHashRow, CodeRow, DbId};
 use psinode_native::db::{ConstRevisionPtr, Database, SharedDatabase, WriterPtr};
-use psinode_native::index_threads::{pack_record, unpack_record, FailedBits, IndexRequest, IndexThreads, Spawn};
+use psinode_native::index_threads::{
+    pack_record, unpack_record, FailedBits, IndexRequest, IndexThreads, Spawn,
+};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -32,12 +36,17 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Holds the file to `text`, or writes it when asked.
 fn hold(file: &str, text: &str) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(file);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
     if std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some() {
         std::fs::write(&path, text).unwrap();
     }
     let recorded = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
-    assert!(recorded == text, "{file} is not what the node does (PSINODE_WRITE_INDEX_VECTORS=1 writes it again)");
+    assert!(
+        recorded == text,
+        "{file} is not what the node does (PSINODE_WRITE_INDEX_VECTORS=1 writes it again)"
+    );
 }
 
 // ── Bytes ───────────────────────────────────────────────────────────────────
@@ -50,7 +59,9 @@ fn set_of(spec: &str) -> Vec<u32> {
         return set;
     }
     for part in spec.split(',') {
-        let (range, step) = part.split_once('/').map_or((part, 1), |(range, step)| (range, step.parse().unwrap()));
+        let (range, step) = part
+            .split_once('/')
+            .map_or((part, 1), |(range, step)| (range, step.parse().unwrap()));
         let (first, last) = range.split_once('-').map_or((range, range), |pair| pair);
         set.extend((first.parse::<u32>().unwrap()..=last.parse().unwrap()).step_by(step));
     }
@@ -145,10 +156,15 @@ fn index_bytes_vectors() {
         if let Some(record) = &record {
             let (got, words) = unpack_record(record).unwrap();
             assert_eq!(got, count);
-            let marked: Vec<u32> = (0..count).filter(|n| words[*n as usize / 64] >> (n % 64) & 1 != 0).collect();
+            let marked: Vec<u32> = (0..count)
+                .filter(|n| words[*n as usize / 64] >> (n % 64) & 1 != 0)
+                .collect();
             assert_eq!(marked, set);
         }
-        lines.push(format!("record\t{count}\t{failed}\t{}", record.map_or("none".to_string(), |record| hex(&record))));
+        lines.push(format!(
+            "record\t{count}\t{failed}\t{}",
+            record.map_or("none".to_string(), |record| hex(&record))
+        ));
     }
     for refused in [
         // No bytes; no count; a count of zero; a first byte that is not 0 or 1
@@ -185,17 +201,36 @@ fn index_bytes_vectors() {
 
     // The table of failed events
     let (service, emitter) = (account("idxvec"), account("emitter"));
-    for (block, event) in [(0u32, 0u32), (3, 2), (0x0102_0304, 0x0a0b_0c0d), (u32::MAX, 65_534)] {
+    for (block, event) in [
+        (0u32, 0u32),
+        (3, 2),
+        (0x0102_0304, 0x0a0b_0c0d),
+        (u32::MAX, 65_534),
+    ] {
         lines.push(format!(
             "failed-key\t{block}\t{event}\t{}",
-            hex(&psio::to_key(&psibase::failed_index_event_key(block, event)))
+            hex(&psio::to_key(&psibase::failed_index_event_key(
+                block, event
+            )))
         ));
     }
     for (block, event, key, value, gas) in [
-        (3u32, 2u32, &b"k1"[..], Some(&b"hello"[..]), 1_000_000_000u64),
+        (
+            3u32,
+            2u32,
+            &b"k1"[..],
+            Some(&b"hello"[..]),
+            1_000_000_000u64,
+        ),
         (3, 2, b"k1", None, 1_000_000_000),
         (3, 2, b"k1", Some(b""), 0),
-        (0x0102_0304, 65_534, &[0xab; 64], Some(&[0xcd; 300]), u64::MAX),
+        (
+            0x0102_0304,
+            65_534,
+            &[0xab; 64],
+            Some(&[0xcd; 300]),
+            u64::MAX,
+        ),
         (7, 0, b"", None, 1),
     ] {
         let row = psibase::FailedIndexEventRow {
@@ -209,7 +244,10 @@ fn index_bytes_vectors() {
             gas,
         };
         let packed = psio::to_pssz(&row);
-        assert_eq!(psio::from_pssz::<psibase::FailedIndexEventRow>(&packed).unwrap(), row);
+        assert_eq!(
+            psio::from_pssz::<psibase::FailedIndexEventRow>(&packed).unwrap(),
+            row
+        );
         lines.push(format!(
             "failed-row\t{block}\t{TIME}\t{event}\t{}\t{}\t{}\t{}\t{gas}\t{}",
             service.value,
@@ -221,7 +259,10 @@ fn index_bytes_vectors() {
     }
 
     // The settings row
-    lines.push(format!("index-config-key\t{}", hex(&psio::to_key(&psibase::index_config_key()))));
+    lines.push(format!(
+        "index-config-key\t{}",
+        hex(&psio::to_key(&psibase::index_config_key()))
+    ));
     for (per_transaction, per_block, root) in [
         (7u32, 1000u32, 0u64),
         (7, 1000, account("merkle").value),
@@ -235,7 +276,10 @@ fn index_bytes_vectors() {
         };
         let packed = psio::to_pssz(&row);
         assert_eq!(packed.len(), 16);
-        lines.push(format!("index-config\t{per_transaction}\t{per_block}\t{root}\t{}", hex(&packed)));
+        lines.push(format!(
+            "index-config\t{per_transaction}\t{per_block}\t{root}\t{}",
+            hex(&packed)
+        ));
     }
 
     // The signed state checksum, and the root of an events database
@@ -254,7 +298,12 @@ fn index_bytes_vectors() {
                 gas: 1_000_000_000,
             }),
         )];
-        for (key, value) in [(&b""[..], &b"empty key"[..]), (b"e\x00", b"first"), (b"e\x01", b""), (b"n", b"\x02\x00\x00\x00")] {
+        for (key, value) in [
+            (&b""[..], &b"empty key"[..]),
+            (b"e\x00", b"first"),
+            (b"e\x01", b""),
+            (b"n", b"\x02\x00\x00\x00"),
+        ] {
             rows.push(([&own[..], key].concat(), value.to_vec()));
         }
         rows.sort();
@@ -270,10 +319,17 @@ fn index_bytes_vectors() {
     let empty = root_of(&[]);
     assert_eq!(empty, [0u8; 32]);
     for rows in [&rows[..0], &rows[..1], &rows[1..2], &rows[..]] {
-        let text: Vec<String> = rows.iter().map(|(key, value)| format!("{}={}", hex(key), hex(value))).collect();
+        let text: Vec<String> = rows
+            .iter()
+            .map(|(key, value)| format!("{}={}", hex(key), hex(value)))
+            .collect();
         lines.push(format!(
             "events-root\t{}\t{}",
-            if text.is_empty() { "-".to_string() } else { text.join(",") },
+            if text.is_empty() {
+                "-".to_string()
+            } else {
+                text.join(",")
+            },
             hex(&root_of(rows))
         ));
     }
@@ -281,17 +337,22 @@ fn index_bytes_vectors() {
     let some = root_of(&rows);
     // The same checksums for `doc/consensus/vectors/state-checksum.json`
     let mut checksum_cases: Vec<String> = Vec::new();
-    let full = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    let full =
+        |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
     for (roots, counts) in [
         ([empty; 3], [0u64; 3]),
         ([empty, empty, some], [0, 0, 5]),
         ([some, empty, empty], [5, 0, 0]),
         ([root_of(&rows[..1]), root_of(&rows[1..2]), some], [1, 1, 5]),
     ] {
-        let head_delta = psibase::StateDeltaRef { id: [0x33; 32], size: 0x0102_0304 };
+        let head_delta = psibase::StateDeltaRef {
+            id: [0x33; 32],
+            size: 0x0102_0304,
+        };
         for head_delta in [None, Some(head_delta)] {
             let checksum =
-                psibase::StateChecksum::with_events(service_root, native_root, roots, counts).with_head_delta(head_delta);
+                psibase::StateChecksum::with_events(service_root, native_root, roots, counts)
+                    .with_head_delta(head_delta);
             assert!(checksum.is_canonical());
             let packed = psio::to_pssz(&checksum);
             // The fixed part: its size, the two roots, then a place of
@@ -306,7 +367,10 @@ fn index_bytes_vectors() {
                     (false, true) => 203,
                 }
             );
-            assert_eq!(psio::from_pssz::<psibase::StateChecksum>(&packed).unwrap(), checksum);
+            assert_eq!(
+                psio::from_pssz::<psibase::StateChecksum>(&packed).unwrap(),
+                checksum
+            );
             {
                 // (the node's own: what its producers sign)
                 let signed = psibase::snapshot::StateSignatureInfo::new(&checksum).data;
@@ -322,7 +386,11 @@ fn index_bytes_vectors() {
                     )
                 };
                 let delta = match &head_delta {
-                    Some(named) => format!("{{\"id\": \"{}\", \"size\": {}}}", full(&named.id), named.size),
+                    Some(named) => format!(
+                        "{{\"id\": \"{}\", \"size\": {}}}",
+                        full(&named.id),
+                        named.size
+                    ),
                     None => "null".to_string(),
                 };
                 checksum_cases.push(format!(
@@ -358,12 +426,19 @@ fn index_bytes_vectors() {
         }
     }
     let twice = psibase::StateChecksum {
-        eventsRoots: Some(psibase::EventsRoots { events1: empty, events2: empty, events3: empty }),
+        eventsRoots: Some(psibase::EventsRoots {
+            events1: empty,
+            events2: empty,
+            events3: empty,
+        }),
         headDelta: None,
         ..psibase::StateChecksum::without_events(service_root, native_root)
     };
     assert!(!twice.is_canonical());
-    lines.push(format!("state-checksum-refused\t{}", hex(&psio::to_pssz(&twice))));
+    lines.push(format!(
+        "state-checksum-refused\t{}",
+        hex(&psio::to_pssz(&twice))
+    ));
     {
         let refused = psio::to_pssz(&twice);
         let text = format!(
@@ -371,16 +446,22 @@ fn index_bytes_vectors() {
             checksum_cases.join(",\n"),
             full(&refused)
         );
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/state-checksum.json");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../doc/consensus/vectors/state-checksum.json");
         if std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some() {
             std::fs::write(&path, &text).unwrap();
         }
-        let recorded = std::fs::read_to_string(&path).expect("doc/consensus/vectors/state-checksum.json");
+        let recorded =
+            std::fs::read_to_string(&path).expect("doc/consensus/vectors/state-checksum.json");
         assert!(recorded == text, "doc/consensus/vectors/state-checksum.json is not what the node does (PSINODE_WRITE_INDEX_VECTORS=1 writes it again)");
         // Read back as a second implementation would: the bytes are the
         // checksum the members say, and the refused bytes are refused.
         let file: serde_json::Value = serde_json::from_str(&recorded).unwrap();
-        let unhex = |text: &str| -> Vec<u8> { (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect() };
+        let unhex = |text: &str| -> Vec<u8> {
+            (0..text.len() / 2)
+                .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+                .collect()
+        };
         let cases = file["vectors"].as_array().unwrap();
         assert_eq!(cases.len(), 8);
         let mut forms = std::collections::BTreeSet::new();
@@ -388,13 +469,31 @@ fn index_bytes_vectors() {
             let packed = unhex(case["packed"].as_str().unwrap());
             let checksum: psibase::StateChecksum = psio::from_pssz(&packed).unwrap();
             assert!(checksum.is_canonical());
-            assert_eq!(full(&checksum.serviceRoot), case["serviceRoot"].as_str().unwrap());
-            assert_eq!(full(&checksum.nativeRoot), case["nativeRoot"].as_str().unwrap());
-            assert_eq!(checksum.eventsRoots.is_some(), !case["eventsRoots"].is_null());
+            assert_eq!(
+                full(&checksum.serviceRoot),
+                case["serviceRoot"].as_str().unwrap()
+            );
+            assert_eq!(
+                full(&checksum.nativeRoot),
+                case["nativeRoot"].as_str().unwrap()
+            );
+            assert_eq!(
+                checksum.eventsRoots.is_some(),
+                !case["eventsRoots"].is_null()
+            );
             if let Some(roots) = &checksum.eventsRoots {
-                assert_eq!(full(&roots.events1), case["eventsRoots"]["events1"].as_str().unwrap());
-                assert_eq!(full(&roots.events2), case["eventsRoots"]["events2"].as_str().unwrap());
-                assert_eq!(full(&roots.events3), case["eventsRoots"]["events3"].as_str().unwrap());
+                assert_eq!(
+                    full(&roots.events1),
+                    case["eventsRoots"]["events1"].as_str().unwrap()
+                );
+                assert_eq!(
+                    full(&roots.events2),
+                    case["eventsRoots"]["events2"].as_str().unwrap()
+                );
+                assert_eq!(
+                    full(&roots.events3),
+                    case["eventsRoots"]["events3"].as_str().unwrap()
+                );
             }
             assert_eq!(checksum.headDelta.is_some(), !case["headDelta"].is_null());
             if let Some(named) = &checksum.headDelta {
@@ -403,27 +502,52 @@ fn index_bytes_vectors() {
             }
             assert_eq!(packed.len() as u64, case["size"].as_u64().unwrap());
             assert_eq!(psio::to_pssz(&checksum), packed);
-            forms.insert((checksum.eventsRoots.is_some(), checksum.headDelta.is_some(), packed.len()));
+            forms.insert((
+                checksum.eventsRoots.is_some(),
+                checksum.headDelta.is_some(),
+                packed.len(),
+            ));
         }
         // the four packed forms
         assert_eq!(
             forms.into_iter().collect::<Vec<_>>(),
-            vec![(false, false, 65), (false, true, 107), (true, false, 162), (true, true, 203)]
+            vec![
+                (false, false, 65),
+                (false, true, 107),
+                (true, false, 162),
+                (true, true, 203)
+            ]
         );
         for case in file["refused"].as_array().unwrap() {
             let packed = unhex(case["packed"].as_str().unwrap());
-            assert!(!psio::from_pssz::<psibase::StateChecksum>(&packed).is_ok_and(|checksum| checksum.is_canonical()));
+            assert!(!psio::from_pssz::<psibase::StateChecksum>(&packed)
+                .is_ok_and(|checksum| checksum.is_canonical()));
         }
     }
 
     // The two actions the node makes
     lines.push(format!("method\tindex\t{}", psibase::index_method().value));
-    lines.push(format!("method\tendBlock\t{}", psibase::end_block_method().value));
+    lines.push(format!(
+        "method\tendBlock\t{}",
+        psibase::end_block_method().value
+    ));
     for (key, value, event, gas, block) in [
-        (&b"k1"[..], Some(&b"hello"[..]), 0u32, 1_000_000_000u64, 7u32),
+        (
+            &b"k1"[..],
+            Some(&b"hello"[..]),
+            0u32,
+            1_000_000_000u64,
+            7u32,
+        ),
         (b"k1", None, 1, 1_000_000_000, 7),
         (b"", Some(b""), 65_534, 0, u32::MAX),
-        (&[0xab; 64], Some(&[0xcd; 300]), 0x0a0b_0c0d, u64::MAX, 0x0102_0304),
+        (
+            &[0xab; 64],
+            Some(&[0xcd; 300]),
+            0x0a0b_0c0d,
+            u64::MAX,
+            0x0102_0304,
+        ),
     ] {
         let args = psibase::IndexArgs {
             emitter,
@@ -435,7 +559,12 @@ fn index_bytes_vectors() {
             blockTime: BlockTime::from_ticks(TIME),
         };
         let data = psio::to_pssz(&args);
-        let action = Action { sender: AccountNumber::default(), service, method: psibase::index_method(), rawData: data.clone().into() };
+        let action = Action {
+            sender: AccountNumber::default(),
+            service,
+            method: psibase::index_method(),
+            rawData: data.clone().into(),
+        };
         lines.push(format!(
             "index-action\t{}\t{}\t{}\t{}\t{event}\t{gas}\t{block}\t{TIME}\t{}\t{}",
             service.value,
@@ -447,8 +576,16 @@ fn index_bytes_vectors() {
         ));
     }
     for block in [7u32, u32::MAX] {
-        let data = psio::to_pssz(&psibase::EndBlockArgs { blockNum: block, blockTime: BlockTime::from_ticks(TIME) });
-        let action = Action { sender: AccountNumber::default(), service, method: psibase::end_block_method(), rawData: data.clone().into() };
+        let data = psio::to_pssz(&psibase::EndBlockArgs {
+            blockNum: block,
+            blockTime: BlockTime::from_ticks(TIME),
+        });
+        let action = Action {
+            sender: AccountNumber::default(),
+            service,
+            method: psibase::end_block_method(),
+            rawData: data.clone().into(),
+        };
         lines.push(format!(
             "end-block-action\t{}\t{block}\t{TIME}\t{}\t{}",
             service.value,
@@ -477,7 +614,10 @@ fn index_bytes_vectors() {
         ));
     }
     let million = vec![b'a'; 1_000_000];
-    lines.push(format!("sha256-repeat\t61\t1000000\t{}", hex(&digest(&million))));
+    lines.push(format!(
+        "sha256-repeat\t61\t1000000\t{}",
+        hex(&digest(&million))
+    ));
     checks.push(self::service(
         SHA256_IMPORT,
         "",
@@ -486,22 +626,45 @@ fn index_bytes_vectors() {
             sha256_check(196608, 1_000_000, 8192, &digest(&million))
         ),
     ));
-    let line = |start: &str| lines.iter().find(|line| line.starts_with(start)).cloned().unwrap_or_default();
-    assert!(line("sha256\t-\t").ends_with("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
-    assert!(line("sha256\t616263\t").ends_with("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    assert!(line(&format!("sha256\t{}\t", hex(nist))).ends_with("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
-    assert!(line("sha256-repeat\t").ends_with("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    let line = |start: &str| {
+        lines
+            .iter()
+            .find(|line| line.starts_with(start))
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert!(line("sha256\t-\t")
+        .ends_with("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    assert!(line("sha256\t616263\t")
+        .ends_with("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    assert!(line(&format!("sha256\t{}\t", hex(nist)))
+        .ends_with("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    assert!(line("sha256-repeat\t")
+        .ends_with("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
     let bench = Bench::new();
     for (n, module) in checks.into_iter().enumerate() {
         let state = bench.state(account("idxvec"), &Code::Module(module));
         // (on thread 1, where no gas is counted, and on thread 3)
-        assert!(matches!(run(&bench, &state, 1, &[event(0)])[0], Outcome::Ends(_)), "sha256 vector {n}, thread 1");
-        assert!(matches!(run(&bench, &state, 3, &[event(1 << 40)])[0], Outcome::Ends(_)), "sha256 vector {n}, thread 3");
+        assert!(
+            matches!(run(&bench, &state, 1, &[event(0)])[0], Outcome::Ends(_)),
+            "sha256 vector {n}, thread 1"
+        );
+        assert!(
+            matches!(
+                run(&bench, &state, 3, &[event(1 << 40)])[0],
+                Outcome::Ends(_)
+            ),
+            "sha256 vector {n}, thread 3"
+        );
     }
     // (and the comparison is made: a digest with one bit changed fails)
     let mut wrong = digest(b"abc");
     wrong[0] ^= 1;
-    let module = self::service(&format!("{SHA256_IMPORT}\n(data (i32.const 4096) \"abc\")"), "", &sha256_check(4096, 3, 8192, &wrong));
+    let module = self::service(
+        &format!("{SHA256_IMPORT}\n(data (i32.const 4096) \"abc\")"),
+        "",
+        &sha256_check(4096, 3, 8192, &wrong),
+    );
     let state = bench.state(account("idxvec"), &Code::Module(module));
     assert_eq!(run(&bench, &state, 3, &[event(AMPLE)])[0], Outcome::Fails);
     hold("index-bytes-vectors.txt", &(lines.join("\n") + "\n"));
@@ -536,17 +699,32 @@ enum Code {
 impl Bench {
     fn new() -> Bench {
         let scratch = Scratch::new("index-vectors");
-        let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 28),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
         let database = shared.clone();
         let threads = IndexThreads::new(Spawn::Inline(Box::new(move |metered| {
-            let cache = if metered { WasmCache::metered(16, None)? } else { WasmCache::new(16, None)? };
+            let cache = if metered {
+                WasmCache::metered(16, None)?
+            } else {
+                WasmCache::new(16, None)?
+            };
             let mut context = SystemContext::new(database.clone(), cache);
             context.trace = false;
             Ok(context)
         })));
         let writer = shared.create_writer();
         let empty = shared.get_head();
-        Bench { _scratch: scratch, shared, writer, empty, threads }
+        Bench {
+            _scratch: scratch,
+            shared,
+            writer,
+            empty,
+            threads,
+        }
     }
 
     /// The state a case runs on: the code rows of the service and nothing
@@ -560,14 +738,33 @@ impl Bench {
             Code::NoRecord => (b"gone".to_vec(), 0, false),
             Code::NoAccount | Code::NoCode => (Vec::new(), 0, false),
         };
-        let hash = if matches!(code, Code::NoCode) { [0u8; 32] } else { psibase::sha256(&bytes) };
+        let hash = if matches!(code, Code::NoCode) {
+            [0u8; 32]
+        } else {
+            psibase::sha256(&bytes)
+        };
         if !matches!(code, Code::NoAccount) {
-            let row = CodeRow { codeNum: service, flags: 0, codeHash: hash, vmType: vm_type, vmVersion: 1 };
-            database.kv_put(CodeRow::DB, &psibase::code_key(service), &row).unwrap();
+            let row = CodeRow {
+                codeNum: service,
+                flags: 0,
+                codeHash: hash,
+                vmType: vm_type,
+                vmVersion: 1,
+            };
+            database
+                .kv_put(CodeRow::DB, &psibase::code_key(service), &row)
+                .unwrap();
         }
         if has_record {
-            let row = CodeByHashRow { codeHash: hash, vmType: vm_type, vmVersion: 1, code: bytes };
-            database.kv_put(CodeByHashRow::DB, &row.key(), &row).unwrap();
+            let row = CodeByHashRow {
+                codeHash: hash,
+                vmType: vm_type,
+                vmVersion: 1,
+                code: bytes,
+            };
+            database
+                .kv_put(CodeByHashRow::DB, &row.key(), &row)
+                .unwrap();
         }
         let revision = database.get_modified_revision().unwrap();
         drop(session);
@@ -587,7 +784,11 @@ struct Event {
     gas: u64,
 }
 fn event(gas: u64) -> Event {
-    Event { key: KEY.to_vec(), value: Some(VALUE.to_vec()), gas }
+    Event {
+        key: KEY.to_vec(),
+        value: Some(VALUE.to_vec()),
+        gas,
+    }
 }
 
 /// What an event came to.
@@ -625,12 +826,21 @@ fn run(bench: &Bench, state: &ConstRevisionPtr, thread: usize, events: &[Event])
             )
         })
         .collect();
-    match bench.threads.trial(state.clone(), BLOCK, BlockTime::from_ticks(TIME), &requests) {
+    match bench
+        .threads
+        .trial(state.clone(), BLOCK, BlockTime::from_ticks(TIME), &requests)
+    {
         Ok(samples) => {
             assert_eq!(samples.len(), events.len());
             samples
                 .iter()
-                .map(|sample| if sample.failed { Outcome::Fails } else { Outcome::Ends(sample.gas_used) })
+                .map(|sample| {
+                    if sample.failed {
+                        Outcome::Fails
+                    } else {
+                        Outcome::Ends(sample.gas_used)
+                    }
+                })
                 .collect()
         }
         Err(_) => vec![Outcome::Node; events.len()],
@@ -649,16 +859,43 @@ fn probe(name: &str) -> (String, String) {
         0x7e => "i64",
         other => panic!("{name}: type {other:#x}"),
     };
-    let params: String = function.params.iter().map(|code| format!(" {}", kind(code))).collect();
-    let results: String = function.results.iter().map(|code| format!(" {}", kind(code))).collect();
+    let params: String = function
+        .params
+        .iter()
+        .map(|code| format!(" {}", kind(code)))
+        .collect();
+    let results: String = function
+        .results
+        .iter()
+        .map(|code| format!(" {}", kind(code)))
+        .collect();
     let import = format!(
         "(import \"env\" \"{name}\" (func $probe_{name}{}{}))",
-        if params.is_empty() { String::new() } else { format!(" (param{params})") },
-        if results.is_empty() { String::new() } else { format!(" (result{results})") },
+        if params.is_empty() {
+            String::new()
+        } else {
+            format!(" (param{params})")
+        },
+        if results.is_empty() {
+            String::new()
+        } else {
+            format!(" (result{results})")
+        },
     );
-    let zeros: String = function.params.iter().map(|code| format!(" ({}.const 0)", kind(code))).collect();
+    let zeros: String = function
+        .params
+        .iter()
+        .map(|code| format!(" ({}.const 0)", kind(code)))
+        .collect();
     let call = format!("(call $probe_{name}{zeros})");
-    (import, if function.results.is_empty() { call } else { format!("(drop {call})") })
+    (
+        import,
+        if function.results.is_empty() {
+            call
+        } else {
+            format!("(drop {call})")
+        },
+    )
 }
 
 /// A service for a case. `more`: imports, functions, tables and data
@@ -668,8 +905,9 @@ fn probe(name: &str) -> (String, String) {
 /// puts one there.
 fn service(more: &str, start: &str, body: &str) -> Vec<u8> {
     let imports: String = ["writeConsole"].iter().map(|name| probe(name).0).collect();
-    let (more_imports, more_rest): (Vec<&str>, Vec<&str>) =
-        more.lines().partition(|line| line.trim_start().starts_with("(import"));
+    let (more_imports, more_rest): (Vec<&str>, Vec<&str>) = more
+        .lines()
+        .partition(|line| line.trim_start().starts_with("(import"));
     assemble(format!(
         r#"
 (module
@@ -706,21 +944,34 @@ fn service(more: &str, start: &str, body: &str) -> Vec<u8> {
 /// data segment at 3000 and its arguments as one at 3100 (clear of the
 /// action the service is given, which is at 1024), and the length
 /// of the arguments. [`CALL`] makes it.
-fn call_at_2000(sender: AccountNumber, service: AccountNumber, method: psibase::MethodNumber, data: &[u8]) -> (String, usize) {
+fn call_at_2000(
+    sender: AccountNumber,
+    service: AccountNumber,
+    method: psibase::MethodNumber,
+    data: &[u8],
+) -> (String, usize) {
     let mut words = Vec::new();
     for word in [sender.value, service.value, method.value] {
         words.extend(word.to_le_bytes());
     }
     let (words, _) = escaped(&words);
     let (bytes, len) = escaped(data);
-    (format!("(data (i32.const 3000) \"{words}\")\n(data (i32.const 3100) \"{bytes}\")"), len)
+    (
+        format!("(data (i32.const 3000) \"{words}\")\n(data (i32.const 3100) \"{bytes}\")"),
+        len,
+    )
 }
 
 /// `db::open(db, prefix, mode)` by the service itself.
 fn open_at_2000(db: DbId, prefix: &[u8], mode: u8) -> (String, usize) {
     use psibase::ServiceWrapper;
     let action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), mode);
-    call_at_2000(account("idxvec"), action.service, action.method, &action.rawData)
+    call_at_2000(
+        account("idxvec"),
+        action.service,
+        action.method,
+        &action.rawData,
+    )
 }
 
 /// The call [`call_at_2000`] put in memory, with these flags and this
@@ -757,26 +1008,76 @@ fn cases() -> Vec<Case> {
 
     // What an event costs before it does anything, and its `start`
     one("empty", "", "", "");
-    one("data-segment-4096", &format!("(data (i32.const 70000) \"{}\")", "\\5a".repeat(4096)), "", "");
-    one("start-export-1000-turns", "", "(call $spin (i32.const 1000))", "");
-    one("start-function-1000-turns", "(func $init (call $spin (i32.const 1000)))\n(start $init)", "", "");
+    one(
+        "data-segment-4096",
+        &format!("(data (i32.const 70000) \"{}\")", "\\5a".repeat(4096)),
+        "",
+        "",
+    );
+    one(
+        "start-export-1000-turns",
+        "",
+        "(call $spin (i32.const 1000))",
+        "",
+    );
+    one(
+        "start-function-1000-turns",
+        "(func $init (call $spin (i32.const 1000)))\n(start $init)",
+        "",
+        "",
+    );
     one("1000-turns", "", "", "(call $spin (i32.const 1000))");
 
     // Each host function an index service may call
-    one("getResult-none", "", "", "(drop (call $getResult (i32.const 8192) (i32.const 4) (i32.const 0)))");
-    one("setRetval-10-bytes", "", "", "(call $setRetval (i32.const 100) (i32.const 10))");
-    one("writeConsole-10-bytes", "", "", "(call $probe_writeConsole (i32.const 100) (i32.const 10))");
-    one("importHandles-none", "", "", "(drop (call $importHandles (i32.const 61000) (i32.const 256)))");
+    one(
+        "getResult-none",
+        "",
+        "",
+        "(drop (call $getResult (i32.const 8192) (i32.const 4) (i32.const 0)))",
+    );
+    one(
+        "setRetval-10-bytes",
+        "",
+        "",
+        "(call $setRetval (i32.const 100) (i32.const 10))",
+    );
+    one(
+        "writeConsole-10-bytes",
+        "",
+        "",
+        "(call $probe_writeConsole (i32.const 100) (i32.const 10))",
+    );
+    one(
+        "importHandles-none",
+        "",
+        "",
+        "(drop (call $importHandles (i32.const 61000) (i32.const 256)))",
+    );
     one("open", "", "", OPEN);
     one("kvOpenAt", "", "", &format!("{OPEN} (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3)))"));
-    one("kvClose", "", "", &format!("{OPEN} (call $kvClose (local.get $h))"));
+    one(
+        "kvClose",
+        "",
+        "",
+        &format!("{OPEN} (call $kvClose (local.get $h))"),
+    );
     one("kvPut-2-5", "", "", &format!("{OPEN} {PUT}"));
     one("kvPut-64-1000", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 100) (i32.const 64) (i32.const 4096) (i32.const 1000) (i32.const 0)))"));
     one("kvPut-twice", "", "", &format!("{OPEN} {PUT} {PUT}"));
     one("kvGet-none", "", "", &format!("{OPEN} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
     one("kvGet-5", "", "", &format!("{OPEN} {PUT} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
-    one("kvRemove-none", "", "", &format!("{OPEN} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"));
-    one("kvRemove", "", "", &format!("{OPEN} {PUT} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"));
+    one(
+        "kvRemove-none",
+        "",
+        "",
+        &format!("{OPEN} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"),
+    );
+    one(
+        "kvRemove",
+        "",
+        "",
+        &format!("{OPEN} {PUT} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"),
+    );
     // A scan of the service's rows from `k1` on, one row at most, with
     // its value; the same from the end; and the removal of that range
     const SCAN: &str = "(drop (call $kvScan (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
@@ -784,16 +1085,46 @@ fn cases() -> Vec<Case> {
     const REMOVE_RANGE: &str = "(drop (call $kvRemoveRange (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8)))";
     one("kvScan-none", "", "", &format!("{OPEN} {SCAN}"));
     one("kvScan", "", "", &format!("{OPEN} {PUT} {SCAN}"));
-    one("kvScan-from-the-end-none", "", "", &format!("{OPEN} {SCAN_BACK}"));
-    one("kvScan-from-the-end", "", "", &format!("{OPEN} {PUT} {SCAN_BACK}"));
-    one("kvRemoveRange-none", "", "", &format!("{OPEN} {REMOVE_RANGE}"));
-    one("kvRemoveRange", "", "", &format!("{OPEN} {PUT} {REMOVE_RANGE}"));
+    one(
+        "kvScan-from-the-end-none",
+        "",
+        "",
+        &format!("{OPEN} {SCAN_BACK}"),
+    );
+    one(
+        "kvScan-from-the-end",
+        "",
+        "",
+        &format!("{OPEN} {PUT} {SCAN_BACK}"),
+    );
+    one(
+        "kvRemoveRange-none",
+        "",
+        "",
+        &format!("{OPEN} {REMOVE_RANGE}"),
+    );
+    one(
+        "kvRemoveRange",
+        "",
+        "",
+        &format!("{OPEN} {PUT} {REMOVE_RANGE}"),
+    );
     for len in [0usize, 55, 64, 65, 170, 1100] {
         let expected: [u8; 32] = psibase::sha256(&vec![0u8; len]).into();
-        one(&format!("sha256-{len}-bytes"), SHA256_IMPORT, "", &sha256_check(4096, len as u32, 8192, &expected));
+        one(
+            &format!("sha256-{len}-bytes"),
+            SHA256_IMPORT,
+            "",
+            &sha256_check(4096, len as u32, 8192, &expected),
+        );
     }
     // (more memory than a module may have: -1, and the event goes on)
-    one("memory-grow-refused", "", "", "(drop (memory.grow (i32.const 65536)))");
+    one(
+        "memory-grow-refused",
+        "",
+        "",
+        "(drop (memory.grow (i32.const 65536)))",
+    );
     drop(one);
 
     // The request's own bytes are paid for as the service is given them
@@ -806,7 +1137,11 @@ fn cases() -> Vec<Case> {
             name: name.to_string(),
             thread: 3,
             code: Code::Module(service("", "", "")),
-            events: vec![Event { key, value, gas: AMPLE }],
+            events: vec![Event {
+                key,
+                value,
+                gas: AMPLE,
+            }],
             edge: true,
         });
     }
@@ -843,19 +1178,79 @@ fn cases() -> Vec<Case> {
             edge: false,
         });
     };
-    fails("fails-abortMessage", "", "", "(call $abortMessage (i32.const 32) (i32.const 5))", AMPLE);
+    fails(
+        "fails-abortMessage",
+        "",
+        "",
+        "(call $abortMessage (i32.const 32) (i32.const 5))",
+        AMPLE,
+    );
     fails("fails-out-of-gas", "", "", "(loop $l (br $l))", 100_000);
-    fails("fails-out-of-gas-in-a-host-call", "", "", &format!("{OPEN} {PUT}"), 5_600);
+    fails(
+        "fails-out-of-gas-in-a-host-call",
+        "",
+        "",
+        &format!("{OPEN} {PUT}"),
+        5_600,
+    );
     fails("fails-trap-unreachable", "", "", "unreachable", AMPLE);
-    fails("fails-trap-divide-by-zero", "", "", "(drop (i32.div_u (i32.const 1) (local.get $n)))", AMPLE);
-    fails("fails-trap-integer-overflow", "", "", "(drop (i32.div_s (i32.const 0x80000000) (i32.sub (local.get $n) (i32.const 1))))", AMPLE);
-    fails("fails-trap-memory-read-out-of-bounds", "", "", "(drop (i32.load (i32.add (i32.const 0x7ffffff0) (local.get $n))))", AMPLE);
-    fails("fails-trap-memory-write-out-of-bounds", "", "", "(i32.store (i32.add (i32.const 0x7ffffff0) (local.get $n)) (i32.const 1))", AMPLE);
-    fails("fails-trap-fill-out-of-bounds", "", "", "(memory.fill (i32.const 196000) (i32.const 7) (i32.const 4096))", AMPLE);
+    fails(
+        "fails-trap-divide-by-zero",
+        "",
+        "",
+        "(drop (i32.div_u (i32.const 1) (local.get $n)))",
+        AMPLE,
+    );
+    fails(
+        "fails-trap-integer-overflow",
+        "",
+        "",
+        "(drop (i32.div_s (i32.const 0x80000000) (i32.sub (local.get $n) (i32.const 1))))",
+        AMPLE,
+    );
+    fails(
+        "fails-trap-memory-read-out-of-bounds",
+        "",
+        "",
+        "(drop (i32.load (i32.add (i32.const 0x7ffffff0) (local.get $n))))",
+        AMPLE,
+    );
+    fails(
+        "fails-trap-memory-write-out-of-bounds",
+        "",
+        "",
+        "(i32.store (i32.add (i32.const 0x7ffffff0) (local.get $n)) (i32.const 1))",
+        AMPLE,
+    );
+    fails(
+        "fails-trap-fill-out-of-bounds",
+        "",
+        "",
+        "(memory.fill (i32.const 196000) (i32.const 7) (i32.const 4096))",
+        AMPLE,
+    );
     let table = "(type $t (func (param i32) (result i32)))\n(table 2 funcref)\n(elem (i32.const 0) $wrong)\n(func $wrong (param i64) (result i32) (i32.const 1))";
-    fails("fails-trap-indirect-call-null", table, "", "(drop (call_indirect (type $t) (i32.const 0) (i32.const 1)))", AMPLE);
-    fails("fails-trap-indirect-call-signature", table, "", "(drop (call_indirect (type $t) (i32.const 0) (i32.const 0)))", AMPLE);
-    fails("fails-trap-table-out-of-bounds", table, "", "(drop (call_indirect (type $t) (i32.const 0) (i32.const 2)))", AMPLE);
+    fails(
+        "fails-trap-indirect-call-null",
+        table,
+        "",
+        "(drop (call_indirect (type $t) (i32.const 0) (i32.const 1)))",
+        AMPLE,
+    );
+    fails(
+        "fails-trap-indirect-call-signature",
+        table,
+        "",
+        "(drop (call_indirect (type $t) (i32.const 0) (i32.const 0)))",
+        AMPLE,
+    );
+    fails(
+        "fails-trap-table-out-of-bounds",
+        table,
+        "",
+        "(drop (call_indirect (type $t) (i32.const 0) (i32.const 2)))",
+        AMPLE,
+    );
     fails(
         "fails-trap-stack-overflow",
         "(func $deep (param i32) (result i32) (i32.add (call $deep (i32.add (local.get 0) (i32.const 1))) (i32.const 1)))",
@@ -864,18 +1259,40 @@ fn cases() -> Vec<Case> {
         1 << 40,
     );
     fails("fails-trap-in-start", "", "unreachable", "", AMPLE);
-    fails("fails-trap-in-start-function", "(func $init unreachable)\n(start $init)", "", "", AMPLE);
+    fails(
+        "fails-trap-in-start-function",
+        "(func $init unreachable)\n(start $init)",
+        "",
+        "",
+        AMPLE,
+    );
     // A host function's refusal of what it was given
     fails("fails-host-pointer-out-of-memory", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 0x7ffffff0) (i32.const 16) (i32.const 32) (i32.const 5) (i32.const 0)))"), AMPLE);
     fails("fails-host-no-such-handle", "", "", "(drop (call $kvPutFlags (i32.const 99) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", AMPLE);
     fails("fails-host-key-too-long", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 4096) (i32.const 100000) (i32.const 32) (i32.const 5) (i32.const 0)))"), AMPLE);
     // A value of more bytes than the chain's maxValueSize (8 MiB): the
     // service first grows its memory to hold it (129 pages more)
-    let big = |bytes: u32| format!("{OPEN} (drop (memory.grow (i32.const 129))) (drop (call $kvPutFlags (local.get $h) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}) (i32.const 0)))");
-    fails("kvPut-value-of-maxValueSize", "", "", &big(8 << 20), 1 << 40);
-    fails("fails-host-value-too-big", "", "", &big((8 << 20) + 1), 1 << 40);
+    let big = |bytes: u32| {
+        format!("{OPEN} (drop (memory.grow (i32.const 129))) (drop (call $kvPutFlags (local.get $h) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}) (i32.const 0)))")
+    };
+    fails(
+        "kvPut-value-of-maxValueSize",
+        "",
+        "",
+        &big(8 << 20),
+        1 << 40,
+    );
+    fails(
+        "fails-host-value-too-big",
+        "",
+        "",
+        &big((8 << 20) + 1),
+        1 << 40,
+    );
     // Handles: 64 at one time (MAX_HANDLES); the 65th open fails
-    let handles = |more: u32| format!("{OPEN} (loop $next (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (local.set $n (i32.add (local.get $n) (i32.const 1))) (br_if $next (i32.lt_u (local.get $n) (i32.const {more}))))");
+    let handles = |more: u32| {
+        format!("{OPEN} (loop $next (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3))) (local.set $n (i32.add (local.get $n) (i32.const 1))) (br_if $next (i32.lt_u (local.get $n) (i32.const {more}))))")
+    };
     fails("kvOpenAt-to-64-handles", "", "", &handles(63), AMPLE);
     fails("fails-host-65-handles", "", "", &handles(64), AMPLE);
     // (a handle that was closed is free again)
@@ -893,19 +1310,79 @@ fn cases() -> Vec<Case> {
     // fail by a trap on another. The memory of these services is 196,608
     // bytes, all zero from 4096
     let zeros = |len: usize| -> [u8; 32] { psibase::sha256(&vec![0u8; len]).into() };
-    fails("fails-host-sha256-data-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 0x7ffffff0) (i32.const 16) (i32.const 8192))", AMPLE);
-    fails("fails-host-sha256-length-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 192513) (i32.const 8192))", AMPLE);
-    fails("fails-host-sha256-digest-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 64) (i32.const 196577))", AMPLE);
-    fails("fails-host-sha256-digest-pointer-out-of-memory", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 64) (i32.const 0x7ffffff0))", AMPLE);
-    fails("sha256-digest-at-the-end-of-memory", SHA256_IMPORT, "", &sha256_check(4096, 64, 196576, &zeros(64)), AMPLE);
-    fails("sha256-data-to-the-end-of-memory", SHA256_IMPORT, "", &sha256_check(65536, 131072, 8192, &zeros(131072)), AMPLE);
-    fails("sha256-no-bytes-at-the-end-of-memory", SHA256_IMPORT, "", &sha256_check(196608, 0, 8192, &zeros(0)), AMPLE);
+    fails(
+        "fails-host-sha256-data-out-of-memory",
+        SHA256_IMPORT,
+        "",
+        "(call $sha256 (i32.const 0x7ffffff0) (i32.const 16) (i32.const 8192))",
+        AMPLE,
+    );
+    fails(
+        "fails-host-sha256-length-out-of-memory",
+        SHA256_IMPORT,
+        "",
+        "(call $sha256 (i32.const 4096) (i32.const 192513) (i32.const 8192))",
+        AMPLE,
+    );
+    fails(
+        "fails-host-sha256-digest-out-of-memory",
+        SHA256_IMPORT,
+        "",
+        "(call $sha256 (i32.const 4096) (i32.const 64) (i32.const 196577))",
+        AMPLE,
+    );
+    fails(
+        "fails-host-sha256-digest-pointer-out-of-memory",
+        SHA256_IMPORT,
+        "",
+        "(call $sha256 (i32.const 4096) (i32.const 64) (i32.const 0x7ffffff0))",
+        AMPLE,
+    );
+    fails(
+        "sha256-digest-at-the-end-of-memory",
+        SHA256_IMPORT,
+        "",
+        &sha256_check(4096, 64, 196576, &zeros(64)),
+        AMPLE,
+    );
+    fails(
+        "sha256-data-to-the-end-of-memory",
+        SHA256_IMPORT,
+        "",
+        &sha256_check(65536, 131072, 8192, &zeros(131072)),
+        AMPLE,
+    );
+    fails(
+        "sha256-no-bytes-at-the-end-of-memory",
+        SHA256_IMPORT,
+        "",
+        &sha256_check(196608, 0, 8192, &zeros(0)),
+        AMPLE,
+    );
     // (the digest is written over the input: the 64 `K` at 100)
-    fails("sha256-digest-over-its-input", SHA256_IMPORT, "", &sha256_check(100, 64, 116, &psibase::sha256(&[b'K'; 64]).into()), AMPLE);
+    fails(
+        "sha256-digest-over-its-input",
+        SHA256_IMPORT,
+        "",
+        &sha256_check(100, 64, 116, &psibase::sha256(&[b'K'; 64]).into()),
+        AMPLE,
+    );
     // 100,000 bytes are 2,000,000 gas and the call's 500: with a million
     // the event is out of gas in the call, before a byte is hashed
-    fails("fails-out-of-gas-in-sha256", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 100000) (i32.const 8192))", 1_000_000);
-    fails("fails-host-getResult-out-of-memory", "", "", "(drop (call $getResult (i32.const 0x7ffffff0) (i32.const 64) (i32.const 0)))", AMPLE);
+    fails(
+        "fails-out-of-gas-in-sha256",
+        SHA256_IMPORT,
+        "",
+        "(call $sha256 (i32.const 4096) (i32.const 100000) (i32.const 8192))",
+        1_000_000,
+    );
+    fails(
+        "fails-host-getResult-out-of-memory",
+        "",
+        "",
+        "(drop (call $getResult (i32.const 0x7ffffff0) (i32.const 64) (i32.const 0)))",
+        AMPLE,
+    );
     let me = account("idxvec");
     let own = psio::to_key(&me);
     // The standard open, and every call that is not it
@@ -919,13 +1396,37 @@ fn cases() -> Vec<Case> {
     );
     let calling = |len: usize, flags: u64| format!("(drop {})", call_made(len, flags));
     let (data, len) = open_at_2000(DbId::Service, &psio::to_key(&account("idxa")), 3);
-    fails("fails-open-another-services-rows", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-open-another-services-rows",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     let (data, len) = open_at_2000(DbId::Service, &[0u8; 8], 1);
-    fails("fails-open-the-table-of-failed-events", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-open-the-table-of-failed-events",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     let (data, len) = open_at_2000(DbId::Service, &own[..7], 3);
-    fails("fails-open-7-bytes-to-write", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-open-7-bytes-to-write",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     let (data, len) = open_at_2000(DbId::Service, &own, 4);
-    fails("fails-open-no-such-mode", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-open-no-such-mode",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     for (name, db) in [
         ("native", DbId::Native),
         ("writeOnly", DbId::WriteOnly),
@@ -934,26 +1435,88 @@ fn cases() -> Vec<Case> {
         ("events3", DbId::Events3),
     ] {
         let (data, len) = open_at_2000(db, &own, 3);
-        fails(&format!("fails-open-{name}-by-number"), &data, "", &calling(len, 0), AMPLE);
+        fails(
+            &format!("fails-open-{name}-by-number"),
+            &data,
+            "",
+            &calling(len, 0),
+            AMPLE,
+        );
     }
     let (data, len) = open_at_2000(DbId::Service, &own, 3);
-    fails("fails-open-with-call-flags", &data, "", &calling(len, 1), AMPLE);
+    fails(
+        "fails-open-with-call-flags",
+        &data,
+        "",
+        &calling(len, 1),
+        AMPLE,
+    );
     let (data, len) = {
         use psibase::ServiceWrapper;
         let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
-        call_at_2000(account("idxa"), action.service, action.method, &action.rawData)
+        call_at_2000(
+            account("idxa"),
+            action.service,
+            action.method,
+            &action.rawData,
+        )
     };
-    fails("fails-open-as-another-sender", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, psibase::MethodNumber::from("close"), &Vec::new());
-    fails("fails-call-another-action-of-db", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, account("idxa"), psibase::MethodNumber::from("index"), &Vec::new());
-    fails("fails-call-another-service", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-open-as-another-sender",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
+    let (data, len) = call_at_2000(
+        me,
+        psibase::services::db::SERVICE,
+        psibase::MethodNumber::from("close"),
+        &Vec::new(),
+    );
+    fails(
+        "fails-call-another-action-of-db",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
+    let (data, len) = call_at_2000(
+        me,
+        account("idxa"),
+        psibase::MethodNumber::from("index"),
+        &Vec::new(),
+    );
+    fails(
+        "fails-call-another-service",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     let (data, len) = call_at_2000(me, me, psibase::MethodNumber::from("index"), &Vec::new());
     fails("fails-call-itself", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, psibase::MethodNumber::from("open"), &vec![1, 2, 3]);
-    fails("fails-open-with-arguments-that-do-not-unpack", &data, "", &calling(len, 0), AMPLE);
+    let (data, len) = call_at_2000(
+        me,
+        psibase::services::db::SERVICE,
+        psibase::MethodNumber::from("open"),
+        &vec![1, 2, 3],
+    );
+    fails(
+        "fails-open-with-arguments-that-do-not-unpack",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     // (no numbers at 3000: service 0)
-    fails("fails-call-of-no-service", "(data (i32.const 3100) \"\\ff\\ff\\ff\")", "", &calling(3, 0), AMPLE);
+    fails(
+        "fails-call-of-no-service",
+        "(data (i32.const 3100) \"\\ff\\ff\\ff\")",
+        "",
+        &calling(3, 0),
+        AMPLE,
+    );
     // The same three calls that are not the open, each with the arguments
     // of an open that is allowed: the arguments do not make it one
     let good = {
@@ -961,12 +1524,40 @@ fn cases() -> Vec<Case> {
         let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
         action.rawData.to_vec()
     };
-    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, psibase::MethodNumber::from("close"), &good);
-    fails("fails-call-another-action-of-db-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, account("idxa"), psibase::MethodNumber::from("open"), &good);
-    fails("fails-call-another-service-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
+    let (data, len) = call_at_2000(
+        me,
+        psibase::services::db::SERVICE,
+        psibase::MethodNumber::from("close"),
+        &good,
+    );
+    fails(
+        "fails-call-another-action-of-db-with-the-arguments-of-an-open",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
+    let (data, len) = call_at_2000(
+        me,
+        account("idxa"),
+        psibase::MethodNumber::from("open"),
+        &good,
+    );
+    fails(
+        "fails-call-another-service-with-the-arguments-of-an-open",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     let (data, len) = call_at_2000(me, me, psibase::MethodNumber::from("open"), &good);
-    fails("fails-call-itself-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-call-itself-with-the-arguments-of-an-open",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
     // The prefix of an open is held to maxKeySize (128: these chains have
     // the default configuration). One of 128 bytes opens, and the event
     // writes a row under it with an empty key; one of 129 does not.
@@ -989,12 +1580,22 @@ fn cases() -> Vec<Case> {
         AMPLE,
     );
     let (data, len) = open_at_2000(DbId::Service, &prefix(129), 3);
-    fails("fails-open-prefix-longer-than-maxKeySize", &data, "", &calling(len, 0), AMPLE);
+    fails(
+        "fails-open-prefix-longer-than-maxKeySize",
+        &data,
+        "",
+        &calling(len, 0),
+        AMPLE,
+    );
 
     // Two events of one case tell each other apart by the size of their
     // action: the first has a value of 1000 bytes, the second `hello`.
     let mut two = Vec::new();
-    let long = || Event { key: KEY.to_vec(), value: Some(vec![0x5a; 1000]), gas: AMPLE };
+    let long = || Event {
+        key: KEY.to_vec(),
+        value: Some(vec![0x5a; 1000]),
+        gas: AMPLE,
+    };
     const IS_FIRST: &str = "(i32.gt_u (local.get 2) (i32.const 500))";
     // An event that writes and then fails: its write is taken back. The
     // first event writes a row and fails; the second fails if it finds
@@ -1037,7 +1638,13 @@ fn cases() -> Vec<Case> {
         edge: false,
     });
     // The root is reported on the thread of the services that cannot fail
-    fails("fails-indexSetRoot-on-a-thread-that-counts-gas", "", "", "(call $indexSetRoot (i32.const 100) (i32.const 32))", AMPLE);
+    fails(
+        "fails-indexSetRoot-on-a-thread-that-counts-gas",
+        "",
+        "",
+        "(call $indexSetRoot (i32.const 100) (i32.const 32))",
+        AMPLE,
+    );
     // Every host function an index service is refused
     for (name, rule) in psinode_native::index_gas::RULES {
         let importable = psizam::admission::HOST_FUNCTIONS
@@ -1052,20 +1659,39 @@ fn cases() -> Vec<Case> {
 
     // A service that is not there, or is not what the node can run
     let mut code = |name: &str, code: Code| {
-        cases.push(Case { name: name.to_string(), thread: 3, code, events: vec![event(AMPLE)], edge: false });
+        cases.push(Case {
+            name: name.to_string(),
+            thread: 3,
+            code,
+            events: vec![event(AMPLE)],
+            edge: false,
+        });
     };
     code("fails-no-such-account", Code::NoAccount);
     code("fails-account-without-code", Code::NoCode);
     code("fails-code-record-missing", Code::NoRecord);
-    code("fails-code-that-is-not-wasm", Code::Raw(b"not wasm".to_vec(), 0));
+    code(
+        "fails-code-that-is-not-wasm",
+        Code::Raw(b"not wasm".to_vec(), 0),
+    );
     code("fails-vm-type-1", Code::Raw(service("", "", ""), 1));
     code(
         "fails-no-called-export",
-        Code::Module(wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "start") (param i64)))"#).unwrap()),
+        Code::Module(
+            wat::parse_str(
+                r#"(module (memory (export "memory") 1) (func (export "start") (param i64)))"#,
+            )
+            .unwrap(),
+        ),
     );
     code(
         "fails-no-start-export",
-        Code::Module(wat::parse_str(r#"(module (memory (export "memory") 1) (func (export "called") (param i64 i64)))"#).unwrap()),
+        Code::Module(
+            wat::parse_str(
+                r#"(module (memory (export "memory") 1) (func (export "called") (param i64 i64)))"#,
+            )
+            .unwrap(),
+        ),
     );
     drop(code);
 
@@ -1082,12 +1708,28 @@ fn cases() -> Vec<Case> {
         });
     };
     first("thread-1-1000-turns", "", "(call $spin (i32.const 1000))");
-    first("thread-1-sha256-1100-bytes", SHA256_IMPORT, &sha256_check(4096, 1100, 8192, &psibase::sha256(&[0u8; 1100]).into()));
+    first(
+        "thread-1-sha256-1100-bytes",
+        SHA256_IMPORT,
+        &sha256_check(4096, 1100, 8192, &psibase::sha256(&[0u8; 1100]).into()),
+    );
     first("thread-1-kvPut", "", &format!("{OPEN} {PUT}"));
-    first("thread-1-indexSetRoot", "", "(call $indexSetRoot (i32.const 100) (i32.const 32))");
-    first("thread-1-fails-indexSetRoot-31-bytes", "", "(call $indexSetRoot (i32.const 100) (i32.const 31))");
+    first(
+        "thread-1-indexSetRoot",
+        "",
+        "(call $indexSetRoot (i32.const 100) (i32.const 32))",
+    );
+    first(
+        "thread-1-fails-indexSetRoot-31-bytes",
+        "",
+        "(call $indexSetRoot (i32.const 100) (i32.const 31))",
+    );
     first("thread-1-fails-trap", "", "unreachable");
-    first("thread-1-fails-refused-clockTimeGet", &probe("clockTimeGet").0, &probe("clockTimeGet").1);
+    first(
+        "thread-1-fails-refused-clockTimeGet",
+        &probe("clockTimeGet").0,
+        &probe("clockTimeGet").1,
+    );
     drop(first);
     cases.extend(two);
     cases
@@ -1165,21 +1807,38 @@ fn index_event_vectors() {
         };
         let results = run(&bench, &state, case.thread, &case.events);
         // The same again
-        assert_eq!(run(&bench, &state, case.thread, &case.events), results, "{}", case.name);
+        assert_eq!(
+            run(&bench, &state, case.thread, &case.events),
+            results,
+            "{}",
+            case.name
+        );
         write(&case.name, &case.events, &results);
         outcomes.insert(case.name.clone(), results.clone());
         if case.name.starts_with("sha256-") || case.name.starts_with("thread-1-sha256") {
             // (a digest that is not SHA-256's would have failed the event)
-            assert!(results.iter().all(|outcome| matches!(outcome, Outcome::Ends(_))), "{}", case.name);
+            assert!(
+                results
+                    .iter()
+                    .all(|outcome| matches!(outcome, Outcome::Ends(_))),
+                "{}",
+                case.name
+            );
         }
         if case.name.contains("fails-") {
             assert_eq!(*results.last().unwrap(), Outcome::Fails, "{}", case.name);
         }
         if case.edge {
-            let Outcome::Ends(uses) = results[0] else { panic!("{} does not end", case.name) };
+            let Outcome::Ends(uses) = results[0] else {
+                panic!("{} does not end", case.name)
+            };
             used.insert(case.name.clone(), uses);
             let with = |gas: u64| {
-                let events = [Event { key: case.events[0].key.clone(), value: case.events[0].value.clone(), gas }];
+                let events = [Event {
+                    key: case.events[0].key.clone(),
+                    value: case.events[0].value.clone(),
+                    gas,
+                }];
                 (run(&bench, &state, case.thread, &events)[0], events)
             };
             // The least gas it ends with is near what it uses, and not
@@ -1213,7 +1872,10 @@ fn index_event_vectors() {
 
     // What the vectors say, in the words of the rules
     // (`src/index_gas.rs`). A byte costs HOST_BYTE:
-    assert_eq!(used["kvPut-64-1000"] - used["kvPut-2-5"], (62 + 995) * HOST_BYTE);
+    assert_eq!(
+        used["kvPut-64-1000"] - used["kvPut-2-5"],
+        (62 + 995) * HOST_BYTE
+    );
     // (the action's bytes, as the service is given them)
     assert_eq!(used["action-value-1000"] - used["empty"], 995 * HOST_BYTE);
     assert_eq!(used["action-key-64"] - used["empty"], 62 * HOST_BYTE);
@@ -1223,12 +1885,27 @@ fn index_event_vectors() {
     assert_eq!(used["getResult-none"] - used["empty"], HOST_CALL + 4);
     // a second put costs what the first did: DATABASE_CALL, its bytes,
     // and the seven operators that make the call (a `drop` costs nothing)
-    assert_eq!(used["kvPut-twice"] - used["kvPut-2-5"], DATABASE_CALL + 7 * HOST_BYTE + 7);
-    assert_eq!(used["kvPut-2-5"] - used["open"], DATABASE_CALL + 7 * HOST_BYTE + 7);
+    assert_eq!(
+        used["kvPut-twice"] - used["kvPut-2-5"],
+        DATABASE_CALL + 7 * HOST_BYTE + 7
+    );
+    assert_eq!(
+        used["kvPut-2-5"] - used["open"],
+        DATABASE_CALL + 7 * HOST_BYTE + 7
+    );
     // a read pays for the key it gives and for what it finds
-    assert_eq!(used["kvGet-none"] - used["open"], DATABASE_CALL + 2 * HOST_BYTE + 7);
-    assert_eq!(used["kvGet-5"] - used["kvPut-2-5"], DATABASE_CALL + (2 + 5) * HOST_BYTE + 7);
-    assert_eq!(used["kvRemove"] - used["kvPut-2-5"], DATABASE_CALL + 2 * HOST_BYTE + 4);
+    assert_eq!(
+        used["kvGet-none"] - used["open"],
+        DATABASE_CALL + 2 * HOST_BYTE + 7
+    );
+    assert_eq!(
+        used["kvGet-5"] - used["kvPut-2-5"],
+        DATABASE_CALL + (2 + 5) * HOST_BYTE + 7
+    );
+    assert_eq!(
+        used["kvRemove"] - used["kvPut-2-5"],
+        DATABASE_CALL + 2 * HOST_BYTE + 4
+    );
     assert_eq!(used["kvClose"] - used["open"], HOST_CALL + 2);
     // a scan pays for the key it starts at, for each row it steps over,
     // and for the bytes of its answer: the 17 of an answer without rows,
@@ -1236,7 +1913,10 @@ fn index_event_vectors() {
     // value (4 and the value)
     let scan_row = psinode_native::index_gas::SCAN_ROW;
     let remove_row = psinode_native::index_gas::REMOVE_ROW;
-    assert_eq!(used["kvScan-none"] - used["open"], DATABASE_CALL + (2 + 17) * HOST_BYTE + 11);
+    assert_eq!(
+        used["kvScan-none"] - used["open"],
+        DATABASE_CALL + (2 + 17) * HOST_BYTE + 11
+    );
     assert_eq!(
         used["kvScan"] - used["kvPut-2-5"],
         DATABASE_CALL + scan_row + (2 + 17 + 4 + 2 + 2 + 4 + 5) * HOST_BYTE + 11
@@ -1246,13 +1926,22 @@ fn index_event_vectors() {
     assert_eq!(used["kvScan-from-the-end-none"], used["kvScan-none"]);
     // a removal of a range pays for the key it starts at and, for each
     // row it removes, REMOVE_ROW and the row's key
-    assert_eq!(used["kvRemoveRange-none"] - used["open"], DATABASE_CALL + 2 * HOST_BYTE + 8);
-    assert_eq!(used["kvRemoveRange"] - used["kvPut-2-5"], DATABASE_CALL + remove_row + (2 + 2) * HOST_BYTE + 8);
+    assert_eq!(
+        used["kvRemoveRange-none"] - used["open"],
+        DATABASE_CALL + 2 * HOST_BYTE + 8
+    );
+    assert_eq!(
+        used["kvRemoveRange"] - used["kvPut-2-5"],
+        DATABASE_CALL + remove_row + (2 + 2) * HOST_BYTE + 8
+    );
     // Data segments cost nothing; `start` is the event's, by either way
     // a module has one
     assert_eq!(used["data-segment-4096"], used["empty"]);
     assert_eq!(used["start-export-1000-turns"], used["1000-turns"]);
-    assert_eq!(used["start-function-1000-turns"] - used["empty"], used["1000-turns"] - used["empty"] + 1);
+    assert_eq!(
+        used["start-function-1000-turns"] - used["empty"],
+        used["1000-turns"] - used["empty"] + 1
+    );
     // Who pays for `start`: the first event of the block and the first
     // after a failed one
     let paid = &outcomes["start-is-paid-by-the-event-that-needs-the-instance"];
@@ -1262,7 +1951,10 @@ fn index_event_vectors() {
     };
     // (an instance that is there costs not even the one gas of an empty
     // `start`)
-    assert_eq!(with_start - without, used["start-export-1000-turns"] - used["empty"] + 1);
+    assert_eq!(
+        with_start - without,
+        used["start-export-1000-turns"] - used["empty"] + 1
+    );
     assert_eq!(
         paid[..],
         [
@@ -1276,15 +1968,31 @@ fn index_event_vectors() {
         ]
     );
     assert_eq!(outcomes["start-out-of-gas"], [Outcome::Fails; 3]);
-    assert!(matches!(outcomes["open-prefix-of-maxKeySize"][..], [Outcome::Ends(_)]));
-    assert!(matches!(outcomes["the-write-of-a-failed-event-is-taken-back"][..], [Outcome::Fails, Outcome::Ends(_)]));
-    assert!(matches!(outcomes["an-open-is-not-left-for-the-next-event-to-import"][..], [Outcome::Ends(_), Outcome::Ends(_)]));
+    assert!(matches!(
+        outcomes["open-prefix-of-maxKeySize"][..],
+        [Outcome::Ends(_)]
+    ));
+    assert!(matches!(
+        outcomes["the-write-of-a-failed-event-is-taken-back"][..],
+        [Outcome::Fails, Outcome::Ends(_)]
+    ));
+    assert!(matches!(
+        outcomes["an-open-is-not-left-for-the-next-event-to-import"][..],
+        [Outcome::Ends(_), Outcome::Ends(_)]
+    ));
     // The thread of the services that cannot fail counts nothing
-    for name in ["thread-1-1000-turns", "thread-1-kvPut", "thread-1-indexSetRoot"] {
+    for name in [
+        "thread-1-1000-turns",
+        "thread-1-kvPut",
+        "thread-1-indexSetRoot",
+    ] {
         assert_eq!(outcomes[name], [Outcome::Ends(0)], "{name}");
     }
     // Nothing here is the node's failure
-    assert!(outcomes.values().flatten().all(|outcome| *outcome != Outcome::Node));
+    assert!(outcomes
+        .values()
+        .flatten()
+        .all(|outcome| *outcome != Outcome::Node));
     if std::env::var_os("PSINODE_PRINT_INDEX_VECTORS").is_some() {
         for (name, uses) in &used {
             println!("{name}\t{uses}\t{}", edges[name]);

@@ -10,10 +10,14 @@ use psibase::*;
 
 fn chain(k: u32) -> ActionTrace {
     let mut inner_traces = vec![InnerTrace {
-        inner: InnerTraceEnum::ConsoleTrace(ConsoleTrace { console: "console".to_string().into() }),
+        inner: InnerTraceEnum::ConsoleTrace(ConsoleTrace {
+            console: "console".to_string().into(),
+        }),
     }];
     if k > 1 {
-        inner_traces.push(InnerTrace { inner: InnerTraceEnum::ActionTrace(chain(k - 1)) });
+        inner_traces.push(InnerTrace {
+            inner: InnerTraceEnum::ActionTrace(chain(k - 1)),
+        });
     }
     ActionTrace {
         action: Action {
@@ -30,7 +34,11 @@ fn chain(k: u32) -> ActionTrace {
 }
 
 fn deep_trace(k: u32) -> TransactionTrace {
-    TransactionTrace { action_traces: vec![chain(k)], error: Some("error".to_string().into()), cause: Some(12) }
+    TransactionTrace {
+        action_traces: vec![chain(k)],
+        error: Some("error".to_string().into()),
+        cause: Some(12),
+    }
 }
 
 #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack)]
@@ -40,9 +48,7 @@ struct TraceRow {
     trace: TransactionTrace,
 }
 
-fn packs<
-    T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszValidate<psio::pssz::Pssz>,
->(
+fn packs<T: psio::pssz::PsszPack<psio::pssz::Pssz> + psio::pssz::PsszValidate<psio::pssz::Pssz>>(
     value: &T,
 ) -> bool {
     match psio::try_to_pssz(value) {
@@ -56,7 +62,11 @@ fn packs_everywhere(t: &TransactionTrace) -> bool {
     packs(t)
         && packs(&(Checksum256::default(), t.clone()))
         && packs(&(Checksum256::default(), t.clone(), Some(vec![1u8])))
-        && packs(&TraceRow { id: Checksum256::default(), blockNum: 1, trace: t.clone() })
+        && packs(&TraceRow {
+            id: Checksum256::default(),
+            blockNum: 1,
+            trace: t.clone(),
+        })
 }
 
 fn json_round_trips(t: &TransactionTrace) -> bool {
@@ -78,11 +88,17 @@ const DEEPEST: u32 = ConfigRow::CALL_DEPTH_CEILING + 1;
 #[test]
 fn deepest_trace_packs() {
     assert_eq!(4 * DEEPEST as usize + 3 + 1, psio::pssz_checked::MAX_DEPTH);
-    assert_eq!(ConfigRow::default().call_depth_limit(), ConfigRow::CALL_DEPTH_CEILING);
+    assert_eq!(
+        ConfigRow::default().call_depth_limit(),
+        ConfigRow::CALL_DEPTH_CEILING
+    );
     assert!(packs_everywhere(&deep_trace(DEEPEST)));
     assert!(json_round_trips(&deep_trace(DEEPEST)));
     // The same bytes as C++ writes are what `pack` gives.
-    assert_eq!(deep_trace(DEEPEST).pack(), psio::to_pssz(&deep_trace(DEEPEST)));
+    assert_eq!(
+        deep_trace(DEEPEST).pack(),
+        psio::to_pssz(&deep_trace(DEEPEST))
+    );
 }
 
 #[test]
@@ -90,7 +106,11 @@ fn one_deeper_has_no_encoding() {
     let over = deep_trace(DEEPEST + 1);
     assert!(!packs(&over));
     assert!(!packs(&(Checksum256::default(), over.clone())));
-    assert!(!packs(&TraceRow { id: Checksum256::default(), blockNum: 1, trace: over.clone() }));
+    assert!(!packs(&TraceRow {
+        id: Checksum256::default(),
+        blockNum: 1,
+        trace: over.clone()
+    }));
     assert!(!packs_everywhere(&over));
     // (The deepest has one level to spare when it is not a member of
     // anything, and none as a member: a member of a member has no encoding.)
@@ -114,8 +134,7 @@ fn packing_a_trace_without_an_encoding_gives_the_cut_trace() {
         let cut: TransactionTrace = psio::from_pssz(&deep.pack()).unwrap();
         assert!(cut.is_cut());
         assert_eq!(cut.error_text(), deep.error_text());
-        let InnerTraceEnum::ConsoleTrace(note) = &cut.action_traces[0].inner_traces[0].inner
-        else {
+        let InnerTraceEnum::ConsoleTrace(note) = &cut.action_traces[0].inner_traces[0].inner else {
             panic!("the note is console output");
         };
         let note = note.console.to_string();
@@ -146,8 +165,11 @@ fn packing_a_trace_without_an_encoding_gives_the_cut_trace() {
 fn a_config_row_stored_before_the_call_limits_reads_their_defaults() {
     let old: Vec<u8> = (0..21)
         .map(|i| {
-            u8::from_str_radix(&"140100000002000000030000000020000000e00000"[2 * i..2 * i + 2], 16)
-                .unwrap()
+            u8::from_str_radix(
+                &"140100000002000000030000000020000000e00000"[2 * i..2 * i + 2],
+                16,
+            )
+            .unwrap()
         })
         .collect();
     let row: ConfigRow = psio::from_pssz(&old).unwrap();
@@ -159,7 +181,10 @@ fn a_config_row_stored_before_the_call_limits_reads_their_defaults() {
     assert_eq!(row.services_limit(), 32);
     // A row that sets neither is written as it always was.
     assert_eq!(psio::to_pssz(&row), old);
-    let hex: String = psio::to_pssz(&ConfigRow::default()).iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = psio::to_pssz(&ConfigRow::default())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_eq!(hex, "148000000000008000000040000020000000e00000");
 
     let mut set = row.clone();
@@ -173,24 +198,39 @@ fn a_config_row_stored_before_the_call_limits_reads_their_defaults() {
 #[test]
 fn the_call_limits_have_a_range() {
     let with = |depth: Option<u32>, services: Option<u32>| {
-        ConfigRow { maxCallDepth: depth, maxServicesPerTransaction: services, ..ConfigRow::default() }
-            .call_limits_error()
+        ConfigRow {
+            maxCallDepth: depth,
+            maxServicesPerTransaction: services,
+            ..ConfigRow::default()
+        }
+        .call_limits_error()
     };
     let (d0, d1) = (ConfigRow::CALL_DEPTH_FLOOR, ConfigRow::CALL_DEPTH_CEILING);
-    let (s0, s1) =
-        (ConfigRow::SERVICES_PER_TRANSACTION_FLOOR, ConfigRow::SERVICES_PER_TRANSACTION_CEILING);
+    let (s0, s1) = (
+        ConfigRow::SERVICES_PER_TRANSACTION_FLOOR,
+        ConfigRow::SERVICES_PER_TRANSACTION_CEILING,
+    );
     assert_eq!(with(None, None), None);
     assert_eq!(with(Some(d0), Some(s0)), None);
     assert_eq!(with(Some(d1), Some(s1)), None);
     for depth in [0, 1, d0 - 1] {
-        assert_eq!(with(Some(depth), None), Some("maxCallDepth too small for the transaction that sets it"));
+        assert_eq!(
+            with(Some(depth), None),
+            Some("maxCallDepth too small for the transaction that sets it")
+        );
     }
-    assert_eq!(with(Some(d1 + 1), None), Some("maxCallDepth too big for a trace to be encoded"));
+    assert_eq!(
+        with(Some(d1 + 1), None),
+        Some("maxCallDepth too big for a trace to be encoded")
+    );
     for services in [0, 1, s0 - 1] {
         assert_eq!(
             with(None, Some(services)),
             Some("maxServicesPerTransaction too small for the transaction that sets it")
         );
     }
-    assert_eq!(with(None, Some(s1 + 1)), Some("maxServicesPerTransaction too big"));
+    assert_eq!(
+        with(None, Some(s1 + 1)),
+        Some("maxServicesPerTransaction too big")
+    );
 }

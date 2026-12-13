@@ -315,13 +315,19 @@ mod tests {
         let (wd, count) = counted(&manager);
         let start = Instant::now();
         wd.set_limit(Duration::from_millis(30));
-        assert!(wait_for(|| count.load(Ordering::SeqCst) >= 1, Duration::from_secs(5)));
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) >= 1,
+            Duration::from_secs(5)
+        ));
         let fired = start.elapsed();
         assert!(fired >= Duration::from_millis(30), "fired after {fired:?}");
         assert!(fired < Duration::from_millis(1000), "fired after {fired:?}");
         assert!(wd.cancelled());
         // Still there: cancelled again on every look.
-        assert!(wait_for(|| count.load(Ordering::SeqCst) >= 3, Duration::from_secs(5)));
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) >= 3,
+            Duration::from_secs(5)
+        ));
     }
 
     #[test]
@@ -331,7 +337,10 @@ mod tests {
         let (wd, count) = counted(&manager);
         let start = Instant::now();
         wd.set_limit(Duration::from_millis(2));
-        assert!(wait_for(|| count.load(Ordering::SeqCst) >= 1, Duration::from_secs(5)));
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) >= 1,
+            Duration::from_secs(5)
+        ));
         assert!(start.elapsed() < Duration::from_millis(500));
     }
 
@@ -347,7 +356,10 @@ mod tests {
         assert_eq!(wd.elapsed(), before);
         wd.resume();
         assert_eq!(count.load(Ordering::SeqCst), 0);
-        assert!(wait_for(|| count.load(Ordering::SeqCst) >= 1, Duration::from_secs(5)));
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) >= 1,
+            Duration::from_secs(5)
+        ));
         assert!(wd.elapsed() >= Duration::from_millis(80));
     }
 
@@ -360,8 +372,15 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         wd.set_limit(Duration::from_millis(200));
         std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(count.load(Ordering::SeqCst), 0, "cancelled on a limit that was raised");
-        assert!(wait_for(|| count.load(Ordering::SeqCst) >= 1, Duration::from_secs(5)));
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            0,
+            "cancelled on a limit that was raised"
+        );
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) >= 1,
+            Duration::from_secs(5)
+        ));
         assert!(start.elapsed() >= Duration::from_millis(200));
     }
 
@@ -370,10 +389,16 @@ mod tests {
         let manager = WatchdogManager::new();
         let (wd, count) = counted(&manager);
         wd.set_limit(Duration::from_millis(5));
-        assert!(wait_for(|| count.load(Ordering::SeqCst) >= 1, Duration::from_secs(5)));
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) >= 1,
+            Duration::from_secs(5)
+        ));
         wd.set_limit(Duration::from_secs(3600));
         let seen = count.load(Ordering::SeqCst);
-        assert!(wait_for(|| count.load(Ordering::SeqCst) > seen, Duration::from_secs(5)));
+        assert!(wait_for(
+            || count.load(Ordering::SeqCst) > seen,
+            Duration::from_secs(5)
+        ));
         assert!(wd.cancelled());
     }
 

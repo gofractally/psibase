@@ -1,16 +1,18 @@
 // What the sign-in suites share: a visitor with a device of virtual
 // passkeys, the steps a visitor takes through sign-up and log-in, and what
-// the chain and the browser say afterwards. Lifted from sign-in-flow.mjs,
-// which keeps its own copy.
+// the chain and the browser say afterwards. Lifted from sign-in-flow.mjs.
 //
-// A script that uses this is run from a directory that holds both files:
+// A script that uses this is run from a directory that holds it, the script
+// and signup-steps.mjs:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem node <script>.mjs <port>
 import { chromium } from "playwright-core";
+import { HOW, NAME_FORM, S, T, carryOn as carry, equip, openVault, promptedAt, visible } from "./signup-steps.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export const S = "https";
+// (The way through a sign-up and a sign-in is signup-steps.mjs's, for a script with a browser of its own too.)
+export { HOW, NAME_FORM, S, T, equip, openVault, promptedAt, visible };
 export const rand = () =>
     Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 // The chain under test is named by whoever runs this: there is no default
@@ -39,12 +41,10 @@ export const exe =
     );
 export const browser = await chromium.launch({ executablePath: exe, headless: true });
 
-/** Every host a passkey was asked for on, by anyone, in the whole run. */
-export const promptedAt = [];
 export const people = [];
 /** One visitor: a browser profile, one page, and the passkeys of one device. */
-export const person = async (label, hasPrf) => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+export const person = async (label, hasPrf, { userAgent } = {}) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, ...(userAgent ? { userAgent } : {}) });
     await context.addInitScript(() => {
         if (!navigator.credentials) return;
         for (const m of ["get", "create"]) {
@@ -61,41 +61,27 @@ export const person = async (label, hasPrf) => {
     const page = await context.newPage();
     const log = [];
     const visited = [];
-    page.on("console", (m) => {
-        const at = /^PASSKEY_PROMPT .* at=(\S+)/.exec(m.text());
-        if (at) promptedAt.push(at[1]);
-        log.push(`[console.${m.type()}] ${m.text().slice(0, 300)}`);
-    });
-    page.on("pageerror", (e) => log.push(`[pageerror] ${e.message.slice(0, 300)}`));
-    page.on("response", (r) => {
-        if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 150)}`);
-    });
-    page.on("framenavigated", (f) => f === page.mainFrame() && visited.push(f.url()));
-    const cdp = await context.newCDPSession(page);
-    await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
-        options: {
-            protocol: "ctap2",
-            ctap2Version: "ctap2_1",
-            transport: "internal",
-            hasResidentKey: true,
-            hasUserVerification: true,
-            isUserVerified: true,
-            hasPrf,
-            hasLargeBlob: true,
-            automaticPresenceSimulation: true,
-        },
-    });
-    const one = { context, page, log, visited, cdp, label, authenticatorId };
+    // What has been asked and not answered: when a page stops responding, this is what it waits for.
+    const unanswered = new Map();
+    context.on("request", (r) => unanswered.set(r, { at: Date.now(), what: `${r.method()} ${r.resourceType()} ${r.url().slice(0, 140)}` }));
+    context.on("requestfinished", (r) => unanswered.delete(r));
+    context.on("requestfailed", (r) => unanswered.delete(r));
+    const { cdp, authenticatorId } = await equip({ context, log, visited }, page, hasPrf);
+    const one = { context, page, log, visited, unanswered, cdp, label, authenticatorId, hasPrf };
     people.push(one);
     return one;
 };
 
 let n = 0;
 export const results = [];
-export const snap = async (p, name) => {
+/**
+ * A picture of the visitor's page. `fullPage: false` for a page with a menu open: Chromium takes a full page's
+ * picture by resizing the window for a moment (1 px wide, seen in the vault's window a sign-up ends in), and a
+ * sidebar that has a narrow form (shared-ui `useIsMobile`) changes to it and back, which takes its open menu away.
+ */
+export const snap = async (p, name, { fullPage = true } = {}) => {
     const file = `${shots}/${String(++n).padStart(2, "0")}-${name}.png`;
-    await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+    await p.page.screenshot({ path: file, fullPage }).catch(() => {});
     return file;
 };
 export const step = async (p, label, fn) => {
@@ -107,6 +93,11 @@ export const step = async (p, label, fn) => {
         console.log(`ok   ${label}${out ? " — " + out : ""}`);
     } catch (e) {
         console.log(`FAIL ${label} — ${e.message.split("\n")[0]}`);
+        // First, before anything that waits on the page: what it had asked for and not been answered.
+        const now = Date.now();
+        const waited = [...(p.unanswered?.values() ?? [])].filter((o) => now - o.at > 3000).sort((x, y) => x.at - y.at);
+        for (const o of waited.slice(0, 12)) console.log(`     unanswered for ${now - o.at} ms: ${o.what}`);
+        for (const f of p.page.frames()) console.log("     frame " + f.url().slice(0, 110));
         console.log("     at " + p.page.url() + "  (" + (await snap(p, "fail")) + ")");
         const text = await p.page.locator("body").innerText().catch(() => "");
         console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
@@ -161,8 +152,6 @@ export const sessionSub = async (p, host = app) => {
 
 // ------------------------------------------------------------- the page
 
-export const T = 30000;
-export const visible = (page, sel) => page.locator(sel).first().isVisible().catch(() => false);
 export const welcome = (page) => page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
 export const buttonSays = (page, text) =>
     page.waitForFunction(
@@ -181,81 +170,8 @@ export const toFirstScreen = async (page) => {
     await page.goto(`${S}://${app}.${root}/`);
     await welcome(page);
 };
-/**
- * Carries a sign-up or sign-in on from the first screen's button to the
- * app, doing what a visitor would at each screen, each thing once. Returns
- * what it did.
- */
-export const carryOn = async (p, name, { password, host = `${app}.${root}` } = {}) => {
-    const { page } = p;
-    const did = [];
-    const once = async (what, run) => {
-        if (did.includes(what)) return;
-        did.push(what);
-        await run();
-    };
-    const end = Date.now() + 90000;
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not reach ${host}; did: ${did.join(", ") || "nothing"}`);
-        const at = new URL(page.url());
-        // (The app's host also serves the entering page, which a visitor passes on the way in and
-        // out: gofractally/psibase#2380. That is not the app.)
-        const arrived = (u) => u.host === host && !u.pathname.startsWith("/common/enter");
-        if (arrived(at) && !(await visible(page, "#signin"))) {
-            await page.waitForTimeout(400);
-            if (arrived(new URL(page.url()))) return did;
-        }
-        if (await visible(page, "#fb-keep:not([hidden]) #fb-kept")) {
-            // A passkey that gives no secret: its password, shown once.
-            await once("keep-password", async () => {
-                p.password = await page.inputValue("#fb-key");
-                p.keepForm = {
-                    name: await page.inputValue("#fb-keep-name"),
-                    readOnly: await page.locator("#fb-keep-name").evaluate((el) => el.readOnly),
-                    autocomplete: await page.getAttribute("#fb-key", "autocomplete"),
-                };
-                await page.click("#fb-kept");
-            });
-        } else if (await visible(page, "#fb-ask:not([hidden]) #fb-input")) {
-            await once("enter-password", async () => {
-                p.askForm = { name: await page.inputValue("#fb-name") };
-                await page.fill("#fb-input", password ?? p.password ?? "");
-                await page.click('#fb-form button[type="submit"]');
-            });
-        } else if (await visible(page, "#acct-name-form:not([hidden]) #acct-create")) {
-            // Back from the provider: the username, proposed from the
-            // provider's handle, and the button that makes its passkey.
-            await once("name", async () => {
-                p.nameForm = { proposed: await page.inputValue("#acct-name") };
-                if (p.nameForm.proposed !== name) await page.fill("#acct-name", name);
-                await page.waitForSelector("#acct-create:not([disabled])", { timeout: T });
-                p.nameForm.button = (await page.locator("#acct-create").innerText()).trim();
-                await page.click("#acct-create");
-            });
-        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#providers button"))) {
-            // The sign-up service's own first page: the ways it offers (gofractally/psibase#2390).
-            await once("how", async () => {
-                p.how = { said: (await page.locator("#lede").innerText()).trim(), ways: await page.locator("#providers button").allInnerTexts() };
-                await page.click("#providers button >> nth=0");
-            });
-        } else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible(page, "#form:not([hidden]) #create"))) {
-            // Its second: the username, proposed from the provider's handle, and the button that goes to the vault for the passkey.
-            await once("name", async () => {
-                p.nameForm = { proposed: await page.inputValue("#name"), said: (await page.locator("#lede").innerText()).trim() };
-                if (p.nameForm.proposed !== name) await page.fill("#name", name);
-                await page.waitForSelector("#create:not([disabled])", { timeout: T });
-                p.nameForm.button = (await page.locator("#create").innerText()).trim();
-                await page.click("#create");
-            });
-        } else if (await visible(page, "#login")) {
-            await once("provider-page", async () => {
-                await page.fill("#login", p.handle ?? name);
-                await page.click("#approve");
-            });
-        }
-        await page.waitForTimeout(300);
-    }
-};
+/** signup-steps.mjs `carryOn`, on the way to the app unless the script says where. */
+export const carryOn = (p, name, options = {}) => carry(p, name, { host: `${app}.${root}`, ...options });
 /** "New here?": the first screen's button for the sign-in provider. */
 export const PROVIDER = "#start-new:not([hidden]) #start-providers button >> nth=0";
 /** Signs up from the first screen: the provider, the username, its passkey, in. */
@@ -266,18 +182,20 @@ export const signUp = async (p, name, options) => {
 /** From the first screen through the provider to the screen that asks for the username. */
 export const toNameScreen = async (p, handle) => {
     await p.page.click(PROVIDER);
-    // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
+    // The sign-up service's own page (gofractally/psibase#2390): the ways it offers, its provider; then the invite
+    // it made, on the invite's own page, which asks for the name (gofractally/psibase#2532).
     await p.page.waitForSelector(HOW, { timeout: T });
     await p.page.click(HOW);
-    await p.page.waitForSelector("#login", { timeout: T });
-    await p.page.fill("#login", handle);
-    await p.page.click("#approve");
-    await p.page.waitForSelector(`${NAME_FORM} #name`, { timeout: T });
+    // (A provider with a page of its own, #login and #approve, is told the handle. The development provider has no
+    // page, and every sign-up through it is an identity of its own.)
+    await p.page.waitForSelector(`#login, ${NAME_FORM} #name`, { timeout: T });
+    if (await visible(p.page, "#login")) {
+        await p.page.fill("#login", handle);
+        await p.page.click("#approve");
+    }
+    await p.page.waitForSelector(`${NAME_FORM} #name:not([disabled])`, { timeout: T });
 };
-/** The sign-up service's first page: its first way. And its name page's form. */
-export const HOW = "#providers button >> nth=0";
-export const NAME_FORM = "#form:not([hidden])";
-export const nameHint = async (page) => ((await page.locator("#hint").innerText().catch(() => "")) ?? "").trim();
+export const nameHint = async (page) => ((await page.locator("#name-says").innerText().catch(() => "")) ?? "").trim();
 export const acctNotice = async (page) => ((await page.locator("#notice").innerText().catch(() => "")) ?? "").trim();
 /** What a sign-up keeps for itself while it has no passkey (signup.ts): for this tab, on the supervisor's origin. */
 export const signUpKept = (p) => p.page.evaluate(() => sessionStorage.getItem("psibase.sign-up.v1"));

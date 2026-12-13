@@ -34,14 +34,30 @@ pub fn compress(text: &[u8]) -> Vec<u8> {
 pub fn pack(text: &str) -> Result<Stored, String> {
     let plain = text.as_bytes();
     if plain.len() > bound::TEXT {
-        return Err(format!("a post is at most {} bytes of text; this is {}", bound::TEXT, plain.len()));
+        return Err(format!(
+            "a post is at most {} bytes of text; this is {}",
+            bound::TEXT,
+            plain.len()
+        ));
     }
     let compressed = compress(plain);
-    let (brotli, bytes) = if compressed.len() < plain.len() { (true, compressed) } else { (false, plain.to_vec()) };
+    let (brotli, bytes) = if compressed.len() < plain.len() {
+        (true, compressed)
+    } else {
+        (false, plain.to_vec())
+    };
     if bytes.len() > bound::BODY {
-        return Err(format!("a post is stored in at most {} bytes; this text takes {} even compressed", bound::BODY, bytes.len()));
+        return Err(format!(
+            "a post is stored in at most {} bytes; this text takes {} even compressed",
+            bound::BODY,
+            bytes.len()
+        ));
     }
-    Ok(Stored { brotli, text_len: plain.len() as u16, bytes })
+    Ok(Stored {
+        brotli,
+        text_len: plain.len() as u16,
+        bytes,
+    })
 }
 
 /// The text of a stored body; none if it does not decode to exactly
@@ -53,7 +69,9 @@ pub fn unpack(brotli: bool, text_len: u16, bytes: &[u8]) -> Option<String> {
         return None;
     }
     if !brotli {
-        return (bytes.len() == want).then(|| String::from_utf8(bytes.to_vec()).ok()).flatten();
+        return (bytes.len() == want)
+            .then(|| String::from_utf8(bytes.to_vec()).ok())
+            .flatten();
     }
     // One byte more than the stated length is asked for: a body that has
     // it is too long, and nothing past it is decoded.
@@ -83,7 +101,9 @@ pub fn read(brotli: bool, text_len: u16, hex: &str, withheld: bool) -> (String, 
     if hex.is_empty() && (withheld || text_len == 0) {
         return (String::new(), false, 0);
     }
-    let Ok(bytes) = psio::hex::from_hex(hex) else { return (String::new(), true, 0) };
+    let Ok(bytes) = psio::hex::from_hex(hex) else {
+        return (String::new(), true, 0);
+    };
     let stored = bytes.len().min(u16::MAX as usize) as u16;
     match unpack(brotli, text_len, &bytes) {
         Some(text) => (text, false, stored),
@@ -101,7 +121,8 @@ pub fn secret_hex(secret: &[u8; SECRET]) -> String {
 
 /// The secret a link carries. The service takes at most 64 bytes.
 pub fn secret_of(hex: &str) -> Result<Vec<u8>, String> {
-    let bytes = psio::hex::from_hex(hex.trim()).map_err(|_| "that is not an invitation link's secret".to_string())?;
+    let bytes = psio::hex::from_hex(hex.trim())
+        .map_err(|_| "that is not an invitation link's secret".to_string())?;
     if bytes.is_empty() || bytes.len() > 64 {
         return Err("that is not an invitation link's secret".to_string());
     }
@@ -124,7 +145,8 @@ mod tests {
     use super::*;
 
     fn prose(bytes: usize) -> String {
-        let sentence = "A community is its topics, and a topic is its replies, in the order they were made. ";
+        let sentence =
+            "A community is its topics, and a topic is its replies, in the order they were made. ";
         sentence.repeat(bytes / sentence.len() + 1)[..bytes].to_string()
     }
 
@@ -148,7 +170,10 @@ mod tests {
         assert!(stored.brotli);
         assert!(stored.bytes.len() < text.len());
         assert_eq!(stored.text_len as usize, text.len());
-        assert_eq!(unpack(stored.brotli, stored.text_len, &stored.bytes), Some(text));
+        assert_eq!(
+            unpack(stored.brotli, stored.text_len, &stored.bytes),
+            Some(text)
+        );
     }
 
     #[test]
@@ -157,25 +182,45 @@ mod tests {
         let stored = pack(&text).unwrap();
         let hex = psio::hex::to_hex_lower(&stored.bytes);
         let (read_text, unreadable, stored_len) = read(stored.brotli, stored.text_len, &hex, false);
-        assert_eq!((read_text, unreadable, stored_len as usize), (text, false, stored.bytes.len()));
+        assert_eq!(
+            (read_text, unreadable, stored_len as usize),
+            (text, false, stored.bytes.len())
+        );
     }
 
     #[test]
     fn kept_only_when_strictly_smaller() {
         // A short post: Brotli's framing makes it longer, so it stays text.
         let stored = pack("ok").unwrap();
-        assert_eq!(stored, Stored { brotli: false, text_len: 2, bytes: b"ok".to_vec() });
+        assert_eq!(
+            stored,
+            Stored {
+                brotli: false,
+                text_len: 2,
+                bytes: b"ok".to_vec()
+            }
+        );
         assert!(compress(b"ok").len() >= 2);
         assert_eq!(unpack(false, 2, b"ok"), Some("ok".to_string()));
         // The empty text.
         let stored = pack("").unwrap();
-        assert_eq!(stored, Stored { brotli: false, text_len: 0, bytes: vec![] });
+        assert_eq!(
+            stored,
+            Stored {
+                brotli: false,
+                text_len: 0,
+                bytes: vec![]
+            }
+        );
         // Whatever is chosen is never longer than the text.
         for text in [prose(1), prose(40), prose(200), noise(64), noise(500)] {
             let stored = pack(&text).unwrap();
             assert!(stored.bytes.len() <= text.len());
             assert_eq!(stored.brotli, stored.bytes.len() < text.len());
-            assert_eq!(unpack(stored.brotli, stored.text_len, &stored.bytes), Some(text));
+            assert_eq!(
+                unpack(stored.brotli, stored.text_len, &stored.bytes),
+                Some(text)
+            );
         }
     }
 
@@ -223,7 +268,10 @@ mod tests {
     fn an_unreadable_post_has_no_text() {
         let stored = pack(&prose(900)).unwrap();
         let hex = psio::hex::to_hex_lower(&stored.bytes);
-        assert_eq!(read(true, 899, &hex, false), (String::new(), true, stored.bytes.len() as u16));
+        assert_eq!(
+            read(true, 899, &hex, false),
+            (String::new(), true, stored.bytes.len() as u16)
+        );
         assert_eq!(read(true, 900, "zz", false), (String::new(), true, 0));
         // A deleted post, or a hidden one that is withheld: no body, and not unreadable.
         assert_eq!(read(true, 900, "", true), (String::new(), false, 0));
@@ -235,11 +283,17 @@ mod tests {
     fn a_links_secret_and_its_hash() {
         let secret: [u8; SECRET] = core::array::from_fn(|i| i as u8);
         let hex = secret_hex(&secret);
-        assert_eq!(hex, "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        assert_eq!(
+            hex,
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        );
         assert_eq!(secret_of(&hex).unwrap(), secret.to_vec());
         assert_eq!(secret_of(&hex.to_uppercase()).unwrap(), secret.to_vec());
         // SHA-256 of bytes 00..1f is 630dcd29 66c43366 91125448 bbb25b4f f412a49c 732db2c8 abc1b858 1bd710dd.
-        assert_eq!(psio::hex::to_hex_lower(secret_hash(&secret)), "630dcd2966c4336691125448bbb25b4f");
+        assert_eq!(
+            psio::hex::to_hex_lower(secret_hash(&secret)),
+            "630dcd2966c4336691125448bbb25b4f"
+        );
         assert_eq!(secret_hash(&secret).len(), 16);
         assert!(secret_of("").is_err());
         assert!(secret_of("not hex").is_err());

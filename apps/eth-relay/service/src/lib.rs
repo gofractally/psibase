@@ -6,7 +6,16 @@ use psibase::*;
 pub mod tables {
     use super::*;
     #[table(name = "RelayTable", index = 0)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Relay {
         pub network: String,
         pub network_hash: String,
@@ -28,7 +37,16 @@ pub mod tables {
         fn pk(&self) {}
     }
     #[table(name = "HeaderTable", index = 1)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Header {
         #[primary_key]
         pub hash: String,
@@ -38,7 +56,16 @@ pub mod tables {
         pub receipts_root: String,
     }
     #[table(name = "RingTable", index = 2)]
-    #[derive(Clone, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Clone,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Ring {
         #[primary_key]
         pub index: u32,

@@ -98,11 +98,7 @@ fn remove_active_query_token(app: &str, user: &str) {
         retire_token(&token);
     }
 
-    let req = post_to_app(
-        app,
-        SET_HOST_COOKIE_PATH,
-        session_cookie_body("", 0),
-    );
+    let req = post_to_app(app, SET_HOST_COOKIE_PATH, session_cookie_body("", 0));
     Supervisor::send_request(&req, true).unwrap();
 
     Bucket::new(DB, &bucket_id(user)).delete(&&app);

@@ -10,14 +10,13 @@
 
 use crate::{
     self as psibase, account, actions::login_action, create_boot_transactions, fetch_packages,
-    services, status_key, tester_raw, AccountNumber,
-    Action, ActionFormatter, BlockTime, Caller, Checksum256, CodeByHashRow, CodeRow, DbId,
-    DirectoryRegistry, Error, EssentialServices, HostConfigRow, HttpBody, HttpHeader, HttpReply,
-    HttpRequest, InnerTraceEnum, JointRegistry, KvHandle, KvMode, PackageOpFull, PackageRegistry,
-    RunMode, SchemaFetcher, ServiceSchema, SchemaMap, Seconds, SequenceMemory, ServiceWrapper,
-    SignedTransaction,
-    StatusRow, Table, TableRecord, Tapos, TimePointSec, TimePointUSec, Transaction,
-    TransactionBuilder, TransactionTrace,
+    services, status_key, tester_raw, AccountNumber, Action, ActionFormatter, BlockTime, Caller,
+    Checksum256, CodeByHashRow, CodeRow, DbId, DirectoryRegistry, Error, EssentialServices,
+    HostConfigRow, HttpBody, HttpHeader, HttpReply, HttpRequest, InnerTraceEnum, JointRegistry,
+    KvHandle, KvMode, PackageOpFull, PackageRegistry, RunMode, SchemaFetcher, SchemaMap, Seconds,
+    SequenceMemory, ServiceSchema, ServiceWrapper, SignedTransaction, StatusRow, Table,
+    TableRecord, Tapos, TimePointSec, TimePointUSec, Transaction, TransactionBuilder,
+    TransactionTrace,
 };
 #[cfg(target_family = "wasm")]
 use crate::{MicroSeconds, PackageList};
@@ -112,6 +111,15 @@ impl Drop for Chain {
 // can see that these functions exist; otherwise, tests show linter errors for valid calls.
 #[cfg(not(target_family = "wasm"))]
 impl Chain {
+    pub fn unlock_vault(&self) {
+        unimplemented!();
+    }
+    pub fn set_vault_secret(&self, _label: &str, _value: &[u8]) {
+        unimplemented!();
+    }
+    pub fn lock_vault(&self) {
+        unimplemented!();
+    }
     pub fn new() -> Chain {
         unimplemented!();
     }
@@ -128,6 +136,35 @@ impl Chain {
 
 #[cfg(target_family = "wasm")]
 impl Chain {
+    /// Makes this chain's node vault (the first time) and unlocks it
+    /// with the tester's fixed secret, so that a node-local service that
+    /// keeps its keys in the vault can be tested. A new chain has no
+    /// vault, as a node nobody signed in to. psitest-rs only.
+    pub fn unlock_vault(&self) {
+        unsafe { tester_raw::testerVault(self.chain_handle, 1) }
+    }
+
+    /// Sets a typed secret of this chain's node vault (what an admin sets
+    /// on a node), under its whole label, `<service>.<name>`; an empty
+    /// value takes it away. The vault is one `unlock_vault` made.
+    /// psitest-rs only.
+    pub fn set_vault_secret(&self, label: &str, value: &[u8]) {
+        unsafe {
+            tester_raw::testerVaultSecret(
+                self.chain_handle,
+                label.as_ptr(),
+                label.len() as u32,
+                value.as_ptr(),
+                value.len() as u32,
+            )
+        }
+    }
+
+    /// Locks this chain's node vault. psitest-rs only.
+    pub fn lock_vault(&self) {
+        unsafe { tester_raw::testerVault(self.chain_handle, 2) }
+    }
+
     /// Create a new chain and make it active for database native functions.
     ///
     /// Shortcut for `Tester::create(1 << 27, 1 << 27, 1 << 27, 1 << 27)`
@@ -584,9 +621,13 @@ impl Chain {
     /// it must follow the head. A block being built is finished first. A
     /// row that is refused ends the test. Returns the block's id.
     pub fn push_stored_block(&self, row: &[u8]) -> Checksum256 {
-        let size = unsafe { tester_raw::pushStoredBlock(self.chain_handle, row.as_ptr(), row.len() as u32) };
+        let size = unsafe {
+            tester_raw::pushStoredBlock(self.chain_handle, row.as_ptr(), row.len() as u32)
+        };
         self.producing.replace(false);
-        get_result_bytes(size).try_into().expect("the id of a block is 32 bytes")
+        get_result_bytes(size)
+            .try_into()
+            .expect("the id of a block is 32 bytes")
     }
 
     /// What names the state delta of the block `id` (what the header of
@@ -607,7 +648,13 @@ impl Chain {
     /// to (a snapshot's).
     pub fn commit_state_with_delta(&self, reference: &crate::StateDeltaRef) {
         let packed = psio::to_pssz(reference);
-        unsafe { tester_raw::commitStateWithDelta(self.chain_handle, packed.as_ptr(), packed.len() as u32) }
+        unsafe {
+            tester_raw::commitStateWithDelta(
+                self.chain_handle,
+                packed.as_ptr(),
+                packed.len() as u32,
+            )
+        }
     }
 
     /// By default, the TestChain will automatically advance blocks.
@@ -673,7 +720,10 @@ impl Chain {
         get_optional_result_bytes(size)
     }
 
-    pub fn kv_get<V: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, K: psio::key::KeyPack>(
+    pub fn kv_get<
+        V: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        K: psio::key::KeyPack,
+    >(
         &self,
         db: DbId,
         key: &K,
@@ -819,7 +869,9 @@ impl Chain {
     /// Every row of a database: its key and the size of its value
     pub fn database_rows(&self, db: DbId) -> Vec<(Vec<u8>, usize)> {
         let rows = std::cell::RefCell::new(Vec::new());
-        self.database_scan(db, |key, value| rows.borrow_mut().push((key.to_vec(), value)));
+        self.database_scan(db, |key, value| {
+            rows.borrow_mut().push((key.to_vec(), value))
+        });
         rows.into_inner()
     }
 
@@ -827,13 +879,17 @@ impl Chain {
     /// ([`crate::storage_cost`], gofractally/psibase#2509): what the
     /// node's storage counters add up to for the rows that are there.
     pub fn database_storage_cost(&self, db: DbId) -> u64 {
-        self.database_usage_as(db, |key, value| crate::storage_cost(key as u64, value as u64))
+        self.database_usage_as(db, |key, value| {
+            crate::storage_cost(key as u64, value as u64)
+        })
     }
 
     /// The sum over every row of a database of `row(key size, value size)`
     pub fn database_usage_as(&self, db: DbId, row: impl Fn(usize, usize) -> u64) -> u64 {
         let total = std::cell::Cell::new(0u64);
-        self.database_scan(db, |key, value| total.set(total.get() + row(key.len(), value)));
+        self.database_scan(db, |key, value| {
+            total.set(total.get() + row(key.len(), value))
+        });
         total.get()
     }
 
@@ -1289,7 +1345,10 @@ impl<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> C
                 }
             };
             if debug {
-                println!(">>> ChainResult::get - Unpacking ret: `{}`", psio::to_hex(&ret));
+                println!(
+                    ">>> ChainResult::get - Unpacking ret: `{}`",
+                    psio::to_hex(&ret)
+                );
             }
             let unpacked_ret = (self.decode)(&ret)?;
             return Ok(unpacked_ret);
@@ -1317,7 +1376,8 @@ pub struct ChainPusher<'a> {
 
 impl<'a> Caller for ChainPusher<'a> {
     type ReturnsNothing = ChainEmptyResult;
-    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = ChainResult<T>;
+    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> =
+        ChainResult<T>;
 
     fn call_returns_nothing<Args: psio::interface::Method>(
         &self,
@@ -1348,7 +1408,10 @@ impl<'a> Caller for ChainPusher<'a> {
         ChainEmptyResult { trace }
     }
 
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: psio::interface::Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: psio::interface::Method<Result = Ret>,
+    >(
         &self,
         method: crate::MethodNumber,
         args: Args,
@@ -1456,7 +1519,8 @@ pub struct ProposalPusher<'a> {
 
 impl<'a> Caller for ProposalPusher<'a> {
     type ReturnsNothing = ChainEmptyResult;
-    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = ChainEmptyResult;
+    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> =
+        ChainEmptyResult;
 
     fn call_returns_nothing<Args: psio::interface::Method>(
         &self,
@@ -1476,7 +1540,10 @@ impl<'a> Caller for ProposalPusher<'a> {
         }
     }
 
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: psio::interface::Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: psio::interface::Method<Result = Ret>,
+    >(
         &self,
         method: crate::MethodNumber,
         args: Args,
@@ -1596,7 +1663,11 @@ pub mod polyfill {
             return full as i64;
         }
         assert!(dest.is_null(), "the alloc form takes no destination");
-        let cap = if dest_size == 0 { usize::MAX } else { dest_size.unsigned_abs() as usize };
+        let cap = if dest_size == 0 {
+            usize::MAX
+        } else {
+            dest_size.unsigned_abs() as usize
+        };
         let count = bytes.len().min(cap);
         if count == 0 {
             return (full as i64) << 32;
@@ -1678,11 +1749,23 @@ pub mod polyfill {
                 return;
             }
             let size = if flags & SCAN_REVERSE == 0 {
-                tester_raw::kvGreaterEqual(bucket.chain_handle, bucket.db, low.as_ptr(), low.len() as u32, 0)
+                tester_raw::kvGreaterEqual(
+                    bucket.chain_handle,
+                    bucket.db,
+                    low.as_ptr(),
+                    low.len() as u32,
+                    0,
+                )
             } else if high.is_empty() {
                 tester_raw::kvMax(bucket.chain_handle, bucket.db, low.as_ptr(), 0)
             } else {
-                tester_raw::kvLessThan(bucket.chain_handle, bucket.db, high.as_ptr(), high.len() as u32, 0)
+                tester_raw::kvLessThan(
+                    bucket.chain_handle,
+                    bucket.db,
+                    high.as_ptr(),
+                    high.len() as u32,
+                    0,
+                )
             };
             if size == u32::MAX {
                 return;
@@ -1728,7 +1811,10 @@ pub mod polyfill {
         use psio::pssz::BoundedList;
         assert!(max_rows != 0, "kvScan: maxRows is 0");
         let room = room(dest_size);
-        assert!(room.map_or(true, |room| room >= crate::SCAN_RESULT_FIXED), "kvScan: no room for a result");
+        assert!(
+            room.map_or(true, |room| room >= crate::SCAN_RESULT_FIXED),
+            "kvScan: no room for a result"
+        );
         let max_rows = (max_rows as usize).min(crate::MAX_SCAN_ROWS);
         let bucket = KvBucket::from_handle(db);
         let mut found = crate::ScanResult::default();
@@ -1740,7 +1826,8 @@ pub mod polyfill {
             flags,
             |key, mut value| {
                 let copied = value.len().min(max_value as usize);
-                let with = size + crate::scan_row_size(key.len(), (max_value != 0).then_some(copied));
+                let with =
+                    size + crate::scan_row_size(key.len(), (max_value != 0).then_some(copied));
                 if room.is_some_and(|room| with > room) {
                     found.more = true;
                     found.need = with as u32;
@@ -1789,7 +1876,12 @@ pub mod polyfill {
         );
         for key in &keys {
             let full_key = [&bucket.prefix[..], key].concat();
-            tester_raw::kvRemove(bucket.chain_handle, bucket.db, full_key.as_ptr(), full_key.len() as u32);
+            tester_raw::kvRemove(
+                bucket.chain_handle,
+                bucket.db,
+                full_key.as_ptr(),
+                full_key.len() as u32,
+            );
         }
         ((more as i64) << 32) | keys.len() as i64
     }
@@ -1805,7 +1897,12 @@ pub mod polyfill {
         assert!(flags <= 2, "kvPut: unknown flags");
         let bucket = KvBucket::from_handle(db);
         let full_key = bucket.key(key, key_len);
-        let was = tester_raw::kvGet(bucket.chain_handle, bucket.db, full_key.as_ptr(), full_key.len() as u32);
+        let was = tester_raw::kvGet(
+            bucket.chain_handle,
+            bucket.db,
+            full_key.as_ptr(),
+            full_key.len() as u32,
+        );
         let was = if was == u32::MAX { -1 } else { was as i64 };
         let write = match flags {
             crate::native_raw::PUT_INSERT_ONLY => was < 0,

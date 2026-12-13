@@ -11,7 +11,7 @@ checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
 [[package]]
 name = "adb"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=b8ea9abe#b8ea9abe96495422318f9a5af516882a6d0d447c"
+source = "git+https://github.com/gofractally/psitri.git?rev=b9cbdfe8#b9cbdfe8c689c1c074fb204f051151f403e18a36"
 
 [[package]]
 name = "addr2line"
@@ -1208,6 +1208,7 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
+ "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -1558,6 +1559,15 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac",
+]
 
 [[package]]
 name = "hmac"
@@ -2721,6 +2731,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_app_keys"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "k256",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "psibase_macros"
 version = "0.29.0"
 dependencies = [
@@ -2734,6 +2755,22 @@ version = "0.29.0"
 dependencies = [
  "psibase-rust-workspace-hack",
  "seahash",
+]
+
+[[package]]
+name = "psibase_vault"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hmac",
+ "k256",
+ "p256",
+ "pbkdf2",
+ "psibase_app_keys",
+ "psio",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2751,6 +2788,7 @@ dependencies = [
  "psinode-options",
  "psinode-prover",
  "psinode-storage",
+ "psinode-vault",
  "psio",
  "psizam",
  "rand 0.9.4",
@@ -2801,6 +2839,7 @@ dependencies = [
  "psinode-storage",
  "psio",
  "psizam",
+ "rustls-native-certs",
  "serde_json",
  "sha2 0.10.9",
  "socket2",
@@ -2823,6 +2862,7 @@ dependencies = [
  "psibase",
  "psinode-difftest",
  "psinode-storage",
+ "psinode-vault",
  "psio",
  "psizam",
  "serde_json",
@@ -2874,11 +2914,13 @@ dependencies = [
  "psibase",
  "psinode-difftest",
  "psinode-net",
+ "psinode-vault",
  "psio",
  "rand_core 0.6.4",
  "scrypt",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -2904,6 +2946,22 @@ dependencies = [
  "psio",
  "psitri",
  "sal",
+]
+
+[[package]]
+name = "psinode-vault"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hmac",
+ "p256",
+ "psibase_vault",
+ "psio",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -2948,7 +3006,7 @@ dependencies = [
 [[package]]
 name = "psitri"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=b8ea9abe#b8ea9abe96495422318f9a5af516882a6d0d447c"
+source = "git+https://github.com/gofractally/psitri.git?rev=b9cbdfe8#b9cbdfe8c689c1c074fb204f051151f403e18a36"
 dependencies = [
  "adb",
  "sal",
@@ -3468,7 +3526,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 [[package]]
 name = "sal"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=b8ea9abe#b8ea9abe96495422318f9a5af516882a6d0d447c"
+source = "git+https://github.com/gofractally/psitri.git?rev=b9cbdfe8#b9cbdfe8c689c1c074fb204f051151f403e18a36"
 dependencies = [
  "libc",
  "xxhash-rust",
@@ -3477,7 +3535,7 @@ dependencies = [
 [[package]]
 name = "sal_art_ref"
 version = "0.1.0"
-source = "git+https://github.com/gofractally/psitri.git?rev=b8ea9abe#b8ea9abe96495422318f9a5af516882a6d0d447c"
+source = "git+https://github.com/gofractally/psitri.git?rev=b9cbdfe8#b9cbdfe8c689c1c074fb204f051151f403e18a36"
 dependencies = [
  "sal",
 ]

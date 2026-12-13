@@ -646,7 +646,8 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             if chain.block_context.is_some() {
                 return std_fail(WRITE_WHILE_BUILDING);
             }
-            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db) else {
+            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db)
+            else {
                 return std_fail("not the events database of an index thread");
             };
             with_db(chain, Access::Plain(id), |database, id| {
@@ -885,6 +886,38 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             state.result_key.clear();
             state.result_value = psio::to_pssz(&events);
             Ok(state.result_value.len() as u32)
+        },
+    )?;
+
+    // The chain's vault: 1 makes and unlocks it with the test secret, 2
+    // locks it (`TestChain::set_vault`).
+    linker.func_wrap(
+        M,
+        "testerVault",
+        |mut caller: Caller<'_, State>, chain: u32, mode: u32| -> HostResult<()> {
+            let state = caller.data_mut();
+            native(chain_of(state, chain)?.set_vault(mode))
+        },
+    )?;
+
+    // A typed secret of the chain's vault (`TestChain::set_vault_secret`).
+    linker.func_wrap(
+        M,
+        "testerVaultSecret",
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         label: u32,
+         label_len: u32,
+         value: u32,
+         value_len: u32|
+         -> HostResult<()> {
+            let size = memory_size(&mut caller);
+            let label = check_span(size, label, label_len)?;
+            let value = check_span(size, value, value_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let label = String::from_utf8_lossy(slice(memory, label)).into_owned();
+            let value = slice(memory, value).to_vec();
+            native(chain_of(state, chain)?.set_vault_secret(&label, &value))
         },
     )?;
 

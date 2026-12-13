@@ -101,7 +101,14 @@ extern "C" {
     fn kvClose(handle: u32);
     fn exportHandles(data: *const u8, len: u32);
     fn importHandles(dest: *mut u8, dest_size: i32) -> i64;
-    fn kvPut(handle: u32, key: *const u8, key_len: u32, value: *const u8, value_len: u32, flags: u32) -> i64;
+    fn kvPut(
+        handle: u32,
+        key: *const u8,
+        key_len: u32,
+        value: *const u8,
+        value_len: u32,
+        flags: u32,
+    ) -> i64;
     fn kvRemove(handle: u32, key: *const u8, key_len: u32);
     fn kvRemoveRange(
         handle: u32,
@@ -112,7 +119,14 @@ extern "C" {
         flags: u32,
         max_rows: u32,
     ) -> i64;
-    fn kvGet(handle: u32, key: *const u8, key_len: u32, dest: *mut u8, dest_size: i32, offset: u32) -> i64;
+    fn kvGet(
+        handle: u32,
+        key: *const u8,
+        key_len: u32,
+        dest: *mut u8,
+        dest_size: i32,
+        offset: u32,
+    ) -> i64;
     fn kvScan(
         handle: u32,
         lower: *const u8,
@@ -334,7 +348,10 @@ unsafe fn step(s: &mut Script, op: u32) -> Option<()> {
             let max_rows = s.u32()?;
             let max_value = s.u32()?;
             s.answer(len, false, |dest, size| {
-                kvScan(handle, lower, lower_len, upper, upper_len, flags, dest, size, max_rows, max_value)
+                kvScan(
+                    handle, lower, lower_len, upper, upper_len, flags, dest, size, max_rows,
+                    max_value,
+                )
             });
         }
         3 => {
@@ -370,7 +387,9 @@ unsafe fn step(s: &mut Script, op: u32) -> Option<()> {
             let (ptr, len) = s.bytes()?;
             let flags = s.u64()?;
             let dest_len = s.u32()?;
-            s.answer(dest_len, true, |dest, size| call(sender, service, method, ptr, len, flags, dest, size));
+            s.answer(dest_len, true, |dest, size| {
+                call(sender, service, method, ptr, len, flags, dest, size)
+            });
         }
         10 => {
             let (ptr, len) = s.bytes()?;
@@ -418,7 +437,9 @@ unsafe fn step(s: &mut Script, op: u32) -> Option<()> {
             let (key, key_len) = s.bytes()?;
             let len = s.u32()?;
             let offset = s.u32()?;
-            s.answer(len, false, |dest, size| kvGet(handle, key, key_len, dest, size, offset));
+            s.answer(len, false, |dest, size| {
+                kvGet(handle, key, key_len, dest, size, offset)
+            });
         }
         19 => {
             let handle = s.u32()?;
@@ -549,7 +570,13 @@ unsafe fn step(s: &mut Script, op: u32) -> Option<()> {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn called(sender: u64, service: u64, method: u64, args: *const u8, args_len: u32) {
+pub unsafe extern "C" fn called(
+    sender: u64,
+    service: u64,
+    method: u64,
+    args: *const u8,
+    args_len: u32,
+) {
     let depth = DEPTH;
     if depth >= DEPTHS {
         let text = b"conformance: re-entered too deep";

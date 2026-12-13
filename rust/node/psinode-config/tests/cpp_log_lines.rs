@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn roots() -> Vec<PathBuf> {
-    let mut roots = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("log")];
+    let mut roots = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("log")];
     match std::env::var_os("PSINODE_LOG_CAPTURE").map(PathBuf::from) {
         Some(dir) if dir.join("meta.json").exists() => roots.push(dir),
         // In CI the full capture of this build's C++ node is required.
@@ -62,7 +64,10 @@ fn meta(root: &Path) -> serde_json::Value {
 /// One FrameDec frame at `pos`: its payload, and the position after it
 fn read_frame(data: &[u8], pos: usize) -> (&[u8], usize) {
     let space = pos + data[pos..].iter().position(|&c| c == b' ').unwrap();
-    let length: usize = std::str::from_utf8(&data[pos..space]).unwrap().parse().unwrap();
+    let length: usize = std::str::from_utf8(&data[pos..space])
+        .unwrap()
+        .parse()
+        .unwrap();
     (&data[space + 1..space + 1 + length], space + 1 + length)
 }
 
@@ -233,13 +238,19 @@ fn every_format_gives_the_line_the_cpp_node_wrote() {
                     }
                 }
             }
-            println!("{}: format {name}: {count} records identical", root.display());
+            println!(
+                "{}: format {name}: {count} records identical",
+                root.display()
+            );
             assert!(count >= 50, "format {name}: {count} records");
             if name == "default" {
                 println!("  records with each attribute: {with:?}");
                 // Every attribute is in some record of the capture.
                 for (attribute, _) in ATTRIBUTES {
-                    assert!(with.get(attribute).copied().unwrap_or(0) > 0, "no record has {attribute}");
+                    assert!(
+                        with.get(attribute).copied().unwrap_or(0) > 0,
+                        "no record has {attribute}"
+                    );
                 }
             }
             total += count;
@@ -287,7 +298,10 @@ fn every_filter_passes_the_records_the_cpp_node_passed() {
         complete.retain(|_, count| *count > 0);
         let total: usize = all.values().sum();
         let incomplete = total - complete.values().sum::<usize>();
-        assert!(total >= 100 && incomplete <= 3, "{total} records, {incomplete} not in every file");
+        assert!(
+            total >= 100 && incomplete <= 3,
+            "{total} records, {incomplete} not in every file"
+        );
         let rebuilt: Vec<(&[u8], usize, Record)> = complete
             .iter()
             .map(|(probe, count)| (*probe, *count, rebuild(probe)))
@@ -322,6 +336,9 @@ fn every_filter_passes_the_records_the_cpp_node_passed() {
                 total - incomplete
             );
         }
-        println!("{}: {incomplete} of {total} records were not given to every logger", root.display());
+        println!(
+            "{}: {incomplete} of {total} records were not given to every logger",
+            root.display()
+        );
     }
 }

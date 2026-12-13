@@ -10,7 +10,6 @@ use bindings::host::http::api::post_graphql_get_json;
 use bindings::host::types::types::Error;
 use bindings::transact::plugin::api::add_action_to_transaction;
 
-
 use psibase::define_trust;
 
 use psibase::services::nft as Nft;
@@ -77,7 +76,10 @@ impl Issuer for NftPlugin {
         let guess: u32 = rand::rng().random();
         let id = first_available_id(guess)?;
         let packed_args = psio::to_pssz(&Nft::action_structs::mint { nftId: Some(id) });
-        add_action_to_transaction(<Nft::action_structs::mint as psio::interface::Method>::NAME, &packed_args)?;
+        add_action_to_transaction(
+            <Nft::action_structs::mint as psio::interface::Method>::NAME,
+            &packed_args,
+        )?;
         Ok(id)
     }
 }
@@ -92,7 +94,10 @@ impl User for NftPlugin {
             debitor: receiver.parse().unwrap(),
         });
 
-        add_action_to_transaction(<Nft::action_structs::credit as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Nft::action_structs::credit as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn transfer(nft_id: u32, receiver: String, memo: String) -> Result<(), Error> {
@@ -104,7 +109,10 @@ impl User for NftPlugin {
             debitor: receiver.parse().unwrap(),
         });
 
-        add_action_to_transaction(<Nft::action_structs::transfer as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Nft::action_structs::transfer as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn uncredit(nft_id: u32, memo: String) -> Result<(), Error> {
@@ -115,7 +123,10 @@ impl User for NftPlugin {
             nftId: nft_id,
         });
 
-        add_action_to_transaction(<Nft::action_structs::uncredit as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Nft::action_structs::uncredit as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn debit(nft_id: u32, memo: String) -> Result<(), Error> {
@@ -126,7 +137,10 @@ impl User for NftPlugin {
             nftId: nft_id,
         });
 
-        add_action_to_transaction(<Nft::action_structs::debit as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Nft::action_structs::debit as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn burn(nft_id: u32) -> Result<(), Error> {
@@ -134,7 +148,10 @@ impl User for NftPlugin {
 
         let packed_args = psio::to_pssz(&Nft::action_structs::burn { nftId: nft_id });
 
-        add_action_to_transaction(<Nft::action_structs::burn as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Nft::action_structs::burn as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 }
 

@@ -157,9 +157,10 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (31 and 8, the two lists of `doc/consensus/host-api.json` in its
-    // order: the chain's end with `sha256` and the three of index requests)
-    assert_eq!(imports.len(), 39);
+    // (31 and 9, the two lists of `doc/consensus/host-api.json` in its
+    // order: the chain's end with `sha256` and the three of index requests;
+    // the node-local ones end with `vault`)
+    assert_eq!(imports.len(), 40);
     assert_eq!(imports.iter().filter(|i| !i.local).count(), 31);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
@@ -172,7 +173,10 @@ fn the_host_function_table_is_the_admission_table() {
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
-        (&[0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x7e, 0x7f, 0x7f][..], &[0x7e][..])
+        (
+            &[0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x7e, 0x7f, 0x7f][..],
+            &[0x7e][..]
+        )
     );
     let file_read = imports.iter().find(|i| i.name == "fileRead").unwrap();
     assert_eq!(file_read.params, &[0x7f, 0x7f, 0x7e, 0x7f, 0x7f]);
@@ -596,6 +600,45 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
     assert_eq!(artifacts.load(&[3; 32]).unwrap(), b"on disk");
     artifacts.remove(&[3; 32]);
     assert!(artifacts.load(&[3; 32]).is_none());
+
+    // The directory is this user's alone and so is each record: the C++
+    // node, which shares the directory, takes nothing else.
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let set = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    artifacts.store(&[4; 32], b"private");
+    let record = dir.join("04".repeat(32));
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&record), 0o600);
+    // A record of an earlier build (0644: nobody else could write it) is
+    // taken and given the mode
+    set(&record, 0o644);
+    assert_eq!(artifacts.load(&[4; 32]).unwrap(), b"private");
+    assert_eq!(mode(&record), 0o600);
+    // One that others can write is not executed: it is erased
+    set(&record, 0o666);
+    assert!(artifacts.load(&[4; 32]).is_none());
+    assert!(!record.exists());
+    // Nor is a link followed
+    artifacts.store(&[5; 32], b"elsewhere");
+    std::os::unix::fs::symlink(dir.join("05".repeat(32)), dir.join("06".repeat(32))).unwrap();
+    assert!(artifacts.load(&[6; 32]).is_none());
+
+    // A directory of an earlier build (0755) is given the mode; one that
+    // others can write is not used at all, to read or to write
+    set(&dir, 0o755);
+    let artifacts = ArtifactCache::in_directory(&dir);
+    assert_eq!(artifacts.load(&[5; 32]).unwrap(), b"elsewhere");
+    assert_eq!(mode(&dir), 0o700);
+    set(&dir, 0o777);
+    let artifacts = ArtifactCache::in_directory(&dir);
+    assert!(artifacts.load(&[5; 32]).is_none());
+    artifacts.store(&[7; 32], b"not written");
+    assert!(!dir.join("07".repeat(32)).exists());
+    assert_eq!(mode(&dir), 0o777);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -687,6 +730,7 @@ impl Host for Typed {
         socket_subscribe(fd: i32, subscription: Span) -> i32;
         events_region(region: Span) -> u32;
         events_wait(region: Span, consumed: u32) -> u32;
+        vault(request: Span) -> u32;
         index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
         index_set_root(root: Span) -> ();
         index_gas_stated() -> u64;
@@ -714,7 +758,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     instance.init(1 << 20, 1).unwrap();
 
     // Directly: operation 4 aborts.
-    let error = instance.enter(EntryPoint::Called, &[4, 0, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[4, 0, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -725,7 +771,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // Through a nested call: operation 9 calls `call`, which re-enters with
     // operation 4. Wasm, host, wasm, host; the same error comes out.
-    let error = instance.enter(EntryPoint::Called, &[9, 1, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[9, 1, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -737,7 +785,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     assert!(instance.host().deepest_in_wasm_call);
 
     // Another type, from a function that only fails.
-    let error = instance.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[1, 0, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -745,7 +795,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // A trap below a host function is still a trap at the top: operation 19
     // is `unreachable`; nothing wraps it.
-    let error = instance.enter(EntryPoint::Called, &[19, 0, 0, 0, 0]).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[19, 0, 0, 0, 0])
+        .unwrap_err();
     assert_eq!(error.trap_kind(), Some(TrapKind::Unreachable));
     assert!(!psizam::engine::in_wasm_call());
 }
@@ -835,7 +887,10 @@ fn compiling_can_be_cancelled_and_the_costs_must_fit() {
 #[ignore]
 fn measure_a_new_instance_from_the_pool() {
     const ROUNDS: u32 = 5000;
-    for (name, pages, touched) in [("a few bytes touched", 1u32, 64u32), ("1 MiB touched", 17, 1 << 20)] {
+    for (name, pages, touched) in [
+        ("a few bytes touched", 1u32, 64u32),
+        ("1 MiB touched", 17, 1 << 20),
+    ] {
         let wasm = wat::parse_str(format!(
             r#"
 (module
@@ -852,9 +907,15 @@ fn measure_a_new_instance_from_the_pool() {
         ))
         .unwrap();
         let costs = costs(&wasm);
-        let runtime =
-            Runtime::<()>::new(EngineOptions::pooled(FloatProfile::Performance, false, 4), &[]).unwrap();
-        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let runtime = Runtime::<()>::new(
+            EngineOptions::pooled(FloatProfile::Performance, false, 4),
+            &[],
+        )
+        .unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
         let cycle = |touch: bool| {
             let began = Instant::now();
             for _ in 0..ROUNDS {

@@ -16,17 +16,16 @@ use psibase::services::{
 use psibase::{
     account, apply_proxy, as_json, compress_content, create_boot_transactions, fetch_packages,
     get_installed_manifest, get_local_manifest, get_manifest, get_package_sources, get_schemas,
-    login_action, new_account_action, new_account_key_action,
-    new_account_owned_action, preapprove_action, push_at_head, push_transaction_optimistic,
-    reg_server, set_auth_service_action, set_code_action, set_key_action,
-    set_owner_action, sign_transaction, AccountNumber, Action, ActionFormatter, AnyPrivateKey,
-    AnyPublicKey, ChainUrl, DirectoryRegistry, EssentialServices, LocalPackageInfo,
-    FileSetRegistry, FilteredRegistry, HTTPRegistry, HttpSchemaFetcher, JointRegistry, Meta,
-    NullSchemaFetcher, PackageDataFile, PackageList, PackageOp, PackageOpFull,
-    PackageOrigin, PackagePreference, PackageRef, PackageRegistry, PackagedService, PrettyAction,
-    SchemaFetcher, SchemaMap, ServiceInfo, ServiceWrapper,
-    ReplayMode, StagedUpload, Tapos, TimePointSec, TraceFormat, Transaction, TransactionBuilder,
-    TransactionTrace, Version,
+    login_action, new_account_action, new_account_key_action, new_account_owned_action,
+    preapprove_action, push_at_head, push_transaction_optimistic, reg_server,
+    set_auth_service_action, set_code_action, set_key_action, set_owner_action, sign_transaction,
+    AccountNumber, Action, ActionFormatter, AnyPrivateKey, AnyPublicKey, ChainUrl,
+    DirectoryRegistry, EssentialServices, FileSetRegistry, FilteredRegistry, HTTPRegistry,
+    HttpSchemaFetcher, JointRegistry, LocalPackageInfo, Meta, NullSchemaFetcher, PackageDataFile,
+    PackageList, PackageOp, PackageOpFull, PackageOrigin, PackagePreference, PackageRef,
+    PackageRegistry, PackagedService, PrettyAction, ReplayMode, SchemaFetcher, SchemaMap,
+    ServiceInfo, ServiceWrapper, StagedUpload, Tapos, TimePointSec, TraceFormat, Transaction,
+    TransactionBuilder, TransactionTrace, Version,
 };
 use regex::Regex;
 use reqwest::Url;
@@ -742,7 +741,11 @@ fn store_sys(
 
 /// The actions as they are sent: themselves, or, with a proposer, one
 /// action that stages them.
-fn proposed(actions: Vec<Action>, proposer: &Option<AccountNumber>, auto_exec: bool) -> Vec<Action> {
+fn proposed(
+    actions: Vec<Action>,
+    proposer: &Option<AccountNumber>,
+    auto_exec: bool,
+) -> Vec<Action> {
     match proposer {
         Some(proposer) => {
             vec![staged_tx::Wrapper::pack_from((*proposer).into()).propose(actions, auto_exec)]
@@ -1623,12 +1626,21 @@ async fn push_transactions_parallel<'a, F: SchemaFetcher + 'a>(
 /// `/site/index.html`. Hidden names are left out and links are not
 /// followed, as the Files app's own uploader does.
 fn read_folder(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, anyhow::Error> {
-    fn walk(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), anyhow::Error> {
-        let mut entries: Vec<_> = read_dir(dir).with_context(|| format!("Can not read {}", dir.display()))?.collect::<Result<_, _>>()?;
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        out: &mut Vec<(String, Vec<u8>)>,
+    ) -> Result<(), anyhow::Error> {
+        let mut entries: Vec<_> = read_dir(dir)
+            .with_context(|| format!("Can not read {}", dir.display()))?
+            .collect::<Result<_, _>>()?;
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                return Err(anyhow!("{}: a name that is not text", entry.path().display()));
+                return Err(anyhow!(
+                    "{}: a name that is not text",
+                    entry.path().display()
+                ));
             };
             let kind = entry.file_type()?;
             if name.starts_with('.') || kind.is_symlink() {
@@ -1638,7 +1650,11 @@ fn read_folder(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, anyhow::Error> {
             if kind.is_dir() {
                 walk(&entry.path(), &path, out)?;
             } else if kind.is_file() {
-                out.push((path, std::fs::read(entry.path()).with_context(|| format!("Can not read {}", entry.path().display()))?));
+                out.push((
+                    path,
+                    std::fs::read(entry.path())
+                        .with_context(|| format!("Can not read {}", entry.path().display()))?,
+                ));
             }
         }
         Ok(())
@@ -1659,36 +1675,77 @@ struct LocalFolder {
 
 fn local_folder(args: &FilesArgs) -> Result<LocalFolder, anyhow::Error> {
     use psibase::app_folder::{AppManifest, APP_MANIFEST};
-    let Some(given) = &args.dir else { return Err(anyhow!("say which directory of this computer")) };
-    let dir = given.canonicalize().with_context(|| format!("Can not read {}", given.display()))?;
+    let Some(given) = &args.dir else {
+        return Err(anyhow!("say which directory of this computer"));
+    };
+    let dir = given
+        .canonicalize()
+        .with_context(|| format!("Can not read {}", given.display()))?;
     let path = match &args.to {
         Some(to) => format!("/{}", to.trim_matches('/')),
-        None => format!("/{}", dir.file_name().and_then(OsStr::to_str).ok_or_else(|| anyhow!("{} has no name: say --to", dir.display()))?),
+        None => format!(
+            "/{}",
+            dir.file_name()
+                .and_then(OsStr::to_str)
+                .ok_or_else(|| anyhow!("{} has no name: say --to", dir.display()))?
+        ),
     };
     if path == "/" {
-        return Err(anyhow!("--to names a folder of the account's files (/my-app), not the top one"));
+        return Err(anyhow!(
+            "--to names a folder of the account's files (/my-app), not the top one"
+        ));
     }
     let files = read_folder(&dir)?;
-    let manifest = match files.iter().find(|(name, _)| name.strip_prefix('/') == Some(APP_MANIFEST)) {
-        Some((_, bytes)) => Some(AppManifest::parse(std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?)?),
+    let manifest = match files
+        .iter()
+        .find(|(name, _)| name.strip_prefix('/') == Some(APP_MANIFEST))
+    {
+        Some((_, bytes)) => Some(AppManifest::parse(
+            std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?,
+        )?),
         None => None,
     };
-    let mut objective: Vec<String> = args.objective.iter().map(|name| format!("/{}", name.trim_start_matches('/'))).collect();
+    let mut objective: Vec<String> = args
+        .objective
+        .iter()
+        .map(|name| format!("/{}", name.trim_start_matches('/')))
+        .collect();
     if let Some(manifest) = &manifest {
         manifest.check_folder(args.sender, &files)?;
-        objective.extend(manifest.code_files().into_iter().map(|(_, name)| format!("/{name}")));
+        objective.extend(
+            manifest
+                .code_files()
+                .into_iter()
+                .map(|(_, name)| format!("/{name}")),
+        );
     }
     for name in &objective {
         if !files.iter().any(|(path, _)| path == name) {
-            return Err(anyhow!("there is no file {} in {}", &name[1..], dir.display()));
+            return Err(anyhow!(
+                "there is no file {} in {}",
+                &name[1..],
+                dir.display()
+            ));
         }
     }
-    let plan = psibase::SitePlan::with_tiers(args.sender, files.clone(), |path| objective.iter().any(|name| name == path))?;
-    Ok(LocalFolder { path, manifest, plan, files })
+    let plan = psibase::SitePlan::with_tiers(args.sender, files.clone(), |path| {
+        objective.iter().any(|name| name == path)
+    })?;
+    Ok(LocalFolder {
+        path,
+        manifest,
+        plan,
+        files,
+    })
 }
 
 /// The id of the folder at `path` of an account's files; None: there is none.
-async fn folder_at(base_url: &Url, client: &mut reqwest::Client, account: AccountNumber, path: &str) -> Result<Option<String>, anyhow::Error> {
+async fn folder_at(
+    base_url: &Url,
+    client: &mut reqwest::Client,
+    account: AccountNumber,
+    path: &str,
+) -> Result<Option<String>, anyhow::Error> {
     #[derive(Deserialize)]
     struct Resolved {
         kind: String,
@@ -1702,15 +1759,25 @@ async fn folder_at(base_url: &Url, client: &mut reqwest::Client, account: Accoun
         base_url,
         client,
         account!("ipfs"),
-        format!("query {{ resolve(account: \"{account}\", folder: \"\", path: {}) {{ kind handle }} }}", serde_json::to_string(path)?),
+        format!(
+            "query {{ resolve(account: \"{account}\", folder: \"\", path: {}) {{ kind handle }} }}",
+            serde_json::to_string(path)?
+        ),
     )
     .await
     .with_context(|| "Cannot ask Files (ipfs) what is at that path")?;
-    Ok(answer.resolve.filter(|found| found.kind == "folder").map(|found| found.handle))
+    Ok(answer
+        .resolve
+        .filter(|found| found.kind == "folder")
+        .map(|found| found.handle))
 }
 
 /// The hash of the code an account runs; None: it has none.
-async fn code_running(base_url: &Url, client: &mut reqwest::Client, account: AccountNumber) -> Result<Option<[u8; 32]>, anyhow::Error> {
+async fn code_running(
+    base_url: &Url,
+    client: &mut reqwest::Client,
+    account: AccountNumber,
+) -> Result<Option<[u8; 32]>, anyhow::Error> {
     #[derive(Deserialize)]
     #[allow(non_snake_case)]
     struct Code {
@@ -1720,11 +1787,24 @@ async fn code_running(base_url: &Url, client: &mut reqwest::Client, account: Acc
     struct Answer {
         code: Option<Code>,
     }
-    let answer: Answer = psibase::gql_query(base_url, client, account!("setcode"), format!("query {{ code(account: \"{account}\") {{ codeHash }} }}"))
-        .await
-        .with_context(|| "Cannot ask setcode what code the account runs")?;
-    let Some(code) = answer.code else { return Ok(None) };
-    let hash = psibase::files_format::digest_of_hex(&code.codeHash.to_lowercase()).ok_or_else(|| anyhow!("setcode answered a code hash that is not one: {}", code.codeHash))?;
+    let answer: Answer = psibase::gql_query(
+        base_url,
+        client,
+        account!("setcode"),
+        format!("query {{ code(account: \"{account}\") {{ codeHash }} }}"),
+    )
+    .await
+    .with_context(|| "Cannot ask setcode what code the account runs")?;
+    let Some(code) = answer.code else {
+        return Ok(None);
+    };
+    let hash =
+        psibase::files_format::digest_of_hex(&code.codeHash.to_lowercase()).ok_or_else(|| {
+            anyhow!(
+                "setcode answered a code hash that is not one: {}",
+                code.codeHash
+            )
+        })?;
     Ok((hash != [0u8; 32]).then_some(hash))
 }
 
@@ -1739,35 +1819,69 @@ fn plain_failure(account: AccountNumber, error: anyhow::Error) -> anyhow::Error 
     error
 }
 
-async fn send_actions(args: &FilesArgs, client: &reqwest::Client, actions: Vec<Action>) -> Result<(), anyhow::Error> {
-    let afmt = ActionFormatter::new(HttpSchemaFetcher { client, base_url: &args.node_args.api });
+async fn send_actions(
+    args: &FilesArgs,
+    client: &reqwest::Client,
+    actions: Vec<Action>,
+) -> Result<(), anyhow::Error> {
+    let afmt = ActionFormatter::new(HttpSchemaFetcher {
+        client,
+        base_url: &args.node_args.api,
+    });
     let actions = proposed(actions, &args.sig_args.proposer, true);
-    sign_and_push(&args.node_args.api, client, &args.sig_args, actions, args.tx_args.trace, args.tx_args.console, None, &afmt)
-        .await
-        .map_err(|error| plain_failure(args.sender, error))
+    sign_and_push(
+        &args.node_args.api,
+        client,
+        &args.sig_args,
+        actions,
+        args.tx_args.trace,
+        args.tx_args.console,
+        None,
+        &afmt,
+    )
+    .await
+    .map_err(|error| plain_failure(args.sender, error))
 }
 
 /// The address of an account's app on the node addressed.
 fn app_address(args_api: &Url, account: AccountNumber) -> String {
-    account.url(args_api).map(|url| url.to_string()).unwrap_or_else(|_| format!("the host {account}.<network>"))
+    account
+        .url(args_api)
+        .map(|url| url.to_string())
+        .unwrap_or_else(|_| format!("the host {account}.<network>"))
 }
 
 async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
     if args.stored.is_some() {
-        return Err(anyhow!("--stored is for deploy: an upload is of a directory of this computer"));
+        return Err(anyhow!(
+            "--stored is for deploy: an upload is of a directory of this computer"
+        ));
     }
     let mut client = build_client(&args.node_args.proxy).await?;
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let plan = &folder.plan;
     let account = args.sender;
-    let tiers = psibase::files_tiers(api, &mut client, &plan.handles()).await.with_context(|| "Cannot ask Files (ipfs) what it has stored")?;
+    let tiers = psibase::files_tiers(api, &mut client, &plan.handles())
+        .await
+        .with_context(|| "Cannot ask Files (ipfs) what it has stored")?;
     let have = plan.stored_in_tier(&tiers);
     let size = plan.upload_size(&have);
-    let shown = args.dir.as_ref().map(|dir| dir.display().to_string()).unwrap_or_default();
-    println!("{shown}: {} files, {} bytes, folder id {}", plan.files, plan.bytes, plan.id);
+    let shown = args
+        .dir
+        .as_ref()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    println!(
+        "{shown}: {} files, {} bytes, folder id {}",
+        plan.files, plan.bytes, plan.id
+    );
     if let Some(manifest) = &folder.manifest {
-        let code: Vec<String> = manifest.code_files().into_iter().map(|(_, name)| name).collect();
+        let code: Vec<String> = manifest
+            .code_files()
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
         println!("psibase.json: an app folder of {account}; code files, stored where a transaction can read them: {}", if code.is_empty() { "none".to_string() } else { code.join(", ") });
     }
     println!("to upload (nothing is sent yet): {} of {} chunks ({} of {} bytes), {} file trees, {} folders", size.chunks_sent, size.chunks, size.chunk_bytes_sent, size.chunk_bytes, size.nodes_sent, size.folders_sent);
@@ -1776,7 +1890,16 @@ async fn files_upload(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let structure = plan.structure_actions(account, &have);
     let (chunks_to_send, structure_to_send) = (chunk_actions.len(), structure.len());
     let (mut chunks_done, mut structure_done) = (0usize, 0usize);
-    let outcome = upload_steps(args, &mut client, &folder, chunk_actions, structure, &mut chunks_done, &mut structure_done).await;
+    let outcome = upload_steps(
+        args,
+        &mut client,
+        &folder,
+        chunk_actions,
+        structure,
+        &mut chunks_done,
+        &mut structure_done,
+    )
+    .await;
     if let Err(error) = outcome {
         // What was printed above was the plan. Say what became of it, last.
         eprintln!();
@@ -1809,7 +1932,12 @@ async fn upload_steps(
     let plan = &folder.plan;
     // Chunks: any order, each action (at most two chunks) a transaction of its own.
     for group in chunk_actions.chunks(4) {
-        try_join_all(group.iter().map(|action| send_actions(args, client, vec![action.clone()]))).await?;
+        try_join_all(
+            group
+                .iter()
+                .map(|action| send_actions(args, client, vec![action.clone()])),
+        )
+        .await?;
         *chunks_done += group.len();
     }
     // File trees and folders: in order, each naming what is stored before it.
@@ -1824,28 +1952,63 @@ async fn upload_steps(
         *structure_done += n;
     }
     // The folder gets its name in the account's files: one write.
-    if folder_at(api, client, account, &folder.path).await?.as_deref() == Some(plan.id.to_string().as_str()) {
-        println!("{account}{} is this folder already: nothing to do", folder.path);
+    if folder_at(api, client, account, &folder.path)
+        .await?
+        .as_deref()
+        == Some(plan.id.to_string().as_str())
+    {
+        println!(
+            "{account}{} is this folder already: nothing to do",
+            folder.path
+        );
     } else {
-        send_actions(args, client, vec![psibase::services::ipfs::Wrapper::pack_from(account).setPath(folder.path.clone(), plan.id.to_string())]).await?;
-        println!("Uploaded. {account}{} is now folder {}", folder.path, plan.id);
+        send_actions(
+            args,
+            client,
+            vec![psibase::services::ipfs::Wrapper::pack_from(account)
+                .setPath(folder.path.clone(), plan.id.to_string())],
+        )
+        .await?;
+        println!(
+            "Uploaded. {account}{} is now folder {}",
+            folder.path, plan.id
+        );
     }
     Ok(())
 }
 
 /// The stored bytes of a file of the chain's file store, by its content id.
-async fn stored_bytes(base_url: &Url, client: &reqwest::Client, handle: &str) -> Result<Vec<u8>, anyhow::Error> {
-    let url = account!("ipfs").url(base_url)?.join(&format!("/ipfs/{handle}"))?;
-    let reply = client.get(url.clone()).send().await.with_context(|| format!("Cannot fetch {url}"))?;
+async fn stored_bytes(
+    base_url: &Url,
+    client: &reqwest::Client,
+    handle: &str,
+) -> Result<Vec<u8>, anyhow::Error> {
+    let url = account!("ipfs")
+        .url(base_url)?
+        .join(&format!("/ipfs/{handle}"))?;
+    let reply = client
+        .get(url.clone())
+        .send()
+        .await
+        .with_context(|| format!("Cannot fetch {url}"))?;
     if !reply.status().is_success() {
-        return Err(anyhow!("Files (ipfs) answered {} for {url}", reply.status()));
+        return Err(anyhow!(
+            "Files (ipfs) answered {} for {url}",
+            reply.status()
+        ));
     }
     Ok(reply.bytes().await?.to_vec())
 }
 
 /// What `path` names under `folder` of an account's files: "file" or
 /// "folder", and its content id. None: nothing.
-async fn stored_entry(base_url: &Url, client: &mut reqwest::Client, account: AccountNumber, folder: &str, path: &str) -> Result<Option<(String, String)>, anyhow::Error> {
+async fn stored_entry(
+    base_url: &Url,
+    client: &mut reqwest::Client,
+    account: AccountNumber,
+    folder: &str,
+    path: &str,
+) -> Result<Option<(String, String)>, anyhow::Error> {
     #[derive(Deserialize)]
     struct Resolved {
         kind: String,
@@ -1859,7 +2022,11 @@ async fn stored_entry(base_url: &Url, client: &mut reqwest::Client, account: Acc
         base_url,
         client,
         account!("ipfs"),
-        format!("query {{ resolve(account: \"{account}\", folder: {}, path: {}) {{ kind handle }} }}", serde_json::to_string(folder)?, serde_json::to_string(path)?),
+        format!(
+            "query {{ resolve(account: \"{account}\", folder: {}, path: {}) {{ kind handle }} }}",
+            serde_json::to_string(folder)?,
+            serde_json::to_string(path)?
+        ),
     )
     .await
     .with_context(|| "Cannot ask Files (ipfs) what is at that path")?;
@@ -1881,56 +2048,104 @@ struct AppFolder {
 }
 
 /// An app folder that is in the account's files already, read from the chain.
-async fn stored_app_folder(args: &FilesArgs, client: &mut reqwest::Client, path: &str) -> Result<AppFolder, anyhow::Error> {
+async fn stored_app_folder(
+    args: &FilesArgs,
+    client: &mut reqwest::Client,
+    path: &str,
+) -> Result<AppFolder, anyhow::Error> {
     use psibase::app_folder::{AppManifest, APP_MANIFEST};
     let api = &args.node_args.api;
     let account = args.sender;
     let path = format!("/{}", path.trim_matches('/'));
     if path == "/" {
-        return Err(anyhow!("--stored names a folder of the account's files (/my-app), not the top one"));
+        return Err(anyhow!(
+            "--stored names a folder of the account's files (/my-app), not the top one"
+        ));
     }
     let Some(id) = folder_at(api, client, account, &path).await? else {
         return Err(anyhow!("there is no folder {path} in the files of {account} (psibase files ls -S {account} lists them)"));
     };
-    let Some((kind, handle)) = stored_entry(api, client, account, &path, APP_MANIFEST).await? else {
-        return Err(anyhow!("the folder {path} of {account}'s files has no {APP_MANIFEST}: it is not an app folder"));
+    let Some((kind, handle)) = stored_entry(api, client, account, &path, APP_MANIFEST).await?
+    else {
+        return Err(anyhow!(
+            "the folder {path} of {account}'s files has no {APP_MANIFEST}: it is not an app folder"
+        ));
     };
     if kind != "file" {
         return Err(anyhow!("{path}/{APP_MANIFEST} is not a file"));
     }
     let text = stored_bytes(api, client, &handle).await?;
-    let manifest = AppManifest::parse(std::str::from_utf8(&text).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?)?;
+    let manifest = AppManifest::parse(
+        std::str::from_utf8(&text).map_err(|_| anyhow!("{APP_MANIFEST} is not text"))?,
+    )?;
     manifest.check_account(account)?;
     let mut code = Vec::new();
     for (sub, name) in manifest.code_files() {
         let Some((kind, handle)) = stored_entry(api, client, account, &path, &name).await? else {
-            return Err(anyhow!("{APP_MANIFEST} names the code file {name}, and the folder {path} has none"));
+            return Err(anyhow!(
+                "{APP_MANIFEST} names the code file {name}, and the folder {path} has none"
+            ));
         };
         if kind != "file" {
             return Err(anyhow!("{path}/{name} is not a file"));
         }
         let schema = psibase::app_folder::schema_file(&name);
-        if stored_entry(api, client, account, &path, &schema).await?.is_none() {
+        if stored_entry(api, client, account, &path, &schema)
+            .await?
+            .is_none()
+        {
             return Err(anyhow!("the code file {name} has no schema beside it: the folder {path} must hold {schema}, extracted from that wasm when it was built"));
         }
         // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
         let hash: [u8; 32] = Sha256::digest(stored_bytes(api, client, &handle).await?).into();
         code.push((sub, name, hash));
     }
-    let node_local = stored_entry(api, client, account, &path, psibase::app_folder::NODE_LOCAL_FILE).await?.is_some();
-    let terms = stored_entry(api, client, account, &path, psibase::files_format::APP_TERMS).await?.is_some();
-    Ok(AppFolder { path, id, manifest, code, node_local, terms })
+    let node_local = stored_entry(
+        api,
+        client,
+        account,
+        &path,
+        psibase::app_folder::NODE_LOCAL_FILE,
+    )
+    .await?
+    .is_some();
+    let terms = stored_entry(
+        api,
+        client,
+        account,
+        &path,
+        psibase::files_format::APP_TERMS,
+    )
+    .await?
+    .is_some();
+    Ok(AppFolder {
+        path,
+        id,
+        manifest,
+        code,
+        node_local,
+        terms,
+    })
 }
 
 /// An app folder of this computer, which must be in the account's files as it is here.
-async fn local_app_folder(args: &FilesArgs, client: &mut reqwest::Client) -> Result<AppFolder, anyhow::Error> {
+async fn local_app_folder(
+    args: &FilesArgs,
+    client: &mut reqwest::Client,
+) -> Result<AppFolder, anyhow::Error> {
     use psibase::app_folder::APP_MANIFEST;
     let api = &args.node_args.api;
     let account = args.sender;
     let folder = local_folder(args)?;
-    let shown = args.dir.as_ref().map(|dir| dir.display().to_string()).unwrap_or_default();
+    let shown = args
+        .dir
+        .as_ref()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
     let Some(manifest) = folder.manifest.clone() else {
-        return Err(anyhow!("{shown} has no {APP_MANIFEST}: it is not an app folder"));
+        return Err(anyhow!(
+            "{shown} has no {APP_MANIFEST}: it is not an app folder"
+        ));
     };
     let id = folder.plan.id.to_string();
     match folder_at(api, client, account, &folder.path).await? {
@@ -1951,13 +2166,31 @@ async fn local_app_folder(args: &FilesArgs, client: &mut reqwest::Client) -> Res
     }
     let mut code = Vec::new();
     for (sub, name) in manifest.code_files() {
-        let bytes = &folder.files.iter().find(|(path, _)| path[1..] == name).expect("checked when the folder was read").1;
+        let bytes = &folder
+            .files
+            .iter()
+            .find(|(path, _)| path[1..] == name)
+            .expect("checked when the folder was read")
+            .1;
         // (Raw .wasm: the hash setCode records is the hash of the file's bytes. Compressed code, #2480, changes this line.)
         code.push((sub, name, Sha256::digest(bytes).into()));
     }
-    let node_local = folder.files.iter().any(|(path, _)| path[1..] == *psibase::app_folder::NODE_LOCAL_FILE);
-    let terms = folder.files.iter().any(|(path, _)| path[1..] == *psibase::files_format::APP_TERMS);
-    Ok(AppFolder { path: folder.path, id, manifest, code, node_local, terms })
+    let node_local = folder
+        .files
+        .iter()
+        .any(|(path, _)| path[1..] == *psibase::app_folder::NODE_LOCAL_FILE);
+    let terms = folder
+        .files
+        .iter()
+        .any(|(path, _)| path[1..] == *psibase::files_format::APP_TERMS);
+    Ok(AppFolder {
+        path: folder.path,
+        id,
+        manifest,
+        code,
+        node_local,
+        terms,
+    })
 }
 
 async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
@@ -1974,21 +2207,35 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let mut code = Vec::new();
     for (sub, name, hash) in folder.code.iter().cloned() {
         let runs = code_running(api, &mut client, code_account(account, sub)).await?;
-        code.push(CodeState { sub, name, hash, runs });
+        code.push(CodeState {
+            sub,
+            name,
+            hash,
+            runs,
+        });
     }
     let site_before = folder_at(api, &mut client, account, "/site").await?;
 
     let actions = deploy_actions(account, &folder.path, manifest, &code);
     if let Err(error) = send_actions(args, &client, actions).await {
-        eprintln!("NOT DEPLOYED. Nothing changed: the code and the site of {account} are as they were.");
+        eprintln!(
+            "NOT DEPLOYED. Nothing changed: the code and the site of {account} are as they were."
+        );
         return Err(error);
     }
 
-    println!("{account} deployed from {account}{} (folder {id}), in one transaction", folder.path);
+    println!(
+        "{account} deployed from {account}{} (folder {id}), in one transaction",
+        folder.path
+    );
     for file in &code {
         let target = code_account(account, file.sub);
         if file.changed() {
-            println!("  code   {target}: set from {} ({})", file.name, psibase::files_format::hex(&file.hash));
+            println!(
+                "  code   {target}: set from {} ({})",
+                file.name,
+                psibase::files_format::hex(&file.hash)
+            );
         } else {
             println!("  code   {target}: unchanged, skipped ({})", file.name);
         }
@@ -1998,7 +2245,10 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     } else {
         println!("  site   {account}/site is now this folder: its pages are under site/, the rest is served from its own place");
     }
-    if code.iter().any(|file| file.sub == psibase::app_folder::VALIDATOR_SUB) {
+    if code
+        .iter()
+        .any(|file| file.sub == psibase::app_folder::VALIDATOR_SUB)
+    {
         println!(
             "  note   {} is now the code of {}. It is not a validator yet: a claim is checked only by a service that has the verify flag, which only the network's own authority can set (setcode.setFlags), and no deploy does",
             psibase::app_folder::VALIDATOR_FILE,
@@ -2014,7 +2264,10 @@ async fn files_deploy(args: &FilesArgs) -> Result<(), anyhow::Error> {
     println!("  at     {}", app_address(api, account));
     println!("         (a node that asks who is asking answers 401 to a fetch with no session: open it in a browser and sign in)");
     if !manifest.dependencies.is_empty() {
-        println!("  note   {} dependencies are listed in {APP_MANIFEST}; nothing checks them yet", manifest.dependencies.len());
+        println!(
+            "  note   {} dependencies are listed in {APP_MANIFEST}; nothing checks them yet",
+            manifest.dependencies.len()
+        );
     }
     Ok(())
 }
@@ -2026,11 +2279,24 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
     let api = &args.node_args.api;
     let folder = local_folder(args)?;
     let account = args.sender;
-    let dir = args.dir.as_deref().map(|dir| dir.display().to_string()).unwrap_or_default();
-    let Some((_, bytes)) = folder.files.iter().find(|(name, _)| name.strip_prefix('/') == Some(APP_PROFILE)) else {
-        return Err(anyhow!("{} has no {APP_PROFILE}: the app's name, summary and category, as the store lists it", dir));
+    let dir = args
+        .dir
+        .as_deref()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    let Some((_, bytes)) = folder
+        .files
+        .iter()
+        .find(|(name, _)| name.strip_prefix('/') == Some(APP_PROFILE))
+    else {
+        return Err(anyhow!(
+            "{} has no {APP_PROFILE}: the app's name, summary and category, as the store lists it",
+            dir
+        ));
     };
-    let profile = AppProfile::parse(std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_PROFILE} is not text"))?)?;
+    let profile = AppProfile::parse(
+        std::str::from_utf8(bytes).map_err(|_| anyhow!("{APP_PROFILE} is not text"))?,
+    )?;
     let id = folder.plan.id.to_string();
     // An app folder is listed as what is deployed: the account's site,
     // which a deploy makes this very folder. A directory with no manifest
@@ -2047,9 +2313,17 @@ async fn files_list(args: &FilesArgs) -> Result<(), anyhow::Error> {
             _ => return Err(anyhow!("{account}{} is not this directory (folder {id}): upload it first (psibase files upload)", folder.path)),
         }
     };
-    let action = appstore::Wrapper::pack_from(account).list(listed.clone(), profile.name.clone(), profile.summary.clone(), profile.category.clone());
+    let action = appstore::Wrapper::pack_from(account).list(
+        listed.clone(),
+        profile.name.clone(),
+        profile.summary.clone(),
+        profile.category.clone(),
+    );
     send_actions(args, &client, vec![action]).await?;
-    println!("{}: {account} is listed in the app store from {account}{listed} ({})", profile.name, profile.category);
+    println!(
+        "{}: {account} is listed in the app store from {account}{listed} ({})",
+        profile.name, profile.category
+    );
     Ok(())
 }
 
@@ -2096,17 +2370,24 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
         .await
         .with_context(|| "Cannot ask Files (ipfs) for that folder")?;
         let Some(page) = answer.folder else {
-            return Err(anyhow!("there is no folder {path} in the files of {account}"));
+            return Err(anyhow!(
+                "there is no folder {path} in the files of {account}"
+            ));
         };
         if first {
-            println!("{account}{path}: {} entries, folder id {}", page.count, page.id);
+            println!(
+                "{account}{path}: {} entries, folder id {}",
+                page.count, page.id
+            );
             first = false;
         }
         for entry in &page.entries {
             let mut notes = Vec::new();
             if entry.kind == "folder" {
                 let inside = format!("{}/{}", path.trim_end_matches('/'), entry.name);
-                if let Some((kind, _)) = stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await? {
+                if let Some((kind, _)) =
+                    stored_entry(api, &mut client, account, &inside, APP_MANIFEST).await?
+                {
                     if kind == "file" {
                         notes.push("app folder".to_string());
                         // Live: it is the account's site now (the same folder under the name /site).
@@ -2116,8 +2397,19 @@ async fn files_ls(args: &FilesLsArgs) -> Result<(), anyhow::Error> {
                     }
                 }
             }
-            let notes = if notes.is_empty() { String::new() } else { format!("  ({})", notes.join("; ")) };
-            println!("  {:<6} {:>12}  {}  {}{}{notes}", entry.kind, entry.size, entry.handle, entry.name, if entry.kind == "folder" { "/" } else { "" });
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("  ({})", notes.join("; "))
+            };
+            println!(
+                "  {:<6} {:>12}  {}  {}{}{notes}",
+                entry.kind,
+                entry.size,
+                entry.handle,
+                entry.name,
+                if entry.kind == "folder" { "/" } else { "" }
+            );
         }
         if !page.hasNextPage {
             break;
@@ -2520,7 +2812,10 @@ async fn do_install<T: Read + Seek>(
     }
 
     let structure_transactions = structure_builder.finish()?;
-    if structure_transactions.iter().any(|group| !group.1.is_empty()) {
+    if structure_transactions
+        .iter()
+        .any(|group| !group.1.is_empty())
+    {
         let progress = ProgressBar::new(structure_transactions.len() as u64).with_style(
             ProgressStyle::with_template("{wide_bar} {pos}/{len}\n{msg}")?,
         );
@@ -2761,7 +3056,8 @@ async fn do_install_local<T: Read + Seek>(
                     .await?;
                 }
                 PackageOpFull::Replace(old, mut package) => {
-                    let old_info: LocalPackageInfo = installed.get_by_name(&old.name)?.unwrap().into();
+                    let old_info: LocalPackageInfo =
+                        installed.get_by_name(&old.name)?.unwrap().into();
                     if old_info.sha256 == *package.hash() {
                         // The only reason to install a package that is identical
                         // to the currently installed package is to fix corrupted

@@ -43,7 +43,7 @@ def c10_browser_sign_in(t, alice):
     owner_public = maker.clpsi('key', 'import', owner_file, '--name', 'owner')
     open(maker.home + '/owner.pub', 'w').write(owner_public.strip() + '\n')
     t.psibase('create', '-k', maker.home + '/owner.pub', name)
-    t.push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': name}}])
+    t.welcome(name)
 
     def set_active(public_pem):
         action = [{'sender': name, 'service': 'auth-sig', 'method': 'setActive',

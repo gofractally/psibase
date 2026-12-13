@@ -114,11 +114,7 @@ impl KeyVault for AuthSig {
     fn import_key(private_key: Pem) -> Result<Pem, HostTypes::Error> {
         assert_authorized_with_whitelist(
             FunctionName::import_key,
-            vec![
-                "host".into(),
-                "x-admin".into(),
-                "invite".into(),
-            ],
+            vec!["host".into(), "x-admin".into(), "invite".into()],
         )?;
         HostCrypto::import_key(&private_key)
     }
@@ -126,10 +122,7 @@ impl KeyVault for AuthSig {
 
 impl Actions for AuthSig {
     fn set_key(public_key: Pem) -> Result<(), HostTypes::Error> {
-        assert_authorized_with_whitelist(
-            FunctionName::set_key,
-            vec!["host".into()],
-        )?;
+        assert_authorized_with_whitelist(FunctionName::set_key, vec!["host".into()])?;
 
         // This plugin holds one key per account: it is both the owner and
         // the active key. This stores it for an account that does not use
@@ -164,6 +157,9 @@ impl Actions for AuthSig {
                 name,
                 owner: psibase::services::auth_sig::KeySpec::of(key.clone().into()),
                 active: psibase::services::auth_sig::KeySpec::of(key.into()),
+                // No recovery partner: this plugin is not told which account sends the
+                // transaction. The account names one with `requestPartnerChange`.
+                partner: None,
             }),
         )?;
 
@@ -188,6 +184,8 @@ impl Actions for AuthSig {
                 name: account_number(&name)?,
                 owner: key_spec(&owner_key, owner_seq)?,
                 active: key_spec(&active_key, active_seq)?,
+                // (As above: none.)
+                partner: None,
             }),
         )?;
         // On a network that bills, an account with no fuel can send nothing:
@@ -219,7 +217,10 @@ fn key_spec(hex: &str, seq: u64) -> Result<psibase::services::auth_sig::KeySpec,
 }
 
 fn account_number(name: &str) -> Result<psibase::AccountNumber, HostTypes::Error> {
-    Ok(psibase::AccountNumber::from_exact(name).map_err(|_| ErrorType::InvalidAccountName(name))?)
+    Ok(
+        psibase::AccountNumber::from_exact(name)
+            .map_err(|_| ErrorType::InvalidAccountName(name))?,
+    )
 }
 
 /// Only this plugin's own app may call.

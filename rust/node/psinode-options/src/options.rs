@@ -17,8 +17,8 @@
 
 use crate::listen::ListenSpec;
 use crate::program_options::{
-    collect_unrecognized, parse_command_line, Error, Invalid, OptionDescription, OptionsDescription,
-    ParsedOption, Semantic, VariablesMap,
+    collect_unrecognized, parse_command_line, Error, Invalid, OptionDescription,
+    OptionsDescription, ParsedOption, Semantic, VariablesMap,
 };
 use psinode_config::config_file::{parse_config_file, ConfigFileOptions};
 use psinode_prover::Prover;
@@ -60,19 +60,27 @@ fn lexical_cast_unsigned(s: &str, bits: u32) -> Option<u64> {
 }
 
 fn validate_u64(s: &str) -> Result<(), Invalid> {
-    lexical_cast_unsigned(s, 64).map(|_| ()).ok_or_else(|| value_error(s))
+    lexical_cast_unsigned(s, 64)
+        .map(|_| ())
+        .ok_or_else(|| value_error(s))
 }
 
 fn validate_on_off(s: &str) -> Result<(), Invalid> {
-    matches!(s, "on" | "off").then_some(()).ok_or_else(|| value_error(s))
+    matches!(s, "on" | "off")
+        .then_some(())
+        .ok_or_else(|| value_error(s))
 }
 
 fn validate_block_proofs(s: &str) -> Result<(), Invalid> {
-    matches!(s, "keep" | "none").then_some(()).ok_or_else(|| value_error(s))
+    matches!(s, "keep" | "none")
+        .then_some(())
+        .ok_or_else(|| value_error(s))
 }
 
 fn validate_u32(s: &str) -> Result<(), Invalid> {
-    lexical_cast_unsigned(s, 32).map(|_| ()).ok_or_else(|| value_error(s))
+    lexical_cast_unsigned(s, 32)
+        .map(|_| ())
+        .ok_or_else(|| value_error(s))
 }
 
 /// Boost's `validate` for `bool`: `on yes 1 true` / `off no 0 false`, in
@@ -164,7 +172,10 @@ impl Timeout {
             }
         }
         // A divisor that wrapped to zero would divide by zero in the C++.
-        let micros = value.wrapping_mul(1_000_000).checked_div(divisor).ok_or_else(|| value_error(s))?;
+        let micros = value
+            .wrapping_mul(1_000_000)
+            .checked_div(divisor)
+            .ok_or_else(|| value_error(s))?;
         Ok(Timeout(micros as i64))
     }
 
@@ -230,7 +241,11 @@ const fn value(value_name: &'static str, validate: fn(&str) -> Result<(), Invali
     }
 }
 
-const fn with_default(mut s: Semantic, default_value: &'static str, default_text: &'static str) -> Semantic {
+const fn with_default(
+    mut s: Semantic,
+    default_value: &'static str,
+    default_text: &'static str,
+) -> Semantic {
     s.default_value = Some(default_value);
     s.default_text = default_text;
     s
@@ -256,7 +271,12 @@ const fn switch(default_value: Option<&'static str>) -> Semantic {
     }
 }
 
-fn option(long_name: &'static str, short_name: &'static str, semantic: Semantic, description: &str) -> OptionDescription {
+fn option(
+    long_name: &'static str,
+    short_name: &'static str,
+    semantic: Semantic,
+    description: &str,
+) -> OptionDescription {
     OptionDescription {
         long_name,
         short_name,
@@ -273,7 +293,9 @@ fn validate_key(s: &str) -> Result<(), Invalid> {
 }
 
 fn validate_listen(s: &str) -> Result<(), Invalid> {
-    ListenSpec::parse(s).map(|_| ()).ok_or_else(|| value_error(s))
+    ListenSpec::parse(s)
+        .map(|_| ())
+        .ok_or_else(|| value_error(s))
 }
 
 /// The options that are in the config file and on the command line (C++
@@ -343,7 +365,11 @@ pub fn common_options() -> OptionsDescription {
     d.add(option(
         "database-min-free-space",
         "",
-        with_default(value("arg", |s| parse_byte_size(s).map(|_| ())), "1 GiB", "1 GiB"),
+        with_default(
+            value("arg", |s| parse_byte_size(s).map(|_| ())),
+            "1 GiB",
+            "1 GiB",
+        ),
         "Space the database leaves free on its filesystem. A node that would need it stops.",
     ));
     d.add(option(
@@ -527,7 +553,8 @@ fn consensus_record_wait_options() -> Vec<OptionDescription> {
 pub const DEFAULT_HEALTH_SPAN: u32 = 604_800;
 pub const MIN_HEALTH_SPAN: u32 = 60;
 pub const MAX_HEALTH_SPAN: u32 = 604_800;
-pub const HEALTH_RECORDER_COMMENT: &str = "Whether the node keeps the health record (health.ring). Off: the file is removed";
+pub const HEALTH_RECORDER_COMMENT: &str =
+    "Whether the node keeps the health record (health.ring). Off: the file is removed";
 fn health_options() -> Vec<OptionDescription> {
     let boolean = |s: &str| parse_bool(s).map(|_| ());
     vec![
@@ -719,7 +746,13 @@ pub struct DeltaSync {
 
 impl Default for DeltaSync {
     fn default() -> Self {
-        DeltaSync { from: None, trusted_head: None, trusted_genesis: None, threshold: 256, host: None }
+        DeltaSync {
+            from: None,
+            trusted_head: None,
+            trusted_genesis: None,
+            threshold: 256,
+            host: None,
+        }
     }
 }
 
@@ -844,9 +877,14 @@ pub fn thread_options() -> OptionsDescription {
 /// --help` does not print it; it is in `NOTES.md` and printed for
 /// `PSINODE_RS_HELP=1`.
 pub fn rust_only_help() -> String {
-    format!("{}
+    format!(
+        "{}
 {}
-{}", rust_only_options().print(), block_proofs_options().print(), thread_options().print())
+{}",
+        rust_only_options().print(),
+        block_proofs_options().print(),
+        thread_options().print()
+    )
 }
 
 /// Everything the command line knows (C++ `desc`), and the options of
@@ -870,7 +908,12 @@ pub fn config_file_options() -> OptionsDescription {
     let mut d = common_options();
     d.options.extend(consensus_record_wait_options());
     d.options.extend(health_options());
-    d.add(option("logger.*", "", value("arg", any), "Log configuration"));
+    d.add(option(
+        "logger.*",
+        "",
+        value("arg", any),
+        "Log configuration",
+    ));
     d.options.extend(legacy_options());
     d.options.extend(block_proofs_options().options);
     d.options.extend(thread_options().options);
@@ -881,7 +924,11 @@ pub fn config_file_options() -> OptionsDescription {
 pub fn help_text() -> String {
     let mut common = common_options();
     common.options.extend(command_only_options());
-    format!("{USAGE}\n\n{}\n{}\n", common.print(), engine_options().print())
+    format!(
+        "{USAGE}\n\n{}\n{}\n",
+        common.print(),
+        engine_options().print()
+    )
 }
 
 /// What `psinode --version` prints (to standard error, with exit status 1)
@@ -918,11 +965,17 @@ fn extra_config(options: &[ParsedOption]) -> BTreeMap<String, ExtraConfigField> 
         if !option.unregistered || option.value.is_empty() {
             continue;
         }
-        let key = option.string_key.strip_prefix("service.").unwrap_or(&option.string_key);
+        let key = option
+            .string_key
+            .strip_prefix("service.")
+            .unwrap_or(&option.string_key);
         match result.get_mut(key) {
             Some(ExtraConfigField::List(list)) => list.extend(option.value.iter().cloned()),
             _ => {
-                result.insert(key.to_string(), ExtraConfigField::List(option.value.clone()));
+                result.insert(
+                    key.to_string(),
+                    ExtraConfigField::List(option.value.clone()),
+                );
             }
         }
     }
@@ -1163,7 +1216,12 @@ impl AdminOptions {
         }
         // parseOption(name, iter, end, vector&): "--name value",
         // "--name=value", and for a two-character name "-ovalue"
-        fn take_list(names: &[&str], argv: &[String], i: &mut usize, out: &mut Vec<String>) -> bool {
+        fn take_list(
+            names: &[&str],
+            argv: &[String],
+            i: &mut usize,
+            out: &mut Vec<String>,
+        ) -> bool {
             for name in names {
                 let Some(rest) = argv[*i].strip_prefix(name) else {
                     continue;
@@ -1194,7 +1252,11 @@ impl AdminOptions {
             match key.as_str() {
                 // parseOptionList(value, false): the last one; a value that
                 // is no boolean is the default
-                "p2p" => result.p2p = items(field).and_then(|l| l.last()).is_some_and(|v| truth(v, false)),
+                "p2p" => {
+                    result.p2p = items(field)
+                        .and_then(|l| l.last())
+                        .is_some_and(|v| truth(v, false))
+                }
                 "host" => result.hosts = items(field).map(<[String]>::to_vec).unwrap_or_default(),
                 "peer" => result.peers = items(field).map(<[String]>::to_vec).unwrap_or_default(),
                 // A key of the config file that nobody knows does not
@@ -1207,7 +1269,9 @@ impl AdminOptions {
         let argv = service.argv.as_deref().unwrap_or_default();
         let mut i = 0;
         while i < argv.len() {
-            if take_list(&["-o", "--host"], argv, &mut i, &mut hosts) || take_list(&["--peer"], argv, &mut i, &mut peers) {
+            if take_list(&["-o", "--host"], argv, &mut i, &mut hosts)
+                || take_list(&["--peer"], argv, &mut i, &mut peers)
+            {
                 continue;
             }
             // parseOption(name, arg, bool&): "--name" or "--name=value"
@@ -1289,9 +1353,18 @@ fn names(desc: &OptionsDescription) -> Vec<&str> {
 
 /// C++ `psibase::parse_config_file` into the options of
 /// `boost::program_options`
-fn read_config_file(contents: &[u8], desc: &OptionsDescription, path: &Path) -> Result<Vec<ParsedOption>, Error> {
-    let options = parse_config_file(contents, &names(desc), &CONFIG_OPTIONS, &path.to_string_lossy())
-        .map_err(|e| Error(e.0))?;
+fn read_config_file(
+    contents: &[u8],
+    desc: &OptionsDescription,
+    path: &Path,
+) -> Result<Vec<ParsedOption>, Error> {
+    let options = parse_config_file(
+        contents,
+        &names(desc),
+        &CONFIG_OPTIONS,
+        &path.to_string_lossy(),
+    )
+    .map_err(|e| Error(e.0))?;
     Ok(options
         .into_iter()
         .map(|o| ParsedOption {
@@ -1309,11 +1382,16 @@ fn read_config_file(contents: &[u8], desc: &OptionsDescription, path: &Path) -> 
 /// and the values they produce
 fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(), String> {
     let cast = |name: &str, bits: u32| -> u64 {
-        vm.value(name).and_then(|v| lexical_cast_unsigned(v, bits)).unwrap_or(0)
+        vm.value(name)
+            .and_then(|v| lexical_cast_unsigned(v, bits))
+            .unwrap_or(0)
     };
     let text = |name: &str| vm.value(name).unwrap_or("").to_string();
     let list = |name: &str| vm.get(name).map(|v| v.values.clone()).unwrap_or_default();
-    let boolean = |name: &str| vm.value(name).map_or(true, |v| parse_bool(v).unwrap_or(true));
+    let boolean = |name: &str| {
+        vm.value(name)
+            .map_or(true, |v| parse_bool(v).unwrap_or(true))
+    };
     for (name, variable) in vm.iter() {
         if !variable.defaulted && !name.starts_with("logger.") {
             out.given.push(name.to_string());
@@ -1343,13 +1421,22 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             "query-inline-budget" => out.rust.threads.query_inline_budget_us = cast(name, 64),
             "query-queue-size" => out.rust.threads.query_queue_size = cast(name, 32) as u32,
             "node-queue-size" => out.rust.threads.node_queue_size = cast(name, 32) as u32,
-            "connection-idle-buffer" => out.rust.threads.connection_idle_buffer = cast(name, 32) as u32,
-            "connection-send-buffer" => out.rust.threads.connection_send_buffer = cast(name, 32) as u32,
-            "connection-recv-buffer" => out.rust.threads.connection_recv_buffer = cast(name, 32) as u32,
+            "connection-idle-buffer" => {
+                out.rust.threads.connection_idle_buffer = cast(name, 32) as u32
+            }
+            "connection-send-buffer" => {
+                out.rust.threads.connection_send_buffer = cast(name, 32) as u32
+            }
+            "connection-recv-buffer" => {
+                out.rust.threads.connection_recv_buffer = cast(name, 32) as u32
+            }
             "database-cache-policy" => {
                 out.database_cache_policy = text(name);
                 if out.database_cache_policy != "disabled" {
-                    return Err("Unsupported database-cache-policy; this candidate supports only disabled".into());
+                    return Err(
+                        "Unsupported database-cache-policy; this candidate supports only disabled"
+                            .into(),
+                    );
                 }
             }
             "database-cache-size" => {
@@ -1369,15 +1456,22 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
             }
             "database-template" => out.database_template = text(name),
             "debug-services" => out.debug_services = !variable.defaulted,
-            "http-timeout" => out.http_timeout = Timeout::parse(&text(name)).unwrap_or(Timeout::NONE),
+            "http-timeout" => {
+                out.http_timeout = Timeout::parse(&text(name)).unwrap_or(Timeout::NONE)
+            }
             "key" => {
                 for key in &variable.values {
-                    let prover = psinode_prover::prover_from_key_option(key).map_err(|e| e.to_string())?;
+                    let prover =
+                        psinode_prover::prover_from_key_option(key).map_err(|e| e.to_string())?;
                     out.keys.add(Arc::new(prover));
                 }
             }
             "listen" => {
-                out.listen = variable.values.iter().filter_map(|v| ListenSpec::parse(v)).collect();
+                out.listen = variable
+                    .values
+                    .iter()
+                    .filter_map(|v| ListenSpec::parse(v))
+                    .collect();
             }
             "max-websockets" => out.max_websockets = cast(name, 32) as u32,
             "mount" => out.mount = variable.values.iter().map(|v| MountArg::parse(v)).collect(),
@@ -1431,7 +1525,10 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
                 out.vm_engine = Some(engine);
             }
             _ if name.starts_with("logger.") => {
-                out.loggers.push((name.to_string(), variable.values.first().cloned().unwrap_or_default()));
+                out.loggers.push((
+                    name.to_string(),
+                    variable.values.first().cloned().unwrap_or_default(),
+                ));
             }
             // help, version
             _ => {}
@@ -1447,7 +1544,11 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
     ] {
         let given = vm.value(name).map_or("", str::trim);
         if given.starts_with('-') || value > 315_360_000 {
-            let shown = if given.starts_with('-') { given.to_string() } else { value.to_string() };
+            let shown = if given.starts_with('-') {
+                given.to_string()
+            } else {
+                value.to_string()
+            };
             return Err(format!(
                 "{name} is {shown}: it is a number of seconds, 0 or more (and at most 315360000). The node does not start"
             ));
@@ -1462,7 +1563,9 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
     // After the notifiers (C++ parse_args)
     for prefix in &out.usage_trusted_proxy {
         if crate::ip::parse_ip_address_prefix(prefix).is_none() {
-            return Err(format!("usage-trusted-proxy: not an address prefix: {prefix}"));
+            return Err(format!(
+                "usage-trusted-proxy: not an address prefix: {prefix}"
+            ));
         }
     }
     Ok(())
@@ -1609,10 +1712,22 @@ mod tests {
         assert_eq!(parse_byte_size("3MB").unwrap(), 3_000_000);
         assert_eq!(parse_byte_size("7\t K").unwrap(), 7 << 10);
         assert_eq!(parse_byte_size("5B").unwrap(), 5);
-        assert_eq!(parse_byte_size("5 ").unwrap_err(), Invalid::Value("".into()));
-        assert_eq!(parse_byte_size("5 gib").unwrap_err(), Invalid::Value("gib".into()));
-        assert_eq!(parse_byte_size("x").unwrap_err(), Invalid::Value("x".into()));
-        assert_eq!(parse_byte_size("-1").unwrap_err(), Invalid::Value("-1".into()));
+        assert_eq!(
+            parse_byte_size("5 ").unwrap_err(),
+            Invalid::Value("".into())
+        );
+        assert_eq!(
+            parse_byte_size("5 gib").unwrap_err(),
+            Invalid::Value("gib".into())
+        );
+        assert_eq!(
+            parse_byte_size("x").unwrap_err(),
+            Invalid::Value("x".into())
+        );
+        assert_eq!(
+            parse_byte_size("-1").unwrap_err(),
+            Invalid::Value("-1".into())
+        );
         assert_eq!(parse_byte_size("").unwrap_err(), Invalid::Value("".into()));
         assert!(parse_byte_size("18446744073709551616").is_err());
     }
@@ -1633,8 +1748,14 @@ mod tests {
         assert_eq!(t("1500ns"), Timeout(1));
         assert_eq!(t("s"), Timeout(0));
         // one decimal point; what follows the number has to be a unit
-        assert_eq!(Timeout::parse("1.2.3").unwrap_err(), Invalid::Value(".3".into()));
-        assert_eq!(Timeout::parse("4 minutes").unwrap_err(), Invalid::Value("minutes".into()));
+        assert_eq!(
+            Timeout::parse("1.2.3").unwrap_err(),
+            Invalid::Value(".3".into())
+        );
+        assert_eq!(
+            Timeout::parse("4 minutes").unwrap_err(),
+            Invalid::Value("minutes".into())
+        );
         assert_eq!(Timeout::parse("x").unwrap_err(), Invalid::Value("x".into()));
         assert_eq!(Timeout(4_000_000).to_string(), "4 s");
         assert_eq!(Timeout(1_500_000).to_string(), "1500 ms");
@@ -1655,13 +1776,23 @@ mod tests {
         assert_eq!(parse_bool("Maybe"), Err(Invalid::Bool("maybe".into())));
         assert_eq!(
             MountArg::parse("/a:/b:c"),
-            MountArg { host_path: "/a".into(), mount_path: "/b:c".into() }
+            MountArg {
+                host_path: "/a".into(),
+                mount_path: "/b:c".into()
+            }
         );
-        assert_eq!(MountArg::parse("/a"), MountArg { host_path: "/a".into(), mount_path: "/a".into() });
+        assert_eq!(
+            MountArg::parse("/a"),
+            MountArg {
+                host_path: "/a".into(),
+                mount_path: "/a".into()
+            }
+        );
     }
 
     fn read(args: &[&str]) -> Result<Box<Options>, String> {
-        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let env = Environment {
             current_dir: dir.clone(),
@@ -1682,22 +1813,52 @@ mod tests {
     #[test]
     fn the_wait_of_a_producer_without_a_consensus_record_is_configured() {
         let o = read(&["db-wait"]).unwrap();
-        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (300, 600));
         assert_eq!(
-            (DEFAULT_CONSENSUS_RECORD_WAIT_MIN, DEFAULT_CONSENSUS_RECORD_WAIT_MAX),
+            (o.consensus_record_wait_min, o.consensus_record_wait_max),
             (300, 600)
         );
-        let o = read(&["db-wait", "--consensus-record-wait-min", "5", "--consensus-record-wait-max=7"]).unwrap();
-        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (5, 7));
+        assert_eq!(
+            (
+                DEFAULT_CONSENSUS_RECORD_WAIT_MIN,
+                DEFAULT_CONSENSUS_RECORD_WAIT_MAX
+            ),
+            (300, 600)
+        );
+        let o = read(&[
+            "db-wait",
+            "--consensus-record-wait-min",
+            "5",
+            "--consensus-record-wait-max=7",
+        ])
+        .unwrap();
+        assert_eq!(
+            (o.consensus_record_wait_min, o.consensus_record_wait_max),
+            (5, 7)
+        );
         // (the node knows them: they are not handed to the services)
         assert!(o.service.config.is_empty(), "{:?}", o.service.config);
-        assert!(o.service.argv.as_ref().is_none_or(|argv| argv.is_empty()), "{:?}", o.service.argv);
+        assert!(
+            o.service.argv.as_ref().is_none_or(|argv| argv.is_empty()),
+            "{:?}",
+            o.service.argv
+        );
         // No wait at all can be configured
-        let o = read(&["db-wait", "--consensus-record-wait-min", "0", "--consensus-record-wait-max", "0"]).unwrap();
-        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (0, 0));
+        let o = read(&[
+            "db-wait",
+            "--consensus-record-wait-min",
+            "0",
+            "--consensus-record-wait-max",
+            "0",
+        ])
+        .unwrap();
+        assert_eq!(
+            (o.consensus_record_wait_min, o.consensus_record_wait_max),
+            (0, 0)
+        );
 
         // The config file, and the command line over it
-        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("db-wait-file")).unwrap();
         std::fs::write(
             dir.join("db-wait-file/config"),
@@ -1705,10 +1866,16 @@ mod tests {
         )
         .unwrap();
         let o = read(&["db-wait-file"]).unwrap();
-        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (11, 12));
+        assert_eq!(
+            (o.consensus_record_wait_min, o.consensus_record_wait_max),
+            (11, 12)
+        );
         assert!(o.service.config.is_empty(), "{:?}", o.service.config);
         let o = read(&["db-wait-file", "--consensus-record-wait-max", "20"]).unwrap();
-        assert_eq!((o.consensus_record_wait_min, o.consensus_record_wait_max), (11, 20));
+        assert_eq!(
+            (o.consensus_record_wait_min, o.consensus_record_wait_max),
+            (11, 20)
+        );
 
         // The maximum is not below the minimum
         assert_eq!(
@@ -1738,8 +1905,14 @@ mod tests {
         assert!(!help_text().contains("consensus-record-wait"));
         // Both the command line and the config file know them
         for name in ["consensus-record-wait-min", "consensus-record-wait-max"] {
-            assert!(command_line_options().options.iter().any(|o| o.long_name == name));
-            assert!(config_file_options().options.iter().any(|o| o.long_name == name));
+            assert!(command_line_options()
+                .options
+                .iter()
+                .any(|o| o.long_name == name));
+            assert!(config_file_options()
+                .options
+                .iter()
+                .any(|o| o.long_name == name));
         }
     }
 
@@ -1749,26 +1922,65 @@ mod tests {
         let o = read(&["db-health"]).unwrap();
         assert_eq!((o.health_span, o.health_recorder), (604_800, true));
         assert!(!o.given.iter().any(|g| g.starts_with("health-")));
-        for (text, span) in [("0", 0), ("60", 60), ("120", 120), ("86400", 86_400), ("604800", 604_800)] {
-            assert_eq!(read(&["db-health", "--health-span", text]).unwrap().health_span, span, "{text}");
+        for (text, span) in [
+            ("0", 0),
+            ("60", 60),
+            ("120", 120),
+            ("86400", 86_400),
+            ("604800", 604_800),
+        ] {
+            assert_eq!(
+                read(&["db-health", "--health-span", text])
+                    .unwrap()
+                    .health_span,
+                span,
+                "{text}"
+            );
         }
-        for text in ["1", "59", "604801", "4294967296", "-5", "1h", "120s", "12.5", "x"] {
+        for text in [
+            "1",
+            "59",
+            "604801",
+            "4294967296",
+            "-5",
+            "1h",
+            "120s",
+            "12.5",
+            "x",
+        ] {
             assert_eq!(
                 read(&["db-health", &format!("--health-span={text}")]).err().unwrap(),
                 format!("health-span is {text}: it is a number of seconds, 60 to 604800 (a week), or 0 for no health record. The node does not start"),
             );
         }
-        let o = read(&["db-health", "--health-recorder", "off", "--health-span=3600"]).unwrap();
+        let o = read(&[
+            "db-health",
+            "--health-recorder",
+            "off",
+            "--health-span=3600",
+        ])
+        .unwrap();
         assert_eq!((o.health_span, o.health_recorder), (3600, false));
         assert!(read(&["db-health", "--health-recorder", "perhaps"]).is_err());
 
         // The config file, and the command line over it
-        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("db-health-file")).unwrap();
-        std::fs::write(dir.join("db-health-file/config"), "health-span = 86400\nhealth-recorder = off\n").unwrap();
+        std::fs::write(
+            dir.join("db-health-file/config"),
+            "health-span = 86400\nhealth-recorder = off\n",
+        )
+        .unwrap();
         let o = read(&["db-health-file"]).unwrap();
         assert_eq!((o.health_span, o.health_recorder), (86_400, false));
-        let o = read(&["db-health-file", "--health-span", "120", "--health-recorder=on"]).unwrap();
+        let o = read(&[
+            "db-health-file",
+            "--health-span",
+            "120",
+            "--health-recorder=on",
+        ])
+        .unwrap();
         assert_eq!((o.health_span, o.health_recorder), (120, true));
         std::fs::write(dir.join("db-health-file/config"), "health-span = 30\n").unwrap();
         assert_eq!(
@@ -1780,21 +1992,40 @@ mod tests {
         // Not in the help text, which is the reference build's
         assert!(!help_text().contains("health-"));
         for name in ["health-span", "health-recorder"] {
-            assert!(command_line_options().options.iter().any(|o| o.long_name == name));
-            assert!(config_file_options().options.iter().any(|o| o.long_name == name));
+            assert!(command_line_options()
+                .options
+                .iter()
+                .any(|o| o.long_name == name));
+            assert!(config_file_options()
+                .options
+                .iter()
+                .any(|o| o.long_name == name));
         }
     }
 
     #[test]
     fn options_of_psinode_rs_only_leave_the_cpp_command_line_as_it_is() {
         // By their whole name, with the value after them or after '='
-        let o = read(&["db", "--status-interval", "3", "--dump-dbs=0,1,2", "--stop-at-block", "7", "--artifacts", "none"]).unwrap();
+        let o = read(&[
+            "db",
+            "--status-interval",
+            "3",
+            "--dump-dbs=0,1,2",
+            "--stop-at-block",
+            "7",
+            "--artifacts",
+            "none",
+        ])
+        .unwrap();
         assert_eq!(o.rust.status_interval, 3);
         assert_eq!(o.rust.dump_dbs, vec![0, 1, 2]);
         assert_eq!(o.rust.stop_at_block, Some(7));
         assert_eq!(o.rust.artifacts.as_deref(), Some("none"));
         assert_eq!(o.service.argv.as_deref(), Some(&[][..]));
-        assert_eq!(o.given, ["artifacts", "dump-dbs", "status-interval", "stop-at-block"]);
+        assert_eq!(
+            o.given,
+            ["artifacts", "dump-dbs", "status-interval", "stop-at-block"]
+        );
         assert_eq!(read(&["db"]).unwrap().rust, RustOnly::default());
         assert_eq!(
             read(&["db", "--status-interval", "x"]).err().unwrap(),
@@ -1804,7 +2035,10 @@ mod tests {
         // does this (x-admin then refuses them)
         let o = read(&["db", "--status", "3", "--dump", "--stop-at"]).unwrap();
         assert_eq!(o.rust, RustOnly::default());
-        assert_eq!(o.service.argv.as_deref().unwrap(), ["--status", "3", "--dump", "--stop-at"]);
+        assert_eq!(
+            o.service.argv.as_deref().unwrap(),
+            ["--status", "3", "--dump", "--stop-at"]
+        );
         // And they do not make a prefix of a C++ option ambiguous, or
         // change the text when it is: the C++ messages, word for word
         assert_eq!(
@@ -1813,21 +2047,29 @@ mod tests {
         );
         assert_eq!(read(&["db", "--serv", "9"]).unwrap().service_threads, 9);
         assert_eq!(
-            read(&["db", "--database-s", "flush"]).unwrap().database_sync,
+            read(&["db", "--database-s", "flush"])
+                .unwrap()
+                .database_sync,
             "flush"
         );
         // The operator's word about one start: on the command line, not
         // in the config file
         assert!(!read(&["db"]).unwrap().skip_consensus_record_wait);
-        assert!(read(&["db", "--skip-consensus-record-wait"]).unwrap().skip_consensus_record_wait);
-        assert!(config_file_options().options.iter().all(|o| o.long_name != "skip-consensus-record-wait"));
-        // Not in the help, not in the config file
-        assert!(!help_text().contains("status-interval"));
-        // (the thread options of plan T32 are the exception: next test)
+        assert!(
+            read(&["db", "--skip-consensus-record-wait"])
+                .unwrap()
+                .skip_consensus_record_wait
+        );
         assert!(config_file_options()
             .options
             .iter()
-            .all(|o| !o.exact_only || BLOCK_OPTIONS.contains(&o.long_name) || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
+            .all(|o| o.long_name != "skip-consensus-record-wait"));
+        // Not in the help, not in the config file
+        assert!(!help_text().contains("status-interval"));
+        // (the thread options of plan T32 are the exception: next test)
+        assert!(config_file_options().options.iter().all(|o| !o.exact_only
+            || BLOCK_OPTIONS.contains(&o.long_name)
+            || THREAD_OPTIONS.iter().any(|name| o.long_name == *name)));
     }
 
     #[test]
@@ -1849,8 +2091,20 @@ mod tests {
         );
         // The command line
         let o = read(&[
-            "db", "--query-threads", "3", "--query-inline-budget=500", "--query-queue-size", "8", "--node-queue-size", "9",
-            "--connection-idle-buffer", "1024", "--connection-send-buffer", "0", "--connection-recv-buffer", "4096",
+            "db",
+            "--query-threads",
+            "3",
+            "--query-inline-budget=500",
+            "--query-queue-size",
+            "8",
+            "--node-queue-size",
+            "9",
+            "--connection-idle-buffer",
+            "1024",
+            "--connection-send-buffer",
+            "0",
+            "--connection-recv-buffer",
+            "4096",
         ])
         .unwrap();
         assert_eq!(
@@ -1874,9 +2128,13 @@ mod tests {
         // Not by a prefix, and no prefix of a C++ option changes
         let o = read(&["db", "--query-thr", "3"]).unwrap();
         assert_eq!(o.rust.threads, ThreadOptions::default());
-        assert_eq!(read(&["db", "--http", "9"]).unwrap().http_timeout, Timeout(9_000_000));
+        assert_eq!(
+            read(&["db", "--http", "9"]).unwrap().http_timeout,
+            Timeout(9_000_000)
+        );
         // The config file; the command line wins
-        let dir = std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psinode-rs-integ-options-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("dbt")).unwrap();
         std::fs::write(
             dir.join("dbt").join("config"),
@@ -1890,17 +2148,37 @@ mod tests {
         assert_eq!(o.rust.threads.query_queue_size, 64);
         // confirm-retention: the default, the command line, the config file
         assert_eq!(read(&["db"]).unwrap().rust.confirm_retention, 2_592_000);
-        assert_eq!(read(&["db", "--confirm-retention", "0"]).unwrap().rust.confirm_retention, 0);
-        std::fs::write(dir.join("dbt").join("config"), "confirm-retention = 86400\n").unwrap();
+        assert_eq!(
+            read(&["db", "--confirm-retention", "0"])
+                .unwrap()
+                .rust
+                .confirm_retention,
+            0
+        );
+        std::fs::write(
+            dir.join("dbt").join("config"),
+            "confirm-retention = 86400\n",
+        )
+        .unwrap();
         assert_eq!(read(&["dbt"]).unwrap().rust.confirm_retention, 86400);
-        assert_eq!(read(&["dbt", "--confirm-retention=60"]).unwrap().rust.confirm_retention, 60);
+        assert_eq!(
+            read(&["dbt", "--confirm-retention=60"])
+                .unwrap()
+                .rust
+                .confirm_retention,
+            60
+        );
         assert_eq!(
             read(&["db", "--confirm-retention", "long"]).err().unwrap(),
             "the argument ('long') for option '--confirm-retention' is invalid"
         );
         // A key the services never see (x-admin stops a node on a key it
         // does not know): not among the service options
-        assert!(o.service.config.keys().all(|name| !THREAD_OPTIONS.iter().any(|t| name == t)));
+        assert!(o
+            .service
+            .config
+            .keys()
+            .all(|name| !THREAD_OPTIONS.iter().any(|t| name == t)));
         // Not in the C++ help; in the help of psinode-rs's own options
         for name in THREAD_OPTIONS {
             assert!(!help_text().contains(name), "{name}");
@@ -1911,7 +2189,17 @@ mod tests {
 
     #[test]
     fn what_x_admin_makes_of_the_service_options() {
-        let o = read(&["db", "--peer", "/tmp/a/socket", "--peer=localhost:8080", "--host", "a.example", "-ob.example", "--p2p"]).unwrap();
+        let o = read(&[
+            "db",
+            "--peer",
+            "/tmp/a/socket",
+            "--peer=localhost:8080",
+            "--host",
+            "a.example",
+            "-ob.example",
+            "--p2p",
+        ])
+        .unwrap();
         assert_eq!(
             AdminOptions::of(&o.service).unwrap(),
             AdminOptions {
@@ -1924,23 +2212,49 @@ mod tests {
             argv: Some(argv.iter().map(|a| a.to_string()).collect()),
             config: config
                 .iter()
-                .map(|(k, v)| (k.to_string(), ExtraConfigField::List(v.iter().map(|x| x.to_string()).collect())))
+                .map(|(k, v)| {
+                    (
+                        k.to_string(),
+                        ExtraConfigField::List(v.iter().map(|x| x.to_string()).collect()),
+                    )
+                })
                 .collect(),
         };
         // The config file's, unless the command line has its own
-        let file: &[(&str, &[&str])] = &[("p2p", &["off", "on"]), ("host", &["h1", "h2"]), ("peer", &["p1"])];
+        let file: &[(&str, &[&str])] = &[
+            ("p2p", &["off", "on"]),
+            ("host", &["h1", "h2"]),
+            ("peer", &["p1"]),
+        ];
         assert_eq!(
             AdminOptions::of(&service(&[], file)).unwrap(),
-            AdminOptions { p2p: true, hosts: vec!["h1".into(), "h2".into()], peers: vec!["p1".into()] }
+            AdminOptions {
+                p2p: true,
+                hosts: vec!["h1".into(), "h2".into()],
+                peers: vec!["p1".into()]
+            }
         );
         assert_eq!(
             AdminOptions::of(&service(&["--peer", "p2", "--p2p=no"], file)).unwrap(),
-            AdminOptions { p2p: false, hosts: vec!["h1".into(), "h2".into()], peers: vec!["p2".into()] }
+            AdminOptions {
+                p2p: false,
+                hosts: vec!["h1".into(), "h2".into()],
+                peers: vec!["p2".into()]
+            }
         );
         // x-admin's own flags pass, and are nothing to the node
-        for argv in [&["--admin-reset-passkey"][..], &["--admin-reset-passkey=no", "--p2p"][..]] {
+        for argv in [
+            &["--admin-reset-passkey"][..],
+            &["--admin-reset-passkey=no", "--p2p"][..],
+        ] {
             let got = AdminOptions::of(&service(argv, &[])).unwrap();
-            assert_eq!(got, AdminOptions { p2p: argv.len() == 2, ..AdminOptions::default() });
+            assert_eq!(
+                got,
+                AdminOptions {
+                    p2p: argv.len() == 2,
+                    ..AdminOptions::default()
+                }
+            );
         }
         // What it does not know stops the node
         for (argv, text) in [
@@ -1949,24 +2263,47 @@ mod tests {
             (&["--peer"][..], "Unknown option: --peer"),
             (&["--p2px"][..], "Unknown option: --p2px"),
             (&["--hostname=x"][..], "Unknown option: --hostname=x"),
-            (&["--admin-reset-passkeys"][..], "Unknown option: --admin-reset-passkeys"),
+            (
+                &["--admin-reset-passkeys"][..],
+                "Unknown option: --admin-reset-passkeys",
+            ),
         ] {
             assert_eq!(AdminOptions::of(&service(argv, &[])).unwrap_err(), text);
         }
         // Without its peers
-        let stripped = AdminOptions::without_peers(&service(&["--host", "h", "--peer", "p1", "--peer=p2", "--p2p"], file));
+        let stripped = AdminOptions::without_peers(&service(
+            &["--host", "h", "--peer", "p1", "--peer=p2", "--p2p"],
+            file,
+        ));
         assert_eq!(stripped.argv.as_deref().unwrap(), ["--host", "h", "--p2p"]);
         assert!(!stripped.config.contains_key("peer") && stripped.config.contains_key("host"));
-        assert_eq!(AdminOptions::of(&stripped).unwrap().peers, Vec::<String>::new());
+        assert_eq!(
+            AdminOptions::of(&stripped).unwrap().peers,
+            Vec::<String>::new()
+        );
         // A key of the config file that nobody knows is not an error
         // (gofractally/psibase#2389): it is named, for a warning, and the
         // options x-admin does know are read as if it were not there.
-        let odd = service(&["--p2p"], &[("Producer", &["x"]), ("host", &["h1"]), ("no-such-option", &["1", "2"])]);
+        let odd = service(
+            &["--p2p"],
+            &[
+                ("Producer", &["x"]),
+                ("host", &["h1"]),
+                ("no-such-option", &["1", "2"]),
+            ],
+        );
         assert_eq!(
             AdminOptions::of(&odd).unwrap(),
-            AdminOptions { p2p: true, hosts: vec!["h1".into()], peers: vec![] }
+            AdminOptions {
+                p2p: true,
+                hosts: vec!["h1".into()],
+                peers: vec![]
+            }
         );
-        assert_eq!(AdminOptions::unknown_keys(&odd), ["Producer", "no-such-option"]);
+        assert_eq!(
+            AdminOptions::unknown_keys(&odd),
+            ["Producer", "no-such-option"]
+        );
         assert_eq!(
             AdminOptions::unknown_key_warning("Producer"),
             "Unknown option in the config file: Producer (ignored; the line is kept)"

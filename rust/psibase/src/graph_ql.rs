@@ -1,10 +1,10 @@
 use crate::{
-    kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum,
-    BlockTime, EventDb, MethodNumber, RawKey, ServiceWrapper, TableIndex, TableRecord,
+    kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum, BlockTime, EventDb,
+    MethodNumber, RawKey, ServiceWrapper, TableIndex, TableRecord,
 };
 use async_graphql::connection::{query_with, Connection, Edge, EmptyFields};
-use psio::key::KeyPack;
 use async_graphql::{ContainerType, OutputType, SimpleObject, TypeName};
+use psio::key::KeyPack;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_aux::prelude::deserialize_number_from_string;
@@ -923,7 +923,10 @@ mod pql_tests {
 
     #[test]
     fn paging_arguments_are_read_as_async_graphql_reads_them() {
-        assert_eq!(pql_page_args(None, None, None, None, hex), Ok((None, None, None, None)));
+        assert_eq!(
+            pql_page_args(None, None, None, None, hex),
+            Ok((None, None, None, None))
+        );
         assert_eq!(
             pql_page_args(Some("0a".into()), Some("ff01".into()), Some(3), None, hex),
             Ok((Some(vec![0x0a]), Some(vec![0xff, 1]), Some(3), None))
@@ -955,8 +958,14 @@ mod pql_tests {
                 (
                     (n + 7).to_string(),
                     pql::WithBlockContext {
-                        block: EventBlockInfo { block_num: Some(n + 100), block_time: None },
-                        data: Moved { token_id: n, by: crate::AccountNumber::from_exact("alice").unwrap() },
+                        block: EventBlockInfo {
+                            block_num: Some(n + 100),
+                            block_time: None,
+                        },
+                        data: Moved {
+                            token_id: n,
+                            by: crate::AccountNumber::from_exact("alice").unwrap(),
+                        },
                     },
                 )
             });

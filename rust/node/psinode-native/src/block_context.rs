@@ -120,7 +120,10 @@ impl BlockContext {
         removed.extend(nt::get_code_keys(&current.services));
         let prefix = psio::to_key(&nt::code_prefix());
         let mut key = prefix.clone();
-        while let Some(row) = self.db.kv_greater_equal_raw(CodeRow::DB, &key, prefix.len())? {
+        while let Some(row) = self
+            .db
+            .kv_greater_equal_raw(CodeRow::DB, &key, prefix.len())?
+        {
             if let Ok(code) = psio::pssz::try_from_pssz_trusted::<CodeRow>(&row.value) {
                 if code.flags & CodeRow::IS_VERIFY != 0 {
                     modified.insert(code.codeNum);
@@ -461,7 +464,11 @@ impl BlockContext {
     /// most one of a producer), and the sets the node knows the id of,
     /// of which the block reveals the newest that its state lets it (C6).
     /// Before `start`. A block made without this includes nothing.
-    pub fn attest_delta_sets(&self, commits: Vec<psibase::DeltaCommit>, known: Vec<psibase::DeltaSetRef>) -> Result<()> {
+    pub fn attest_delta_sets(
+        &self,
+        commits: Vec<psibase::DeltaCommit>,
+        known: Vec<psibase::DeltaSetRef>,
+    ) -> Result<()> {
         check(!self.started.get(), "block has already been started")?;
         *self.delta_attest.borrow_mut() = Some(DeltaAttest::Produce { commits, known });
         Ok(())
@@ -471,17 +478,36 @@ impl BlockContext {
     /// first transaction: C9's record, the commits, the reveal
     /// (`crate::delta_attest`). `pending_before`: the state before this
     /// block has a change of the producers pending.
-    fn apply_delta_attest(&self, status: &StatusRow, current: &mut Block, pending_before: bool) -> Result<()> {
+    fn apply_delta_attest(
+        &self,
+        status: &StatusRow,
+        current: &mut Block,
+        pending_before: bool,
+    ) -> Result<()> {
         use crate::delta_attest as attest;
         let input = self.delta_attest.borrow_mut().take();
         if self.is_read_only {
             return Ok(());
         }
         let rows: &dyn attest::Rows = &*self.db;
-        attest::note_block(rows, current.header.blockNum, current.header.commitNum, pending_before)?;
-        let names = |data: &ConsensusData| producers_of(data).iter().map(|p| p.name).collect::<Vec<_>>();
+        attest::note_block(
+            rows,
+            current.header.blockNum,
+            current.header.commitNum,
+            pending_before,
+        )?;
+        let names = |data: &ConsensusData| {
+            producers_of(data)
+                .iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+        };
         let current_producers = names(&status.consensus.current.data);
-        let next_producers = status.consensus.next.as_ref().map(|next| names(&next.consensus.data));
+        let next_producers = status
+            .consensus
+            .next
+            .as_ref()
+            .map(|next| names(&next.consensus.data));
         let producers = attest::Producers {
             current: &current_producers,
             next: next_producers.as_deref(),
@@ -490,7 +516,14 @@ impl BlockContext {
         match input {
             None => {}
             Some(DeltaAttest::Receive { commits, reveal }) => {
-                attest::apply_received(rows, current.header.blockNum, irreversible, &producers, commits.as_deref(), reveal.as_ref())?;
+                attest::apply_received(
+                    rows,
+                    current.header.blockNum,
+                    irreversible,
+                    &producers,
+                    commits.as_deref(),
+                    reveal.as_ref(),
+                )?;
                 current.deltaCommits = commits;
                 current.header.deltaSet = reveal;
             }
@@ -516,7 +549,8 @@ impl BlockContext {
         self.previous_delta.set(previous);
         let deltas = self.system_context.state_deltas.borrow().clone();
         if let Some(deltas) = deltas {
-            *self.pending_delta.borrow_mut() = Some(deltas.begin(&self.db, self.db.get_base_revision())?);
+            *self.pending_delta.borrow_mut() =
+                Some(deltas.begin(&self.db, self.db.get_base_revision())?);
         }
         Ok(())
     }
@@ -603,7 +637,8 @@ impl BlockContext {
                 // What the state did to its verify services while the
                 // change was pending was not announced: this block is
                 // the first that can.
-                self.services_change_due.set(self.note_all_auth_services(&status)?);
+                self.services_change_due
+                    .set(self.note_all_auth_services(&status)?);
             }
         }
         if single_producer(&status) {
@@ -645,9 +680,10 @@ impl BlockContext {
             self.cannot_fail_services.borrow_mut().clear();
             // The index threads' settings are a row of their own
             // (`IndexConfigRow`); absent, the defaults.
-            let index_config = self
-                .db
-                .kv_get_or_default::<psibase::IndexConfigRow, _>(psibase::IndexConfigRow::DB, &nt::index_config_key())?;
+            let index_config = self.db.kv_get_or_default::<psibase::IndexConfigRow, _>(
+                psibase::IndexConfigRow::DB,
+                &nt::index_config_key(),
+            )?;
             self.max_cannot_fail.set([
                 index_config.maxCannotFailEventsPerBlock,
                 index_config.maxCannotFailEventsPerTransaction,
@@ -713,7 +749,8 @@ impl BlockContext {
                 src.header.blockNum == current.header.blockNum,
                 "block num does not match expected",
             )?;
-            src.check_sections().map_err(|e| Error::msg(e.to_string()))?;
+            src.check_sections()
+                .map_err(|e| Error::msg(e.to_string()))?;
             // The sections wait here, whole, until `exec_all_in_block`
             // takes them apart: nothing of the body is in the hashes yet.
             current.transactions = src.transactions;
@@ -1168,7 +1205,10 @@ impl BlockContext {
                     });
                 }
                 if !self.is_genesis_block.get() {
-                    crate::header_validation::check_consensus_change(&status.consensus.current, &next.consensus)?;
+                    crate::header_validation::check_consensus_change(
+                        &status.consensus.current,
+                        &next.consensus,
+                    )?;
                 }
                 current.header.newConsensus = Some(next.consensus.clone());
                 status.current.newConsensus = Some(next.consensus.clone());
@@ -1254,7 +1294,8 @@ impl BlockContext {
             // The section of failed events comes after the last
             // transaction, and only now is it known (the join is above).
             // The commits to delta sets come after it.
-            let execution_hash = if current.failedEvents.is_some() || current.deltaCommits.is_some() {
+            let execution_hash = if current.failedEvents.is_some() || current.deltaCommits.is_some()
+            {
                 let mut with_sections = hashes.clone();
                 if let Some(record) = &current.failedEvents {
                     with_sections.push_failed_events(record);
@@ -1322,8 +1363,9 @@ impl BlockContext {
             .as_ref()
             .and_then(|compressor| compressor.row(&block_id))
             .filter(|row| {
-                psibase::stored_parts(row).is_ok_and(|parts| (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some())
-                    && psibase::stored_header(row).is_ok_and(|header| header == current.header)
+                psibase::stored_parts(row).is_ok_and(|parts| {
+                    (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some()
+                }) && psibase::stored_header(row).is_ok_and(|header| header == current.header)
             });
         let was_kept = kept.is_some();
         // P: a block that was received and has no kept row is stored as
@@ -1336,7 +1378,9 @@ impl BlockContext {
                 .as_ref()
                 .filter(|(id, row)| {
                     *id == block_id
-                        && psibase::stored_parts(row).is_ok_and(|parts| (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some())
+                        && psibase::stored_parts(row).is_ok_and(|parts| {
+                            (parts[2].0 != psibase::PART_ABSENT) == current.proofs.is_some()
+                        })
                         && psibase::stored_block_id(row).is_ok_and(|id| id == block_id)
                 })
                 .map(|(_, row)| row.clone())
@@ -1344,8 +1388,11 @@ impl BlockContext {
         let row = kept
             .or_else(received)
             .unwrap_or_else(|| std::sync::Arc::new(psibase::to_stored_with(&current, None)));
-        self.db
-            .kv_put_raw(DbId::BlockLog, &psio::to_key(&current.header.blockNum), &row)?;
+        self.db.kv_put_raw(
+            DbId::BlockLog,
+            &psio::to_key(&current.header.blockNum),
+            &row,
+        )?;
         if was_kept {
             crate::block_store_stats::written_as_kept(stored.elapsed(), row.len());
         } else {
@@ -1464,7 +1511,12 @@ impl BlockContext {
                 Replace::Yes => {
                     let row = done.row.as_ref().expect("a row to store");
                     self.db.kv_put_raw(DbId::BlockLog, &key, &row[..])?;
-                    stats::replaced(done.before, row.len(), now.saturating_sub(done.num), started.elapsed());
+                    stats::replaced(
+                        done.before,
+                        row.len(),
+                        now.saturating_sub(done.num),
+                        started.elapsed(),
+                    );
                 }
                 Replace::NotShrunk => stats::not_shrunk(),
                 Replace::AlreadyCompressed => {}
@@ -1822,19 +1874,15 @@ impl BlockContext {
         let result = (|| -> Result<Vec<Vec<u8>>> {
             self.check_active()?;
             *self.deferral.borrow_mut() = None;
-            check(
-                enable_undo || commit,
-                "neither enableUndo or commit is set",
-            )?;
+            check(enable_undo || commit, "neither enableUndo or commit is set")?;
 
             // TODO (C++): verify the PSSZ encoding, allow new fields.
             // (The C++ reads the flags through an unchecked view.)
-            let tapos_flags = psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(
-                trx.transaction.bytes(),
-            )
-            .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
-            .tapos
-            .flags;
+            let tapos_flags =
+                psio::pssz::try_from_pssz_trusted::<psibase::Transaction>(trx.transaction.bytes())
+                    .map_err(|e| Error::msg(format!("invalid transaction: {e}")))?
+                    .tapos
+                    .flags;
             check(
                 !commit || (tapos_flags & Tapos::DO_NOT_BROADCAST_FLAG) == 0,
                 "cannot commit a do_not_broadcast transaction",
@@ -1861,7 +1909,10 @@ impl BlockContext {
                     }
                     if !self.is_producing.get() {
                         let recorded = trx.subjectiveData.as_ref().map_or(0, |s| s.len());
-                        check(t.next_subjective_read.get() == recorded, "transaction has unread subjective data")?;
+                        check(
+                            t.next_subjective_read.get() == recorded,
+                            "transaction has unread subjective data",
+                        )?;
                     }
                     Ok(std::mem::take(&mut *t.subjective_data.borrow_mut()))
                 })();
@@ -1988,7 +2039,10 @@ impl BlockContext {
     /// the node has no index threads). The thread works while the block is
     /// built; nothing waits for it before the join.
     pub fn index_progress(&self, thread: usize) -> Option<u32> {
-        self.index.borrow().as_ref().map(|index| index.progress(thread))
+        self.index
+            .borrow()
+            .as_ref()
+            .map(|index| index.progress(thread))
     }
 
     /// When the block being produced must be closed: from now on a
@@ -2003,7 +2057,10 @@ impl BlockContext {
     /// The time allowed for what index thread `thread` was given in this
     /// block and has not finished (`BlockIndex::backlog_ns`).
     pub fn index_backlog_ns(&self, thread: usize) -> Option<u64> {
-        self.index.borrow_mut().as_mut().map(|index| index.backlog_ns(thread))
+        self.index
+            .borrow_mut()
+            .as_mut()
+            .map(|index| index.backlog_ns(thread))
     }
 
     /// The trial run of the index requests made since
@@ -2017,7 +2074,12 @@ impl BlockContext {
             return Ok(Vec::new());
         };
         let current = self.current.borrow();
-        threads.trial(self.db.get_base_revision(), current.header.blockNum, current.header.time, &requests)
+        threads.trial(
+            self.db.get_base_revision(),
+            current.header.blockNum,
+            current.header.time,
+            &requests,
+        )
     }
 
     /// For a test of a node that follows: this block is built as by a
@@ -2033,11 +2095,18 @@ impl BlockContext {
     /// `cannot_fail` and `cannot_fail_by_transaction` to the thread of the
     /// services that cannot fail.
     #[doc(hidden)]
-    pub fn index_counts_for_test(&self, events: u32, events_by_transaction: u32, cannot_fail: u32, cannot_fail_by_transaction: u32) {
+    pub fn index_counts_for_test(
+        &self,
+        events: u32,
+        events_by_transaction: u32,
+        cannot_fail: u32,
+        cannot_fail_by_transaction: u32,
+    ) {
         self.index_event_count.set(events);
         self.index_tx_start.set(events - events_by_transaction);
         self.cannot_fail_count.set(cannot_fail);
-        self.cannot_fail_tx_start.set(cannot_fail - cannot_fail_by_transaction);
+        self.cannot_fail_tx_start
+            .set(cannot_fail - cannot_fail_by_transaction);
     }
 
     /// An index request of the transaction being executed (`indexEvent`):
@@ -2078,14 +2147,19 @@ impl BlockContext {
         let trusted = match known {
             Some(trusted) => trusted,
             None => {
-                let parent = Database::new(self.system_context.shared_database.clone(), self.db.get_base_revision());
+                let parent = Database::new(
+                    self.system_context.shared_database.clone(),
+                    self.db.get_base_revision(),
+                );
                 let trusted = {
                     let _session = parent.start_read()?;
                     parent
                         .kv_get::<CodeRow, _>(CodeRow::DB, &nt::code_key(service))?
                         .is_some_and(|row| row.flags & CodeRow::INDEX_CANNOT_FAIL != 0)
                 };
-                self.cannot_fail_services.borrow_mut().insert(service, trusted);
+                self.cannot_fail_services
+                    .borrow_mut()
+                    .insert(service, trusted);
                 trusted
             }
         };
@@ -2131,7 +2205,8 @@ impl BlockContext {
             value: value.map(<[u8]>::to_vec),
         };
         if let Some(index) = self.index.borrow_mut().as_mut() {
-            if let Err(e) = index.emit(thread as usize, request(), self.defer_uncompiled_code.get()) {
+            if let Err(e) = index.emit(thread as usize, request(), self.defer_uncompiled_code.get())
+            {
                 if let Error::Deferred(why) = &e {
                     *self.deferral.borrow_mut() = Some(why.clone());
                 }
@@ -2142,7 +2217,8 @@ impl BlockContext {
         }
         self.index_event_count.set(count + 1);
         // (thread 1 states none: `gas` is 0 there)
-        self.index_gas_stated.set(self.index_gas_stated.get().saturating_add(gas));
+        self.index_gas_stated
+            .set(self.index_gas_stated.get().saturating_add(gas));
         Ok(count)
     }
 
@@ -2177,7 +2253,10 @@ impl BlockContext {
         self.events_streamed.set(events.len());
         let mut stream = self.ui_stream.borrow_mut();
         if stream.is_none() {
-            *stream = Some(crate::ui_event_stream::StreamedBlock::new(hub.clone(), block_num));
+            *stream = Some(crate::ui_event_stream::StreamedBlock::new(
+                hub.clone(),
+                block_num,
+            ));
         }
     }
 
@@ -2219,7 +2298,13 @@ fn auth_services_differ(
         ..default_status()
     };
     let mut block = Block::default();
-    update_auth_services(db, &mut status, &mut block, modified_auth_accounts, removed_code)?;
+    update_auth_services(
+        db,
+        &mut status,
+        &mut block,
+        modified_auth_accounts,
+        removed_code,
+    )?;
     Ok(status.consensus.next.is_some())
 }
 
@@ -2361,8 +2446,14 @@ mod tests {
     fn every_notify_row_has_its_kind_of_callback() {
         use nt::notify_type::*;
         assert_eq!(callback_kind(ACCEPT_BLOCK), CallbackKind::OnBlock);
-        assert_eq!(callback_kind(ACCEPT_TRANSACTION), CallbackKind::OnTransaction);
-        assert_eq!(callback_kind(REJECT_TRANSACTION), CallbackKind::OnTransaction);
+        assert_eq!(
+            callback_kind(ACCEPT_TRANSACTION),
+            CallbackKind::OnTransaction
+        );
+        assert_eq!(
+            callback_kind(REJECT_TRANSACTION),
+            CallbackKind::OnTransaction
+        );
         assert_eq!(callback_kind(NEXT_TRANSACTION), CallbackKind::Other);
     }
 

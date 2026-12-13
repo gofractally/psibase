@@ -124,7 +124,9 @@ impl TimeStamp {
             in_day_ms / 1000 % 60,
             in_day_ms % 1000,
         );
-        out.extend_from_slice(format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{ms:03}Z").as_bytes());
+        out.extend_from_slice(
+            format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{ms:03}Z").as_bytes(),
+        );
     }
 
     /// Reads `YYYY-MM-DDThh:mm:ssZ` and nothing else (C++ `parse_timestamp`)
@@ -443,7 +445,13 @@ fn process_attributes() -> &'static ProcessAttributes {
 pub fn sanitize(message: &[u8]) -> Vec<u8> {
     message
         .iter()
-        .map(|&ch| if (ch < 32 && ch != b'\t') || ch == 127 { b' ' } else { ch })
+        .map(|&ch| {
+            if (ch < 32 && ch != b'\t') || ch == 127 {
+                b' '
+            } else {
+                ch
+            }
+        })
         .collect()
 }
 
@@ -480,7 +488,14 @@ mod tests {
         let (t, rest) = TimeStamp::parse(b"2025-12-02T08:49:00Z rest").unwrap();
         assert_eq!(t, TimeStamp::from_secs(1_764_665_340));
         assert_eq!(rest, b" rest");
-        for bad in ["2025-02-30T00:00:00Z", "2025-13-01T00:00:00Z", "2025-12-02 08:49:00Z", "2025-12-02T24:00:00Z", "2025-12-02T08:49:00", "25-12-02T08:49:00Z"] {
+        for bad in [
+            "2025-02-30T00:00:00Z",
+            "2025-13-01T00:00:00Z",
+            "2025-12-02 08:49:00Z",
+            "2025-12-02T24:00:00Z",
+            "2025-12-02T08:49:00",
+            "25-12-02T08:49:00Z",
+        ] {
             assert!(TimeStamp::parse(bad.as_bytes()).is_none(), "{bad}");
         }
         assert!(TimeStamp::parse(b"2024-02-29T23:59:59Z").is_some());
@@ -495,6 +510,9 @@ mod tests {
 
     #[test]
     fn sanitizing() {
-        assert_eq!(sanitize(b"a\tb\nc\x7fd\x1be\xc2\xb5"), b"a\tb c d e\xc2\xb5");
+        assert_eq!(
+            sanitize(b"a\tb\nc\x7fd\x1be\xc2\xb5"),
+            b"a\tb c d e\xc2\xb5"
+        );
     }
 }

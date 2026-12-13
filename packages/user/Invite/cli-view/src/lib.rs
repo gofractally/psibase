@@ -96,9 +96,11 @@ fn command() -> api::api::Proxy<Remote> {
     api::api::Proxy(Remote::to(host::service()).timeout(0))
 }
 
-const HINT_LIST: &str = "Enter: show   n: new   c: cancel   t: take back   r: read again   Esc: leave";
+const HINT_LIST: &str =
+    "Enter: show   n: new   c: cancel   t: take back   r: read again   Esc: leave";
 const HINT_ONE: &str = "c: cancel   t: take back   Esc: back to the list";
-const HINT_NEW: &str = "type the amounts   Tab: the other one   Enter: make the invite   Esc: the list";
+const HINT_NEW: &str =
+    "type the amounts   Tab: the other one   Enter: make the invite   Esc: the list";
 
 /// Said after the wallet's own sentence, where the wallet has to ask the person first.
 pub const DECIDE_IN_WALLET: &str = "Open the Wallet, decide it there under its waiting requests, then press Enter here again: the same invite is asked for.";
@@ -113,10 +115,17 @@ pub fn units(text: &str, precision: u8) -> Option<u128> {
     let text = text.trim();
     let (whole, part) = text.split_once('.').unwrap_or((text, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if (whole.is_empty() && part.is_empty()) || !digits(whole) || !digits(part) || part.len() > precision as usize || whole.len() > 20 {
+    if (whole.is_empty() && part.is_empty())
+        || !digits(whole)
+        || !digits(part)
+        || part.len() > precision as usize
+        || whole.len() > 20
+    {
         return None;
     }
-    format!("{whole}{part:0<width$}", width = precision as usize).parse().ok()
+    format!("{whole}{part:0<width$}", width = precision as usize)
+        .parse()
+        .ok()
 }
 
 /// Units as a decimal without the places that say nothing: "12.5", "3".
@@ -124,7 +133,11 @@ pub fn decimal(units: u128, precision: u8) -> String {
     let digits = format!("{units:0>width$}", width = precision as usize + 1);
     let (whole, part) = digits.split_at(digits.len() - precision as usize);
     let part = part.trim_end_matches('0');
-    if part.is_empty() { whole.to_string() } else { format!("{whole}.{part}") }
+    if part.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{part}")
+    }
 }
 
 /// Seconds since 1970 as a day and a time, in UTC (a view has no time zone): "2026-12-17 14:05 UTC".
@@ -137,9 +150,16 @@ pub fn when(seconds: u32) -> String {
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let (day, month) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
 }
 
 /// The invite service's own address on the network the client named (the
@@ -150,7 +170,11 @@ pub fn origin(network: &str) -> String {
         Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
         _ => network,
     };
-    let scheme = if host == "localhost" || host.ends_with(".localhost") { "http" } else { "https" };
+    let scheme = if host == "localhost" || host.ends_with(".localhost") {
+        "http"
+    } else {
+        "https"
+    };
     format!("{scheme}://invite.{network}")
 }
 
@@ -164,16 +188,31 @@ fn link(network: &str, id: u32, secret: &str) -> String {
 }
 
 fn gives_of(fuel: &str, gift: &str, label: &str) -> String {
-    let part = |amount: &str, what: &str| if amount == "0" || amount.is_empty() { None } else { Some(format!("{amount} {label} {what}")) };
-    [part(fuel, "fuel"), part(gift, "gift")].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    let part = |amount: &str, what: &str| {
+        if amount == "0" || amount.is_empty() {
+            None
+        } else {
+            Some(format!("{amount} {label} {what}"))
+        }
+    };
+    [part(fuel, "fuel"), part(gift, "gift")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// What became of an invite, as the page says it.
 fn about(invite: &api::Invite) -> String {
     match invite.state.as_str() {
-        "used" => format!("Made @{}. A favor of {} {} is on record.", invite.account, invite.favor, invite.favor_symbol),
+        "used" => format!(
+            "Made @{}. A favor of {} {} is on record.",
+            invite.account, invite.favor, invite.favor_symbol
+        ),
         "open" => "Open: nobody has used it yet.".to_string(),
-        _ if invite.reclaimable => "Ran out unused. Its fuel and gift can be taken back.".to_string(),
+        _ if invite.reclaimable => {
+            "Ran out unused. Its fuel and gift can be taken back.".to_string()
+        }
         "expired" => "Ran out unused. Its fuel and gift were taken back.".to_string(),
         _ => "Cancelled. Its fuel and gift went back to your invite deposit.".to_string(),
     }
@@ -183,19 +222,37 @@ fn about(invite: &api::Invite) -> String {
 /// lines to show, and why an invite cannot be made of them (empty: it can).
 fn sums(quote: &api::Quote, fuel: &str, gift: &str) -> (Vec<String>, String) {
     if !quote.available {
-        return (Vec::new(), "This network has no token for fuel yet, so there is nothing an invite could give.".to_string());
+        return (
+            Vec::new(),
+            "This network has no token for fuel yet, so there is nothing an invite could give."
+                .to_string(),
+        );
     }
     let (label, precision) = (&quote.label, quote.precision);
     let mut lines = vec![format!("  The network takes    {} {label} for the transaction that will make the account (never given back).", quote.cost)];
     let (Some(f), Some(g)) = (units(fuel, precision), units(gift, precision)) else {
-        return (lines, format!("An amount is digits, with at most {precision} decimal places."));
+        return (
+            lines,
+            format!("An amount is digits, with at most {precision} decimal places."),
+        );
     };
-    let (cost, deposit) = (quote.cost_units.parse::<u128>().unwrap_or(0), quote.deposit_units.parse::<u128>().unwrap_or(0));
+    let (cost, deposit) = (
+        quote.cost_units.parse::<u128>().unwrap_or(0),
+        quote.deposit_units.parse::<u128>().unwrap_or(0),
+    );
     let total = f + g + cost;
     let from_deposit = deposit.min(total);
     // The favor is what they are given: the fuel and the gift.
     lines.push(format!("  They are given       {} {label}: your good will, put on record as a favor when the account is made.", decimal(f + g, precision)));
-    lines.push(format!("  Your invite deposit  {} {label}{}", quote.deposit, if deposit == 0 { "" } else { ": what invites you cancelled or took back returned. It is used first." }));
+    lines.push(format!(
+        "  Your invite deposit  {} {label}{}",
+        quote.deposit,
+        if deposit == 0 {
+            ""
+        } else {
+            ": what invites you cancelled or took back returned. It is used first."
+        }
+    ));
     lines.push(format!(
         "  Total                {} {label}: {}",
         decimal(total, precision),
@@ -204,10 +261,21 @@ fn sums(quote: &api::Quote, fuel: &str, gift: &str) -> (Vec<String>, String) {
         } else if from_deposit == total {
             "from your invite deposit.".to_string()
         } else {
-            format!("{} {label} from your invite deposit, {} {label} from your wallet.", decimal(from_deposit, precision), decimal(total - from_deposit, precision))
+            format!(
+                "{} {label} from your invite deposit, {} {label} from your wallet.",
+                decimal(from_deposit, precision),
+                decimal(total - from_deposit, precision)
+            )
         }
     ));
-    (lines, if f == 0 && g == 0 { "An invite gives fuel, a gift, or both.".to_string() } else { String::new() })
+    (
+        lines,
+        if f == 0 && g == 0 {
+            "An invite gives fuel, a gift, or both.".to_string()
+        } else {
+            String::new()
+        },
+    )
 }
 
 // -------------------------------------------------------------- drawing
@@ -228,7 +296,9 @@ fn redraw() {
             ui.hint = hint;
             term::client().hint(hint.to_string());
         }
-        let Some(mut screen) = ui.screen.take() else { return };
+        let Some(mut screen) = ui.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let area = frame.area();
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -402,7 +472,9 @@ async fn load() -> Result<()> {
         (Ok(quote), Ok(invites)) => with(|ui| {
             // The chosen invite stays chosen where it is still there.
             let chosen = ui.invites.get(ui.selected).map(|i| i.id);
-            ui.selected = chosen.and_then(|id| invites.iter().position(|i| i.id == id)).unwrap_or(0);
+            ui.selected = chosen
+                .and_then(|id| invites.iter().position(|i| i.id == id))
+                .unwrap_or(0);
             (ui.quote, ui.invites, ui.loaded) = (Some(quote), invites, true);
             Ok(())
         }),
@@ -417,7 +489,10 @@ async fn load() -> Result<()> {
 /// Enter on the third screen: one invite, asked of the plugin once.
 async fn create() {
     let (fuel, gift, problem) = with(|ui| {
-        let (fuel, gift) = (ui.fields[0].trim().to_string(), ui.fields[1].trim().to_string());
+        let (fuel, gift) = (
+            ui.fields[0].trim().to_string(),
+            ui.fields[1].trim().to_string(),
+        );
         let problem = match &ui.quote {
             Some(quote) => sums(quote, &fuel, &gift).1,
             None => "What an invite takes is not known yet.".to_string(),
@@ -428,7 +503,12 @@ async fn create() {
         return say(Err(pcp::Error::new(problem)));
     }
     // The same amounts as when the wallet had to ask first: the same invite.
-    let kept = with(|ui| ui.draft.as_ref().filter(|d| d.fuel == fuel && d.gift == gift).map(|d| d.made.clone()));
+    let kept = with(|ui| {
+        ui.draft
+            .as_ref()
+            .filter(|d| d.fuel == fuel && d.gift == gift)
+            .map(|d| d.made.clone())
+    });
     let made = match kept {
         Some(made) => made,
         None => match make::make() {
@@ -436,29 +516,63 @@ async fn create() {
             Err(why) => return say(Err(pcp::Error::new(why))),
         },
     };
-    with(|ui| ui.draft = Some(Draft { made: made.clone(), fuel: fuel.clone(), gift: gift.clone() }));
+    with(|ui| {
+        ui.draft = Some(Draft {
+            made: made.clone(),
+            fuel: fuel.clone(),
+            gift: gift.clone(),
+        })
+    });
     say(Ok("Making the invite…".to_string()));
     // No address to return to in a terminal.
-    match command().create(made.id, made.fingerprint.clone(), made.sealed.clone(), made.secret.clone(), fuel.clone(), gift.clone(), String::new(), String::new()).await {
+    match command()
+        .create(
+            made.id,
+            made.fingerprint.clone(),
+            made.sealed.clone(),
+            made.secret.clone(),
+            fuel.clone(),
+            gift.clone(),
+            String::new(),
+            String::new(),
+        )
+        .await
+    {
         Ok(done) => {
             with(|ui| {
-                let label = ui.quote.as_ref().map(|q| q.label.clone()).unwrap_or_default();
-                ui.fresh = Some(Fresh { id: made.id, secret: made.secret.clone(), gives: gives_of(&fuel, &gift, &label) });
+                let label = ui
+                    .quote
+                    .as_ref()
+                    .map(|q| q.label.clone())
+                    .unwrap_or_default();
+                ui.fresh = Some(Fresh {
+                    id: made.id,
+                    secret: made.secret.clone(),
+                    gives: gives_of(&fuel, &gift, &label),
+                });
                 ui.draft = None;
                 ui.mode = Mode::One(made.id);
             });
             if load().await.is_ok() {
-                with(|ui| ui.selected = ui.invites.iter().position(|i| i.id == made.id).unwrap_or(0));
+                with(|ui| {
+                    ui.selected = ui.invites.iter().position(|i| i.id == made.id).unwrap_or(0)
+                });
                 say(Ok(done.text));
             }
         }
         Err(error) if error.kind() == pcp::kind::NEEDS_USER => {
             // The wallet's sentence, without the request's id (the wallet's business).
             let sentence = match error.needed() {
-                Some(_) => error.text().split_once(": ").map_or("", |(_, sentence)| sentence),
+                Some(_) => error
+                    .text()
+                    .split_once(": ")
+                    .map_or("", |(_, sentence)| sentence),
                 None => error.text(),
             };
-            say(Err(pcp::Error::new(format!("Your wallet has to ask you first: {}. {DECIDE_IN_WALLET}", sentence.trim_end_matches('.')))));
+            say(Err(pcp::Error::new(format!(
+                "Your wallet has to ask you first: {}. {DECIDE_IN_WALLET}",
+                sentence.trim_end_matches('.')
+            ))));
         }
         Err(error) => {
             // Refused: another press is another invite.
@@ -470,7 +584,12 @@ async fn create() {
 
 /// Cancels the open invite `id`, or takes back what the run-out invite `id` held.
 async fn take(id: u32, cancel: bool) {
-    say(Ok(if cancel { "Cancelling…" } else { "Taking it back…" }.to_string()));
+    say(Ok(if cancel {
+        "Cancelling…"
+    } else {
+        "Taking it back…"
+    }
+    .to_string()));
     let done = match cancel {
         true => command().cancel(id).await,
         false => command().reclaim(id).await,
@@ -506,7 +625,9 @@ fn ask_cancel() {
             with(|ui| ui.confirm = Some(invite.id));
             say(Ok(format!("Cancel invite {}? Its link stops working, and its fuel and gift go back to your invite deposit. y: yes", invite.address)));
         }
-        Some(_) => say(Err(pcp::Error::new("Only an open invite can be cancelled."))),
+        Some(_) => say(Err(pcp::Error::new(
+            "Only an open invite can be cancelled.",
+        ))),
         None => {}
     }
 }
@@ -514,8 +635,12 @@ fn ask_cancel() {
 async fn take_back() {
     match chosen() {
         Some(invite) if invite.reclaimable => take(invite.id, false).await,
-        Some(invite) if invite.state == "open" => say(Err(pcp::Error::new("This invite has not run out yet. c cancels it, which takes it back now."))),
-        Some(_) => say(Err(pcp::Error::new("This invite holds nothing to take back."))),
+        Some(invite) if invite.state == "open" => say(Err(pcp::Error::new(
+            "This invite has not run out yet. c cancels it, which takes it back now.",
+        ))),
+        Some(_) => say(Err(pcp::Error::new(
+            "This invite holds nothing to take back.",
+        ))),
         None => {}
     }
 }
@@ -575,8 +700,12 @@ impl ViewHandler for View {
                 "t" => take_back().await,
                 "Esc" | "Left" | "Backspace" if mode != Mode::List => to(Mode::List),
                 "Esc" => term::client().quit(),
-                "Up" if mode == Mode::List => with(|ui| ui.selected = ui.selected.saturating_sub(1)),
-                "Down" if mode == Mode::List => with(|ui| ui.selected = (ui.selected + 1).min(ui.invites.len().saturating_sub(1))),
+                "Up" if mode == Mode::List => {
+                    with(|ui| ui.selected = ui.selected.saturating_sub(1))
+                }
+                "Down" if mode == Mode::List => with(|ui| {
+                    ui.selected = (ui.selected + 1).min(ui.invites.len().saturating_sub(1))
+                }),
                 "Enter" if mode == Mode::List => {
                     if let Some(invite) = chosen() {
                         to(Mode::One(invite.id));
@@ -594,7 +723,12 @@ impl ViewHandler for View {
                 // A press on a row chooses it; on the chosen row, shows it.
                 row if mode == Mode::List && row.starts_with("row:") => {
                     let row = row[4..].parse::<usize>().unwrap_or(0);
-                    let again = with(|ui| std::mem::replace(&mut ui.selected, row.min(ui.invites.len().saturating_sub(1))) == row);
+                    let again = with(|ui| {
+                        std::mem::replace(
+                            &mut ui.selected,
+                            row.min(ui.invites.len().saturating_sub(1)),
+                        ) == row
+                    });
                     if let (true, Some(invite)) = (again, chosen()) {
                         to(Mode::One(invite.id));
                     }
@@ -672,8 +806,17 @@ mod tests {
     #[test]
     fn the_link_begins_with_the_invite_apps_own_address() {
         assert_eq!(origin("net.example"), "https://invite.net.example");
-        assert_eq!(origin("net.example:8443"), "https://invite.net.example:8443");
-        assert_eq!(origin("psibase.localhost"), "http://invite.psibase.localhost");
-        assert_eq!(origin("psibase.localhost:8092"), "http://invite.psibase.localhost:8092");
+        assert_eq!(
+            origin("net.example:8443"),
+            "https://invite.net.example:8443"
+        );
+        assert_eq!(
+            origin("psibase.localhost"),
+            "http://invite.psibase.localhost"
+        );
+        assert_eq!(
+            origin("psibase.localhost:8092"),
+            "http://invite.psibase.localhost:8092"
+        );
     }
 }

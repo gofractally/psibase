@@ -113,12 +113,12 @@ pub mod crypto {
 pub mod prompt {
     use crate::wasm::bindings::host::prompt::api as PromptApi;
 
-
     /// Retrieves the context data associated with the currently active prompt
-    pub fn get_context<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>() -> Option<T> {
-        PromptApi::get_context()
-            .ok()
-            .and_then(|raw| Some(psio::from_pssz::<T>(&raw).expect("Failed to unpack prompt context")))
+    pub fn get_context<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>>(
+    ) -> Option<T> {
+        PromptApi::get_context().ok().and_then(|raw| {
+            Some(psio::from_pssz::<T>(&raw).expect("Failed to unpack prompt context"))
+        })
     }
 
     /// Initiates a procedure that prompts the user with the prompt corresponding to the

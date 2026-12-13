@@ -68,7 +68,7 @@ interface Status {
     guest: string;
     link?: LinkInfo | null;
     accounts?: string[];
-    sponsor?: string | null;
+    inviter?: string | null;
     recovery?: { account: string; valid_seconds: number } | null;
 }
 
@@ -775,7 +775,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 return;
             }
             const status = await api<Status>("/status");
-            const sponsored = !!status.sponsor && record.partner === status.sponsor;
+            const sponsored = !!status.inviter && record.partner === status.inviter;
             granted = granted || status.recovery?.account === name;
 
             if (record.state === "normal") {

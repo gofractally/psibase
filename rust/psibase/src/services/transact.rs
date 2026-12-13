@@ -7,7 +7,9 @@ pub use crate::ServiceMethod;
 
 type CallbackType = u32;
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub struct AuthTarget {
     sender: AccountNumber,
     action: Option<ServiceMethod>,
@@ -159,7 +161,6 @@ pub mod auth_interface {
 mod service {
     use super::{AuthTarget, CallbackType};
     use crate::{AccountNumber, Action, Checksum256, Transaction};
-
 
     /// Only called once, immediately after the boot transaction.
     ///

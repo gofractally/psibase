@@ -31,18 +31,25 @@ pub const MIN_PASSWORD: usize = 8;
 pub const IDLE: u64 = 900;
 pub const IDLE_BOUNDS: (u64, u64) = (30, 24 * 3600);
 /// scrypt's cost for a lock clpsi makes: N = 2^17, r = 8, p = 1 (128 MiB).
-pub const COST: Cost = Cost { log_n: 17, r: 8, p: 1 };
+pub const COST: Cost = Cost {
+    log_n: 17,
+    r: 8,
+    p: 1,
+};
 /// The least cost of a lock clpsi USES: a file with less is not a lock of
 /// clpsi's making.
 const LEAST_LOG_N: u8 = if cfg!(test) { 4 } else { 15 };
 const INFO: &[u8] = b"psibase clpsi vault lock v1";
 
 /// What clpsi says of a locked vault, wherever it says it: one sentence.
-pub const LOCKED: &str = "the vault is locked: unlock it with its password (`clpsi vault unlock`, in a terminal)";
+pub const LOCKED: &str =
+    "the vault is locked: unlock it with its password (`clpsi vault unlock`, in a terminal)";
 /// And of a vault that has no password yet.
-pub const NO_PASSWORD: &str = "the vault has no password yet: `clpsi vault unlock`, in a terminal, sets one";
+pub const NO_PASSWORD: &str =
+    "the vault has no password yet: `clpsi vault unlock`, in a terminal, sets one";
 /// What a person is told when the vault is unlocked: what unlocked means.
-pub const WHILE_UNLOCKED: &str = "While unlocked, other programs you run can ask this vault to open sealed data.";
+pub const WHILE_UNLOCKED: &str =
+    "While unlocked, other programs you run can ask this vault to open sealed data.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cost {
@@ -77,7 +84,9 @@ fn unhex(text: &str) -> Result<Vec<u8>> {
     if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
         bail!("not hex");
     }
-    Ok((0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect())
+    Ok((0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0))
+        .collect())
 }
 
 fn path(home: &Home) -> std::path::PathBuf {
@@ -91,9 +100,16 @@ impl LockFile {
         let bytes = match std::fs::read(path(home)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).with_context(|| format!("reading {}", path(home).display())),
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", path(home).display()))
+            }
         };
-        let unusable = || anyhow!("{} is not a lock clpsi made: `clpsi vault reset` drops it (the keys' files stay)", path(home).display());
+        let unusable = || {
+            anyhow!(
+                "{} is not a lock clpsi made: `clpsi vault reset` drops it (the keys' files stay)",
+                path(home).display()
+            )
+        };
         let file: LockFile = serde_json::from_slice(&bytes).map_err(|_| unusable())?;
         let sound = file.v == 1
             && file.kdf == "scrypt"
@@ -102,7 +118,9 @@ impl LockFile {
             && (1..=16).contains(&file.r)
             && (1..=4).contains(&file.p)
             && unhex(&file.salt).is_ok_and(|salt| salt.len() == 16)
-            && unhex(&file.public).is_ok_and(|public| p256::PublicKey::from_sec1_bytes(&public).is_ok() && public.len() == 65)
+            && unhex(&file.public).is_ok_and(|public| {
+                p256::PublicKey::from_sec1_bytes(&public).is_ok() && public.len() == 65
+            })
             && (IDLE_BOUNDS.0..=IDLE_BOUNDS.1).contains(&file.idle);
         if !sound {
             return Err(unusable());
@@ -119,7 +137,16 @@ impl LockFile {
         if password.chars().count() < MIN_PASSWORD {
             bail!("a vault password is at least {MIN_PASSWORD} characters: nothing was changed");
         }
-        let mut file = LockFile { v: 1, kdf: "scrypt".into(), log_n: cost.log_n, r: cost.r, p: cost.p, salt: hex(&handoff::random(16)?), public: String::new(), idle };
+        let mut file = LockFile {
+            v: 1,
+            kdf: "scrypt".into(),
+            log_n: cost.log_n,
+            r: cost.r,
+            p: cost.p,
+            salt: hex(&handoff::random(16)?),
+            public: String::new(),
+            idle,
+        };
         file.public = hex(&handoff::point(&file.secret(password)?.public_key()));
         Ok(file)
     }
@@ -127,9 +154,11 @@ impl LockFile {
     /// The lock's private key for a password: right or not is the caller's
     /// to compare ([`LockFile::opens`]).
     fn secret(&self, password: &str) -> Result<p256::SecretKey> {
-        let params = scrypt::Params::new(self.log_n, self.r, self.p, 32).map_err(|_| anyhow!("the lock's cost is not one scrypt takes"))?;
+        let params = scrypt::Params::new(self.log_n, self.r, self.p, 32)
+            .map_err(|_| anyhow!("the lock's cost is not one scrypt takes"))?;
         let mut seed = [0u8; 32];
-        scrypt::scrypt(password.as_bytes(), &unhex(&self.salt)?, &params, &mut seed).map_err(|_| anyhow!("deriving the lock's key"))?;
+        scrypt::scrypt(password.as_bytes(), &unhex(&self.salt)?, &params, &mut seed)
+            .map_err(|_| anyhow!("deriving the lock's key"))?;
         let secret = handoff::derive_key_pair(&seed);
         seed.fill(0);
         secret
@@ -149,7 +178,8 @@ impl LockFile {
     /// What a locked process may hold of an account: `plain` sealed to the
     /// lock's public key, for that account's name.
     pub fn seal(&self, account: &str, plain: &str) -> Result<Vec<u8>> {
-        let public = p256::PublicKey::from_sec1_bytes(&unhex(&self.public)?).map_err(|_| anyhow!("the lock's public key"))?;
+        let public = p256::PublicKey::from_sec1_bytes(&unhex(&self.public)?)
+            .map_err(|_| anyhow!("the lock's public key"))?;
         let ephemeral = handoff::derive_key_pair(&handoff::random(32)?)?;
         handoff::seal(&public, &Self::info(account), plain.as_bytes(), &ephemeral)
     }
@@ -157,8 +187,10 @@ impl LockFile {
 
 /// Opens what [`LockFile::seal`] made for `account`.
 pub fn open(secret: &p256::SecretKey, account: &str, sealed: &[u8]) -> Result<Wiped> {
-    let mut plain = handoff::open(secret, &LockFile::info(account), sealed).map_err(|_| anyhow!("a sealed box of the vault did not open"))?;
-    let text = String::from_utf8(plain.clone()).map_err(|_| anyhow!("a sealed box of the vault held no text"));
+    let mut plain = handoff::open(secret, &LockFile::info(account), sealed)
+        .map_err(|_| anyhow!("a sealed box of the vault did not open"))?;
+    let text = String::from_utf8(plain.clone())
+        .map_err(|_| anyhow!("a sealed box of the vault held no text"));
     plain.fill(0);
     Ok(Wiped::of(text?))
 }
@@ -174,14 +206,22 @@ pub fn wait_after(wrong: u32) -> u64 {
 }
 
 #[cfg(test)]
-pub(crate) const TEST_COST: Cost = Cost { log_n: 4, r: 8, p: 1 };
+pub(crate) const TEST_COST: Cost = Cost {
+    log_n: 4,
+    r: 8,
+    p: 1,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn home() -> Home {
-        let dir = std::env::temp_dir().join(format!("clpsi-lock-{}-{}", std::process::id(), hex(&handoff::random(4).unwrap())));
+        let dir = std::env::temp_dir().join(format!(
+            "clpsi-lock-{}-{}",
+            std::process::id(),
+            hex(&handoff::random(4).unwrap())
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         Home(dir)
     }
@@ -194,11 +234,17 @@ mod tests {
     fn only_the_locks_password_opens_a_box_and_only_under_its_accounts_name() {
         let lock = LockFile::make("correct horse", IDLE, TEST_COST).unwrap();
         let sealed = lock.seal("alice", "the roots of alice").unwrap();
-        assert!(!sealed.windows(5).any(|w| w == b"roots"), "the box holds its text in the clear");
+        assert!(
+            !sealed.windows(5).any(|w| w == b"roots"),
+            "the box holds its text in the clear"
+        );
         assert!(lock.opens("correct horsf").is_none());
         assert!(lock.opens("").is_none());
         let secret = lock.opens("correct horse").unwrap();
-        assert_eq!(open(&secret, "alice", &sealed).unwrap().as_str(), "the roots of alice");
+        assert_eq!(
+            open(&secret, "alice", &sealed).unwrap().as_str(),
+            "the roots of alice"
+        );
         assert!(open(&secret, "bob", &sealed).is_err());
         // Another lock of the same password (another salt) is another key.
         let other = LockFile::make("correct horse", IDLE, TEST_COST).unwrap();
@@ -210,17 +256,32 @@ mod tests {
     /// password", which would let the next caller set one).
     #[test]
     fn a_lock_is_made_for_a_password_long_enough_and_a_file_that_is_not_a_lock_is_an_error() {
-        assert!(LockFile::make("1234567", IDLE, TEST_COST).unwrap_err().to_string().contains("at least 8"));
+        assert!(LockFile::make("1234567", IDLE, TEST_COST)
+            .unwrap_err()
+            .to_string()
+            .contains("at least 8"));
         let home = home();
         assert!(LockFile::read(&home).unwrap().is_none());
         let lock = LockFile::make("12345678", 60, TEST_COST).unwrap();
         lock.write(&home).unwrap();
         assert_eq!(LockFile::read(&home).unwrap(), Some(lock.clone()));
         let text = std::fs::read_to_string(path(&home)).unwrap();
-        for changed in [text.replace("\"logN\": 4", "\"logN\": 3"), text.replace("scrypt", "none"), text.replace("\"idle\": 60", "\"idle\": 0"), "{}".to_string(), String::new()] {
+        for changed in [
+            text.replace("\"logN\": 4", "\"logN\": 3"),
+            text.replace("scrypt", "none"),
+            text.replace("\"idle\": 60", "\"idle\": 0"),
+            "{}".to_string(),
+            String::new(),
+        ] {
             assert_ne!(changed, text);
             std::fs::write(path(&home), &changed).unwrap();
-            assert!(LockFile::read(&home).unwrap_err().to_string().contains("not a lock clpsi made"), "{changed}");
+            assert!(
+                LockFile::read(&home)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("not a lock clpsi made"),
+                "{changed}"
+            );
         }
         // (The test's own directory, file by file.)
         let _ = std::fs::remove_file(path(&home));
@@ -230,6 +291,9 @@ mod tests {
     /// Fault caught: a delay that does not grow, or grows without end.
     #[test]
     fn the_wait_after_wrong_tries_is_none_for_three_then_doubles_to_64_seconds() {
-        assert_eq!((0..12).map(wait_after).collect::<Vec<_>>(), [0, 0, 0, 1, 2, 4, 8, 16, 32, 64, 64, 64]);
+        assert_eq!(
+            (0..12).map(wait_after).collect::<Vec<_>>(),
+            [0, 0, 0, 1, 2, 4, 8, 16, 32, 64, 64, 64]
+        );
     }
 }

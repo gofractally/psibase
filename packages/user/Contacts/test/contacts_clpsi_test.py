@@ -54,7 +54,7 @@ class User(w.User):
         path = self.home + '/%s.pub' % self.name
         open(path, 'w').write(public.strip() + '\n')
         w.psibase('create', '-k', path, self.name)
-        w.push([{'sender': 'prod', 'service': 'genesis', 'method': 'welcome', 'data': {'account': self.name}}])
+        w.push([{'sender': 'prod', 'service': 'genesis', 'method': 'release', 'data': {'to': self.name, 'amount': {'value': 1000000}}}])
         out = self.clpsi('login', self.name)
         check('signed in as ' + self.name in out, '%s signs in' % self.name)
 

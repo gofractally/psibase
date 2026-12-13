@@ -1,7 +1,13 @@
 // This module is linked to the service rlib to create a cdylib
 
 #[no_mangle]
-pub unsafe extern "C" fn called(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) {
+pub unsafe extern "C" fn called(
+    sender: u64,
+    service: u64,
+    method: u64,
+    args: *mut u8,
+    args_len: u32,
+) {
     service::service_wasm_interface::called(sender, service, method, args, args_len)
 }
 

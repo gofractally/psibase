@@ -46,7 +46,8 @@ pub fn master_key(dir: &Path) -> Result<Vec<u8>, String> {
             .mode(0o600)
             .open(&path)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        file.write_all(&key).map_err(|e| format!("{}: {e}", path.display()))?;
+        file.write_all(&key)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(key)
 }
@@ -71,7 +72,11 @@ mod macos {
     }
 
     /// `- (NSData *)_webCryptoMasterKeyForWebView:(WKWebView *)webView`
-    extern "C-unwind" fn master_key(_this: &AnyObject, _cmd: Sel, _webview: *mut AnyObject) -> *mut NSData {
+    extern "C-unwind" fn master_key(
+        _this: &AnyObject,
+        _cmd: Sel,
+        _webview: *mut AnyObject,
+    ) -> *mut NSData {
         Retained::autorelease_return(key_data())
     }
 
@@ -102,14 +107,26 @@ mod macos {
             let class: &AnyClass = delegate.class();
             let class = (class as *const AnyClass).cast_mut();
             let plain: Imp = std::mem::transmute(master_key as extern "C-unwind" fn(_, _, _) -> _);
-            let then: Imp = std::mem::transmute(master_key_then as extern "C-unwind" fn(_, _, _, _));
-            ffi::class_addMethod(class, sel!(_webCryptoMasterKeyForWebView:), plain, c"@@:@".as_ptr());
-            ffi::class_addMethod(class, sel!(_webCryptoMasterKeyForWebView:completionHandler:), then, c"v@:@@?".as_ptr());
+            let then: Imp =
+                std::mem::transmute(master_key_then as extern "C-unwind" fn(_, _, _, _));
+            ffi::class_addMethod(
+                class,
+                sel!(_webCryptoMasterKeyForWebView:),
+                plain,
+                c"@@:@".as_ptr(),
+            );
+            ffi::class_addMethod(
+                class,
+                sel!(_webCryptoMasterKeyForWebView:completionHandler:),
+                then,
+                c"v@:@@?".as_ptr(),
+            );
             // WebKit notes what a delegate answers when it is set: set it again.
             let none: *mut AnyObject = std::ptr::null_mut();
             let _: () = msg_send![webview, setNavigationDelegate: none];
             let _: () = msg_send![webview, setNavigationDelegate: delegate];
-            let answers: bool = msg_send![delegate, respondsToSelector: sel!(_webCryptoMasterKeyForWebView:)];
+            let answers: bool =
+                msg_send![delegate, respondsToSelector: sel!(_webCryptoMasterKeyForWebView:)];
             answers
         }
     }
@@ -130,7 +147,10 @@ mod tests {
         assert_eq!(first.len(), KEY_BYTES);
         assert_eq!(master_key(&dir).unwrap(), first);
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(dir.join("webcrypto-master-key")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(dir.join("webcrypto-master-key"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
         std::fs::write(dir.join("webcrypto-master-key"), b"short").unwrap();
         assert!(master_key(&dir).is_err());

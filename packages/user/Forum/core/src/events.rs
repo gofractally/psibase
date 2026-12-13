@@ -62,15 +62,21 @@ impl Event {
     /// would reach nobody.
     pub fn pack(&self) -> Option<Vec<u8>> {
         Some(match self {
-            Event::Changed(e) => event_wire::pack(&Audience::Public, index::CHANGED, &psio::to_pssz(e)),
+            Event::Changed(e) => {
+                event_wire::pack(&Audience::Public, index::CHANGED, &psio::to_pssz(e))
+            }
             Event::Noticed(to, e) => {
                 if to.is_empty() {
                     return None;
                 }
                 event_wire::pack(&Audience::of(to), index::NOTICED, &psio::to_pssz(e))
             }
-            Event::Membership(to, e) => event_wire::pack(&Audience::of(&[*to]), index::MEMBERSHIP, &psio::to_pssz(e)),
-            Event::Settings(e) => event_wire::pack(&Audience::Public, index::SETTINGS, &psio::to_pssz(e)),
+            Event::Membership(to, e) => {
+                event_wire::pack(&Audience::of(&[*to]), index::MEMBERSHIP, &psio::to_pssz(e))
+            }
+            Event::Settings(e) => {
+                event_wire::pack(&Audience::Public, index::SETTINGS, &psio::to_pssz(e))
+            }
         })
     }
 }

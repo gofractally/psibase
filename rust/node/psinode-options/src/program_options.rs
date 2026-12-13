@@ -104,7 +104,11 @@ impl OptionDescription {
     fn matches(&self, option: &str, approx: bool) -> Match {
         let mut result = Match::No;
         if self.exact_only {
-            return if self.long_name == option { Match::Full } else { Match::No };
+            return if self.long_name == option {
+                Match::Full
+            } else {
+                Match::No
+            };
         }
         if !self.long_name.is_empty() {
             if let Some(prefix) = self.long_name.strip_suffix('*') {
@@ -224,7 +228,11 @@ impl OptionsDescription {
 
     /// C++ `find_nothrow`. `Err` is the list of names of an ambiguous
     /// match.
-    fn find_nothrow(&self, name: &str, approx: bool) -> Result<Option<&OptionDescription>, Vec<String>> {
+    fn find_nothrow(
+        &self,
+        name: &str,
+        approx: bool,
+    ) -> Result<Option<&OptionDescription>, Vec<String>> {
         let mut found = None;
         let mut had_full_match = false;
         let mut approximate_matches = Vec::new();
@@ -377,7 +385,12 @@ fn format_description(out: &mut String, desc: &str, first_column_width: usize, l
     }
 }
 
-fn format_one(out: &mut String, option: &OptionDescription, first_column_width: usize, line_length: usize) {
+fn format_one(
+    out: &mut String,
+    option: &OptionDescription,
+    first_column_width: usize,
+    line_length: usize,
+) {
     let text = format!("  {} {}", option.format_name(), option.format_parameter());
     out.push_str(&text);
     if !option.description.is_empty() {
@@ -446,7 +459,10 @@ fn ambiguous(option: &str, alternatives: Vec<String>) -> Error {
     Error(text)
 }
 
-fn parse_long_option(_desc: &OptionsDescription, args: &mut Vec<String>) -> Result<Vec<ParsedOption>, Error> {
+fn parse_long_option(
+    _desc: &OptionsDescription,
+    args: &mut Vec<String>,
+) -> Result<Vec<ParsedOption>, Error> {
     let tok = &args[0];
     if tok.len() >= 3 && tok.starts_with("--") {
         let (name, adjacent) = match tok.find('=') {
@@ -465,7 +481,11 @@ fn parse_long_option(_desc: &OptionsDescription, args: &mut Vec<String>) -> Resu
         };
         let opt = ParsedOption {
             string_key: name,
-            value: if adjacent.is_empty() { vec![] } else { vec![adjacent] },
+            value: if adjacent.is_empty() {
+                vec![]
+            } else {
+                vec![adjacent]
+            },
             original_tokens: vec![tok.clone()],
             ..Default::default()
         };
@@ -475,7 +495,10 @@ fn parse_long_option(_desc: &OptionsDescription, args: &mut Vec<String>) -> Resu
     Ok(vec![])
 }
 
-fn parse_short_option(desc: &OptionsDescription, args: &mut Vec<String>) -> Result<Vec<ParsedOption>, Error> {
+fn parse_short_option(
+    desc: &OptionsDescription,
+    args: &mut Vec<String>,
+) -> Result<Vec<ParsedOption>, Error> {
     let tok = args[0].clone();
     let bytes = tok.as_bytes();
     if bytes.len() >= 2 && bytes[0] == b'-' && bytes[1] != b'-' {
@@ -520,7 +543,10 @@ fn parse_short_option(desc: &OptionsDescription, args: &mut Vec<String>) -> Resu
     Ok(vec![])
 }
 
-fn parse_terminator(_desc: &OptionsDescription, args: &mut Vec<String>) -> Result<Vec<ParsedOption>, Error> {
+fn parse_terminator(
+    _desc: &OptionsDescription,
+    args: &mut Vec<String>,
+) -> Result<Vec<ParsedOption>, Error> {
     let mut result = Vec::new();
     if args[0] == "--" {
         for arg in &args[1..] {
@@ -617,7 +643,10 @@ fn finish_option(
 /// Reads a command line (without the program name) against `desc`,
 /// keeping what it does not know (C++ `command_line_parser(args).options(
 /// desc).allow_unregistered().run()`).
-pub fn parse_command_line(desc: &OptionsDescription, args: &[String]) -> Result<Vec<ParsedOption>, Error> {
+pub fn parse_command_line(
+    desc: &OptionsDescription,
+    args: &[String],
+) -> Result<Vec<ParsedOption>, Error> {
     // The parsing is done by having a set of 'style parsers' and trying
     // them in order. Each parser is passed a vector of unparsed tokens and
     // can consume some of them (by removing elements on front) and return a
@@ -708,7 +737,10 @@ impl VariablesMap {
 
     /// The single value of an option
     pub fn value(&self, name: &str) -> Option<&str> {
-        self.map.get(name).and_then(|v| v.values.first()).map(String::as_str)
+        self.map
+            .get(name)
+            .and_then(|v| v.values.first())
+            .map(String::as_str)
     }
 
     /// Every variable in order of its name: the order `notify` runs the
@@ -773,7 +805,8 @@ impl VariablesMap {
                     format!("argument ('{value}')")
                 }
             };
-            let invalid = |kind: Invalid, _token: &str| match kind {
+            let invalid = |kind: Invalid, _token: &str| {
+                match kind {
                 Invalid::Value(value) => Error(format!(
                     "the {} for option '{name_in_error}' is invalid",
                     argument(&value)
@@ -783,6 +816,7 @@ impl VariablesMap {
                     argument(&value)
                 )),
                 Invalid::Other(text) => Error(text),
+            }
             };
             if d.semantic.multiple {
                 // validate for std::vector<T>: each token on its own
@@ -907,17 +941,30 @@ mod tests {
     }
 
     fn o(key: &str, values: &[&str], unregistered: bool) -> (String, Vec<String>, bool) {
-        (key.to_string(), values.iter().map(|s| s.to_string()).collect(), unregistered)
+        (
+            key.to_string(),
+            values.iter().map(|s| s.to_string()).collect(),
+            unregistered,
+        )
     }
 
     #[test]
     fn styles() {
-        assert_eq!(parse(&["--producer", "a"]).unwrap(), [o("producer", &["a"], false)]);
-        assert_eq!(parse(&["--producer=a"]).unwrap(), [o("producer", &["a"], false)]);
+        assert_eq!(
+            parse(&["--producer", "a"]).unwrap(),
+            [o("producer", &["a"], false)]
+        );
+        assert_eq!(
+            parse(&["--producer=a"]).unwrap(),
+            [o("producer", &["a"], false)]
+        );
         assert_eq!(parse(&["-p", "a"]).unwrap(), [o("producer", &["a"], false)]);
         assert_eq!(parse(&["-pa"]).unwrap(), [o("producer", &["a"], false)]);
         // a prefix that only one option has
-        assert_eq!(parse(&["--prod", "a"]).unwrap(), [o("producer", &["a"], false)]);
+        assert_eq!(
+            parse(&["--prod", "a"]).unwrap(),
+            [o("producer", &["a"], false)]
+        );
         assert_eq!(parse(&["--li=1"]).unwrap(), [o("listen", &["1"], false)]);
         // grouped switches
         assert_eq!(
@@ -929,8 +976,14 @@ mod tests {
             [o("help", &[], false), o("producer", &["a"], false)]
         );
         // a value that starts with a dash is a value, unless it is an option
-        assert_eq!(parse(&["-p", "-x"]).unwrap(), [o("producer", &["-x"], false)]);
-        assert_eq!(parse(&["-p", "--listen"]).unwrap(), [o("producer", &["--listen"], false)]);
+        assert_eq!(
+            parse(&["-p", "-x"]).unwrap(),
+            [o("producer", &["-x"], false)]
+        );
+        assert_eq!(
+            parse(&["-p", "--listen"]).unwrap(),
+            [o("producer", &["--listen"], false)]
+        );
     }
 
     #[test]
@@ -950,9 +1003,15 @@ mod tests {
             parse(&["--", "--producer", "a"]).unwrap(),
             [o("", &["--producer"], false), o("", &["a"], false)]
         );
-        let args: Vec<String> = ["--host", "h", "-p", "a", "--p2p", "pos"].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = ["--host", "h", "-p", "a", "--p2p", "pos"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let parsed = parse_command_line(&desc(), &args).unwrap();
-        assert_eq!(collect_unrecognized(&parsed), ["--host", "h", "--p2p", "pos"]);
+        assert_eq!(
+            collect_unrecognized(&parsed),
+            ["--host", "h", "--p2p", "pos"]
+        );
     }
 
     #[test]

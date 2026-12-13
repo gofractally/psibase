@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { api, beginErrorWords, failedWords, providerErrorWords } from "../src/common.js";
+import { api, beginErrorWords, failedWords, inviteErrorWords, providerErrorWords } from "../src/common.js";
 // The library's reader of the same answers, which these pages cannot import: held to the same words below.
 import { failedAnswer } from "../../../../user/CommonApi/common/packages/common-lib/src/refusal.ts";
 
@@ -11,15 +11,30 @@ test("each way the provider can send the visitor back has its words; an unknown 
     assert.match(providerErrorWords("has-account"), /has an account already\. Log in with its username/);
     assert.match(providerErrorWords("cancelled"), /cancelled/);
     assert.match(providerErrorWords("timeout"), /too long/);
+    // The provider answered and said no: not a time-out, and not the visitor's doing.
+    assert.equal(providerErrorWords("refused"), "The sign-in provider refused this request. The operator's provider settings may be wrong.");
     for (const other of ["", "something-new", "<b>x</b>", undefined, "constructor", "toString"]) assert.equal(providerErrorWords(other), "That sign-in did not complete. Try again.");
 });
 
-test("a sign-up that could not be begun: closed, an unknown provider, a bad address, and anything else", () => {
-    assert.equal(beginErrorWords(403, "x", "net.example"), "net.example isn't creating new accounts right now.");
+test("a sign-up that could not be begun: closed, an unknown provider, and anything else", () => {
+    assert.match(beginErrorWords(403, "x", "net.example"), /^net\.example isn't giving invitations here right now\. Ask someone/);
     assert.match(beginErrorWords(404, "x", "n"), /no longer offered/);
-    assert.match(beginErrorWords(400, "x", "n"), /Start again from the app/);
     assert.equal(beginErrorWords(500, "The service's own words", "n"), "The service's own words");
     assert.equal(beginErrorWords(500, undefined, "n"), "Something went wrong. Try again.");
+});
+
+test("an invitation that was not made: the service's words for what it knows, a plain line otherwise", () => {
+    // A limit the operator set, an identity that has its account, a network that was slow: the service's own words.
+    for (const code of ["limit-day", "limit-total", "limit-identity", "has-account", "not-confirmed", "closed", "not-verified"])
+        assert.equal(inviteErrorWords(code, "The service's own words.", "n"), "The service's own words.");
+    assert.equal(inviteErrorWords("other-browser", "x", "n"), providerErrorWords("other-browser"));
+    assert.equal(inviteErrorWords("ticket-expired", "x", "n"), "This sign-up ran out of time. Start again.");
+    assert.equal(inviteErrorWords("ticket-unknown", "x", "n"), "This sign-up ran out of time. Start again.");
+    // The network could not be reached: said as it is.
+    assert.equal(inviteErrorWords(undefined, "Could not reach the network. Try again.", "n"), "Could not reach the network. Try again.");
+    // A code nobody listed, words with no code, no words: one plain line that names the network.
+    for (const [code, said] of [["something-new", "<b>x</b>"], [undefined, "abort: internal"], ["limit-day", ""], ["constructor", "x"]])
+        assert.equal(inviteErrorWords(code, said, "net.example"), "net.example could not make your invitation. Try again.");
 });
 
 // A REQUEST THAT FAILED. A run of the service that aborts is answered by the
@@ -65,7 +80,7 @@ test("the service's own errors are read as before: its words, its code and its s
     // The refusal's form under another status is not a refusal.
     assert.equal((await asked(400, ABORT)).message, "Something went wrong. Try again.");
     // What the pages then show for it (how.js, name.js) is theirs: the status decides before the words.
-    assert.equal(beginErrorWords(403, "This sign-up was started in another browser.", "net.example"), "net.example isn't creating new accounts right now.");
+    assert.equal(beginErrorWords(403, "This sign-up was started in another browser.", "net.example"), "net.example isn't giving invitations here right now. Ask someone who has an account to invite you.");
     assert.equal(beginErrorWords(500, (await asked(500, ABORT)).message, "n"), "the ticket is not known here");
     // An answer that is fine is the JSON it holds; one that is not JSON is nothing.
     assert.deepEqual(await asked(200, `{"ticket":"t"}`), { said: { ticket: "t" } });

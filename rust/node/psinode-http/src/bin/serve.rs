@@ -79,7 +79,11 @@ fn listen_specs(options: &psinode_options::options::Options) -> Vec<ListenSpec> 
         .collect()
 }
 
-fn dump(system: &SystemContext, writer: &psinode_native::db::WriterPtr, path: &str) -> Result<(), String> {
+fn dump(
+    system: &SystemContext,
+    writer: &psinode_native::db::WriterPtr,
+    path: &str,
+) -> Result<(), String> {
     use psibase::DbId;
     let mut out = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
     let shared = &system.shared_database;
@@ -149,9 +153,12 @@ fn run() -> Result<(), String> {
         }
         None => {
             let config = psinode_storage::DatabaseConfig::with_sizes(1 << 30);
-            let shared = SharedDatabase::open(&database, &config, psinode_storage::OpenMode::ReadWrite)
-                .map_err(|e| format!("{}: {e}", database.display()))?;
-            let artifacts = artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
+            let shared =
+                SharedDatabase::open(&database, &config, psinode_storage::OpenMode::ReadWrite)
+                    .map_err(|e| format!("{}: {e}", database.display()))?;
+            let artifacts = artifacts
+                .as_ref()
+                .map(psizam::engine::ArtifactCache::in_directory);
             let wasm_cache = WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
             let writer = shared.create_writer();
             (Rc::new(SystemContext::new(shared, wasm_cache)), writer)
@@ -184,9 +191,15 @@ fn run() -> Result<(), String> {
 
     if let (Some(mut replayer), Some(files)) = (replayer, replay) {
         let mut chain = Chain::default();
-        let files: Vec<PathBuf> = files.split(':').filter(|f| !f.is_empty()).map(PathBuf::from).collect();
+        let files: Vec<PathBuf> = files
+            .split(':')
+            .filter(|f| !f.is_empty())
+            .map(PathBuf::from)
+            .collect();
         chain.add_files(&files)?;
-        let until: Option<u32> = std::env::var("PSINODE_HTTP_UNTIL").ok().and_then(|v| v.parse().ok());
+        let until: Option<u32> = std::env::var("PSINODE_HTTP_UNTIL")
+            .ok()
+            .and_then(|v| v.parse().ok());
         let mut num = 2;
         while let Some(block) = chain.blocks.get(&num) {
             if until.is_some_and(|until| num > until) {
@@ -209,14 +222,15 @@ fn run() -> Result<(), String> {
 
     // C++ `main.cpp`: the context is given the certificate when `tls-cert`
     // is set, whether or not anything listens with it.
-    let tls: Option<std::sync::Arc<dyn psinode_http::server::TlsAcceptor>> = if options.tls_cert.is_empty() {
-        None
-    } else {
-        Some(psinode_http::tls::Acceptor::from_pem_files(
-            &env.current_dir.join(&options.tls_cert),
-            &env.current_dir.join(&options.tls_key),
-        )?)
-    };
+    let tls: Option<std::sync::Arc<dyn psinode_http::server::TlsAcceptor>> =
+        if options.tls_cert.is_empty() {
+            None
+        } else {
+            Some(psinode_http::tls::Acceptor::from_pem_files(
+                &env.current_dir.join(&options.tls_cert),
+                &env.current_dir.join(&options.tls_key),
+            )?)
+        };
     let serving = psinode_http::start(node, listen_specs(&options), tls, threads)?;
     // SAFETY: the handler only stores to an atomic.
     unsafe {
@@ -260,7 +274,11 @@ fn run() -> Result<(), String> {
         }
     });
 
-    let Serving_ { node, queue, mut server } = Serving_::from(serving);
+    let Serving_ {
+        node,
+        queue,
+        mut server,
+    } = Serving_::from(serving);
     node.run(queue);
     if let Ok(path) = std::env::var("PSINODE_HTTP_DUMP") {
         // Again, with what serving left: `<path>.end`.

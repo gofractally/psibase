@@ -83,11 +83,17 @@ pub fn read_recorded(path: &std::path::Path) -> Result<Vec<Recorded>, String> {
             .ok_or_else(|| format!("{}:{}: no packed transaction", path.display(), number + 1))?;
         result.push(Recorded {
             head: entry.get("head").and_then(Value::as_u64).map(|n| n as u32),
-            head_after: entry.get("headAfter").and_then(Value::as_u64).map(|n| n as u32),
+            head_after: entry
+                .get("headAfter")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32),
             packed,
             status: entry.get("status").and_then(Value::as_u64).unwrap_or(0),
             trace: entry.get("trace").cloned(),
-            text: entry.get("text").and_then(Value::as_str).map(str::to_string),
+            text: entry
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         });
     }
     Ok(result)

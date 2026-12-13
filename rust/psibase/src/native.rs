@@ -8,10 +8,10 @@
 //! These functions wrap the [Raw Native Functions](crate::native_raw).
 
 use crate::{native_raw, DbId, HttpRequest, MicroSeconds, SocketEndpoint, TLSInfo};
+use anyhow::anyhow;
 use psio::key::KeyPack;
 use psio::pssz::{PsszPack, PsszResult, PsszUnpack};
 use psio::Pssz;
-use anyhow::anyhow;
 
 /// Write message to console
 ///
@@ -254,13 +254,26 @@ impl Drop for RunningAction {
 ///
 /// # Safety
 /// The arguments are those the node entered `called` with, taken once.
-pub unsafe fn enter_action(sender: u64, service: u64, method: u64, args: *mut u8, args_len: u32) -> RunningAction {
+pub unsafe fn enter_action(
+    sender: u64,
+    service: u64,
+    method: u64,
+    args: *mut u8,
+    args_len: u32,
+) -> RunningAction {
     let args = if args_len == 0 {
         Vec::new()
     } else {
         Vec::from_raw_parts(args, args_len as usize, args_len as usize)
     };
-    RUNNING.with(|running| running.borrow_mut().push(Running { sender, service, method, args }));
+    RUNNING.with(|running| {
+        running.borrow_mut().push(Running {
+            sender,
+            service,
+            method,
+            args,
+        })
+    });
     RunningAction(())
 }
 
@@ -276,11 +289,18 @@ pub fn with_current_action<R>(
     let (sender, service, method, args) = RUNNING.with(|running| {
         let running = running.borrow();
         let current = running.last().expect("no action is running");
-        (current.sender, current.service, current.method, current.args.as_ptr_range())
+        (
+            current.sender,
+            current.service,
+            current.method,
+            current.args.as_ptr_range(),
+        )
     });
     // The arguments stay where they are until the action's guard drops,
     // which is after everything the action runs
-    let args = unsafe { std::slice::from_raw_parts(args.start, args.end.offset_from(args.start) as usize) };
+    let args = unsafe {
+        std::slice::from_raw_parts(args.start, args.end.offset_from(args.start) as usize)
+    };
     f(
         crate::AccountNumber::new(sender),
         crate::AccountNumber::new(service),
@@ -388,7 +408,14 @@ pub enum PutWas {
 
 fn put(db: &KvHandle, key: &[u8], value: &[u8], flags: u32) -> PutWas {
     let was = unsafe {
-        native_raw::kvPut(db.0, key.as_ptr(), key.len() as u32, value.as_ptr(), value.len() as u32, flags)
+        native_raw::kvPut(
+            db.0,
+            key.as_ptr(),
+            key.len() as u32,
+            value.as_ptr(),
+            value.len() as u32,
+            flags,
+        )
     };
     match was {
         -1 => PutWas::NoRow,
@@ -414,7 +441,10 @@ pub fn kv_put_new_bytes(db: &KvHandle, key: &[u8], value: &[u8]) -> bool {
 /// Replace a key's value only if the key has a row. Returns whether it
 /// was written.
 pub fn kv_put_existing_bytes(db: &KvHandle, key: &[u8], value: &[u8]) -> bool {
-    matches!(put(db, key, value, native_raw::PUT_UPDATE_ONLY), PutWas::Row(_))
+    matches!(
+        put(db, key, value, native_raw::PUT_UPDATE_ONLY),
+        PutWas::Row(_)
+    )
 }
 
 /// Set a key-value pair
@@ -437,7 +467,13 @@ pub fn kv_remove<K: KeyPack>(db: &KvHandle, key: &K) {
 /// Remove the rows of `[lower, upper)` (`flags` as [kv_scan]'s), at most
 /// `max_rows` of them and at most 1,024 a call. Returns how many were
 /// removed and whether the range has more.
-pub fn kv_remove_range(db: &KvHandle, lower: &[u8], upper: &[u8], flags: u32, max_rows: u32) -> (u32, bool) {
+pub fn kv_remove_range(
+    db: &KvHandle,
+    lower: &[u8],
+    upper: &[u8],
+    flags: u32,
+    max_rows: u32,
+) -> (u32, bool) {
     let answer = unsafe {
         native_raw::kvRemoveRange(
             db.0,
@@ -454,7 +490,16 @@ pub fn kv_remove_range(db: &KvHandle, lower: &[u8], upper: &[u8], flags: u32, ma
 
 /// Get a key-value pair, if any
 pub fn kv_get_bytes(db: &KvHandle, key: &[u8]) -> Option<Vec<u8>> {
-    let answer = unsafe { native_raw::kvGet(db.0, key.as_ptr(), key.len() as u32, std::ptr::null_mut(), 0, 0) };
+    let answer = unsafe {
+        native_raw::kvGet(
+            db.0,
+            key.as_ptr(),
+            key.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            0,
+        )
+    };
     (answer >= 0).then(|| unsafe { take(answer) })
 }
 
@@ -463,7 +508,8 @@ pub fn kv_get_bytes(db: &KvHandle, key: &[u8]) -> Option<Vec<u8>> {
 /// dest.len())` bytes were written.
 pub fn kv_get_into(db: &KvHandle, key: &[u8], dest: &mut [u8], offset: u32) -> Option<usize> {
     let (ptr, size) = own(dest);
-    let answer = unsafe { native_raw::kvGet(db.0, key.as_ptr(), key.len() as u32, ptr, size, offset) };
+    let answer =
+        unsafe { native_raw::kvGet(db.0, key.as_ptr(), key.len() as u32, ptr, size, offset) };
     (answer >= 0).then_some(answer as usize)
 }
 
@@ -644,7 +690,10 @@ pub fn kv_max_bytes(db: &KvHandle, key: &[u8]) -> Option<KvRow> {
 }
 
 /// [kv_max_bytes], the value unpacked.
-pub fn kv_max<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(db: &KvHandle, key: &K) -> Option<V> {
+pub fn kv_max<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(
+    db: &KvHandle,
+    key: &K,
+) -> Option<V> {
     let (_, value) = kv_max_bytes(db, &psio::to_key(key))?;
     Some(psio::from_pssz::<V>(&value[..]).unwrap())
 }
@@ -783,4 +832,3 @@ pub fn socket_set_flags(fd: i32, mask: u32, value: u32) -> Result<(), anyhow::Er
         Err(anyhow!("socket_set_flags: {}", err))
     }
 }
-

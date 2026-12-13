@@ -1,4 +1,4 @@
-import { FolderUp, LifeBuoy, Settings } from "lucide-react";
+import { FolderUp, Settings } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
 import { useAppMetadata } from "@/hooks/use-app-metadata";
@@ -23,11 +23,6 @@ export const appMenus = [
         title: "Upload",
         icon: FolderUp,
         path: "upload",
-    },
-    {
-        title: "Support",
-        icon: LifeBuoy,
-        path: "support",
     },
     // {
     //   title: "Pending requests",

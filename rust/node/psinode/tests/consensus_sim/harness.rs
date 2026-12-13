@@ -29,9 +29,10 @@
 #![allow(dead_code)]
 
 use psibase::{
-    AccountNumber, Action, BftConsensus, BlockHeader, BlockInfo, BlockTime, CftConsensus, Checksum256, Claim,
-    CodeRow, ConsensusData, GenesisActionData, GenesisService, JointConsensus, MethodNumber,
-    PendingConsensus, Producer, SignedBlock, SignedTransaction, Tapos, TermNum, TimePointSec, Transaction,
+    AccountNumber, Action, BftConsensus, BlockHeader, BlockInfo, BlockTime, CftConsensus,
+    Checksum256, Claim, CodeRow, ConsensusData, GenesisActionData, GenesisService, JointConsensus,
+    MethodNumber, PendingConsensus, Producer, SignedBlock, SignedTransaction, Tapos, TermNum,
+    TimePointSec, Transaction,
 };
 use psinode::blocknet::ProducerState;
 use psinode::clock;
@@ -41,8 +42,8 @@ use psinode_native::fork_db::{BlockHeaderState, ForkDb, ForkError, ForkResult};
 use psinode_native::system_context::SystemContext;
 use psinode_native::vm_engine::WasmCache;
 use psinode_net::{
-    BlockConfirm, BlockMessage, CommitMessage, Message, PeerId, PrepareMessage, ProducerConfirm, SignedMessage,
-    ViewChangeMessage,
+    BlockConfirm, BlockMessage, CommitMessage, Message, PeerId, PrepareMessage, ProducerConfirm,
+    SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::{DatabaseConfig, OpenMode};
 use std::cell::RefCell;
@@ -145,7 +146,14 @@ pub fn note(text: impl AsRef<str>) {
 }
 
 fn recent_log() -> String {
-    RECENT.with(|recent| recent.borrow().iter().cloned().collect::<Vec<_>>().join("\n"))
+    RECENT.with(|recent| {
+        recent
+            .borrow()
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -359,7 +367,12 @@ pub struct BlockOptions {
 
 /// C++ `makeBlock` (test_util.cpp): a block of `producer` in `view` on
 /// `prev`, one second later, as a producer of the chain would have made it.
-pub fn make_block_with<'a>(prev: impl Into<BlockArg>, producer: &str, view: TermNum, options: BlockOptions) -> TestBlock {
+pub fn make_block_with<'a>(
+    prev: impl Into<BlockArg>,
+    producer: &str,
+    view: TermNum,
+    options: BlockOptions,
+) -> TestBlock {
     let prev: BlockArg = prev.into();
     let info = &prev.info;
     let mut state = prev.state.clone();
@@ -373,7 +386,11 @@ pub fn make_block_with<'a>(prev: impl Into<BlockArg>, producer: &str, view: Term
         commitNum: commit_num,
         ..Default::default()
     };
-    if state.next.as_ref().is_some_and(|next| next.blockNum <= info.header.commitNum) {
+    if state
+        .next
+        .as_ref()
+        .is_some_and(|next| next.blockNum <= info.header.commitNum)
+    {
         state.current = state.next.take().expect("checked").consensus;
     }
     // (header v2: the body is in sections, doc/consensus/block-sections.md)
@@ -384,8 +401,11 @@ pub fn make_block_with<'a>(prev: impl Into<BlockArg>, producer: &str, view: Term
     for mut trx in options.transactions {
         trx.tapos = tapos_after(info);
         for action in &trx.actions {
-            if action.service == account("producers") && action.method == MethodNumber::from("setConsensus") {
-                let (data,): (ConsensusData,) = psio::from_pssz(&action.rawData).expect("setConsensus arguments");
+            if action.service == account("producers")
+                && action.method == MethodNumber::from("setConsensus")
+            {
+                let (data,): (ConsensusData,) =
+                    psio::from_pssz(&action.rawData).expect("setConsensus arguments");
                 let mut consensus = state.current.clone();
                 consensus.data = data;
                 header.newConsensus = Some(consensus.clone());
@@ -416,7 +436,12 @@ pub fn make_block(prev: impl Into<BlockArg>, producer: &str, view: TermNum) -> T
     make_block_with(prev, producer, view, BlockOptions::default())
 }
 
-pub fn make_block_trx(prev: impl Into<BlockArg>, producer: &str, view: TermNum, trx: Transaction) -> TestBlock {
+pub fn make_block_trx(
+    prev: impl Into<BlockArg>,
+    producer: &str,
+    view: TermNum,
+    trx: Transaction,
+) -> TestBlock {
     make_block_with(
         prev,
         producer,
@@ -429,7 +454,12 @@ pub fn make_block_trx(prev: impl Into<BlockArg>, producer: &str, view: TermNum, 
 }
 
 /// A block that says `irreversible` is irreversible (`commitNum`).
-pub fn make_block_committing(prev: impl Into<BlockArg>, producer: &str, view: TermNum, irreversible: &TestBlock) -> TestBlock {
+pub fn make_block_committing(
+    prev: impl Into<BlockArg>,
+    producer: &str,
+    view: TermNum,
+    irreversible: &TestBlock,
+) -> TestBlock {
     make_block_with(
         prev,
         producer,
@@ -442,7 +472,12 @@ pub fn make_block_committing(prev: impl Into<BlockArg>, producer: &str, view: Te
 }
 
 /// A block that carries a proof of irreversibility.
-pub fn make_block_confirming(prev: impl Into<BlockArg>, producer: &str, view: TermNum, confirm: BlockConfirm) -> TestBlock {
+pub fn make_block_confirming(
+    prev: impl Into<BlockArg>,
+    producer: &str,
+    view: TermNum,
+    confirm: BlockConfirm,
+) -> TestBlock {
     make_block_with(
         prev,
         producer,
@@ -463,12 +498,17 @@ pub fn make_sibling(block: &TestBlock) -> TestBlock {
     let id = block.id();
     for i in 1..1000 {
         let mut copy = block.clone();
-        copy.block.block.header.time = BlockTime::from_ticks(block.block.block.header.time.ticks() + i);
+        copy.block.block.header.time =
+            BlockTime::from_ticks(block.block.block.header.time.ticks() + i);
         if copy.id() > id {
             return copy;
         }
     }
-    panic!("no sibling with a greater id than {id:?} (block {}, time {:?})", block.num(), block.block.block.header.time);
+    panic!(
+        "no sibling with a greater id than {id:?} (block {}, time {:?})",
+        block.num(),
+        block.block.block.header.time
+    );
 }
 
 pub fn confirms_of(names: &[&str]) -> Vec<ProducerConfirm> {
@@ -482,7 +522,11 @@ pub fn confirms_of(names: &[&str]) -> Vec<ProducerConfirm> {
 }
 
 /// C++ `makeBlockConfirm`.
-pub fn make_block_confirm(committed: &TestBlock, producers: &[&str], next_producers: Option<&[&str]>) -> BlockConfirm {
+pub fn make_block_confirm(
+    committed: &TestBlock,
+    producers: &[&str],
+    next_producers: Option<&[&str]>,
+) -> BlockConfirm {
     BlockConfirm {
         blockNum: committed.num(),
         commits: confirms_of(producers),
@@ -535,7 +579,12 @@ pub fn view_change(producer: &str, view: TermNum) -> ViewChangeMessage {
     }
 }
 
-pub fn view_change_prepared(producer: &str, view: TermNum, prepared: &BlockInfo, preparers: &[&str]) -> ViewChangeMessage {
+pub fn view_change_prepared(
+    producer: &str,
+    view: TermNum,
+    prepared: &BlockInfo,
+    preparers: &[&str],
+) -> ViewChangeMessage {
     ViewChangeMessage {
         best_prepared: prepared.blockId,
         best_prepared_term: prepared.header.term,
@@ -552,7 +601,12 @@ pub fn make_view_change(producer: &str, view: TermNum) -> Message {
     signed_view_change(&view_change(producer, view))
 }
 
-pub fn make_view_change_prepared(producer: &str, view: TermNum, prepared: &BlockInfo, preparers: &[&str]) -> Message {
+pub fn make_view_change_prepared(
+    producer: &str,
+    view: TermNum,
+    prepared: &BlockInfo,
+    preparers: &[&str],
+) -> Message {
     signed_view_change(&view_change_prepared(producer, view, prepared, preparers))
 }
 
@@ -620,7 +674,9 @@ impl SimNode {
     pub fn arg_of(&self, state: &BlockHeaderState) -> BlockArg {
         BlockArg {
             info: state.info.clone(),
-            state: state.read_state(self.node().chain.system_context()).expect("the block's state"),
+            state: state
+                .read_state(self.node().chain.system_context())
+                .expect("the block's state"),
         }
     }
     pub fn record_file(&self) -> PathBuf {
@@ -655,9 +711,18 @@ pub struct Link {
 
 enum Event {
     /// A frame arrives at side `to` of the link.
-    Deliver { link: usize, to: usize, frame: Vec<u8> },
+    Deliver {
+        link: usize,
+        to: usize,
+        frame: Vec<u8>,
+    },
     /// A write the node waits for is done.
-    Sent { node: usize, peer: PeerId, epoch: u64, ok: bool },
+    Sent {
+        node: usize,
+        peer: PeerId,
+        epoch: u64,
+        ok: bool,
+    },
 }
 
 /// How many simulations run at once in this process (`SIM_PARALLEL`).
@@ -675,7 +740,8 @@ const SIM_PARALLEL_DEFAULT: usize = 4;
 
 struct Permit;
 
-static PERMITS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+static PERMITS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
 
 impl Permit {
     fn take() -> Permit {
@@ -786,7 +852,13 @@ impl Sim {
 
     // ---- nodes ----
 
-    fn open_node(&self, name: AccountNumber, dir: &std::path::Path, mode: OpenMode, skip_wait: bool) -> Node {
+    fn open_node(
+        &self,
+        name: AccountNumber,
+        dir: &std::path::Path,
+        mode: OpenMode,
+        skip_wait: bool,
+    ) -> Node {
         // `max_bytes`: a store reserves address space for the largest size
         // its file may reach, and that is 32 TiB when no limit is given
         // (`sal::max_database_size`). A process has 128 TiB: the fourth
@@ -799,7 +871,8 @@ impl Sim {
             max_bytes: 1 << 30,
             ..DatabaseConfig::with_sizes(1 << 27)
         };
-        let shared = SharedDatabase::open(dir, &config, mode).unwrap_or_else(|e| panic!("open {}: {e:?}", dir.display()));
+        let shared = SharedDatabase::open(dir, &config, mode)
+            .unwrap_or_else(|e| panic!("open {}: {e:?}", dir.display()));
         let system_context = Rc::new(SystemContext::new(shared, self.wasm_cache.clone()));
         let mut chain = ForkDb::new(system_context).expect("fork database");
         // A run of blocks is never cut by the wall clock (`may_slice`).
@@ -883,14 +956,24 @@ impl Sim {
         if record != Record::Kept {
             let file = self.nodes[index].record_file();
             if let Err(e) = std::fs::remove_file(&file) {
-                assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{}: {e}", file.display());
+                assert_eq!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{}: {e}",
+                    file.display()
+                );
             }
         }
         if record == Record::LostSkipsWait {
             self.nodes[index].faulty = true;
         }
         let name = self.nodes[index].name;
-        let node = self.open_node(name, self.nodes[index].dir.path(), OpenMode::ReadWrite, record == Record::LostSkipsWait);
+        let node = self.open_node(
+            name,
+            self.nodes[index].dir.path(),
+            OpenMode::ReadWrite,
+            record == Record::LostSkipsWait,
+        );
         let commit = node.chain.commit_index();
         let sim_node = &mut self.nodes[index];
         sim_node.node = Some(node);
@@ -904,7 +987,9 @@ impl Sim {
         if commit < sim_node.commit_at_stop {
             sim_node.restarts_behind += 1;
             let was = sim_node.commit_at_stop;
-            note(format!("{name} had block {was} irreversible when it stopped and starts with {commit}"));
+            note(format!(
+                "{name} had block {was} irreversible when it stopped and starts with {commit}"
+            ));
         }
         sim_node.seen_commit = commit.min(sim_node.seen_commit);
         self.after(index, Ok(()));
@@ -974,7 +1059,9 @@ impl Sim {
 
     pub fn link_between(&self, a: End, b: End) -> Option<usize> {
         self.links.iter().position(|link| {
-            link.up && ((link.ends[0].0 == a && link.ends[1].0 == b) || (link.ends[0].0 == b && link.ends[1].0 == a))
+            link.up
+                && ((link.ends[0].0 == a && link.ends[1].0 == b)
+                    || (link.ends[0].0 == b && link.ends[1].0 == a))
         })
     }
 
@@ -1025,11 +1112,21 @@ impl Sim {
     }
 
     pub fn connect(&mut self, a: usize, b: usize) -> usize {
-        self.connect_ends(End::Node(a), End::Node(b), self.default_latency, self.default_jitter)
+        self.connect_ends(
+            End::Node(a),
+            End::Node(b),
+            self.default_latency,
+            self.default_jitter,
+        )
     }
 
     pub fn connect_puppet(&mut self, puppet: usize, node: usize) -> usize {
-        self.connect_ends(End::Puppet(puppet), End::Node(node), Duration::ZERO, Duration::ZERO)
+        self.connect_ends(
+            End::Puppet(puppet),
+            End::Node(node),
+            Duration::ZERO,
+            Duration::ZERO,
+        )
     }
 
     /// Cuts a link: both ends are told, what is on its way is lost.
@@ -1098,7 +1195,10 @@ impl Sim {
 
     /// The named nodes are connected to each other; the others to nobody.
     pub fn partition_names(&mut self, names: &[&str]) {
-        let members: Vec<usize> = names.iter().filter_map(|name| self.index_of(account(name))).collect();
+        let members: Vec<usize> = names
+            .iter()
+            .filter_map(|name| self.index_of(account(name)))
+            .collect();
         self.partition_by(|i| members.contains(&i).then_some(0));
     }
 
@@ -1131,7 +1231,8 @@ impl Sim {
 
     fn schedule(&mut self, after: Duration, event: Event) {
         self.sequence += 1;
-        self.queue.insert((self.now() + after, self.sequence), event);
+        self.queue
+            .insert((self.now() + after, self.sequence), event);
     }
 
     /// Puts a frame on a link, towards side `to`.
@@ -1196,7 +1297,11 @@ impl Sim {
                     break;
                 };
                 match action {
-                    NodeAction::Send { peer, frame, notify } => {
+                    NodeAction::Send {
+                        peer,
+                        frame,
+                        notify,
+                    } => {
                         let link = self.by_peer.get(&(index, peer)).copied();
                         if let Some(link) = link {
                             let side = self.links[link]
@@ -1272,7 +1377,12 @@ impl Sim {
                     }
                 }
             }
-            Event::Sent { node, peer, epoch, ok } => {
+            Event::Sent {
+                node,
+                peer,
+                epoch,
+                ok,
+            } => {
                 if epoch != self.epochs[node] || !self.nodes[node].up() {
                     return;
                 }
@@ -1295,7 +1405,10 @@ impl Sim {
         // `increment_seqno` finds the interval not yet over (`>`), and sets
         // it for the same instant again. A node's clock has moved by the
         // time it looks again; this one would not.
-        let at = match (node.next_deadline(), node.next_timer().map(|at| at + ROUTING_TIMER_SLACK)) {
+        let at = match (
+            node.next_deadline(),
+            node.next_timer().map(|at| at + ROUTING_TIMER_SLACK),
+        ) {
             (Some(a), Some(b)) => a.min(b),
             (a, b) => a.or(b)?,
         };
@@ -1312,7 +1425,10 @@ impl Sim {
         } else {
             Ok(())
         };
-        if node.next_timer().is_some_and(|at| at + ROUTING_TIMER_SLACK <= now) {
+        if node
+            .next_timer()
+            .is_some_and(|at| at + ROUTING_TIMER_SLACK <= now)
+        {
             node.poll_timers();
         }
         self.after(index, result);
@@ -1353,11 +1469,18 @@ impl Sim {
                     if node.next_deadline().is_some_and(|at| at <= now) {
                         due.push(format!("{}: deadline", self.nodes[index].name));
                     }
-                    if node.next_timer().is_some_and(|at| at + ROUTING_TIMER_SLACK <= now) {
+                    if node
+                        .next_timer()
+                        .is_some_and(|at| at + ROUTING_TIMER_SLACK <= now)
+                    {
                         due.push(format!("{}: timer", self.nodes[index].name));
                     }
                 }
-                let queued = self.queue.keys().filter(|(at, _)| *at <= self.now()).count();
+                let queued = self
+                    .queue
+                    .keys()
+                    .filter(|(at, _)| *at <= self.now())
+                    .count();
                 self.fail(format!(
                     "the nodes do not come to rest: something is due again and again without time passing (due: {due:?}; {queued} frames in flight)"
                 ));
@@ -1392,7 +1515,12 @@ impl Sim {
 
     /// Runs until `done` says so, for at most `limit`, a step of `step` at
     /// a time. Returns whether it did.
-    pub fn run_until(&mut self, limit: Duration, step: Duration, mut done: impl FnMut(&Sim) -> bool) -> bool {
+    pub fn run_until(
+        &mut self,
+        limit: Duration,
+        step: Duration,
+        mut done: impl FnMut(&Sim) -> bool,
+    ) -> bool {
         let end = self.now() + limit;
         loop {
             if done(self) {
@@ -1444,7 +1572,9 @@ impl Sim {
 
     /// The node that is building a block (C++ `NodeSet::getBlockContext`).
     pub fn producing(&self) -> Option<usize> {
-        (0..self.nodes.len()).find(|&i| self.nodes[i].up() && self.nodes[i].node().chain.get_block_context().is_some())
+        (0..self.nodes.len()).find(|&i| {
+            self.nodes[i].up() && self.nodes[i].node().chain.get_block_context().is_some()
+        })
     }
 
     /// Pushes a transaction into the block being built by `index`, as the
@@ -1458,15 +1588,27 @@ impl Sim {
 
     /// The same; a transaction that fails gives its error (and leaves
     /// nothing in the block).
-    pub fn try_push_transaction(&mut self, index: usize, actions: Vec<Action>) -> Result<(), String> {
+    pub fn try_push_transaction(
+        &mut self,
+        index: usize,
+        actions: Vec<Action>,
+    ) -> Result<(), String> {
         let node = self.nodes[index].node();
-        let bc = node.chain.get_block_context().expect("a block is being built").clone();
+        let bc = node
+            .chain
+            .get_block_context()
+            .expect("a block is being built")
+            .clone();
         let tapos = {
             let current = bc.current.borrow();
             let previous: &[u8] = current.header.previous.as_ref();
             Tapos {
-                expiration: TimePointSec::from_ticks(current.header.time.ticks().div_euclid(1_000_000) + 1),
-                refBlockSuffix: u32::from_le_bytes(previous[previous.len() - 4..].try_into().unwrap()),
+                expiration: TimePointSec::from_ticks(
+                    current.header.time.ticks().div_euclid(1_000_000) + 1,
+                ),
+                refBlockSuffix: u32::from_le_bytes(
+                    previous[previous.len() - 4..].try_into().unwrap(),
+                ),
                 flags: 0,
                 refBlockIndex: ((current.header.blockNum - 1) & 0x7f) as u8,
             }
@@ -1482,7 +1624,11 @@ impl Sim {
     }
 
     /// `set_producers`, of a transaction that may fail.
-    pub fn try_set_producers(&mut self, index: usize, producers: &ConsensusData) -> Result<(), String> {
+    pub fn try_set_producers(
+        &mut self,
+        index: usize,
+        producers: &ConsensusData,
+    ) -> Result<(), String> {
         self.try_push_transaction(index, vec![set_consensus_action(producers)])
     }
 
@@ -1542,7 +1688,9 @@ impl Sim {
                 // A node that came by a snapshot or dropped its log does
                 // not have every block; none does here.
                 Ok(_) => {}
-                Err(e) => self.fail(format!("{name}: block {num} is irreversible and not known: {e}")),
+                Err(e) => self.fail(format!(
+                    "{name}: block {num} is irreversible and not known: {e}"
+                )),
             }
         }
         for (num, id) in found {
@@ -1661,7 +1809,9 @@ impl Sim {
 /// otherwise the test's own.
 pub fn seed_or(default: u64) -> u64 {
     match std::env::var("SIM_SEED") {
-        Ok(text) => text.parse().unwrap_or_else(|_| panic!("SIM_SEED={text} is not a number")),
+        Ok(text) => text
+            .parse()
+            .unwrap_or_else(|_| panic!("SIM_SEED={text} is not a number")),
         Err(_) => default,
     }
 }
@@ -1682,7 +1832,11 @@ impl SingleNode {
         let link = sim.connect_puppet(puppet, 0);
         sim.boot(0, &bft(producers));
         sim.run_for(secs(1));
-        SingleNode { sim, link, client: None }
+        SingleNode {
+            sim,
+            link,
+            client: None,
+        }
     }
 
     /// A real node that follows `a`.

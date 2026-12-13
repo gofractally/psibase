@@ -21,7 +21,10 @@
 
 use crate::error::{Error, Result};
 use psibase as nt;
-use psibase::{AccountNumber, BlockNum, Checksum256, DeltaAttestRow, DeltaCommit, DeltaCommitRow, DeltaSetRef, ProducerChangeBlocks};
+use psibase::{
+    AccountNumber, BlockNum, Checksum256, DeltaAttestRow, DeltaCommit, DeltaCommitRow, DeltaSetRef,
+    ProducerChangeBlocks,
+};
 
 /// The rows of `native`, by their key bytes.
 pub trait Rows {
@@ -44,7 +47,9 @@ impl Rows for crate::db::Database {
         Ok(self.kv_remove_raw(psibase::DbId::Native, key)?)
     }
     fn at_or_after(&self, key: &[u8], prefix: usize) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
-        Ok(self.kv_greater_equal_raw(psibase::DbId::Native, key, prefix)?.map(|r| (r.key, r.value)))
+        Ok(self
+            .kv_greater_equal_raw(psibase::DbId::Native, key, prefix)?
+            .map(|r| (r.key, r.value)))
     }
 }
 
@@ -60,7 +65,9 @@ impl Rows for crate::db::Database {
 pub fn test_misbehaviour() -> String {
     match std::env::var("PSINODE_RS_TEST_DELTA_COMMIT") {
         Ok(word) => match word.strip_prefix("file:") {
-            Some(path) => std::fs::read_to_string(path).map(|text| text.trim().to_string()).unwrap_or_default(),
+            Some(path) => std::fs::read_to_string(path)
+                .map(|text| text.trim().to_string())
+                .unwrap_or_default(),
             None => word,
         },
         Err(_) => String::new(),
@@ -107,7 +114,8 @@ pub fn two_thirds(n: usize) -> usize {
 
 fn attest_row(rows: &dyn Rows) -> Result<DeltaAttestRow> {
     match rows.get(&psio::to_key(&nt::delta_attest_key()))? {
-        Some(bytes) => psio::from_pssz(&bytes).map_err(|_| Error::msg("the row of attested delta sets is not one")),
+        Some(bytes) => psio::from_pssz(&bytes)
+            .map_err(|_| Error::msg("the row of attested delta sets is not one")),
         None => Ok(DeltaAttestRow::default()),
     }
 }
@@ -120,7 +128,10 @@ fn put_attest_row(rows: &dyn Rows, row: &DeltaAttestRow) -> Result<()> {
 /// The change of the producers that block `through` is within (C9: the
 /// state after the block had a change pending), if it is within one.
 pub fn change_around(rows: &dyn Rows, through: BlockNum) -> Result<Option<ProducerChangeBlocks>> {
-    Ok(attest_row(rows)?.changes.into_iter().find(|c| c.first <= through && through <= c.last))
+    Ok(attest_row(rows)?
+        .changes
+        .into_iter()
+        .find(|c| c.first <= through && through <= c.last))
 }
 
 pub fn revealed(rows: &dyn Rows) -> Result<Option<DeltaSetRef>> {
@@ -140,7 +151,10 @@ pub fn commits(rows: &dyn Rows) -> Result<Vec<DeltaCommitRow>> {
     let mut out = Vec::new();
     let mut from = prefix.clone();
     while let Some((key, value)) = rows.at_or_after(&from, prefix.len())? {
-        out.push(psio::from_pssz::<DeltaCommitRow>(&value).map_err(|_| Error::msg("a row of a commit to a delta set is not one"))?);
+        out.push(
+            psio::from_pssz::<DeltaCommitRow>(&value)
+                .map_err(|_| Error::msg("a row of a commit to a delta set is not one"))?,
+        );
         from = key;
         from.push(0);
     }
@@ -152,7 +166,12 @@ pub fn commits(rows: &dyn Rows) -> Result<Vec<DeltaCommitRow>> {
 /// (`consensus.next`, read before this block promotes it).
 /// `irreversible`: the block's `commitNum` as the node sets it when it
 /// starts the block.
-pub fn note_block(rows: &dyn Rows, num: BlockNum, irreversible: BlockNum, before_is_within_a_change: bool) -> Result<()> {
+pub fn note_block(
+    rows: &dyn Rows,
+    num: BlockNum,
+    irreversible: BlockNum,
+    before_is_within_a_change: bool,
+) -> Result<()> {
     let mut row = attest_row(rows)?;
     let mut changed = false;
     if row.revealed.is_some() && row.attested != row.revealed && row.revealedAt <= irreversible {
@@ -169,7 +188,10 @@ pub fn note_block(rows: &dyn Rows, num: BlockNum, irreversible: BlockNum, before
             }
             Some(last) if last.last >= within => {}
             _ => {
-                row.changes.push(ProducerChangeBlocks { first: within, last: within });
+                row.changes.push(ProducerChangeBlocks {
+                    first: within,
+                    last: within,
+                });
                 changed = true;
             }
         }
@@ -182,7 +204,12 @@ pub fn note_block(rows: &dyn Rows, num: BlockNum, irreversible: BlockNum, before
 
 /// C2 without the signature. `irreversible`: the block's `commitNum` as
 /// the node sets it when it starts the block.
-pub fn check_commit(rows: &dyn Rows, irreversible: BlockNum, producers: &Producers, commit: &DeltaCommit) -> Result<()> {
+pub fn check_commit(
+    rows: &dyn Rows,
+    irreversible: BlockNum,
+    producers: &Producers,
+    commit: &DeltaCommit,
+) -> Result<()> {
     let row = attest_row(rows)?;
     if commit.through > irreversible {
         return Err(Error::msg(format!(
@@ -190,7 +217,10 @@ pub fn check_commit(rows: &dyn Rows, irreversible: BlockNum, producers: &Produce
             commit.producer, commit.through
         )));
     }
-    if row.revealed.is_some_and(|set| set.through >= commit.through) {
+    if row
+        .revealed
+        .is_some_and(|set| set.through >= commit.through)
+    {
         return Err(Error::msg(format!(
             "delta commit of {} for block {}: the set at block {} has been revealed",
             commit.producer,
@@ -198,16 +228,29 @@ pub fn check_commit(rows: &dyn Rows, irreversible: BlockNum, producers: &Produce
             row.revealed.expect("checked").through
         )));
     }
-    if row.changes.iter().any(|c| c.first <= commit.through && commit.through <= c.last) {
+    if row
+        .changes
+        .iter()
+        .any(|c| c.first <= commit.through && commit.through <= c.last)
+    {
         return Err(Error::msg(format!(
             "delta commit of {} for block {}: the block is within a change of the producers",
             commit.producer, commit.through
         )));
     }
     if !producers.has(commit.producer) {
-        return Err(Error::msg(format!("delta commit of {}: not a producer of this block", commit.producer)));
+        return Err(Error::msg(format!(
+            "delta commit of {}: not a producer of this block",
+            commit.producer
+        )));
     }
-    if rows.get(&psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)))?.is_some() {
+    if rows
+        .get(&psio::to_key(&nt::delta_commit_key(
+            commit.through,
+            commit.producer,
+        )))?
+        .is_some()
+    {
         return Err(Error::msg(format!(
             "delta commit of {} for block {}: the chain has one already",
             commit.producer, commit.through
@@ -217,13 +260,24 @@ pub fn check_commit(rows: &dyn Rows, irreversible: BlockNum, producers: &Produce
 }
 
 /// [`check_commit`], then the row (C3).
-pub fn apply_commit(rows: &dyn Rows, irreversible: BlockNum, producers: &Producers, commit: &DeltaCommit) -> Result<()> {
+pub fn apply_commit(
+    rows: &dyn Rows,
+    irreversible: BlockNum,
+    producers: &Producers,
+    commit: &DeltaCommit,
+) -> Result<()> {
     check_commit(rows, irreversible, producers, commit)?;
-    let own: Vec<DeltaCommitRow> = commits(rows)?.into_iter().filter(|c| c.producer == commit.producer).collect();
+    let own: Vec<DeltaCommitRow> = commits(rows)?
+        .into_iter()
+        .filter(|c| c.producer == commit.producer)
+        .collect();
     if own.len() >= MAX_OPEN_COMMITS {
         // (in key order: the lowest checkpoint first)
         for old in &own[..own.len() + 1 - MAX_OPEN_COMMITS] {
-            rows.remove(&psio::to_key(&nt::delta_commit_key(old.through, old.producer)))?;
+            rows.remove(&psio::to_key(&nt::delta_commit_key(
+                old.through,
+                old.producer,
+            )))?;
         }
     }
     rows.put(
@@ -245,8 +299,11 @@ fn matching(rows: &dyn Rows, set: &DeltaSetRef, producers: &[AccountNumber]) -> 
             continue;
         }
         seen.push(*producer);
-        if let Some(bytes) = rows.get(&psio::to_key(&nt::delta_commit_key(set.through, *producer)))? {
-            let row: DeltaCommitRow = psio::from_pssz(&bytes).map_err(|_| Error::msg("a row of a commit to a delta set is not one"))?;
+        if let Some(bytes) =
+            rows.get(&psio::to_key(&nt::delta_commit_key(set.through, *producer)))?
+        {
+            let row: DeltaCommitRow = psio::from_pssz(&bytes)
+                .map_err(|_| Error::msg("a row of a commit to a delta set is not one"))?;
             if row.commit == psibase::delta_commit_hash(&set.id, *producer, set.through) {
                 n += 1;
             }
@@ -265,10 +322,17 @@ pub fn check_reveal(rows: &dyn Rows, producers: &Producers, set: &DeltaSetRef) -
             row.revealed.expect("checked").through
         )));
     }
-    for (what, list) in [("the", Some(producers.current)), ("the next", producers.next)] {
+    for (what, list) in [
+        ("the", Some(producers.current)),
+        ("the next", producers.next),
+    ] {
         let Some(list) = list else { continue };
         let need = two_thirds(list.len());
-        let have = if list.is_empty() { 0 } else { matching(rows, set, list)? };
+        let have = if list.is_empty() {
+            0
+        } else {
+            matching(rows, set, list)?
+        };
         if list.is_empty() || have < need {
             return Err(Error::msg(format!(
                 "deltaSet at block {}: the commits of {have} of {what} {} producers match it; {need} are needed",
@@ -283,13 +347,21 @@ pub fn check_reveal(rows: &dyn Rows, producers: &Producers, set: &DeltaSetRef) -
 /// [`check_reveal`], then C3 and C6: the commits of every checkpoint at
 /// or below the set's are removed, and the set is the one revealed last,
 /// by block `num`.
-pub fn apply_reveal(rows: &dyn Rows, num: BlockNum, producers: &Producers, set: &DeltaSetRef) -> Result<()> {
+pub fn apply_reveal(
+    rows: &dyn Rows,
+    num: BlockNum,
+    producers: &Producers,
+    set: &DeltaSetRef,
+) -> Result<()> {
     check_reveal(rows, producers, set)?;
     for commit in commits(rows)? {
         if commit.through > set.through {
             break;
         }
-        rows.remove(&psio::to_key(&nt::delta_commit_key(commit.through, commit.producer)))?;
+        rows.remove(&psio::to_key(&nt::delta_commit_key(
+            commit.through,
+            commit.producer,
+        )))?;
     }
     let mut row = attest_row(rows)?;
     row.revealed = Some(*set);
@@ -340,7 +412,12 @@ pub fn apply_received(
 /// sixteen checkpoints, nothing was attested again when they did). This
 /// is the leader's choice among valid blocks, not a rule: a block that
 /// takes other valid commits is accepted.
-pub fn take_commits(rows: &dyn Rows, irreversible: BlockNum, producers: &Producers, mut held: Vec<DeltaCommit>) -> Result<Vec<DeltaCommit>> {
+pub fn take_commits(
+    rows: &dyn Rows,
+    irreversible: BlockNum,
+    producers: &Producers,
+    mut held: Vec<DeltaCommit>,
+) -> Result<Vec<DeltaCommit>> {
     held.sort_by_key(|c| (std::cmp::Reverse(c.through), c.producer.value));
     let open = commits(rows)?;
     let mut taken: Vec<DeltaCommit> = Vec::new();
@@ -351,7 +428,9 @@ pub fn take_commits(rows: &dyn Rows, irreversible: BlockNum, producers: &Produce
         // (in key order: the lowest checkpoint first)
         let mut own = open.iter().filter(|c| c.producer == commit.producer);
         let lowest = own.next().map(|c| c.through);
-        if own.count() + 1 >= MAX_OPEN_COMMITS && lowest.is_some_and(|lowest| commit.through < lowest) {
+        if own.count() + 1 >= MAX_OPEN_COMMITS
+            && lowest.is_some_and(|lowest| commit.through < lowest)
+        {
             continue;
         }
         if apply_commit(rows, irreversible, producers, &commit).is_ok() {
@@ -364,7 +443,11 @@ pub fn take_commits(rows: &dyn Rows, irreversible: BlockNum, producers: &Produce
 /// C6, for the leader: of the sets it knows the id of, the one with the
 /// newest checkpoint that the commits in the state (those of this block
 /// included) let it reveal.
-pub fn newest_revealable(rows: &dyn Rows, producers: &Producers, known: &[DeltaSetRef]) -> Result<Option<DeltaSetRef>> {
+pub fn newest_revealable(
+    rows: &dyn Rows,
+    producers: &Producers,
+    known: &[DeltaSetRef],
+) -> Result<Option<DeltaSetRef>> {
     let mut best: Option<DeltaSetRef> = None;
     for set in known {
         if best.is_some_and(|b| b.through >= set.through) {
@@ -378,7 +461,12 @@ pub fn newest_revealable(rows: &dyn Rows, producers: &Producers, known: &[DeltaS
 }
 
 /// A commit of `producer` to the set `id` at `through`, with `proof`.
-pub fn make_commit(producer: AccountNumber, through: BlockNum, id: &Checksum256, proof: Vec<u8>) -> DeltaCommit {
+pub fn make_commit(
+    producer: AccountNumber,
+    through: BlockNum,
+    id: &Checksum256,
+    proof: Vec<u8>,
+) -> DeltaCommit {
     DeltaCommit {
         producer,
         through,
@@ -398,8 +486,14 @@ mod tests {
     /// went round in a circle and nothing was ever revealed again.)
     #[test]
     fn after_many_open_checkpoints_the_newest_is_revealed() {
-        let names: Vec<AccountNumber> = ["a", "b", "c", "d", "e", "f", "g"].iter().map(|n| n.parse().unwrap()).collect();
-        let producers = Producers { current: &names, next: None };
+        let names: Vec<AccountNumber> = ["a", "b", "c", "d", "e", "f", "g"]
+            .iter()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let producers = Producers {
+            current: &names,
+            next: None,
+        };
         let rows = Mem::default();
         let id = |through: BlockNum| psibase::sha256(&through.to_le_bytes());
         // What a leader holds: every commit it was sent that no reveal
@@ -417,12 +511,21 @@ mod tests {
                 let through = block - 2;
                 let committing = if through < 170 { 4 } else { 7 };
                 for producer in &names[..committing] {
-                    hold(&mut held, make_commit(*producer, through, &id(through), Vec::new()));
+                    hold(
+                        &mut held,
+                        make_commit(*producer, through, &id(through), Vec::new()),
+                    );
                 }
             }
             let taken = take_commits(&rows, block - 1, &producers, held.clone()).unwrap();
             most_in_a_block = most_in_a_block.max(taken.len());
-            let known: Vec<DeltaSetRef> = held.iter().map(|c| DeltaSetRef { through: c.through, id: id(c.through) }).collect();
+            let known: Vec<DeltaSetRef> = held
+                .iter()
+                .map(|c| DeltaSetRef {
+                    through: c.through,
+                    id: id(c.through),
+                })
+                .collect();
             if let Some(set) = newest_revealable(&rows, &producers, &known).unwrap() {
                 apply_reveal(&rows, block, &producers, &set).unwrap();
                 held.retain(|c| c.through > set.through);
@@ -431,13 +534,27 @@ mod tests {
             }
             // No producer has more rows than the bound.
             for producer in &names {
-                assert!(commits(&rows).unwrap().iter().filter(|c| c.producer == *producer).count() <= MAX_OPEN_COMMITS);
+                assert!(
+                    commits(&rows)
+                        .unwrap()
+                        .iter()
+                        .filter(|c| c.producer == *producer)
+                        .count()
+                        <= MAX_OPEN_COMMITS
+                );
             }
         }
         // The first checkpoint all seven commit to is 171 (block 173).
-        assert_eq!(revealed, Some((173, 171)), "the newest checkpoint is revealed in the block its commits come in");
+        assert_eq!(
+            revealed,
+            Some((173, 171)),
+            "the newest checkpoint is revealed in the block its commits come in"
+        );
         assert!(most_in_a_block <= 7);
-        assert!(commits(&rows).unwrap().is_empty(), "the reveal closes every older checkpoint");
+        assert!(
+            commits(&rows).unwrap().is_empty(),
+            "the reveal closes every older checkpoint"
+        );
     }
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -507,24 +624,42 @@ mod tests {
     fn a_commit_is_taken_when_every_rule_holds_and_refused_for_each_one_that_does_not() {
         let rows = Mem::default();
         let seven = names(&SEVEN);
-        let producers = Producers { current: &seven, next: None };
+        let producers = Producers {
+            current: &seven,
+            next: None,
+        };
         // valid: the checkpoint is irreversible (15 <= 15), by a producer
         apply_commit(&rows, 15, &producers, &commit("a", 15, 1)).unwrap();
         assert_eq!(commits(&rows).unwrap().len(), 1);
         // not yet irreversible
-        refused(check_commit(&rows, 30, &producers, &commit("b", 31, 1)), "is not irreversible");
+        refused(
+            check_commit(&rows, 30, &producers, &commit("b", 31, 1)),
+            "is not irreversible",
+        );
         check_commit(&rows, 31, &producers, &commit("b", 31, 1)).unwrap();
         // a duplicate: the same producer and checkpoint, whatever it commits to
-        refused(check_commit(&rows, 15, &producers, &commit("a", 15, 1)), "has one already");
-        refused(check_commit(&rows, 15, &producers, &commit("a", 15, 2)), "has one already");
+        refused(
+            check_commit(&rows, 15, &producers, &commit("a", 15, 1)),
+            "has one already",
+        );
+        refused(
+            check_commit(&rows, 15, &producers, &commit("a", 15, 2)),
+            "has one already",
+        );
         // (another producer for the same checkpoint, the same one for another)
         check_commit(&rows, 15, &producers, &commit("b", 15, 1)).unwrap();
         check_commit(&rows, 31, &producers, &commit("a", 31, 1)).unwrap();
         // not a producer
-        refused(check_commit(&rows, 15, &producers, &commit("x", 15, 1)), "not a producer");
+        refused(
+            check_commit(&rows, 15, &producers, &commit("x", 15, 1)),
+            "not a producer",
+        );
         // a producer of the next set, during a change
         let next = names(&["a", "x"]);
-        let changing = Producers { current: &seven, next: Some(&next) };
+        let changing = Producers {
+            current: &seven,
+            next: Some(&next),
+        };
         check_commit(&rows, 15, &changing, &commit("x", 15, 1)).unwrap();
         // refused commits wrote nothing
         assert_eq!(commits(&rows).unwrap().len(), 1);
@@ -534,20 +669,54 @@ mod tests {
     fn a_commit_after_the_reveal_of_its_checkpoint_or_a_later_one_is_refused() {
         let rows = Mem::default();
         let one = names(&["a"]);
-        let producers = Producers { current: &one, next: None };
+        let producers = Producers {
+            current: &one,
+            next: None,
+        };
         apply_commit(&rows, 40, &producers, &commit("a", 31, 1)).unwrap();
-        apply_reveal(&rows, 41, &producers, &DeltaSetRef { through: 31, id: id(1) }).unwrap();
-        assert_eq!(revealed(&rows).unwrap(), Some(DeltaSetRef { through: 31, id: id(1) }));
+        apply_reveal(
+            &rows,
+            41,
+            &producers,
+            &DeltaSetRef {
+                through: 31,
+                id: id(1),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            revealed(&rows).unwrap(),
+            Some(DeltaSetRef {
+                through: 31,
+                id: id(1)
+            })
+        );
         // C8: attested once a block says the revealing block is irreversible
         note_block(&rows, 42, 40, false).unwrap();
         assert_eq!(state(&rows).unwrap().attested, None);
         note_block(&rows, 43, 41, false).unwrap();
         let row = state(&rows).unwrap();
-        assert_eq!((row.attested, row.attestedAt, row.revealedAt), (Some(DeltaSetRef { through: 31, id: id(1) }), 41, 41));
+        assert_eq!(
+            (row.attested, row.attestedAt, row.revealedAt),
+            (
+                Some(DeltaSetRef {
+                    through: 31,
+                    id: id(1)
+                }),
+                41,
+                41
+            )
+        );
         // the rows of the checkpoint are gone (C3), and it stays closed
         assert!(commits(&rows).unwrap().is_empty());
-        refused(check_commit(&rows, 40, &producers, &commit("a", 31, 1)), "has been revealed");
-        refused(check_commit(&rows, 40, &producers, &commit("a", 15, 1)), "has been revealed");
+        refused(
+            check_commit(&rows, 40, &producers, &commit("a", 31, 1)),
+            "has been revealed",
+        );
+        refused(
+            check_commit(&rows, 40, &producers, &commit("a", 15, 1)),
+            "has been revealed",
+        );
         check_commit(&rows, 47, &producers, &commit("a", 47, 1)).unwrap();
     }
 
@@ -556,14 +725,26 @@ mod tests {
     fn a_commit_for_a_block_within_a_change_of_the_producers_is_refused() {
         let rows = Mem::default();
         let seven = names(&SEVEN);
-        let producers = Producers { current: &seven, next: None };
+        let producers = Producers {
+            current: &seven,
+            next: None,
+        };
         // the states after blocks 14, 15 and 16 have a change pending
         for num in 10..=20u32 {
             note_block(&rows, num, 0, (15..=17).contains(&num)).unwrap();
         }
-        assert_eq!(attest_row(&rows).unwrap().changes, vec![ProducerChangeBlocks { first: 14, last: 16 }]);
+        assert_eq!(
+            attest_row(&rows).unwrap().changes,
+            vec![ProducerChangeBlocks {
+                first: 14,
+                last: 16
+            }]
+        );
         for through in 14..=16 {
-            refused(check_commit(&rows, 20, &producers, &commit("a", through, 1)), "within a change of the producers");
+            refused(
+                check_commit(&rows, 20, &producers, &commit("a", through, 1)),
+                "within a change of the producers",
+            );
         }
         check_commit(&rows, 20, &producers, &commit("a", 13, 1)).unwrap();
         check_commit(&rows, 20, &producers, &commit("a", 17, 1)).unwrap();
@@ -575,11 +756,32 @@ mod tests {
         for who in ["a", "b", "c", "d", "e"] {
             apply_commit(&rows, 20, &producers, &commit(who, 19, 7)).unwrap();
         }
-        apply_reveal(&rows, 31, &producers, &DeltaSetRef { through: 19, id: id(7) }).unwrap();
-        assert_eq!(attest_row(&rows).unwrap().changes, vec![ProducerChangeBlocks { first: 24, last: 24 }]);
+        apply_reveal(
+            &rows,
+            31,
+            &producers,
+            &DeltaSetRef {
+                through: 19,
+                id: id(7),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            attest_row(&rows).unwrap().changes,
+            vec![ProducerChangeBlocks {
+                first: 24,
+                last: 24
+            }]
+        );
         // noting a block again changes nothing
         note_block(&rows, 25, 0, true).unwrap();
-        assert_eq!(attest_row(&rows).unwrap().changes, vec![ProducerChangeBlocks { first: 24, last: 24 }]);
+        assert_eq!(
+            attest_row(&rows).unwrap().changes,
+            vec![ProducerChangeBlocks {
+                first: 24,
+                last: 24
+            }]
+        );
     }
 
     // C5
@@ -587,18 +789,37 @@ mod tests {
     fn a_reveal_needs_matching_commits_of_two_thirds() {
         let rows = Mem::default();
         let seven = names(&SEVEN);
-        let producers = Producers { current: &seven, next: None };
-        let set = DeltaSetRef { through: 15, id: id(1) };
+        let producers = Producers {
+            current: &seven,
+            next: None,
+        };
+        let set = DeltaSetRef {
+            through: 15,
+            id: id(1),
+        };
         for who in ["a", "b", "c", "d"] {
             apply_commit(&rows, 20, &producers, &commit(who, 15, 1)).unwrap();
         }
         // four of seven
-        refused(check_reveal(&rows, &producers, &set), "4 of the 7 producers match it; 5 are needed");
+        refused(
+            check_reveal(&rows, &producers, &set),
+            "4 of the 7 producers match it; 5 are needed",
+        );
         // a fifth that committed to another id does not count
         apply_commit(&rows, 20, &producers, &commit("e", 15, 2)).unwrap();
         refused(check_reveal(&rows, &producers, &set), "4 of the 7");
         // nor does the id five did not commit to
-        refused(check_reveal(&rows, &producers, &DeltaSetRef { through: 15, id: id(2) }), "1 of the 7");
+        refused(
+            check_reveal(
+                &rows,
+                &producers,
+                &DeltaSetRef {
+                    through: 15,
+                    id: id(2),
+                },
+            ),
+            "1 of the 7",
+        );
         // nor commits to another checkpoint
         apply_commit(&rows, 40, &producers, &commit("f", 31, 1)).unwrap();
         refused(check_reveal(&rows, &producers, &set), "4 of the 7");
@@ -606,15 +827,38 @@ mod tests {
         apply_commit(&rows, 20, &producers, &commit("g", 15, 1)).unwrap();
         check_reveal(&rows, &producers, &set).unwrap();
         // a commit made for another producer's name does not match
-        let forged = DeltaCommit { producer: account("f"), ..commit("a", 15, 1) };
+        let forged = DeltaCommit {
+            producer: account("f"),
+            ..commit("a", 15, 1)
+        };
         apply_commit(&rows, 20, &producers, &forged).unwrap();
         assert_eq!(matching(&rows, &set, &seven).unwrap(), 5);
         apply_reveal(&rows, 21, &producers, &set).unwrap();
         // C3: the rows at or below the checkpoint are gone, the later one stays
-        assert_eq!(commits(&rows).unwrap().iter().map(|c| (c.through, c.producer)).collect::<Vec<_>>(), vec![(31, account("f"))]);
+        assert_eq!(
+            commits(&rows)
+                .unwrap()
+                .iter()
+                .map(|c| (c.through, c.producer))
+                .collect::<Vec<_>>(),
+            vec![(31, account("f"))]
+        );
         // C5: a reveal must be after the one before
-        refused(check_reveal(&rows, &producers, &set), "not after the set revealed last");
-        refused(check_reveal(&rows, &producers, &DeltaSetRef { through: 7, id: id(1) }), "not after the set revealed last");
+        refused(
+            check_reveal(&rows, &producers, &set),
+            "not after the set revealed last",
+        );
+        refused(
+            check_reveal(
+                &rows,
+                &producers,
+                &DeltaSetRef {
+                    through: 7,
+                    id: id(1),
+                },
+            ),
+            "not after the set revealed last",
+        );
     }
 
     #[test]
@@ -622,29 +866,69 @@ mod tests {
         let rows = Mem::default();
         let current = names(&["a", "b", "c"]);
         let next = names(&["a", "b", "c", "d", "e", "f", "g"]);
-        let producers = Producers { current: &current, next: Some(&next) };
-        let set = DeltaSetRef { through: 15, id: id(1) };
+        let producers = Producers {
+            current: &current,
+            next: Some(&next),
+        };
+        let set = DeltaSetRef {
+            through: 15,
+            id: id(1),
+        };
         for who in ["a", "b", "c"] {
             apply_commit(&rows, 20, &producers, &commit(who, 15, 1)).unwrap();
         }
-        check_reveal(&rows, &Producers { current: &current, next: None }, &set).unwrap();
-        refused(check_reveal(&rows, &producers, &set), "3 of the next 7 producers match it; 5 are needed");
+        check_reveal(
+            &rows,
+            &Producers {
+                current: &current,
+                next: None,
+            },
+            &set,
+        )
+        .unwrap();
+        refused(
+            check_reveal(&rows, &producers, &set),
+            "3 of the next 7 producers match it; 5 are needed",
+        );
         for who in ["d", "e"] {
             apply_commit(&rows, 20, &producers, &commit(who, 15, 1)).unwrap();
         }
         check_reveal(&rows, &producers, &set).unwrap();
         // no producers (the first block): nothing can be revealed
-        refused(check_reveal(&rows, &Producers { current: &[], next: None }, &set), "0 of the 0");
+        refused(
+            check_reveal(
+                &rows,
+                &Producers {
+                    current: &[],
+                    next: None,
+                },
+                &set,
+            ),
+            "0 of the 0",
+        );
     }
 
     #[test]
     fn a_producer_listed_twice_counts_once() {
         let rows = Mem::default();
         let list = names(&["a", "a", "b", "c"]);
-        let producers = Producers { current: &list, next: None };
+        let producers = Producers {
+            current: &list,
+            next: None,
+        };
         apply_commit(&rows, 20, &producers, &commit("a", 15, 1)).unwrap();
         apply_commit(&rows, 20, &producers, &commit("b", 15, 1)).unwrap();
-        refused(check_reveal(&rows, &producers, &DeltaSetRef { through: 15, id: id(1) }), "2 of the 4");
+        refused(
+            check_reveal(
+                &rows,
+                &producers,
+                &DeltaSetRef {
+                    through: 15,
+                    id: id(1),
+                },
+            ),
+            "2 of the 4",
+        );
     }
 
     // C6
@@ -652,11 +936,23 @@ mod tests {
     fn the_leader_reveals_the_newest_checkpoint_that_has_two_thirds_and_it_closes_the_older() {
         let rows = Mem::default();
         let four = names(&["a", "b", "c", "d"]);
-        let producers = Producers { current: &four, next: None };
+        let producers = Producers {
+            current: &four,
+            next: None,
+        };
         let known = [
-            DeltaSetRef { through: 15, id: id(1) },
-            DeltaSetRef { through: 31, id: id(2) },
-            DeltaSetRef { through: 47, id: id(3) },
+            DeltaSetRef {
+                through: 15,
+                id: id(1),
+            },
+            DeltaSetRef {
+                through: 31,
+                id: id(2),
+            },
+            DeltaSetRef {
+                through: 47,
+                id: id(3),
+            },
         ];
         assert_eq!(newest_revealable(&rows, &producers, &known).unwrap(), None);
         for who in ["a", "b", "c"] {
@@ -666,27 +962,58 @@ mod tests {
         // two of four at 47: not enough
         apply_commit(&rows, 50, &producers, &commit("a", 47, 3)).unwrap();
         apply_commit(&rows, 50, &producers, &commit("b", 47, 3)).unwrap();
-        assert_eq!(newest_revealable(&rows, &producers, &known).unwrap(), Some(known[1]));
+        assert_eq!(
+            newest_revealable(&rows, &producers, &known).unwrap(),
+            Some(known[1])
+        );
         // a leader that does not know the id of 31 reveals 15
-        assert_eq!(newest_revealable(&rows, &producers, &known[..1]).unwrap(), Some(known[0]));
+        assert_eq!(
+            newest_revealable(&rows, &producers, &known[..1]).unwrap(),
+            Some(known[0])
+        );
         apply_reveal(&rows, 51, &producers, &known[1]).unwrap();
         // 15 is closed with it; the commits to 47 wait
-        assert_eq!(commits(&rows).unwrap().iter().map(|c| c.through).collect::<Vec<_>>(), vec![47, 47]);
-        refused(check_reveal(&rows, &producers, &known[0]), "not after the set revealed last");
+        assert_eq!(
+            commits(&rows)
+                .unwrap()
+                .iter()
+                .map(|c| c.through)
+                .collect::<Vec<_>>(),
+            vec![47, 47]
+        );
+        refused(
+            check_reveal(&rows, &producers, &known[0]),
+            "not after the set revealed last",
+        );
         assert_eq!(newest_revealable(&rows, &producers, &known).unwrap(), None);
         // the slow producer d commits to 15 after it is closed: refused; to 47: revealed
-        refused(check_commit(&rows, 50, &producers, &commit("d", 15, 1)), "has been revealed");
+        refused(
+            check_commit(&rows, 50, &producers, &commit("d", 15, 1)),
+            "has been revealed",
+        );
         apply_commit(&rows, 50, &producers, &commit("d", 47, 3)).unwrap();
-        assert_eq!(newest_revealable(&rows, &producers, &known).unwrap(), Some(known[2]));
+        assert_eq!(
+            newest_revealable(&rows, &producers, &known).unwrap(),
+            Some(known[2])
+        );
     }
 
     #[test]
     fn one_producer_commits_and_reveals_in_one_block() {
         let rows = Mem::default();
         let one = names(&["a"]);
-        let producers = Producers { current: &one, next: None };
-        let set = DeltaSetRef { through: 15, id: id(9) };
-        refused(check_reveal(&rows, &producers, &set), "0 of the 1 producers match it; 1 are needed");
+        let producers = Producers {
+            current: &one,
+            next: None,
+        };
+        let set = DeltaSetRef {
+            through: 15,
+            id: id(9),
+        };
+        refused(
+            check_reveal(&rows, &producers, &set),
+            "0 of the 1 producers match it; 1 are needed",
+        );
         apply_commit(&rows, 16, &producers, &commit("a", 15, 9)).unwrap();
         apply_reveal(&rows, 21, &producers, &set).unwrap();
         assert!(commits(&rows).unwrap().is_empty());
@@ -696,13 +1023,20 @@ mod tests {
     fn a_producer_holds_a_bounded_number_of_commits() {
         let rows = Mem::default();
         let two = names(&["a", "b"]);
-        let producers = Producers { current: &two, next: None };
+        let producers = Producers {
+            current: &two,
+            next: None,
+        };
         apply_commit(&rows, 10_000, &producers, &commit("b", 1, 1)).unwrap();
         for n in 0..MAX_OPEN_COMMITS as u32 + 3 {
             apply_commit(&rows, 10_000, &producers, &commit("a", 100 + n, 1)).unwrap();
         }
         let all = commits(&rows).unwrap();
-        let of_a: Vec<u32> = all.iter().filter(|c| c.producer == account("a")).map(|c| c.through).collect();
+        let of_a: Vec<u32> = all
+            .iter()
+            .filter(|c| c.producer == account("a"))
+            .map(|c| c.through)
+            .collect();
         assert_eq!(of_a.len(), MAX_OPEN_COMMITS);
         // the lowest went; b's is untouched
         assert_eq!(of_a[0], 103);

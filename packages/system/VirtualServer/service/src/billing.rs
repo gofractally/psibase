@@ -13,7 +13,12 @@ impl FeesOwed {
     pub fn open(receiver: AccountNumber) {
         let table = crate::db::write::<FeesOwedTable, _>();
         if table.get_index_pk().get(&receiver).is_none() {
-            table.put(&FeesOwed { receiver, amount: 0 }).unwrap();
+            table
+                .put(&FeesOwed {
+                    receiver,
+                    amount: 0,
+                })
+                .unwrap();
         }
     }
 
@@ -33,10 +38,10 @@ impl FeesOwed {
             return;
         }
         let table = crate::db::write::<FeesOwedTable, _>();
-        let mut row = table
-            .get_index_pk()
-            .get(&receiver)
-            .unwrap_or(FeesOwed { receiver, amount: 0 });
+        let mut row = table.get_index_pk().get(&receiver).unwrap_or(FeesOwed {
+            receiver,
+            amount: 0,
+        });
         row.amount = row
             .amount
             .checked_add(amount)
@@ -56,7 +61,12 @@ impl FeesOwed {
         let rows: Vec<FeesOwed> = (&index).into_iter().collect();
         for mut row in rows {
             if row.amount > 0 {
-                fuel::transfer(config.token, fuel::own(), fuel::fees(row.receiver), row.amount);
+                fuel::transfer(
+                    config.token,
+                    fuel::own(),
+                    fuel::fees(row.receiver),
+                    row.amount,
+                );
             }
             if row.receiver == config.fee_receiver {
                 if row.amount > 0 {
@@ -121,7 +131,11 @@ pub fn settle_storage(storage: &[StorageUsage], system: &StorageUsage) {
     let mut disk = Disk::open(pricing, false);
     let mut charge: u64 = 0;
     for part in storage {
-        charge = charge.saturating_add(disk.settle_root_action(user, part.objectiveAdded, part.objectiveRemoved));
+        charge = charge.saturating_add(disk.settle_root_action(
+            user,
+            part.objectiveAdded,
+            part.objectiveRemoved,
+        ));
     }
     // The system's, which nobody pays, after the payer's: the payer is
     // charged at the price the curve had when the transaction began to

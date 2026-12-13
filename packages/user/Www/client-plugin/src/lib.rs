@@ -28,7 +28,9 @@ pub use www_client_api as api;
 
 use api::{events, ApiHandler, AppCard, Network, NetworkApp, CANDIDATES};
 use psibase_client_plugin::card::{Card, METHOD};
-use psibase_client_plugin::{self as pcp, host, table, Connection, Notify, Page, Remote, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, host, table, Connection, Notify, Page, Remote, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
@@ -101,12 +103,24 @@ async fn follow_head() -> Result<()> {
 
 /// One app's card, from its own plugin.
 async fn card_of(app: &str) -> AppCard {
-    let plain = AppCard { app: app.to_string(), title: app.to_string(), ..AppCard::default() };
-    match Remote::to(app.to_string()).timeout(5_000).call_raw(METHOD, psio::to_pssz(&())).await {
+    let plain = AppCard {
+        app: app.to_string(),
+        title: app.to_string(),
+        ..AppCard::default()
+    };
+    match Remote::to(app.to_string())
+        .timeout(5_000)
+        .call_raw(METHOD, psio::to_pssz(&()))
+        .await
+    {
         Ok(bytes) => match psio::from_pssz::<Card>(&bytes) {
             Ok(card) => AppCard {
                 app: app.to_string(),
-                title: if card.title.is_empty() { app.to_string() } else { card.title },
+                title: if card.title.is_empty() {
+                    app.to_string()
+                } else {
+                    card.title
+                },
                 lines: card.lines.into_iter().take(3).collect(),
                 notice: card.notice,
                 described: true,
@@ -124,7 +138,10 @@ async fn refresh() -> Result<bool> {
     let mut changed = false;
     for (place, app) in apps.iter().enumerate() {
         let card = card_of(app).await;
-        let row = CardRow { place: place as u32, card };
+        let row = CardRow {
+            place: place as u32,
+            card,
+        };
         if table.get(&row.place).await?.as_ref() != Some(&row) {
             table.put(&row).await?;
             changed = true;
@@ -149,9 +166,14 @@ async fn refresh() -> Result<bool> {
 /// (said once more). After that a card is asked for only when something
 /// of the user's changed: over quiet blocks, not at all.)
 async fn refresh_one(app: &str) -> Result<()> {
-    let Some(place) = STATE.with(|s| s.borrow().apps.iter().position(|a| a == app)) else { return Ok(()) };
+    let Some(place) = STATE.with(|s| s.borrow().apps.iter().position(|a| a == app)) else {
+        return Ok(());
+    };
     pcp::log(&format!("www asks {app} for its card (it said it changed)"));
-    let row = CardRow { place: place as u32, card: card_of(app).await };
+    let row = CardRow {
+        place: place as u32,
+        card: card_of(app).await,
+    };
     let table = Table::<CardRow>::new();
     if table.get(&row.place).await?.as_ref() != Some(&row) {
         table.put(&row).await?;
@@ -176,7 +198,11 @@ fn start_cards() {
 /// The one query of the installed apps: for each candidate, whether its
 /// site has a front page.
 pub fn installed_query() -> String {
-    let fields: String = CANDIDATES.iter().enumerate().map(|(i, app)| format!(r#" a{i}: installed(account: "{app}")"#)).collect();
+    let fields: String = CANDIDATES
+        .iter()
+        .enumerate()
+        .map(|(i, app)| format!(r#" a{i}: installed(account: "{app}")"#))
+        .collect();
     format!("query {{{fields} }}")
 }
 
@@ -207,7 +233,12 @@ async fn read_installed() -> Result<()> {
     };
     let table = Table::<InstalledRow>::new();
     for (place, app) in apps.into_iter().enumerate() {
-        table.put(&InstalledRow { place: place as u32, app }).await?;
+        table
+            .put(&InstalledRow {
+                place: place as u32,
+                app,
+            })
+            .await?;
     }
     STATE.with(|s| s.borrow_mut().apps_read = true);
     Ok(())
@@ -233,13 +264,22 @@ impl ApiHandler for Www {
     async fn network(&self) -> Result<Network> {
         Ok(STATE.with(|s| {
             let s = s.borrow();
-            Network { user: host::user(), chain: host::chain(), block: s.block, live: s.live }
+            Network {
+                user: host::user(),
+                chain: host::chain(),
+                block: s.block,
+                live: s.live,
+            }
         }))
     }
 
     async fn watch(&self, apps: Vec<String>) -> Result<()> {
         own_view()?;
-        let apps: Vec<String> = apps.into_iter().filter(|app| *app != host::service()).take(MAX_APPS).collect();
+        let apps: Vec<String> = apps
+            .into_iter()
+            .filter(|app| *app != host::service())
+            .take(MAX_APPS)
+            .collect();
         STATE.with(|s| s.borrow_mut().apps = apps);
         start_cards();
         Ok(())
@@ -263,12 +303,18 @@ impl ApiHandler for Www {
             return Ok(Connection::default());
         }
         read_installed().await?;
-        Ok(Table::<InstalledRow>::new().range(page).await?.map(|row| row.app))
+        Ok(Table::<InstalledRow>::new()
+            .range(page)
+            .await?
+            .map(|row| row.app))
     }
 
     async fn cards(&self, page: Page) -> Result<Connection<AppCard>> {
         own_view()?;
-        Ok(Table::<CardRow>::new().range(page).await?.map(|row| row.card))
+        Ok(Table::<CardRow>::new()
+            .range(page)
+            .await?
+            .map(|row| row.card))
     }
 }
 

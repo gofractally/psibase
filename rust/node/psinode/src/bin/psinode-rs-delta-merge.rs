@@ -58,19 +58,36 @@ fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut number = |name: &str| -> u64 {
-            args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| fail(format!("{name}: a number is missing")))
+            args.next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| fail(format!("{name}: a number is missing")))
         };
         match arg.as_str() {
             "--fan-out" => params.fan_out = number("--fan-out") as u32,
             "--lowest-level" => params.lowest_level = number("--lowest-level") as u32,
             "--rate" => params.rate = number("--rate"),
-            "--out" => out = Some(PathBuf::from(args.next().unwrap_or_else(|| fail("--out: a directory is missing")))),
+            "--out" => {
+                out = Some(PathBuf::from(
+                    args.next()
+                        .unwrap_or_else(|| fail("--out: a directory is missing")),
+                ))
+            }
             "--report" => report = true,
             "--check" => {
-                let deltas = PathBuf::from(args.next().unwrap_or_else(|| fail("--check: a directory is missing")));
-                let (sets, unnamed) = psinode_native::state_delta_prune::check(&deltas).unwrap_or_else(|e| fail(e));
+                let deltas = PathBuf::from(
+                    args.next()
+                        .unwrap_or_else(|| fail("--check: a directory is missing")),
+                );
+                let (sets, unnamed) =
+                    psinode_native::state_delta_prune::check(&deltas).unwrap_or_else(|e| fail(e));
                 for set in sets {
-                    println!("set {} {} {} {}", set.checkpoint, psibase::files_format::hex(&set.id), set.deltas, set.bytes);
+                    println!(
+                        "set {} {} {} {}",
+                        set.checkpoint,
+                        psibase::files_format::hex(&set.id),
+                        set.deltas,
+                        set.bytes
+                    );
                 }
                 println!("unnamed {}", unnamed.len());
                 return;
@@ -82,32 +99,44 @@ fn main() {
     let Some(directory) = directory else {
         fail("usage: psinode-rs-delta-merge DIR [--fan-out F] [--lowest-level L] [--rate R] [--out DIR] [--report]")
     };
-    let out = out.unwrap_or_else(|| std::env::temp_dir().join(format!("psinode-rs-delta-merge-{}", std::process::id())));
+    let out = out.unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("psinode-rs-delta-merge-{}", std::process::id()))
+    });
     params.check().unwrap_or_else(|e| fail(e));
 
     // The block deltas, by the block their bytes say.
     let mut blocks: BTreeMap<u32, (PathBuf, u64)> = BTreeMap::new();
-    for file in std::fs::read_dir(&directory).unwrap_or_else(|e| fail(format!("{}: {e}", directory.display()))).flatten() {
+    for file in std::fs::read_dir(&directory)
+        .unwrap_or_else(|e| fail(format!("{}: {e}", directory.display())))
+        .flatten()
+    {
         let path = file.path();
         if path.extension().is_none_or(|e| e != "delta") {
             continue;
         }
         use std::io::Read;
         let mut head = [0u8; 13];
-        let mut opened = std::fs::File::open(&path).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+        let mut opened =
+            std::fs::File::open(&path).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
         if opened.read_exact(&mut head).is_err() {
             fail(format!("{}: not a state delta", path.display()));
         }
-        let (first, last) = range_of(&head).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+        let (first, last) =
+            range_of(&head).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
         if first != last {
             fail(format!("{}: not the delta of one block", path.display()));
         }
         let size = opened.metadata().map(|m| m.len()).unwrap_or(0);
         if blocks.insert(first, (path.clone(), size)).is_some() {
-            fail(format!("{}: a second delta of block {first}", path.display()));
+            fail(format!(
+                "{}: a second delta of block {first}",
+                path.display()
+            ));
         }
     }
-    let Some(last) = blocks.keys().next_back().copied() else { fail("no block delta") };
+    let Some(last) = blocks.keys().next_back().copied() else {
+        fail("no block delta")
+    };
     for number in 2..=last {
         if !blocks.contains_key(&number) {
             fail(format!("no delta of block {number}"));
@@ -138,7 +167,9 @@ fn main() {
     if report {
         let wall = started.elapsed();
         let times = merger.times;
-        let mb = |bytes: u64, time: std::time::Duration| bytes as f64 / 1e6 / time.as_secs_f64().max(1e-9);
+        let mb = |bytes: u64, time: std::time::Duration| {
+            bytes as f64 / 1e6 / time.as_secs_f64().max(1e-9)
+        };
         eprintln!(
             "{} merges, {} input bytes, {} output bytes, wall {:.3} s (reading the block deltas' files is in the wall time only)",
             times.merges,
@@ -158,7 +189,10 @@ fn main() {
         );
         eprintln!("level-L delta: first-last, sum of its block deltas, its size, ratio");
         for (first, last, sum, size) in &level_rows {
-            eprintln!("{first}-{last} {sum} {size} {:.3}", *size as f64 / (*sum).max(1) as f64);
+            eprintln!(
+                "{first}-{last} {sum} {size} {:.3}",
+                *size as f64 / (*sum).max(1) as f64
+            );
         }
     }
 }

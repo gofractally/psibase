@@ -328,9 +328,20 @@ namespace SystemService
 
          /// Create a new account using this auth service, with the specified keys.
          ///
-         /// The sender becomes the account's recovery partner. A caller that has a single
-         /// key passes it as both (`KeySpec::of`).
-         void newAccount(psibase::AccountNumber name, KeySpec owner, KeySpec active);
+         /// `partner` is the account's recovery partner, or nothing for an account that
+         /// has none. It is what the caller says and nothing else: the sender is not made
+         /// the partner by sending this. It must be an account that exists and is not the
+         /// new account itself. Whoever creates an account for somebody decides this for
+         /// them (`invite` names the invite's maker); the account can change it later with
+         /// its owner key (`requestPartnerChange`).
+         ///
+         /// A caller that has a single key passes it as both (`KeySpec::of`).
+         ///
+         /// (Members that are added to this action come after `partner`, optional.)
+         void newAccount(psibase::AccountNumber                name,
+                         KeySpec                               owner,
+                         KeySpec                               active,
+                         std::optional<psibase::AccountNumber> partner);
 
          /// Store the sender's keys, for an account that does not use this auth service.
          ///
@@ -443,7 +454,7 @@ namespace SystemService
       PSIO_REFLECT(AuthSig,  //
                    method(checkAuthSys, flags, sender, action, claims),
                    method(canAuthUserSys, user),
-                   method(newAccount, name, owner, active),
+                   method(newAccount, name, owner, active, partner),
                    method(setKeys, owner, active),
                    method(setActive, active),
                    method(requestOwnerChange, owner, active),

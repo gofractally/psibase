@@ -26,10 +26,16 @@ pub struct Remote {
 
 impl Remote {
     pub const fn new(to: &'static str) -> Remote {
-        Remote { to: Cow::Borrowed(to), timeout_ms: rt::DEFAULT_TIMEOUT_MS }
+        Remote {
+            to: Cow::Borrowed(to),
+            timeout_ms: rt::DEFAULT_TIMEOUT_MS,
+        }
     }
     pub fn to(to: impl Into<String>) -> Remote {
-        Remote { to: Cow::Owned(to.into()), timeout_ms: rt::DEFAULT_TIMEOUT_MS }
+        Remote {
+            to: Cow::Owned(to.into()),
+            timeout_ms: rt::DEFAULT_TIMEOUT_MS,
+        }
     }
     /// 0: wait as long as it takes (a question to a person).
     pub fn timeout(mut self, ms: u64) -> Remote {
@@ -38,7 +44,11 @@ impl Remote {
     }
     /// A call whose method is known only by name (a generic tool).
     pub fn call_raw(&self, method: &str, body: Vec<u8>) -> Call<Vec<u8>> {
-        Call { request: rt::send_request(&self.to, method, body, self.timeout_ms), decode: raw, done: false }
+        Call {
+            request: rt::send_request(&self.to, method, body, self.timeout_ms),
+            decode: raw,
+            done: false,
+        }
     }
 }
 
@@ -50,7 +60,11 @@ impl Caller for Remote {
     type Output<R> = Call<R>;
     fn call<M: Method>(&self, args: M) -> Call<M::Result> {
         let request = rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms);
-        Call { request, decode: M::result_from_pssz, done: false }
+        Call {
+            request,
+            decode: M::result_from_pssz,
+            done: false,
+        }
     }
 }
 
@@ -110,7 +124,10 @@ pub struct Streaming {
 
 impl Streaming {
     pub const fn new(to: &'static str) -> Streaming {
-        Streaming { to: Cow::Borrowed(to), timeout_ms: rt::DEFAULT_TIMEOUT_MS }
+        Streaming {
+            to: Cow::Borrowed(to),
+            timeout_ms: rt::DEFAULT_TIMEOUT_MS,
+        }
     }
 }
 
@@ -118,7 +135,11 @@ impl Caller for Streaming {
     type Output<R> = Stream<R>;
     fn call<M: Method>(&self, args: M) -> Stream<M::Result> {
         let request = rt::send_request(&self.to, M::NAME, psio::to_pssz(&args), self.timeout_ms);
-        Stream { request, decode: M::result_from_pssz, ended: false }
+        Stream {
+            request,
+            decode: M::result_from_pssz,
+            ended: false,
+        }
     }
 }
 
@@ -169,7 +190,9 @@ impl<R> Future for Next<'_, R> {
                     };
                 }
                 rt::clear_deadline(stream.request);
-                Poll::Ready(Some(result.and_then(|body| (stream.decode)(&body).map_err(Error::from))))
+                Poll::Ready(Some(
+                    result.and_then(|body| (stream.decode)(&body).map_err(Error::from)),
+                ))
             }
         }
     }
@@ -191,7 +214,9 @@ pub struct Notify {
 
 impl Notify {
     pub const fn new(to: &'static str) -> Notify {
-        Notify { to: Cow::Borrowed(to) }
+        Notify {
+            to: Cow::Borrowed(to),
+        }
     }
     /// To the module's own app's views: how a plugin emits an event.
     pub const fn views() -> Notify {
@@ -228,7 +253,10 @@ impl Signal {
         }
     }
     pub fn wait(&self) -> Waiting {
-        Waiting { signal: self.clone(), since: self.0.generation.get() }
+        Waiting {
+            signal: self.clone(),
+            since: self.0.generation.get(),
+        }
     }
 }
 

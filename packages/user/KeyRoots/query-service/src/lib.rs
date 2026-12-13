@@ -163,7 +163,11 @@ mod service {
             } else {
                 STATE_NO_ACCOUNT
             };
-            Entry { account, state: state.to_string(), roots }
+            Entry {
+                account,
+                state: state.to_string(),
+                roots,
+            }
         }
     }
 
@@ -182,13 +186,18 @@ mod service {
                 return Err("at most 64 accounts".to_string());
             }
             let table = RootsTable::with_service(KEY_ROOTS);
-            Ok(accounts.iter().map(|account| self.entry(&table, *account)).collect())
+            Ok(accounts
+                .iter()
+                .map(|account| self.entry(&table, *account))
+                .collect())
         }
 
         /// An account's first-contact key.
         fn account(&self, account: AccountNumber) -> Answer<AccountKeys> {
             self.signed_in()?;
-            let row = AccountTable::with_service(KEY_ROOTS).get_index_pk().get(&account);
+            let row = AccountTable::with_service(KEY_ROOTS)
+                .get_index_pk()
+                .get(&account);
             Ok(match row {
                 Some(row) => AccountKeys {
                     account,
@@ -196,7 +205,10 @@ mod service {
                     version: row.version,
                     suite: row.suite as u32,
                     first_contact: psio::hex::to_hex_lower(&row.first_contact),
-                    statement: row.statement.as_deref().map_or(String::new(), psio::hex::to_hex_lower),
+                    statement: row
+                        .statement
+                        .as_deref()
+                        .map_or(String::new(), psio::hex::to_hex_lower),
                 },
                 None => AccountKeys {
                     account,
@@ -211,7 +223,11 @@ mod service {
 
         /// What to seal to, in `app`, for each of up to 64 accounts, in
         /// the order asked.
-        fn keysOf(&self, accounts: Vec<AccountNumber>, app: AccountNumber) -> Answer<Vec<KeyEntry>> {
+        fn keysOf(
+            &self,
+            accounts: Vec<AccountNumber>,
+            app: AccountNumber,
+        ) -> Answer<Vec<KeyEntry>> {
             self.signed_in()?;
             if accounts.len() > MAX_ACCOUNTS {
                 return Err("at most 64 accounts".to_string());
@@ -233,8 +249,9 @@ mod service {
                         state: state.to_string(),
                         kind: key.as_ref().map_or(0, |row| row.kind as u32),
                         key: key.map_or(String::new(), |row| psio::hex::to_hex_lower(&row.key)),
-                        first_contact: first
-                            .map_or(String::new(), |row| psio::hex::to_hex_lower(&row.first_contact)),
+                        first_contact: first.map_or(String::new(), |row| {
+                            psio::hex::to_hex_lower(&row.first_contact)
+                        }),
                     }
                 })
                 .collect())
@@ -245,7 +262,9 @@ mod service {
         /// offers to remove. Nobody is told another account's list (one
         /// account's key for one app is asked with `keysOf`). At most 256.
         fn myAppKeys(&self) -> Answer<Vec<OwnKey>> {
-            let Some(user) = self.user else { return Err(SIGN_IN.to_string()) };
+            let Some(user) = self.user else {
+                return Err(SIGN_IN.to_string());
+            };
             let table = AppKeyTable::with_service(KEY_ROOTS);
             Ok(table
                 .get_index_pk()
@@ -263,34 +282,56 @@ mod service {
         /// one that was replaced. None: it never had that version.
         fn rootAt(&self, account: AccountNumber, version: u32) -> Answer<Option<Roots>> {
             self.signed_in()?;
-            if let Some(now) = self.entry(&RootsTable::with_service(KEY_ROOTS), account).roots {
+            if let Some(now) = self
+                .entry(&RootsTable::with_service(KEY_ROOTS), account)
+                .roots
+            {
                 if now.version == version {
                     return Ok(Some(now));
                 }
             }
-            Ok(HistoryTable::with_service(KEY_ROOTS).get_index_pk().get(&(account, version)).map(|row| Roots {
-                account: row.account,
-                version: row.version,
-                suite: row.suite as u32,
-                enc_root: psio::hex::to_hex_lower(&row.enc_root),
-                sig_root: psio::hex::to_hex_lower(&row.sig_root),
-                set_at: row.set_at,
-                replaced_at: row.replaced_at,
-            }))
+            Ok(HistoryTable::with_service(KEY_ROOTS)
+                .get_index_pk()
+                .get(&(account, version))
+                .map(|row| Roots {
+                    account: row.account,
+                    version: row.version,
+                    suite: row.suite as u32,
+                    enc_root: psio::hex::to_hex_lower(&row.enc_root),
+                    sig_root: psio::hex::to_hex_lower(&row.sig_root),
+                    set_at: row.set_at,
+                    replaced_at: row.replaced_at,
+                }))
         }
     }
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
 
         // A session of another host, or a request another app's page made
         // through the node, is nobody's.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
-        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("key-roots.{root}"))).then_some(user).flatten();
+        let via_another_app = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
+        let user = (!via_another_app
+            && request
+                .host
+                .eq_ignore_ascii_case(&format!("key-roots.{root}")))
+        .then_some(user)
+        .flatten();
 
         let root = Query { user };
         serve_pql(&request, &root).or_else(|| psibase::serve_site(&request, "site"))

@@ -9,8 +9,8 @@
 #[allow(non_snake_case)]
 mod service {
     use psibase::pql::EventConnection;
-    use psio::graphql::Connection;
     use psibase::*;
+    use psio::graphql::Connection;
     use serde::Deserialize;
     use serde_aux::prelude::*;
     use symbol::tables::{Assigned, Held, HeldTable, Symbol, SymbolLength};
@@ -37,7 +37,10 @@ mod service {
     fn page_size(first: Option<i32>, last: Option<i32>) -> (Option<i32>, Option<i32>) {
         match (first, last) {
             (None, None) => (Some(MAX_LIST), None),
-            (first, last) => (first.map(|n| n.min(MAX_LIST)), last.map(|n| n.min(MAX_LIST))),
+            (first, last) => (
+                first.map(|n| n.min(MAX_LIST)),
+                last.map(|n| n.min(MAX_LIST)),
+            ),
         }
     }
 
@@ -175,7 +178,9 @@ mod service {
             let table = HeldTable::with_service(symbol::SERVICE);
             let rows = table.get_index_pk();
             Ok(rows.get(&(user, false, symbol)).or_else(|| {
-                (self.user == Some(user)).then(|| rows.get(&(user, true, symbol))).flatten()
+                (self.user == Some(user))
+                    .then(|| rows.get(&(user, true, symbol)))
+                    .flatten()
             }))
         }
 
@@ -188,9 +193,14 @@ mod service {
                     .getOffer(token, symbol::SERVICE, symbol::PAYMENT)
                     .is_some();
             let well_formed = !symbol.is_empty() && symbol.chars().all(|c| c.is_ascii_lowercase());
-            let length = well_formed.then(|| SymbolLength::get(symbol.len() as u8)).flatten();
+            let length = well_formed
+                .then(|| SymbolLength::get(symbol.len() as u8))
+                .flatten();
             let taken = well_formed
-                && symbol.parse::<AccountNumber>().ok().is_some_and(|name| Symbol::get(name).is_some());
+                && symbol
+                    .parse::<AccountNumber>()
+                    .ok()
+                    .is_some_and(|name| Symbol::get(name).is_some());
             Quote {
                 taken,
                 on_sale: length.is_some(),
@@ -211,7 +221,8 @@ mod service {
                 id: row.id,
                 precision: row.precision,
                 issuer: row.issuer,
-                symbol: Assigned::of_token(id).map_or(String::new(), |held| held.symbolId.to_string()),
+                symbol: Assigned::of_token(id)
+                    .map_or(String::new(), |held| held.symbolId.to_string()),
             })
         }
 
@@ -220,7 +231,11 @@ mod service {
         fn assigned(&self, token_id: u32) -> Option<HeldSymbol> {
             let row = Assigned::of_token(token_id)?;
             let symbol = Symbol::get(row.symbolId)?;
-            Some(HeldSymbol { symbol: symbol.symbolId, nft: symbol.ownerNft, offered: false })
+            Some(HeldSymbol {
+                symbol: symbol.symbolId,
+                nft: symbol.ownerNft,
+                offered: false,
+            })
         }
 
         /// Returns a paginated subset of all historical events (that haven't yet been pruned
@@ -306,7 +321,10 @@ pub const VIA_HEADER: &str = "X-Psibase-Via";
 
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
-    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
 }
 
 #[cfg(test)]
@@ -328,7 +346,13 @@ mod tests {
     #[test]
     fn a_request_through_another_apps_host_is_known_by_its_header() {
         assert!(!came_through_another_app(&request(vec![])));
-        assert!(came_through_another_app(&request(vec![HttpHeader::new("X-Psibase-Via", "storeapp")])));
-        assert!(came_through_another_app(&request(vec![HttpHeader::new("x-psibase-via", "storeapp")])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new(
+            "X-Psibase-Via",
+            "storeapp"
+        )])));
+        assert!(came_through_another_app(&request(vec![HttpHeader::new(
+            "x-psibase-via",
+            "storeapp"
+        )])));
     }
 }

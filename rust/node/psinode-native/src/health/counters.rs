@@ -162,9 +162,14 @@ impl NodeCounters {
     #[inline]
     pub fn block_applied(&self, number: u32, micros: u64, bytes: u64, transactions: u64) {
         let s = &self.slot;
-        s.blocks_applied.store(s.blocks_applied.load(Relaxed).wrapping_add(1), Relaxed);
-        s.transactions_applied
-            .store(s.transactions_applied.load(Relaxed).wrapping_add(transactions), Relaxed);
+        s.blocks_applied
+            .store(s.blocks_applied.load(Relaxed).wrapping_add(1), Relaxed);
+        s.transactions_applied.store(
+            s.transactions_applied
+                .load(Relaxed)
+                .wrapping_add(transactions),
+            Relaxed,
+        );
         let micros = micros.min(u32::MAX as u64) as u32;
         let bytes = bytes.min(u32::MAX as u64) as u32;
         // The slowest block of the activity window, kept as the worst
@@ -200,14 +205,21 @@ impl NodeCounters {
     #[inline]
     pub fn transaction_failed(&self) {
         let s = &self.slot;
-        s.transactions_failed.store(s.transactions_failed.load(Relaxed).wrapping_add(1), Relaxed);
+        s.transactions_failed
+            .store(s.transactions_failed.load(Relaxed).wrapping_add(1), Relaxed);
     }
 
     /// The head, as the node thread sees it after a turn of its loop.
     /// `head_block_time`: unix seconds. `has_chain`: the chain has a head
     /// block.
     #[inline]
-    pub fn set_head(&self, has_chain: bool, head_block: u32, head_block_time: u32, irreversible_block: u32) {
+    pub fn set_head(
+        &self,
+        has_chain: bool,
+        head_block: u32,
+        head_block_time: u32,
+        irreversible_block: u32,
+    ) {
         set(&self.slot.has_chain, has_chain as u32);
         set(&self.slot.head_block, head_block);
         set(&self.slot.head_block_time, head_block_time);
@@ -221,7 +233,10 @@ impl NodeCounters {
     /// WebSockets of the node's socket set (peer connections included).
     #[inline]
     pub fn set_websockets(&self, websockets: usize) {
-        set(&self.slot.websockets, websockets.min(u32::MAX as usize) as u32);
+        set(
+            &self.slot.websockets,
+            websockets.min(u32::MAX as usize) as u32,
+        );
     }
 
     /// The sampler's read: ends the window and takes its worst and largest
@@ -240,9 +255,21 @@ impl NodeCounters {
             irreversible_block: s.irreversible_block.load(Relaxed),
             blocks_applied: s.blocks_applied.load(Relaxed),
             transactions_applied: s.transactions_applied.load(Relaxed),
-            worst_block_us: if in_window { s.worst_us.load(Relaxed) } else { 0 },
-            worst_block_number: if in_window { s.worst_number.load(Relaxed) } else { 0 },
-            largest_block_bytes: if in_window { s.largest_bytes.load(Relaxed) } else { 0 },
+            worst_block_us: if in_window {
+                s.worst_us.load(Relaxed)
+            } else {
+                0
+            },
+            worst_block_number: if in_window {
+                s.worst_number.load(Relaxed)
+            } else {
+                0
+            },
+            largest_block_bytes: if in_window {
+                s.largest_bytes.load(Relaxed)
+            } else {
+                0
+            },
             peers: s.peers.load(Relaxed),
             websockets: s.websockets.load(Relaxed),
         }
@@ -261,15 +288,26 @@ impl NodeCounters {
             blocks: s.blocks_applied.load(Relaxed),
             transactions: s.transactions_applied.load(Relaxed),
             transactions_failed: s.transactions_failed.load(Relaxed),
-            slowest_block_us: if in_window { s.slowest_us.load(Relaxed) } else { 0 },
-            slowest_block_number: if in_window { s.slowest_number.load(Relaxed) } else { 0 },
+            slowest_block_us: if in_window {
+                s.slowest_us.load(Relaxed)
+            } else {
+                0
+            },
+            slowest_block_number: if in_window {
+                s.slowest_number.load(Relaxed)
+            } else {
+                0
+            },
         }
     }
 
     /// Where the node thread's block and the sampler's line lie (for the
     /// test that they share no cache line).
     pub fn addresses(&self) -> (usize, usize) {
-        (&self.slot as *const NodeSlot as usize, &self.sampler as *const SamplerSlot as usize)
+        (
+            &self.slot as *const NodeSlot as usize,
+            &self.sampler as *const SamplerSlot as usize,
+        )
     }
     /// Where the activity line's window lies (for the same test).
     pub fn activity_address(&self) -> usize {
@@ -374,9 +412,21 @@ mod tests {
         c.failed(CallbackKind::Other);
         c.failed(CallbackKind::Other);
         c.failed(CallbackKind::Other);
-        assert_eq!(c.totals(), CallbackFailureTotals { on_transaction: 2, on_block: 1, other: 3 });
         assert_eq!(
-            [CallbackKind::OnTransaction, CallbackKind::OnBlock, CallbackKind::Other].map(CallbackKind::name),
+            c.totals(),
+            CallbackFailureTotals {
+                on_transaction: 2,
+                on_block: 1,
+                other: 3
+            }
+        );
+        assert_eq!(
+            [
+                CallbackKind::OnTransaction,
+                CallbackKind::OnBlock,
+                CallbackKind::Other
+            ]
+            .map(CallbackKind::name),
             ["onTransaction", "onBlock", "callback"]
         );
     }
@@ -388,7 +438,11 @@ mod tests {
         assert!(slot.abs_diff(sampler) >= 128);
         assert_eq!(slot % 128, 0);
         assert_eq!(sampler % 128, 0);
-        assert_eq!(std::mem::size_of::<NodeSlot>(), 128, "the node thread's figures fit one block");
+        assert_eq!(
+            std::mem::size_of::<NodeSlot>(),
+            128,
+            "the node thread's figures fit one block"
+        );
         let activity = counters.activity_address();
         assert_eq!(activity % 128, 0);
         assert!(activity.abs_diff(slot) >= 128);
@@ -410,18 +464,33 @@ mod tests {
         c.sample();
         assert_eq!(
             c.activity(),
-            NodeActivity { blocks: 3, transactions: 6, transactions_failed: 2, slowest_block_us: 700, slowest_block_number: 7 }
+            NodeActivity {
+                blocks: 3,
+                transactions: 6,
+                transactions_failed: 2,
+                slowest_block_us: 700,
+                slowest_block_number: 7
+            }
         );
         // an interval without a block
         assert_eq!(
             c.activity(),
-            NodeActivity { blocks: 3, transactions: 6, transactions_failed: 2, slowest_block_us: 0, slowest_block_number: 0 }
+            NodeActivity {
+                blocks: 3,
+                transactions: 6,
+                transactions_failed: 2,
+                slowest_block_us: 0,
+                slowest_block_number: 0
+            }
         );
         // the next interval has its own slowest block; and the sampler's
         // worst block of the second is not disturbed by this read
         c.block_applied(9, 50, 100, 1);
         let a = c.activity();
-        assert_eq!((a.blocks, a.slowest_block_us, a.slowest_block_number), (4, 50, 9));
+        assert_eq!(
+            (a.blocks, a.slowest_block_us, a.slowest_block_number),
+            (4, 50, 9)
+        );
         assert_eq!(c.sample().worst_block_us, 50);
     }
 
@@ -432,7 +501,14 @@ mod tests {
         c.block_applied(5, 900, 100, 2);
         let t = c.sample();
         assert_eq!((t.blocks_applied, t.transactions_applied), (1, 2));
-        assert_eq!((t.worst_block_us, t.worst_block_number, t.largest_block_bytes), (0, 0, 0));
+        assert_eq!(
+            (
+                t.worst_block_us,
+                t.worst_block_number,
+                t.largest_block_bytes
+            ),
+            (0, 0, 0)
+        );
         // a window with three blocks
         c.block_applied(6, 300, 4000, 1);
         c.block_applied(7, 700, 200, 0);
@@ -459,11 +535,26 @@ mod tests {
         );
         // a window without a block
         let t = c.sample();
-        assert_eq!((t.blocks_applied, t.worst_block_us, t.worst_block_number, t.largest_block_bytes), (4, 0, 0, 0));
+        assert_eq!(
+            (
+                t.blocks_applied,
+                t.worst_block_us,
+                t.worst_block_number,
+                t.largest_block_bytes
+            ),
+            (4, 0, 0, 0)
+        );
         // sizes and times past 32 bits saturate
         c.block_applied(9, u64::MAX, u64::MAX, 0);
         let t = c.sample();
-        assert_eq!((t.worst_block_us, t.worst_block_number, t.largest_block_bytes), (u32::MAX, 9, u32::MAX));
+        assert_eq!(
+            (
+                t.worst_block_us,
+                t.worst_block_number,
+                t.largest_block_bytes
+            ),
+            (u32::MAX, 9, u32::MAX)
+        );
     }
 
     #[test]
@@ -486,6 +577,9 @@ mod tests {
         }
         writer.join().unwrap();
         let t = c.sample();
-        assert_eq!((t.blocks_applied, t.transactions_applied), (200_000, 600_000));
+        assert_eq!(
+            (t.blocks_applied, t.transactions_applied),
+            (200_000, 600_000)
+        );
     }
 }

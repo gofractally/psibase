@@ -182,7 +182,15 @@ impl Hello {
             return crate::keep::Kept::Nothing;
         }
         crate::keep::Kept::Lent(crate::keep::Lent {
-            stored: self.stored.iter().flat_map(|loan| loan.passphrases.iter().map(|secret| (loan.name.clone(), secret.clone()))).collect(),
+            stored: self
+                .stored
+                .iter()
+                .flat_map(|loan| {
+                    loan.passphrases
+                        .iter()
+                        .map(|secret| (loan.name.clone(), secret.clone()))
+                })
+                .collect(),
             fresh: self.fresh.clone(),
             in_file: self.fresh_in_file.unwrap_or(false),
         })
@@ -191,7 +199,15 @@ impl Hello {
     /// The hello with what a terminal lends ([`crate::keep::lend`]): what
     /// it keeps for the session's key `key`, and the new passphrase.
     pub fn lending(mut self, key: Option<&str>, lent: crate::keep::Lent) -> Hello {
-        self.stored = key.map(|key| Loan { name: key.to_string(), passphrases: lent.stored.into_iter().filter(|(name, _)| name == key).map(|(_, secret)| secret).collect() });
+        self.stored = key.map(|key| Loan {
+            name: key.to_string(),
+            passphrases: lent
+                .stored
+                .into_iter()
+                .filter(|(name, _)| name == key)
+                .map(|(_, secret)| secret)
+                .collect(),
+        });
         self.fresh = lent.fresh;
         self.fresh_in_file = Some(lent.in_file);
         self
@@ -262,7 +278,15 @@ fn frame_of(grid: &Grid, input: u64) -> FrameOut {
         cells.extend_from_slice(&cell.style.to_le_bytes());
     }
     let (cursor_x, cursor_y) = grid.cursor.unwrap_or_default();
-    FrameOut { cols: grid.cols, rows: grid.rows, cells, cursor: grid.cursor.is_some(), cursor_x, cursor_y, input }
+    FrameOut {
+        cols: grid.cols,
+        rows: grid.rows,
+        cells,
+        cursor: grid.cursor.is_some(),
+        cursor_x,
+        cursor_y,
+        input,
+    }
 }
 
 fn grid_of(frame: &FrameOut) -> Option<Grid> {
@@ -273,20 +297,36 @@ fn grid_of(frame: &FrameOut) -> Option<Grid> {
     let cells = frame
         .cells
         .chunks_exact(14)
-        .map(|c| Cell { ch: char::from_u32(word(&c[0..4])).unwrap_or(' '), fg: word(&c[4..8]), bg: word(&c[8..12]), style: u16::from_le_bytes([c[12], c[13]]) })
+        .map(|c| Cell {
+            ch: char::from_u32(word(&c[0..4])).unwrap_or(' '),
+            fg: word(&c[4..8]),
+            bg: word(&c[8..12]),
+            style: u16::from_le_bytes([c[12], c[13]]),
+        })
         .collect();
-    Some(Grid { cols: frame.cols, rows: frame.rows, cells, cursor: frame.cursor.then_some((frame.cursor_x, frame.cursor_y)) })
+    Some(Grid {
+        cols: frame.cols,
+        rows: frame.rows,
+        cells,
+        cursor: frame.cursor.then_some((frame.cursor_x, frame.cursor_y)),
+    })
 }
 
 fn packed<T: psio::pssz::PsszPack<psio::Pssz>>(kind: &str, body: &T) -> Vec<u8> {
-    let record = psio::to_pssz(&Record { kind: kind.to_string(), body: psio::to_pssz(body) });
+    let record = psio::to_pssz(&Record {
+        kind: kind.to_string(),
+        body: psio::to_pssz(body),
+    });
     let mut bytes = (record.len() as u32).to_le_bytes().to_vec();
     bytes.extend_from_slice(&record);
     bytes
 }
 
 fn bare(kind: &str) -> Vec<u8> {
-    let record = psio::to_pssz(&Record { kind: kind.to_string(), body: Vec::new() });
+    let record = psio::to_pssz(&Record {
+        kind: kind.to_string(),
+        body: Vec::new(),
+    });
     let mut bytes = (record.len() as u32).to_le_bytes().to_vec();
     bytes.extend_from_slice(&record);
     bytes
@@ -325,7 +365,12 @@ pub fn detached(command: &mut std::process::Command, dir: &Path) -> Result<()> {
     let log = log_path(dir);
     std::fs::create_dir_all(socket_dir(&log))?;
     std::fs::set_permissions(socket_dir(&log), std::fs::Permissions::from_mode(0o700))?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&log).with_context(|| format!("opening {}", log.display()))?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log)
+        .with_context(|| format!("opening {}", log.display()))?;
     command.stdin(std::process::Stdio::null()).stderr(log);
     own_session(command);
     Ok(())
@@ -371,7 +416,12 @@ pub fn peer_allowed(peer_uid: Option<u32>, my_uid: u32) -> bool {
 /// somebody's way to another place, and is not private whatever it leads to.
 pub fn channel_is_private(dir: &Path, socket: &Path, uid: u32) -> bool {
     let own = |path: &Path, others: u32, directory: bool| {
-        std::fs::symlink_metadata(path).map_or(false, |m| !m.file_type().is_symlink() && m.is_dir() == directory && m.uid() == uid && m.permissions().mode() & others == 0)
+        std::fs::symlink_metadata(path).map_or(false, |m| {
+            !m.file_type().is_symlink()
+                && m.is_dir() == directory
+                && m.uid() == uid
+                && m.permissions().mode() & others == 0
+        })
     };
     own(dir, 0o077, true) && own(socket, 0o177, false)
 }
@@ -380,16 +430,28 @@ pub fn channel_is_private(dir: &Path, socket: &Path, uid: u32) -> bool {
 /// at itself (not through a link) BEFORE the socket is bound: a directory,
 /// this user's, nobody else's to enter. Otherwise the process does not serve.
 fn socket_dir_is_ours(dir: &Path, uid: u32) -> bool {
-    std::fs::symlink_metadata(dir).map_or(false, |m| m.is_dir() && !m.file_type().is_symlink() && m.uid() == uid && m.permissions().mode() & 0o077 == 0)
+    std::fs::symlink_metadata(dir).map_or(false, |m| {
+        m.is_dir()
+            && !m.file_type().is_symlink()
+            && m.uid() == uid
+            && m.permissions().mode() & 0o077 == 0
+    })
 }
 
 /// The first setting two lists differ in, by name.
 pub fn differing(mine: &[Setting], theirs: &[Setting]) -> Option<String> {
-    let value = |list: &[Setting], name: &str| list.iter().find(|s| s.name == name).map(|s| s.value.clone());
+    let value = |list: &[Setting], name: &str| {
+        list.iter()
+            .find(|s| s.name == name)
+            .map(|s| s.value.clone())
+    };
     let mut names: Vec<&String> = mine.iter().chain(theirs).map(|s| &s.name).collect();
     names.sort();
     names.dedup();
-    names.into_iter().find(|name| value(mine, name) != value(theirs, name)).cloned()
+    names
+        .into_iter()
+        .find(|name| value(mine, name) != value(theirs, name))
+        .cloned()
 }
 
 /// The socket of the broker process whose user's directory is `dir`
@@ -400,9 +462,17 @@ pub fn differing(mine: &[Setting], theirs: &[Setting]) -> Option<String> {
 /// `<home>/broker` is the user's alone (0700) and holds nothing else.
 pub fn socket_path(dir: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
-    let name = |path: Option<&Path>| path.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = |path: Option<&Path>| {
+        path.and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
     let (user, chain) = (name(Some(dir)), name(dir.parent()));
-    let digest: String = Sha256::digest(format!("{chain}/{user}").as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let digest: String = Sha256::digest(format!("{chain}/{user}").as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let home = dir.parent().and_then(|chain| chain.parent()).unwrap_or(dir);
     home.join("broker").join(format!("{digest}.sock"))
 }
@@ -437,7 +507,12 @@ struct Seat {
     answered: Option<u64>,
 }
 
-fn serve_connection(connection: u64, mut read: OwnedReadHalf, mut write: OwnedWriteHalf, inbox: mpsc::UnboundedSender<(u64, In)>) -> mpsc::UnboundedSender<Vec<u8>> {
+fn serve_connection(
+    connection: u64,
+    mut read: OwnedReadHalf,
+    mut write: OwnedWriteHalf,
+    inbox: mpsc::UnboundedSender<(u64, In)>,
+) -> mpsc::UnboundedSender<Vec<u8>> {
     let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
     tokio::spawn(async move {
         while let Some(bytes) = outbox.recv().await {
@@ -468,7 +543,12 @@ fn serve_connection(connection: u64, mut read: OwnedReadHalf, mut write: OwnedWr
 /// `clpsi broker serve`: the broker process of `driver`'s user. `dir` is
 /// the user's directory on this home; `settings` what this process was
 /// started with; `network` the node's root host, for the frame.
-pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network: String) -> Result<()> {
+pub async fn serve(
+    driver: Driver,
+    dir: PathBuf,
+    settings: Vec<Setting>,
+    network: String,
+) -> Result<()> {
     if driver.user.is_empty() {
         bail!("a broker process is a user's: nobody is signed in on this home");
     }
@@ -478,7 +558,11 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     // The user's lock: one broker process, whoever else was started too.
-    let mut lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(lock_path(&dir))?;
+    let mut lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(&dir))?;
     if lock.try_lock().is_err() {
         return Ok(());
     }
@@ -494,19 +578,34 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
     if std::fs::symlink_metadata(socket_dir(&path)).is_err() {
         std::fs::create_dir_all(socket_dir(&path))?;
     }
-    if std::fs::symlink_metadata(socket_dir(&path)).map_or(true, |m| m.file_type().is_symlink() || !m.is_dir() || m.uid() != my_uid()) {
+    if std::fs::symlink_metadata(socket_dir(&path)).map_or(true, |m| {
+        m.file_type().is_symlink() || !m.is_dir() || m.uid() != my_uid()
+    }) {
         bail!("{} is not a directory of this user's own (a link, or somebody else's): no broker process listens there", socket_dir(&path).display());
     }
     std::fs::set_permissions(socket_dir(&path), std::fs::Permissions::from_mode(0o700))?;
     if !socket_dir_is_ours(socket_dir(&path), my_uid()) {
-        bail!("{} could not be made this user's alone", socket_dir(&path).display());
+        bail!(
+            "{} could not be made this user's alone",
+            socket_dir(&path).display()
+        );
     }
     let _ = std::fs::remove_file(&path);
-    let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    let listener = tokio::net::UnixListener::bind(&path)
+        .with_context(|| format!("binding {}", path.display()))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    let grace = Duration::from_millis(std::env::var("CLPSI_BROKER_GRACE_MS").ok().and_then(|ms| ms.parse().ok()).unwrap_or(3_000));
+    let grace = Duration::from_millis(
+        std::env::var("CLPSI_BROKER_GRACE_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or(3_000),
+    );
     let me = my_uid();
-    crate::dev_log(&format!("the broker process of {} runs (pid {})", driver.user, std::process::id()));
+    crate::dev_log(&format!(
+        "the broker process of {} runs (pid {})",
+        driver.user,
+        std::process::id()
+    ));
     // For whoever started this and listens: the socket is bound. (One
     // line; nothing else is ever written there.)
     {
@@ -571,16 +670,29 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     continue;
                 }
                 let (mut read, mut write) = stream.into_split();
-                let first = tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await;
+                let first =
+                    tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await;
                 let Ok(Ok(first)) = first else { continue };
-                let refuse = |outcome: &str, why: String| packed(kind::ENDED, &Ended { outcome: outcome.to_string(), why, ..Ended::default() });
+                let refuse = |outcome: &str, why: String| {
+                    packed(
+                        kind::ENDED,
+                        &Ended {
+                            outcome: outcome.to_string(),
+                            why,
+                            ..Ended::default()
+                        },
+                    )
+                };
                 if first.kind == kind::STATUS {
                     let _ = write.write_all(&bare(kind::STATUS)).await;
                     continue;
                 }
                 if first.kind == kind::STOP {
                     for seat in seats.values() {
-                        let _ = seat.out.send(refuse(ended::FAILED, "the broker process was stopped (`clpsi broker stop`)".to_string()));
+                        let _ = seat.out.send(refuse(
+                            ended::FAILED,
+                            "the broker process was stopped (`clpsi broker stop`)".to_string(),
+                        ));
                     }
                     if !seats.is_empty() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -591,7 +703,12 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                 let hello = match (first.kind.as_str(), psio::from_pssz::<Hello>(&first.body)) {
                     (kind::HELLO, Ok(hello)) => hello,
                     _ => {
-                        let _ = write.write_all(&refuse(ended::REFUSED, "the first record of a terminal is its hello".to_string())).await;
+                        let _ = write
+                            .write_all(&refuse(
+                                ended::REFUSED,
+                                "the first record of a terminal is its hello".to_string(),
+                            ))
+                            .await;
                         continue;
                     }
                 };
@@ -608,7 +725,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     }
                     // Nobody is attached: this process ends, and the
                     // newcomer starts one with its own settings.
-                    crate::dev_log(&format!("the broker process ends: a terminal came with another `{name}`"));
+                    crate::dev_log(&format!(
+                        "the broker process ends: a terminal came with another `{name}`"
+                    ));
                     let _ = write.write_all(&refuse(ended::RESTART, name)).await;
                     break 'serve;
                 }
@@ -617,17 +736,34 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                 let mut app = terminal_of(&mut driver, number, &hello, &network);
                 match app.first(&mut driver, hello.app.as_deref()) {
                     Ok(()) => {
-                        crate::dev_log(&format!("the broker process: terminal {number} attached ({} now)", seats.len() + 1));
+                        crate::dev_log(&format!(
+                            "the broker process: terminal {number} attached ({} now)",
+                            seats.len() + 1
+                        ));
                         let out = serve_connection(number, read, write, inbox.clone());
-                        seats.insert(number, Seat { app, connection: number, out, shown: None, input: 0, answered: None });
+                        seats.insert(
+                            number,
+                            Seat {
+                                app,
+                                connection: number,
+                                out,
+                                shown: None,
+                                input: 0,
+                                answered: None,
+                            },
+                        );
                     }
                     Err(error) => {
                         // The app this terminal asked for does not open:
                         // the terminal is told why, in words, and has gone.
                         // The process, its plugins and its other terminals
                         // stay (alone, the grace counts from here).
-                        crate::dev_log(&format!("the broker process: a terminal's first app did not open: {error:#}"));
-                        let _ = write.write_all(&refuse(ended::FAILED, format!("{error:#}"))).await;
+                        crate::dev_log(&format!(
+                            "the broker process: a terminal's first app did not open: {error:#}"
+                        ));
+                        let _ = write
+                            .write_all(&refuse(ended::FAILED, format!("{error:#}")))
+                            .await;
                         app.leave(&mut driver);
                         if seats.is_empty() {
                             alone_since = Instant::now();
@@ -637,7 +773,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
             }
             Event::From(connection, record) => {
                 // Who sent a record is the connection it came on.
-                let Some(current) = seats.get_mut(&connection) else { continue };
+                let Some(current) = seats.get_mut(&connection) else {
+                    continue;
+                };
                 let mut gone = false;
                 match record {
                     In::Gone => gone = true,
@@ -650,7 +788,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                             }
                             kind::MOUSE => {
                                 if let Ok(mouse) = psio::from_pssz::<MouseIn>(&record.body) {
-                                    current.app.mouse(&mut driver, &mouse.kind, mouse.x, mouse.y);
+                                    current
+                                        .app
+                                        .mouse(&mut driver, &mouse.kind, mouse.x, mouse.y);
                                 }
                             }
                             kind::RESIZE => {
@@ -676,7 +816,10 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                 if gone {
                     let seat = seats.remove(&connection).unwrap();
                     seat.app.leave(&mut driver);
-                    crate::dev_log(&format!("the broker process: terminal {connection} left ({} now)", seats.len()));
+                    crate::dev_log(&format!(
+                        "the broker process: terminal {connection} left ({} now)",
+                        seats.len()
+                    ));
                     if seats.is_empty() {
                         alone_since = Instant::now();
                     }
@@ -702,7 +845,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
         }
         // What each terminal is shown, or how its time here ended.
         for number in seats.keys().copied().collect::<Vec<_>>() {
-            let Some(current) = seats.get_mut(&number) else { continue };
+            let Some(current) = seats.get_mut(&number) else {
+                continue;
+            };
             // Its person chose another account of the vault, and its key
             // is locked: THIS terminal is asked for what it keeps for that
             // key (its answer goes to its own sign-in screen: `lend`).
@@ -713,15 +858,31 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                 let mut seat = seats.remove(&number).unwrap();
                 let terminal = driver.terminal(number);
                 let outcome = match (terminal.followed.take(), terminal.switch.take()) {
-                    (Some(why), _) => Ended { outcome: ended::FOLLOW.to_string(), why, ..Ended::default() },
+                    (Some(why), _) => Ended {
+                        outcome: ended::FOLLOW.to_string(),
+                        why,
+                        ..Ended::default()
+                    },
                     (None, Some(account)) => {
                         // What THIS terminal's sign-in screen came to.
                         let signed = seat.app.signed.take().unwrap_or_default();
-                        Ended { outcome: ended::SWITCH.to_string(), account, then: signed.then, kept: signed.lent_used.then_some(true), ..Ended::default() }
+                        Ended {
+                            outcome: ended::SWITCH.to_string(),
+                            account,
+                            then: signed.then,
+                            kept: signed.lent_used.then_some(true),
+                            ..Ended::default()
+                        }
                     }
-                    (None, None) => Ended { outcome: ended::QUIT.to_string(), ..Ended::default() },
+                    (None, None) => Ended {
+                        outcome: ended::QUIT.to_string(),
+                        ..Ended::default()
+                    },
                 };
-                let _ = seat.out.send(packed(kind::FRAME, &frame_of(&seat.app.grid(&driver), seat.input)));
+                let _ = seat.out.send(packed(
+                    kind::FRAME,
+                    &frame_of(&seat.app.grid(&driver), seat.input),
+                ));
                 let _ = seat.out.send(packed(kind::ENDED, &outcome));
                 if outcome.outcome != ended::QUIT {
                     // The home's session is another now, or is about to
@@ -735,7 +896,11 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
                     }
                 }
                 seat.app.leave(&mut driver);
-                crate::dev_log(&format!("the broker process: terminal {number} ended ({}; {} now)", outcome.outcome, seats.len()));
+                crate::dev_log(&format!(
+                    "the broker process: terminal {number} ended ({}; {} now)",
+                    outcome.outcome,
+                    seats.len()
+                ));
                 if seats.is_empty() {
                     alone_since = Instant::now();
                 }
@@ -743,7 +908,9 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
             }
             let grid = current.app.grid(&driver);
             if current.shown.as_ref() != Some(&grid) || current.answered != Some(current.input) {
-                let _ = current.out.send(packed(kind::FRAME, &frame_of(&grid, current.input)));
+                let _ = current
+                    .out
+                    .send(packed(kind::FRAME, &frame_of(&grid, current.input)));
                 current.shown = Some(grid);
                 current.answered = Some(current.input);
             }
@@ -763,20 +930,40 @@ pub async fn serve(driver: Driver, dir: PathBuf, settings: Vec<Setting>, network
 /// its session's, and goes from there to its sign-in screen. Nothing of a
 /// terminal is a variable of this process, which all its terminals share.
 fn terminal_of(driver: &mut Driver, number: u64, hello: &Hello, network: &str) -> App {
-    driver.attach(number, hello.yes.then_some(Unattended { approve: true }), hello.passphrase.clone(), hello.lent(), hello.at_least);
+    driver.attach(
+        number,
+        hello.yes.then_some(Unattended { approve: true }),
+        hello.passphrase.clone(),
+        hello.lent(),
+        hello.at_least,
+    );
     let available: Vec<String> = match &hello.app {
         Some(_) => Vec::new(),
-        None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+        None => driver
+            .apps
+            .candidates()
+            .into_iter()
+            .filter(|app| driver.apps.has_view(app))
+            .collect(),
     };
     driver.terminal(number).cwd = hello.cwd.as_ref().map(std::path::PathBuf::from);
-    let mut app = App::new(driver, number, hello.app.is_some(), available, network, (hello.cols, hello.rows));
+    let mut app = App::new(
+        driver,
+        number,
+        hello.app.is_some(),
+        available,
+        network,
+        (hello.cols, hello.rows),
+    );
     app.headless = Some(hello.headless);
     app
 }
 
 /// `clpsi broker stop`. True if a process was there to be told.
 pub async fn stop(dir: &Path) -> bool {
-    let Ok(stream) = UnixStream::connect(socket_path(dir)).await else { return false };
+    let Ok(stream) = UnixStream::connect(socket_path(dir)).await else {
+        return false;
+    };
     let (mut read, mut write) = stream.into_split();
     if write.write_all(&bare(kind::STOP)).await.is_err() {
         return false;
@@ -786,12 +973,17 @@ pub async fn stop(dir: &Path) -> bool {
 }
 
 pub async fn is_running(dir: &Path) -> bool {
-    let Ok(stream) = UnixStream::connect(socket_path(dir)).await else { return false };
+    let Ok(stream) = UnixStream::connect(socket_path(dir)).await else {
+        return false;
+    };
     let (mut read, mut write) = stream.into_split();
     if write.write_all(&bare(kind::STATUS)).await.is_err() {
         return false;
     }
-    matches!(tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await, Ok(Ok(_)))
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), read_record(&mut read)).await,
+        Ok(Ok(_))
+    )
 }
 
 // ---------------------------------------------------------------------
@@ -833,7 +1025,11 @@ pub enum Attach {
 /// Attaches to the user's broker process, starting one (`start`) where
 /// none runs. `hello.passphrase` is sent only if the channel is the
 /// user's alone.
-pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::process::Child>) -> Result<Attach> {
+pub async fn attach(
+    dir: &Path,
+    hello: Hello,
+    start: &dyn Fn() -> Result<std::process::Child>,
+) -> Result<Attach> {
     let path = socket_path(dir);
     for _ in 0..3 {
         let stream = match UnixStream::connect(&path).await {
@@ -891,8 +1087,13 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
             hello = hello.without_passphrases();
         }
         let (mut read, mut write) = stream.into_split();
-        write.write_all(&packed(kind::HELLO, &hello)).await.context("the broker process")?;
-        let first = tokio::time::timeout(Duration::from_secs(60), read_record(&mut read)).await.map_err(|_| anyhow!("the broker process does not answer"))?;
+        write
+            .write_all(&packed(kind::HELLO, &hello))
+            .await
+            .context("the broker process")?;
+        let first = tokio::time::timeout(Duration::from_secs(60), read_record(&mut read))
+            .await
+            .map_err(|_| anyhow!("the broker process does not answer"))?;
         let Ok(first) = first else {
             // It ended as this terminal came (its grace was over): once
             // more, when it has let go of the lock.
@@ -901,8 +1102,10 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
         };
         match first.kind.as_str() {
             kind::FRAME => {
-                let frame = psio::from_pssz::<FrameOut>(&first.body).map_err(|e| anyhow!("the broker process's frame: {e}"))?;
-                let grid = grid_of(&frame).ok_or_else(|| anyhow!("the broker process's frame is not a screen"))?;
+                let frame = psio::from_pssz::<FrameOut>(&first.body)
+                    .map_err(|e| anyhow!("the broker process's frame: {e}"))?;
+                let grid = grid_of(&frame)
+                    .ok_or_else(|| anyhow!("the broker process's frame is not a screen"))?;
                 let (inbox, records) = mpsc::unbounded_channel();
                 let (out, mut outbox) = mpsc::unbounded_channel::<Vec<u8>>();
                 tokio::spawn(async move {
@@ -927,7 +1130,17 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
                         }
                     }
                 });
-                return Ok(Attach::Attached(Remote { out, records, grid, sent: 0, answered: frame.input, outcome: None, lost: None, private, lender: None }));
+                return Ok(Attach::Attached(Remote {
+                    out,
+                    records,
+                    grid,
+                    sent: 0,
+                    answered: frame.input,
+                    outcome: None,
+                    lost: None,
+                    private,
+                    lender: None,
+                }));
             }
             kind::ENDED => {
                 let ended = psio::from_pssz::<Ended>(&first.body).unwrap_or_default();
@@ -940,7 +1153,14 @@ pub async fn attach(dir: &Path, hello: Hello, start: &dyn Fn() -> Result<std::pr
                         lock_let_go(dir).await;
                         continue;
                     }
-                    _ => bail!("{}", if ended.why.is_empty() { "the broker process did not take this terminal".to_string() } else { ended.why }),
+                    _ => bail!(
+                        "{}",
+                        if ended.why.is_empty() {
+                            "the broker process did not take this terminal".to_string()
+                        } else {
+                            ended.why
+                        }
+                    ),
                 }
             }
             other => bail!("the broker process answered a hello with `{other}`"),
@@ -960,7 +1180,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// (the wait is the system's, not a timer's) and let go of at once. False:
 /// its holder keeps it.
 async fn lock_let_go(dir: &Path) -> bool {
-    let Ok(file) = std::fs::OpenOptions::new().write(true).open(lock_path(dir)) else { return true };
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(lock_path(dir)) else {
+        return true;
+    };
     // (On a thread of its own, which the wait does not outlive this
     // process for: a holder that keeps the lock keeps that thread waiting.)
     let (told, taken) = tokio::sync::oneshot::channel();
@@ -974,7 +1196,11 @@ async fn lock_let_go(dir: &Path) -> bool {
 /// never the token.
 pub fn token_digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(token.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(token.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Whether somebody holds the user's lock now.
@@ -1013,7 +1239,14 @@ impl Remote {
 
     pub fn mouse(&mut self, kind: &str, x: u16, y: u16) {
         if self.lost.is_none() {
-            self.send(packed(kind::MOUSE, &MouseIn { kind: kind.to_string(), x, y }));
+            self.send(packed(
+                kind::MOUSE,
+                &MouseIn {
+                    kind: kind.to_string(),
+                    x,
+                    y,
+                },
+            ));
         }
     }
 
@@ -1062,54 +1295,63 @@ impl Remote {
                     self.lost = Some(Instant::now());
                 }
             }
-            In::Record(record) => match record.kind.as_str() {
-                kind::FRAME => {
-                    if let Some((frame, grid)) = psio::from_pssz::<FrameOut>(&record.body).ok().and_then(|frame| grid_of(&frame).map(|grid| (frame, grid))) {
-                        self.grid = grid;
-                        self.answered = self.answered.max(frame.input);
-                    }
-                }
-                kind::NOTICE => {
-                    if let Ok(text) = psio::from_pssz::<String>(&record.body) {
-                        eprintln!("clpsi: {text}");
-                    }
-                }
-                // The broker process asks for what this terminal keeps for
-                // ONE key (the user chose that account on the sign-in
-                // screen there). Answered always, so that it does not
-                // wait: with what is kept for that key where this terminal
-                // lends and the channel is the user's alone; else with
-                // nothing, and the user is asked for the passphrase.
-                kind::WANT => {
-                    if let Ok(name) = psio::from_pssz::<String>(&record.body) {
-                        let passphrases = match (&self.lender, self.private) {
-                            (Some(lender), true) => lender(&name),
-                            _ => Vec::new(),
-                        };
-                        crate::dev_log(&format!("the broker process asked for what is kept for the key `{name}`: {}", if passphrases.is_empty() { "nothing is lent" } else { "lent" }));
-                        self.send(packed(kind::LEND, &Loan { name, passphrases }));
-                    }
-                }
-                kind::ENDED => {
-                    let ended = psio::from_pssz::<Ended>(&record.body).unwrap_or_default();
-                    self.outcome = Some(match ended.outcome.as_str() {
-                        ended::QUIT => Outcome::Quit,
-                        ended::SWITCH => {
-                            if let Some(then) = ended.then {
-                                crate::signin::set_then(then);
-                            }
-                            if ended.kept == Some(true) {
-                                crate::signin::set_lent_used();
-                            }
-                            Outcome::Switch(ended.account)
+            In::Record(record) => {
+                match record.kind.as_str() {
+                    kind::FRAME => {
+                        if let Some((frame, grid)) = psio::from_pssz::<FrameOut>(&record.body)
+                            .ok()
+                            .and_then(|frame| grid_of(&frame).map(|grid| (frame, grid)))
+                        {
+                            self.grid = grid;
+                            self.answered = self.answered.max(frame.input);
                         }
-                        ended::FOLLOW => Outcome::Follow(ended.why),
-                        _ => Outcome::Lost(if ended.why.is_empty() { LOST.to_string() } else { ended.why }),
-                    });
+                    }
+                    kind::NOTICE => {
+                        if let Ok(text) = psio::from_pssz::<String>(&record.body) {
+                            eprintln!("clpsi: {text}");
+                        }
+                    }
+                    // The broker process asks for what this terminal keeps for
+                    // ONE key (the user chose that account on the sign-in
+                    // screen there). Answered always, so that it does not
+                    // wait: with what is kept for that key where this terminal
+                    // lends and the channel is the user's alone; else with
+                    // nothing, and the user is asked for the passphrase.
+                    kind::WANT => {
+                        if let Ok(name) = psio::from_pssz::<String>(&record.body) {
+                            let passphrases = match (&self.lender, self.private) {
+                                (Some(lender), true) => lender(&name),
+                                _ => Vec::new(),
+                            };
+                            crate::dev_log(&format!("the broker process asked for what is kept for the key `{name}`: {}", if passphrases.is_empty() { "nothing is lent" } else { "lent" }));
+                            self.send(packed(kind::LEND, &Loan { name, passphrases }));
+                        }
+                    }
+                    kind::ENDED => {
+                        let ended = psio::from_pssz::<Ended>(&record.body).unwrap_or_default();
+                        self.outcome = Some(match ended.outcome.as_str() {
+                            ended::QUIT => Outcome::Quit,
+                            ended::SWITCH => {
+                                if let Some(then) = ended.then {
+                                    crate::signin::set_then(then);
+                                }
+                                if ended.kept == Some(true) {
+                                    crate::signin::set_lent_used();
+                                }
+                                Outcome::Switch(ended.account)
+                            }
+                            ended::FOLLOW => Outcome::Follow(ended.why),
+                            _ => Outcome::Lost(if ended.why.is_empty() {
+                                LOST.to_string()
+                            } else {
+                                ended.why
+                            }),
+                        });
+                    }
+                    // A kind this clpsi does not know: nothing.
+                    _ => {}
                 }
-                // A kind this clpsi does not know: nothing.
-                _ => {}
-            },
+            }
         }
     }
 
@@ -1156,27 +1398,45 @@ mod tests {
     use super::*;
 
     fn setting(name: &str, value: &str) -> Setting {
-        Setting { name: name.to_string(), value: value.to_string() }
+        Setting {
+            name: name.to_string(),
+            value: value.to_string(),
+        }
     }
 
     #[test]
     fn a_connection_is_taken_only_from_the_user_the_process_runs_as() {
         assert!(peer_allowed(Some(501), 501));
         assert!(!peer_allowed(Some(502), 501), "another user");
-        assert!(!peer_allowed(Some(0), 501), "not root either: the sender is the user or nobody");
-        assert!(!peer_allowed(None, 501), "a peer that cannot be told is not taken");
+        assert!(
+            !peer_allowed(Some(0), 501),
+            "not root either: the sender is the user or nobody"
+        );
+        assert!(
+            !peer_allowed(None, 501),
+            "a peer that cannot be told is not taken"
+        );
     }
 
     #[test]
     fn a_passphrase_is_sent_only_where_the_directory_and_the_socket_are_the_users_alone() {
-        let home = std::env::temp_dir().join(format!("cb{}t{}", std::process::id(), crate::driver::now_ms() % 100_000));
+        let home = std::env::temp_dir().join(format!(
+            "cb{}t{}",
+            std::process::id(),
+            crate::driver::now_ms() % 100_000
+        ));
         let socket = socket_path(&home.join("00aa").join("alice"));
         let dir = socket_dir(&socket).to_path_buf();
         assert_eq!(dir, home.join("broker"));
-        assert!(socket.file_name().is_some_and(|name| name.len() == 21) && socket_path(&home.join("00aa").join("bob")) != socket);
+        assert!(
+            socket.file_name().is_some_and(|name| name.len() == 21)
+                && socket_path(&home.join("00aa").join("bob")) != socket
+        );
         std::fs::create_dir_all(&dir).unwrap();
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
         let me = my_uid();
         mode(&dir, 0o700);
         mode(&socket, 0o600);
@@ -1184,12 +1444,21 @@ mod tests {
         // A directory somebody else can enter, or a socket somebody else
         // can open: the key counts as locked for the terminal.
         mode(&dir, 0o750);
-        assert!(!channel_is_private(&dir, &socket, me), "the group can enter the directory");
+        assert!(
+            !channel_is_private(&dir, &socket, me),
+            "the group can enter the directory"
+        );
         mode(&dir, 0o701);
-        assert!(!channel_is_private(&dir, &socket, me), "anybody can pass through the directory");
+        assert!(
+            !channel_is_private(&dir, &socket, me),
+            "anybody can pass through the directory"
+        );
         mode(&dir, 0o700);
         mode(&socket, 0o660);
-        assert!(!channel_is_private(&dir, &socket, me), "the group can open the socket");
+        assert!(
+            !channel_is_private(&dir, &socket, me),
+            "the group can open the socket"
+        );
         mode(&socket, 0o600);
         // Somebody else's: not this user's channel.
         assert!(!channel_is_private(&dir, &socket, me + 1));
@@ -1197,8 +1466,14 @@ mod tests {
         // it leads to is the user's own, 0700, with the socket in it.
         let link = home.join("link");
         std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert!(channel_is_private(&dir, &socket, me) && link.join(socket.file_name().unwrap()).exists());
-        assert!(!channel_is_private(&link, &link.join(socket.file_name().unwrap()), me), "a symlinked directory");
+        assert!(
+            channel_is_private(&dir, &socket, me)
+                && link.join(socket.file_name().unwrap()).exists()
+        );
+        assert!(
+            !channel_is_private(&link, &link.join(socket.file_name().unwrap()), me),
+            "a symlinked directory"
+        );
         assert!(!socket_dir_is_ours(&link, me) && socket_dir_is_ours(&dir, me));
         // Nor a link where the socket should be.
         let alias = dir.join("alias.sock");
@@ -1227,11 +1502,21 @@ mod tests {
             let mut bytes = vec![0u8; u32::from_le_bytes(len) as usize];
             stream.read_exact(&mut bytes).unwrap();
             // Not taken, in words: the terminal's side ends there.
-            let refusal = packed(kind::ENDED, &Ended { outcome: ended::REFUSED.to_string(), why: "a test".to_string(), ..Ended::default() });
+            let refusal = packed(
+                kind::ENDED,
+                &Ended {
+                    outcome: ended::REFUSED.to_string(),
+                    why: "a test".to_string(),
+                    ..Ended::default()
+                },
+            );
             stream.write_all(&refusal).unwrap();
             bytes
         });
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let start = || -> Result<std::process::Child> { bail!("a process is there already") };
         let refused = runtime.block_on(attach(dir, hello, &start));
         assert!(refused.is_err_and(|error| format!("{error:#}") == "a test"));
@@ -1241,25 +1526,40 @@ mod tests {
     }
 
     fn has(bytes: &[u8], text: &str) -> bool {
-        bytes.windows(text.len()).any(|window| window == text.as_bytes())
+        bytes
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
     }
 
     #[test]
-    fn on_the_socket_the_token_is_a_digest_and_the_passphrase_goes_only_over_the_users_own_channel() {
-        let home = std::env::temp_dir().join(format!("cb{}h{}", std::process::id(), crate::driver::now_ms() % 100_000));
+    fn on_the_socket_the_token_is_a_digest_and_the_passphrase_goes_only_over_the_users_own_channel()
+    {
+        let home = std::env::temp_dir().join(format!(
+            "cb{}h{}",
+            std::process::id(),
+            crate::driver::now_ms() % 100_000
+        ));
         let dir = home.join("00aa").join("alice");
         let sockets = home.join("broker");
         std::fs::create_dir_all(&sockets).unwrap();
-        let mode = |mode: u32| std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(mode)).unwrap();
+        let mode = |mode: u32| {
+            std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
         let token = "eyJ0b2tlbiI6InRoZS1zZXNzaW9uLXRva2VuIn0.c2VjcmV0";
         let hello = Hello {
             version: VERSION,
             cols: 80,
             rows: 24,
-            settings: vec![setting("sign-in (the session's token)", &token_digest(token)), setting("signed-in user", "alice")],
+            settings: vec![
+                setting("sign-in (the session's token)", &token_digest(token)),
+                setting("signed-in user", "alice"),
+            ],
             passphrase: Some("correct horse battery".to_string()),
             // What the terminal keeps of passphrases clpsi made: lent the same way.
-            stored: Some(Loan { name: "alice".to_string(), passphrases: vec!["kept-for-alices-key".to_string()] }),
+            stored: Some(Loan {
+                name: "alice".to_string(),
+                passphrases: vec!["kept-for-alices-key".to_string()],
+            }),
             fresh: Some("made-for-a-key-to-come".to_string()),
             fresh_in_file: Some(true),
             ..Hello::default()
@@ -1267,21 +1567,40 @@ mod tests {
         // What the broker process makes of it: its terminal's, for the connection.
         let lent = hello.lent();
         assert_eq!(lent.of("alice"), vec!["kept-for-alices-key".to_string()]);
-        assert_eq!(lent.fresh().unwrap(), Some(("made-for-a-key-to-come".to_string(), true)));
-        assert!(matches!(Hello::default().lent(), crate::keep::Kept::Nothing));
+        assert_eq!(
+            lent.fresh().unwrap(),
+            Some(("made-for-a-key-to-come".to_string(), true))
+        );
+        assert!(matches!(
+            Hello::default().lent(),
+            crate::keep::Kept::Nothing
+        ));
         // The user's own channel (0700, 0600): the passphrase is in the
         // hello; the token is not, only its digest.
         mode(0o700);
         let bytes = hello_on_the_socket(&dir, hello.clone());
         assert!(has(&bytes, "alice") && has(&bytes, &token_digest(token)));
-        assert!(!has(&bytes, token) && !has(&bytes, &token[..12]), "the token itself is never sent");
-        assert!(has(&bytes, "correct horse battery") && has(&bytes, "kept-for-alices-key") && has(&bytes, "made-for-a-key-to-come"));
+        assert!(
+            !has(&bytes, token) && !has(&bytes, &token[..12]),
+            "the token itself is never sent"
+        );
+        assert!(
+            has(&bytes, "correct horse battery")
+                && has(&bytes, "kept-for-alices-key")
+                && has(&bytes, "made-for-a-key-to-come")
+        );
         // A directory the group can enter: the same hello WITHOUT the
         // passphrase (the key counts as locked for this terminal).
         mode(0o750);
         let bytes = hello_on_the_socket(&dir, hello.clone());
-        assert!(has(&bytes, "alice") && !has(&bytes, "correct horse battery"), "no passphrase over a channel others can reach");
-        assert!(!has(&bytes, "kept-for-alices-key") && !has(&bytes, "made-for-a-key-to-come"), "nor one that clpsi made and keeps");
+        assert!(
+            has(&bytes, "alice") && !has(&bytes, "correct horse battery"),
+            "no passphrase over a channel others can reach"
+        );
+        assert!(
+            !has(&bytes, "kept-for-alices-key") && !has(&bytes, "made-for-a-key-to-come"),
+            "nor one that clpsi made and keeps"
+        );
         assert!(!has(&bytes, token));
         mode(0o700);
         for made in [&dir, &home.join("00aa"), &sockets, &home] {
@@ -1300,18 +1619,31 @@ mod tests {
         keep: std::sync::Arc<crate::keep::Keep>,
     }
 
-    const KEPT: [(&str, &str); 3] = [("alice", "kept-for-alices-key"), ("bob", "kept-for-bobs-key"), ("carol", "kept-for-carols-key")];
+    const KEPT: [(&str, &str); 3] = [
+        ("alice", "kept-for-alices-key"),
+        ("bob", "kept-for-bobs-key"),
+        ("carol", "kept-for-carols-key"),
+    ];
 
     impl Three {
         fn new(tag: &str) -> Three {
-            let home = std::env::temp_dir().join(format!("cb{}{tag}{}", std::process::id(), crate::driver::now_ms() % 100_000));
+            let home = std::env::temp_dir().join(format!(
+                "cb{}{tag}{}",
+                std::process::id(),
+                crate::driver::now_ms() % 100_000
+            ));
             let sockets = home.join("broker");
             std::fs::create_dir_all(&sockets).unwrap();
             let keep = crate::keep::Keep::with(None, home.join("passphrases"));
             for (name, secret) in KEPT {
                 keep.keep(name, secret).unwrap();
             }
-            let three = Three { dir: home.join("00aa").join("alice"), sockets, keep: std::sync::Arc::new(keep), home };
+            let three = Three {
+                dir: home.join("00aa").join("alice"),
+                sockets,
+                keep: std::sync::Arc::new(keep),
+                home,
+            };
             three.mode(0o700);
             three
         }
@@ -1322,7 +1654,13 @@ mod tests {
 
         /// The hello of a terminal whose session signs with `key`.
         fn hello(&self, key: Option<&str>) -> Hello {
-            Hello { version: VERSION, cols: 80, rows: 24, ..Hello::default() }.lending(key, crate::keep::lend(&self.keep, key))
+            Hello {
+                version: VERSION,
+                cols: 80,
+                rows: 24,
+                ..Hello::default()
+            }
+            .lending(key, crate::keep::lend(&self.keep, key))
         }
 
         fn lender(&self) -> Lender {
@@ -1338,7 +1676,13 @@ mod tests {
             for (name, _) in KEPT {
                 let _ = std::fs::remove_file(self.home.join("passphrases").join(name));
             }
-            for made in [self.home.join("passphrases"), self.dir.clone(), self.home.join("00aa"), self.sockets.clone(), self.home.clone()] {
+            for made in [
+                self.home.join("passphrases"),
+                self.dir.clone(),
+                self.home.join("00aa"),
+                self.sockets.clone(),
+                self.home.clone(),
+            ] {
                 let _ = std::fs::remove_dir(made);
             }
         }
@@ -1353,11 +1697,21 @@ mod tests {
         let fresh = hello.fresh.clone().unwrap();
         let bytes = hello_on_the_socket(&three.dir, hello);
         assert!(has(&bytes, "kept-for-alices-key") && has(&bytes, &fresh));
-        assert!(!has(&bytes, "kept-for-bobs-key") && !has(&bytes, "kept-for-carols-key"), "no other key's passphrase is lent");
-        assert!(!has(&bytes, "bob") && !has(&bytes, "carol"), "nor is another key named");
+        assert!(
+            !has(&bytes, "kept-for-bobs-key") && !has(&bytes, "kept-for-carols-key"),
+            "no other key's passphrase is lent"
+        );
+        assert!(
+            !has(&bytes, "bob") && !has(&bytes, "carol"),
+            "nor is another key named"
+        );
         // Bob's session: bob's.
         let bytes = hello_on_the_socket(&three.dir, three.hello(Some("bob")));
-        assert!(has(&bytes, "kept-for-bobs-key") && !has(&bytes, "kept-for-alices-key") && !has(&bytes, "kept-for-carols-key"));
+        assert!(
+            has(&bytes, "kept-for-bobs-key")
+                && !has(&bytes, "kept-for-alices-key")
+                && !has(&bytes, "kept-for-carols-key")
+        );
         // A session with no key: none of the three.
         let bytes = hello_on_the_socket(&three.dir, three.hello(None));
         assert!(KEPT.iter().all(|(_, secret)| !has(&bytes, secret)));
@@ -1374,7 +1728,12 @@ mod tests {
     /// A terminal attached to a stand-in for the broker process, which
     /// asks it for what it keeps for the key `wanted`: every byte the
     /// terminal wrote on the socket, the hello and its answer.
-    fn asked_on_the_socket(dir: &Path, hello: Hello, lender: Option<Lender>, wanted: &str) -> (Vec<u8>, Vec<u8>) {
+    fn asked_on_the_socket(
+        dir: &Path,
+        hello: Hello,
+        lender: Option<Lender>,
+        wanted: &str,
+    ) -> (Vec<u8>, Vec<u8>) {
         use std::io::{Read, Write};
         std::fs::create_dir_all(dir).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(socket_path(dir)).unwrap();
@@ -1390,7 +1749,9 @@ mod tests {
                 bytes
             };
             let hello = read();
-            stream.write_all(&packed(kind::FRAME, &frame_of(&Grid::new(2, 1), 0))).unwrap();
+            stream
+                .write_all(&packed(kind::FRAME, &frame_of(&Grid::new(2, 1), 0)))
+                .unwrap();
             stream.write_all(&packed(kind::WANT, &wanted)).unwrap();
             let mut read = || {
                 let mut len = [0u8; 4];
@@ -1401,10 +1762,15 @@ mod tests {
             };
             (hello, read())
         });
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let start = || -> Result<std::process::Child> { bail!("a process is there already") };
         runtime.block_on(async {
-            let Ok(Attach::Attached(mut remote)) = attach(dir, hello, &start).await else { panic!("not attached") };
+            let Ok(Attach::Attached(mut remote)) = attach(dir, hello, &start).await else {
+                panic!("not attached")
+            };
             if let Some(lender) = lender {
                 remote.lends(lender);
             }
@@ -1419,38 +1785,94 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_asked_for_another_keys_passphrase_lends_that_one_and_only_over_the_users_own_channel() {
+    fn a_terminal_asked_for_another_keys_passphrase_lends_that_one_and_only_over_the_users_own_channel(
+    ) {
         let three = Three::new("w");
         let record = |bytes: &[u8]| psio::from_pssz::<Record>(bytes).unwrap();
         // The session is alice's; the user chose bob on the sign-in screen
         // there, and the broker process asks for bob's.
-        let (hello, answer) = asked_on_the_socket(&three.dir, three.hello(Some("alice")), Some(three.lender()), "bob");
+        let (hello, answer) = asked_on_the_socket(
+            &three.dir,
+            three.hello(Some("alice")),
+            Some(three.lender()),
+            "bob",
+        );
         assert!(has(&hello, "kept-for-alices-key") && !has(&hello, "kept-for-bobs-key"));
         assert_eq!(record(&answer).kind, kind::LEND);
-        assert!(has(&answer, "bob") && has(&answer, "kept-for-bobs-key"), "what is kept for the key that was asked for");
-        assert!(!has(&answer, "kept-for-alices-key") && !has(&answer, "kept-for-carols-key"), "and for no other");
+        assert!(
+            has(&answer, "bob") && has(&answer, "kept-for-bobs-key"),
+            "what is kept for the key that was asked for"
+        );
+        assert!(
+            !has(&answer, "kept-for-alices-key") && !has(&answer, "kept-for-carols-key"),
+            "and for no other"
+        );
         // A key the terminal keeps nothing for: an answer all the same (the process does not wait), with nothing.
-        let (_, answer) = asked_on_the_socket(&three.dir, three.hello(Some("alice")), Some(three.lender()), "dave");
+        let (_, answer) = asked_on_the_socket(
+            &three.dir,
+            three.hello(Some("alice")),
+            Some(three.lender()),
+            "dave",
+        );
         let loan = psio::from_pssz::<Loan>(&record(&answer).body).unwrap();
-        assert!(loan.name == "dave" && loan.passphrases.is_empty() && KEPT.iter().all(|(_, secret)| !has(&answer, secret)));
+        assert!(
+            loan.name == "dave"
+                && loan.passphrases.is_empty()
+                && KEPT.iter().all(|(_, secret)| !has(&answer, secret))
+        );
         // A name that is a path: nothing is read for it.
-        let (_, answer) = asked_on_the_socket(&three.dir, three.hello(Some("alice")), Some(three.lender()), "../passphrases/bob");
-        assert!(psio::from_pssz::<Loan>(&record(&answer).body).unwrap().passphrases.is_empty());
+        let (_, answer) = asked_on_the_socket(
+            &three.dir,
+            three.hello(Some("alice")),
+            Some(three.lender()),
+            "../passphrases/bob",
+        );
+        assert!(psio::from_pssz::<Loan>(&record(&answer).body)
+            .unwrap()
+            .passphrases
+            .is_empty());
         // A terminal that lends nothing (its passphrase was given beforehand): nothing.
-        let (_, answer) = asked_on_the_socket(&three.dir, Hello { version: VERSION, cols: 80, rows: 24, ..Hello::default() }, None, "bob");
-        assert!(record(&answer).kind == kind::LEND && KEPT.iter().all(|(_, secret)| !has(&answer, secret)));
+        let (_, answer) = asked_on_the_socket(
+            &three.dir,
+            Hello {
+                version: VERSION,
+                cols: 80,
+                rows: 24,
+                ..Hello::default()
+            },
+            None,
+            "bob",
+        );
+        assert!(
+            record(&answer).kind == kind::LEND
+                && KEPT.iter().all(|(_, secret)| !has(&answer, secret))
+        );
         // A channel others can reach: neither the hello nor the answer carries a passphrase.
         three.mode(0o750);
-        let (hello, answer) = asked_on_the_socket(&three.dir, three.hello(Some("alice")), Some(three.lender()), "bob");
+        let (hello, answer) = asked_on_the_socket(
+            &three.dir,
+            three.hello(Some("alice")),
+            Some(three.lender()),
+            "bob",
+        );
         assert!(record(&answer).kind == kind::LEND);
         for bytes in [&hello, &answer] {
-            assert!(KEPT.iter().all(|(_, secret)| !has(bytes, secret)), "no passphrase over a channel others can reach");
+            assert!(
+                KEPT.iter().all(|(_, secret)| !has(bytes, secret)),
+                "no passphrase over a channel others can reach"
+            );
         }
     }
 
     /// The hello of a terminal that asks for the app `shop` by name.
     fn hello_for_shop() -> Hello {
-        Hello { version: VERSION, cols: 80, rows: 24, app: Some("shop".to_string()), ..Hello::default() }
+        Hello {
+            version: VERSION,
+            cols: 80,
+            rows: 24,
+            app: Some("shop".to_string()),
+            ..Hello::default()
+        }
     }
 
     #[test]
@@ -1459,10 +1881,18 @@ mod tests {
         // Two terminals of one broker process: nobody is at the first
         // one's screen (`--no-browser`, or a script); somebody is at the
         // second's. Each lent a passphrase for a key to come.
-        let hello = |headless: bool| Hello { headless, fresh: Some("made-for-a-key-to-come".to_string()), fresh_in_file: Some(false), ..hello_for_shop() };
+        let hello = |headless: bool| Hello {
+            headless,
+            fresh: Some("made-for-a-key-to-come".to_string()),
+            fresh_in_file: Some(false),
+            ..hello_for_shop()
+        };
         let mut quiet = terminal_of(&mut driver, 1, &hello(true), "net");
         let mut opens = terminal_of(&mut driver, 2, &hello(false), "net");
-        let key = |code: &str| Key { code: code.to_string(), ..Key::default() };
+        let key = |code: &str| Key {
+            code: code.to_string(),
+            ..Key::default()
+        };
         let opened = || crate::signin::OPENED.with(|opened| opened.borrow().len());
         // Each chooses "Sign in with your browser" on its sign-in screen, and says which account.
         let chooses = |terminal: &mut App, driver: &mut Driver| {
@@ -1474,11 +1904,18 @@ mod tests {
         quiet.show_sign_in(&driver);
         // (Nothing is shown, and no browser opened, before the account is said: the code is of the account.)
         quiet.key(&mut driver, key("Enter"));
-        assert!(!quiet.waits_for_the_browser() && opened() == 0, "no link before the account is said");
+        assert!(
+            !quiet.waits_for_the_browser() && opened() == 0,
+            "no link before the account is said"
+        );
         quiet.key(&mut driver, key("Esc"));
         chooses(&mut quiet, &mut driver);
         assert!(quiet.waits_for_the_browser(), "the link is shown");
-        assert_eq!(opened(), 0, "no browser is opened for the terminal nobody sits at");
+        assert_eq!(
+            opened(),
+            0,
+            "no browser is opened for the terminal nobody sits at"
+        );
         opens.show_sign_in(&driver);
         chooses(&mut opens, &mut driver);
         assert!(opens.waits_for_the_browser());
@@ -1506,34 +1943,60 @@ mod tests {
         // keeps for the session's key, and a new one for a key to come.
         let lending = Hello {
             passphrase: Some("given-beforehand".to_string()),
-            stored: Some(Loan { name: "alice".to_string(), passphrases: vec!["kept-for-alices-key".to_string()] }),
+            stored: Some(Loan {
+                name: "alice".to_string(),
+                passphrases: vec!["kept-for-alices-key".to_string()],
+            }),
             fresh: Some("for-a-key-to-come".to_string()),
             fresh_in_file: Some(false),
             ..hello_for_shop()
         };
         let leaving = terminal_of(&mut driver, 1, &lending, "net");
-        let staying = terminal_of(&mut driver, 2, &Hello { passphrase: Some("the-other-terminals".to_string()), ..hello_for_shop() }, "net");
-        assert_eq!(driver.term(1).passphrase.as_deref(), Some("given-beforehand"));
+        let staying = terminal_of(
+            &mut driver,
+            2,
+            &Hello {
+                passphrase: Some("the-other-terminals".to_string()),
+                ..hello_for_shop()
+            },
+            "net",
+        );
+        assert_eq!(
+            driver.term(1).passphrase.as_deref(),
+            Some("given-beforehand")
+        );
         assert_eq!(driver.term(1).kept.of("alice"), ["kept-for-alices-key"]);
         assert!(driver.term(1).kept.fresh().unwrap().is_some());
         // While both are attached, what one lent is not the other's.
-        assert!(driver.term(2).kept.of("alice").is_empty() && driver.term(2).kept.fresh().unwrap().is_none());
+        assert!(
+            driver.term(2).kept.of("alice").is_empty()
+                && driver.term(2).kept.fresh().unwrap().is_none()
+        );
         // Its connection ends: what `serve` does then (`In::Gone`, `bye`).
         leaving.leave(&mut driver);
         assert_eq!(driver.seats(), [2], "the terminal is gone from the driver");
         // Nothing of what it gave is anybody's in the driver any more:
         // not under its number, and not under any terminal's that is there.
-        assert!(driver.term(1).passphrase.is_none() && matches!(driver.term(1).kept, Kept::Nothing));
+        assert!(
+            driver.term(1).passphrase.is_none() && matches!(driver.term(1).kept, Kept::Nothing)
+        );
         for seat in driver.seats() {
             let terminal = driver.term(seat);
             assert_ne!(terminal.passphrase.as_deref(), Some("given-beforehand"));
-            assert!(terminal.kept.of("alice").is_empty() && terminal.kept.fresh().unwrap().is_none());
+            assert!(
+                terminal.kept.of("alice").is_empty() && terminal.kept.fresh().unwrap().is_none()
+            );
         }
         // The terminal that stays has its own, as before.
-        assert_eq!(driver.term(2).passphrase.as_deref(), Some("the-other-terminals"));
+        assert_eq!(
+            driver.term(2).passphrase.as_deref(),
+            Some("the-other-terminals")
+        );
         // And the next one that comes has only what IT gives: nothing.
         let later = terminal_of(&mut driver, 3, &hello_for_shop(), "net");
-        assert!(driver.term(3).passphrase.is_none() && matches!(driver.term(3).kept, Kept::Nothing));
+        assert!(
+            driver.term(3).passphrase.is_none() && matches!(driver.term(3).kept, Kept::Nothing)
+        );
         later.leave(&mut driver);
         staying.leave(&mut driver);
         assert!(driver.seats().is_empty());
@@ -1541,7 +2004,11 @@ mod tests {
 
     #[test]
     fn the_setting_two_processes_differ_in_is_named() {
-        let mine = [setting("node", "http://a"), setting("dev:tokens", "/x"), setting("CLPSI_FUEL_APP", "vserver")];
+        let mine = [
+            setting("node", "http://a"),
+            setting("dev:tokens", "/x"),
+            setting("CLPSI_FUEL_APP", "vserver"),
+        ];
         assert_eq!(differing(&mine, &mine), None);
         let mut other = mine.to_vec();
         other.reverse();
@@ -1549,21 +2016,36 @@ mod tests {
         other[0].value = "none".into();
         assert_eq!(differing(&mine, &other).as_deref(), Some("CLPSI_FUEL_APP"));
         // One has a setting the other has not.
-        assert_eq!(differing(&mine, &mine[..2]).as_deref(), Some("CLPSI_FUEL_APP"));
+        assert_eq!(
+            differing(&mine, &mine[..2]).as_deref(),
+            Some("CLPSI_FUEL_APP")
+        );
         assert_eq!(differing(&mine[1..], &mine).as_deref(), Some("node"));
     }
 
     #[test]
     fn a_frame_carries_the_screen_cell_for_cell() {
         let mut grid = Grid::new(3, 2);
-        grid.put(1, 1, Cell { ch: '▸', fg: 0x0100_0009, bg: 7, style: 3 });
+        grid.put(
+            1,
+            1,
+            Cell {
+                ch: '▸',
+                fg: 0x0100_0009,
+                bg: 7,
+                style: 3,
+            },
+        );
         grid.cursor = Some((2, 1));
         let frame = frame_of(&grid, 5);
         let back = psio::from_pssz::<FrameOut>(&psio::to_pssz(&frame)).unwrap();
         assert_eq!(back.input, 5);
         assert_eq!(grid_of(&back), Some(grid));
         // Cells that do not make the screen it names: not a screen.
-        let short = FrameOut { cells: frame.cells[..14].to_vec(), ..frame };
+        let short = FrameOut {
+            cells: frame.cells[..14].to_vec(),
+            ..frame
+        };
         assert_eq!(grid_of(&short), None);
     }
 }

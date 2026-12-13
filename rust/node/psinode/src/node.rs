@@ -191,7 +191,11 @@ impl Node {
     /// consensus record: the name a node is started with is not a name it
     /// is given while it runs). `configure` runs before the name is given,
     /// as `main` handles its options first.
-    pub fn new_as(chain: ForkDb, producer: psibase::AccountNumber, configure: impl FnOnce(&mut Node)) -> ForkResult<Node> {
+    pub fn new_as(
+        chain: ForkDb,
+        producer: psibase::AccountNumber,
+        configure: impl FnOnce(&mut Node),
+    ) -> ForkResult<Node> {
         let mut node = Node::unloaded(chain);
         configure(&mut node);
         node.set_producer_id(producer)?;
@@ -323,7 +327,12 @@ impl Node {
     }
 
     /// `proofs`, `compressed`: what the peer's `InitMessage` said.
-    pub fn connect_peer_as(&mut self, peer: PeerId, proofs: bool, compressed: bool) -> ForkResult<()> {
+    pub fn connect_peer_as(
+        &mut self,
+        peer: PeerId,
+        proofs: bool,
+        compressed: bool,
+    ) -> ForkResult<()> {
         self.peer_proofs.insert(peer, proofs);
         self.peer_compressed.insert(peer, compressed);
         self.connect(peer)
@@ -402,7 +411,9 @@ impl Node {
         // while yet (`ForkDb::commit_what_the_run_asked_for`), and the
         // commit point this message then sees is an older one, which is a
         // true one.
-        if !matches!(message, Message::Block(_) | Message::BlockParts(_)) && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty()) {
+        if !matches!(message, Message::Block(_) | Message::BlockParts(_))
+            && (self.catch_up_waiting.is_some() || !self.catch_up_unsettled.is_empty())
+        {
             loop {
                 self.execute_what_waits()?;
                 if !self.chain.more_to_execute {
@@ -548,7 +559,11 @@ impl Node {
     }
 
     /// The same for a message that names no block ([`Self::check_signature_at_head`]).
-    pub(crate) fn verify_signature_at_head<T: NeedsSignature + NamesProducer>(&mut self, peer: PeerId, msg: &SignedMessage<T>) -> bool {
+    pub(crate) fn verify_signature_at_head<T: NeedsSignature + NamesProducer>(
+        &mut self,
+        peer: PeerId,
+        msg: &SignedMessage<T>,
+    ) -> bool {
         let checked = self.check_signature_at_head(msg);
         self.count_signature(peer, checked)
     }
@@ -574,7 +589,8 @@ impl Node {
     ) -> Result<(), Error> {
         let raw = msg.signed_bytes();
         let claim: Claim = signer_of(msg)?;
-        self.chain.verify_block(&block_id, &raw, producer, &claim, &msg.signature)
+        self.chain
+            .verify_block(&block_id, &raw, producer, &claim, &msg.signature)
     }
 
     /// The signature of a message that names no block: verified at the
@@ -585,10 +601,14 @@ impl Node {
     /// service that only the next set's auth state has: verified in the
     /// current set's alone, every such message was dropped, and a chain
     /// whose change installed the service of its own new claims stopped.
-    pub(crate) fn check_signature_at_head<T: NeedsSignature + NamesProducer>(&self, msg: &SignedMessage<T>) -> Result<(), Error> {
+    pub(crate) fn check_signature_at_head<T: NeedsSignature + NamesProducer>(
+        &self,
+        msg: &SignedMessage<T>,
+    ) -> Result<(), Error> {
         let raw = msg.signed_bytes();
         let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
-        self.chain.verify_at_head(&raw, data.named_producer(), data.signer(), &msg.signature)
+        self.chain
+            .verify_at_head(&raw, data.named_producer(), data.signer(), &msg.signature)
     }
 }
 
@@ -598,7 +618,10 @@ impl Node {
     /// under the claim that schedule has for it. The signature alone says
     /// nothing: the claim is the message's own, and a claim that names no
     /// service needs no signature at all. The cheap check is first.
-    pub(crate) fn check_producer_message(&self, msg: &SignedMessage<psinode_net::WasmProducerMessage>) -> Result<(), Error> {
+    pub(crate) fn check_producer_message(
+        &self,
+        msg: &SignedMessage<psinode_net::WasmProducerMessage>,
+    ) -> Result<(), Error> {
         let data = msg.unpack().map_err(|e| Error::msg(e.to_string()))?;
         producer_claim_check(
             self.active_producers[0].as_deref(),
@@ -619,12 +642,20 @@ pub(crate) fn producer_claim_check(
     producer: AccountNumber,
     claim: &Claim,
 ) -> Result<(), String> {
-    let theirs: Vec<Claim> = [current, next].into_iter().flatten().filter_map(|set| set.get_claim(producer)).collect();
+    let theirs: Vec<Claim> = [current, next]
+        .into_iter()
+        .flatten()
+        .filter_map(|set| set.get_claim(producer))
+        .collect();
     if theirs.is_empty() {
-        return Err(format!("{producer} is not a producer of the head's schedule nor of the next"));
+        return Err(format!(
+            "{producer} is not a producer of the head's schedule nor of the next"
+        ));
     }
     if !theirs.contains(claim) {
-        return Err(format!("the claim it names is not the one the schedule has for {producer}"));
+        return Err(format!(
+            "the claim it names is not the one the schedule has for {producer}"
+        ));
     }
     Ok(())
 }
@@ -635,14 +666,21 @@ mod producer_claim_tests {
     use psibase::{CftConsensus, ConsensusData, Producer};
 
     fn key(tag: u8) -> Claim {
-        Claim { service: "verify-sig".parse().unwrap(), rawData: vec![tag; 33].into() }
+        Claim {
+            service: "verify-sig".parse().unwrap(),
+            rawData: vec![tag; 33].into(),
+        }
     }
 
     fn set(producers: &[(&str, Claim)]) -> ProducerSet {
         ProducerSet::new(&ConsensusData::CftConsensus(CftConsensus {
             producers: producers
                 .iter()
-                .map(|(name, auth)| Producer { name: name.parse().unwrap(), auth: auth.clone(), finality: None })
+                .map(|(name, auth)| Producer {
+                    name: name.parse().unwrap(),
+                    auth: auth.clone(),
+                    finality: None,
+                })
                 .collect(),
         }))
     }
@@ -653,19 +691,32 @@ mod producer_claim_tests {
         let current = set(&[("a", key(1)), ("b", key(2))]);
         // The change that is coming: b has a new key, c is new.
         let next = set(&[("a", key(1)), ("b", key(7)), ("c", key(3))]);
-        let check = |next: Option<&ProducerSet>, producer: &str, claim: &Claim| producer_claim_check(Some(&current), next, name(producer), claim);
+        let check = |next: Option<&ProducerSet>, producer: &str, claim: &Claim| {
+            producer_claim_check(Some(&current), next, name(producer), claim)
+        };
         // The producer's own claim, in the current set or the next.
         assert_eq!(check(None, "a", &key(1)), Ok(()));
         assert_eq!(check(Some(&next), "b", &key(2)), Ok(()));
         assert_eq!(check(Some(&next), "b", &key(7)), Ok(()));
         assert_eq!(check(Some(&next), "c", &key(3)), Ok(()));
         // Not a producer: whatever the claim, its own valid key too.
-        let not_one = "mallory is not a producer of the head's schedule nor of the next".to_string();
+        let not_one =
+            "mallory is not a producer of the head's schedule nor of the next".to_string();
         assert_eq!(check(Some(&next), "mallory", &key(9)), Err(not_one.clone()));
-        assert_eq!(check(Some(&next), "mallory", &Claim::default()), Err(not_one));
-        assert_eq!(check(None, "c", &key(3)), Err("c is not a producer of the head's schedule nor of the next".to_string()));
+        assert_eq!(
+            check(Some(&next), "mallory", &Claim::default()),
+            Err(not_one)
+        );
+        assert_eq!(
+            check(None, "c", &key(3)),
+            Err("c is not a producer of the head's schedule nor of the next".to_string())
+        );
         // A producer's name with another key, or with the key b has only after the change.
-        let wrong = |who: &str| Err(format!("the claim it names is not the one the schedule has for {who}"));
+        let wrong = |who: &str| {
+            Err(format!(
+                "the claim it names is not the one the schedule has for {who}"
+            ))
+        };
         assert_eq!(check(Some(&next), "a", &key(9)), wrong("a"));
         assert_eq!(check(None, "b", &key(7)), wrong("b"));
         // A producer's name with the claim that names no service (which

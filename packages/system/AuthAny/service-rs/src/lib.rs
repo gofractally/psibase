@@ -8,7 +8,12 @@ pub mod service {
     use psibase::*;
 
     #[action]
-    fn checkAuthSys(flags: u32, sender: AccountNumber, action: ServiceMethod, claims: Vec<Claim>) -> bool {
+    fn checkAuthSys(
+        flags: u32,
+        sender: AccountNumber,
+        action: ServiceMethod,
+        claims: Vec<Claim>,
+    ) -> bool {
         true
     }
 

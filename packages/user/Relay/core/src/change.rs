@@ -29,7 +29,18 @@ use psibase::{Checksum256, Consensus, ConsensusData, JointConsensus, PendingCons
 /// which it started, was committed and ended, as bytes, and the proof:
 /// `confirm` out of a BFT set, `signature` out of a crash-tolerant one.
 /// Exactly one of the two.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ProducerChange {
     /// The header that carries `newConsensus`.
     pub started: Vec<u8>,
@@ -54,7 +65,18 @@ pub struct ProducerChange {
 /// or after E. D = E: by both sets, no headers. D after E: by the new set
 /// alone, with the headers from E + 1 to D, each naming the one before
 /// from E.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ChangeFinality {
     pub blockNum: u32,
     #[psio(max = 256)]
@@ -65,7 +87,10 @@ pub struct ChangeFinality {
 /// The hash a header names once a consensus is in force with no change
 /// pending.
 pub fn settled(consensus: &Consensus) -> Checksum256 {
-    psibase::sha256(&psio::to_pssz(&JointConsensus { current: consensus.clone(), next: None }))
+    psibase::sha256(&psio::to_pssz(&JointConsensus {
+        current: consensus.clone(),
+        next: None,
+    }))
 }
 
 /// What a block's producer signs: `00 ce a8 'B'` and the block id; the
@@ -77,14 +102,20 @@ pub fn block_signing_hash(id: &Checksum256) -> Checksum256 {
 /// The verify services the keys of a consensus's producers name, with
 /// the code hash the consensus names for each: in order of account, each
 /// once. `Err` if a key names a service the consensus does not, or none.
-pub fn key_services(consensus: &Consensus) -> Result<Vec<(psibase::AccountNumber, Checksum256)>, &'static str> {
+pub fn key_services(
+    consensus: &Consensus,
+) -> Result<Vec<(psibase::AccountNumber, Checksum256)>, &'static str> {
     let mut out: Vec<(psibase::AccountNumber, Checksum256)> = Vec::new();
     for producer in consensus.data.producers() {
         let service = producer.auth.service;
         if service == psibase::AccountNumber::default() {
             return Err("a producer of the chain has no key: its blocks are not signed");
         }
-        let code = consensus.services.iter().find(|code| code.codeNum == service).ok_or("a producer's key names a verify service the consensus does not")?;
+        let code = consensus
+            .services
+            .iter()
+            .find(|code| code.codeNum == service)
+            .ok_or("a producer's key names a verify service the consensus does not")?;
         if !out.iter().any(|(name, _)| *name == service) {
             out.push((service, code.codeHash));
         }
@@ -104,9 +135,18 @@ pub fn check_first_block(chain: &Checksum256, header: &[u8]) -> Result<Consensus
     if read.blockNum != 2 || read.previous != [0u8; 32] {
         return Err("the header given is not a chain's first block");
     }
-    let full: psibase::BlockHeader = psio::from_pssz(header).map_err(|_| "the first block's header does not unpack")?;
-    let first = full.newConsensus.ok_or("the first block names no producers")?;
-    let joint = JointConsensus { current: Consensus::default(), next: Some(PendingConsensus { consensus: first.clone(), blockNum: 2 }) };
+    let full: psibase::BlockHeader =
+        psio::from_pssz(header).map_err(|_| "the first block's header does not unpack")?;
+    let first = full
+        .newConsensus
+        .ok_or("the first block names no producers")?;
+    let joint = JointConsensus {
+        current: Consensus::default(),
+        next: Some(PendingConsensus {
+            consensus: first.clone(),
+            blockNum: 2,
+        }),
+    };
     if read.consensusState != psibase::sha256(&psio::to_pssz(&joint)) || read.commitNum != 2 {
         return Err("the first block does not put its producers in force");
     }
@@ -124,20 +164,38 @@ pub fn check_first_block(chain: &Checksum256, header: &[u8]) -> Result<Consensus
 /// producers' keys named, with the same code: `relay` checked those
 /// against this chain's own when the channel was registered, and a claim
 /// does not carry them again.
-pub fn check_change(from: &Consensus, change: &ProducerChange, checks: &mut Vec<SignatureCheck>) -> Result<Consensus, &'static str> {
-    let started = read_header(&change.started).ok_or("a producer change's first header is not a block header")?;
-    let full: psibase::BlockHeader = psio::from_pssz(&change.started).map_err(|_| "a producer change's first header does not unpack")?;
-    let to = full.newConsensus.ok_or("a producer change's first header names no new producers")?;
+pub fn check_change(
+    from: &Consensus,
+    change: &ProducerChange,
+    checks: &mut Vec<SignatureCheck>,
+) -> Result<Consensus, &'static str> {
+    let started = read_header(&change.started)
+        .ok_or("a producer change's first header is not a block header")?;
+    let full: psibase::BlockHeader = psio::from_pssz(&change.started)
+        .map_err(|_| "a producer change's first header does not unpack")?;
+    let to = full
+        .newConsensus
+        .ok_or("a producer change's first header names no new producers")?;
     if to.data.producers().is_empty() {
         return Err("a producer change names no producers");
     }
-    let joint = JointConsensus { current: from.clone(), next: Some(PendingConsensus { consensus: to.clone(), blockNum: started.blockNum }) };
+    let joint = JointConsensus {
+        current: from.clone(),
+        next: Some(PendingConsensus {
+            consensus: to.clone(),
+            blockNum: started.blockNum,
+        }),
+    };
     let state = psibase::sha256(&psio::to_pssz(&joint));
     if started.consensusState != state {
         return Err("a producer change does not start from the consensus held");
     }
-    let ended = read_header(&change.ended).ok_or("a producer change's last header is not a block header")?;
-    if ended.consensusState != state || ended.commitNum < started.blockNum || ended.blockNum < started.blockNum {
+    let ended = read_header(&change.ended)
+        .ok_or("a producer change's last header is not a block header")?;
+    if ended.consensusState != state
+        || ended.commitNum < started.blockNum
+        || ended.blockNum < started.blockNum
+    {
         return Err("a producer change's last header does not end the change");
     }
     match (&from.data, &change.confirm, &change.signature) {
@@ -190,20 +248,29 @@ pub fn check_change(from: &Consensus, change: &ProducerChange, checks: &mut Vec<
             }
             checks.extend(check_confirm(&joint, &ended, &finality.confirm)?);
         } else {
-            if finality.blockNum < ended.blockNum || finality.headers.len() > 256 || finality.headers.len() as u64 != finality.blockNum as u64 - ended.blockNum as u64 {
+            if finality.blockNum < ended.blockNum
+                || finality.headers.len() > 256
+                || finality.headers.len() as u64 != finality.blockNum as u64 - ended.blockNum as u64
+            {
                 return Err("the headers after a producer change's last block do not run to the block confirmed");
             }
             let mut last = ended.clone();
             for bytes in &finality.headers {
-                let header = read_header(bytes).ok_or("a header after a producer change's last block is not a block header")?;
+                let header = read_header(bytes)
+                    .ok_or("a header after a producer change's last block is not a block header")?;
                 if header.previous != last.id || header.blockNum != last.blockNum.wrapping_add(1) {
-                    return Err("the headers after a producer change's last block are not a chain from it");
+                    return Err(
+                        "the headers after a producer change's last block are not a chain from it",
+                    );
                 }
                 last = header;
             }
             // From the block after the last one the new set is in office
             // alone.
-            let after = JointConsensus { current: to.clone(), next: None };
+            let after = JointConsensus {
+                current: to.clone(),
+                next: None,
+            };
             if last.consensusState != psibase::sha256(&psio::to_pssz(&after)) {
                 return Err("the block confirmed after a producer change does not name the new producers alone");
             }

@@ -24,7 +24,18 @@ pub const MAX_KEY: usize = 64;
 /// called it; the key the sender names the event by; the value, the
 /// event's packed bytes. Nothing else: no number, no block, no gas. The
 /// sender can compute the leaf before it emits.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Leaf {
     pub emitter: AccountNumber,
     pub key: Vec<u8>,
@@ -97,7 +108,12 @@ pub fn path(leaves: &[Checksum256], index: usize) -> Option<Vec<Checksum256>> {
 /// The root a leaf hash folds up to, given its place among `count` leaves
 /// and its siblings from the leaf up. `None` when the path does not fit the
 /// place: too short, too long, or no such leaf.
-pub fn root_from_path(leaf: Checksum256, index: u64, count: u64, path: &[Checksum256]) -> Option<Checksum256> {
+pub fn root_from_path(
+    leaf: Checksum256,
+    index: u64,
+    count: u64,
+    path: &[Checksum256],
+) -> Option<Checksum256> {
     if index >= count || path.len() > MAX_PATH {
         return None;
     }
@@ -123,7 +139,11 @@ pub fn root_from_path(leaf: Checksum256, index: u64, count: u64, path: &[Checksu
     }
     let mut hash = leaf;
     for (sibling, sibling_is_left) in path.iter().zip(sides.iter().rev()) {
-        hash = if *sibling_is_left { Merkle::combine(sibling, &hash) } else { Merkle::combine(&hash, sibling) };
+        hash = if *sibling_is_left {
+            Merkle::combine(sibling, &hash)
+        } else {
+            Merkle::combine(&hash, sibling)
+        };
     }
     Some(hash)
 }
@@ -149,7 +169,9 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
         b'A'..=b'F' => Some(c - b'A' + 10),
         _ => None,
     };
-    text.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
+    text.chunks(2)
+        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
+        .collect()
 }
 
 fn unhex32(text: &str) -> Option<Checksum256> {
@@ -234,7 +256,14 @@ impl Receipt {
     /// `authCode`). The receipt holds the bytes the block's id is the
     /// hash of (`psibase::header_without_auth_code`): the header is not
     /// decoded and packed again here.
-    pub fn new(chain: &Checksum256, header: &[u8], leaf: &Leaf, event: u32, count: u32, path: &[Checksum256]) -> Result<Receipt, psibase::PackedHeaderError> {
+    pub fn new(
+        chain: &Checksum256,
+        header: &[u8],
+        leaf: &Leaf,
+        event: u32,
+        count: u32,
+        path: &[Checksum256],
+    ) -> Result<Receipt, psibase::PackedHeaderError> {
         let hashed = psibase::header_without_auth_code(header)?;
         Ok(Receipt {
             format: FORMAT.into(),
@@ -244,7 +273,11 @@ impl Receipt {
                 id: hex(&psibase::packed_header_block_id(&hashed)?),
                 header: hex(&hashed),
             },
-            leaf: LeafJson { emitter: leaf.emitter.to_string(), key: hex(&leaf.key), value: hex(&leaf.value) },
+            leaf: LeafJson {
+                emitter: leaf.emitter.to_string(),
+                key: hex(&leaf.key),
+                value: hex(&leaf.value),
+            },
             event,
             count,
             path: path.iter().map(|hash| hex(hash)).collect(),
@@ -252,7 +285,8 @@ impl Receipt {
     }
 
     pub fn from_json(text: &str) -> Result<Receipt, Invalid> {
-        serde_json::from_str(text).map_err(|_| Invalid::Malformed("the file is not a receipt's JSON"))
+        serde_json::from_str(text)
+            .map_err(|_| Invalid::Malformed("the file is not a receipt's JSON"))
     }
 
     pub fn to_json(&self) -> String {
@@ -269,36 +303,69 @@ pub fn verify(receipt: &Receipt) -> Result<Proven, Invalid> {
     if receipt.format != FORMAT {
         return Err(Invalid::Malformed("an unknown format"));
     }
-    let emitter = AccountNumber::from_exact(&receipt.leaf.emitter).map_err(|_| Invalid::Malformed("the emitter is not an account name"))?;
-    let key = unhex(&receipt.leaf.key).filter(|key| key.len() <= MAX_KEY).ok_or(Invalid::Malformed("the key is not hex of at most 64 bytes"))?;
+    let emitter = AccountNumber::from_exact(&receipt.leaf.emitter)
+        .map_err(|_| Invalid::Malformed("the emitter is not an account name"))?;
+    let key = unhex(&receipt.leaf.key)
+        .filter(|key| key.len() <= MAX_KEY)
+        .ok_or(Invalid::Malformed("the key is not hex of at most 64 bytes"))?;
     let value = unhex(&receipt.leaf.value).ok_or(Invalid::Malformed("the value is not hex"))?;
-    let leaf = Leaf { emitter, key, value };
-    let path: Vec<Checksum256> =
-        receipt.path.iter().map(|hash| unhex32(hash)).collect::<Option<_>>().ok_or(Invalid::Malformed("a hash of the path is not 32 bytes of hex"))?;
-    let stated_id = unhex32(&receipt.block.id).ok_or(Invalid::Malformed("the block id is not 32 bytes of hex"))?;
+    let leaf = Leaf {
+        emitter,
+        key,
+        value,
+    };
+    let path: Vec<Checksum256> = receipt
+        .path
+        .iter()
+        .map(|hash| unhex32(hash))
+        .collect::<Option<_>>()
+        .ok_or(Invalid::Malformed(
+            "a hash of the path is not 32 bytes of hex",
+        ))?;
+    let stated_id = unhex32(&receipt.block.id)
+        .ok_or(Invalid::Malformed("the block id is not 32 bytes of hex"))?;
     let packed = unhex(&receipt.block.header).ok_or(Invalid::Malformed("the header is not hex"))?;
     // One encoding only: the bytes a block's id is the hash of, as they
     // are. (The rule is `psibase::header_without_auth_code`'s; nothing is
     // packed again to compare.)
     match psibase::header_without_auth_code(&packed) {
         Ok(hashed) if hashed.as_ref() == packed.as_slice() => {}
-        Ok(_) => return Err(Invalid::Malformed("the header is not packed the one way a block id is made from")),
+        Ok(_) => {
+            return Err(Invalid::Malformed(
+                "the header is not packed the one way a block id is made from",
+            ))
+        }
         Err(_) => return Err(Invalid::Malformed("the header does not unpack")),
     }
-    let header: BlockHeader = psio::from_pssz(&packed).map_err(|_| Invalid::Malformed("the header does not unpack"))?;
-    let (number, id) = match (psibase::packed_header_block_num(&packed), psibase::packed_header_block_id(&packed)) {
+    let header: BlockHeader =
+        psio::from_pssz(&packed).map_err(|_| Invalid::Malformed("the header does not unpack"))?;
+    let (number, id) = match (
+        psibase::packed_header_block_num(&packed),
+        psibase::packed_header_block_id(&packed),
+    ) {
         (Ok(number), Ok(id)) => (number, id),
         _ => return Err(Invalid::Malformed("the header does not unpack")),
     };
 
-    let folded = root_from_path(leaf_hash(&leaf), receipt.event as u64, receipt.count as u64, &path).ok_or(Invalid::Path)?;
+    let folded = root_from_path(
+        leaf_hash(&leaf),
+        receipt.event as u64,
+        receipt.count as u64,
+        &path,
+    )
+    .ok_or(Invalid::Path)?;
     if partition_root(receipt.count as u64, folded) != header.eventMerkleRoot {
         return Err(Invalid::Root);
     }
     if number != receipt.block.number || id != stated_id {
         return Err(Invalid::Block);
     }
-    Ok(Proven { leaf, block: number, block_id: stated_id, header })
+    Ok(Proven {
+        leaf,
+        block: number,
+        block_id: stated_id,
+        header,
+    })
 }
 
 pub mod index;

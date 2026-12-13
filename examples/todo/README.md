@@ -381,8 +381,8 @@ alias clpsi="$PSIBASE_BUILD/rust/release/clpsi -a https://mynet.localhost:8911 -
 
 clpsi key generate walt > $CLPSI_HOME/walt.pub
 psibase create -k $CLPSI_HOME/walt.pub walt $NODE
-echo '[{"sender":"prod","service":"genesis","method":"set_sponsor","data":{"account":"prod","enabled":true}}]' | psibase push - $NODE
-echo '[{"sender":"prod","service":"genesis","method":"welcome","data":{"account":"walt"}}]' | psibase push - $NODE
+# (fuel for the account, from the treasury the first producer holds: `vserver` holds it for walt under its kind 31)
+echo '[{"sender":"prod","service":"tokens","method":"transfer","data":{"token_id":1,"from":{"trustee":"prod","beneficiary":"prod","kind":0,"tag":""},"to":{"trustee":"vserver","beneficiary":"walt","kind":31,"tag":""},"amount":{"value":1000000},"memo":"fuel","data":"","flags":0,"terms":0}}]' | psibase push - $NODE
 clpsi login walt
 ```
 

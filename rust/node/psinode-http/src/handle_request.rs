@@ -18,7 +18,6 @@
 //! (`psinode_native::socket::SocketRouter`).
 
 use crate::message::Charged;
-use psinode_native::usage::UsageField;
 use crate::message::{Peer, Request, Response};
 use crate::node::{Level, Node, ShutdownArgs};
 use crate::websocket::WebSocket;
@@ -32,6 +31,7 @@ use psinode_native::db_mode::DbMode;
 use psinode_native::run_queue::exec_async_export;
 use psinode_native::socket::{BlockStamp, HeadBlock, Socket, SocketBase};
 use psinode_native::transaction_context::TransactionContext;
+use psinode_native::usage::UsageField;
 use psinode_native::{Error, Result};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -138,6 +138,14 @@ pub type OnShutdown = Box<dyn Fn(&Node, &ShutdownArgs)>;
 /// are always set there).
 pub struct HttpConfig {
     pub limits: Arc<Limits>,
+    /// `tls-trustfile`: whom the node trusts when it connects with TLS
+    /// (`tls::Connector`); none: the system's store.
+    pub tls_trustfiles: Vec<std::path::PathBuf>,
+    /// The connecting side of TLS, made when it is first needed (reading
+    /// the system's store takes a while, and a node that makes no such
+    /// connection does not need it), or at the start by a node that was
+    /// given `tls-trustfile`, so that a file it cannot use stops it.
+    pub tls_connector: std::sync::OnceLock<std::result::Result<Arc<crate::tls::Connector>, String>>,
     pub status: RefCell<HttpStatusFlags>,
     pub push_boot: Option<PushBoot>,
     pub get_perf: Option<NativeGet>,
@@ -203,6 +211,8 @@ impl HttpConfig {
                 idle_timeout_us: AtomicI64::new(idle_timeout_us),
                 shutdown: std::sync::atomic::AtomicBool::new(false),
             }),
+            tls_trustfiles: Vec::new(),
+            tls_connector: std::sync::OnceLock::new(),
             status: RefCell::new(HttpStatusFlags {
                 slow,
                 startup: true,
@@ -268,8 +278,15 @@ impl HttpConfig {
             let timestamp = psinode_native::transaction_context::monotonic_nanos() / 1000;
             let memory = crate::perf::memory(&node.system.shared_database.directory());
             let tasks = crate::perf::tasks(chain_thread);
-            let events = node.system.ui_events.borrow().as_ref().map(|hub| crate::perf::EventStats::of(hub));
-            let waits = node.threads_status().map(|status| crate::perf::QueryWaits::of(&status));
+            let events = node
+                .system
+                .ui_events
+                .borrow()
+                .as_ref()
+                .map(|hub| crate::perf::EventStats::of(hub));
+            let waits = node
+                .threads_status()
+                .map(|status| crate::perf::QueryWaits::of(&status));
             let callback_failures = psinode_native::health::counters::callback_failures().totals();
             let mut json = crate::perf::json(
                 timestamp,
@@ -456,7 +473,8 @@ pub fn stamp_block(res: &mut Response, head: Option<&BlockStamp>) {
 /// adds the name to what a page on another origin may read, after whatever
 /// is exposed already (the stamp's names, the service's own).
 pub fn set_waited(res: &mut Response, waited: std::time::Duration) {
-    res.headers.set(WAITED_HEADER, waited.as_millis().to_string());
+    res.headers
+        .set(WAITED_HEADER, waited.as_millis().to_string());
     let mut expose: Vec<u8> = Vec::new();
     let mut named = false;
     for field in res
@@ -523,8 +541,17 @@ fn sibling_page(req: &Request) -> (String, String) {
         };
         // Node-local x- services answer for themselves and are left
         // alone.
-        if from != to && !parent(&from).is_empty() && parent(&from) == parent(&to) && !to.starts_with("x-") {
-            return (origin.to_string(), req.headers.text("access-control-request-headers").to_string());
+        if from != to
+            && !parent(&from).is_empty()
+            && parent(&from) == parent(&to)
+            && !to.starts_with("x-")
+        {
+            return (
+                origin.to_string(),
+                req.headers
+                    .text("access-control-request-headers")
+                    .to_string(),
+            );
         }
     }
     (String::new(), String::new())
@@ -594,15 +621,19 @@ impl HttpReplyBuilder {
             Some(allow) if allow == b"*" || allow == self.sibling_origin.as_bytes() => {}
             _ => return,
         }
-        res.headers
-            .set("Access-Control-Allow-Origin", self.sibling_origin.as_bytes());
+        res.headers.set(
+            "Access-Control-Allow-Origin",
+            self.sibling_origin.as_bytes(),
+        );
         res.headers.set("Access-Control-Allow-Credentials", "true");
         res.headers.insert("Vary", "Origin");
         // With credentials a browser reads "*" in these as a literal name.
         if let Some(h) = res.headers.get("access-control-allow-headers") {
             if h.contains(&b'*') && !self.requested_headers.is_empty() {
-                res.headers
-                    .set("Access-Control-Allow-Headers", self.requested_headers.as_bytes());
+                res.headers.set(
+                    "Access-Control-Allow-Headers",
+                    self.requested_headers.as_bytes(),
+                );
             }
         }
     }
@@ -616,8 +647,10 @@ impl HttpReplyBuilder {
         if self.sibling_origin.is_empty() {
             return;
         }
-        res.headers
-            .set("Access-Control-Allow-Origin", self.sibling_origin.as_bytes());
+        res.headers.set(
+            "Access-Control-Allow-Origin",
+            self.sibling_origin.as_bytes(),
+        );
         res.headers.set("Access-Control-Allow-Credentials", "true");
         res.headers.insert("Vary", "Origin");
     }
@@ -681,7 +714,13 @@ impl HttpReplyBuilder {
         res
     }
 
-    pub fn error_with(&self, status: u16, why: &[u8], allow_cors: bool, content_type: &str) -> Response {
+    pub fn error_with(
+        &self,
+        status: u16,
+        why: &[u8],
+        allow_cors: bool,
+        content_type: &str,
+    ) -> Response {
         let mut res = self.base(status);
         res.headers.set("Content-Type", content_type);
         self.set_cors(&mut res, allow_cors);
@@ -732,7 +771,8 @@ impl HttpReplyBuilder {
                 res.headers.set(&h.name, h.value.as_bytes());
             }
         }
-        res.headers.set("Content-Type", reply.contentType.as_bytes());
+        res.headers
+            .set("Content-Type", reply.contentType.as_bytes());
         // Only the node says that a request was parked (`set_waited`).
         res.headers.erase(WAITED_HEADER);
         stamp_block(&mut res, head);
@@ -885,7 +925,11 @@ impl HttpSocket {
         // A write of the host configuration that the node refuses by rule
         // (`HttpConfig::validate_host_config`) is the caller's doing, not a
         // failure of the node: 403.
-        let status = if message.starts_with(HOST_CONFIG_REFUSED) { 403 } else { 500 };
+        let status = if message.starts_with(HOST_CONFIG_REFUSED) {
+            403
+        } else {
+            500
+        };
         let mut response = self.builder.error(status, message);
         self.builder.failure_for_sibling(&mut response);
         self.send_outcome(Outcome::Response(response));
@@ -904,9 +948,13 @@ impl HttpSocket {
                 }
             }
             // A run of `serve` that failed: who failed it and with what
-            Some(message) if !message.starts_with(HOST_CONFIG_REFUSED) && self.refusal.borrow().is_some() => {
+            Some(message)
+                if !message.starts_with(HOST_CONFIG_REFUSED) && self.refusal.borrow().is_some() =>
+            {
                 let body = self.refusal.borrow_mut().take().expect("checked");
-                let mut response = self.builder.error_with(500, &body, false, "application/json");
+                let mut response = self
+                    .builder
+                    .error_with(500, &body, false, "application/json");
                 self.builder.failure_for_sibling(&mut response);
                 self.send_outcome(Outcome::Response(response));
             }
@@ -919,14 +967,15 @@ impl HttpSocket {
     }
 
     /// A reply whose body is part of a file in the node's file store
-    /// (`HttpFileReply`). This node has no file store (plan T29): the
-    /// answer is the C++'s for a file that is not there.
-    fn send_file(&self, data: &[u8], _head: Option<&BlockStamp>) -> Result<()> {
+    /// (`HttpFileReply`). The headers come from the service; the bytes go
+    /// from the file to the connection without passing through a service,
+    /// a piece at a time.
+    fn send_file(&self, data: &[u8], head: Option<&BlockStamp>) -> Result<()> {
         if self.reply_sent() {
             return Ok(());
         }
         type HttpFileReply = (HttpReply, AccountNumber, String, u64, u64);
-        let file: HttpFileReply =
+        let (reply, service, name, offset, length): HttpFileReply =
             psio::from_pssz(data).map_err(|e| Error::msg(format!("HttpFileReply: {e}")))?;
         let fail = |status: u16, message: &str| {
             // The node's own words: no state was read for them
@@ -940,30 +989,75 @@ impl HttpSocket {
                 None,
             )));
         };
-        if file.0.status < 200 || file.0.status > 599 {
+        if reply.status < 200 || reply.status > 599 {
             fail(500, "Invalid status code");
-        } else {
-            fail(404, "The file is not on this node");
+            return Ok(());
         }
+        let store = self
+            .node
+            .upgrade()
+            .and_then(|node| node.system.files.borrow().clone());
+        let Some(file) = store.and_then(|store| store.open(service, name.as_bytes())) else {
+            fail(404, "The file is not on this node");
+            return Ok(());
+        };
+        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if offset > size || length > size - offset {
+            fail(500, "The file is shorter than expected");
+            return Ok(());
+        }
+        let no_type = reply.contentType.is_empty();
+        let mut response = self.builder.service_reply(
+            HttpReply {
+                body: Vec::new(),
+                ..reply
+            },
+            head,
+        );
+        if no_type {
+            response.headers.erase("Content-Type");
+        }
+        response.file = Some(Box::new(crate::message::FileBody {
+            file: std::sync::Arc::new(file),
+            offset,
+            length,
+        }));
+        self.send_outcome(Outcome::Response(response));
         Ok(())
     }
 
     /// A reply whose body is rows of the state (`rows.rs`): the first row
     /// that will be sent is read here, so that a row that is not there is
     /// a `500` and not a reply that stops.
-    fn send_rows(&self, reply: HttpReply, plan: crate::rows::Plan, head: Option<&BlockStamp>) -> Result<()> {
+    fn send_rows(
+        &self,
+        reply: HttpReply,
+        plan: crate::rows::Plan,
+        head: Option<&BlockStamp>,
+    ) -> Result<()> {
         use crate::rows::{Plan, RowsBody};
         let mut response = self.builder.service_reply(reply, head);
         match plan {
             Plan::Bare { status, set } => crate::rows::apply(&mut response, status, &set),
-            Plan::Rows { status, set, length, parts } => {
+            Plan::Rows {
+                status,
+                set,
+                length,
+                parts,
+            } => {
                 let Some(node) = self.node.upgrade() else {
                     return Ok(());
                 };
                 let shared = &node.system.shared_database;
-                let body = RowsBody { length, parts, db: Some(shared.share()) };
+                let body = RowsBody {
+                    length,
+                    parts,
+                    db: Some(shared.share()),
+                };
                 if !body.parts.is_empty() {
-                    if let Err(e) = body.read_part(0, &|db, key| crate::rows::read_row(shared, db, key)) {
+                    if let Err(e) =
+                        body.read_part(0, &|db, key| crate::rows::read_row(shared, db, key))
+                    {
                         log::error!(target: "http", "FAULT: {e}");
                         self.send_outcome(Outcome::Response(self.builder.service_reply(
                             HttpReply {
@@ -993,7 +1087,9 @@ impl HttpSocket {
             // A WebSocket lives on the node thread, and a request that asks
             // for one is given to it before it runs
             // (`threads::is_node_request`): this cannot be reached.
-            return Err(Error::msg("a WebSocket is accepted on the thread of the WebSockets"));
+            return Err(Error::msg(
+                "a WebSocket is accepted on the thread of the WebSockets",
+            ));
         }
         let SocketInfo::HttpSocketInfo(info) = self.info() else {
             unreachable!("an HttpSocket's info");
@@ -1082,7 +1178,10 @@ impl HttpSocket {
                 Some(at) => (&pair[..at], &pair[at + 1..]),
                 None => (pair, &pair[pair.len()..]),
             };
-            let Some(which) = [b"from".as_slice(), b"to", b"points"].iter().position(|n| *n == name) else {
+            let Some(which) = [b"from".as_slice(), b"to", b"points"]
+                .iter()
+                .position(|n| *n == name)
+            else {
                 return send(builder.error(400, &format!("Unknown parameter {}", lossy(name))));
             };
             // Decimal digits only.
@@ -1091,7 +1190,9 @@ impl HttpSocket {
                 .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|v| v.parse::<u64>().ok());
             let Some(number) = number else {
-                return send(builder.error(400, &format!("{} must be a whole number", lossy(name))));
+                return send(
+                    builder.error(400, &format!("{} must be a whole number", lossy(name))),
+                );
             };
             if values[which].replace(number).is_some() {
                 return send(builder.error(400, &format!("{} is given twice", lossy(name))));
@@ -1100,7 +1201,8 @@ impl HttpSocket {
         let [Some(from), Some(to), Some(points)] = values else {
             return send(builder.error(400, "from, to and points are required"));
         };
-        let plan = match psinode_native::health::reduce::plan(from, to, points, health.range_span()) {
+        let plan = match psinode_native::health::reduce::plan(from, to, points, health.range_span())
+        {
             Ok(plan) => plan,
             Err(why) => return send(builder.error(400, why)),
         };
@@ -1149,12 +1251,12 @@ impl HttpSocket {
             false
         };
         let json_content_type = req.headers.text("content-type") == "application/json";
-        let unsupported_json =
-            || builder.error(415, "Content-Type must be application/json\n");
+        let unsupported_json = || builder.error(415, "Content-Type must be application/json\n");
 
-        if let (Some(health), Some(rest)) =
-            (&config.health, req_target.strip_prefix(b"/native/admin/health/".as_slice()))
-        {
+        if let (Some(health), Some(rest)) = (
+            &config.health,
+            req_target.strip_prefix(b"/native/admin/health/".as_slice()),
+        ) {
             let (name, query) = match rest.iter().position(|b| *b == b'?') {
                 Some(at) => (&rest[..at], &rest[at + 1..]),
                 None => (rest, &rest[rest.len()..]),
@@ -1164,7 +1266,10 @@ impl HttpSocket {
                     if req.method != "GET" {
                         send(method_not_allowed("GET"));
                     } else if !req.is_upgrade() {
-                        send(builder.error(400, "The health stream is a WebSocket: an upgrade is required"));
+                        send(builder.error(
+                            400,
+                            "The health stream is a WebSocket: an upgrade is required",
+                        ));
                     } else if !forbid_cross_origin() {
                         self.accept_health_stream(node, health);
                     }
@@ -1187,7 +1292,12 @@ impl HttpSocket {
                         }
                         let wanted = serde_json::from_slice::<serde_json::Value>(&req.body)
                             .ok()
-                            .and_then(|v| v.as_object().filter(|o| o.len() == 1)?.get("enabled")?.as_bool());
+                            .and_then(|v| {
+                                v.as_object()
+                                    .filter(|o| o.len() == 1)?
+                                    .get("enabled")?
+                                    .as_bool()
+                            });
                         match wanted {
                             // The sampler thread makes or removes the
                             // ring; the setting goes to the config file.
@@ -1205,7 +1315,10 @@ impl HttpSocket {
                                 }
                                 Err(why) => send(builder.error(409, why)),
                             },
-                            None => send(builder.error(400, "The body must be {\"enabled\":true} or {\"enabled\":false}")),
+                            None => send(builder.error(
+                                400,
+                                "The body must be {\"enabled\":true} or {\"enabled\":false}",
+                            )),
                         }
                     } else {
                         send(method_not_allowed("GET, PUT"));
@@ -1294,14 +1407,20 @@ impl HttpSocket {
                 match &config.log_stream {
                     Some(log) => {
                         let link = crate::websocket::log_link(node, log);
-                        self.send_outcome(Outcome::Upgrade { response: self.accept_response(), link });
+                        self.send_outcome(Outcome::Upgrade {
+                            response: self.accept_response(),
+                            link,
+                        });
                     }
                     None => send(builder.not_found(&req.target)),
                 }
             }
             target
                 if req.is_upgrade()
-                    && config.extra_streams.iter().any(|(at, _)| at.as_bytes() == target) =>
+                    && config
+                        .extra_streams
+                        .iter()
+                        .any(|(at, _)| at.as_bytes() == target) =>
             {
                 if forbid_cross_origin() {
                     return Ok(());
@@ -1312,7 +1431,10 @@ impl HttpSocket {
                     .find(|(at, _)| at.as_bytes() == target)
                     .expect("checked");
                 let link = crate::websocket::log_link(node, stream);
-                self.send_outcome(Outcome::Upgrade { response: self.accept_response(), link });
+                self.send_outcome(Outcome::Upgrade {
+                    response: self.accept_response(),
+                    link,
+                });
             }
             b"/native/admin/keys" => {
                 if req.method == "GET" {
@@ -1391,14 +1513,26 @@ impl HttpSocket {
                     None => send(builder.not_found(&req.target)),
                 }
             }
-            target => match config.extra_get.iter().find(|(name, _)| name.as_bytes() == target) {
-                Some((_, get)) if req.method == "GET" => send(builder.ok(get(node), "application/json")),
+            target => match config
+                .extra_get
+                .iter()
+                .find(|(name, _)| name.as_bytes() == target)
+            {
+                Some((_, get)) if req.method == "GET" => {
+                    send(builder.ok(get(node), "application/json"))
+                }
                 Some(_) => send(method_not_allowed("GET")),
-                None => match config.extra_get_under.iter().find(|(prefix, _)| target.starts_with(prefix.as_bytes())) {
-                    Some((prefix, get)) if req.method == "GET" => match get(node, &target[prefix.len()..]) {
-                        Some(bytes) => send(builder.ok(bytes, "application/octet-stream")),
-                        None => send(builder.not_found(&req.target)),
-                    },
+                None => match config
+                    .extra_get_under
+                    .iter()
+                    .find(|(prefix, _)| target.starts_with(prefix.as_bytes()))
+                {
+                    Some((prefix, get)) if req.method == "GET" => {
+                        match get(node, &target[prefix.len()..]) {
+                            Some(bytes) => send(builder.ok(bytes, "application/octet-stream")),
+                            None => send(builder.not_found(&req.target)),
+                        }
+                    }
                     Some(_) => send(method_not_allowed("GET")),
                     None => send(builder.not_found(&req.target)),
                 },
@@ -1414,7 +1548,8 @@ fn need_genesis(node: &Node) -> Result<bool> {
     let shared = &node.system.shared_database;
     let db = Database::new(shared.clone(), shared.get_head());
     let _session = db.start_read()?;
-    let status = db.kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &psibase::status_key())?;
+    let status =
+        db.kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &psibase::status_key())?;
     Ok(!status.is_some_and(|s| s.head.is_some()))
 }
 
@@ -1563,7 +1698,9 @@ pub fn call_close(node: &Rc<Node>, socket: &dyn Socket) {
             // While the node stops, a service that wants to open a
             // connection in its close handler (x-peers dials a peer that
             // went away again) is refused: that is not worth a warning.
-            Err(e) if node.closing.get() => node.log(Level::Debug, &format!("x-http::close failed: {e}")),
+            Err(e) if node.closing.get() => {
+                node.log(Level::Debug, &format!("x-http::close failed: {e}"))
+            }
             Err(e) => node.log(Level::Warning, &format!("x-http::close failed: {e}")),
         }
     }
@@ -1587,15 +1724,17 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
     node.last_socket.borrow_mut().take();
     if !node.thread {
         use crate::node::Work;
-        node.work.count(if req.method == "POST" && req.target.starts_with(b"/push_transaction") {
-            Work::Pushes
-        } else if req.target.starts_with(b"/native/") {
-            Work::Native
-        } else if req.headers.contains("upgrade") {
-            Work::Upgrades
-        } else {
-            Work::Other
-        });
+        node.work.count(
+            if req.method == "POST" && req.target.starts_with(b"/push_transaction") {
+                Work::Pushes
+            } else if req.target.starts_with(b"/native/") {
+                Work::Native
+            } else if req.headers.contains("upgrade") {
+                Work::Upgrades
+            } else {
+                Work::Other
+            },
+        );
     }
     node.serve_timed_out.set(false);
     // Usage metering: one request, its bytes, and the wall clock of this
@@ -1659,7 +1798,11 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
         // host and contentType are declared UTF-8 (HttpRequest in Rpc.hpp),
         // and a header value may hold any byte above 0x7F. Refuse such a
         // request here.
-        if req.headers.get("host").is_some_and(|h| std::str::from_utf8(h).is_err()) {
+        if req
+            .headers
+            .get("host")
+            .is_some_and(|h| std::str::from_utf8(h).is_err())
+        {
             send_now(builder.bad_request("The Host header is not valid UTF-8"));
             return Ok(());
         }
@@ -1684,6 +1827,15 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
         // Runs posted while this request is served are charged to it
         *bc.usage.borrow_mut() = usage_record.clone();
 
+        // The node thread has no budget of its own (`LocalExec::run`
+        // sets a thread's): its run of `serve` gets the same limit from
+        // the watchdog, so that a request is not without one because of
+        // where it runs (one with an Upgrade header runs here).
+        let node_thread_limit = (!node.thread)
+            .then(|| {
+                crate::threads::worker_limit(&node.config.limits, crate::threads::budget_hint(&req))
+            })
+            .flatten();
         let reply = reply.take().expect("not answered yet");
         let socket = HttpSocket::new(node, req, peer, reply);
         socket.base().set_usage(usage_record.clone());
@@ -1703,6 +1855,9 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             let dyn_socket: Rc<dyn Socket> = socket.clone();
             node.sockets
                 .add(&node.writer, &dyn_socket, Some(&tc.owned_sockets), None)?;
+            if let Some(limit) = node_thread_limit {
+                tc.set_watchdog(limit);
+            }
             let action = Action {
                 sender: AccountNumber::default(),
                 service: proxy_service(),
@@ -1713,8 +1868,13 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
                 tc.set_failed();
                 // Stopped at its limit before it answered. (One that had
                 // sent its reply has answered: on the node thread the
-                // reply is on its way by then, as in the C++.)
-                if matches!(e, Error::Timeout) && !socket.reply_sent() {
+                // reply is on its way by then, as in the C++.) A request
+                // the service had kept by then (`deferReply`: its socket
+                // is no longer one that closes with the context) is not
+                // answered here either: it is answered by whoever sends
+                // its reply, as one whose run aborted after it was kept.
+                let kept = !socket.base().auto_closing.get();
+                if matches!(e, Error::Timeout) && !socket.reply_sent() && !kept {
                     node.serve_timed_out.set(true);
                 }
                 *socket.refusal.borrow_mut() = Some(serve_refusal(&e, tc.service_abort.get()));
@@ -1741,7 +1901,9 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
     if let Some(record) = &usage_record {
         // The socket's record if the request became an account's while it
         // was served; otherwise the connection's.
-        let changed = usage_socket.as_ref().and_then(|socket| socket.base().usage_unless(Some(record)));
+        let changed = usage_socket
+            .as_ref()
+            .and_then(|socket| socket.base().usage_unless(Some(record)));
         let who = changed.as_ref().unwrap_or(record);
         // Elapsed time, whatever the thread did with it
         // (gofractally/psibase#2253).
@@ -1775,7 +1937,9 @@ mod sibling_tests {
     use crate::parser::{parse, Parsed};
 
     fn request(host: &str, origin: Option<&str>) -> Request {
-        let origin = origin.map(|o| format!("Origin: {o}\r\n")).unwrap_or_default();
+        let origin = origin
+            .map(|o| format!("Origin: {o}\r\n"))
+            .unwrap_or_default();
         let raw = format!("GET /q HTTP/1.1\r\nHost: {host}\r\n{origin}\r\n");
         match parse(raw.as_bytes(), 1024).expect("parses") {
             Parsed::Request(r, _) => *r,
@@ -1786,12 +1950,33 @@ mod sibling_tests {
     #[test]
     fn the_page_that_asked_is_a_sibling_or_nobody() {
         let page = |host, origin| sibling_page(&request(host, origin)).0;
-        assert_eq!(page("transact.net.example:8080", Some("https://supervisor.net.example:8080")), "https://supervisor.net.example:8080");
+        assert_eq!(
+            page(
+                "transact.net.example:8080",
+                Some("https://supervisor.net.example:8080")
+            ),
+            "https://supervisor.net.example:8080"
+        );
         // The same host, another network, no page, a node-local service
-        assert_eq!(page("transact.net.example", Some("https://transact.net.example")), "");
-        assert_eq!(page("transact.net.example", Some("https://supervisor.other.example")), "");
+        assert_eq!(
+            page("transact.net.example", Some("https://transact.net.example")),
+            ""
+        );
+        assert_eq!(
+            page(
+                "transact.net.example",
+                Some("https://supervisor.other.example")
+            ),
+            ""
+        );
         assert_eq!(page("transact.net.example", None), "");
-        assert_eq!(page("x-admin.net.example", Some("https://supervisor.net.example")), "");
+        assert_eq!(
+            page(
+                "x-admin.net.example",
+                Some("https://supervisor.net.example")
+            ),
+            ""
+        );
     }
 
     #[test]
@@ -1801,14 +1986,29 @@ mod sibling_tests {
             idle_timeout_us: AtomicI64::new(-1),
             shutdown: std::sync::atomic::AtomicBool::new(false),
         });
-        let peer = Peer { endpoint: None, secure: false, usage: Default::default() };
+        let peer = Peer {
+            endpoint: None,
+            secure: false,
+            usage: Default::default(),
+        };
         let answer = |origin| {
-            crate::threads::timeout_reply(&limits, &request("transact.net.example", origin), &peer, None)
+            crate::threads::timeout_reply(
+                &limits,
+                &request("transact.net.example", origin),
+                &peer,
+                None,
+            )
         };
         let named = answer(Some("http://supervisor.net.example"));
         assert_eq!(named.status, 500);
-        assert_eq!(named.headers.get("access-control-allow-origin"), Some(&b"http://supervisor.net.example"[..]));
-        assert_eq!(named.headers.get("access-control-allow-credentials"), Some(&b"true"[..]));
+        assert_eq!(
+            named.headers.get("access-control-allow-origin"),
+            Some(&b"http://supervisor.net.example"[..])
+        );
+        assert_eq!(
+            named.headers.get("access-control-allow-credentials"),
+            Some(&b"true"[..])
+        );
         let other = answer(Some("http://elsewhere.example"));
         assert_eq!(other.status, 500);
         assert_eq!(other.headers.get("access-control-allow-origin"), None);

@@ -8,7 +8,18 @@ pub mod tables {
     use psibase::*;
 
     #[table(name = "CandidateInfoTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct CandidateInfo {
         pub account: AccountNumber,
         pub endpoint: String,
@@ -24,7 +35,16 @@ pub mod tables {
     }
 
     #[table(name = "ProdsConfigTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ProdsConfig {
         pub maxProds: u8,
     }
@@ -34,7 +54,16 @@ pub mod tables {
     }
 
     #[table(name = "FinalityKeyTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct FinalityKeyRow {
         pub key: Checksum256,
         pub account: AccountNumber,
@@ -102,8 +131,12 @@ pub mod service {
 
     fn with_producers(data: &ConsensusData, producers: Vec<Producer>) -> ConsensusData {
         match data {
-            ConsensusData::CftConsensus(_) => ConsensusData::CftConsensus(CftConsensus { producers }),
-            ConsensusData::BftConsensus(_) => ConsensusData::BftConsensus(BftConsensus { producers }),
+            ConsensusData::CftConsensus(_) => {
+                ConsensusData::CftConsensus(CftConsensus { producers })
+            }
+            ConsensusData::BftConsensus(_) => {
+                ConsensusData::BftConsensus(BftConsensus { producers })
+            }
         }
     }
 
@@ -155,7 +188,11 @@ pub mod service {
         check(!producers.is_empty(), "no producers");
 
         for prod in producers {
-            accounts::Wrapper::call_from(ACCOUNTS).newAccount(prod.name, AUTH_DELEGATE, NewAccountMode::RequireNew);
+            accounts::Wrapper::call_from(ACCOUNTS).newAccount(
+                prod.name,
+                AUTH_DELEGATE,
+                NewAccountMode::RequireNew,
+            );
         }
     }
 
@@ -180,7 +217,10 @@ pub mod service {
                 abort_message(&format!("Unknown service account: {}", account))
             };
             if code.flags & CodeRow::IS_VERIFY == 0 {
-                abort_message(&format!("Service account {} cannot be used for block production", account));
+                abort_message(&format!(
+                    "Service account {} cannot be used for block production",
+                    account
+                ));
             }
         }
     }
@@ -196,17 +236,30 @@ pub mod service {
             if let Some(finality) = &prod.finality {
                 let candidate = candidates.get_index_pk().get(&prod.name);
                 if !candidate.is_some_and(|candidate| candidate.finality == prod.finality) {
-                    abort_message(&format!("The finality key of {} is not the one it registered", prod.name));
+                    abort_message(&format!(
+                        "The finality key of {} is not the one it registered",
+                        prod.name
+                    ));
                 }
                 keys.push(finality.clone());
             }
             if let Some(service) = aggregate_finality {
-                if !prod.finality.as_ref().is_some_and(|finality| finality.service == service) {
-                    abort_message(&format!("Producer {} has no finality key of {}", prod.name, service));
+                if !prod
+                    .finality
+                    .as_ref()
+                    .is_some_and(|finality| finality.service == service)
+                {
+                    abort_message(&format!(
+                        "Producer {} has no finality key of {}",
+                        prod.name, service
+                    ));
                 }
             }
         }
-        check(!has_duplicate(keys), "Two producers have the same finality key");
+        check(
+            !has_duplicate(keys),
+            "Two producers have the same finality key",
+        );
     }
 
     // The keys producers sign blocks with: a producer with a key is a
@@ -227,19 +280,30 @@ pub mod service {
             if first {
                 continue;
             }
-            if in_force.iter().any(|p| p.name == prod.name && p.auth == prod.auth) {
+            if in_force
+                .iter()
+                .any(|p| p.name == prod.name && p.auth == prod.auth)
+            {
                 continue;
             }
             let candidate = candidates.get_index_pk().get(&prod.name);
-            if !candidate.is_some_and(|candidate| candidate.proven && candidate.claim == prod.auth) {
-                abort_message(&format!("The key of {} is not one it registered with a proof", prod.name));
+            if !candidate.is_some_and(|candidate| candidate.proven && candidate.claim == prod.auth)
+            {
+                abort_message(&format!(
+                    "The key of {} is not one it registered with a proof",
+                    prod.name
+                ));
             }
         }
         check(!has_duplicate(keys), "Two producers have the same key");
     }
 
     fn change_made_in_this_block(status: &StatusRow) -> bool {
-        status.consensus.next.as_ref().is_some_and(|next| next.blockNum == status.current.blockNum)
+        status
+            .consensus
+            .next
+            .as_ref()
+            .is_some_and(|next| next.blockNum == status.current.blockNum)
     }
 
     // The rules of the node for a change of consensus, as far as a service
@@ -248,7 +312,10 @@ pub mod service {
     // that the current consensus has. The chain's first block is held to
     // none but the first.
     fn check_change(status: &StatusRow, producers: &[Producer]) {
-        check(status.consensus.next.is_none() || change_made_in_this_block(status), PENDING);
+        check(
+            status.consensus.next.is_none() || change_made_in_this_block(status),
+            PENDING,
+        );
         let current = &status.consensus.current;
         if producers_of(&current.data).is_empty() {
             return;
@@ -261,7 +328,11 @@ pub mod service {
             );
         }
         let has = |claim: &Claim| {
-            no_claim(claim) || current.services.iter().any(|service| service.codeNum == claim.service)
+            no_claim(claim)
+                || current
+                    .services
+                    .iter()
+                    .any(|service| service.codeNum == claim.service)
         };
         for prod in producers {
             check(
@@ -282,7 +353,10 @@ pub mod service {
     }
 
     fn max_prods() -> u8 {
-        ProdsConfigTable::read_write().get_index_pk().get(&()).map_or(DEFAULT_MAX_PRODS, |config| config.maxProds)
+        ProdsConfigTable::read_write()
+            .get_index_pk()
+            .get(&())
+            .map_or(DEFAULT_MAX_PRODS, |config| config.maxProds)
     }
 
     fn check_count(producers: &[Producer], max: u8) {
@@ -292,7 +366,12 @@ pub mod service {
         }
     }
 
-    fn set_next(native: &KvHandle, mut status: StatusRow, data: ConsensusData, aggregate_finality: Option<AccountNumber>) {
+    fn set_next(
+        native: &KvHandle,
+        mut status: StatusRow,
+        data: ConsensusData,
+        aggregate_finality: Option<AccountNumber>,
+    ) {
         status.consensus.next = Some(PendingConsensus {
             consensus: Consensus {
                 data,
@@ -314,7 +393,9 @@ pub mod service {
         let producers = producers_of(&consensus);
         check_count(producers, max_prods());
         check_verify_services(producers, None);
-        let Some(status) = status else { abort_message("Missing status row") };
+        let Some(status) = status else {
+            abort_message("Missing status row")
+        };
         check_change(&status, producers);
         let aggregate_finality = pending_or_current(&status).aggregateFinality;
         check(
@@ -359,7 +440,10 @@ pub mod service {
     // already asked for. A change announced by an earlier block is
     // pending, and nothing is added to it or taken from it.
     fn producers_to_change(status: &StatusRow) -> Vec<Producer> {
-        check(status.consensus.next.is_none() || change_made_in_this_block(status), PENDING);
+        check(
+            status.consensus.next.is_none() || change_made_in_this_block(status),
+            PENDING,
+        );
         producers_of(&pending_or_current(status).data).clone()
     }
 
@@ -375,11 +459,18 @@ pub mod service {
         if !(candidate.proven || no_claim(&candidate.claim)) {
             abort_message(&format!("{} has not proven its key", name));
         }
-        let prod = Producer { name, auth: candidate.claim, finality: candidate.finality };
+        let prod = Producer {
+            name,
+            auth: candidate.claim,
+            finality: candidate.finality,
+        };
         match prods.iter_mut().find(|p| p.name == name) {
             Some(existing) => {
                 if *existing == prod {
-                    abort_message(&format!("{} is already a producer, with the keys it has registered", name));
+                    abort_message(&format!(
+                        "{} is already a producer, with the keys it has registered",
+                        name
+                    ));
                 }
                 *existing = prod;
             }
@@ -408,8 +499,13 @@ pub mod service {
     fn setFinality(service: Option<AccountNumber>) {
         check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
         let native = native(KvMode::ReadWrite);
-        let Some(status) = status_row(&native) else { abort_message("Missing status row") };
-        check(status.consensus.next.is_none() || change_made_in_this_block(&status), PENDING);
+        let Some(status) = status_row(&native) else {
+            abort_message("Missing status row")
+        };
+        check(
+            status.consensus.next.is_none() || change_made_in_this_block(&status),
+            PENDING,
+        );
         let next = pending_or_current(&status).clone();
         if service.is_some() {
             check(
@@ -435,7 +531,10 @@ pub mod service {
 
     fn check_is_verify(service: AccountNumber) {
         if !code_row(service).is_some_and(|code| code.flags & CodeRow::IS_VERIFY != 0) {
-            abort_message(&format!("Service account {} cannot be used for block production", service));
+            abort_message(&format!(
+                "Service account {} cannot be used for block production",
+                service
+            ));
         }
     }
 
@@ -449,9 +548,15 @@ pub mod service {
         let proven;
         if no_claim(&claim) {
             // No key: nothing to prove, and nothing is proven.
-            check(proof.is_empty(), "A candidate with no key has nothing to prove");
+            check(
+                proof.is_empty(),
+                "A candidate with no key has nothing to prove",
+            );
             proven = false;
-        } else if existing.as_ref().is_some_and(|row| row.proven && row.claim == claim) {
+        } else if existing
+            .as_ref()
+            .is_some_and(|row| row.proven && row.claim == claim)
+        {
             // The key it has proven already: another endpoint.
             proven = true;
         } else {
@@ -466,7 +571,15 @@ pub mod service {
             );
             proven = true;
         }
-        table.put(&CandidateInfo { account: sender, endpoint, claim, finality, proven }).unwrap();
+        table
+            .put(&CandidateInfo {
+                account: sender,
+                endpoint,
+                claim,
+                finality,
+                proven,
+            })
+            .unwrap();
     }
 
     fn finality_key_id(claim: &Claim) -> Checksum256 {
@@ -491,20 +604,34 @@ pub mod service {
             // here: registering it again returned above.)
             let id = finality_key_id(finality);
             if let Some(holder) = keys.get_index_pk().get(&id) {
-                abort_message(&format!("Finality key already registered by {}", holder.account));
+                abort_message(&format!(
+                    "Finality key already registered by {}",
+                    holder.account
+                ));
             }
             // Nor a key that the consensus still names for another account
             for set in [current_producers(), next_producers()] {
                 for prod in set {
                     if prod.name != sender && prod.finality.as_ref() == Some(finality) {
-                        abort_message(&format!("Finality key is still the key of producer {}", prod.name));
+                        abort_message(&format!(
+                            "Finality key is still the key of producer {}",
+                            prod.name
+                        ));
                     }
                 }
             }
             // The proof of possession, made for this account. The service
             // aborts if it is not one.
-            verify_bls::Wrapper::call_to(finality.service).verifyPop(sender, finality.rawData.clone(), proof);
-            keys.put(&FinalityKeyRow { key: id, account: sender }).unwrap();
+            verify_bls::Wrapper::call_to(finality.service).verifyPop(
+                sender,
+                finality.rawData.clone(),
+                proof,
+            );
+            keys.put(&FinalityKeyRow {
+                key: id,
+                account: sender,
+            })
+            .unwrap();
         }
         if let Some(old) = &candidate.finality {
             keys.erase(&finality_key_id(old));
@@ -528,7 +655,11 @@ pub mod service {
 
         let table = CandidateInfoTable::read_write();
         // Its finality key is free for another account
-        if let Some(finality) = table.get_index_pk().get(&sender).and_then(|candidate| candidate.finality) {
+        if let Some(finality) = table
+            .get_index_pk()
+            .get(&sender)
+            .and_then(|candidate| candidate.finality)
+        {
             FinalityKeyTable::read_write().erase(&finality_key_id(&finality));
         }
         table.erase(&sender);
@@ -551,7 +682,9 @@ pub mod service {
     #[action]
     fn setMaxProds(maxProds: u8) {
         check(get_sender() == get_service(), SENDER_IS_NOT_THE_SERVICE);
-        ProdsConfigTable::read_write().put(&ProdsConfig { maxProds }).unwrap();
+        ProdsConfigTable::read_write()
+            .put(&ProdsConfig { maxProds })
+            .unwrap();
     }
 
     #[action]
@@ -580,18 +713,32 @@ pub mod service {
     }
 
     #[action]
-    fn checkAuthSys(flags: u32, sender: AccountNumber, action: ServiceMethod, claims: Vec<Claim>) -> bool {
+    fn checkAuthSys(
+        flags: u32,
+        sender: AccountNumber,
+        action: ServiceMethod,
+        claims: Vec<Claim>,
+    ) -> bool {
         // verify that all claims are valid
         let expected: Vec<Claim> = current_producers().into_iter().map(|p| p.auth).collect();
-        let matching =
-            expected.iter().filter(|claim| no_claim(claim) || claims.contains(claim)).count();
-        let needed = if expected.is_empty() { 0 } else { threshold(sender) as usize };
+        let matching = expected
+            .iter()
+            .filter(|claim| no_claim(claim) || claims.contains(claim))
+            .count();
+        let needed = if expected.is_empty() {
+            0
+        } else {
+            threshold(sender) as usize
+        };
         matching >= needed
     }
 
     #[action]
     fn canAuthUserSys(user: AccountNumber) {
-        check(user == STRONG || user == WEAK, "Can only authorize predefined accounts");
+        check(
+            user == STRONG || user == WEAK,
+            "Can only authorize predefined accounts",
+        );
     }
 
     #[action]
@@ -602,7 +749,11 @@ pub mod service {
     #[action]
     fn isAuthSys(sender: AccountNumber, authorizers: Vec<AccountNumber>) -> bool {
         let producers = producer_names();
-        let needed = if producers.is_empty() { 0 } else { threshold(sender) as usize };
+        let needed = if producers.is_empty() {
+            0
+        } else {
+            threshold(sender) as usize
+        };
         count_overlapping(&producers, &authorizers) >= needed
     }
 

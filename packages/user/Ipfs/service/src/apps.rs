@@ -52,10 +52,17 @@ pub fn quota_of(user: AccountNumber, app: AccountNumber) -> Option<u64> {
     if let Some(grant) = AppGrantTable::read().get_index_pk().get(&(user, app)) {
         return Some(grant.quota);
     }
-    if AppEndedTable::read().get_index_pk().get(&(user, app)).is_some() {
+    if AppEndedTable::read()
+        .get_index_pk()
+        .get(&(user, app))
+        .is_some()
+    {
         return None;
     }
-    AppDefaultTable::read().get_index_pk().get(&app).map(|default| default.quota)
+    AppDefaultTable::read()
+        .get_index_pk()
+        .get(&app)
+        .map(|default| default.quota)
 }
 
 pub fn grant(user: AccountNumber, app: AccountNumber, quota: u64) {
@@ -65,7 +72,9 @@ pub fn grant(user: AccountNumber, app: AccountNumber, quota: u64) {
     if quota > MAX_QUOTA {
         fail("that quota is more than any app may be given");
     }
-    AppGrantTable::new().put(&AppGrant { user, app, quota }).unwrap();
+    AppGrantTable::new()
+        .put(&AppGrant { user, app, quota })
+        .unwrap();
     AppEndedTable::new().erase(&(user, app));
 }
 
@@ -91,7 +100,9 @@ pub fn set_default(app: AccountNumber, quota: u64) {
     if quota > MAX_DEFAULT_QUOTA {
         fail("a default grant is given with no question: at most 1,048,576 bytes");
     }
-    AppDefaultTable::new().put(&AppDefault { app, quota }).unwrap();
+    AppDefaultTable::new()
+        .put(&AppDefault { app, quota })
+        .unwrap();
 }
 
 /// The bytes of everything under `apps/<app>` of `user`'s files: what the
@@ -101,7 +112,9 @@ fn used(user: AccountNumber, app: &str) -> u64 {
 }
 
 pub fn set_app_path(user: AccountNumber, app: AccountNumber, path: &str, id: &str) {
-    let Some(quota) = quota_of(user, app) else { fail("that app has no grant to store in your files") };
+    let Some(quota) = quota_of(user, app) else {
+        fail("that app has no grant to store in your files")
+    };
     let app = app.to_string();
     let names = match crate::core::split_path(path) {
         Ok(names) => names,

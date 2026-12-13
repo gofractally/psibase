@@ -6,8 +6,8 @@
 //! is put on record by the `favor` service when the account is made: a
 //! record of good will, not a claim on anybody.
 //!
-//! All of it is for this app's own view (the page of `invite`), as the
-//! signed-in account. The key of an invite never leaves the device but as
+//! All of it but `made_me` is for this app's own view (the page of
+//! `invite`), as the signed-in account. The key of an invite never leaves the device but as
 //! part of the link: the view makes it, hands it over here sealed, and
 //! this plugin keeps the link's secret in a table of this device, so that
 //! the link can be shown again while the invite is open.
@@ -125,6 +125,15 @@ interface! {
         /// while the person has not decided, and `declined` if they did
         /// not add it. `back`: as for `create`.
         fn add_contact(id: u32, back: String) -> bool;
+        /// Whether the gift invite `id` made THE SIGNED-IN ACCOUNT: what a
+        /// new account's welcome asks before it names an inviter. The
+        /// account is never an argument: it is who is signed in, asked of
+        /// the invite service with that account's own session, which is
+        /// answered about itself (and nobody else is, of this account).
+        /// False for nobody signed in. FOR ANY APP'S PLUGIN AND THE DOCK:
+        /// it says of the account only what the account's own arrival
+        /// address already said to the page that asks.
+        fn made_me(id: u32) -> bool;
         /// Takes an open invite back: its link stops working, and the
         /// fuel and the gift go back to the account's deposit with the
         /// invite service.

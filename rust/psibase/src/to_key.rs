@@ -1,4 +1,3 @@
-
 use async_graphql::connection::CursorType;
 
 /// A serialized key

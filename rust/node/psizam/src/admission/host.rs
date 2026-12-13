@@ -49,9 +49,17 @@ pub const HOST_FUNCTIONS: &[HostFunction] = &[
     env("importHandles", &[I32, I32], &[I64]),
     env("kvPut", &[I32, I32, I32, I32, I32, I32], &[I64]),
     env("kvRemove", &[I32, I32, I32], &[]),
-    env("kvRemoveRange", &[I32, I32, I32, I32, I32, I32, I32], &[I64]),
+    env(
+        "kvRemoveRange",
+        &[I32, I32, I32, I32, I32, I32, I32],
+        &[I64],
+    ),
     env("kvGet", &[I32, I32, I32, I32, I32, I32], &[I64]),
-    env("kvScan", &[I32, I32, I32, I32, I32, I32, I32, I32, I32, I32], &[I64]),
+    env(
+        "kvScan",
+        &[I32, I32, I32, I32, I32, I32, I32, I32, I32, I32],
+        &[I64],
+    ),
     env("kvGetStorageUsage", &[I32, I32], &[I64]),
     env("checkoutSubjective", &[], &[]),
     env("commitSubjective", &[], &[I32]),
@@ -62,7 +70,11 @@ pub const HOST_FUNCTIONS: &[HostFunction] = &[
     env("readFile", &[I32, I32, I32, I32], &[I64]),
     env("emitEvent", &[I32, I32, I32], &[]),
     env("sha256", &[I32, I32, I32], &[]),
-    env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
+    env(
+        "indexEvent",
+        &[I64, I32, I64, I32, I32, I32, I32, I32],
+        &[I32],
+    ),
     env("indexSetRoot", &[I32, I32], &[]),
     env("indexGasStated", &[], &[I64]),
 ];
@@ -78,6 +90,7 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
     env("socketSubscribe", &[I32, I32, I32], &[I32]),
     env("eventsRegion", &[I32, I32], &[I32]),
     env("eventsWait", &[I32, I32, I32], &[I32]),
+    env("vault", &[I32, I32], &[I32]),
 ];
 
 /// The one function of [`HOST_FUNCTIONS`] that a service on a chain may
@@ -111,7 +124,11 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// `checkImports(module, allowLocal)`
-pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool, allow_debug: bool) -> Result<(), String> {
+pub(crate) fn check_imports(
+    module: &Module<'_>,
+    allow_local: bool,
+    allow_debug: bool,
+) -> Result<(), String> {
     for import in &module.imports {
         let name = format!("{}.{}", text(import.module), text(import.field));
         if import.kind != ExternalKind::Function {

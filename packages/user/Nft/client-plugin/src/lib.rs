@@ -16,7 +16,9 @@ struct Nft;
 fn from_a_plugin() -> Result<String> {
     let sender = host::sender();
     if envelope::is_view(&sender) || sender == envelope::HOST {
-        return Err(Error::new("this adds to a transaction another plugin opened: it is called by a plugin"));
+        return Err(Error::new(
+            "this adds to a transaction another plugin opened: it is called by a plugin",
+        ));
     }
     Ok(sender)
 }
@@ -54,9 +56,16 @@ async fn details(id: u32) -> Result<(String, String)> {
     struct Answer {
         data: Option<Data>,
     }
-    let text = host::query(format!("query {{ nftDetails(nftId: {id}) {{ issuer {{ account }} owner {{ account }} }} }}")).await?;
-    let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the nft service's answer: {e}")))?;
-    let found = answer.data.and_then(|d| d.nft_details).ok_or_else(|| Error::new(format!("there is no NFT {id}")))?;
+    let text = host::query(format!(
+        "query {{ nftDetails(nftId: {id}) {{ issuer {{ account }} owner {{ account }} }} }}"
+    ))
+    .await?;
+    let answer: Answer = serde_json::from_str(&text)
+        .map_err(|e| Error::new(format!("the nft service's answer: {e}")))?;
+    let found = answer
+        .data
+        .and_then(|d| d.nft_details)
+        .ok_or_else(|| Error::new(format!("there is no NFT {id}")))?;
     Ok((found.issuer.account, found.owner.account))
 }
 
@@ -72,7 +81,11 @@ impl ApiHandler for Nft {
         // app's plugin reads it; none needs it today.
         let (sender, origin) = (host::sender(), host::origin());
         if !(envelope::is_view(&sender) && origin == host::service()) {
-            let who = if sender.is_empty() { "nobody".to_string() } else { sender };
+            let who = if sender.is_empty() {
+                "nobody".to_string()
+            } else {
+                sender
+            };
             return Err(Error::new(format!("{who} may not read the NFTs offered to you or by you: they are shown in the nft app only")));
         }
         page.size()?;
@@ -124,17 +137,29 @@ impl ApiHandler for Nft {
         // else cannot end the query's text.
         let cursor = |c: &Option<String>| -> Result<Option<String>> {
             match c {
-                Some(c) if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '+' || ch == '/' || ch == '=') => Ok(Some(c.clone())),
+                Some(c)
+                    if c.chars().all(|ch| {
+                        ch.is_ascii_alphanumeric() || ch == '+' || ch == '/' || ch == '='
+                    }) =>
+                {
+                    Ok(Some(c.clone()))
+                }
                 Some(_) => Err(Error::new("not a cursor of this list")),
                 None => Ok(None),
             }
         };
         let mut arguments = format!("user: \"{user}\"");
         if let Some(n) = page.first {
-            arguments.push_str(&format!(", first: {}", n.min(psibase_client_plugin::page::MAX_PAGE)));
+            arguments.push_str(&format!(
+                ", first: {}",
+                n.min(psibase_client_plugin::page::MAX_PAGE)
+            ));
         }
         if let Some(n) = page.last {
-            arguments.push_str(&format!(", last: {}", n.min(psibase_client_plugin::page::MAX_PAGE)));
+            arguments.push_str(&format!(
+                ", last: {}",
+                n.min(psibase_client_plugin::page::MAX_PAGE)
+            ));
         }
         if let Some(c) = cursor(&page.after)? {
             arguments.push_str(&format!(", after: \"{c}\""));
@@ -146,10 +171,16 @@ impl ApiHandler for Nft {
             "query {{ userPending({arguments}) {{ edges {{ node {{ nftId credit {{ creditor debitor }} }} cursor }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"
         ))
         .await?;
-        let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the nft service's answer: {e}")))?;
+        let answer: Answer = serde_json::from_str(&text)
+            .map_err(|e| Error::new(format!("the nft service's answer: {e}")))?;
         let pending = match (answer.data, answer.errors) {
             (Some(data), _) => data.user_pending,
-            (None, errors) => return Err(Error::new(format!("the nft service refused the query: {}", errors.unwrap_or_default()))),
+            (None, errors) => {
+                return Err(Error::new(format!(
+                    "the nft service refused the query: {}",
+                    errors.unwrap_or_default()
+                )))
+            }
         };
         let edges: Vec<Edge<Offer>> = pending
             .edges
@@ -182,13 +213,16 @@ impl ApiHandler for Nft {
         from_a_plugin()?;
         signed_in()?;
         let action = Service::pack().debit(id, memo(memo_text)?);
-        host::join_transaction(tx).add(action.method.to_string(), action.rawData.to_vec()).await
+        host::join_transaction(tx)
+            .add(action.method.to_string(), action.rawData.to_vec())
+            .await
     }
 
     async fn offer(&self, tx: u64, id: u32, to: String, memo_text: String) -> Result<()> {
         let sender = from_a_plugin()?;
         signed_in()?;
-        let to_account = AccountNumber::from_exact(&to).map_err(|_| Error::new(format!("{to} is not an account")))?;
+        let to_account = AccountNumber::from_exact(&to)
+            .map_err(|_| Error::new(format!("{to} is not an account")))?;
         // Offering gives something away. The app that issued the NFT (a
         // symbol's NFT is the symbol service's, a token's the token
         // service's) asks unasked; from any other app the user is asked
@@ -205,7 +239,9 @@ impl ApiHandler for Nft {
             }
         }
         let action = Service::pack().credit(id, to_account, memo(memo_text)?);
-        host::join_transaction(tx).add(action.method.to_string(), action.rawData.to_vec()).await
+        host::join_transaction(tx)
+            .add(action.method.to_string(), action.rawData.to_vec())
+            .await
     }
 }
 

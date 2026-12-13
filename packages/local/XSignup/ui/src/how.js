@@ -1,45 +1,67 @@
 // THE FIRST PAGE OF A SIGN-UP: the ways this node offers (gofractally/
-// psibase#2390). Reached as `/?app=<app>&path=<page in the app>` from an
-// app's entering page or from the sign-in page.
+// psibase#2390), and what it gives (gofractally/psibase#2532). Reached as
+// `/`, or as `/?app=<app>&path=<page in the app>` from an app's entering
+// page or from the sign-in page: the app is where "Not now" goes back to,
+// and nothing else.
+//
+// WHERE THE VISITOR WAS GOING comes as `next=<app>/<page in the app>`, one
+// percent-encoded value of this page's query (the app's account name, `/`,
+// the page: `next=chat%2Froom%2F5%3Fthread%3D2`). This page reads it out of
+// the address once and gives it to `/begin`, which keeps it with the ticket
+// or, when it has not that shape, drops it and says nothing. It is what the
+// new account's arrival at Home carries on (`&next=`), for Home to open
+// after its welcome. This page never goes there.
+//
+// A NEW ACCOUNT ENTERS BY AN INVITE. This node makes one, as an account its
+// operator controls, for a visitor one of these ways vouches for; the
+// visitor then accepts it as any invite is accepted.
 //
 // It asks this host two things:
 //
-//   GET  /status                      which ways there are, and whether the
-//                                     node is creating accounts at all
-//   POST /begin {provider, app, path} the visitor chose one. The service makes
-//                                     the ticket for this sign-up and answers
-//                                     { ticket, url }: `url` is the provider's
-//                                     page, or null for a provider that has
-//                                     none (it answered at once).
+//   GET  /status            which ways there are, whether the node is
+//                           inviting at all, who invites and what the
+//                           invite carries
+//   POST /begin {provider, next}
+//                           the visitor chose one. The service makes the
+//                           ticket for this sign-up and answers
+//                           { ticket, url }: `url` is the provider's page,
+//                           or null for a provider that has none (it
+//                           answered at once).
 //
 // The provider sends the visitor back to this host, which sends them to
-// `/name?ticket=<ticket>`; a provider with no page is skipped and this page
+// `/ready?ticket=<ticket>`; a provider with no page is skipped and this page
 // goes there itself. The ticket is the service's own name for this sign-up:
-// it is in the address of this host's pages and the vault's page only, and
-// the pages send no referrer.
+// it is in the address of this host's pages only, and the pages send no
+// referrer.
 import { $, api, appAddress, appName, beginErrorWords, localPath, notice, providerErrorWords, root, rootName } from "./common.js";
 
 const query = new URLSearchParams(location.search);
 const app = appName(query.get("app"));
 const path = localPath(query.get("path"));
+// (Longer than the service takes it is not sent: the request is to be answered whatever a link says.)
+const next = ((value) => (typeof value === "string" && value && new TextEncoder().encode(value).length <= 512 ? value : undefined))(query.get("next"));
+
+/** What an invite from this node carries, in words; nothing where the node does not say. */
+const offered = (status) => {
+    const unit = typeof status.unit === "string" && status.unit ? ` ${status.unit}` : "";
+    const amount = (value) => (typeof value === "string" && /^[0-9]+(\.[0-9]+)?$/.test(value) && !/^0+(\.0+)?$/.test(value) ? `${value}${unit}` : "");
+    const parts = [amount(status.gift) && `${amount(status.gift)} as a welcome gift`, amount(status.fuel) && `${amount(status.fuel)} of fuel to get started`].filter(Boolean);
+    const who = typeof status.inviter === "string" && status.inviter ? `@${status.inviter}` : rootName;
+    return parts.length ? `${who} invites you, with ${parts.join(" and ")}.` : `${who} invites you.`;
+};
 
 const start = async () => {
     $("host").textContent = `${location.hostname} · the sign-up service of ${rootName}`;
-    // Why the provider sent the visitor back, if it did: said whether or not the address still names an app (a
-    // callback the service could not place names none).
+    // Why the provider sent the visitor back, if it did.
     const providerError = query.get("provider_error");
     if (providerError !== null) {
-        history.replaceState(null, "", app ? `/?${new URLSearchParams({ app, path })}` : "/");
+        const kept = new URLSearchParams(app ? { app, path } : {});
+        if (next !== undefined) kept.set("next", next);
+        history.replaceState(null, "", `/${kept.size ? `?${kept}` : ""}`);
         notice(providerErrorWords(providerError));
     }
-    if (!app) {
-        $("lede").textContent = providerError !== null ? `Start again from the app you were signing up for, or from ${rootName}.` : "This page is reached from an app, when you choose to create an account.";
-        $("leave").textContent = `Go to ${rootName}`;
-        $("leave").href = `${location.protocol}//${root}/`;
-        $("leave").hidden = providerError === null;
-        return;
-    }
-    $("leave").href = appAddress(app, path);
+    // "Not now": back to the app the visitor came from, or to the network.
+    $("leave").href = app ? appAddress(app, path) : `${location.protocol}//${root}/`;
     let status;
     try {
         status = await api("/status");
@@ -47,10 +69,11 @@ const start = async () => {
         return notice(e.message);
     }
     if (!status.open || !Array.isArray(status.providers) || status.providers.length === 0) {
-        $("lede").textContent = `${rootName} isn't creating new accounts right now.`;
+        // (Said, not hidden: a new account enters by an invite, and anybody who has an account can make one.)
+        $("lede").textContent = `${rootName} takes new accounts by invitation, and isn't giving invitations here right now. Ask someone who has an account to invite you.`;
         return;
     }
-    $("lede").textContent = `An account on ${rootName} works in every app. First, show that you are a person, one of these ways:`;
+    $("lede").textContent = `An account on ${rootName} works in every app. ${offered(status)} First, show that you are a person, one of these ways:`;
     for (const provider of status.providers) {
         if (typeof provider?.name !== "string" || typeof provider.label !== "string") continue;
         const button = document.createElement("button");
@@ -61,10 +84,10 @@ const start = async () => {
             notice();
             for (const each of $("providers").querySelectorAll("button")) each.disabled = true;
             try {
-                const begun = await api("/begin", { provider: provider.name, app, path });
+                const begun = await api("/begin", next === undefined ? { provider: provider.name } : { provider: provider.name, next });
                 if (typeof begun.ticket !== "string") throw new Error("Something went wrong. Try again.");
-                // (In place of this page: Back from the provider or the name is not to begin a second sign-up.)
-                location.replace(typeof begun.url === "string" && begun.url ? begun.url : `/name?${new URLSearchParams({ ticket: begun.ticket })}`);
+                // (In place of this page: Back from the provider or the invitation is not to begin a second sign-up.)
+                location.replace(typeof begun.url === "string" && begun.url ? begun.url : `/ready?${new URLSearchParams({ ticket: begun.ticket })}`);
             } catch (e) {
                 for (const each of $("providers").querySelectorAll("button")) each.disabled = false;
                 notice(beginErrorWords(e.status, e.message, rootName));
