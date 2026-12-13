@@ -179,7 +179,26 @@ def rustfmt_note():
     return ''
 
 
+def rustfmt_missing():
+    """Why rustfmt cannot run here, or '' when it can. A toolchain without the
+    component still has rustup's `rustfmt` on PATH, which fails on every file."""
+    try:
+        r = subprocess.run(['rustfmt', '--version'], capture_output=True, text=True)
+    except FileNotFoundError:
+        return 'rustfmt is not installed (rustup component add rustfmt)'
+    if r.returncode != 0:
+        return 'rustfmt is not installed for this toolchain (rustup component add rustfmt): ' + \
+            (r.stderr.strip().splitlines() or [''])[0]
+    return ''
+
+
 all_files = [(f, edition_of(f)) for f in files()]
+if mode != 'list':
+    missing = rustfmt_missing()
+    if missing:
+        # Exit 3: nothing was checked. ctest shows rs-test-fmt as skipped, not passed.
+        sys.stderr.write(missing + '\n')
+        sys.exit(3)
 if mode == 'list':
     for f, edition in all_files:
         print('%s %s' % (edition, f))
