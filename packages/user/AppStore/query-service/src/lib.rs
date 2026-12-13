@@ -246,6 +246,12 @@ mod service {
         /// The listed apps in the order of their names: all, those of one
         /// `category`, those whose name starts with `search`. At most 48
         /// at a time; `after`: the cursor of the last one had.
+        ///
+        /// `search` ALSO FINDS AN APP BY ITS ACCOUNT, named whole (whatever
+        /// its case, and with spaces left out: "BTC Wallet" is `btcwallet`):
+        /// somebody who knows an app by its account finds it whatever its
+        /// title is. That app is the first card of the first page; where
+        /// its title matches as well it is only in its place among the names.
         fn apps(&self, category: Option<String>, search: Option<String>, first: Option<u32>, after: Option<String>) -> Answer<CardPage> {
             let first = (first.unwrap_or(24) as usize).clamp(1, MAX_PAGE);
             let prefix = name_key(search.as_deref().unwrap_or(""));
@@ -263,11 +269,27 @@ mod service {
                 Some(cursor) => {
                     let app = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
                     let row = table.get_index_pk().get(&app).ok_or_else(|| "that app is no longer listed: start again".to_string())?;
-                    (row.name_key, AccountNumber::new(app.value + 1))
+                    if row.name_key.starts_with(&prefix) {
+                        (row.name_key, AccountNumber::new(app.value + 1))
+                    } else {
+                        // (The card found by its account, which is before the names: they begin after it.)
+                        (prefix.clone(), AccountNumber::new(0))
+                    }
                 }
             };
             let pre = pre_added(STORE);
             let mut page = CardPage::default();
+            // The app whose ACCOUNT is what was searched for: one read of its row.
+            if !prefix.is_empty() && after.as_deref().map_or(true, str::is_empty) {
+                let named: String = prefix.chars().filter(|c| !c.is_whitespace()).collect();
+                let found = AccountNumber::from_exact(&named).ok().and_then(|app| table.get_index_pk().get(&app));
+                if let Some(row) = found.filter(|row| !row.name_key.starts_with(&prefix) && category.map_or(true, |category| row.category == category)) {
+                    if let Some(node) = card(&row, &pre) {
+                        page.end_cursor = row.app.to_string();
+                        page.edges.push(CardEdge { cursor: row.app.to_string(), node });
+                    }
+                }
+            }
             let mut walked = 0;
             let mut take = |row: Listing| -> bool {
                 if !row.name_key.starts_with(&prefix) {
