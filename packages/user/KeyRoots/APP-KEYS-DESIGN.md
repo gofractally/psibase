@@ -1561,3 +1561,63 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   NOT BUILT of 6A: the dock's notice and Home's panel sentence for a row that holds ANOTHER passkey's key (the
   host marks it, logs it once, and answers the plugin `other-passkey`; no page shows it yet); the appended
   action is not yet counted by an app's fuel budget (the peer's).
+
+## 14. Landing note: publication with what the person is doing (2026-12-13)
+
+**What lands.** The account's key and each app's key are published by actions appended to a transaction the
+person is already making (6A); rows are create-only and removable by the account; Home's panel lists them, with
+Remove, "Publish again", a row for a key that is not this device's, and the keys that changed; `key_of` in
+key-roots' client plugin (row first, else the first-contact child; a changed key is shown and not adopted); both
+vaults refuse an app that is not an account's name; the `Account` row's optional `statement` member and its
+fill-once rule (layout and rule only). KeyNotes is moved to it as the walk's app.
+
+**THE BUILD MUST INCLUDE CommonApi.** Home's `key-rows` request is validated by `/common/common-lib.js`, which
+the node serves from the CommonApi package. With a CommonApi built before this branch, Supervisor's frame DROPS
+THE REQUEST SILENTLY and Home's panel shows, after twenty seconds, "Could not read your published keys." and no
+rows (seen exactly so on the scratch chain, with a borrowed platform build; fixed by building common-lib from
+this branch). A full build does it; a partial deploy of Home and Supervisor alone does not.
+
+**Walked** (headless Chromium, two new accounts with a virtual passkey each, the scratch chain
+`psiappk.localhost:8655`, Rust node; 18 steps, all pass, 44 s; the script is
+`forum-build/app-keys/notes/e2e/app-keys.mjs`, outside the tree):
+1. a new account has no published key: sealing to it answers "has published no key" and seals nothing;
+2. the app says its key "goes with the next note you send"; the FIRST ordinary transaction carries the account's
+   key and the app's key; afterwards the app says "published" and Home lists the row;
+3. the SECOND transaction changes nothing;
+4. FIRST CONTACT: another account seals to her in an app where she has no row and never transacted; her vault
+   opens it for that app, and another app's plugin does not;
+5. after the other account's first transaction, a note to it is sealed to its published key, and it reads it;
+6. Remove in Home's panel: one transaction, the row is gone and held; the app is told "removed" and its next
+   transaction carries no row; the other account then reaches her under first contact and she reads everything
+   sealed before; "Publish again" sends nothing, and her next transaction there carries the row.
+No page error on either device.
+
+**Not walked; tested in units only.**
+- A row that holds ANOTHER PASSKEY's key (the sentence, its Remove, the dot on the account button).
+- The keys that changed (Home's list through key-roots' own view, `changed_keys` / `adopt_key`), and the
+  assumption they rest on: that the plugin's caller is seen as `key-roots/view`.
+- The edge of fuel, and its query of the resource service (`userResources`, `newAccountFuel`).
+- A refused publication (skip one transaction; two in a row, a day).
+- `key-roots` itself among the apps refused, and its own page.
+- Safari, and any browser that keeps a frame's storage apart.
+
+**Known limits.**
+- THE BROWSER HOST DECLINES EVERY `ask`. So `review_key` (the question "use the new key?") is answered "no" in a
+  browser without the person seeing it. What the person sees meanwhile: the app goes on sealing to the key it
+  had, and the changed key waits in Home's panel under "Keys that changed", where they adopt it. That list was
+  BUILT rather than shipping the dead end; it is not walked.
+- THE EDGE OF FUEL IS A RULE OF THUMB. No estimate of a transaction's cost exists anywhere in the platform, so
+  "estimate with the suffix" could not be built. What is built: the rows are left off when no refill rides the
+  transaction and the balance is under a fifth of a new account's fuel; a balance that cannot be read counts as
+  enough.
+- A row of an APP that another passkey published is known as such only on a device where that app has asked to
+  publish (the mark is the device's). The account's own row is checked against the vault directly.
+- The dot on the account button is looked for once, four seconds after the account is known; a frame not ready
+  then shows none until the panel is opened.
+- THE TERMINAL: it is handed the two old roots and no master, and refuses the plain and first-contact kinds. So
+  KeyNotes on clpsi cannot open notes after this change, until the hand-off carries M (section 3).
+- Accounts made at sign-up get NO row at creation on this path (the dev provider's sign-up does not hand
+  `InitKeys` over): their rows ride their first transaction, as walked.
+- Signing is not built (9, 9A). KeyNotes' sign and verify still use the old `sig` root, and the old roots
+  (`Roots`, `History`, `set`, `ks/roots`, `ks/app-sign`) stay until that is ruled.
+- The live ask (6C) and the coordinator's label (6D) are design text and vectors only.
