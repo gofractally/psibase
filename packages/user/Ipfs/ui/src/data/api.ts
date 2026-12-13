@@ -154,8 +154,12 @@ export interface Data {
     send(how: "copy" | "move", from: string, names: string[], to: string, options: { sealed: boolean }): Promise<string>;
     /** Seals files where they are kept: the copy there is replaced by one encrypted on this device. Only for a file served to the owner alone. */
     seal(location: string, names: string[]): Promise<void>;
-    /** Changes who the place's software serves the files to. A sealed file stays "listed". */
-    setRead(location: string, names: string[], read: ReadLevel): Promise<void>;
+    /**
+     * Changes who the place's software serves the files to (x-files `POST /permission`: `Permit { cids, read, readers }`).
+     * `readers`: for "listed" only, the WHOLE list of accounts besides the owner (at most 64); left out, the list
+     * stays as it is. A sealed file stays "listed".
+     */
+    setRead(location: string, names: string[], read: ReadLevel, readers?: string[]): Promise<void>;
     /** Who runs the nodes that hold the network's data. */
     networkTrust(): Promise<NetworkTrust>;
     /** Deletes here. Copies elsewhere stay. */

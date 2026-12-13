@@ -187,9 +187,9 @@ export const data: Data = {
         await act("Nothing was sealed: the place did not answer.");
         for (const f of kept[location] ?? []) if (names.includes(f.name)) f.sealed = true;
     },
-    setRead: async (location, names, read) => {
+    setRead: async (location, names, read, readers) => {
         await act("Nothing was changed: the place did not answer.");
-        for (const f of kept[location] ?? []) if (names.includes(f.name)) Object.assign(f, { read, readers: read === "listed" ? f.readers : 0 });
+        for (const f of kept[location] ?? []) if (names.includes(f.name)) Object.assign(f, { read, readers: read === "listed" ? (readers?.length ?? f.readers) : 0 });
     },
     networkTrust: () => answer(() => (is("open-mirror") ? { openToMirror: true } : { openToMirror: false, nodes: 13 }), { sure: true }),
     keeping: () => answer(() => ({ where: installedNow || is("installed") ? ("installed" as const) : ("tab" as const), safari: !installedNow && is("safari-tab"), persisted: is("persisted") }), { sure: true }),
