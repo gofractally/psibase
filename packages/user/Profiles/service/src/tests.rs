@@ -242,6 +242,18 @@ mod tests {
             assert!(reply.status == 404 && !reply.contentType.contains("html"), "{target}: {} {}", reply.status, reply.contentType);
         }
         ipfs::Wrapper::push_from(&chain, alice).unpin("/apps/profiles/avatar".into()).get()?;
+        // A file the account says is stored compressed (`avatar.br`: the
+        // entry `avatar`), whatever its bytes are: not a picture, and the
+        // query that names the account is answered all the same.
+        for bytes in [PNG, HTML] {
+            let id = stored(&chain, alice, bytes);
+            ipfs::Wrapper::push_from(&chain, alice).setPath("/apps/profiles/avatar.br".into(), id).get()?;
+            chain.finish_block();
+            chain.start_block();
+            assert_eq!(picture_of(&chain, "alice").status, 404);
+            assert_eq!(says(&chain, "alice"), "");
+        }
+        ipfs::Wrapper::push_from(&chain, alice).unpin("/apps/profiles/avatar".into()).get()?;
         // A name that is not an account's; a path that would leave the folder.
         for target in ["/avatar/", "/avatar/Not%20An%20Account", "/avatar/..", "/avatar/alice/../../site/index.html"] {
             assert_eq!(asked(&chain, "GET", target, vec![]).status, 404, "{target}");
