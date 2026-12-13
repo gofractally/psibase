@@ -38,6 +38,14 @@
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
 //                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
 //
+// THE CHAIN IT NEEDS IS NOT WHAT demo-chain.sh BOOTS (that chain's store lists no app, and pre-adds the wallet and
+// Contacts; this walk then breaks at "the store's page of contacts is in front…"). It needs:
+//   - each app named above, AND THE APP STORE ITSELF (`appstore`: the bar names it by its listing, with its icon),
+//     LISTED in the store, the listing written by the app's own account, which needs fuel:
+//     psibase files upload packages/user/AppStore/listings/<app> -S <app> --to /listing, then `files list` the same;
+//   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
+//     none of the apps named above, and not tokens.
+//
 // Environment as for front.mjs: PSIBASE_HOST, PSIBASE_SCHEME, PLAYWRIGHT_CORE, CHROME, SHOTS. The chain must have
 // sign-up open (the development provider) and the App Store with the apps listed and NOT pre-added. Headless
 // Chromium only. It changes nothing of the chain but the two accounts it makes and the apps they add and remove.
@@ -225,6 +233,13 @@ try {
         `the sign-up ends in the vault's window, in Home at /?welcome=${inviter}&invite=<id>`,
         made.landed,
     );
+    // (`next`: where the visitor was going when they chose to sign up, where the sign-up service kept it: written as
+    // one value, every byte but letters, digits and -._~/ percent-encoded. SEEN 2026-12-13: a sign-up begun signed
+    // out at the dock's address of an app arrives with NO `next`, while one begun at the front page carries `www/`
+    // and one begun at the dock's accounts page `home/` (home.mjs). Held here: nothing, or this visitor's own place.)
+    const next = landed.searchParams.get("next");
+    hold(next === null || (next === `home/@${APP}${PLACE}` && /&next=[A-Za-z0-9._~\/%-]+$/.test(landed.search)), `the arrival names no place but the one this visitor was going to (next: ${next === null ? "none" : next})`, made.landed);
+    if (next === null) console.log(`note the arrival carries no next: the place asked for before the sign-up (/@${APP}${PLACE}) is not carried through it`);
     await page.waitForFunction((who) => window.__home?.account === who, name, { timeout: T }).catch(() => {});
     let d = await dock();
     hold(d.account === name, "the dock there is the new account's", d.account);
