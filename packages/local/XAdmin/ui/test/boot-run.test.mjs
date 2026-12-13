@@ -85,23 +85,30 @@ test("the second package's push is answered 500 'transaction has expired': the s
     assert.deepEqual(w.sent.map((s) => s.n), [100, 1, 2]);
 });
 
-test("no answer at all (the connection): said in plain words, with the same control", async () => {
+test("a push that gets no answer at all (fetch rejects: the node closed on a request too slow or too large): the one plain sentence, and the control", async () => {
     const w = world({ 3: ["lost"] });
-    // (The fault: an unhandled rejection, the screen left as it was.)
+    // (The faults: an unhandled rejection, the screen left as it was; or the browser's "Failed to fetch" shown as the reason.)
     await w.run.start();
     const view = w.run.view();
     assert.equal(view.phase, "failed");
     assert.equal(view.failure.step, "Installing Tokens");
-    assert.match(view.failure.words, /did not answer/);
-    assert.match(view.failure.words, /Failed to fetch/);
+    assert.equal(view.failure.words, "The node did not take this request: it may be too slow a connection or too large an upload. The node's log says which.");
     assert.deepEqual(view.failure.controls, ["try-again"]);
 });
 
-test("an answer that is neither applied nor a refusal (a 502 from something in between) is a failure with its words", async () => {
-    const w = world({ 1: [() => new Response("bad gateway", { status: 502 })] });
-    await w.run.start();
-    assert.equal(w.run.view().phase, "failed");
-    assert.match(w.run.view().failure.words, /bad gateway/);
+test("the node's 408 and 413, when they do arrive, are shown in the node's own words", async () => {
+    for (const [status, words] of [
+        [408, "the request did not arrive in whole within 4 s (http-timeout): it is not served"],
+        [413, "the request's body is larger than this node takes (20971520 bytes)"],
+        [502, "bad gateway"],
+    ]) {
+        const w = world({ 1: [() => new Response(words, { status, headers: { "Content-Type": "text/plain" } })] });
+        await w.run.start();
+        // (The fault: any answer that is not a refusal's JSON said to be "no answer".)
+        assert.equal(w.run.view().phase, "failed");
+        assert.equal(w.run.view().failure.words, words);
+        assert.deepEqual(w.run.view().failure.controls, ["try-again"]);
+    }
 });
 
 test("'Try again' sends that same transaction, byte for byte, then the ones after it; none before it again", async () => {

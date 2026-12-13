@@ -18,6 +18,12 @@ let signedIn = false;
  * gate listens (src/admin-login/gate.tsx).
  */
 export const adminWatcher = adminWatch({ adminOrigin: window.location.origin });
+/**
+ * The browser's own `fetch`, not watched: for the one request whose failing
+ * says nothing about who the visitor is (the page asking for its own entry
+ * document, src/lib/new-build-page.ts).
+ */
+export const plainFetch: typeof window.fetch = window.fetch.bind(window);
 window.fetch = adminWatcher.watched(window.fetch.bind(window));
 
 const sockets = new Set<WebSocket>();

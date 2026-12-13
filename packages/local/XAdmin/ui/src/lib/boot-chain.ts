@@ -1,9 +1,10 @@
 import { boot } from "wasm-transpiled";
 
-import { BootState, PackageInfo } from "@/types";
+import { PackageInfo } from "@/types";
 
 import { queryClient } from "@shared/lib/query-client";
 
+import { type BootPlan } from "./boot-run";
 import { chain } from "./chain-endpoints";
 import { exportKeyToPEM } from "./keys";
 import { queryKeys } from "./query-keys";
@@ -14,88 +15,75 @@ type BootChainParams = {
     blockSigningPubKey: CryptoKey | undefined;
     txSigningPubKeyPem: string | undefined;
     compression: number;
-    onProgressUpdate: (state: BootState) => void;
 };
 
-export const bootChain = async ({
+const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Everything before the first push: the producer's name set on the node,
+ * the packages fetched, and the boot's transactions built, ALL OF THEM, once
+ * (the first block names the hash of each: src/lib/boot-run.ts). Nothing has
+ * been sent to the chain when this fails, and it can be run again; what
+ * failed is said in the error.
+ */
+export const prepareBoot = async ({
     packages,
     producerName,
     blockSigningPubKey,
     txSigningPubKeyPem,
     compression,
-    onProgressUpdate,
-}: BootChainParams): Promise<void> => {
+}: BootChainParams): Promise<BootPlan> => {
     try {
-        try {
-            await chain.extendConfig({
-                producer: producerName,
-            });
-            queryClient.invalidateQueries({ queryKey: queryKeys.config });
-        } catch {
-            onProgressUpdate("Failed to set producer name");
-            return;
-        }
+        await chain.extendConfig({
+            producer: producerName,
+        });
+        queryClient.invalidateQueries({ queryKey: queryKeys.config });
+    } catch (e) {
+        throw new Error(`The producer's name could not be set on the node: ${words(e)}`);
+    }
 
+    let packageBuffers: Uint8Array[];
+    try {
         const fetchedPackages: ArrayBuffer[] = await chain.getPackages(
             packages.map((pack) => pack.file),
         );
-        const packageBuffers = fetchedPackages.map(
-            (buf) => new Uint8Array(buf),
-        );
-
-        let blockSigningPubKeyPem: string | undefined;
-        try {
-            if (blockSigningPubKey) {
-                blockSigningPubKeyPem = await exportKeyToPEM(
-                    blockSigningPubKey,
-                    "PUBLIC KEY",
-                );
-            }
-        } catch {
-            onProgressUpdate(
-                "Failed to export public key to PEM format during boot",
-            );
-            return;
-        }
-
-        // Something is wrong with the Vite proxy configuration that causes boot to intermittently (but often) fail
-        // in a dev environment.
-
-        const [boot_transaction, transactions, txlabels] =
-            boot.bootTransactions(
-                producerName,
-                packageBuffers,
-                blockSigningPubKeyPem,
-                txSigningPubKeyPem,
-                compression,
-            );
-
-        const labels = ["Initializing chain", ...txlabels];
-
-        let i = 1;
-        onProgressUpdate(["push", 0, 1, labels]);
-        const trace = await chain.pushArrayBufferBoot(boot_transaction.buffer);
-        if (trace.error) {
-            onProgressUpdate(trace);
-            console.error(trace.error);
-            return;
-        }
-        i++;
-
-        for (const [t, completed, started] of transactions) {
-            onProgressUpdate(["push", completed + 1, started + 1, labels]);
-            const trace = await chain.pushArrayBufferTransactionToBlock(t.buffer);
-            if (trace.error) {
-                onProgressUpdate(trace);
-                return;
-            }
-            // eslint-disable-next-line @typescript-eslint/no-unused-vars
-            i++;
-        }
-        onProgressUpdate(["push", labels.length, labels.length, labels]);
-        onProgressUpdate({ type: "BootComplete", success: true });
+        packageBuffers = fetchedPackages.map((buf) => new Uint8Array(buf));
     } catch (e) {
-        onProgressUpdate({ type: "BootComplete", success: false });
-        console.error(e);
+        throw new Error(`The packages could not be fetched from the node: ${words(e)}`);
     }
+
+    let blockSigningPubKeyPem: string | undefined;
+    try {
+        if (blockSigningPubKey) {
+            blockSigningPubKeyPem = await exportKeyToPEM(
+                blockSigningPubKey,
+                "PUBLIC KEY",
+            );
+        }
+    } catch (e) {
+        throw new Error(`The block-signing key could not be read: ${words(e)}`);
+    }
+
+    try {
+        const [boot_transaction, transactions, labels] = boot.bootTransactions(
+            producerName,
+            packageBuffers,
+            blockSigningPubKeyPem,
+            txSigningPubKeyPem,
+            compression,
+        );
+        return {
+            boot: boot_transaction,
+            transactions: transactions.map(([bytes, completed, started]) => ({ bytes, completed, started })),
+            labels,
+        };
+    } catch (e) {
+        throw new Error(`The boot's transactions could not be built: ${words(e)}`);
+    }
+};
+
+/** The two pushes of a boot (src/lib/boot-run.ts). */
+export const bootSender = {
+    pushBoot: (bytes: Uint8Array) => chain.pushArrayBufferBoot(bytes.buffer),
+    push: (bytes: Uint8Array) => chain.pushArrayBufferTransactionToBlock(bytes.buffer),
 };
