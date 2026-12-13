@@ -1,19 +1,18 @@
-// A HOST OUTSIDE THE NETWORK, for an app in the dock (main.ts, "a host
-// outside the network"). The owner's rule (2026-12-12): an app's page may
-// contact a host's domain itself only where that domain is under the
-// network's own; any other host, the person asks to add, and HOME approves:
-// per app, per domain, kept with the account's other per-app settings, and
-// taken back in Settings. An app cannot approve a domain for itself: the
-// question is drawn by the dock, in its own bar, and only the person's
-// press on it writes the setting.
+// A HOST, for an app in the dock (main.ts, "a host"). ONE RULE: an app's
+// plugin reaches a host, under the network's root or outside it, only where
+// the person's list at the supervisor has a line for (the app, the host)
+// (packages/local/XFiles/XFILES.md, "Reaching a host: one path";
+// Supervisor OUTSIDE-HOSTS.md). ONLY THE PERSON'S PRESS ON THE DOCK'S OWN
+// QUESTION WRITES A LINE: an app cannot approve a host for itself. The
+// question is drawn in the dock's bar, and "Allow" is sent to the
+// supervisor on the dock's own channel. A refusal is kept by the dock, in
+// the account's settings. Lines are listed and taken back in Settings.
 //
-// THE DOCK MAKES NO REQUEST TO A HOST (it did once; that path is gone). A
-// request to a host is made by the supervisor's own page for a plugin
-// (`host::outside`), for a host on the supervisor's list
-// (packages/local/XFiles/XFILES.md, "Reaching a host: one path"). What is
-// here is the question and its rule, with nothing of the page in it.
+// THE DOCK MAKES NO REQUEST TO A HOST, and keeps no list of approvals of
+// its own: the supervisor's list is the only one. This file is the rule of
+// the question, with nothing of the page in it.
 
-/** The most domains an account approves for one app. */
+/** The most domains of one app kept among the account's refusals. */
 export const MAX_HOSTS = 16;
 
 /** A domain as the Hosts registry keeps one: lower case, at least two labels of letters, digits and `-`; no port, no dot at the end. */
@@ -35,9 +34,6 @@ export const underRoot = (domain: string, where: { host: string }): boolean => {
     return isHostDomain(domain) && (domain === root || domain.endsWith(`.${root}`));
 };
 
-/** A domain the dock may be asked about: a host's domain that is NOT under this network's. */
-export const isOutsideDomain = (domain: unknown, where: { host: string }): domain is string => isHostDomain(domain) && !underRoot(domain, where);
-
 /** The account's approvals, app by app. */
 export type Approved = Record<string, string[]>;
 
@@ -57,7 +53,7 @@ export const withoutApproval = (approved: Approved | undefined, app: string, dom
 /**
  * WHAT THE DOCK DOES WITH AN APP'S "may I contact this host" (main.ts `askHost`), before anybody is asked anything:
  *
- *   - `allowed`: the account approved (app, domain) already;
+ *   - `allowed`: the supervisor's list has the line for (app, the host of the domain) already (`hasLine`);
  *   - `refused-before`: the person pressed "Don't allow" for (app, domain). IT IS NOT ASKED AGAIN, however often
  *     the app asks: only the person, in Settings, takes a refusal back;
  *   - `not-asked`: the app did not ask for a question, is not the app in front, or another question is up;
@@ -70,8 +66,8 @@ export const withoutApproval = (approved: Approved | undefined, app: string, dom
  *     account named.
  */
 export type AllowStep = "allowed" | "refused-before" | "not-asked" | "no-press" | "look-up";
-export const allowStep = (asked: { approved: Approved | undefined; refused: Approved | undefined; app: string; domain: string; ask: boolean; inFront: boolean; busy: boolean; pressed: boolean }): AllowStep => {
-    if (mayContact(asked.approved, asked.app, asked.domain)) return "allowed";
+export const allowStep = (asked: { allowed: boolean; refused: Approved | undefined; app: string; domain: string; ask: boolean; inFront: boolean; busy: boolean; pressed: boolean }): AllowStep => {
+    if (asked.allowed) return "allowed";
     if (mayContact(asked.refused, asked.app, asked.domain)) return "refused-before";
     if (!asked.ask || !asked.inFront || asked.busy) return "not-asked";
     if (!asked.pressed) return "no-press";
@@ -98,6 +94,27 @@ export const claimantsOf = (answer: unknown): string[] => {
     if (!Array.isArray(answer) || !answer.every((name) => typeof name === "string" && /^[a-z0-9-]{1,18}$/.test(name))) return [];
     return [...new Set(answer as string[])];
 };
+
+/** A LINE of the supervisor's list of outside hosts: `app`'s page, through `via`'s plugin, may contact `host`; added at `at` (ms). */
+export type OutsideLine = { app: string; via: string; host: string; at: number };
+/** The host a line names for a host of files at `domain`: `x-files.<domain>`, with no port, path or scheme. The dock writes no other form. */
+export const hostOf = (domain: string): string => `x-files.${domain}`;
+/** The domain of a line's host where it is a host of files; else undefined. */
+export const domainOf = (host: string): string | undefined => (host.startsWith("x-files.") && isHostDomain(host.slice(8)) ? host.slice(8) : undefined);
+const ACCOUNT = /^[a-z0-9-]{1,18}$/;
+/**
+ * What is taken of the supervisor's answer to `outside-list` for `app`: lines of that app and nothing else, each
+ * of the form of one. An answer that is not a list is no lines.
+ */
+export const linesOf = (answer: unknown, app: string): OutsideLine[] => {
+    if (!Array.isArray(answer)) return [];
+    return answer
+        .filter((l): l is OutsideLine => !!l && typeof l === "object" && l.app === app && typeof l.via === "string" && ACCOUNT.test(l.via) && typeof l.host === "string" && /^[a-z0-9.-]{3,253}(:\d{1,5})?$/.test(l.host) && typeof l.at === "number")
+        .map((l) => ({ app: l.app, via: l.via, host: l.host, at: l.at }))
+        .slice(0, 256);
+};
+/** Whether the list has the line the dock's question writes: `app`'s own plugin, the host of files at `domain`. */
+export const hasLine = (lines: OutsideLine[], app: string, domain: string): boolean => lines.some((l) => l.app === app && l.via === app && l.host === hostOf(domain));
 
 /** The most of an account's own list of hosts the dock reads. */
 export const MAX_OWN_HOSTS = 16;

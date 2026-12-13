@@ -931,24 +931,36 @@ counterpart and goes with the client: no page uses it.)
 
 **What is missing, and is not this package's to build (the supervisor's):**
 
-1. **A way for the dock's "Allow" to write the supervisor's list.** Today
-   the list is written only from the supervisor's own frame by hand
-   (`outsideHosts.set`, for a developer or a test) or by `clpsi`; "the
-   browser's question and the list's screen" are open in
-   `OUTSIDE-HOSTS.md`. Needed: a call on the DOCK's own channel to the
-   supervisor (the channels named `dock/<app>`, which no page's channel can
-   be) to add and remove a line and to read the list; or the supervisor
-   draws the question itself. Either way no app's page and no plugin can
-   write it, as now.
+1. *(Built: "The dock's call", below.)* The dock's "Allow" writes the
+   supervisor's list, Settings reads it and takes a line back, on the
+   dock's own channel `dock/<app>`. No app's page and no plugin can.
 2. **A development network.** `/outside.html` connects to `https:` only.
    Settled: no `http` exception; a development network is served over https
    with a development CA ("Trying it"). The x-files walks run that way; the
    supervisor's path itself is still proven only against a played host.
 
-### The dock's call to the supervisor's outside list (PROPOSED to the supervisor; not built)
+### The dock's call to the supervisor's outside list (BUILT, both sides)
 
-What the dock needs of the supervisor, said once so that both sides build to
-it. It is on the dock's own channels only: messages of the dock's top page
+The supervisor's side and its own word on it: `packages/user/Supervisor/
+OUTSIDE-HOSTS.md`, "The dock's three actions" (`ui/src/host/outside-dock.ts`).
+The dock's side: `Home/ui/src/carry.ts` (`outside`), `hosts-core.ts`
+(`hostOf`, `linesOf`, `hasLine`, `allowStep`), `main.ts` (`askHost`,
+`answerHost`, `hostRows`). THE DOCK KEEPS NO LIST OF APPROVALS OF ITS OWN:
+whether an app has a host is the supervisor's `outside-list` each time it
+is asked, "Allow" is `outside-add`, "Remove" in Settings is
+`outside-remove`. ONE RULE FOR EVERY HOST: under the network's root or
+outside it, a host needs its line, and the dock asks about either the same
+way (it says "It is outside <network>" only of one that is). As built
+beside what was proposed: the supervisor reads who is signed in itself (the
+message names no user); "a page of that app is open" is asked for an ADD
+only (a list and a remove need none; the dock's own app needs none);
+`too-soon` is checked before "it is there already"; one more refusal word,
+`unavailable` (the browser refused the storage the list is in); a message
+whose `id` is not a number is dropped unanswered. The dock's ids for these
+come from the same counter as its `call` ids, so none meets a pending call
+on the same channel.
+
+It is on the dock's own channels only: messages of the dock's top page
 (`home.<network>`) to the supervisor's frame with `channel: "dock/<app>"`,
 the same envelope as the dock's `call` today (`{ type:
 "CLIENT_PLUGIN_REQUEST", channel, action, id, … }`, answered `{ type:
@@ -1032,8 +1044,9 @@ host until its behaviour is verified and, if need be, the press is taken
 another way.
 
 **What the dock does with the answers.** `ok` to an add: it tells the app
-`host-allowed`. Any refusal: it tells the app `allowed: false` and says the
-`why` in its own words; nothing is kept. Settings lists `outside-list` of
+`host-allowed`. Any refusal: it tells the app `allowed: false` with the
+supervisor's `why`; nothing is kept. No answer in 20 s is a refusal
+(`no-answer`). Settings lists `outside-list` of
 each app and removes with `outside-remove`. A "Don't allow" is the dock's
 own to keep (`hostsRefused` in the account's settings): the supervisor's
 list has only what is allowed.
@@ -1206,8 +1219,12 @@ BUILT, and where:
   that is not on the person's list for Files is refused by the platform
   and left out (under the network's root or outside it alike), and so is
   a host that does not answer or a locked vault; the next opening tries
-  again. So until the dock's "Allow" can write that list ("What is
-  missing", 1) the sweep runs only where the line was put there by hand.
+  again. The line is written by the person's "Allow" in the dock
+  (`e2e` walk `host-allow-list.mjs`, 2026-12-13: a real press in Files, a
+  real press on "Allow", the line on the supervisor's list, the sweep
+  answered 200 by the host; "Remove" in Settings, and the next request is
+  refused by the platform). The earlier walk, with the line put there by
+  hand:
   WALKED in a headless browser on the scratch nodes (the page as
   installed, its plugin, the vault, Home): an account that lists no
   host asks no host anything; one that lists two is refused both by the
@@ -3126,6 +3143,19 @@ nothing else changes: it is the same door.
   (`deposits::counted`), and its chain tests install the Hosts package.
 - Deposits made before the cap count for nothing until the account sets
   one (`hosts.setCap`); there is no other path for them.
+
+- ON HEAD NO NODE KEEPS FILES FOR A NODE-LOCAL SERVICE YET, so x-files
+  cannot store or serve a block on a head node. The Rust node gives a
+  service no file store (`rust/node/psinode-native/src/file_store.rs`: "No
+  node sets `SystemContext::files` … `psitest` does"; `fileRead` answers
+  "This node has no file store"), and the C++ node still has the old forms
+  of `fileSize`/`fileRead`. Until the node's own file store lands (the
+  port plan's task T29), x-files is proven by its chain tests on
+  `psitest-rs` only; the live walks ran on a node from before head (the
+  C++ node of befa19a504) with the services built before the merge.
+- x-files' chain tests build the KeyRoots service, which must be on head's
+  host forms first (`call_or_abort(sender, service, method, args, flags)`;
+  no `get_result_bytes`).
 
 ## Not built
 

@@ -60,7 +60,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { MAX_CLAIMANTS, allowStep, claimantsOf, ownHosts, pressedNow, isHostDomain, isOutsideDomain, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_CLAIMANTS, type OutsideLine, allowStep, claimantsOf, domainOf, hasLine, hostOf, linesOf, ownHosts, pressedNow, isHostDomain, underRoot, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -1555,12 +1555,32 @@ const mediaRows = (): Node[] => {
 };
 
 /**
- * "MAY CONTACT HOSTS OUTSIDE THIS NETWORK": each (app, domain) the person approved, with the way to take it back; and
- * each they refused ("asked and not allowed"), with the way to be asked again. Nothing while there is none.
+ * THE SUPERVISOR'S LIST, AS SETTINGS SHOWS IT: the lines of each of the account's apps, read from the supervisor when
+ * Settings opens and after a line is taken back (`readLines`). The dock keeps no list of its own: this is what was
+ * last read, for drawing, and is nothing an app is answered from.
+ */
+let hostLines: OutsideLine[] = [];
+let hostLinesFor = "";
+const readLines = () => {
+    const as = who;
+    if (!as || !carry) return;
+    if (hostLinesFor !== as) hostLines = [];
+    hostLinesFor = as;
+    const asked = apps.map((a) => a.app);
+    void Promise.all(asked.map((app) => carry!.outside(app, "outside-list").then((answer) => (answer.ok ? linesOf(answer.lines, app) : [])))).then((all) => {
+        if (who !== as) return;
+        hostLines = all.flat();
+        drawPanels();
+    });
+};
+
+/**
+ * "MAY CONTACT THESE HOSTS": each line of the supervisor's list for the account's apps, with the way to take it back;
+ * and each (app, domain) the person refused ("asked and not allowed"), with the way to be asked again. Nothing while
+ * there is none.
  */
 const hostRows = (): Node[] => {
     const sorted = (of: Record<string, string[]> | undefined) => Object.entries(of ?? {}).sort(([a], [b]) => a.localeCompare(b));
-    const approved = sorted(settings?.get().hosts);
     const refused = sorted(settings?.get().hostsRefused);
     const rows = (of: [string, string[]][], todo: string, label: (name: string, domain: string) => string, small: (name: string) => string, press: string) =>
         of.flatMap(([app, domains]) =>
@@ -1569,12 +1589,25 @@ const hostRows = (): Node[] => {
                 return el("button", { class: "item switch-row", type: "button", "data-do": todo, "data-app": app, "data-domain": domain, "aria-label": label(name, domain) }, mark(app, name), el("div", {}, domain, el("small", {}, small(name))), el("span", { class: "dim" }, press));
             }),
         );
+    const lines = hostLinesFor === who ? hostLines : [];
     return [
-        ...(approved.length
+        ...(lines.length
             ? [
                   el("div", { class: "rule" }),
-                  el("div", { class: "head" }, el("span", {}, "May contact hosts outside this network")),
-                  ...rows(approved, "host-remove", (name, domain) => `Stop ${name} contacting ${domain}`, (name) => `${name} keeps files there. They stay there if you remove this`, "Remove"),
+                  el("div", { class: "head" }, el("span", {}, "May contact these hosts")),
+                  ...lines.map((line) => {
+                      const name = appOf(line.app)?.name ?? line.app;
+                      // (A line the dock did not write, of another plugin or not a host of files, is shown as it is, and can be taken back like any.)
+                      const shown = domainOf(line.host) ?? line.host;
+                      const through = line.via === line.app ? "" : ` through ${appOf(line.via)?.name ?? line.via}`;
+                      return el(
+                          "button",
+                          { class: "item switch-row", type: "button", "data-do": "host-remove", "data-app": line.app, "data-via": line.via, "data-host": line.host, "aria-label": `Stop ${name} contacting ${shown}` },
+                          mark(line.app, name),
+                          el("div", {}, shown, el("small", {}, domainOf(line.host) ? `${name} keeps files there${through}. They stay there if you remove this` : `${name} may contact it${through}`)),
+                          el("span", { class: "dim" }, "Remove"),
+                      );
+                  }),
               ]
             : []),
         ...(refused.length
@@ -1715,6 +1748,7 @@ document.addEventListener("click", (event) => {
         case "net-main":
             return openPanel("net");
         case "me-settings":
+            readLines();
             return openPanel("me", "settings");
         case "me-main":
             return openPanel("me");
@@ -1735,11 +1769,11 @@ document.addEventListener("click", (event) => {
         case "host-no":
             return answerHost(false);
         case "host-remove": {
-            // THE ACCOUNT TAKES BACK AN APP'S WAY TO A HOST: from the next request on, the dock makes none.
-            const { app, domain } = t.dataset;
-            if (!who || !settings || !app || !isApp(app) || !isHostDomain(domain)) return;
-            settings.set({ hosts: withoutApproval(settings.get().hosts, app, domain) });
-            return drawPanels();
+            // THE ACCOUNT TAKES BACK AN APP'S WAY TO A HOST: the line leaves the supervisor's list, and the app's next
+            // request there is refused by the supervisor.
+            const { app, via, host } = t.dataset;
+            if (!who || !carry || !app || !via || !host) return;
+            return void carry.outside(app, "outside-remove", { via, host }).then(readLines);
         }
         case "host-forget": {
             // THE PERSON TAKES A REFUSAL BACK: the app may ask about that domain again, and is answered as before.
@@ -2122,12 +2156,13 @@ const drawBar = () => {
                 el("b", {}, name),
                 ` keep and read your files at `,
                 el("b", {}, hostWanted.domain),
-                // (A network with no name of its own is "this network": seen on a live chain as "outside network".)
-                `? It is outside ${brand.name ?? networkName ?? "this network"}. Registered as a host by `,
+                // (A network with no name of its own is "this network": seen on a live chain as "outside network".
+                // A host under the network's own root is asked about like any, and is not said to be outside.)
+                underRoot(hostWanted.domain, here) ? `? Registered as a host by ` : `? It is outside ${brand.name ?? networkName ?? "this network"}. Registered as a host by `,
                 ...hostWanted.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
                 hostWanted.claimants.length > MAX_CLAIMANTS ? ` and ${hostWanted.claimants.length - MAX_CLAIMANTS} more.` : `.`,
             ),
-            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": `Home will pass what ${name} asks to that host and to nowhere else. The host sees your network address. You can take this back in Settings.` }),
+            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": `${name} will be able to reach that host from this device and browser. The host sees your network address. You can take this back in Settings.` }),
             // (Neither takes a press for a moment after the question appears: `answerHost`.)
             el("button", { class: "press", "data-do": "host-yes", ...(hostHeld() ? { disabled: "" } : {}) }, "Allow"),
             el("button", { class: "press quiet", "data-do": "host-no", ...(hostHeld() ? { disabled: "" } : {}) }, "Don't allow"),
@@ -2190,13 +2225,14 @@ const answerHost = (yes: boolean) => {
     const want = hostWanted;
     if (!want || hostHeld()) return;
     hostWanted = undefined;
-    // (Written before the app is told: its next request finds it.)
-    const said = yes && !!who && !!settings;
-    if (said) settings!.set({ hosts: withApproval(settings!.get().hosts, want.app, want.domain) });
-    // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings.
-    else if (!yes && who && settings) settings.set({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
-    tell(want.app, { type: "host-allowed", id: want.id, allowed: said });
     draw();
+    // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings.
+    if (!yes && who && settings) settings.set({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
+    if (!yes || !who || !carry) return tell(want.app, { type: "host-allowed", id: want.id, allowed: false });
+    // "ALLOW" IS THE SUPERVISOR'S TO WRITE: the line the person was shown, and how long the question was up, on the
+    // dock's own channel for that app. The app is told only what the supervisor answered (written before it is told:
+    // its plugin's next request finds the line).
+    void carry.outside(want.app, "outside-add", { via: want.app, host: hostOf(want.domain), shown_ms: Date.now() - want.since }).then((answer) => tell(want.app, { type: "host-allowed", id: want.id, allowed: answer.ok, ...(answer.ok ? {} : { why: answer.why }) }));
 };
 
 const askHost = (app: string, m: HostAsked) => {
@@ -2205,36 +2241,46 @@ const askHost = (app: string, m: HostAsked) => {
     const refuse = (reason: "not-approved" | "refused" | "failed", why: string) => tell(app, { type: "host-refused", id, reason, why });
     if (!who || !settings) return refuse("refused", "nobody is signed in");
     if (m.op === "allow") {
-        if (!isOutsideDomain(m.domain, here)) return refuse("refused", "not a domain outside this network");
+        // ANY HOST, under this network's root or outside it: one rule, each needs its line.
+        if (!isHostDomain(m.domain)) return refuse("refused", "not the domain of a host");
         const domain = m.domain;
         const no = (why: string) => tell(app, { type: "host-allowed", id, allowed: false, why });
-        // Asked of the person only for the app they are looking at, one question at a time, only after a press of
-        // theirs, and never again after "Don't allow" (hosts-core.ts `allowStep`).
-        const step = allowStep({
-            approved: settings.get().hosts,
-            refused: settings.get().hostsRefused,
-            app,
-            domain,
-            ask: m.ask === true,
-            inFront: app === active,
-            busy: !!hostWanted || !!wanted || hostLooking,
-            pressed: pressedNow(navigator),
-        });
-        if (step === "allowed") return tell(app, { type: "host-allowed", id, allowed: true });
-        if (step !== "look-up") return no(step);
-        // THE REGISTRY, BEFORE THE PERSON: read through the Hosts app's own plugin, as that app's view would. A
-        // domain nobody registered, or a registry that does not answer, is refused here and no question is drawn.
         if (!carry) return no("not-registered");
-        hostLooking = true;
+        // (Whether the person pressed is read now: the answers awaited below come after the browser forgot.)
+        const pressed = pressedNow(navigator);
         const as = who;
+        const refusals = settings;
         return void carry
-            .ask(HOSTS_APP, "claimants", { domain })
-            .then(claimantsOf, () => [] as string[])
+            .outside(app, "outside-list")
+            .then((answer) => {
+                if (who !== as) return undefined;
+                // Asked of the person only for the app they are looking at, one question at a time, only after a
+                // press of theirs, and never again after "Don't allow" (hosts-core.ts `allowStep`). A list the
+                // supervisor does not give is one with no line.
+                const step = allowStep({
+                    allowed: answer.ok && hasLine(linesOf(answer.lines, app), app, domain),
+                    refused: refusals.get().hostsRefused,
+                    app,
+                    domain,
+                    ask: m.ask === true,
+                    inFront: app === active,
+                    busy: !!hostWanted || !!wanted || hostLooking,
+                    pressed,
+                });
+                if (step === "allowed") return void tell(app, { type: "host-allowed", id, allowed: true });
+                if (step !== "look-up") return void no(step);
+                // THE REGISTRY, BEFORE THE PERSON: read through the Hosts app's own plugin, as that app's view would.
+                // A domain nobody registered, or a registry that does not answer, is refused here and no question
+                // is drawn.
+                hostLooking = true;
+                return carry!.ask(HOSTS_APP, "claimants", { domain }).then(claimantsOf, () => [] as string[]);
+            })
             // ONLY A HOST THE ACCOUNT ITSELF LISTS AS ITS OWN (the registry's `hosts_of`, its first sixteen) is put to
             // the person: a domain some other host registered is refused here, and no question is drawn. A list
             // that cannot be read is no list.
-            .then(async (claimants) => (claimants.length ? { claimants, mine: await carry!.ask(HOSTS_APP, "hosts_of", { account: "" }).then(claimantsOf, () => [] as string[]) } : { claimants, mine: [] as string[] }))
+            .then(async (claimants) => (claimants?.length ? { claimants, mine: await carry!.ask(HOSTS_APP, "hosts_of", { account: "" }).then(claimantsOf, () => [] as string[]) } : { claimants, mine: [] as string[] }))
             .then(({ claimants: registered, mine }) => {
+                if (!registered) return;
                 hostLooking = false;
                 if (who !== as || app !== active || hostWanted || wanted) return no("not-asked");
                 if (!registered.length) return no("not-registered");

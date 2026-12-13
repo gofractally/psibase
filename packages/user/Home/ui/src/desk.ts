@@ -348,14 +348,9 @@ export interface HomeSettings {
      */
     media?: Record<string, boolean>;
     /**
-     * "MAY CONTACT HOSTS OUTSIDE THIS NETWORK", app by app: the domains the person approved for that app, in the
-     * dock's own bar (hosts-core.ts). The dock makes a request to such a domain only for an app and a domain named
-     * here. An app that is not named has none.
-     */
-    hosts?: Approved;
-    /**
-     * "ASKED AND NOT ALLOWED", app by app: the domains the person pressed "Don't allow" for. The dock does not ask
-     * about such a domain again for that app until the person takes the refusal back in Settings.
+     * "ASKED AND NOT ALLOWED", app by app: the domains the person pressed "Don't allow" for (hosts-core.ts). The dock
+     * does not ask about such a domain again for that app until the person takes the refusal back in Settings.
+     * (What the person ALLOWED is not here: it is a line of the supervisor's list, on this device.)
      */
     hostsRefused?: Approved;
 }
@@ -389,7 +384,6 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
-    ...(cleanApproved(values.hosts, isApp) ? { hosts: cleanApproved(values.hosts, isApp) } : {}),
     ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
 });
 

@@ -1,27 +1,30 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, isOutsideDomain, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
+import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, domainOf, hasLine, hostOf, isHostDomain, linesOf, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
 
-describe("a host outside the network", () => {
-    it("is a host's domain that is not the network's own or under it, by whole labels", () => {
+describe("a host, for an app in the dock", () => {
+    it("is a host's domain, under the network's root or outside it (said apart by whole labels, for the question's words only)", () => {
         for (const inside of ["psinet.example", "psiber.psinet.example", "a.b.psinet.example"]) {
             expect(underRoot(inside, here), inside).toBe(true);
-            expect(isOutsideDomain(inside, here), inside).toBe(false);
+            expect(isHostDomain(inside), inside).toBe(true);
         }
-        for (const outside of ["nordhost.example", "evil-psinet.example", "psinet.example.evil.com", "example.com"]) expect(isOutsideDomain(outside, here), outside).toBe(true);
+        for (const outside of ["nordhost.example", "evil-psinet.example", "psinet.example.evil.com", "example.com"]) {
+            expect(isHostDomain(outside), outside).toBe(true);
+            expect(underRoot(outside, here), outside).toBe(false);
+        }
         // What is not a registry domain is neither: nothing is asked or fetched for it.
         for (const not of ["psinet.example.", "nordhost.example:8443", "NORDHOST.example", "nordhost.example/x", "localhost", "a..b", "", 7, null, "nordhost.example@evil.com", "evil.com#.x"]) {
-            expect(isOutsideDomain(not, here), String(not)).toBe(false);
+            expect(isHostDomain(not), String(not)).toBe(false);
         }
         // A port on the dock's own address is not part of the root.
         expect(underRoot("hosta.psihosts.localhost", { host: "home.psihosts.localhost:8840" })).toBe(true);
-        expect(isOutsideDomain("hostb.localhost", { host: "home.psihosts.localhost:8840" })).toBe(true);
+        expect(underRoot("hostb.localhost", { host: "home.psihosts.localhost:8840" })).toBe(false);
     });
 
-    it("is approved per app and per domain, by exact name, and taken back the same way", () => {
+    it("is refused per app and per domain, by exact name, and the refusal taken back the same way", () => {
         let approved = withApproval(undefined, "ipfs", "nordhost.example");
         expect(mayContact(approved, "ipfs", "nordhost.example")).toBe(true);
         // Another app has no share in it; nor has a parent, a child or a look-alike of the domain.
@@ -38,7 +41,7 @@ describe("a host outside the network", () => {
     });
 
     it("is put to the person only after their press, for the app in front, and never again after a refusal", () => {
-        const base = { approved: undefined, refused: undefined, app: "ipfs", domain: "nordh0st.example", ask: true, inFront: true, busy: false, pressed: true };
+        const base = { allowed: false, refused: undefined, app: "ipfs", domain: "nordh0st.example", ask: true, inFront: true, busy: false, pressed: true };
         // Everything in order: the registry is read next (and only a registered domain is asked about).
         expect(allowStep(base)).toBe("look-up");
         // A PAGE'S SCRIPT WITH NO PRESS OF THE PERSON brings up nothing, however often it asks.
@@ -55,8 +58,24 @@ describe("a host outside the network", () => {
         expect(allowStep({ ...base, refused, domain: "nordhost.example" })).toBe("look-up");
         // Taken back in Settings: asked like the first time.
         expect(allowStep({ ...base, refused: withoutApproval(refused, "ipfs", "nordh0st.example") })).toBe("look-up");
-        // What the account approved needs neither a press nor the app in front.
-        expect(allowStep({ ...base, approved: withApproval(undefined, "ipfs", "nordh0st.example"), pressed: false, inFront: false, ask: false, busy: true })).toBe("allowed");
+        // What has its line on the supervisor's list needs neither a press nor the app in front.
+        expect(allowStep({ ...base, allowed: true, pressed: false, inFront: false, ask: false, busy: true })).toBe("allowed");
+    });
+
+    it("has its line on the supervisor's list: the app's own plugin, `x-files.<domain>`, and nothing near it", () => {
+        expect(hostOf("nordhost.example")).toBe("x-files.nordhost.example");
+        expect(domainOf("x-files.nordhost.example")).toBe("nordhost.example");
+        for (const not of ["nordhost.example", "x-files.nordhost.example:8443", "x-files.localhost", "files.nordhost.example"]) expect(domainOf(not), not).toBeUndefined();
+        const line = { app: "ipfs", via: "ipfs", host: "x-files.nordhost.example", at: 5 };
+        // WHAT IS TAKEN OF THE SUPERVISOR'S ANSWER: lines of the app asked about, each of the form of one.
+        const lines = linesOf([line, { ...line, app: "chat" }, { ...line, via: "bridge", host: "api.kumo.example" }, { ...line, host: 7 }, { ...line, at: "now" }, { ...line, via: "Not An Account" }, null, "x", { ...line, extra: 1 }], "ipfs");
+        expect(lines).toEqual([line, { ...line, via: "bridge", host: "api.kumo.example" }, line]);
+        for (const not of [undefined, null, "lines", { 0: line }, 7]) expect(linesOf(not, "ipfs")).toEqual([]);
+        expect(hasLine(lines, "ipfs", "nordhost.example")).toBe(true);
+        // Another app, another plugin's line, a parent, a child or a look-alike of the domain: no line.
+        expect(hasLine(lines, "chat", "nordhost.example")).toBe(false);
+        expect(hasLine(linesOf([{ ...line, via: "bridge" }], "ipfs"), "ipfs", "nordhost.example")).toBe(false);
+        for (const other of ["example", "a.nordhost.example", "nordhost.example.evil.com", "xnordhost.example", "kumo.example"]) expect(hasLine(lines, "ipfs", other), other).toBe(false);
     });
 
     it("fails closed where the browser does not say the person pressed: no question, no host added", () => {
@@ -66,7 +85,7 @@ describe("a host outside the network", () => {
             expect(pressedNow(nav as never), JSON.stringify(nav)).toBe(false);
         // And with no press nothing is asked, so nothing can be allowed: the registry is not even read. (No browser
         // is known by its name anywhere: what decides is what `navigator.userActivation` says, and only `true`.)
-        const asked = (nav: unknown) => allowStep({ approved: undefined, refused: undefined, app: "ipfs", domain: "nordhost.example", ask: true, inFront: true, busy: false, pressed: pressedNow(nav as never) });
+        const asked = (nav: unknown) => allowStep({ allowed: false, refused: undefined, app: "ipfs", domain: "nordhost.example", ask: true, inFront: true, busy: false, pressed: pressedNow(nav as never) });
         expect(asked({ userActivation: undefined })).toBe("no-press");
         expect(asked({})).toBe("no-press");
         expect(asked({ userActivation: { isActive: 1 } })).toBe("no-press");
