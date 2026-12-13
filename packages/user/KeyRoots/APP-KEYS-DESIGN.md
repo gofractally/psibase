@@ -613,6 +613,168 @@ remainder case of section 6A: pending, and it rides the account's first transact
 - Host: an account whose row was written at creation has nothing pending at its first sign-in; a row that holds
   another key than the vault's is told.
 
+## 6C. The live ask (the owner's ruling, 2026-12-13; DESIGN ONLY, nothing of it is built)
+
+THE OWNER, about the bundled publication of 6A: "this whole design seems flaky to me... lets establish a backup
+pattern, a peer can always contact you over webrtc and ask for the key". So a published row stops being the only
+way to learn a key: a reader that finds no row, or a row that does not work, ASKS THE ACCOUNT ITSELF while it is
+online. The second half of this section lists what of 6A that lets us delete.
+
+### The channel as it is today (read from the code, not assumed)
+
+- There is ONE peer channel and it is the dock's: each signed-in account's dock (Home, `ui/src/peer.ts`,
+  `intro-link.ts`) holds the account's one WebSocket to the introducer of its provider's node (the node-local
+  service `x-intro`). An app's page reaches it only through the dock (`dock.peer`, common-lib `dock.ts`). An
+  address is (account, app label); the dock says which app a blob is from by the frame it made for it. A blob is
+  at most 4096 bytes. WebRTC is what an app (Chat) sets up OVER it: the introducer carries the offer and the
+  answer. No outside STUN or TURN is asked today (`ICE_SERVERS_LIVE` is false).
+- HOW AN ACCOUNT IS AUTHENTICATED ON IT: BY THE NODE'S WORD AND NOTHING ELSE. The supervisor's frame asks
+  `x-intro/ticket` with the account's login token (`host/intro-ticket.ts`; the token never reaches a page); the
+  ticket opens one socket within half a minute; the node then stamps `from` on every delivery
+  (`intro-wire.ts` `delivery { from, app, kind, data }`). Nothing in a delivery is signed by the sender. So the
+  channel is bound to "whoever holds a login token of that account AT THAT NODE", as that node says it.
+- THEREFORE THE CHANNEL DOES NOT AUTHENTICATE A KEY. A WebRTC connection made over it (DTLS fingerprints in an
+  offer and an answer the node relayed) is no better: the relaying node could have put its own fingerprints in.
+  The relaying node would be the root of trust for every key learned this way, which is exactly what sealing is
+  there to avoid. An answer is NEVER used because it came over the channel "from" an account, and never because
+  the peer claims an account.
+- Who may reach an account on it, today (`peer.ts`): a contact; the account's own devices; an account it sent
+  to in the last two minutes; and anybody else as a REQUEST, 3 an hour a sender and 20 an hour in all. "Are you
+  there" is answered only to contacts.
+
+### 1. The ask
+
+- A new KIND of the introducer's blob, beside `blob`, `ask` and `here` (`intro-wire.ts` `KIND`): `key-ask` and
+  `key-answer`. They are THE DOCK'S, not an app's: no app's page is handed one and no page can send one (the
+  dock makes them only for its own supervisor frame's request, as it does a ticket). No second transport.
+- The request: `{ app, nonce[32], asked: "app" | "first-contact" }` sent to (account, label). The label is the
+  app's for an app's key, and a label of the dock's own for the first-contact key, so that the answering dock
+  need not be "present" for the app.
+- ANSWERED BY THE HOST FROM THE VAULT, never by the app's page: the answering dock passes the request to its
+  supervisor frame on its own channel (the door `key-rows` uses), and the frame asks the vault's frame.
+  The answer holds what the rows would hold: for an app, the KIND AND KEY OF THE ROW THE ACCOUNT HAS OR WOULD
+  PUBLISH (the kind the app declared with `app_publish` on that device; an app that never declared one there is
+  answered "no key": first contact is then the way); for the account, the first-contact key.
+- NO PROMPT: these are public keys that any signed-in account may read once they are rows. RATE-LIMITED by the
+  dock's existing gate and no new grant: it is answered to whoever may already reach the person on the channel
+  (the list above), a non-contact's ask counts as one of its 3 requests an hour, and the vault is asked at most
+  once a (asker, app) a minute; the rest are dropped in silence.
+- WHAT IT REVEALS, plainly: (a) PRESENCE: an answer says the account is online on some device now, to anybody
+  the gate lets through, which for a non-contact is more than "are you there" says today (that is contacts
+  only); (b) WHICH APPS THE PERSON HAS A KEY FOR: any signed-in account can learn it by asking, app by app. (b)
+  is the same as the rows. (a) is new for non-contacts. A cure for (a) if the owner wants one: answer a
+  non-contact only when a row would be public anyway (it is), but AFTER A DELAY drawn at random, or not at all:
+  to decide.
+
+### 2. Binding: the answer is signed by the account's ACTIVE key (psibase-ea's conditions, taken as the design)
+
+- THE ANSWER IS A SIGNED STATEMENT OF THE ACCOUNT, checkable from chain state alone. The vault builds this
+  frame and signs its SHA-256 with the account's ACTIVE key, the key `auth-sig` holds for the account on chain:
+
+      "psibase/key-answer/v1" || chainId[32] || account u64le || asker u64le || app u64le
+        || u8(kind: 1 plain, 2 extended, 3 first-contact) || u8(len key) || key || nonce[32] || expiry u32le
+
+  `nonce` is the asker's own fresh 32 bytes; `expiry` is seconds, at most 5 minutes ahead; `asker` is who it
+  is for (an answer relayed to another asker does not verify). NOT the statement key of 9A (unconfirmed), and
+  never an app key (that is what is being asked for).
+- IT CAN NEVER BE TAKEN FOR ANOTHER SIGNED FORM. It begins with its own ASCII prefix: as a packed transaction
+  its first four bytes would be a fixed-size header of 0x62697370, which no transaction has; a statement (9A)
+  begins `psibase/statement/v1`; an invite or sign-up digest has its own form. The active key signs it in hash
+  mode, as it signs a transaction's digest.
+- WHAT THIS ADDS TO THE VAULT'S INTERFACE: ONE operation, `ks/key-answer { account, asker, app, asked, kind,
+  nonce }`, answering `{ kind, key, expiry, signature, publicKey }`. NO CALLER BYTES ARE SIGNED: the vault
+  derives the key itself (as `ks/account-keys`, `ks/app-pub`, `ks/app-xpub` do), builds the frame itself, and
+  refuses anything else. It is not a transaction, costs no fuel, and signs nothing an app chose: the only
+  inputs are two account names, an app name, one of three kinds and a nonce. Only the supervisor's own `host`
+  asks it; no plugin call reaches it.
+- THE ASKER VERIFIES, IN ITS HOST (not in the app's page): the frame rebuilt from its own nonce and names; the
+  signature under the key that `auth-sig`'s row for the account says NOW, read from the node at a block it
+  notes; the expiry. Anything else is dropped: AN UNAUTHENTICATED ANSWER IS NEVER USED, and is not remembered.
+- REMEMBERED PER DEVICE (the host's tables, under `key-roots`): `(account, app) -> { kind, key, by: "live",
+  activeKey, block, at }`, i.e. WITH WHAT AUTHENTICATED IT. It is used without asking again until the row
+  appears, the account's active key changes, or a box sealed to it comes back unopened.
+- WHAT THE ROOT OF TRUST IS, stated: the chain's `auth-sig` row, as for every transaction of the account. The
+  introducer node carries bytes and can drop them; it cannot forge an answer. Somebody who holds the account's
+  active key can, exactly as they can publish a row.
+
+### 3. Lookup: one function for every reader
+
+`keyOf(account, app)`, in the host, for every app's plugin (it replaces each app's own reading of the rows):
+
+1. THE CHAIN'S ROW (`keysOf`): the app's key if there is one.
+2. NO APP ROW: the remembered live answer, if any and still good (above).
+3. NONE: THE LIVE ASK, if the account is reachable: verified, remembered, used.
+4. NOT REACHABLE: the account's first-contact key from its `Account` row (section 5), the app's child of it.
+5. NO `Account` ROW EITHER: "cannot be written to privately yet", as today.
+
+"IT FAILS TO OPEN WHAT THE PEER SENT" (a box the reader sealed came back as not opened, or a box from the peer
+does not open): the reader asks live once, and if the verified answer differs from what it used, that is a
+DISAGREEMENT:
+
+- A LIVE ANSWER THAT DIFFERS FROM A PUBLISHED ROW OR FROM A REMEMBERED KEY IS NOT ADOPTED IN SILENCE. That is
+  the shape of an attack (a stolen active key answering with its own key) as much as of a stale row. THE PERSON
+  IS SHOWN IT, in the app, in the host's words: "<name>'s key in <app> changed. Published: …; they now say: ….
+  This happens when they signed in with another passkey; it also happens when someone else controls their
+  account." Fingerprints of both, and two presses: use the new one, keep the old one.
+- MEANWHILE THE READER SEALS TO NEITHER. Nothing is sent to that account in that app until the person chooses.
+- THE ONE EXCEPTION PROPOSED (to confirm): where the chain itself shows that the ACCOUNT replaced its key
+  (auth-sig's active key changed AFTER the row was written, both read from the node) and the live answer is
+  signed by the NEW active key, the row is provably of an older key generation: the live answer is used and the
+  person is told afterwards ("<name> has a new key"), not asked. Without that proof: asked.
+- The answering side is told too: its host learns from the ask that its row is stale or absent and (below)
+  appends the publication to its next transaction.
+
+### 4. The honest limit
+
+It works only while the other account is ONLINE AND REACHABLE by the asker (the gate above, its provider's
+introducer up, this node's; another provider's node is not built, `intro-ticket.ts`). First contact with
+somebody who is offline still needs a row. That is what the init keys at the invite (6B) cover for every new
+account; an account from before 6B has a row after its first transaction (below) or its own press.
+
+### 5. What of the publication can now be deleted or made dumber (A LIST; nothing is deleted yet)
+
+With a reader that can ask, a missing or wrong row stops being a failure the host must chase. THE SMALLEST
+PUBLICATION THAT REMAINS:
+
+- (a) INIT AT THE INVITE (6B): the `Account` row with the account.
+- (b) THE PERSON'S PRESS in their account's panel: publish / remove a row, one transaction of their own. Kept
+  as built (`key-rows` door, `removeAppKey`, `removeAccount`).
+- (c) ONE OPPORTUNISTIC APPEND, with no bookkeeping beyond "riding now": when a transaction of the app's page
+  comes and the host's read says the row is absent, append; else do not. If it fails, nothing is remembered:
+  the next transaction tries again or does not, and meanwhile a reader asks live.
+
+WHAT GOES, against what is built in `host/publications.ts` and its callers:
+
+| Built today | With the live ask |
+| --- | --- |
+| `failed` marks for a day, an app each; `chainRefused` and the local-kinds list | DELETED. A failure is not remembered. To keep "the retry goes without it" with no mark: the host does not append to the transaction that immediately follows a failed one from the same page (one boolean in memory). |
+| the account row's `failed` mark keyed by the carrying app (`accountFailedKey`) | DELETED with it. |
+| `other` marks, `other-passkey` and `other-kind` answers, the dock notice and Home's sentence (unbuilt), the day's belief | DELETED from publication. A row with another key is no longer the publisher's to detect: THE READER finds it (the box does not open, the live answer differs) and the reader's person is shown it (3). The account's own panel shows each row as "this device's key / not this device's key" from one comparison when the panel is opened, with Remove; nothing is marked. |
+| `same` marks for a day and the read after the receipt (`applied`) | SMALLER: `same` stays as a pure cache (it saves the vault and the read on every transaction), written by the read before an append only. The read after the receipt goes: what the row holds is learned at the next append attempt or never needed. |
+| `removed` holds (the person's Remove holds, "Publish again") | KEPT, as the coordinator ruled; it is the one mark that is the person's word. Still per device. |
+| `app_publish` answers: published / pending / other-passkey / other-kind / no-vault / removed | THREE: `published`, `pending`, `removed`. (`no-vault` becomes `pending`: nothing is queued across sessions anyway.) |
+| `UNREAD_FOR_MS`, the older-directory minute | KEPT (one number): it keeps a dead directory from being asked on every transaction. |
+| pending list in memory, `flying` (in flight) | KEPT: this is the whole of (c). |
+| the three consent checks of the suffix, the vault asked last, `unsaid` codes | KEPT unchanged: they are what makes an appended action safe to sign, and they hold no state. |
+| fuel at the edge (a suffix can fail the person's transaction once) | Stays a stated limit, now WITHOUT a day's mark: see the first row. Estimating fuel with the suffix is the broker's (the fuel prefix is fixed before the host appends); not solved here. |
+
+States a row can be in on a device, before: absent, pending, flying, same, other, failed, failed-for-app,
+removed (8). After: absent, pending, flying, same (a cache), removed (5), and none of them lapses on a timer
+except the cache.
+
+WHAT A READER DOES WHEN A ROW IS MISSING: section 3, steps 2 to 5. An app's plugin calls `keyOf` and is told a
+key and how it was learned, or "ask the person" (a disagreement), or "not yet".
+
+### Open, for the owner or the coordinator
+
+1. Presence to non-contacts (1, "what it reveals"): answer them, delay them, or contacts only (then a stranger's
+   first contact needs the row, as today).
+2. The exception in 3 (a provable key replacement is adopted and told, not asked).
+3. Whether `keyOf` is the ONLY way an app's plugin learns a key (each app's own `keysOf` read removed), which
+   is what makes "one function" true; consumers on other branches (Chat, Mail) would move to it.
+4. The active key signing a non-transaction: new for this network (today it signs transactions, and the
+   press's hash-mode sign of a transaction). The frame's prefix is the whole separation; psibase-ea to confirm.
+
 ## 7. Two passkeys on one account
 
 Worse than under the roots, and said so. Then, one row an account was made by one passkey. Now the first-contact
