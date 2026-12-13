@@ -234,8 +234,10 @@ pub fn open(recipient: &SecretKey, info: &[u8], sealed: &[u8]) -> Result<Vec<u8>
 /// What the page seals: JSON, UTF-8, these members and no others needed.
 /// `privateKey` is the account's key as text: WIF for secp256k1 (what a
 /// passkey account has), or a PKCS #8 PEM document. `expires` is seconds
-/// since 1970.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// since 1970. `roots`: the account's KEY ROOTS, where the vault that
+/// hands the account over has them (an account of a passkey: the page
+/// makes them from it; an account signed in from a key file has none).
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     pub v: u32,
@@ -244,6 +246,38 @@ pub struct Record {
     pub key_type: String,
     pub private_key: String,
     pub expires: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roots: Option<Roots>,
+}
+
+/// The account's two ROOT PRIVATE KEYS (`psibase_app_keys`): each its
+/// private key and its chain code, 64 bytes, hex. Its key in every app
+/// is derived from them, so they go where its signing key goes: into the
+/// vault, and nowhere else.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roots {
+    /// The root things are sealed to.
+    pub enc: String,
+    /// The root that signs.
+    pub sig: String,
+}
+
+impl Record {
+    /// The roots as the vault takes them (`psibase_vault::roots::Handed`,
+    /// JSON): with the network and the account's number they are of.
+    pub fn roots_for_the_vault(&self) -> Option<String> {
+        let roots = self.roots.as_ref()?;
+        let account = psibase::AccountNumber::from_exact(&self.account).ok()?.value;
+        Some(serde_json::json!({ "chain": self.chain.to_ascii_lowercase(), "account": account.to_string(), "enc": roots.enc, "sig": roots.sig }).to_string())
+    }
+}
+
+/// A record is never printed: it is two kinds of private key.
+impl std::fmt::Debug for Record {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Record {{ v: {}, chain: {}, account: {}, keyType: {}, expires: {}, roots: {} }}", self.v, self.chain, self.account, self.key_type, self.expires, self.roots.is_some())
+    }
 }
 
 pub struct Offer {
@@ -533,6 +567,7 @@ mod tests {
             key_type: "secp256k1".into(),
             private_key: "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn".into(),
             expires: 2_000_000_000,
+            roots: None,
         };
         (offer, ephemeral, record)
     }

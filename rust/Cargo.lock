@@ -846,6 +846,7 @@ dependencies = [
  "p256",
  "psibase",
  "psibase-rust-workspace-hack",
+ "psibase_app_keys",
  "psibase_broker",
  "psibase_client_plugin",
  "psibase_vault",

@@ -479,6 +479,11 @@ impl SignIn {
                 }
                 return Err(error);
             }
+            // The account's key roots, where the page handed them over:
+            // into the vault under the same passphrase, and nowhere else.
+            if let Some(roots) = record.roots_for_the_vault() {
+                vault.import_roots(&record.account, &roots, &passphrase).map_err(|error| anyhow::anyhow!("The account's key was taken in, and its key roots were not ({error:#}). Start the sign-in again."))?;
+            }
             Ok(wrote)
         });
         // The one-time key is of no more use, whatever comes: it goes with the stage.

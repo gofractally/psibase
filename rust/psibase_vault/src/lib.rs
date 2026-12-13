@@ -107,6 +107,8 @@ pub mod method {
     /// `bytes`: a packed [`crate::roots::Use`]. Gives the 64-byte
     /// signature of each digest under the account's key in that app.
     pub const APP_SIGN: &str = "app-sign";
+    /// Forgets the account's unlocked key roots (its signing key stays).
+    pub const ROOTS_FORGET: &str = "roots-forget";
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -413,6 +415,10 @@ impl Vault {
                 }
                 let held = roots::Roots::opened(&r.name, &r.passphrase, &r.file)?;
                 Ok(Reply { file: held.sealed(&r.name, &r.text, &r.entropy)?, ..Reply::default() })
+            }
+            method::ROOTS_FORGET => {
+                self.roots.remove(&r.name);
+                Ok(Reply::default())
             }
             method::APP_DECAP | method::APP_SIGN => {
                 let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`), or unlock its key", roots::fault::LOCKED, r.name))?;
