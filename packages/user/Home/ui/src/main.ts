@@ -59,7 +59,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { HOST_WAIT_MS, MAX_CLAIMANTS, MAX_HOST_ANSWER, allowStep, claimantsOf, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, wholeSize, withApproval, withoutApproval } from "./hosts-core";
+import { HOST_WAIT_MS, MAX_CLAIMANTS, MAX_HOST_ANSWER, allowStep, claimantsOf, pressedNow, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, wholeSize, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -2032,7 +2032,7 @@ const askHost = (app: string, m: HostAsked) => {
             ask: m.ask === true,
             inFront: app === active,
             busy: !!hostWanted || !!wanted || hostLooking,
-            pressed: navigator.userActivation?.isActive === true,
+            pressed: pressedNow(navigator),
         });
         if (step === "allowed") return tell(app, { type: "host-allowed", id, allowed: true });
         if (step !== "look-up") return no(step);

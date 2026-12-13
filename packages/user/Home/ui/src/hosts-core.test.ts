@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, MAX_HOST_BODY, allowStep, claimantsOf, cleanApproved, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, wholeSize, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_HOSTS, MAX_HOST_BODY, allowStep, claimantsOf, cleanApproved, pressedNow, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, wholeSize, withApproval, withoutApproval } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
@@ -57,6 +57,16 @@ describe("a host outside the network", () => {
         expect(allowStep({ ...base, refused: withoutApproval(refused, "ipfs", "nordh0st.example") })).toBe("look-up");
         // What the account approved needs neither a press nor the app in front.
         expect(allowStep({ ...base, approved: withApproval(undefined, "ipfs", "nordh0st.example"), pressed: false, inFront: false, ask: false, busy: true })).toBe("allowed");
+    });
+
+    it("fails closed where the browser does not say the person pressed: no question, no host added", () => {
+        expect(pressedNow({ userActivation: { isActive: true } })).toBe(true);
+        // No `userActivation` at all (an older browser), none of it, or anything but the browser's own `true`.
+        for (const nav of [undefined, null, {}, { userActivation: undefined }, { userActivation: null }, { userActivation: {} }, { userActivation: { isActive: false } }, { userActivation: { isActive: "true" } }, { userActivation: { isActive: 1 } }, { userActivation: { hasBeenActive: true } }])
+            expect(pressedNow(nav as never), JSON.stringify(nav)).toBe(false);
+        // And with no press nothing is asked, so nothing can be allowed: the registry is not even read.
+        const step = allowStep({ approved: undefined, refused: undefined, app: "ipfs", domain: "nordhost.example", ask: true, inFront: true, busy: false, pressed: pressedNow({}) });
+        expect(step).toBe("no-press");
     });
 
     it("names who registered the domain from the registry's answer, and nobody when the answer is not one", () => {

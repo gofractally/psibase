@@ -851,8 +851,16 @@ supervisor is to hold the press itself and not take the dock's word, the
 "Allow" button has to be drawn in a frame of the supervisor's own origin
 (as the vault's approval is): the same three actions then stand, with `add`
 sent by that frame. Chromium is where the press reading was written for;
-it is not yet run in a browser at all (see "Trying it"), and not looked at
-in Safari or Firefox.
+it is not yet run in a browser at all (see "Trying it"), and Safari and
+Firefox are NOT VERIFIED. The dock FAILS CLOSED: only the browser's own
+`navigator.userActivation.isActive === true` at the dock's top page is a
+press; where a browser has no `userActivation`, or does not report a press
+made inside a framed app to the page above it, no question is drawn and no
+line is added (`pressedNow`, with its test
+"fails closed where the browser does not say the person pressed"). The
+consequence is accepted and stated: on such a browser a person cannot add a
+host until its behaviour is verified and, if need be, the press is taken
+another way.
 
 **What the dock does with the answers.** `ok` to an add: it tells the app
 `host-allowed`. Any refusal: it tells the app `allowed: false` and says the

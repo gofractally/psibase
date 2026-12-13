@@ -83,6 +83,15 @@ export const allowStep = (asked: { approved: Approved | undefined; refused: Appr
     return "look-up";
 };
 
+/**
+ * WHETHER THE PERSON PRESSED SOMETHING A MOMENT AGO, as this page's browser says it (`navigator`). FAILS CLOSED:
+ * only the browser's own `true` is a press. A browser that has no `userActivation`, or says anything else, is
+ * taken as no press: no question is drawn and no host is added there. (Written for Chromium; Safari and Firefox
+ * are not verified, and where they do not report a press in a framed app to the page above, a person on them
+ * cannot add a host until that is.)
+ */
+export const pressedNow = (nav: { userActivation?: { isActive?: unknown } | null } | null | undefined): boolean => nav?.userActivation?.isActive === true;
+
 /** The most accounts the question names for one domain. */
 export const MAX_CLAIMANTS = 4;
 /**
