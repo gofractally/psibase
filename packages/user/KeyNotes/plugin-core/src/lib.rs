@@ -47,13 +47,15 @@ pub fn random() -> Option<[u8; 32]> {
     std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut out)).ok().map(|_| out)
 }
 
+/// The plugin's interface and its records, declared once: for the plugin
+/// ([`plugin!`]) and for a view that asks it (`../cli-view`). The name is
+/// the app's; a view of either app says `"notes"` (a request names a
+/// method, not an interface).
 #[macro_export]
-macro_rules! plugin {
-    ($name:literal, $keeps:expr) => {
-        use $crate::roots::{self, state, NoKeys};
-        use $crate::rt::host::{self, DecapItem, SignItem};
-        use $crate::rt::{interface, kind, Error, Remote, Result};
-        use $crate::{keys, psio, NOTE, SIGNED};
+macro_rules! api {
+    ($name:literal) => {
+        use $crate::psio;
+        use $crate::rt::interface;
         use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
         /// What became of sealing: `state` is the directory's (1: sealed; 2: the account has published no roots; 3: no such account).
@@ -81,6 +83,8 @@ macro_rules! plugin {
             pub state: u8,
             pub enc: Vec<u8>,
             pub sig: Vec<u8>,
+            /// Whether this app keeps notes on the chain (`send`, `inbox`), or only seals and opens what it is given.
+            pub keeps: bool,
         }
 
         interface! {
@@ -95,6 +99,17 @@ macro_rules! plugin {
                 fn verify(account: String, text: String, signature: Vec<u8>) -> bool;
             }
         }
+    };
+}
+
+#[macro_export]
+macro_rules! plugin {
+    ($name:literal, $keeps:expr) => {
+        $crate::api!($name);
+        use $crate::roots::{self, state, NoKeys};
+        use $crate::rt::host::{self, DecapItem, SignItem};
+        use $crate::rt::{kind, Error, Remote, Result};
+        use $crate::{keys, NOTE, SIGNED};
 
         struct Notes;
 
@@ -171,8 +186,8 @@ macro_rules! plugin {
             async fn mine(&self) -> Result<Mine> {
                 let app = host::service();
                 Ok(match own().await? {
-                    Ok(keys) => Mine { app, state: state::ROOTS, enc: keys.enc.to_vec(), sig: keys.sig.to_vec() },
-                    Err(no) => Mine { app, state: state_of(&no)?, ..Mine::default() },
+                    Ok(keys) => Mine { app, state: state::ROOTS, enc: keys.enc.to_vec(), sig: keys.sig.to_vec(), keeps: $keeps },
+                    Err(no) => Mine { app, state: state_of(&no)?, keeps: $keeps, ..Mine::default() },
                 })
             }
 

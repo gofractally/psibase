@@ -41,6 +41,7 @@ members = [
     "KeyRoots/client-plugin/api",
     "KeyNotes",
     "KeyNotes/plugin-core",
+    "KeyNotes/cli-view",
     "KeyNotes/notes-x/service",
     "KeyNotes/notes-x/query-service",
     "KeyNotes/notes-x/client-plugin",

@@ -8,6 +8,7 @@
 //   4. a SECOND DEVICE of B reads the note; nothing is published twice;
 //   5. an account with no roots is answered as that, and nothing is sealed; an unknown name likewise;
 //   6. B signs a text in notes-x; A checks it there; the same signature is not B's in notes-y.
+// (The terminal: key-roots-terminal.mjs, run after this one with the two accounts it printed.)
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
 import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep, until } from "./chat-lib.mjs";
 
