@@ -3015,6 +3015,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "mail-cli-view"
+version = "0.29.0"
+dependencies = [
+ "mail-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "mail-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "mail-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "chat-core",
+ "contacts-client-api",
+ "ipfs-client-api",
+ "key-roots-client-api",
+ "mail-client-api",
+ "mail-core",
+ "profiles-client-api",
+ "psibase",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
 name = "mail-core"
 version = "0.29.0"
 dependencies = [

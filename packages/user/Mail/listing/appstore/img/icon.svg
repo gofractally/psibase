@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="ChainMail">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b6cf0"/><stop offset="1" stop-color="#2f3bb0"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<rect x="22" y="34" width="76" height="52" rx="8" fill="#fff"/>
+<path d="M26 40l34 26 34-26" fill="none" stroke="#2f3bb0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -54,10 +54,10 @@ pub trait Boxes {
     fn open(&self, secret: &[u8], context: &[u8], body: &[u8]) -> Option<Vec<u8>>;
 }
 
-/// THE DOUBLE: the same shapes, made by hashing the account's name. Anybody
-/// can compute every "secret" here: it keeps nothing private. It exists so
-/// that everything above the seam can be built and tested before key roots
-/// are in the tree, and it is deleted when they are wired.
+/// THE DOUBLE, FOR THIS CRATE'S OWN TESTS ONLY: the same shapes, made by
+/// hashing the account's name. Anybody can compute every "secret" here: it
+/// keeps nothing private. No plugin, service or view is built with it (the
+/// plugin's keys are `key-roots`' and the vault's: `client-plugin/src/keys.rs`).
 #[cfg(feature = "double")]
 pub mod double {
     use super::{Boxes, PeerKeys};

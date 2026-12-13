@@ -26,18 +26,35 @@ An account's two public keys in this app are derived by anybody from its publish
 checking is `AppKeys::verify`. The private side never leaves the vault: `host::app_decap`, `host::app_sign`.
 `context` = message type name + schema version (`mail/1`, `knock/1`, `hello/1`, `store/1`).
 
-Core sees only two traits (`core/src/keys.rs`): `PeerKeys { version, seal, verify }`, `Boxes { split, open }`;
-the plugin has a third for the user's own side, `OwnKeys { decap, sign, store_key }`. UNTIL claude/key-roots is
-in this tree the only implementation is the DOUBLE (`mail_core::keys::double`, feature `double`): the same
-shapes, made by hashing the account name, with NO SECRECY. A build with it says so on every page. It is deleted
-when the real one is wired; there is no second path.
+Core sees only two traits (`core/src/keys.rs`): `PeerKeys { version, seal, verify }`, `Boxes { split, open }`.
+The plugin's `src/keys.rs` is the one module that knows where keys come from: `directory` (key-roots'
+`roots_of`, then `Entry::keys`), `decap` and `sign` (the host's `app_decap` / `app_sign`, each naming the key
+it expects, so that a device with another passkey answers `other-passkey`), and `store_key`. The plugin, the
+service and the page are built with nothing else. (`mail_core::keys::double`, feature `double`, is for
+mail-core's own unit tests only: hashes of the account's name, no secrecy. The plugin's tests play the vault
+with the real derivation, `psibase_app_keys`.)
 
 No roots: `NoKeys` is a typed state. Nothing is sealed to such an account and no content is sent. The one thing
 that goes is a `knock`: clear, signed, no content ("X wants to write to you in ChainMail"), once per account;
 the mail waits in the sender's outbox until roots appear (30 days, then it fails).
 
-The device store's key: obtained through the vault (the construction Chat lands with key roots); the double
-derives it from the account name. Rows are sealed with it (`chat_core::store::seal_row`).
+THE DEVICE STORE'S KEY (PROPOSAL, FLAGGED FOR SECURITY REVIEW; one function, `keys::store_key`, until the
+platform's construction for local stores is settled). No random root, nothing kept:
+
+    s   = host::app_decap(expected = my enc key in `mail`, [{ eph: P, context: "store/1" }])
+    key = SHA-256("psibase mail/1/store-key" | s)
+
+P is one FIXED point of the curve for everybody: the first x of SHA-256("psibase mail/1/store-point" | n),
+n = 0, 1, ..., that is on the curve (nobody knows its discrete log). So `s` is a static Diffie-Hellman value
+between the account's key in this app and P: the same on every device that has the passkey; bound by the vault
+to (network, account, app); not obtainable by another app's plugin (the host knows which app asks); and not
+obtainable by sending the account an envelope, because the context is bound into the secret and no message
+has the context `store/1`. What to review: that `app_decap` with a caller-chosen one-time key is meant to be
+used as a deterministic key derivation at all (it makes the vault a PRF oracle for this app's plugin, which it
+already is for every box); that the secret is long-lived (a new version of the roots is a new key: the store
+is then re-fetched, not re-keyed); and whether the platform would rather give `host::app_secret(context)`.
+The same construction with the context `pair/1` would key what two devices of one account say to each other
+before a channel is verified (stage 8); it is not used for anything yet.
 
 ## Formats (pssz, `mail-core::wire`)
 

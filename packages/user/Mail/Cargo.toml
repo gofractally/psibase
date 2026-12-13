@@ -18,6 +18,8 @@ Host = "0.29.0"
 HttpServer = "0.29.0"
 # Files: the site is the folder `site` of the `mail` account's files.
 Ipfs = "0.29.0"
+# An account's keys in this app are made from the roots it published there.
+KeyRoots = "0.29.0"
 Transact = "0.29.0"
 
 [lib]

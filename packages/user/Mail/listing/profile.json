@@ -1,0 +1,8 @@
+{
+    "name": "ChainMail",
+    "summary": "Mail between accounts, sealed end to end, that deletes itself on the date you set.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Mail"
+    }
+}
