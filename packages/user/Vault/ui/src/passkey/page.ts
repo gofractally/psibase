@@ -14,29 +14,21 @@
 //        on the way into an app, from its entering page; the new account's
 //        keys for that app's pages are made ready in this same visit
 //        (`grantForNew`).
-//   ?do=signup&account=<name>&app=<app>&path=<page in the app>&ticket=<ticket>
-//             &tell=<the sign-up service's finalise address>
-//             &return=<the sign-up service's page, or the sign-in page>[&enter=<request>]
-//        A sign-up finished HERE (gofractally/psibase#2390): the node's
-//        sign-up service sends the visitor with its ticket and the name
-//        chosen on its pages. The passkey, the vault and the keys are made;
-//        the app's keys are sealed to the one-time key the vault's frame
-//        under the app's page left with the node (transit.ts `otk`); the
-//        account's sign-in for the app is signed; the service's finalise
-//        address is told the two public keys and the ticket, and the page
-//        waits for its answer, showing its own words meanwhile. Then the
-//        sealed keys and the sign-in are left for the app, and the visitor
-//        goes there. Nothing goes back to the page that sent them but, if
-//        the account was not made, the visitor and a code.
 //   ?do=invite&account=<name>&app=<app>&path=<page in the app>&return=<the invite's address>
-//        A sign-up with a GIFT INVITE (invite.ts): the same as `signup` in
-//        everything made here, in a window the invite service's own page
-//        opened. That window stands where the finalise address stands: it
-//        is told the name and the two public keys and creates the account
-//        with the invite's credential. The new account's first transaction
-//        (it takes the gift that waits for it) is signed here and handed to
-//        that window to send. Nothing of the invite comes here, and a
-//        window opened by anybody else is told nothing.
+//        A SIGN-UP, which is always with an invite (invite.ts;
+//        gofractally/psibase#2532: every new account enters by one, the
+//        node's own sign-up service included, which only makes the invite).
+//        In a window the invite service's own page opened: the passkey,
+//        the vault and the keys are made; the app's keys are sealed to the
+//        one-time key the vault's frame under the app's page left with the
+//        node (transit.ts `otk`); the account's sign-in for the app is
+//        signed. The window that opened this one is told the name and the
+//        two public keys and creates the account with the invite's
+//        credential. The new account's first transaction (it takes the
+//        gift that waits for it) is signed here and handed to that window
+//        to send. Then the sealed keys and the sign-in are left for the
+//        app, and the visitor goes there. Nothing of the invite comes
+//        here, and a window opened by anybody else is told nothing.
 //   ?do=get[&credential=<id>][&account=<name>][&ask=1]&return=<sign-in page>
 //        Uses a passkey where the browser would not let the frame, or the
 //        passkey works with a password, which is typed here and nowhere
@@ -74,7 +66,7 @@ import { NOTED, takeIntent } from "./intent";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
-import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, finalise, finaliseAddress, isTicket, signedLogin } from "./signup";
+import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
@@ -109,8 +101,6 @@ const back = ((): URL | undefined => {
         // The vault's own page that gives an app's pages their keys asks for
         // the passkey here too, and is come back to (enter/page.ts).
         if (what === "get" && url.origin === location.origin && url.pathname === "/grant.html") return url;
-        // A sign-up is sent here by the node's sign-up service, from its own pages.
-        if (what === "signup" && url.host === `x-signup.${root}`) return url;
         // A sign-up with a gift invite is opened by that invite's own page, in a window of its own.
         if (what === "invite") return inviteAddress(url.href, root, location.protocol);
         return url.host === `supervisor.${root}` && url.pathname === "/sign-in.html" ? url : undefined;
@@ -494,49 +484,33 @@ const dropPasskey = async (credentialId: string): Promise<boolean> => {
 };
 
 /**
- * `via`: a sign-up with a gift invite (invite.ts). The window that opened
- * this one is asked and told where the sign-up service's finalise address
- * is otherwise; everything made here is made the same.
+ * A sign-up: with a gift invite, as every sign-up is (invite.ts). `via`: the
+ * window that opened this one, the invite's own page, which is asked where
+ * the sign-up stands and told the keys.
  */
-const signUp = async (via?: Channel) => {
+const signUp = async (via: Channel) => {
     const app = query.get("app") ?? "";
     const path = query.get("path") ?? "/";
-    const ticket = query.get("ticket");
-    const tell = finaliseAddress(query.get("tell"), rootHost(), location.protocol);
-    if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || (!via && (!isTicket(ticket) || !tell)) || !path.startsWith("/") || path.startsWith("//"))
+    if (!ACCOUNT_NAME.test(app) || app === "vault" || app === "supervisor" || !path.startsWith("/") || path.startsWith("//"))
         return screen("Nothing to do here", "This page is reached from signing up.");
-    const tellHost = via ? (back?.hostname ?? "") : new URL(tell!).hostname;
+    const tellHost = back?.hostname ?? "";
     /** Who creates the account: asked where the sign-up stands (`body` without keys), or told the keys. */
-    const finaliseWith = async (body: { name?: string; owner?: unknown; active?: unknown }, onStatus: (text: string) => void): Promise<Outcome> =>
-        via ? readOutcome(await via.ask(body.name ? "create" : "standing", { ...body, name: account })) : finalise(tell!, { ticket, ...body }, account, onStatus);
+    const finaliseWith = async (body: { name?: string; owner?: unknown; active?: unknown }): Promise<Outcome> =>
+        readOutcome(await via.ask(body.name ? "create" : "standing", { ...body, name: account }));
     const appEntry = (arrived: boolean) =>
         `${location.protocol}//${app}.${rootHost()}/common/enter?${new URLSearchParams({ path, ...(arrived ? { arrived: "1" } : {}) })}`;
     $("who").textContent = `For ${account} on ${rootName}`;
 
     // NO PASSKEY ON AN ADDRESS ALONE. A passkey made for a name takes the place of the one a passkey manager keeps
     // for that name, so before any is made: this browser must not already hold the account (its vault or its
-    // signing key is here), and the sign-up service must know the ticket as a sign-up that is under way.
+    // signing key is here), and the invite's page must say the sign-up is one that can go on.
     if (await heldHere()) {
-        via?.tell("failed", { code: "held-here" });
+        via.tell("failed", { code: "held-here" });
         return screen("You already have this account", `${account} is in this browser. Log in with its passkey; a new one is not made for it here.`);
     }
-    const standing = await finaliseWith({}, () => undefined);
-    // (With a gift invite: the invite's page says whether the invite is open and the name free; anything else is its to show.)
-    if (via && (standing.created || standing.code !== "not-confirmed")) return endInvite(standing.created ? "refused" : standing.code);
-    if (standing.created || (standing.code !== "not-confirmed" && standing.code !== "name-taken" && standing.code !== "name-invalid")) {
-        // (A ticket counts only in the browser it was issued to: one brought here from another makes nothing, and the
-        // visitor is offered the app, where a sign-up of their own begins.)
-        const elsewhere = !standing.created && standing.code === "other-browser";
-        screen(
-            elsewhere ? "Start again here" : "Nothing to do here",
-            standing.created ? `${account} was created already. Log in with its passkey.` : elsewhere ? WORDS["other-browser"](account) : "This sign-up is not one the network knows. Start again from the app.",
-        );
-        if (elsewhere) {
-            await button(`Go to ${app}.${rootName}`);
-            location.replace(`${location.protocol}//${app}.${rootHost()}${path}`);
-        }
-        return;
-    }
+    const standing = await finaliseWith({});
+    // (The invite's page says whether the invite is open and the name free; anything else is its to show.)
+    if (standing.created || standing.code !== "not-confirmed") return endInvite(standing.created ? "refused" : standing.code);
 
     // The one-time key of the vault's frame under the app's page: where
     // that frame left it (it stays there until the account exists), or, in
@@ -591,7 +565,7 @@ const signUp = async (via?: Channel) => {
         const active = activeKeyOf(unlocked, account, 0n, 0n);
         try {
             login = await signedLogin(account, app, keys.active.key, active);
-            if (via) firstKey = active.slice();
+            firstKey = active.slice();
         } finally {
             active.fill(0);
         }
@@ -600,25 +574,20 @@ const signUp = async (via?: Channel) => {
     }
     const signedAt = Date.now();
 
-    // The finalise address is told the public keys, and the page waits.
+    // The invite's page is told the public keys, and this page waits.
     const ask = async (body: { name?: string; owner?: unknown; active?: unknown }) => {
-        // (What the service says comes with its answer, line by line; nothing of it is taken from the address.)
         waiting(account, tellHost, "");
-        return finaliseWith(body, (status) => {
-            $("said").textContent = status;
-            $("said-box").hidden = false;
-        });
+        return finaliseWith(body);
     };
-    // (A lost connection: the ticket alone asks where the sign-up stands. A creation the network did not confirm in
-    // time: the service signs anew only when it is asked, so it is asked once more before the visitor is told
-    // anything: signup.ts `createAccount`. With a gift invite the asking is the invite page's, and is left as it was.)
-    const make = (again: boolean) =>
+    // (A lost connection: the invite's page is asked where the sign-up stands. Asking again for a creation the
+    // network did not confirm in time is the invite page's, with the invite's credential: signup.ts `createAccount`.)
+    const make = () =>
         createAccount(
             () => ask({ name: account, owner: keys.owner, active: keys.active }),
             () => ask({}),
-            { again: again && !via, onAgain: () => console.info("The network did not confirm the account in time; it is asked once more.") },
+            { again: false },
         );
-    let outcome = await make(true);
+    let outcome = await make();
     for (;;) {
         if (outcome.created) break;
         const code = outcome.code;
@@ -646,7 +615,7 @@ const signUp = async (via?: Channel) => {
             await dropPasskey(credentialId);
             return backWith(code);
         }
-        outcome = await make(false);
+        outcome = await make();
     }
 
     // The account exists, with this passkey's keys: the vault is its own.
@@ -655,7 +624,7 @@ const signUp = async (via?: Channel) => {
     // WITH A GIFT INVITE: the account's first transaction, by which it takes the gift that waits for it. The
     // invite's page says which two actions; they are signed here and handed back for it to send. If any of it
     // fails the gift goes on waiting for the account, which takes it in its wallet: the sign-up goes on.
-    if (via && firstKey) {
+    if (firstKey) {
         try {
             const claim = readClaim(await via.ask("claim", {}, 20_000));
             if (claim) await via.ask("send", { transaction: await signedClaim(account, claim, keys.active.key, firstKey) }, 30_000);
@@ -862,12 +831,11 @@ const start = async () => {
     // A PASSKEY IS MADE, USED FOR ANOTHER PAGE, OR A KEY SHOWN ONLY ON THE WORD OF WHOEVER SENT THE VISITOR, AND ONLY
     // FOR THIS VERY ADDRESS (intent.ts): an address alone, which any page can send a visitor to, does none of it, and
     // neither does one that differs in any parameter from the one the note was made of. The note is taken first,
-    // whatever comes of it. (A sign-up has its own word: the sign-up service's ticket, `signUp`.)
+    // whatever comes of it. (A sign-up has its own word: the window that opened this one, the invite's page, `signUp`.)
     if (what !== null && NOTED.has(what) && !(await takeIntent(query)))
         return screen("Nothing to do here", "This page is reached from signing in, when a passkey is to be made or used. Go back to where you were and try again.");
     try {
         if (what === "create" && ACCOUNT_NAME.test(account)) await create();
-        else if (what === "signup" && ACCOUNT_NAME.test(account)) await signUp();
         else if (what === "invite" && ACCOUNT_NAME.test(account)) {
             if (!inviter) return screen("Nothing to do here", "This page is reached from an invitation. Open your invitation's link and start there.");
             await signUp(inviter);
