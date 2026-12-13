@@ -1361,15 +1361,14 @@ namespace SystemService
          if constexpr (enable_print)
             std::printf("call action\n");
 
-         // An element of the transaction's action list: its bytes are a
-         // packed Action as they are (the transaction was validated).
-         static_assert(
-             std::is_same_v<typename std::remove_cvref_t<decltype(act)>::format_type, psio::pssz>);
-         auto data = psio::bytes(act);
-         if (auto size = psibase::callOrAbort(data.data(), data.size(), CallFlags::none))
+         // An element of the transaction's action list, as it is (the
+         // transaction was validated)
+         if (auto result = psibase::call(act.sender(), act.service(), act.method(), act.rawData(),
+                                         CallFlags::none);
+             !result.empty())
          {
             results.resize(actionIndex + 1);
-            results[actionIndex] = getResult(size);
+            results[actionIndex] = std::move(result);
          }
          ++actionIndex;
          // A READING AFTER EACH ROOT ACTION: what it stored is settled
@@ -1481,15 +1480,21 @@ namespace SystemService
    //
    // TODO: reconsider which functions, if any, are direct exports
    //       instead of going through dispatch
-   extern "C" [[clang::export_name("processTransaction")]] void processTransaction()
+   //
+   // Its arguments are a packed ProcessTransactionArgs, which the node
+   // placed through psibase_alloc. Not through dispatch: no re-entry guard
+   // is set and the sender stays 0.
+   extern "C" [[clang::export_name("processTransaction")]] void processTransaction(
+       const char*   argsPtr,
+       std::uint32_t argsLen)
    {
       if constexpr (enable_print)
          std::printf("processTransaction\n");
 
       // TODO: subjective mitigation hooks
       // TODO: limit charged CPU & NET which can go into a block
-      auto top_act                = getCurrentActionView();
-      std::span<const char> packedArgs = top_act->rawData();
+      psibase::EntryArguments given{argsPtr, argsLen};
+      std::span<const char>   packedArgs = given.bytes();
       check(psio::validate_pssz<ProcessTransactionArgs>(packedArgs).ok(),
             "invalid arguments of processTransaction");
       auto args                   = psio::pssz_view<ProcessTransactionArgs>(packedArgs);
@@ -1501,17 +1506,6 @@ namespace SystemService
       announceApplied();
       if (!results.empty())
          setRetval(results);
-   }
-
-   extern "C" [[clang::export_name("nextTransaction")]] void nextTransaction()
-   {
-      // forward to r-transact
-      auto act         = getCurrentActionPacked();
-      auto action      = psio::as_mutable_view(act);
-      action.sender()  = act->service();
-      action.service() = RTransact::service;
-      action.method()  = MethodNumber{"next"};
-      setRetvalBytes(call(act.bytes()));
    }
 
 #endif
