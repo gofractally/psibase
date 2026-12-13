@@ -8,8 +8,8 @@
 
 pub use hosts_client_api as api;
 
-use api::{ApiHandler, Host};
-use psibase_client_plugin::{host, kind, Error, Result};
+use api::{ApiHandler, DepositsHandler, Host};
+use psibase_client_plugin::{envelope, host, kind, Error, Result};
 use serde_json::Value;
 
 struct Hosts;
@@ -160,10 +160,74 @@ impl ApiHandler for Hosts {
     }
 }
 
+/// An account's number, as an action takes it.
+fn number_of(name: &str) -> Result<u64> {
+    Some(name).filter(|name| is_account(name)).map(psibase_names::account_number_from_str).filter(|n| *n != 0).ok_or_else(|| Error::new(format!("{name:?} is not an account name")))
+}
+
+/// The packed arguments of the service's actions that name one host.
+pub fn host_action(host: &str) -> Result<Vec<u8>> {
+    Ok(psio::to_pssz(&(number_of(host)?,)))
+}
+
+/// The packed arguments of the service's `claim`.
+pub fn claim_action(account: &str, app: &str, period: u32, amount: &str, statement: &[u8]) -> Result<Vec<u8>> {
+    let amount: u64 = Some(amount).filter(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit())).and_then(|a| a.parse().ok()).filter(|a| *a > 0).ok_or_else(|| Error::new("the amount is digits, and more than nothing"))?;
+    let statement: [u8; 32] = statement.try_into().map_err(|_| Error::new("the statement's digest is 32 bytes"))?;
+    if !(1..=12).contains(&(period % 100)) || period < 200_001 {
+        return Err(Error::new("the month is year * 100 + month"));
+    }
+    Ok(psio::to_pssz(&(number_of(account)?, number_of(app)?, period, amount, statement)))
+}
+
+/// THE GATE of what changes anything: the Hosts app's own page, signed in.
+fn own_page() -> Result<()> {
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) || envelope::app_of(&host::sender()) != host::service() {
+        return Err(Error::new("own page only: a deposit is handled by the Hosts app's own page"));
+    }
+    signed_in().map(|_| ())
+}
+
+/// One action of the service, shown to the person, signed, pushed.
+async fn act(method: &str, data: Vec<u8>) -> Result<String> {
+    let mut transaction = host::transaction();
+    transaction.add(method, data);
+    Ok(transaction.submit().await?.id)
+}
+
+impl DepositsHandler for Hosts {
+    async fn give_notice(&self, host: String) -> Result<String> {
+        own_page()?;
+        act("giveNotice", host_action(&host)?).await
+    }
+    async fn cancel_notice(&self, host: String) -> Result<String> {
+        own_page()?;
+        act("cancelNotice", host_action(&host)?).await
+    }
+    async fn take_back(&self, host: String) -> Result<String> {
+        own_page()?;
+        act("takeBack", host_action(&host)?).await
+    }
+    async fn set_notice(&self, seconds: u32) -> Result<String> {
+        own_page()?;
+        if seconds > 90 * 86_400 {
+            return Err(Error::new("a notice is at most ninety days"));
+        }
+        act("setNotice", psio::to_pssz(&(seconds,))).await
+    }
+    async fn claim(&self, account: String, app: String, period: u32, amount: String, statement: Vec<u8>) -> Result<String> {
+        own_page()?;
+        act("claim", claim_action(&account, &app, period, &amount, &statement)?).await
+    }
+}
+
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag],
+    interfaces: [api::api::Tag, api::deposits::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
-        api::api_dispatch(&Hosts, &m.method, &m.body).await
+        match api::api_dispatch(&Hosts, &m.method, &m.body).await {
+            Err(error) if error.is_unknown_method() => api::deposits_dispatch(&Hosts, &m.method, &m.body).await,
+            other => other,
+        }
     },
 }

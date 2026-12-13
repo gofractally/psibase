@@ -1,0 +1,75 @@
+//! The deposit actions: the arguments the plugin packs are the ones the
+//! service unpacks, only the Hosts app's own page may ask, and nothing
+//! that is not a name, an amount or a digest goes in.
+
+use hosts_client_plugin::__dispatcher as plugin;
+use hosts_client_plugin::{claim_action, host_action};
+use psibase::AccountNumber;
+use psibase_client_plugin::envelope::{Envelope, HOST, OK};
+use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::rt::{self, testing as broker};
+
+#[test]
+fn the_plugin_packs_what_the_service_unpacks() {
+    let account = |name: &str| name.parse::<AccountNumber>().unwrap();
+    let notice: hosts::action_structs::giveNotice = psio::from_pssz(&host_action("hostb").unwrap()).unwrap();
+    assert_eq!(notice.host, account("hostb"));
+    let digest = [7u8; 32];
+    let claim: hosts::action_structs::claim = psio::from_pssz(&claim_action("alice", "ipfs", 202612, "25000", &digest).unwrap()).unwrap();
+    assert_eq!((claim.account, claim.app, claim.period, claim.amount, claim.statement), (account("alice"), account("ipfs"), 202612, 25000, digest));
+    assert_eq!(psio::to_pssz(&hosts::action_structs::setNotice { seconds: 600 }), psio::to_pssz(&(600u32,)));
+    for (who, app, period, amount, statement) in [("Alice", "ipfs", 202612, "1", &digest[..]), ("alice", "", 202612, "1", &digest[..]), ("alice", "ipfs", 202613, "1", &digest[..]), ("alice", "ipfs", 202612, "0", &digest[..]), ("alice", "ipfs", 202612, "-5", &digest[..]), ("alice", "ipfs", 202612, "1", &digest[..31])] {
+        assert!(claim_action(who, app, period, amount, statement).is_err(), "{who} {app} {period} {amount}");
+    }
+    assert!(host_action("not a name").is_err());
+}
+
+/// Delivers a call and serves the host's part: a submitted transaction is
+/// recorded and answered.
+fn call(from: &str, origin: &str, request: u64, method: &str, body: Vec<u8>, submitted: &mut Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, String> {
+    rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+    for _ in 0..100 {
+        for envelope in broker::sent() {
+            if envelope.in_reply_to == Some(request) {
+                return if envelope.method == OK { Ok(envelope.body) } else { Err(String::from_utf8_lossy(&envelope.body).to_string()) };
+            }
+            if envelope.in_reply_to.is_some() || envelope.request == 0 {
+                continue;
+            }
+            match (envelope.to.as_str(), envelope.method.as_str()) {
+                (HOST, "submit") => {
+                    let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                    submitted.extend(a.actions.iter().map(|action| (action.method.clone(), action.data.clone())));
+                    broker::reply(plugin, envelope.request, OK, psio::to_pssz(&psibase_client_plugin::host::Applied { id: "tx1".into(), ..Default::default() }));
+                }
+                (HOST, "subscribe") => {}
+                (to, method) => panic!("the plugin asked {to} for {method}"),
+            }
+        }
+    }
+    panic!("no answer");
+}
+
+#[test]
+fn only_the_hosts_apps_own_page_changes_a_deposit() {
+    broker::reset();
+    broker::login(plugin, "alice", "hosts", "0707070707070707070707070707070707070707070707070707070707070707");
+    let mut submitted = Vec::new();
+    let host = psio::to_pssz(&("hostb".to_string(),));
+    for (from, origin) in [("ipfs/view", "ipfs"), ("ipfs", "ipfs"), ("ipfs", "hosts"), ("hosts", "hosts")] {
+        for method in ["give_notice", "cancel_notice", "take_back"] {
+            assert!(call(from, origin, 5, method, host.clone(), &mut submitted).unwrap_err().contains("own page only"), "{method} by {from} from {origin}");
+        }
+        assert!(call(from, origin, 5, "set_notice", psio::to_pssz(&(0u32,)), &mut submitted).is_err());
+        assert!(call(from, origin, 5, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "1".to_string(), vec![7u8; 32])), &mut submitted).is_err());
+    }
+    assert!(submitted.is_empty(), "nothing was submitted for anybody else");
+    // Its own page: one action each, as the service names them.
+    let id: String = psio::from_pssz(&call("hosts/view", "hosts", 6, "give_notice", host.clone(), &mut submitted).unwrap()).unwrap();
+    assert_eq!(id, "tx1");
+    call("hosts/view", "hosts", 7, "take_back", host.clone(), &mut submitted).unwrap();
+    call("hosts/view", "hosts", 8, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "25000".to_string(), vec![7u8; 32])), &mut submitted).unwrap();
+    assert!(call("hosts/view", "hosts", 9, "set_notice", psio::to_pssz(&(91u32 * 86_400,)), &mut submitted).is_err());
+    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim"]);
+    assert_eq!(submitted[0].1, host_action("hostb").unwrap());
+}

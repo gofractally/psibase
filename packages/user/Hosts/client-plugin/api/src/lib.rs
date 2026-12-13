@@ -74,3 +74,33 @@ interface! {
         fn hosts_of(account: String) -> Vec<String>;
     }
 }
+
+interface! {
+    /// WHAT AN ACCOUNT PAID A HOST IN ADVANCE (`DESIGN.md`, "Paid in
+    /// advance"): the actions of the service `hosts`, each one
+    /// transaction the person is shown and signs. FOR THE HOSTS APP'S OWN
+    /// PAGE, and nobody else. Each answers the transaction's id.
+    ///
+    /// PAYING IN is not here: it is the account's own transfer in the
+    /// token ledger to its deposit's address (the query `deposit` gives
+    /// it), which the wallet makes.
+    pub trait Deposits = "hosts.deposits" {
+        /// The signed-in account tells `host` it will take back what it
+        /// paid in: the host's notice time starts now.
+        fn give_notice(host: String) -> String;
+        /// The notice is withdrawn: the deposit stays.
+        fn cancel_notice(host: String) -> String;
+        /// The notice time over, what is left of the deposit with `host`
+        /// returns to the signed-in account.
+        fn take_back(host: String) -> String;
+        /// The signed-in account, a host, says how long its notice time
+        /// is (seconds, at most ninety days), for notices given from now.
+        fn set_notice(seconds: u32) -> String;
+        /// The signed-in account, a host, draws `amount` (digits, the
+        /// token's smallest unit) from what `account` paid it in, naming
+        /// the app and month (year * 100 + month) it is for and the
+        /// digest of the statement it signed (32 bytes). Never more than
+        /// is there.
+        fn claim(account: String, app: String, period: u32, amount: String, statement: Vec<u8>) -> String;
+    }
+}
