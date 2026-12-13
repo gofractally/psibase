@@ -150,6 +150,64 @@ The same sweep moves one more row per action, or `max` per `cleanup`, by calling
 deleting. When the old prefix is empty the entry clears as a retiring one does. Index changes are the same
 thing with an identity `migrate_one`. This needs the hook above, since the row type is involved.
 
+## What a refused `setSchema` leaves of an install
+
+Read from the installer (`rust/psibase/src/package.rs`), not run as a test of its own; the one refused install
+seen on a running chain (Chat, whose room tables had changed) behaved as read.
+
+- An account's part of an install is ONE group of actions: the account's creation, its code (`setCode`, or
+  `setCodeStaged` on a running chain), its flags and `packages::setSchema`
+  (`install_account_group`, package.rs:970-1027). A group is put into one transaction whole
+  (`impl ActionGroup for Vec<Action>`, package.rs:1346; `TransactionBuilder::push` starts a new transaction
+  BEFORE a group that would not fit, it never divides one). So when `setSchema` aborts, the service's new code is
+  not set: code and recorded schema cannot come apart.
+- A package that keeps a site in Files, installed on a running chain, is one group altogether
+  (`package_actions`, package.rs:1516-1552, `one_group`): the removal of what the old version had, every
+  account's code, flags and schema, the switch of the site, the postinstall actions and the record of the
+  install. A refused `setSchema` there leaves the old version entire: old code, old pages, old record.
+- What does remain after a refusal is inert: the chunks of the new site already uploaded to Files (content
+  addressed; a later install finds them and uploads nothing) and the code staged with `stageCode`, which takes
+  effect only when the service's own `setCodeStaged` names it. Nobody is told to remove either.
+- A package WITHOUT a site in Files (or installed without an uploader) is several transactions: one per
+  account, then each other action on its own. A refusal for the second service of such a package leaves the
+  first service already on its new code and schema, and the package's record at the old version. That is the
+  installer's grouping, as it was before this change; the new rule only makes the refusal rarer.
+
+## Who is credited when rows are deleted (the billing finding, with the rule as it stands)
+
+`packages/system/VirtualServer/service/src/tables/disk.rs`, `Disk::settle_root_action` (line 695), called for
+each root action with the bytes it added and removed and the transaction's payer:
+
+1. `own = min(removed, paid)` where `paid` is the bytes the PAYER has itself paid for (line 699). Those bytes are
+   the payer's: they cancel what the action adds, and what is left over is freed into the payer's reservation
+   (`free`, line 808), which the payer may give back for tokens.
+2. `removed - own` go to THE POOL (`to_pool`, line 729) and are divided among all accounts in proportion to their
+   bytes paid for. No tokens move.
+3. `free_beneficiary` (line 488) is "the one place that decides" who a free credits: the payer, and the comment
+   gives the reason for the cap: the node does not record who paid for a row.
+
+So the one who deletes IS the one credited, but only up to what that account has itself paid for. An account
+that has paid for nothing and sweeps somebody else's retired rows gets nothing for them beyond its share of the
+pool (measured above: 69 units spent, 0 returned), and an account that has paid for much is credited for rows it
+never paid for, up to its own total.
+
+The owner's stated rule is "the deleter gets the credit, and everyone else gets a share". The smallest change
+that says that (PROPOSAL; `vserver` is not changed here):
+
+    let own    = removed.min(paid);                    // as today
+    let beyond = removed - own;
+    let bounty = beyond * DELETER_SHARE_PPM / 1_000_000;   // one new constant in the billing config
+    free(payer, own + bounty - added …)                // the deleter's, whoever paid
+    to_pool(payer, beyond - bounty)                    // everyone's share, as today
+
+One constant and three lines in `settle_root_action`; `to_pool` and the curve are untouched. What the comment
+at line 683 warns of remains true and is the thing to decide with the number: bytes credited beyond what the
+payer paid for are disk gained outside the market, so a service could write rows at its users' cost and have a
+favoured account delete them. With the share at 0 this is today's rule; at 1,000,000 the deleter takes all and
+the pool nothing. A sweep of retired rows becomes worth a stranger's transaction once
+`share × bytes per call × price per byte` exceeds the cost of the call (69 units here; about 1.1 units a byte and
+about 90 bytes a key were measured, so with ten keys a call any share above roughly 7% pays).
+
 ## Open
 
 - The owner has not chosen between (1) the piggyback and (2) `cleanup`. Both are behind one helper; a service
