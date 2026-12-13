@@ -127,26 +127,54 @@ namespace
       put(result, static_cast<std::uint32_t>(mode));
       return result;
    }
-   // The reads of the key: what each keeps is the size of the value found
-   std::vector<char> greaterEqual(std::uint32_t matchSize)
-   {
-      auto result = command('G');
-      put(result, matchSize);
-      return result;
-   }
-   std::vector<char> lessThan(std::uint32_t matchSize)
-   {
-      auto result = command('L');
-      put(result, matchSize);
-      return result;
-   }
-   std::vector<char> maxOf()
-   {
-      return command('M');
-   }
+   // The reads: what each keeps is the size of the value found
    std::vector<char> get()
    {
       return command('K');
+   }
+   // kvScan of one row from the key (the lower bound) to `upper`
+   constexpr std::uint32_t scanReverse = 1;
+   std::vector<char>       scan(std::uint32_t flags, std::span<const char> upper)
+   {
+      auto result = command('S');
+      put(result, flags);
+      put(result, static_cast<std::uint32_t>(upper.size()));
+      result.insert(result.end(), upper.begin(), upper.end());
+      return result;
+   }
+   std::vector<char> join(std::vector<char> a, const std::vector<char>& b)
+   {
+      a.insert(a.end(), b.begin(), b.end());
+      return a;
+   }
+   // The first key after every key that begins with `prefix`; no bytes (the
+   // end of the handle's keys) if there is none
+   std::vector<char> afterPrefix(std::span<const char> prefix)
+   {
+      std::vector<char> result(prefix.begin(), prefix.end());
+      while (!result.empty() && static_cast<unsigned char>(result.back()) == 0xff)
+         result.pop_back();
+      if (!result.empty())
+         ++result.back();
+      return result;
+   }
+   // The searches a service makes with one-row scans, as the SDKs do.
+   // The first row at or after `from` whose key begins with the first
+   // `matchSize` bytes of it
+   std::vector<char> greaterEqual(std::span<const char> from, std::uint32_t matchSize)
+   {
+      return join(key(from), scan(0, afterPrefix(from.first(matchSize))));
+   }
+   // The last row before `before` whose key begins with the first
+   // `matchSize` bytes of it
+   std::vector<char> lessThan(std::span<const char> before, std::uint32_t matchSize)
+   {
+      return join(key(before.first(matchSize)), scan(scanReverse, before));
+   }
+   // The last row whose key begins with `prefix`
+   std::vector<char> maxOf(std::span<const char> prefix)
+   {
+      return join(key(prefix), scan(scanReverse, afterPrefix(prefix)));
    }
    // (what a read keeps when it finds nothing)
    constexpr std::uint64_t nothing = 0xffff'ffff;
@@ -1031,12 +1059,12 @@ TEST_CASE("A service reads an events database as the block before left it, and n
       auto ran = chain.runAs(mode, {key({}),      open(DbId::events3, KvMode::read),
                                     key(keyA),    get(),
                                     key(keyC),    get(),
-                                    key(table),   greaterEqual(11), greaterEqual(0), maxOf(),
-                                    lessThan(0),
-                                    key(keyC),    lessThan(11),     lessThan(0),
-                                    key(keyB),    lessThan(15),
-                                    key(block5),  maxOf(),
-                                    key(above),   lessThan(0)});
+                                    greaterEqual(table, 11), greaterEqual(table, 0), maxOf(table),
+                                    lessThan(table, 0),
+                                    lessThan(keyC, 11),      lessThan(keyC, 0),
+                                    lessThan(keyB, 15),
+                                    maxOf(block5),
+                                    lessThan(above, 0)});
       INFO(ran.error.value_or("(no error)"));
       CHECK(!ran.error);
       return ran.results;
@@ -1070,7 +1098,7 @@ TEST_CASE("A service reads an events database as the block before left it, and n
    for (auto db : {DbId::events1, DbId::events2, DbId::events3})
    {
       INFO("db " << static_cast<std::uint32_t>(db));
-      auto ran = chain.push({key({}), open(db, KvMode::read), key(table), greaterEqual(11)});
+      auto ran = chain.push({key({}), open(db, KvMode::read), greaterEqual(table, 11)});
       INFO(ran.error.value_or("(no error)"));
       CHECK(!ran.error);
       CHECK(ran.results == Sizes{db == DbId::events3 ? sizeA : nothing});

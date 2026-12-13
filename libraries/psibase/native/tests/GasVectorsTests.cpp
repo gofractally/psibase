@@ -306,21 +306,22 @@ namespace
          auto code = psizam::read_wasm(PSIBASE_PSIZAM_DEBUG_SERVICE_WASM);
          if (callsItself)
          {
-            // (a length and an Action, where the fixture has room for them)
+            // (the sender, the service and six bytes of arguments, 24 bytes
+            // where the fixture has its marker)
             const std::string_view marker = "DEBUG_PEER_WRITE_ACTION";
-            const auto             nested =
-                psio::to_pssz(Action{.sender  = transactionServiceNum,
-                                     .service = transactionServiceNum,
-                                     .rawData = {'#', '#', '#', '#', writesARow, 'q'}});
+            const auto             self   = transactionServiceNum.value;
+            const char             arguments[6] = {'#', '#', '#', '#', writesARow, 'q'};
             auto slot = std::search(code.begin(), code.end(), marker.begin(), marker.end());
             REQUIRE(slot != code.end());
-            REQUIRE(nested.size() + 4 <= 64);
-            std::fill_n(slot, 64, 0);
-            const auto size = static_cast<std::uint32_t>(nested.size());
-            std::memcpy(std::addressof(*slot), &size, sizeof(size));
-            std::memcpy(std::addressof(*(slot + 4)), nested.data(), nested.size());
+            REQUIRE(code.end() - slot >= 24);
+            std::fill_n(slot, 24, 0);
+            std::memcpy(std::addressof(*slot), &self, sizeof(self));
+            std::memcpy(std::addressof(*(slot + 8)), &self, sizeof(self));
+            std::memcpy(std::addressof(*(slot + 16)), arguments, sizeof(arguments));
          }
          GenesisActionData genesis;
+         // (a debug chain: the fixture service imports writeConsole)
+         genesis.debug = true;
          genesis.services.push_back(
              {.service   = transactionServiceNum,
               .flags     = CodeRow::isPrivileged,
@@ -412,7 +413,7 @@ TEST_CASE("A service entered through a cache that counts gas has the gas it is g
    // (its `start` export is counted). The number is of
    // psizam-debug-service.wasm as it is checked in; every node counts the
    // same.
-   CHECK(used == 1929);
+   CHECK(used == 1354);
    {
       const auto again = chain.run(writesARow, 'a', ample);
       CHECK(!again.error);
@@ -426,7 +427,7 @@ TEST_CASE("A service entered through a cache that counts gas has the gas it is g
    while (least > 0 && !chain.run(writesARow, 'b', least - 1).error)
       --least;
    INFO("and ends with " << least << " or more");
-   CHECK(least == 1906);
+   CHECK(least == 1330);
    // From there to what it uses it ends, and none is left
    for (std::uint64_t gas = least; gas <= used; ++gas)
    {

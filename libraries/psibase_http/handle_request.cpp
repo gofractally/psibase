@@ -326,6 +326,21 @@ namespace psibase::http
             res.set(bhttp::field::access_control_allow_headers, requested_headers);
       }
 
+      // The node's own answer to a run of `serve` that failed, made
+      // readable by the sibling page that asked (as fixSiblingCors makes a
+      // service's answer): the service did not get to say who may read its
+      // answer, and without this a browser gives the page no status and no
+      // body, only its own error. Nobody else is named: no wildcard. (The
+      // Rust node's failure_for_sibling.)
+      void failureForSibling(auto& res) const
+      {
+         if (sibling_origin.empty())
+            return;
+         res.set(bhttp::field::access_control_allow_origin, sibling_origin);
+         res.set(bhttp::field::access_control_allow_credentials, "true");
+         res.insert(bhttp::field::vary, "Origin");
+      }
+
       void setCors(auto& res, bool allow_cors) const
       {
          if (allow_cors)
@@ -464,13 +479,20 @@ namespace psibase::http
             err(std::forward<E>(err))
       {
       }
-      void autoCloseImpl(std::string message)
+      // `refusal`: the message is the node's answer to a run of `serve`
+      // that failed, JSON
+      void autoCloseImpl(std::string message, bool refusal = false)
       {
-         sendImpl([message = std::move(message)](HttpSocket* self) mutable
-                  { return self->err(message); });
+         sendImpl([message = std::move(message), refusal](HttpSocket* self) mutable
+                  { return self->err(message, refusal); });
       }
-      void autoReply(std::optional<std::string>&& message) noexcept
+      void autoReply(std::optional<std::string>&& message,
+                     std::optional<std::string>&& refusal = {}) noexcept
       {
+         // A run of `serve` that failed: who failed it and with what
+         // (doc/consensus/host-api.md, section 16)
+         if (message && refusal)
+            return autoCloseImpl(std::move(*refusal), true);
          if (!message && parse_request_target(req).second.starts_with("/native/"))
          {
             try
@@ -495,13 +517,27 @@ namespace psibase::http
       }
       void onClose(const std::optional<std::string>& message) noexcept override
       {
+         closeWith(message, {});
+      }
+      // The refusal answers the request whose own run of `serve` failed.
+      // A request that an earlier run left with a service, and that this
+      // run only owned, is closed with the words as before.
+      void onServeFailed(const std::optional<std::string>& message,
+                         const std::string&                refusal) noexcept override
+      {
+         closeWith(message, inServe.load() ? std::optional{refusal} : std::nullopt);
+      }
+      void closeWith(const std::optional<std::string>& message,
+                     std::optional<std::string>        refusal) noexcept
+      {
          session->post(
-             [self = this->shared_from_this(), message = message]() mutable
+             [self = this->shared_from_this(), message = message,
+              refusal = std::move(refusal)]() mutable
              {
                 callClose(self->session->server, self->session->logger, *self);
                 if (!self->replySent.exchange(true))
                 {
-                   self->autoReply(std::move(message));
+                   self->autoReply(std::move(message), std::move(refusal));
                 }
              });
       }
@@ -1395,6 +1431,8 @@ namespace psibase::http
       TransactionTrace                   trace;
       QueryTimes                         queryTimes;
       std::atomic<bool>                  replySent{false};
+      // The request's own run of `serve` is running (onServeFailed)
+      std::atomic<bool> inServe{false};
    };
 
    template <typename F, typename E>
@@ -1612,8 +1650,13 @@ namespace psibase::http
                    res.prepare_payload();
                    return res;
                 },
-                [builder](const std::string& message)
-                { return builder.error(bhttp::status::internal_server_error, message); });
+                [builder](const std::string& message, bool refusal)
+                {
+                   auto res = builder.error(bhttp::status::internal_server_error, message, false,
+                                            refusal ? "application/json" : "text/html");
+                   builder.failureForSibling(res);
+                   return res;
+                });
             socket->setUsage(usageRecord);
             usageSocket = socket;
             usageMeter->enforceQuota(usageRecord);
@@ -1653,6 +1696,9 @@ namespace psibase::http
                       .service = proxyServiceNum,
                       .rawData = psio::to_pssz(std::tuple(socket->id, std::move(data))),
                   };
+                  // (for onServeFailed: the run is this request's own)
+                  socket->inServe = true;
+                  auto ranServe   = psibase::finally([&] { socket->inServe = false; });
                   tc.execServe(action, atrace);
                }
                catch (std::exception& e)
