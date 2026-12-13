@@ -344,6 +344,10 @@ pub struct NodeVault {
     not_before: Option<Instant>,
     /// Unlocked without a passkey since this process started.
     development: bool,
+    /// The file is there and cannot be used (damaged, of another version,
+    /// unreadable): why. Nothing is asked of such a vault and nothing is
+    /// written, so that the file is there for whoever repairs it.
+    damaged: Option<String>,
 }
 
 impl Drop for NodeVault {
@@ -380,7 +384,36 @@ impl NodeVault {
             failures: 0,
             not_before: None,
             development: false,
+            damaged: None,
         })
+    }
+
+    /// The vault of `db`, or, if its file cannot be used, a vault that
+    /// answers everything with the reason and writes nothing. The reason
+    /// is returned too, for the node's log.
+    pub fn open_or_damaged(db: &Path) -> (NodeVault, Option<String>) {
+        match NodeVault::open(db) {
+            Ok(vault) => (vault, None),
+            Err(reason) => {
+                let vault = NodeVault {
+                    path: db.join("vault"),
+                    file: None,
+                    master: None,
+                    module: psibase_vault::Vault::new(),
+                    challenges: Vec::new(),
+                    failures: 0,
+                    not_before: None,
+                    development: false,
+                    damaged: Some(reason.clone()),
+                };
+                (vault, Some(reason))
+            }
+        }
+    }
+
+    /// Why the vault's file cannot be used, if it cannot.
+    pub fn damaged(&self) -> Option<&str> {
+        self.damaged.as_deref()
     }
 
     pub fn state(&self) -> State {
@@ -513,6 +546,9 @@ impl NodeVault {
         secret: &[u8; 32],
     ) -> Result<Unlock> {
         self.slowed()?;
+        if let Some(reason) = &self.damaged {
+            return Err(reason.clone());
+        }
         if credential.is_empty() || credential.len() > 1023 {
             return Err("not a credential id".to_string());
         }
@@ -1013,6 +1049,7 @@ impl NodeVault {
 
     pub fn view(&mut self) -> View {
         let state = match self.state() {
+            State::None if self.damaged.is_some() => "damaged",
             State::None => "none",
             State::Locked => "locked",
             State::Unlocked => "unlocked",
@@ -1152,6 +1189,9 @@ impl NodeVault {
 
     fn step(&mut self, caller: &str, admin: bool, r: &Request) -> Result<Reply> {
         use node_method as m;
+        if let Some(reason) = &self.damaged {
+            return Err(reason.clone());
+        }
         let own = format!("{caller}.{}", r.name);
         let reply = Reply::default();
         match r.method.as_str() {
@@ -1258,23 +1298,23 @@ impl NodeVault {
 }
 
 /// One vault for each database directory of the process, shared by every
-/// thread's context of that database (C++ `SharedState`).
-pub fn shared(db: &Path) -> Option<std::sync::Arc<std::sync::Mutex<NodeVault>>> {
+/// thread's context of that database (C++ `SharedState`). The second
+/// value: why the file cannot be used, the first time it is found so (for
+/// the node to log once).
+pub fn shared(db: &Path) -> (std::sync::Arc<std::sync::Mutex<NodeVault>>, Option<String>) {
     use std::sync::{Arc, Mutex, OnceLock};
-    static VAULTS: OnceLock<Mutex<BTreeMap<PathBuf, Option<Arc<Mutex<NodeVault>>>>>> =
-        OnceLock::new();
+    static VAULTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<NodeVault>>>>> = OnceLock::new();
     let mut vaults = VAULTS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    vaults
-        .entry(db.to_path_buf())
-        .or_insert_with(|| {
-            NodeVault::open(db)
-                .ok()
-                .map(|vault| Arc::new(Mutex::new(vault)))
-        })
-        .clone()
+    if let Some(vault) = vaults.get(db) {
+        return (vault.clone(), None);
+    }
+    let (vault, reason) = NodeVault::open_or_damaged(db);
+    let vault = Arc::new(Mutex::new(vault));
+    vaults.insert(db.to_path_buf(), vault.clone());
+    (vault, reason)
 }
 
 /// The module's name for a key: it takes letters, digits, `-` and `_`,

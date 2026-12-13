@@ -423,8 +423,17 @@ return value is its size. The two types are the vault module's
 - `Reply`: `error` (optional text), `text`, `bytes`, `file` (bytes), `flag`
   (bool).
 
-The call fails only for a caller that may not ask at all (not node-local,
-or not subjective). Everything else is in the reply: a vault that is locked
+Packed is pSSZ. Bytes are a `Request` if they unpack as one: a member more
+at the end is taken, a member less is not, text that is not UTF-8 in any
+of the four texts is not; bytes that are no `Request` get the reply whose
+`error` is "not a request to the vault" (the byte strings both nodes
+answer alike are in `libraries/psibase/native/tests/PsizamTests.cpp`).
+
+The call itself fails, in this order: not subjective execution (cause
+`refused`, "The vault is only available during subjective execution");
+not a node-local service (cause `refused`, "Service is not allowed to ask
+the node's vault"); the request's span is not in the caller's memory
+(cause `argument`). Everything else is in the reply: a vault that is locked
 (`error` "the node's vault is locked"), a node that has none (`error` "the
 node has no vault yet"), a name with nothing under it. It writes no
 database and never aborts a run.

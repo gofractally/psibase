@@ -123,7 +123,11 @@ impl SystemContext {
         let files = Rc::new(FileStore::new(shared_database.directory().join("files")));
         // One vault for the database, whichever thread's context asks
         // (`psinode/VAULT.md`). A file that cannot be read is no vault.
-        let vault = psinode_vault::shared(&shared_database.directory());
+        let (vault, unusable) = psinode_vault::shared(&shared_database.directory());
+        if let Some(reason) = unusable {
+            log::error!(target: "psinode", "The node's vault cannot be used: {reason}. Its file is left as it is; keys and secrets in it are not available");
+        }
+        let vault = Some(vault);
         SystemContext {
             shared_database,
             wasm_cache,
