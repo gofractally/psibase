@@ -62,7 +62,7 @@ interface Props {
 export const ClaimAccount = ({ account, installed, onDashboard }: Props) => {
     const vaultOrigin = useMemo(() => siblingUrl(null, "vault"), []);
     const vaultHost = useMemo(() => new URL(vaultOrigin).host, [vaultOrigin]);
-    const network = vaultHost.replace(/^vault\./, "");
+    const network = vaultHost.replace(/^vault\./, "").replace(/:\d+$/, "");
     const opened = useRef<Window | null>(null);
     const run = useRef<ClaimRun>(undefined);
     const [wasOpened, setWasOpened] = useState(false);
