@@ -156,6 +156,18 @@ export class FileId {
     }
 }
 
+/**
+ * THE TOP BLOCK OF A FILE KEPT UNSEALED IN `parts` (its chunks, in order, each `CHUNK` long but the last): the
+ * block a host reads the file's parts from when anyone asks for the file by its id. null: the file is one part
+ * (that part is the file, and its id the file's), or has more parts than one top block names.
+ */
+export const fileTop = async (parts: Uint8Array[], size: number): Promise<{ cid: Uint8Array; block: Uint8Array } | null> => {
+    if (parts.length < 2 || parts.length > LINKS) return null;
+    const sizes = parts.map((_, i) => (i < parts.length - 1 ? CHUNK : size - CHUNK * (parts.length - 1)));
+    const block = fileNode(parts.map((cid, i) => ({ cid, size: sizes[i], tsize: sizes[i] })));
+    return { cid: cidBytes(DAG_PB, await sha256(block)), block };
+};
+
 /** The content id of bytes that are all here. */
 export const fileCid = async (bytes: Uint8Array): Promise<string> => {
     const id = new FileId();

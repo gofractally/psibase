@@ -12,9 +12,9 @@ import { describe, expect, it } from "vitest";
 
 import { fileCid } from "./cid";
 import { DeviceStore, MemoryDir } from "./device-store";
-import { type HostFile, type HostKeys, HostStore, type Opening, SEALED_PART, type Seen } from "./host-store";
+import { type HostFile, type HostKeys, HostStore, type Opening, SEALED_PART, type Seen, type Statement } from "./host-store";
 import { measure, quality } from "./ping";
-import { NotAllowed, Seam, type Transport, directTransport } from "./seam";
+import { type HostAnswer, type HostRequest, NotAllowed, Seam, type Transport, directTransport } from "./seam";
 import { Transfers, alsoAt, memoryJournal, readBack } from "./transfer";
 import { collect, pieces } from "./types";
 
@@ -24,6 +24,10 @@ const ROOT = env.WALK_ROOT ?? "psihosts.localhost";
 const PORT = env.WALK_PORT ?? "8840";
 const OUTSIDE = env.WALK_OUTSIDE ?? "hostb.localhost";
 const OUTSIDE_PORT = env.WALK_OUTSIDE_PORT ?? "8841";
+/** The outside node's own socket, for its owner's doors (the relay's part of the walk); none: that part is left out. */
+const OUTSIDE_SOCKET = env.WALK_OUTSIDE_SOCKET ?? "";
+const owner = (door: string, body: object) =>
+    JSON.parse(execFileSync("curl", ["-s", "-m", "10", "--unix-socket", OUTSIDE_SOCKET, "-H", `Host: x-files.${OUTSIDE}:${OUTSIDE_PORT}`, "-H", "Content-Type: application/json", "--data-binary", JSON.stringify(body), `http://localhost${door}`], { encoding: "utf8" })) as Record<string, unknown>;
 const API = `http://${ROOT}:${PORT}/`;
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
@@ -93,6 +97,12 @@ const keysOf = (helper: Helper): HostKeys => ({
     async treeSeal(files) {
         return unhex((await helper.ask<{ block: string }>({ do: "treeSeal", files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) })).block);
     },
+    async publishBody(cids, isPublic) {
+        return unhex((await helper.ask<{ body: string }>({ do: "publishBody", cids: cids.map(hex), public: isPublic })).body);
+    },
+    async statement(domain, body) {
+        return helper.ask<Statement>({ do: "statement", domain, body: hex(body) });
+    },
     async treeOpen(block) {
         const got = await helper.ask<{ files: (Omit<HostFile, "sealedKey" | "parts"> & { sealedKey: string; parts: string[] })[] | null }>({ do: "treeOpen", block: hex(block) });
         return got.files && got.files.map((f) => ({ ...f, sealedKey: unhex(f.sealedKey), parts: f.parts.map(unhex) }));
@@ -119,7 +129,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
             // ---- an account of its own, with key roots (the vault's part, from a seed made here)
             const account = `walk${Math.random().toString(36).replace(/[^a-z]/g, "").slice(0, 6)}`;
             const seed = hex(crypto.getRandomValues(new Uint8Array(32)));
-            const whoami = (await (await fetch(`http://x-files.${ROOT}:${PORT}/whoami`, { headers: { Accept: "application/json" } })).json()) as { account: string; block: number };
+            const whoami = (await (await fetch(`http://x-files.${ROOT}:${PORT}/v1/whoami`, { headers: { Accept: "application/json" } })).json()) as { account: string; block: number };
             const chain = ((await (await fetch(`http://${ROOT}:${PORT}/native/admin/status`).catch(() => null))?.json().catch(() => null)) as unknown) ?? null;
             void chain;
             const chainId = env.WALK_CHAIN_ID!;
@@ -245,7 +255,110 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 const cross = await directTransport("http:", PORT)(ROOT, { method: "POST", path: "/challenge", body: await keys.hello(OUTSIDE) });
                 expect(cross.status).toBe(400);
 
+                // ---- SOMEBODY IN THE MIDDLE of the way to the outside host
+                const realB = directTransport("http:", OUTSIDE_PORT);
+                const between = (via: (request: HostRequest) => Promise<HostAnswer>) => {
+                    const seamBetween = new Seam({ root: ROOT, direct: directTransport("http:", PORT), viaHome: (_domain, request) => via(request), registered: async () => true });
+                    return { seam: seamBetween, store: new HostStore(OUTSIDE, seamBetween, keys) };
+                };
+                const flipped = (answer: HostAnswer): HostAnswer => ({ ...answer, body: answer.body.map((b, i) => (i === answer.body.length >> 1 ? b ^ 1 : b)) });
+                // (One that only passes things along changes nothing: the control.)
+                expect((await between((request) => realB(OUTSIDE, request)).store.list()).map((f) => f.path)).toEqual(["video/holiday.mov"]);
+                // 1. It answers the question itself, as the host's account, with a key of its own: not the key on chain.
+                const impostor = between(async (request) =>
+                    request.path === "/challenge" ? { status: 200, state: "", body: unhex((await helper.ask<{ body: string }>({ do: "impostor", hello: hex(request.body!), account: "hostb" })).body) } : realB(OUTSIDE, request),
+                );
+                const refusedImpostor = await impostor.store.list().catch((e) => e);
+                expect(refusedImpostor).toMatchObject({ state: "not-verified" });
+                expect(impostor.seam.sent.map((s) => s.path)).toEqual(["/challenge"]);
+                say.push(`in the middle, answering with its own key: refused ("${(refusedImpostor as Error).message}"); nothing was sent after the question`);
+                // 2. It hands the traffic to another host's node (a real one, with a real key on chain: the network's).
+                const elsewhere = between((request) => directTransport("http:", PORT)(ROOT, request));
+                const refusedElsewhere = await elsewhere.store.list().catch((e) => e);
+                expect(refusedElsewhere).toMatchObject({ state: "not-verified" });
+                expect(elsewhere.seam.sent.map((s) => s.path)).toEqual(["/challenge"]);
+                say.push(`in the middle, handing over to another host's node: refused ("${(refusedElsewhere as Error).message}")`);
+                // 3. It passes the question and the session along untouched, and changes what comes back.
+                const changedRoot = await between(async (request) => (request.method === "GET" && request.path === "/root" ? flipped(await realB(OUTSIDE, request)) : realB(OUTSIDE, request))).store.list().catch((e) => e);
+                expect(changedRoot).toMatchObject({ state: "not-verified" });
+                const changedBlock = await between(async (request) => (request.method === "GET" && request.path.startsWith("/block/") ? flipped(await realB(OUTSIDE, request)) : realB(OUTSIDE, request))).store.list().catch((e) => e);
+                expect(String(changedBlock)).toMatch(/not the part that was asked for/);
+                const changedStatement = await between(async (request) => (request.path === "/statement" ? flipped(await realB(OUTSIDE, request)) : realB(OUTSIDE, request))).store.statement().catch((e) => e);
+                expect(changedStatement).toMatchObject({ state: "not-verified" });
+                say.push("in the middle, changing a root, a part, a statement on the way back: each refused by the client");
+
+                // ---- A PUBLIC FILE, read by anyone in parts (as a player reads a video), no sign-in
+                const clip = bytesOf(3 * MB + 777, 5);
+                await device.put("clip.mp4", clip.length, pieces(clip));
+                await transfers.copy(device, "clip.mp4", hostB, "clip.mp4", "ask", false);
+                const pub = (id: string) => `http://x-files.${OUTSIDE}:${OUTSIDE_PORT}/v1/pub/${account}/ipfs/${id}`;
+                const clipId = await fileCid(clip);
+                expect((await fetch(pub(clipId), { headers: { Range: "bytes=0-" } })).status).toBe(404);
+                expect(await hostB.publish("clip.mp4")).toBe(clipId);
+                const read: Uint8Array[] = [];
+                let at = 0;
+                t = performance.now();
+                while (at < clip.length) {
+                    const answer = await fetch(`${pub(clipId)}?type=video/mp4`, { headers: { Range: `bytes=${at}-` } });
+                    const body = new Uint8Array(await answer.arrayBuffer());
+                    expect([answer.status, answer.headers.get("content-range"), answer.headers.get("content-type"), answer.headers.get("x-content-type-options")]).toEqual([206, `bytes ${at}-${at + body.length - 1}/${clip.length}`, "video/mp4", "nosniff"]);
+                    read.push(body);
+                    at += body.length;
+                }
+                expect(read.length).toBe(4);
+                expect(Buffer.concat(read).equals(Buffer.from(clip))).toBe(true);
+                say.push(`public file at ${OUTSIDE}: ${clip.length} bytes read by ranges with no sign-in in ${read.length} answers, ${Math.round(performance.now() - t)} ms, every byte the same`);
+                const inside = await fetch(pub(clipId), { headers: { Range: `bytes=${MB + 10}-${MB + 19}` } });
+                expect(Buffer.from(await inside.arrayBuffer()).equals(Buffer.from(clip.subarray(MB + 10, MB + 20)))).toBe(true);
+                const whole = await fetch(pub(clipId));
+                expect([whole.status, whole.headers.get("x-files-size")]).toEqual([400, String(clip.length)]);
+                expect((await fetch(pub(clipId), { headers: { Range: `bytes=${clip.length}-` } })).status).toBe(416);
+                // The sealed file beside it stays the account's own.
+                expect((await fetch(pub(up.cid), { headers: { Range: "bytes=0-" } })).status).toBe(404);
+                // Counted to the account whose file it is.
+                expect((await hostB.hostStats()).publicOut).toBe(clip.length + 10);
+
+                // ---- THE STATEMENT: the host's signed word on the month, checked against its key on chain
+                const statement = await hostB.statement();
+                const numbers = await hostB.hostStats();
+                expect(statement).toMatchObject({ state: "ok", closed: false, publicOut: clip.length + 10, bytes: numbers.bytes, blocks: numbers.blocks, relayBytes: 0 });
+                expect(statement.bytesIn).toBeGreaterThan(big.length + clip.length);
+                expect(await hostB.statements()).toEqual([statement.period]);
+                say.push(`statement of ${OUTSIDE} for ${statement.period}: kept ${statement.bytes} bytes in ${statement.blocks} blocks, in ${statement.bytesIn}, out ${statement.bytesOut}, public ${statement.publicOut}, ${statement.requests} requests, prices ${statement.storagePrice}/GB-month ${statement.netPrice}/GB, charge ${statement.charge}`);
+
+                // ---- taken back: nobody reads it any more
+                await hostB.publish("clip.mp4", false);
+                expect((await fetch(pub(clipId), { headers: { Range: "bytes=0-" } })).status).toBe(404);
+
+                // ---- THE RELAY: none, until the node's owner says where it is and shares its secret
+                expect(await hostB.ice()).toBeNull();
+                if (OUTSIDE_SOCKET) {
+                    const secret = hex(crypto.getRandomValues(new Uint8Array(24)));
+                    const urls = [`stun:turn.${OUTSIDE}:3478`, `turn:turn.${OUTSIDE}:3478?transport=udp`];
+                    try {
+                        const set = owner("/config", { account: "hostb", relay: { urls, secret } });
+                        expect(set.relay).toEqual(urls);
+                        expect(JSON.stringify(set)).not.toContain(secret);
+                        const ice = (await hostB.ice())!;
+                        expect(ice.urls).toEqual(urls);
+                        // What the relay computes from the name and the shared secret is what the account was given.
+                        const relay = await helper.ask<{ credential: string; user: [string, string] }>({ do: "relayPassword", secret, username: ice.username });
+                        expect([relay.credential, relay.user]).toEqual([ice.credential, [account, "ipfs"]]);
+                        expect(ice.expiresMs - Date.now()).toBeGreaterThan(50 * 60_000);
+                        // The relay's report of a session that ended, from the node's owner: counted once, into the same month.
+                        const session = `walk-${ice.username}`;
+                        expect(owner("/relay-usage", { entries: [{ id: session, username: ice.username, bytes: 123456 }] })).toMatchObject({ counted: 1 });
+                        expect(owner("/relay-usage", { entries: [{ id: session, username: ice.username, bytes: 123456 }] })).toMatchObject({ counted: 0, counted_before: 1 });
+                        expect((await hostB.statement()).relayBytes).toBe(123456);
+                        say.push(`relay of ${OUTSIDE}: credential for ${ice.username} good for ${Math.round((ice.expiresMs - Date.now()) / 60000)} min, the same the relay computes; 123456 relay bytes reported once and in the statement`);
+                    } finally {
+                        owner("/config", { account: "hostb", relay: { urls: [] } });
+                    }
+                    expect(await hostB.ice()).toBeNull();
+                }
+
                 // ---- clean up what the walk stored
+                await hostB.delete("clip.mp4");
                 await hostB.delete("video/holiday.mov");
                 await hostA.delete("notes.md");
                 say.push(`requests that left: ${seam.sent.length} (${seam.sent.filter((s) => s.how === "home").length} through the stand-in for Home)`);

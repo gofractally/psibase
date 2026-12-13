@@ -5,7 +5,7 @@
 // requests leave and to whom, the parts and their ids, the list of files,
 // the sequence of roots, what is cleaned up, what is refused.
 import { cidFromText, cidText, rawCid } from "../stores/cid";
-import type { HostFile, HostKeys, Opening, Seen } from "../stores/host-store";
+import type { HostFile, HostKeys, Opening, Seen, Statement } from "../stores/host-store";
 import type { HostAnswer, HostRequest, Transport } from "../stores/seam";
 
 const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -21,6 +21,13 @@ export class FakeHost {
     root: { record: RootRecord; countersigned: string } | null = null;
     tokens = new Map<string, number>();
     quota = 1 << 30;
+    /** The blocks anyone may read. */
+    published = new Set<string>();
+    /** What its statement says is charged; the key it signs statements with, where that is not its own. */
+    charge = 0;
+    signsWith: string | null = null;
+    /** Its relay's addresses, if it runs one. */
+    relay: string[] | null = null;
     /** "": it answers. Else its `X-Files-State`. */
     state = "";
     /** The account it says it is, and the key it "signs" with. */
@@ -65,7 +72,8 @@ export class FakeHost {
                 const have = this.blocks.get(block[2]);
                 return have ? { status: 200, state: "", body: have } : words(404, "");
             }
-            if (cidText(await rawCid(request.body!)) !== block[2]) return words(400, "the bytes are not the id's");
+            // (A block is the bytes its id's digest names, whichever kind of block it is.)
+            if (hex((await rawCid(request.body!)).subarray(4)) !== hex(cid.subarray(4))) return words(400, "the bytes are not the id's");
             if (this.blocks.has(block[2])) return words(200, "");
             if (this.used + request.body!.length > this.quota) return words(507, "over the quota this host gives an account");
             this.blocks.set(block[2], request.body!.slice());
@@ -79,6 +87,19 @@ export class FakeHost {
             this.root = { record: update.record, countersigned: this.key };
             return { status: 200, state: "", body: enc(this.root) };
         }
+        if (request.path === "/publish") {
+            const ask = dec<{ cids: string[]; public: boolean }>(request.body!);
+            const mine = ask.cids.filter((cid) => this.blocks.has(cid));
+            for (const cid of mine) {
+                if (ask.public) this.published.add(cid);
+                else this.published.delete(cid);
+            }
+            return { status: 200, state: "", body: enc({ blocks: mine.length }) };
+        }
+        if (request.path.startsWith("/statement?") || request.path === "/statement")
+            return { status: 200, state: "", body: enc({ host: this.account, domain: this.domain, period: 202612, closed: false, bytes: this.used, blocks: this.blocks.size, charge: this.charge, signedBy: this.signsWith ?? this.key }) };
+        if (request.path === "/statements") return { status: 200, state: "", body: enc({ periods: [202611, 202612] }) };
+        if (request.path === "/ice") return this.relay ? { status: 200, state: "", body: enc({ urls: this.relay, username: "1800003600:alice.ipfs", credential: "word", expires_ms: this.now() + 3_600_000, refresh_ms: 600_000 }) } : words(404, "this host runs no relay", "no-relay");
         if (request.path === "/stats")
             return { status: 200, state: "", body: enc({ bytes: String(this.used), blocks: this.blocks.size, files: this.root?.record.files ?? 0, storage_price: "8000", net_price: "200", cpu_price: "4", credit_limit: "20000", bytes_in: 0, bytes_out: 0, requests: this.requests.length, quota: String(this.quota) }) };
         return words(404, "");
@@ -167,6 +188,16 @@ export class FakeKeys implements HostKeys {
     async treeSeal(files: HostFile[]) {
         if (!this.rooted) return null;
         return enc({ tree: this.user, files: files.map((f) => ({ ...f, sealedKey: hex(f.sealedKey), parts: f.parts.map(hex) })) });
+    }
+    async publishBody(cids: Uint8Array[], isPublic: boolean) {
+        return enc({ cids: cids.map(cidText), public: isPublic });
+    }
+    async statement(domain: string, body: Uint8Array): Promise<Statement> {
+        const said = dec<{ host: string; domain: string; period: number; closed: boolean; bytes: number; blocks: number; charge: number; signedBy: string }>(body);
+        const at = this.verified.get(domain);
+        const none = { period: 0, closed: false, bytes: 0, blocks: 0, byteMs: "0", bytesIn: 0, bytesOut: 0, publicOut: 0, relayBytes: 0, requests: 0, storagePrice: 0, netPrice: 0, charge: 0, rootSequence: 0 };
+        if (!at || said.host !== at.account || said.domain !== domain || said.signedBy !== at.key) return { ...none, state: "not-verified", why: "the statement is not signed by this host's key on chain" };
+        return { ...none, state: "ok", period: said.period, closed: said.closed, bytes: said.bytes, blocks: said.blocks, charge: said.charge };
     }
     async treeOpen(block: Uint8Array) {
         try {

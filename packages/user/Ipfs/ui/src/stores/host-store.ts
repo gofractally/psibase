@@ -6,7 +6,7 @@
 // into parts, seals each with the file's own content key, stores them by
 // content id, and keeps the account's list of files there as one sealed
 // block whose id is the account's signed root.
-import { CHUNK, FileId, cidFromText, cidText, rawCid } from "./cid";
+import { CHUNK, FileId, cidFromText, cidText, fileTop, rawCid } from "./cid";
 import { NotAllowed, type HostAnswer, type Seam } from "./seam";
 import { type Bytes, type FileInfo, type PutOptions, type Store, StoreState, type Usage, rechunk, validPath } from "./types";
 
@@ -35,7 +35,40 @@ export interface HostKeys {
     openKeys(sealed: Uint8Array[]): Promise<Uint8Array[]>;
     treeSeal(files: HostFile[]): Promise<Uint8Array | null>;
     treeOpen(block: Uint8Array): Promise<HostFile[] | null>;
+    /** The body of `POST /publish` for these blocks. */
+    publishBody(cids: Uint8Array[], isPublic: boolean): Promise<Uint8Array>;
+    /** A host's signed statement, checked against the host's key on chain. */
+    statement(domain: string, body: Uint8Array): Promise<Statement>;
 }
+
+/**
+ * What an account used at a host in a month, as the host signed it (`xfiles_wire::Statement`). `state` "ok": the
+ * signature is the host's key on chain and the charge is what these numbers give at these prices.
+ */
+export type Statement = {
+    state: string;
+    why?: string;
+    /** Year * 100 + month. */
+    period: number;
+    /** The month is over: these numbers do not change again. */
+    closed: boolean;
+    bytes: number;
+    blocks: number;
+    /** Byte-milliseconds stored in the month (a decimal: it passes 2^53). */
+    byteMs: string;
+    bytesIn: number;
+    bytesOut: number;
+    publicOut: number;
+    relayBytes: number;
+    requests: number;
+    storagePrice: number;
+    netPrice: number;
+    charge: number;
+    rootSequence: number;
+};
+
+/** A host's relay for calls, as `RTCPeerConnection` takes it, and when to ask again (`xfiles_wire::Ice`). */
+export type Ice = { urls: string[]; username: string; credential: string; expiresMs: number; refreshMs: number };
 
 /** What the host says it keeps and charges (`Stats`). Prices are the host's row on chain, in the token's smallest unit. */
 export type HostStats = {
@@ -51,6 +84,12 @@ export type HostStats = {
     requests: number;
     /** The most bytes the host keeps for the account. */
     quota: number;
+    /** The most bytes the host moves for the account in a month (`bytesOut + publicOut + relayBytes`); 0: no limit. */
+    transfer: number;
+    /** Bytes of the account's public files read by people who did not sign in. */
+    publicOut: number;
+    /** Bytes the host's relay carried for the account. */
+    relayBytes: number;
 };
 
 const NONE = new Uint8Array();
@@ -73,6 +112,7 @@ const aesKey = (key: Uint8Array) => crypto.subtle.importKey("raw", key as Buffer
 const refusal = (domain: string, answer: HostAnswer, doing: string): Error => {
     if (answer.status === 503 && answer.state) return new StoreState(answer.state, text(answer.body));
     if (answer.status === 507) return new StoreState("over-quota", text(answer.body));
+    if (answer.status === 429 && answer.state) return new StoreState(answer.state, text(answer.body));
     if (answer.status === 403 && text(answer.body).includes("no key roots")) return new StoreState("no-roots", text(answer.body));
     return new Error(`${domain}, ${doing}: ${answer.status} ${text(answer.body).slice(0, 200)}`);
 };
@@ -296,6 +336,61 @@ export class HostStore implements Store {
         return this.rootCid.length ? cidText(this.rootCid) : "";
     }
 
+    /**
+     * ANYONE MAY READ THIS FILE (or, with `false`, only the account again). Only a file stored unsealed: a sealed
+     * one is bytes nobody else can open. Returns the content id it is read by, at
+     * `/v1/pub/<account>/<app>/<id>` of the host (`publicAddress`). A file of several parts is read in ranges.
+     */
+    async publish(path: string, isPublic = true): Promise<string> {
+        const file = (await this.tree()).find((f) => f.path === path);
+        if (!file) throw new Error(`${path} is not at ${this.domain}`);
+        if (file.sealedKey.length) throw new StoreState("sealed", `${path} is sealed: store it unsealed to make it public`);
+        const cids = [...file.parts];
+        if (file.parts.length > 1) {
+            const top = await fileTop(file.parts, file.size);
+            if (!top) throw new StoreState("too-large", `${path} has more parts than a public file may have`);
+            if (cidText(top.cid) !== file.cid) throw new Error(`${path}: its parts do not make the file it is listed as`);
+            if (isPublic) {
+                const stored = await this.call("POST", `/block/${cidText(top.cid)}`, top.block);
+                if (stored.status !== 200 && stored.status !== 201) throw refusal(this.domain, stored, "storing the file's top part");
+            }
+            cids.push(top.cid);
+        }
+        const answer = await this.call("POST", "/publish", await this.keys.publishBody(cids, isPublic), true);
+        if (answer.status !== 200) throw refusal(this.domain, answer, "making the file public");
+        if (num((JSON.parse(text(answer.body)) as { blocks?: unknown }).blocks) !== cids.length) throw new Error(`${this.domain} does not hold every part of ${path}`);
+        if (!isPublic && file.parts.length > 1) await this.call("POST", `/delete/${cidText(cids[cids.length - 1])}`).catch(() => undefined);
+        return file.cid;
+    }
+
+    /** The host's signed statement of a month (`period`: year * 100 + month; none: the present one), checked. */
+    async statement(period?: number): Promise<Statement> {
+        const answer = await this.call("GET", `/statement${period ? `?period=${period}` : ""}`);
+        if (answer.status !== 200) throw refusal(this.domain, answer, "reading the statement");
+        const checked = await this.keys.statement(this.domain, answer.body);
+        if (checked.state !== "ok") throw new StoreState("not-verified", `${this.domain} answered a statement that does not check: ${checked.why ?? ""}`);
+        return checked;
+    }
+
+    /** The months a statement can be asked for, the present one last. */
+    async statements(): Promise<number[]> {
+        const answer = await this.call("GET", "/statements", undefined, true);
+        if (answer.status !== 200) throw refusal(this.domain, answer, "reading the months");
+        return ((JSON.parse(text(answer.body)) as { periods?: unknown[] }).periods ?? []).map(num);
+    }
+
+    /**
+     * THE HOST'S RELAY FOR CALLS, if it runs one (null: it does not). ONE SOURCE of such servers among any the
+     * person configured: a caller adds these to its list, and asks again `refreshMs` before `expiresMs`.
+     */
+    async ice(): Promise<Ice | null> {
+        const answer = await this.call("GET", "/ice", undefined, true);
+        if (answer.status === 404) return null;
+        if (answer.status !== 200) throw refusal(this.domain, answer, "asking for the relay");
+        const got = JSON.parse(text(answer.body)) as Record<string, unknown>;
+        return { urls: (got.urls as string[]) ?? [], username: String(got.username ?? ""), credential: String(got.credential ?? ""), expiresMs: num(got.expires_ms), refreshMs: num(got.refresh_ms) };
+    }
+
     /** What the host itself says it keeps for the account, and its prices. */
     async hostStats(): Promise<HostStats> {
         const answer = await this.call("GET", "/stats", undefined, true);
@@ -313,6 +408,9 @@ export class HostStore implements Store {
             bytesOut: num(s.bytes_out),
             requests: num(s.requests),
             quota: num(s.quota),
+            transfer: num(s.transfer),
+            publicOut: num(s.public_out),
+            relayBytes: num(s.relay_bytes),
         };
     }
 
@@ -324,3 +422,7 @@ export class HostStore implements Store {
 }
 
 export { NotAllowed, cidFromText };
+
+/** Where anyone reads a public file of `account`'s at a host (`publish`): `type` is the content type to show it as (a video's, an image's). */
+export const publicAddress = (domain: string, account: string, app: string, cid: string, type = ""): string =>
+    `https://x-files.${domain}/v1/pub/${account}/${app}/${cid}${type ? `?type=${encodeURIComponent(type)}` : ""}`;

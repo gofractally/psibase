@@ -7,7 +7,7 @@ export * from "./cid";
 export * from "./seam";
 export * from "./ping";
 export { DeviceStore, MemoryDir, browserDir, type Dir } from "./device-store";
-export { HostStore, SEALED_PART, type HostFile, type HostKeys, type HostStats } from "./host-store";
+export { HostStore, SEALED_PART, publicAddress, type HostFile, type HostKeys, type HostStats, type Ice, type Statement } from "./host-store";
 export { ChainStore } from "./chain-store";
 export { pluginKeys, type HostMethods, type HostsPlugin } from "./plugin-keys";
 export * from "./transfer";

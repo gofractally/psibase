@@ -4,7 +4,7 @@
 // file's business. Everywhere else in the page, and between the page and a
 // host, bytes are bytes.
 import { fromHex, toHex } from "../lib/hex";
-import type { HostFile, HostKeys, Opening, Seen } from "./host-store";
+import type { HostFile, HostKeys, Opening, Seen, Statement } from "./host-store";
 
 type Hex = string;
 type N = number | string;
@@ -19,6 +19,11 @@ export type HostMethods = {
     open_keys: { args: { sealed: Hex[] }; result: Hex[] };
     tree_seal: { args: { files: WireFile[] }; result: Hex | null };
     tree_open: { args: { block: Hex }; result: WireFile[] | null };
+    publish_body: { args: { cids: Hex[]; public: boolean }; result: Hex };
+    host_statement: {
+        args: { domain: string; body: Hex };
+        result: { state: string; why: string; period: number; closed: boolean; bytes: N; blocks: number; byte_ms: N; bytes_in: N; bytes_out: N; public_out: N; relay_bytes: N; requests: N; storage_price: N; net_price: N; charge: N; root_sequence: N };
+    };
 };
 
 export interface HostsPlugin {
@@ -55,6 +60,13 @@ export const pluginKeys = (plugin: HostsPlugin): HostKeys => ({
             files: files.map((f) => ({ path: f.path, size: f.size, cid: f.cid, sealed_key: toHex(f.sealedKey), parts: f.parts.map(toHex), time_ms: f.time })),
         });
         return got === null ? null : bytes(got);
+    },
+    async publishBody(cids, isPublic) {
+        return bytes(await plugin.call("publish_body", { cids: cids.map(toHex), public: isPublic }));
+    },
+    async statement(domain, body): Promise<Statement> {
+        const s = await plugin.call("host_statement", { domain, body: toHex(body) });
+        return { state: s.state, why: s.why, period: s.period, closed: s.closed, bytes: num(s.bytes), blocks: s.blocks, byteMs: String(s.byte_ms), bytesIn: num(s.bytes_in), bytesOut: num(s.bytes_out), publicOut: num(s.public_out), relayBytes: num(s.relay_bytes), requests: num(s.requests), storagePrice: num(s.storage_price), netPrice: num(s.net_price), charge: num(s.charge), rootSequence: num(s.root_sequence) };
     },
     async treeOpen(block) {
         const got = await plugin.call("tree_open", { block: toHex(block) });

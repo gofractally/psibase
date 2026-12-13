@@ -141,6 +141,15 @@ export class Seam {
  * page's own (a development network is served over http on a port; a
  * registered domain carries neither).
  */
+/**
+ * THE VERSION OF A HOST'S DOORS this library speaks (`xfiles_wire::PATH`): every request goes under it, and a
+ * transport is the one place that writes it (a `HostRequest`'s path is the door's own, "/ping"). A host serves a
+ * later version beside this one.
+ */
+export const DOORS = "/v1";
+/** A door's address at a host, as a transport asks for it. */
+export const doorPath = (path: string): string => `${DOORS}${path}`;
+
 export const directTransport =
     (scheme: string, port: string, fetcher: typeof fetch = fetch): Transport =>
     async (domain, request) => {
@@ -148,7 +157,7 @@ export const directTransport =
         if (request.token) headers.Authorization = `Bearer ${request.token}`;
         if (request.json) headers.Accept = "application/json";
         if (request.body) headers["Content-Type"] = "application/octet-stream";
-        const answer = await fetcher(`${scheme}//x-files.${domain}${port ? `:${port}` : ""}${request.path}`, {
+        const answer = await fetcher(`${scheme}//x-files.${domain}${port ? `:${port}` : ""}${doorPath(request.path)}`, {
             method: request.method,
             headers,
             body: request.body as BodyInit | undefined,

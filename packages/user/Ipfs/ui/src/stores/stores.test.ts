@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { FakeHost, FakeKeys } from "../test/fake-host";
 import { CHUNK, fileCid } from "./cid";
 import { DeviceStore, MemoryDir } from "./device-store";
-import { HostStore, SEALED_PART } from "./host-store";
+import { HostStore, SEALED_PART, publicAddress } from "./host-store";
 import { NotAllowed, Seam } from "./seam";
 import { NameTaken, Transfers, alsoAt, freeName, memoryJournal, readBack } from "./transfer";
 import { StoreState, collect, pieces } from "./types";
@@ -49,6 +49,54 @@ const world = () => {
 let w: World;
 beforeEach(() => {
     w = world();
+});
+
+describe("a public file, a statement, a relay", () => {
+    it("is a file stored unsealed whose every part, and the block that names them, anyone may read", async () => {
+        const file = bytesOf(2 * CHUNK + 5000);
+        await w.device.put("clip.mp4", file.length, pieces(file));
+        await w.device.put("note.txt", 20, pieces(bytesOf(20)));
+        await w.transfers.copy(w.device, "clip.mp4", w.hostA, "clip.mp4", "ask", false);
+        await w.transfers.copy(w.device, "note.txt", w.hostA, "note.txt", "ask", false);
+        await w.transfers.copy(w.device, "clip.mp4", w.hostA, "sealed.mp4", "ask", true);
+        // Nothing is public until it is published.
+        expect(w.a.published.size).toBe(0);
+        const id = await w.hostA.publish("clip.mp4");
+        // The id anyone reads it by IS the file's content id; the host holds the block that names its three parts.
+        expect(id).toBe(await fileCid(file));
+        expect(w.a.blocks.has(id)).toBe(true);
+        expect(w.a.published.size).toBe(3 + 1);
+        expect(w.a.published.has(id)).toBe(true);
+        expect(publicAddress(A, "alice", "ipfs", id, "video/mp4")).toBe(`https://x-files.${A}/v1/pub/alice/ipfs/${id}?type=video%2Fmp4`);
+        // A file of one part is that part.
+        const small = await w.hostA.publish("note.txt");
+        expect(small).toBe(await fileCid(bytesOf(20)));
+        expect(w.a.published.size).toBe(5);
+        // A SEALED FILE IS NOT MADE PUBLIC: nobody else could open it, and its parts say nothing.
+        await expect(w.hostA.publish("sealed.mp4")).rejects.toMatchObject({ state: "sealed" });
+        await expect(w.hostA.publish("nothing.bin")).rejects.toThrow(/is not at/);
+        // Taken back: no part is public, and the block that named them is gone.
+        await w.hostA.publish("clip.mp4", false);
+        expect(w.a.published.size).toBe(1);
+        expect(w.a.blocks.has(id)).toBe(false);
+        // The file itself is still the account's.
+        expect(await collect(w.hostA.get("clip.mp4"))).toEqual(file);
+    });
+
+    it("takes a month's statement only as the host's signed word, and a relay only as one a host may not have", async () => {
+        await w.device.put("a.bin", 100, pieces(bytesOf(100)));
+        await w.transfers.copy(w.device, "a.bin", w.hostA);
+        w.a.charge = 42;
+        expect(await w.hostA.statement()).toMatchObject({ state: "ok", period: 202612, closed: false, charge: 42 });
+        expect(await w.hostA.statements()).toEqual([202611, 202612]);
+        // Signed by another key than the one on chain: not shown as the host's word.
+        w.a.signsWith = "somebody-else";
+        await expect(w.hostA.statement()).rejects.toMatchObject({ state: "not-verified" });
+        // A host without a relay is a host.
+        expect(await w.hostA.ice()).toBeNull();
+        w.a.relay = ["stun:turn.psiber.example:3478", "turn:turn.psiber.example:3478"];
+        expect(await w.hostA.ice()).toMatchObject({ urls: w.a.relay, username: "1800003600:alice.ipfs", refreshMs: 600_000 });
+    });
 });
 
 describe("a host", () => {
