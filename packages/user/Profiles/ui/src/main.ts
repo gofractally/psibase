@@ -2,7 +2,7 @@
 // index.html. Every read and every command is a call of the plugin; what is
 // shown changes when the plugin says it changed (its events come from
 // blocks), never from a command's own return.
-import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
+import { type ClientPluginState, account, clientPlugin, needsUser } from "@psibase/common-lib";
 
 type Page = { first: number | null; after: string | null; last: number | null; before: string | null };
 type Connection<T> = { edges: { node: T }[]; pageInfo: { hasNextPage: boolean }; block: number };
@@ -13,6 +13,8 @@ type Granted = { app: string; what: string; since: number };
 type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
     set_profile: { args: { display_name: string; bio: string }; result: string };
+    set_picture: { args: { image: string }; result: null };
+    remove_picture: { args: Record<string, never>; result: null };
     permissions: { args: { page: Page }; result: Connection<Granted> };
     revoke: { args: { app: string }; result: null };
     requests: { args: { page: Page }; result: Connection<Asking> };
@@ -61,6 +63,7 @@ const drawState = () => {
     const signedIn = !!state.user && state.status !== "starting";
     for (const id of ["display-name", "bio"]) ($(id) as HTMLInputElement).disabled = !signedIn;
     drawSave();
+    drawPicture();
 };
 
 // ---------------------------------------------------------- my profile
@@ -81,6 +84,7 @@ const readProfile = async () => {
     if (!before || name.value === before.display_name) name.value = saved.display_name;
     if (!before || bio.value === before.bio) bio.value = saved.bio;
     drawSave();
+    drawPicture();
 };
 name.addEventListener("input", drawSave);
 bio.addEventListener("input", drawSave);
@@ -108,6 +112,148 @@ $("profile-form").addEventListener("submit", (event) => {
             drawSave();
         });
 });
+
+// ---------------------------------------------------------- the picture
+//
+// A file of the person's own files (gofractally/psibase#2524). The page hands the chosen file's bytes to the
+// plugin, which says in plain words what is not a picture and asks the Files app's plugin to write what is.
+// Where Files has to ask the person first (Profile has not been let keep files), the call ends with Files'
+// sentence and the page shows it beside ONE button that goes to Files' own page; what was chosen waits in this
+// tab meanwhile and is saved when the person comes back.
+
+const MOST = 100 * 1024;
+const SIDE = 256;
+/** The picture chosen that waits for the person's decision in Files: its bytes as base64, for this tab only. */
+const WAITING = "profiles.picture-waiting";
+/** The address of a picture that did not load: the letter stands in for that one. */
+let broken = "";
+let picturing = false;
+const pictureSays = (text: string, bad = false) => {
+    const status = $("picture-status");
+    status.className = bad ? "note bad" : "note";
+    status.textContent = text;
+};
+function drawPicture() {
+    const signedIn = !!state.user && state.status !== "starting";
+    const shown = saved?.avatar && saved.avatar !== broken ? saved.avatar : "";
+    const face = $("picture");
+    const image = face.querySelector("img");
+    if (!shown) {
+        const letter = el("span", (state.user ?? "").charAt(0).toUpperCase());
+        letter.id = "picture-letter";
+        face.replaceChildren(letter);
+    } else if (image?.dataset.of !== shown) {
+        const made = el("img");
+        made.alt = "";
+        made.dataset.of = shown;
+        made.addEventListener("error", () => {
+            broken = shown;
+            drawPicture();
+        });
+        // (Asked about each time it is drawn anew: the address is one, whatever the picture is.)
+        made.src = `${shown}?${Date.now()}`;
+        face.replaceChildren(made);
+    }
+    $<HTMLButtonElement>("choose-picture").disabled = !signedIn || picturing;
+    const remove = $<HTMLButtonElement>("remove-picture");
+    remove.hidden = !shown;
+    remove.disabled = !signedIn || picturing;
+}
+const toBase64 = (bytes: Uint8Array) => {
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+};
+/** A picture too large to keep as it is, drawn small and square (the middle of it) as a JPEG. */
+const shrink = async (file: Blob): Promise<string> => {
+    const picture = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = SIDE;
+    const side = Math.min(picture.width, picture.height);
+    canvas.getContext("2d")!.drawImage(picture, (picture.width - side) / 2, (picture.height - side) / 2, side, side, 0, 0, SIDE, SIDE);
+    for (const quality of [0.86, 0.7, 0.5, 0.3]) {
+        const url = canvas.toDataURL("image/jpeg", quality);
+        const base64 = url.slice(url.indexOf(",") + 1);
+        if ((base64.length * 3) / 4 <= MOST) return base64;
+    }
+    throw new Error("That picture is too large. A picture is at most 100 KiB.");
+};
+const savePicture = async (image: string) => {
+    picturing = true;
+    $("picture-decide").hidden = true;
+    pictureSays("Saving");
+    drawPicture();
+    try {
+        await plugin.call("set_picture", { image });
+        sessionStorage.removeItem(WAITING);
+        broken = "";
+        await readProfile();
+        // (A picture is said only with a profile. An account that has said nothing of itself yet has none: it is
+        // made, with what the form says now, and then carries the picture.)
+        if (saved && !saved.avatar) {
+            await plugin.call("set_profile", { display_name: saved.display_name, bio: saved.bio });
+            await readProfile();
+        }
+        $("picture").querySelector("img")?.remove();
+        pictureSays("Saved");
+    } catch (e) {
+        const need = needsUser(e);
+        if (need) {
+            // Files decides, on its own page: its sentence, and the one button that goes there.
+            sessionStorage.setItem(WAITING, image);
+            pictureSays(need.sentence);
+            const decide = $<HTMLButtonElement>("picture-decide");
+            decide.hidden = false;
+            decide.onclick = () => plugin.proceed(need);
+        } else {
+            sessionStorage.removeItem(WAITING);
+            pictureSays(`Not saved: ${why(e)}`, true);
+        }
+    } finally {
+        picturing = false;
+        drawPicture();
+    }
+};
+$<HTMLInputElement>("picture-file").addEventListener("change", (event) => {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || picturing) return;
+    void (async () => {
+        try {
+            // As it is where it fits (the plugin says what is not a picture); drawn smaller where it does not.
+            const image = file.size <= MOST ? toBase64(new Uint8Array(await file.arrayBuffer())) : await shrink(file).catch((e) => Promise.reject(e instanceof Error && /too large/.test(e.message) ? e : new Error("That file is not a picture. A picture is a PNG, JPEG or WebP image.")));
+            await savePicture(image);
+        } catch (e) {
+            pictureSays(`Not saved: ${why(e)}`, true);
+        }
+    })();
+});
+$("choose-picture").addEventListener("click", () => $<HTMLInputElement>("picture-file").click());
+$("remove-picture").addEventListener("click", () => {
+    if (picturing) return;
+    picturing = true;
+    pictureSays("Removing");
+    drawPicture();
+    plugin
+        .call("remove_picture", {})
+        .then(readProfile)
+        .then(
+            () => pictureSays("Removed"),
+            (e) => pictureSays(`Not removed: ${why(e)}`, true),
+        )
+        .finally(() => {
+            picturing = false;
+            drawPicture();
+        });
+});
+/** The person is back from Files' page: what they chose before going is saved now (asked once; a second refusal is shown). */
+const resumePicture = () => {
+    const waiting = sessionStorage.getItem(WAITING);
+    if (!waiting || !state.user || picturing) return;
+    sessionStorage.removeItem(WAITING);
+    void savePicture(waiting);
+};
 
 // ------------------------------------------------- requests and grants
 
@@ -246,6 +392,7 @@ plugin.onPresent(() => void readRequests().then(() => $("waiting").scrollIntoVie
 // Another account, or the plugin was started again: everything read is void.
 plugin.onSession(() => {
     saved = undefined;
+    broken = "";
     readAll();
 });
 let started = false;
@@ -255,5 +402,6 @@ plugin.onState((next) => {
     if (!started && next.status !== "starting") {
         started = true;
         readAll();
+        resumePicture();
     }
 });

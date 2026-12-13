@@ -78,6 +78,12 @@
             .actions { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.9rem; }
             .bad { color: var(--bad); }
             .empty { color: var(--muted); }
+            .picture-row { display: flex; gap: 1rem; align-items: flex-start; margin-bottom: 0.5rem; }
+            .picture-row .actions { margin-top: 0; flex-wrap: wrap; }
+            .picture-row .note { margin: 0.4rem 0 0; }
+            .picture-row .note:empty { display: none; }
+            .face { flex: none; width: 4.5rem; height: 4.5rem; border-radius: 21%; background: var(--bg); border: 1px solid var(--line); display: grid; place-items: center; overflow: hidden; color: var(--muted); font-size: 1.8rem; font-weight: 650; }
+            .face img { width: 100%; height: 100%; object-fit: cover; }
             #waiting { border-color: var(--accent); }
             .row .answers { display: flex; gap: 0.5rem; flex: none; }
             .account-name { color: var(--accent); font-weight: 650; white-space: nowrap; }
@@ -103,6 +109,22 @@
             </section>
             <section id="mine" aria-labelledby="mine-title">
                 <h2 id="mine-title">What you say of yourself</h2>
+                <!-- THE PICTURE (gofractally/psibase#2524): a file of the person's own files, which the Files app's
+                     plugin writes when this page's plugin asks it. Chosen: saved at once. Where Files has to ask
+                     first whether Profile may keep files, its sentence is shown beside one button that goes there. -->
+                <div class="picture-row">
+                    <span class="face" id="picture" data-testid="picture"><span id="picture-letter"></span></span>
+                    <div>
+                        <div class="actions">
+                            <button type="button" id="choose-picture" disabled>Choose a picture</button>
+                            <button type="button" id="remove-picture" hidden>Remove</button>
+                            <button type="button" class="primary" id="picture-decide" hidden>Decide in Files</button>
+                        </div>
+                        <input id="picture-file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+                        <p class="note" id="picture-status" aria-live="polite"></p>
+                        <p class="note">Your picture is a file of your own files (Files: apps / profiles / avatar). Anyone can see it.</p>
+                    </div>
+                </div>
                 <form id="profile-form">
                     <label for="display-name">Display name</label>
                     <input id="display-name" maxlength="64" autocomplete="off" disabled />

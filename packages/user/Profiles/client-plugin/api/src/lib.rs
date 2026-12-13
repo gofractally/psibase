@@ -58,8 +58,11 @@ pub struct Profile {
     pub display_name: String,
     pub bio: String,
     /// Where its picture is served: a path of the profiles service's own
-    /// site (`/avatar/<account>`). EMPTY: it has no picture, and nothing
-    /// is to be asked for (the service says which: `avatar(account)`).
+    /// site (`/avatar/<account>`), which a page of another app asks for
+    /// through its own host (`/proxy/profiles/avatar/<account>`). EMPTY:
+    /// it has no picture, and nothing is to be asked for (the service says
+    /// which: `avatar(account)`). The picture itself is a file of the
+    /// account's own files; that address answers by reading it.
     pub avatar: String,
 }
 
@@ -118,12 +121,28 @@ interface! {
         fn my_profile() -> Profile;
         /// One transaction. Its id.
         fn set_profile(display_name: String, bio: String) -> String;
-        /// The user's own picture: one transaction (the service's
-        /// `uploadAvatar`). Its id. `image` is the picture's bytes written
-        /// as base64 (a view has them from a file the user chose; JSON
-        /// carries text), at most 100 KiB of bytes; `content_type` one of
-        /// `image/png`, `image/jpeg`, `image/webp`, `image/gif`.
-        fn set_picture(image: String, content_type: String) -> String;
+        /// The user's own picture (gofractally/psibase#2524). It is a file
+        /// of the user's OWN files, at one path of this app's folder there
+        /// (`apps/profiles/avatar`), and THE FILES APP'S PLUGIN writes it:
+        /// this plugin asks Files' plugin (`ipfs.apps`: `app_request`, then
+        /// `app_write`), which holds the write to this app's folder and to
+        /// the quota the user gave, and sends the user's own transaction of
+        /// the file store's actions. No action of this app's service is
+        /// sent. Where the user has not let this app keep files, the
+        /// question is Files' to put, on its own page: the call ends with
+        /// Files' `needs-user`, as it is, and is made again when the user
+        /// has decided.
+        ///
+        /// `image` is the picture's bytes written as base64 (a view has
+        /// them from a file the user chose; JSON carries text). WHAT IT IS,
+        /// IS READ FROM ITS BYTES, never from a name or a type somebody
+        /// says: a PNG, a JPEG or a WebP, of at most 100 KiB. Anything else
+        /// is refused here, in words a person can be shown, and nobody is
+        /// asked.
+        fn set_picture(image: String);
+        /// Takes the user's picture out of their files (Files' plugin's
+        /// `app_remove`). With none there, nothing is done.
+        fn remove_picture();
         /// The apps that were let read profiles.
         fn permissions(page: Page) -> Connection<Granted>;
         /// Takes an app's permission back: it is asked about again the

@@ -403,13 +403,17 @@ await step(
         await b.page.evaluate(async () => (await import("/common/common-lib.js")).clientPlugin().call("grant", { app: "contacts" }));
         // On Contacts: the person is added, and the row has their picture.
         await on("contacts", () => !!document.querySelector('[data-testid="add"]'));
-        const refusals = [];
-        b.page.on("response", async (r) => {
-            if (r.url().startsWith(`${originOf("profiles")}/avatar/`)) refusals.push(`${r.status()} ${(await r.text().catch(() => "")).slice(0, 120)}`);
-        });
+        // WHY another app's page is not shown the picture from the Profile app's own host: the node refuses every
+        // request one app's page makes of another app's host (HttpServer, "No requests between app subdomains"),
+        // and the browser reports a refusal it may not show as a failed load (ERR_BLOCKED_BY_ORB). The node's own
+        // answer, asked for as the browser asks for an image from Contacts' page:
+        const refused = await answer(b, AVATAR, { Referer: `${originOf("contacts")}/`, "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image" });
+        const failures = [];
+        b.page.on("requestfailed", (r) => r.url().startsWith(`${originOf("profiles")}/avatar/`) && failures.push(r.failure()?.errorText));
         const direct = await pictureLoads(b.page, AVATAR);
         const proxied = await pictureLoads(b.page, `/proxy/profiles/avatar/${A}`);
         check(proxied === 1, `through Contacts' own host the picture is not shown`);
+        check(direct === 0 && refused.status === 403, `the Profile app's host answers another app's page: the image ${direct ? "loaded" : "did not load"}, the node answered ${refused.status}`);
         await b.page.locator('[data-testid="add"]').first().click();
         await b.page.locator('[data-testid="add-form"] #account').fill(A);
         await b.page.locator('[data-testid="add-form"] button[type="submit"]').click();
@@ -427,7 +431,7 @@ await step(
         check(src === `/proxy/profiles/avatar/${A}`, `Contacts asks for the picture at ${src}`);
         check((await row.innerText()).includes(NAME), `the row does not say "${NAME}": ${(await row.innerText()).replace(/\s+/g, " ")}`);
         await b.page.screenshot({ path: `${shots}/5-contacts-shows-the-picture.png` }).catch(() => {});
-        return `to ${B}: on the Profile app shown; on Contacts shown from ${src}; asked of profiles.${root} by Contacts' page: ${direct ? "shown" : `NOT shown (the node answered ${refusals[0] ?? "nothing"})`}`;
+        return `to ${B}: on the Profile app shown; on Contacts shown from ${src}; asked of profiles.${root} by Contacts' page: ${direct ? "shown" : `NOT shown (the browser: ${failures[0] ?? "no load"}; the node answers such a request ${refused.status} ${refused.body.toString().slice(0, 110)})`}`;
     },
     false,
 );
@@ -491,9 +495,19 @@ await step(
             safe(tab, `${what} at the path (in a tab)`);
             check((await page.title().catch(() => "")) !== "ran", `${what} at the path ran its script`);
         }
-        // A real picture that goes on as a page: served as the picture it begins as, and nothing of the rest runs.
-        const both = await putInFiles(BOTH, 200);
-        check(both.headers["content-type"] === "image/png" && both.body.equals(BOTH), `a picture that goes on as a page is answered as ${both.headers["content-type"]}`);
+        // A real picture that goes on as a page, chosen on the Profile page (by its first bytes it IS a picture, so
+        // the plugin takes it): served as the picture it begins as, and nothing of the rest runs. (Put in Files
+        // by hand it would be stored compressed, as Files stores what compresses, and a compressed file is not
+        // served as a picture at all: the service's tests put each kind there as it is.)
+        await profilePage();
+        await choose("both.png", "image/png", BOTH);
+        await until("the save", async () => /^(Saved|Not saved)/.test(await pictureSays()));
+        check((await pictureSays()) === "Saved", `the page says "${await pictureSays()}"`);
+        const both = await until("the picture's address to answer with it", async () => {
+            const got = await answer(p, AVATAR);
+            return got.status === 200 && got.body.equals(BOTH) ? got : undefined;
+        });
+        check(both.headers["content-type"] === "image/png", `a picture that goes on as a page is answered as ${both.headers["content-type"]}`);
         const tab = await opened();
         check(tab.status === 200 && tab.headers["content-type"] === "image/png" && tab.headers["content-security-policy"] === "sandbox; default-src 'none'", `in a tab: ${tab.status} ${tab.headers["content-type"]}; ${tab.headers["content-security-policy"]}`);
         safe(tab, "a picture that goes on as a page");

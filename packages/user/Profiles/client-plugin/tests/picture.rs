@@ -14,6 +14,7 @@ use profiles_client_plugin::__dispatcher as plugin;
 use profiles_client_plugin::api::Profile;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
+use psibase_client_plugin::host::{Action, Applied};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psibase_client_plugin::stamp::{Stamp, Stamped};
 use psibase_client_plugin::store::Store;
@@ -52,13 +53,15 @@ struct Host {
     files: Vec<(String, Vec<u8>)>,
     /// The file Files holds at `avatar` of this app's folder.
     file: Option<Vec<u8>>,
+    /// Every transaction the plugin had the host submit.
+    submitted: Vec<Vec<Action>>,
     next: u64,
 }
 
 impl Host {
     fn start() -> Host {
         broker::reset();
-        let mut host = Host { store: Store::default(), has_profile: false, granted: true, files: Vec::new(), file: None, next: 10 };
+        let mut host = Host { store: Store::default(), has_profile: false, granted: true, files: Vec::new(), file: None, submitted: Vec::new(), next: 10 };
         broker::login(plugin, "alice", "profiles", "c0ffee");
         host.serve(None);
         host
@@ -115,10 +118,17 @@ impl Host {
                         psio::to_pssz(&self.store.apply(&a.writes))
                     }
                     "read" => {
-                        let answer = if self.has_profile { r#"{"data":{"profile":{"displayName":"Alice","bio":""},"avatar":""}}"# } else { r#"{"data":{"profile":null,"avatar":""}}"# };
-                        psio::to_pssz(&Stamped { body: answer.as_bytes().to_vec(), block: Some(Stamp { number: 40, id: "ab".repeat(32) }) })
+                        // (As the service answers: a picture where the file is one, with or without a profile.)
+                        let avatar = if self.file.is_some() { "/avatar/alice" } else { "" };
+                        let answer = if self.has_profile { format!(r#"{{"data":{{"profile":{{"displayName":"Alice","bio":""}},"avatar":"{avatar}"}}}}"#) } else { format!(r#"{{"data":{{"profile":null,"avatar":"{avatar}"}}}}"#) };
+                        psio::to_pssz(&Stamped { body: answer.into_bytes(), block: Some(Stamp { number: 40, id: "ab".repeat(32) }) })
                     }
-                    // NO TRANSACTION IS THIS PLUGIN'S: the write is Files' own action, added by Files' plugin.
+                    "submit" => {
+                        let a: args::submit = psio::from_pssz(&envelope.body).unwrap();
+                        self.submitted.push(a.actions);
+                        self.has_profile = true;
+                        psio::to_pssz(&Applied { id: "cd".repeat(32), block: Some(Stamp { number: 41, id: "ef".repeat(32) }) })
+                    }
                     other => panic!("the plugin asked the host for {other}"),
                 };
                 broker::reply(plugin, envelope.request, OK, body);
@@ -169,6 +179,8 @@ fn a_picture_is_written_by_files_plugin_at_the_one_path_of_this_apps_folder() {
     assert_eq!(host.files[0].1, psio::to_pssz(&(0u8, 131072u64)));
     assert_eq!(host.files[1].1, psio::to_pssz(&("avatar".to_string(), PNG.to_vec())));
     assert_eq!(host.file.as_deref(), Some(PNG));
+    // NO TRANSACTION IS THIS PLUGIN'S: the write is the file store's own action, sent by Files' plugin.
+    assert!(host.submitted.is_empty());
     // Unpadded base64; a JPEG and a WebP.
     for bytes in [JPEG, WEBP] {
         let reply = host.set_picture(base64(bytes).trim_end_matches('='));
@@ -235,11 +247,18 @@ fn the_picture_shows_on_the_profile_that_is_held_and_goes_when_it_is_removed() {
 }
 
 #[test]
-fn an_account_with_no_profile_yet_is_not_given_one_by_a_picture() {
+fn an_account_with_no_profile_yet_is_not_given_one_by_a_picture_and_its_first_profile_has_the_picture() {
     let mut host = Host::start();
     assert_eq!(host.set_picture(&base64(PNG)).method, OK);
     let mine = host.mine();
     assert_eq!((mine.display_name.as_str(), mine.avatar.as_str()), ("", ""));
+    assert!(host.submitted.is_empty());
+    // Its first profile: one transaction of `setProfile`, and the picture it already has is on it.
+    let reply = host.view("set_profile", psio::to_pssz(&("Alice".to_string(), String::new())));
+    assert_eq!(reply.method, OK, "{}", said(&reply));
+    assert_eq!((host.submitted.len(), host.submitted[0].len(), host.submitted[0][0].method.as_str()), (1, 1, "setProfile"));
+    let mine = host.mine();
+    assert_eq!((mine.display_name.as_str(), mine.avatar.as_str()), ("Alice", "/avatar/alice"));
 }
 
 #[test]
