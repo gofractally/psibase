@@ -274,7 +274,7 @@ fn root(sequence: u64, previous: [u8; 32], cid: &[u8]) -> Root {
         set: live::set_of(std::iter::once(&cid.to_vec()).filter(|cid| !cid.is_empty()))
             .unwrap_or([0; 32])
             .to_vec(),
-        delta: live::delta_digest(&[], &[]).to_vec(),
+        delta: live::delta_digest(&[], &[], &[]).to_vec(),
     }
 }
 
@@ -291,6 +291,7 @@ fn signed_root(r: Root, secret: &[u8; 32]) -> RootOrder {
         root: r,
         adopt: Vec::new(),
         release: Vec::new(),
+        share: Vec::new(),
         signature,
     }
 }
@@ -979,21 +980,22 @@ fn the_live_set_value_and_the_two_lists_of_a_root_update() {
     assert_eq!(Some(value), set_of([&b, &c]));
     // The digest the root signs tells the lists apart, and which list an id is in.
     assert_ne!(
-        delta_digest(&adopt, &release),
-        delta_digest(&release, &adopt)
+        delta_digest(&adopt, &release, &[]),
+        delta_digest(&release, &adopt, &[])
     );
     assert_ne!(
-        delta_digest(&[a.clone(), b.clone()], &[]),
-        delta_digest(&[a.clone()], &[b.clone()])
+        delta_digest(&[a.clone(), b.clone()], &[], &[]),
+        delta_digest(&[a.clone()], &[b.clone()], &[])
     );
     // AN ORDER'S LISTS: the root signs them; an id twice, in one list or in both, is refused; so is one id over the bound.
     let order = |adopt: Vec<Vec<u8>>, release: Vec<Vec<u8>>| {
         let mut r = root(2, [0; 32], &a);
-        r.delta = delta_digest(&adopt, &release).to_vec();
+        r.delta = delta_digest(&adopt, &release, &[]).to_vec();
         RootOrder {
             root: r,
             adopt,
             release,
+            share: Vec::new(),
             signature: Vec::new(),
         }
     };
@@ -1042,4 +1044,126 @@ fn the_live_set_value_and_the_two_lists_of_a_root_update() {
     // THE WINDOW: never under an hour, but at a host built for tests.
     assert!(window_ok(MIN_WINDOW_MS, false) && !window_ok(MIN_WINDOW_MS - 1, false));
     assert!(window_ok(2_000, true) && !window_ok(0, true));
+}
+
+/// WHO MAY READ WHAT AN ORDER ADOPTS (S1): a level is for a block the order
+/// adopts, each block once; a file's level is the level of every block it
+/// names; a block of two files has the more open.
+#[test]
+fn a_root_order_says_who_may_read_what_it_adopts() {
+    use live::{ids_of, levels, only, shares, shares_for};
+    let id = |n: u8| cid_bytes(CODEC_RAW, &[n; 32]);
+    let order = |adopt: Vec<Vec<u8>>, share: Vec<Share>| RootOrder {
+        adopt,
+        share,
+        ..Default::default()
+    };
+    let share = |read: u8, readers: &[&str], cids: Vec<Vec<u8>>| Share {
+        read,
+        readers: readers.iter().map(|r| r.to_string()).collect(),
+        cids,
+    };
+    let adopt = vec![id(1), id(2), id(3)];
+    assert_eq!(shares(&order(adopt.clone(), vec![])), Ok(vec![None; 3]));
+    assert_eq!(
+        shares(&order(
+            adopt.clone(),
+            vec![
+                share(read::LIST, &["bob"], vec![id(3)]),
+                share(read::PUBLIC, &[], vec![id(1)])
+            ]
+        )),
+        Ok(vec![Some(1), None, Some(0)])
+    );
+    for bad in [
+        vec![share(read::PUBLIC, &[], vec![id(9)])],
+        vec![share(read::PUBLIC, &[], vec![id(1), id(1)])],
+        vec![
+            share(read::PUBLIC, &[], vec![id(1)]),
+            share(read::SIGNED_IN, &[], vec![id(1)]),
+        ],
+        vec![share(read::LIST, &[], vec![id(1)])],
+        vec![share(read::SIGNED_IN, &["bob"], vec![id(1)])],
+        vec![share(0, &[], vec![id(1)])],
+        vec![share(4, &[], vec![id(1)])],
+        vec![share(read::PUBLIC, &[], vec![])],
+        vec![share(read::PUBLIC, &[], vec![vec![1, 2, 3]])],
+        vec![share(read::PUBLIC, &[], vec![id(1)]); live::ORDER_SHARES + 1],
+    ] {
+        assert_eq!(
+            shares(&order(adopt.clone(), bad.clone())),
+            Err(()),
+            "{bad:?}"
+        );
+    }
+    // The account signs the levels with the lists.
+    assert_ne!(
+        live::delta_digest(&adopt, &[], &[]),
+        live::delta_digest(&adopt, &[], &[share(read::PUBLIC, &[], vec![id(1)])])
+    );
+
+    // A FILE'S LEVEL IS EVERY BLOCK'S: a sealed file's parts; an unsealed file's parts and its own id's block.
+    let file =
+        |path: &str, top: u8, parts: &[u8], sealed: bool, level: u8, readers: &[&str]| TreeFile {
+            path: path.into(),
+            size: 1,
+            cid: cid_text(&id(top)),
+            sealed_key: if sealed { vec![7; 80] } else { vec![] },
+            parts: parts.iter().map(|n| id(*n)).collect(),
+            time_ms: 0,
+            read: level,
+            readers: readers.iter().map(|r| r.to_string()).collect(),
+        };
+    let sealed = file("a", 10, &[11, 12], true, read::LIST, &["bob"]);
+    let plain = file("b", 20, &[21, 22], false, read::SIGNED_IN, &[]);
+    let own = file("c", 30, &[31], false, 0, &[]);
+    assert_eq!(ids_of(&sealed), vec![id(11), id(12)]);
+    assert_eq!(ids_of(&plain), vec![id(21), id(22), id(20)]);
+    let files = [sealed.clone(), plain.clone(), own.clone()];
+    let all: Vec<Vec<u8>> = files.iter().flat_map(ids_of).collect();
+    assert_eq!(
+        shares_for(&files, &all),
+        Ok(vec![
+            share(read::LIST, &["bob"], vec![id(11), id(12)]),
+            share(read::SIGNED_IN, &[], vec![id(21), id(22), id(20)]),
+        ])
+    );
+    // Only what an order adopts is said in it.
+    assert_eq!(
+        only(
+            &shares_for(&files, &all).unwrap(),
+            &[id(12), id(31), id(20)]
+        ),
+        vec![
+            share(read::LIST, &["bob"], vec![id(12)]),
+            share(read::SIGNED_IN, &[], vec![id(20)]),
+        ]
+    );
+    // THE SAME BYTES AT TWO PATHS: the more open level; of two lists, the accounts of both.
+    let twice = [
+        file("a", 10, &[11], true, read::LIST, &["bob"]),
+        file("b", 10, &[11], true, read::LIST, &["carol", "bob"]),
+        file("c", 40, &[41], true, 0, &[]),
+        file("d", 40, &[41], true, read::PUBLIC, &[]),
+        file("e", 40, &[41], true, read::LIST, &["bob"]),
+    ];
+    let of = levels(&twice);
+    assert_eq!(
+        of[&[11; 32]],
+        (
+            id(11),
+            read::LIST,
+            vec!["bob".to_string(), "carol".to_string()]
+        )
+    );
+    assert_eq!(of[&[41; 32]], (id(41), read::PUBLIC, vec![]));
+    // The list refuses a level that is none.
+    let tree = |f: TreeFile| Tree {
+        version: VERSION,
+        files: vec![f],
+    };
+    assert!(tree_fault(&tree(sealed)).is_none() && tree_fault(&tree(own)).is_none());
+    assert!(tree_fault(&tree(file("a", 1, &[2], true, read::LIST, &[]))).is_some());
+    assert!(tree_fault(&tree(file("a", 1, &[2], true, read::PUBLIC, &["bob"]))).is_some());
+    assert!(tree_fault(&tree(file("a", 1, &[2], true, 7, &[]))).is_some());
 }

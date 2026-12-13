@@ -418,17 +418,6 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("open_keys", psio::to_pssz(&(vec![vec![1u8; 80]],))),
         ("tree_open", psio::to_pssz(&(vec![1u8; 80],))),
         (
-            "permit_body",
-            psio::to_pssz(&(
-                DOMAIN.to_string(),
-                Vec::<u8>::new(),
-                Vec::<u8>::new(),
-                "a.txt".to_string(),
-                1u8,
-                Vec::<String>::new(),
-            )),
-        ),
-        (
             "host_statement",
             psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8])),
         ),
@@ -753,7 +742,7 @@ fn a_root_update_is_built_here_in_sequence_and_the_hosts_answer_is_checked_again
             set: wire::live::set_of(&[cid.clone(), wire::cid_bytes(0x55, &[101; 32])])
                 .unwrap()
                 .to_vec(),
-            delta: wire::live::delta_digest(&update.adopt, &update.release).to_vec(),
+            delta: wire::live::delta_digest(&update.adopt, &update.release, &update.share).to_vec(),
         }
     );
     assert_eq!(
@@ -877,6 +866,7 @@ fn file(path: &str, size: u64, n: u8) -> HostFile {
             vec![wire::cid_bytes(0x55, &[n + 100; 32])]
         },
         time_ms: NOW,
+        ..Default::default()
     }
 }
 
@@ -1017,100 +1007,6 @@ fn what_the_files_page_cannot_do_without_the_person_pressing_what_the_client_dra
     assert_eq!(
         wire::live::lists(&order).map(|(adopt, release)| (adopt.len(), release.len())),
         Ok((2, 2))
-    );
-
-    // ---- PUBLIC, I PAY: asked with the file's name, the host and that the person pays for every read.
-    let permit = |world: &mut World, path: &str, read: u8, readers: &[&str]| {
-        world
-            .view(
-                "permit_body",
-                psio::to_pssz(&(
-                    DOMAIN.to_string(),
-                    ack2.clone(),
-                    tree2.clone(),
-                    path.to_string(),
-                    read,
-                    readers.iter().map(|r| r.to_string()).collect::<Vec<_>>(),
-                )),
-            )
-            .map(|b| psio::from_pssz::<Vec<u8>>(&b).unwrap())
-    };
-    let (signed, asked) = (world.signed.len(), world.asked.len());
-    world.answer = 1;
-    assert!(permit(&mut world, "docs/b.txt", wire::read::PUBLIC, &[])
-        .unwrap_err()
-        .contains("declined"));
-    let question = world.asked.last().unwrap().clone();
-    assert!(
-        question.starts_with("Make docs/b.txt public?")
-            && question.contains("hosta")
-            && question.contains(DOMAIN)
-            && question.contains("YOU PAY hosta for every read by anybody")
-            && question.ends_with("| Make public"),
-        "{question}"
-    );
-    assert_eq!((world.signed.len(), world.asked.len()), (signed, asked + 1));
-    world.answer = 0;
-    let order: wire::SignedPermit =
-        psio::from_pssz(&permit(&mut world, "docs/b.txt", wire::read::PUBLIC, &[]).unwrap())
-            .unwrap();
-    // The id is the plugin's own reading of the list, not the page's word; so is the root it was signed at.
-    assert_eq!(order.order.sequence, 2);
-    let first_at = order.order.time_ms;
-    assert_eq!(
-        order.order.permit,
-        wire::Permit {
-            cids: vec![wire::cid_bytes(0x55, &[2; 32])],
-            read: wire::read::PUBLIC,
-            readers: vec![]
-        }
-    );
-    assert_eq!(
-        wire::check_order(
-            (
-                &order.order.account,
-                &order.order.app,
-                &order.order.host,
-                &order.order.domain
-            ),
-            "hosta",
-            DOMAIN,
-            "alice",
-            "ipfs",
-            &CHAIN,
-            &sig_key(1, "alice", "ipfs"),
-            wire::context::PERMIT,
-            &wire::permit_digest(&order.order),
-            &order.signature
-        ),
-        Ok(())
-    );
-    // A list of accounts, and taking it back: signed, no question (nobody else pays, and nothing is lost).
-    let asked = world.asked.len();
-    let order: wire::SignedPermit =
-        psio::from_pssz(&permit(&mut world, "a.txt", wire::read::LIST, &["bob"]).unwrap()).unwrap();
-    assert_eq!(
-        (order.order.permit.read, order.order.permit.readers.clone()),
-        (wire::read::LIST, vec!["bob".to_string()])
-    );
-    // Each is signed later than the one before, whatever the clock says: a host takes only a later one.
-    assert!(
-        order.order.time_ms > first_at,
-        "{} then {}",
-        first_at,
-        order.order.time_ms
-    );
-    assert_eq!(world.asked.len(), asked);
-    assert!(permit(&mut world, "nothing.txt", wire::read::PUBLIC, &[])
-        .unwrap_err()
-        .contains("not in your files"));
-    assert!(permit(&mut world, "a.txt", 0, &[])
-        .unwrap_err()
-        .contains("who may read"));
-    assert!(
-        permit(&mut world, "a.txt", wire::read::LIST, &["Not A Name"])
-            .unwrap_err()
-            .contains("not an account")
     );
 }
 

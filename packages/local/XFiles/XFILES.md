@@ -180,7 +180,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
-| `POST /root` | `RootOrder { root, adopt, release, signature }` → `RootAck`: the root update with the block ids it begins and ceases to name, at most 2,048 together ("The live set"). 409 if it is not the next; 413 `too-many`; 422 `not-stored` (with `Missing { cids }`, at most 64 named), `not-live`, `mismatch`; 507 where a block adopted by id (a copy) is over the quota. A refusal applies nothing. THERE IS NO DELETING DOOR: a block goes when no account holds it live and its last store window has passed. |
+| `POST /root` | `RootOrder { root, adopt, release, share, signature }` → `RootAck`: the root update with the block ids it begins and ceases to name, at most 2,048 together, and who may read those it adopts (`share: [Share { read, readers, cids }]`, at most 16; "The live set"). 409 if it is not the next; 400 where the lists or the levels are not ones (an id twice or in both lists, a level for a block not adopted); 413 `too-many`; 422 `not-stored` (with `Missing { cids }`, at most 64 named), `not-live`, `mismatch`; 507 where a block adopted by id (a copy) is over the quota, 429 `over-allowance` where the account that adopts by id has used more than it paid and may run up. A refusal applies nothing. THERE IS NO DELETING DOOR: a block goes when no account holds it live and its last store window has passed. |
 | `POST /as` | ONE REQUEST IN AN ENVELOPE (feature `envelope`), for a client that can say no header: a client plugin's request to an outside host carries none (`OUTSIDE-HOSTS.md`), so the session's token cannot ride in `Authorization` and a part cannot be asked with `Range`. Body: `Enveloped { token (32 bytes or none), method, path (a door under /v1, never /as), range, json, body }`; the token is never in an address. → always 200 with `EnvelopedAnswer { status, state, size, body }`: the door's own status, its `X-Files-State` word, for a part the whole's size, and the door's own answer. Answered exactly as the request itself would be. The platform caps such an exchange at 1 MiB each way, so through an envelope a block is at most 1 MiB less the envelope (keep blocks to 1,040,000 bytes). |
 | `GET /account` | → `AccountUse { account, apps: [AppUse { app, bytes, blocks, period, bytes_in, bytes_out, public_out, relay_bytes, requests, byte_ms, charge }], storage_price, net_price, quota, owed, grace, balance, unlimited, block }`: THE ACCOUNT AT THIS HOST IN EVERY APP (at most 64), answered to a session of ANY of the account's apps (feature `account`), so that one page shows all an account uses here. It names the apps the account uses at this host and their totals, and no file of any: an app the person opened a session with learns that much about the others. Not signed. |
 | `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, charge, public_out, relay_bytes, balance, owed }`. What is left before reads stop is `balance + grace - owed` (`owed`: all the account has used at the host, in every app and month, that the host has not drawn for). Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
@@ -209,8 +209,48 @@ Every block an account keeps here has a read permission, one of three
 **Every block is stored at level 3 with an empty list: the owner alone.**
 That is what a sealed file is and stays. The owner changes it, and changes
 it back, with `POST /permission`: a signed `Permit { cids, read, readers }` (up to
-1,000 ids; `readers` only at level 3, at most 64 accounts, the whole list
-each time, replacing the one before; the owner need not be on it).
+2,048 ids, what one root order carries, so a whole file's blocks go in
+one; `readers` only at level 3, at most 64 accounts, the whole list
+each time, replacing the one before; the owner need not be on it). A
+block may also be given its level AS IT IS ADOPTED, by the root order
+that adopts it (`share`).
+
+**The host knows no file. A file is shared by sharing every block it
+names (RULED 2026-12-13).** A level is a block's own, and adoption by id
+looks at each id's own pins; a level on a file's own id alone would leave
+its parts, every sealed file (whose own id no host has) and every shared
+folder unreadable and uncopiable. So:
+
+- SHARING a file gives the level to EVERY id the file names: its parts,
+  and for an unsealed file the block of its own content id
+  (`xfiles_wire::live::ids_of`). A folder: every file under it. In
+  permission orders of at most 2,048 ids, several for more.
+- UN-SHARING is the same in reverse (level 3, no list).
+- THE CLIENT'S LIST REMEMBERS IT (`TreeFile { .., read, readers }`,
+  `read` 0: nobody), sealed with the list as everything in it.
+- A FILE CHANGED AFTER IT WAS SHARED CARRIES THE LEVEL TO ITS NEW BLOCKS
+  IN THE ROOT ORDER THAT ADOPTS THEM: `RootOrder.share` names, for a
+  level, ids the order adopts; the host writes the pin live WITH that
+  level in the one write. THERE IS NO WINDOW in which a block is named by
+  the root and not readable by the file's readers (a permission order
+  sent after the root order would leave one, and would be lost if the
+  device stopped between the two). `share` is signed with the two lists
+  (`delta_digest(adopt, release, share)`). A level for an id the order
+  does not adopt, or for an id twice: 400, nothing applied. An adopted
+  block the order says nothing of is the owner's alone, as before; so is
+  a copy, unless its own order shares it.
+- A block of two files (the same bytes at two paths) has the MORE OPEN
+  of their levels; of two lists, the accounts of both.
+- IN WHICH ORDER the client does it. Opening: the list first, then the
+  blocks. Closing: the blocks first, then the list. Cut between the two,
+  the list says MORE than the host gives, never less; saying it again
+  finishes it.
+- STATED LIMITS. A file put into a shared folder LATER is not shared by
+  that (the list has files, not folders): the folder is shared again.
+  The readers a file was shared with are in the sealed list; a second
+  device reads them there. Built in the library
+  (`files::Files::share`) and as the Files page's plugin call
+  `share(domain, path, read, readers)`; no button in the page yet.
 
 **An old permission played again restores nothing.** Each list replaces
 the one before, so an order that put a reader ON a list, sent again after
@@ -585,7 +625,7 @@ DIFFERENCE IS STRUCTURAL, not a setting either could change:
 | `open_keys([sealed])` | ONE box | one a call | that file's content key | after 120 keys in ten minutes, once (below) |
 | `tree_open(block)` | a block | it is this account's list | the list of files | no |
 | `tree_root(domain, last, tree, files)` | the new list; the host's last answer and the block of the list it names | `last` (both signatures, not stale); `tree` is the very block it names; the plugin OPENS THE OLD LIST ITSELF | seals the new list, signs `Root` for the block IT made, with the adopt and release lists IT computed from the two lists (what each names: `xfiles_client::named`) | where a file that was kept is no longer kept (deleted, or replaced by other content): names the files and the host |
-| `permit_body(domain, last, tree, path, read, readers)` | a path of the list, a level, accounts | as above; the file is in the list; the id is the plugin's own reading of it | signs `PermitOrder` | for "anyone, the owner pays": names the file, the host, and that the person pays for every read |
+| (`permit_body` is REMOVED: it signed a level for a file's own id alone, which shares no part and no sealed file. Who may read is `share(domain, path, read, readers)` of the file calls below: every block of the file or folder, the list updated, the orders posted by the plugin; for "anyone, the owner pays" the person is asked, with the file, the host, and that they pay for every read.) | | | | |
 | `host_statement(domain, body)` | a host's statement | the host's signature; its own numbers | the numbers | no |
 
 The questions are `host::ask`: drawn by the client (the supervisor, the
@@ -621,12 +661,12 @@ hostile code can delete messages, as it could without a host; it holds
 no session token, no content key and no signing call, and cannot name a
 block, a root or a permission.
 
-**Two devices and a drop.** A `Drop` is signed at the root sequence the
-signer looked at, and the host takes it only while that is its root.
-After another device moved the root the host answers 409 and drops
-nothing; the client reads the root again, takes out of what waits
-whatever the new root names, and signs anew. THE HOST NEVER WORKS OUT
-"what is unnamed now": it cannot read the list.
+**Two devices.** A root order and a permission order are each signed at
+the root the signer read, and the host takes them only while that is its
+root. After another device moved the root the host answers 409 and
+applies nothing; the client reads the root again, makes its change to
+THAT list, and signs anew. THE HOST NEVER WORKS OUT "what is unnamed
+now": it cannot read the list.
 
 ## Many writers, logs for each device, and what a host sees
 
@@ -1067,7 +1107,8 @@ Files app's own page may call; `client/tests/page_files.rs` against the
 played host, the requests leaving by `host::outside`): `files(domain)`,
 `put_begin(domain, path, size, sealed)`, `put_part(upload, index, bytes)`,
 `put_end(upload)`, `put_abort(upload)`, `get_part(domain, path, index)`,
-`remove(domain, path)`, `copy(domain, entry)`. As built beside the table
+`remove(domain, path)`, `copy(domain, entry)`, `share(domain, path, read,
+readers)`. As built beside the table
 below: the place is a host's domain; parts are handed IN ORDER, one at a
 time; an upload lives in the plugin's memory, so one that is cut off
 begins again (`have` is always 0; what it had stored the host frees after
@@ -1079,7 +1120,7 @@ of an UNSEALED file whose entry the page hands over, with no bytes sent.
 NOT BUILT: resume, parts in any order or several at once, `stat`,
 `copy`/`move` between places with `job`, a sealed copy, and any button
 in the Files page that calls these. THE PAGE-FACING SIGNING METHODS
-(`tree_root`, `permit_body`, `host_hello` …) are from when a page posted
+(`tree_root`, `host_hello` …; `permit_body` is gone) are from when a page posted
 to a host itself; no page calls them now, and they go when the page's
 host locations are built on the calls above.
 
@@ -1161,7 +1202,9 @@ and a 32-byte SET VALUE, the XOR of `sha256(block id)` over the LIVE
 blocks (order does not matter; adding or removing one block is one XOR).
 
 **One signed order.** `POST /root` takes
-`RootOrder { root: Root, adopt: [ids], release: [ids], signature }`. The
+`RootOrder { root: Root, adopt: [ids], release: [ids], share: [Share],
+signature }` (`share`: who may read what it adopts; "Who may read a
+file"). The
 signature is the account's key in the app over ALL of it. `Root` is as
 today (sequence = the one held plus one) with two members added: `blocks`
 (how many blocks the new root names) and `set` (the set value of what it
@@ -1177,13 +1220,16 @@ node-local database, all or nothing:
    64), so the client stores those and signs again. Nothing is applied.
    An id that is already LIVE for the account is not a step from the
    root before: `mismatch`.
-3. every id in `release` is a LIVE block of this (account, app), and no
-   id is in both lists or twice; else 422 `not-live`. Nothing is applied.
+3. every id in `release` is a LIVE block of this (account, app); else
+   422 `not-live`. (An id in both lists or twice, or a list that is not
+   content ids, is no order at all: 400, before anything is looked at.)
+   Nothing is applied.
 4. after the change the host's count equals `root.blocks`, its set value
    equals `root.set`, and the root's own block is LIVE (or the root is
    empty and nothing is live); else 422 `mismatch`. Nothing is applied.
-5. the adopted become LIVE, the released pins go (with their read level
-   and readers' list), the root moves. The answer is the `RootAck`. The
+5. the adopted become LIVE, each with the level the order's `share`
+   gives it (unsaid: the owner alone), the released pins go (with their
+   read level and readers' list), the root moves. The answer is the `RootAck`. The
    count and the set value are members of the `Root` it counter-signs
    (`blocks`, `set`), and the host takes a root only if they ARE its own
    count and set after the change: so the host's signature is on both,
@@ -1333,10 +1379,15 @@ reason for the bound: whoever may fetch a block could send it again
 anyway, so pinning it by its id gives them nothing new; whoever may not
 must learn nothing by guessing ids. Stated limits:
 
-- The host looks at no more than 64 pins of one block for one that lets
-  the asker read; a block kept by more accounts than that, none of the
-  first 64 readable, is answered `not-stored` and the client sends it. A
-  block being removed in that moment likewise.
+- The host looks only at pins that could let somebody else read: a
+  block's pins are indexed by how open they are (`Pin.open`: live and
+  public or signed-in; live with a list; neither), so any number of
+  holders who keep it to themselves, sorted wherever, hide nothing. It
+  looks at one public or signed-in pin, and at no more than 64 pins WITH
+  A LIST for one that names the asker: a block shared by list by more
+  than 64 accounts, the asker on a later one's only, is answered
+  `not-stored` and the client sends it. A block being removed in that
+  moment likewise.
 - EQUAL ANSWERS, NOT PROVABLY EQUAL TIME. An id the host keeps for
   somebody else alone and an id it does not keep get the same status,
   word, headers and length of answer, from the same function; but that
@@ -1357,8 +1408,14 @@ THE NODE'S OWNER SEES THE DEDUP: `GET /config` answers `disk { files,
 bytes }` (each block once) beside `billed { blocks, bytes }` (every
 account's pin in full).
 
+- A COPY IS AN UPLOAD FOR THE ALLOWANCE TOO: an account that has used
+  more than it paid and may run up is refused a block it sends, and a
+  block it pins by id the same way (429 `over-allowance`, nothing
+  applied). An order that only releases, or adopts what the account
+  itself sent, is never refused for it.
 - THE COPY'S PIN IS ITS OWN. Its read level is "the owner alone" and its
-  list is empty: A COPY INHERITS NOTHING. What the source does afterwards
+  list is empty unless the copier's own order shares it: A COPY INHERITS
+  NOTHING. What the source does afterwards
   does not touch it: the source lowers its read level, or releases its
   block, and the copy is as it was; the file stays while the copy's pin
   is live. And the reverse: a copy gives its maker no way to pin the
@@ -1368,9 +1425,11 @@ account's pin in full).
   plain one it reads the blocks), so it walks it and adopts every block's
   id, 2,048 an order, several orders for more, each a valid root of its
   own on the way; no byte of content moves, only the tree is read. Every
-  one of those blocks must be readable to it at this host: a folder
-  shared by read level has that on each block already (a level is set
-  per block).
+  one of those blocks must be readable to it at this host: the sharer
+  gave the level to every block of every file ("Who may read a file"),
+  so a file in several parts, a sealed file and a folder are copied
+  whole; a part of a file beside them that was not shared is
+  `not-stored`, and the whole order with it.
 - PROPOSED, NOT BUILT: A HEAD PIN FOR PLAIN TREES. `adopt_tree: [id]` in
   the order: the host walks the links itself from one id the account may
   read and pins every block it reaches that the account may read, the
@@ -1469,7 +1528,13 @@ order refused `mismatch`. It then reads the host's list once and signs
 the order computed against THE HOST'S LIVE SET in place of its
 remembered one: adopt = NAMED(new) less LIVE, release = LIVE less
 NAMED(new). That is the same order through the same door, with no timer,
-no 24-hour rule and no schedule, run only after a refusal. Not covered
+no 24-hour rule and no schedule, run only after a refusal. ONLY AGAINST
+THE ROOT THE CLIENT BUILT FROM: the root is read again first, and where
+a second device has moved it since the refusal NOTHING IS SIGNED (the
+host's live set is then that device's, and an order computed against it
+would release what that device just adopted, and be taken); the client
+builds again from the new root (`Store::move_root_to` answers `Stale`).
+Not covered
 by it, as today: an app the account stopped using, whose live set stays
 and is charged until the person empties it (a root move to the empty
 root that releases everything, by batches; the Files page could offer
@@ -1502,9 +1567,18 @@ any window, the test node sets two seconds, and `/whoami` says so.
   the XOR recomputed from the list; a permission for a STORED block is
   refused; a copy (readable: pinned with no bytes sent, charged, its own
   level; not readable: the unknown-id answer; the source's release and
-  its lowered level leave the copy; the last release frees); the window
-  (charged to `free_at_ms` exactly, one account's time never another's).
-  BUILT, 8 tests.
+  its lowered level leave the copy; the last release frees; over the
+  allowance: refused; 64 private holders do not hide a public one); A
+  SHARED FILE COPIED WHOLE (a file in three blocks, a sealed file, a
+  folder two levels deep, pinned by their ids with no bytes sent; a part
+  of an unshared file beside them `not-stored`; a new part adopted with
+  its level pinned at once, no permission order between; a level for an
+  id not adopted 400); TWO ORDERS FOR THE ONE NEXT ROOT (the first
+  taken, the second 409 and nothing of it applied; a service takes
+  requests one after another, so that is what "at once" is here); the
+  window (charged to `free_at_ms` exactly, one account's time never
+  another's); a file whose removal the node stopped before is freed at a
+  later request. BUILT, 9 tests.
 - library tests against the played host: the lists from two named sets;
   the repair after a `mismatch`; a folder larger than one order goes in
   whole moves.
@@ -3378,6 +3452,16 @@ A removal the node stopped in the middle of is ended by the next store of
 that block, by one request only, after 30 seconds. The rule is
 `xfiles_wire::keep`; `no_pin_is_left_without_its_file` runs every order of
 the steps of one removal and two stores.
+
+A NODE THAT STOPS BETWEEN THE MARK AND THE REMOVAL leaves a marked block
+no pin names, which no store may ever come for. So the mark is written
+together with a row of an index of removals not ended (`ToFree`), erased
+when the removal ends; at each request the host ends up to a bounded
+number of them, before it looks for blocks whose time has passed (and
+that look is itself bounded, by rows read, not only by rows freed).
+Tested by ending a request between the two (`test_stop_before_free`,
+taken only by a host set up for tests): the file is still on the disk
+after the release, and gone at a later request.
 
 ## Every read writes one row, and what would end that
 

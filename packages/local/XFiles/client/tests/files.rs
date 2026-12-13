@@ -137,6 +137,7 @@ async fn walk() -> Result<String> {
                 sealed_key: key.map(|k| k.sealed).unwrap_or_default(),
                 parts,
                 time_ms: NOW,
+                ..Default::default()
             };
             a.name(file.clone()).await?;
             file
@@ -379,6 +380,7 @@ async fn walk() -> Result<String> {
         sealed_key: Vec::new(),
         parts: vec![id(bytes)],
         time_ms: NOW,
+        ..Default::default()
     };
     let (before, sent) = (
         NODE.with(|n| n.borrow().requests.len()),

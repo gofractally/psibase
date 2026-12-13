@@ -2329,8 +2329,8 @@ pub mod service {
             return text(403, "this order was signed too long ago");
         }
         let ask = signed.order.permit;
-        if ask.cids.len() > wire::LIST_PAGE {
-            return text(413, "at most 1,000 at a time");
+        if ask.cids.len() > wire::live::ORDER_IDS {
+            return text(413, "at most 2,048 at a time");
         }
         if !wire::read::known(ask.read) {
             return text(
@@ -2889,6 +2889,28 @@ pub mod service {
             Err((413, word)) => return refused(413, word, "at most 2,048 blocks are adopted and released in one root update: a larger change is several, each a root of its own"),
             Err(_) => return text(400, "the update's lists are not ones: each a content id, each once, and the two the root signs"),
         };
+        // WHO MAY READ WHAT THE ORDER ADOPTS (`share`), for each adopted block in its order: the owner alone
+        // where the order says nothing.
+        let Ok(shared) = wire::live::shares(&order) else {
+            return text(400, "the update's read levels are not ones: 1 (anyone), 2 (anyone signed in) or 3 with a list of 1 to 64 accounts, each for blocks the update adopts, each block once");
+        };
+        let mut lists = Vec::with_capacity(order.share.len());
+        for share in &order.share {
+            let mut readers = Vec::new();
+            for name in &share.readers {
+                let Some(account) = account_of(name) else {
+                    return text(400, "not an account");
+                };
+                if account != who.account && !readers.contains(&account) {
+                    readers.push(account);
+                }
+            }
+            lists.push((share.read, readers));
+        }
+        let levels: Vec<(u8, Vec<AccountNumber>)> = shared
+            .iter()
+            .map(|at| at.map_or((wire::read::LIST, Vec::new()), |at| lists[at].clone()))
+            .collect();
         if vault::locked() {
             return unready(LOCKED);
         }
@@ -2903,7 +2925,7 @@ pub mod service {
                 Ok(()) => {
                     // (Blocks whose time passed go first: an update cannot adopt one of them.)
                     let mut row = touch(who, now);
-                    let taken = take_order(who, now, &order, &adopt, &release, &mut row, &table, &owes);
+                    let taken = take_order(who, now, &order, &adopt, &levels, &release, &mut row, &table, &owes);
                     UsageTable::new().put(&row).unwrap();
                     taken
                 }
@@ -2984,6 +3006,7 @@ pub mod service {
         now: u64,
         order: &wire::RootOrder,
         adopt: &[[u8; 32]],
+        levels: &[(u8, Vec<AccountNumber>)],
         release: &[[u8; 32]],
         row: &mut Usage,
         roots: &RootTable,
@@ -2998,12 +3021,12 @@ pub mod service {
         // (Blocks of others that the account may read: pinned for it without their bytes being sent again.)
         let mut copying = Vec::new();
         let mut missing = Vec::new();
-        for (cid, digest) in order.adopt.iter().zip(adopt) {
+        for ((cid, digest), level) in order.adopt.iter().zip(adopt).zip(levels) {
             match mine(digest) {
-                Some(pin) if !pin.is_live() => adopting.push(pin),
+                Some(pin) if !pin.is_live() => adopting.push((pin, level)),
                 Some(_) => return Taken::Mismatch("the update adopts a block that is live already: read what this host keeps for you and sign again"),
                 None => match (readable(&pins, who, digest), wire::cid_parts(cid)) {
-                    (Some(size), Some((codec, _))) => copying.push((*digest, codec, size)),
+                    (Some(size), Some((codec, _))) => copying.push((*digest, codec, size, level)),
                     _ if missing.len() < wire::live::MISSING_NAMED => missing.push(cid.clone()),
                     _ => {}
                 },
@@ -3054,7 +3077,10 @@ pub mod service {
         let host_bytes = row
             .bytes
             .saturating_sub(releasing.iter().map(|pin| pin.size as u64).sum::<u64>())
-            + copying.iter().map(|(_, _, size)| *size as u64).sum::<u64>();
+            + copying
+                .iter()
+                .map(|(_, _, size, _)| *size as u64)
+                .sum::<u64>();
         if !copying.is_empty() && host_bytes > config().map_or(DEFAULT_QUOTA, |c| c.quota) {
             return Taken::Full;
         }
@@ -3076,14 +3102,18 @@ pub mod service {
             host_bytes,
             host_signature,
         };
-        for mut pin in adopting {
+        // WHO MAY READ IT IS SET AS IT IS ADOPTED, in this one write: a block is never named by a root and not
+        // yet readable by those the account shares it with.
+        for (mut pin, (read, readers)) in adopting {
             pin.due_ms = u64::MAX;
+            pin.read = *read;
+            pin.readers = readers.clone();
             pins.put(&pin.kept()).unwrap();
         }
         let blocks = BlockTable::new();
-        for (digest, codec, size) in copying {
-            // THE COPY'S PIN IS ITS OWN: the owner alone reads it, whatever the pin it was read through says now
-            // or later; the one file stays while this pin does.
+        for (digest, codec, size, (read, readers)) in copying {
+            // THE COPY'S PIN IS ITS OWN: read by whom THIS order says (the owner alone, if it says nothing),
+            // whatever the pin it was read through says now or later; the one file stays while this pin does.
             let id = Checksum256::from(digest);
             let kept = blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept {
                 pins: r.pins,
@@ -3105,8 +3135,8 @@ pub mod service {
                     digest: id,
                     codec,
                     size,
-                    read: wire::read::LIST,
-                    readers: Vec::new(),
+                    read: *read,
+                    readers: readers.clone(),
                     stored_ms: now,
                     due_ms: u64::MAX,
                     open: 2,

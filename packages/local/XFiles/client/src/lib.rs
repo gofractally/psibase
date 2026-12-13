@@ -357,6 +357,12 @@ pub enum Change {
 /// update of the root to `root`, whatever block that is, with what it
 /// adopts and releases (`RootOrder` bytes). A page gets a root signed
 /// only through `page::tree_root`.
+///
+/// `shares`: who may read blocks the root names (`wire::live::shares_for`).
+/// What is said of a block this update ADOPTS goes in the order, so the
+/// block is readable by them from the moment it is named; the rest is
+/// left out (a block live already has its level, or is given one by a
+/// permission order).
 pub async fn host_root(
     domain: String,
     last: Vec<u8>,
@@ -364,6 +370,7 @@ pub async fn host_root(
     bytes: u64,
     files: u32,
     change: Change,
+    shares: &[wire::Share],
 ) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
@@ -413,6 +420,13 @@ pub async fn host_root(
             "at most 2,048 blocks are adopted and released in one root update: a larger change goes in several",
         ));
     }
+    let share = wire::live::only(shares, &adopt);
+    if share.len() > wire::live::ORDER_SHARES {
+        return Err(Error::of(
+            wire::state::TOO_MANY,
+            "at most 16 different read levels are given in one root update: a larger change goes in several",
+        ));
+    }
     let record = wire::Root {
         account: user,
         app: host::service(),
@@ -426,7 +440,7 @@ pub async fn host_root(
         previous,
         blocks,
         set: set.to_vec(),
-        delta: wire::live::delta_digest(&adopt, &release).to_vec(),
+        delta: wire::live::delta_digest(&adopt, &release, &share).to_vec(),
     };
     let item = SignItem {
         digest: wire::root_digest(&record).to_vec(),
@@ -440,8 +454,48 @@ pub async fn host_root(
         root: record,
         adopt,
         release,
+        share,
         signature: signatures.remove(0),
     }))
+}
+
+/// The file as the list keeps it.
+pub fn tree_file(f: HostFile) -> wire::TreeFile {
+    wire::TreeFile {
+        path: f.path,
+        size: f.size,
+        cid: f.cid,
+        sealed_key: f.sealed_key,
+        parts: f.parts,
+        time_ms: f.time_ms,
+        read: f.read,
+        readers: f.readers,
+    }
+}
+
+/// WHO MAY READ EACH OF THE BLOCKS `ids`, as the list `files` says: a
+/// shared file's level is the level of every block it names.
+pub fn shares(files: &[HostFile], ids: &[Vec<u8>]) -> Result<Vec<wire::Share>> {
+    let files: Vec<wire::TreeFile> = files.iter().cloned().map(tree_file).collect();
+    wire::live::shares_for(&files, ids).map_err(Error::new)
+}
+
+/// What is wrong with a level a file is to be shared at (`read` 0: with
+/// nobody), if anything.
+pub fn level_fault(read: u8, readers: &[String]) -> Option<&'static str> {
+    if read != 0 && !wire::read::known(read) {
+        return Some("who may read is 0 (you alone), 1 (anyone), 2 (anyone signed in) or 3 (a list of accounts)");
+    }
+    if readers.len() > wire::read::MAX_READERS || (read == wire::read::LIST) == readers.is_empty() {
+        return Some("a list is 1 to 64 accounts, and only the list level has one");
+    }
+    if readers
+        .iter()
+        .any(|reader| roots::number_of(reader).is_none())
+    {
+        return Some("not an account");
+    }
+    None
 }
 
 /// EVERYTHING A LIST OF FILES NAMES AT A HOST, with the list's own block
@@ -456,10 +510,7 @@ pub fn named(files: &[HostFile], top: &[u8]) -> Vec<Vec<u8>> {
         all.push(top.to_vec());
     }
     for file in files {
-        all.extend(file.parts.iter().cloned());
-        if file.sealed_key.is_empty() {
-            all.extend(wire::cid_from_text(&file.cid));
-        }
+        all.extend(wire::live::ids_of(&tree_file(file.clone())));
     }
     // (Each block once, by its digest.)
     wire::live::delta(&[], &all).0
@@ -609,17 +660,7 @@ pub async fn open_keys(sealed: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
 
 pub async fn tree_seal(files: Vec<HostFile>) -> Result<Option<Vec<u8>>> {
     let user = user()?;
-    let mut files: Vec<wire::TreeFile> = files
-        .into_iter()
-        .map(|f| wire::TreeFile {
-            path: f.path,
-            size: f.size,
-            cid: f.cid,
-            sealed_key: f.sealed_key,
-            parts: f.parts,
-            time_ms: f.time_ms,
-        })
-        .collect();
+    let mut files: Vec<wire::TreeFile> = files.into_iter().map(tree_file).collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let tree = wire::Tree {
         version: wire::VERSION,
@@ -682,6 +723,8 @@ pub async fn tree_open(block: Vec<u8>) -> Result<Option<Vec<HostFile>>> {
                 sealed_key: f.sealed_key,
                 parts: f.parts,
                 time_ms: f.time_ms,
+                read: f.read,
+                readers: f.readers,
             })
             .collect(),
     ))
@@ -719,7 +762,9 @@ fn later_than_the_last(now_ms: u64) -> u64 {
 
 /// IN-PLUGIN: the account's signed word for who may read these blocks
 /// (`SignedPermit` bytes). No question is asked here: the app's own
-/// plugin code decides. A page reaches only `page::permit_body`.
+/// plugin code decides. A page reaches only `page_files::share`.
+/// (A FILE is shared by `files::Files::share`, which gives the level to
+/// every block the file names and writes it in the list.)
 pub async fn sign_permit(
     domain: String,
     sequence: u64,
@@ -729,8 +774,8 @@ pub async fn sign_permit(
 ) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
-    if cids.len() > wire::LIST_PAGE {
-        return Err(Error::new("at most 1,000 files at a time"));
+    if cids.len() > wire::live::ORDER_IDS {
+        return Err(Error::new("at most 2,048 blocks at a time"));
     }
     if cids.iter().any(|cid| wire::cid_parts(cid).is_none()) {
         return Err(Error::new("not a content id"));
@@ -979,10 +1024,18 @@ pub mod page {
         domain: String,
         last: Vec<u8>,
         tree: Vec<u8>,
-        files: Vec<HostFile>,
+        mut files: Vec<HostFile>,
     ) -> Result<Option<TreeRoot>> {
         own_page()?;
         let (_, old) = current(&domain, &last, &tree).await?;
+        // WHO A FILE IS SHARED WITH IS NOT THE PAGE'S WORD HERE: a path keeps the level the list has for it
+        // (so a file changed after it was shared carries the level to its new blocks, below), and a new path
+        // is the owner's alone.
+        for file in &mut files {
+            let was = old.iter().find(|was| was.path == file.path);
+            file.read = was.map_or(0, |was| was.read);
+            file.readers = was.map(|was| was.readers.clone()).unwrap_or_default();
+        }
         let old_top = if tree.is_empty() {
             Vec::new()
         } else {
@@ -1021,6 +1074,7 @@ pub mod page {
         // the plugin opened the old list and sealed the new one, so the page chooses neither list of blocks.
         let (adopt, release) =
             wire::live::delta(&super::named(&old, &old_top), &super::named(&files, &root));
+        let shares = super::shares(&files, &adopt)?;
         let update = super::host_root(
             domain,
             last,
@@ -1028,32 +1082,10 @@ pub mod page {
             files.iter().map(|f| f.size).sum(),
             files.len() as u32,
             super::Change::Lists { adopt, release },
+            &shares,
         )
         .await?;
         Ok(Some(TreeRoot { block, update }))
-    }
-
-    pub async fn permit_body(
-        domain: String,
-        last: Vec<u8>,
-        tree: Vec<u8>,
-        path: String,
-        read: u8,
-        readers: Vec<String>,
-    ) -> Result<Vec<u8>> {
-        own_page()?;
-        let (sequence, files) = current(&domain, &last, &tree).await?;
-        let file = files
-            .iter()
-            .find(|f| f.path == path)
-            .ok_or_else(|| Error::new(format!("{path} is not in your files at {domain}")))?;
-        let cid = wire::cid_from_text(&file.cid)
-            .ok_or_else(|| Error::new("the file's content id is not one"))?;
-        if read == wire::read::PUBLIC {
-            let at = verified(&user()?, &domain)?;
-            press(format!("Make {path} public?"), format!("Anyone, with no sign-in, will be able to read {path} ({} bytes) from {} at {domain}. YOU PAY {} for every read by anybody, for as long as it stays public.", file.size, at.host, at.host), "Make public").await?;
-        }
-        super::sign_permit(domain, sequence, vec![cid], read, readers).await
     }
 }
 
@@ -1317,6 +1349,9 @@ pub mod page_files {
             sealed_key: begun.key.map(|k| k.sealed).unwrap_or_default(),
             parts: begun.parts,
             time_ms: rt::now_ms(),
+            // (The path's level, if it had one, is kept: `Files::name`.)
+            read: 0,
+            readers: Vec::new(),
         };
         let put = Put {
             cid: file.cid.clone(),
@@ -1400,6 +1435,51 @@ pub mod page_files {
         keep(&user, &domain, open, named)?;
         Ok(put)
     }
+
+    /// WHO MAY READ a file, or every file of a folder (`path`: the file,
+    /// or the folder with no `/` after it). `read`: 0 nobody but the
+    /// owner, 1 anyone, 2 anyone signed in at the host, 3 `readers`. The
+    /// level is given to EVERY BLOCK the files name and written in the
+    /// list, so a file changed later stays shared. The number of files.
+    /// Making public is asked of the person: they pay for every read.
+    pub async fn share(
+        domain: String,
+        path: String,
+        read: u8,
+        readers: Vec<String>,
+    ) -> Result<u32> {
+        own_page()?;
+        let user = user()?;
+        if let Some(fault) = level_fault(read, &readers) {
+            return Err(Error::new(fault));
+        }
+        let mut open = take(&user, &domain).await?;
+        let looked = async {
+            open.refresh().await?;
+            open.list().await
+        }
+        .await;
+        let kept = keep(&user, &domain, open, looked)?;
+        let under = files::under(&kept, &path);
+        if under.is_empty() {
+            return Err(Error::new(format!(
+                "{path} is not in your files at {domain}"
+            )));
+        }
+        if read == wire::read::PUBLIC {
+            let at = verified(&user, &domain)?;
+            let bytes: u64 = under.iter().map(|f| f.size).sum();
+            let what = if under.len() == 1 && under[0].path == path {
+                format!("{path} ({bytes} bytes)")
+            } else {
+                format!("the {} files in {path} ({bytes} bytes)", under.len())
+            };
+            page::press(format!("Make {path} public?"), format!("Anyone, with no sign-in, will be able to read {what} from {} at {domain}. YOU PAY {} for every read by anybody, for as long as it stays public.", at.host, at.host), "Make public").await?;
+        }
+        let mut open = take(&user, &domain).await?;
+        let shared = open.share(&path, read, &readers).await;
+        keep(&user, &domain, open, shared)
+    }
 }
 
 /// The handler of an app's `<app>.hosts` interface: every method is
@@ -1437,6 +1517,9 @@ macro_rules! hosts_handler {
             async fn copy(&self, domain: String, file: $crate::api::HostFile) -> $crate::Result<$crate::api::Put> {
                 $crate::page_files::copy(domain, file).await
             }
+            async fn share(&self, domain: String, path: String, read: u8, readers: Vec<String>) -> $crate::Result<u32> {
+                $crate::page_files::share(domain, path, read, readers).await
+            }
         );
     };
     (@make $vis:vis $Name:ident, $Handler:path; $($more:item)*) => {
@@ -1465,9 +1548,6 @@ macro_rules! hosts_handler {
             }
             async fn tree_root(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::api::HostFile>) -> $crate::Result<Option<$crate::api::TreeRoot>> {
                 $crate::page::tree_root(domain, last, tree, files).await
-            }
-            async fn permit_body(&self, domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> $crate::Result<Vec<u8>> {
-                $crate::page::permit_body(domain, last, tree, path, read, readers).await
             }
             async fn host_statement(&self, domain: String, body: Vec<u8>) -> $crate::Result<$crate::api::Statement> {
                 $crate::page::host_statement(domain, body).await

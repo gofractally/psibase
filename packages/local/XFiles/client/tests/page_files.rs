@@ -352,6 +352,7 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
         sealed_key: Vec::new(),
         parts: vec![id(bytes)],
         time_ms: 0,
+        ..Default::default()
     };
     let sent = played::SENT.with(|n| *n.borrow());
     let put: Put = page
@@ -398,4 +399,215 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
         outside(),
         asked()
     );
+}
+
+/// Who the host lets read a block: none, the owner alone.
+fn level(id: &[u8]) -> Option<(u8, Vec<String>)> {
+    NODE.with(|n| n.borrow().shared.get(&wire::cid_text(id)).cloned())
+}
+fn permissions() -> usize {
+    NODE.with(|n| {
+        n.borrow()
+            .requests
+            .iter()
+            .filter(|r| r.contains("/permission"))
+            .count()
+    })
+}
+fn share(page: &mut Page, path: &str, read: u8, readers: &[&str]) -> Result<u32, String> {
+    page.call(
+        "share",
+        &(
+            DOMAIN.to_string(),
+            path.to_string(),
+            read,
+            readers.iter().map(|r| r.to_string()).collect::<Vec<_>>(),
+        ),
+    )
+}
+
+/// A SHARED FILE IS SHARED WHOLE (S1). The host knows no file, only blocks,
+/// each with its own level: sharing gives the level to EVERY block the file
+/// names (a folder: every file's), the list remembers it, and a file changed
+/// afterwards has its new blocks adopted WITH the level, in the root order
+/// itself: no permission order follows, so there is no moment at which a
+/// block is named and not readable by the file's readers.
+#[test]
+fn a_shared_file_is_shared_whole_and_stays_shared_when_it_changes() {
+    use wire::read::{LIST, PUBLIC, SIGNED_IN};
+    broker::reset();
+    broker::set_now(NOW);
+    played::APP.with(|app| *app.borrow_mut() = "ipfs");
+    NODE.with(|n| n.borrow_mut().quota = 64 << 20);
+    broker::login(plugin, "alice", "ipfs", CHAIN_HEX);
+    let mut page = Page { next: 100 };
+    let ids = |file: &HostFile| xfiles_client::named(std::slice::from_ref(file), &[]);
+    let find =
+        |list: &[HostFile], path: &str| list.iter().find(|f| f.path == path).unwrap().clone();
+    let bob = || vec!["bob".to_string()];
+
+    let movie = bytes_of(2 * files::CHUNK + 4321, 3);
+    page.put("films/one.mp4", &movie, true).unwrap();
+    page.put("docs/a.txt", &bytes_of(70_000, 4), false).unwrap();
+    page.put("docs/deep/b.txt", &bytes_of(50_000, 5), false)
+        .unwrap();
+    page.put("docs-other.txt", &bytes_of(40_000, 6), false)
+        .unwrap();
+    page.put("own.txt", &bytes_of(30_000, 7), false).unwrap();
+    let list = page.files();
+    assert!(list.iter().all(|f| f.read == 0 && f.readers.is_empty()));
+    assert!(NODE.with(|n| n.borrow().shared.is_empty()));
+
+    // ---- A SEALED FILE OF THREE PARTS, with bob: every part, in one permission order; the list says so.
+    assert_eq!(share(&mut page, "films/one.mp4", LIST, &["bob"]), Ok(1));
+    assert_eq!(permissions(), 1);
+    let list = page.files();
+    let film = find(&list, "films/one.mp4");
+    assert_eq!(
+        (film.read, film.readers.clone(), film.parts.len()),
+        (LIST, bob(), 3)
+    );
+    for part in &film.parts {
+        assert_eq!(level(part), Some((LIST, bob())));
+    }
+    assert_eq!(
+        NODE.with(|n| n.borrow().shared.len()),
+        3,
+        "and nothing else"
+    );
+
+    // ---- THE FILE CHANGES: its new parts are bob's to read FROM THE UPDATE THAT NAMES THEM. No permission
+    // order is sent; the parts it no longer names are gone, their levels with them.
+    let newer = bytes_of(files::CHUNK + 999, 12);
+    page.put("films/one.mp4", &newer, true).unwrap();
+    assert_eq!(permissions(), 1, "the root order carried the level");
+    let list = page.files();
+    let now = find(&list, "films/one.mp4");
+    assert_eq!(
+        (now.read, now.readers.clone(), now.parts.len()),
+        (LIST, bob(), 2)
+    );
+    assert!(now.parts.iter().all(|part| !film.parts.contains(part)));
+    for part in &now.parts {
+        assert_eq!(level(part), Some((LIST, bob())));
+    }
+    assert_eq!(NODE.with(|n| n.borrow().shared.len()), 2);
+    assert_eq!(kept(), (named(&list), named(&list)));
+
+    // ---- A FOLDER, two levels deep, with anybody signed in: every file under it, and no file beside it
+    // (`docs-other.txt` only begins the same).
+    assert_eq!(share(&mut page, "docs", SIGNED_IN, &[]), Ok(2));
+    let list = page.files();
+    for path in ["docs/a.txt", "docs/deep/b.txt"] {
+        let file = find(&list, path);
+        assert_eq!(file.read, SIGNED_IN);
+        for id in ids(&file) {
+            assert_eq!(level(&id), Some((SIGNED_IN, vec![])), "{path}");
+        }
+    }
+    for path in ["docs-other.txt", "own.txt"] {
+        let file = find(&list, path);
+        assert_eq!(file.read, 0);
+        for id in ids(&file) {
+            assert_eq!(level(&id), None, "{path}");
+        }
+    }
+
+    // ---- PUBLIC, I PAY: asked, with the name, the host, and that the person pays for every read. "No" changes
+    // nothing and sends nothing.
+    let (before, sent) = (asked(), outside());
+    played::ANSWER.with(|a| *a.borrow_mut() = 1);
+    let no = share(&mut page, "own.txt", PUBLIC, &[]);
+    assert!(no.is_err_and(|why| why.contains("did not approve")));
+    played::ANSWER.with(|a| *a.borrow_mut() = 0);
+    played::ASKED.with(|a| {
+        let a = a.borrow();
+        let question = a.last().unwrap();
+        assert!(
+            question.starts_with("Make own.txt public?")
+                && question.contains("own.txt (30000 bytes)")
+                && question.contains("YOU PAY hosta for every read by anybody"),
+            "{question}"
+        );
+    });
+    assert_eq!(asked(), before + 1);
+    let _ = sent;
+    assert_eq!(find(&page.files(), "own.txt").read, 0);
+    assert_eq!(share(&mut page, "own.txt", PUBLIC, &[]), Ok(1));
+    let own = find(&page.files(), "own.txt");
+    assert_eq!(own.read, PUBLIC);
+    for id in ids(&own) {
+        assert_eq!(level(&id), Some((PUBLIC, vec![])));
+    }
+
+    // ---- TAKEN BACK: every block is the owner's alone again, and the list says so. (No question: nobody else
+    // pays, and nothing is lost.)
+    let before = asked();
+    assert_eq!(share(&mut page, "films/one.mp4", 0, &[]), Ok(1));
+    assert_eq!(share(&mut page, "docs", 0, &[]), Ok(2));
+    assert_eq!(asked(), before);
+    let list = page.files();
+    assert!(list.iter().all(|f| (f.read != 0) == (f.path == "own.txt")));
+    assert_eq!(
+        NODE.with(|n| n.borrow().shared.len()),
+        ids(&own).len(),
+        "only the public file's blocks are anybody else's to read"
+    );
+    // A file put where an unshared one was stays the owner's alone.
+    page.put("films/one.mp4", &bytes_of(5_000, 13), true)
+        .unwrap();
+    let film = find(&page.files(), "films/one.mp4");
+    assert_eq!((film.read, level(&film.parts[0])), (0, None));
+
+    // ---- WHO A FILE IS SHARED WITH IS NEVER THE PAGE'S WORD IN AN ENTRY: a copy named with a level in it is the
+    // owner's alone.
+    let theirs = bytes_of(9_000, 31);
+    let id = wire::cid_bytes(0x55, &wire::sha256(&theirs));
+    NODE.with(|n| {
+        n.borrow_mut()
+            .readable
+            .insert(wire::cid_text(&id), theirs.clone())
+    });
+    let entry = HostFile {
+        path: "copied.bin".into(),
+        size: theirs.len() as u64,
+        cid: files::file_id(&theirs),
+        parts: vec![id.clone()],
+        read: PUBLIC,
+        ..Default::default()
+    };
+    let _: Put = page.call("copy", &(DOMAIN.to_string(), entry)).unwrap();
+    assert_eq!(
+        (find(&page.files(), "copied.bin").read, level(&id)),
+        (0, None)
+    );
+
+    // ---- What is no level, no file, no account.
+    let sends = permissions();
+    for (path, read, readers, why) in [
+        ("nothing.txt", SIGNED_IN, &[][..], "not in your files"),
+        ("doc", SIGNED_IN, &[], "not in your files"),
+        ("own.txt", 9, &[], "who may read"),
+        ("own.txt", LIST, &[], "1 to 64 accounts"),
+        ("own.txt", SIGNED_IN, &["bob"], "1 to 64 accounts"),
+        ("own.txt", LIST, &["Not A Name"], "not an account"),
+    ] {
+        let no = share(&mut page, path, read, readers);
+        assert!(no.as_ref().is_err_and(|said| said.contains(why)), "{no:?}");
+    }
+    assert_eq!(permissions(), sends);
+
+    // ---- Nobody but the app's own page.
+    let no: Result<u32, String> = page.call_from(
+        "chat/view",
+        "chat",
+        "share",
+        &(
+            DOMAIN.to_string(),
+            "own.txt".to_string(),
+            0u8,
+            Vec::<String>::new(),
+        ),
+    );
+    assert!(no.is_err_and(|why| why.contains("own page only")));
 }

@@ -177,7 +177,7 @@ fn main() {
                     previous,
                     blocks: c["blocks"].as_u64().unwrap_or(0),
                     set: h(&c["set"]),
-                    delta: wire::live::delta_digest(&adopt, &release).to_vec(),
+                    delta: wire::live::delta_digest(&adopt, &release, &[]).to_vec(),
                 };
                 let signature = keys::sign_for(
                     &sig_secret,
@@ -187,7 +187,7 @@ fn main() {
                 )
                 .unwrap()
                 .to_vec();
-                json!({ "body": wire::hex(&psio::to_pssz(&wire::RootOrder { root: record, adopt, release, signature })) })
+                json!({ "body": wire::hex(&psio::to_pssz(&wire::RootOrder { root: record, adopt, release, share: Vec::new(), signature })) })
             })(),
             "seen" => (|| {
                 let no = |why: &str| json!({ "state": "not-verified", "why": why, "root": "", "sequence": 0, "bytes": 0, "files": 0, "hostBytes": 0 });
@@ -259,6 +259,8 @@ fn main() {
                         sealed_key: h(&f["sealedKey"]),
                         parts: f["parts"].as_array().unwrap().iter().map(h).collect(),
                         time_ms: f["time"].as_u64().unwrap(),
+                        read: 0,
+                        readers: Vec::new(),
                     })
                     .collect();
                 files.sort_by(|a, b| a.path.cmp(&b.path));

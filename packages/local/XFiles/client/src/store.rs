@@ -386,6 +386,7 @@ impl<T: Transport> Store<T> {
         files: u32,
         adopt: &[Vec<u8>],
         release: &[Vec<u8>],
+        shares: &[wire::Share],
     ) -> Result<Moved> {
         if !self.read {
             self.root().await?;
@@ -398,8 +399,43 @@ impl<T: Transport> Store<T> {
                 adopt: adopt.to_vec(),
                 release: release.to_vec(),
             },
+            shares,
         )
         .await
+    }
+
+    /// WHO MAY READ BLOCKS THAT ARE LIVE ALREADY: the account's signed
+    /// permission orders, at most 2,048 blocks in each, signed at the
+    /// root this store last read. False: the root moved (or a later
+    /// order was taken first); the caller reads again and decides again.
+    /// (Blocks being adopted get their level in the root order itself:
+    /// `move_root`'s `shares`.)
+    pub async fn permit(&mut self, cids: &[Vec<u8>], read: u8, readers: &[String]) -> Result<bool> {
+        if !self.read {
+            self.root().await?;
+        }
+        for some in cids.chunks(wire::live::ORDER_IDS) {
+            let body = crate::sign_permit(
+                self.domain.clone(),
+                self.last.sequence,
+                some.to_vec(),
+                read,
+                readers.to_vec(),
+            )
+            .await?;
+            let answer = self
+                .call("POST", "/permission".into(), body, String::new())
+                .await?;
+            match answer.status {
+                200 => {}
+                409 => {
+                    self.read = false;
+                    return Ok(false);
+                }
+                _ => return Err(fault(&self.domain, "saying who may read", &answer)),
+            }
+        }
+        Ok(true)
     }
 
     /// THE REPAIR, after `Moved::Mismatch` and never otherwise: the same
@@ -421,6 +457,7 @@ impl<T: Transport> Store<T> {
         bytes: u64,
         files: u32,
         named: &[Vec<u8>],
+        shares: &[wire::Share],
     ) -> Result<Moved> {
         let (built_from, was_read) = (self.last.sequence, self.read);
         if !was_read || self.root().await?.sequence != built_from {
@@ -443,6 +480,7 @@ impl<T: Transport> Store<T> {
                 named: named.to_vec(),
                 live,
             },
+            shares,
         )
         .await
     }
@@ -453,6 +491,7 @@ impl<T: Transport> Store<T> {
         bytes: u64,
         files: u32,
         change: Change,
+        shares: &[wire::Share],
     ) -> Result<Moved> {
         let update = match host_root(
             self.domain.clone(),
@@ -461,6 +500,7 @@ impl<T: Transport> Store<T> {
             bytes,
             files,
             change,
+            shares,
         )
         .await
         {
@@ -941,11 +981,14 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             let files = united.logs.len() as u32;
             let mut moved = self
                 .store
-                .move_root(&top, 0, files, &adopt, &release)
+                .move_root(&top, 0, files, &adopt, &release, &[])
                 .await?;
             if matches!(moved, Moved::Mismatch) {
                 // This device's picture of what the host keeps live was wrong: once, against the host's own.
-                moved = self.store.move_root_to(&top, 0, files, &now_named).await?;
+                moved = self
+                    .store
+                    .move_root_to(&top, 0, files, &now_named, &[])
+                    .await?;
             }
             match moved {
                 Moved::Taken(now) => {

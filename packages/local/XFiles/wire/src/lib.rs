@@ -188,6 +188,14 @@ pub struct TreeFile {
     pub parts: Vec<Vec<u8>>,
     /// When it was put here (milliseconds).
     pub time_ms: u64,
+    /// WHO THE ACCOUNT SHARES IT WITH: 0, nobody (the owner alone);
+    /// otherwise a level of [`read`]. The host knows no file: this is the
+    /// account's own record of the level it gave EVERY block of the file
+    /// (`live::ids_of`), and the level its new blocks are adopted with
+    /// when the file changes (`RootOrder::share`).
+    pub read: u8,
+    /// For `read::LIST`: the accounts (1 to `read::MAX_READERS`).
+    pub readers: Vec<String>,
 }
 
 /// An account's tree at a host: every file it keeps there. Sealed to the
@@ -225,6 +233,12 @@ pub fn tree_fault(tree: &Tree) -> Option<&'static str> {
         }
         if file.parts.is_empty() != (file.size == 0) {
             return Some("a file's parts do not match its size");
+        }
+        if (file.read != 0 && !read::known(file.read))
+            || file.readers.len() > read::MAX_READERS
+            || (file.read == read::LIST) == file.readers.is_empty()
+        {
+            return Some("a file shared with a level that is not one");
         }
     }
     None
@@ -340,8 +354,9 @@ pub struct Root {
     pub blocks: u64,
     /// [`live::set_of`] those blocks (32 bytes).
     pub set: Vec<u8>,
-    /// [`live::delta_digest`] of the order's `adopt` and `release`: the
-    /// account's signature of the root is its signature of the two lists.
+    /// [`live::delta_digest`] of the order's `adopt`, `release` and
+    /// `share`: the account's signature of the root is its signature of
+    /// the lists and of who may read what it adopts.
     pub delta: Vec<u8>,
 }
 
@@ -354,8 +369,27 @@ pub struct RootOrder {
     /// Content ids (36 bytes each); with `release` at most `live::ORDER_IDS`.
     pub adopt: Vec<Vec<u8>>,
     pub release: Vec<Vec<u8>>,
+    /// WHO MAY READ BLOCKS THIS ORDER ADOPTS, from the moment they are
+    /// adopted (at most `live::ORDER_SHARES`; every id one of `adopt`,
+    /// each once). A file that is shared and then changed carries its
+    /// level to its new parts HERE, in the order that names them: there
+    /// is no moment at which a part is named and not yet readable by the
+    /// file's readers. Blocks adopted and not listed here are the
+    /// owner's alone. (A level for blocks ALREADY live is a permission
+    /// order: `POST /v1/permission`.)
+    pub share: Vec<Share>,
     /// The account's, over [`root_digest`] (`context::ROOT`).
     pub signature: Vec<u8>,
+}
+
+/// One level for some of the blocks a root order adopts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Share {
+    /// `read::PUBLIC`, `read::SIGNED_IN`, or `read::LIST` with readers.
+    pub read: u8,
+    /// For `read::LIST`: 1 to `read::MAX_READERS` accounts. Empty otherwise.
+    pub readers: Vec<String>,
+    pub cids: Vec<Vec<u8>>,
 }
 
 /// The host took the update: the statement, the account's signature, and
@@ -734,7 +768,8 @@ pub mod read {
 /// their own permission says: the owner alone, unless set).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Permit {
-    /// Content ids (36 bytes each), at most `LIST_PAGE`.
+    /// Content ids (36 bytes each), at most `live::ORDER_IDS`: a whole
+    /// file's blocks (its own id's and every part's) go in one order.
     pub cids: Vec<Vec<u8>>,
     /// `read::PUBLIC`, `read::SIGNED_IN` or `read::LIST`.
     pub read: u8,
@@ -1278,15 +1313,164 @@ pub mod live {
         Some(set)
     }
 
-    /// What a root update signs of its two lists.
-    pub fn delta_digest(adopt: &[Vec<u8>], release: &[Vec<u8>]) -> [u8; 32] {
+    /// What a root update signs of its lists and of who may read what it
+    /// adopts.
+    pub fn delta_digest(adopt: &[Vec<u8>], release: &[Vec<u8>], share: &[Share]) -> [u8; 32] {
         tagged(
             DELTA_TAG,
             &[
                 &psio::to_pssz(&adopt.to_vec()),
                 &psio::to_pssz(&release.to_vec()),
+                &psio::to_pssz(&share.to_vec()),
             ],
         )
+    }
+
+    /// The most different levels one root order gives.
+    pub const ORDER_SHARES: usize = 16;
+
+    /// EVERY BLOCK A FILE NAMES AT A HOST: its parts, and for a file kept
+    /// unsealed the block of its own content id (what the host's read
+    /// door is asked for). A sealed file's content id is of its plain
+    /// bytes, which no host has. Sharing a file is giving the level to
+    /// each of these.
+    pub fn ids_of(file: &TreeFile) -> Vec<Vec<u8>> {
+        let mut ids = file.parts.clone();
+        if file.sealed_key.is_empty() {
+            ids.extend(cid_from_text(&file.cid));
+        }
+        ids
+    }
+
+    /// WHO MAY READ EACH BLOCK THESE FILES NAME, as the files say
+    /// (`TreeFile::read`): for a block of several files (the same bytes
+    /// at two paths) THE MOST OPEN of their levels, and of two lists the
+    /// accounts of both. A block of no shared file is not in the answer:
+    /// the owner's alone. By digest: (content id, level, readers).
+    pub fn levels<'a>(
+        files: impl IntoIterator<Item = &'a TreeFile>,
+    ) -> std::collections::BTreeMap<[u8; 32], (Vec<u8>, u8, Vec<String>)> {
+        let mut all: std::collections::BTreeMap<[u8; 32], (Vec<u8>, u8, Vec<String>)> =
+            Default::default();
+        for file in files {
+            if file.read == 0 {
+                continue;
+            }
+            for cid in ids_of(file) {
+                let Some((_, digest)) = cid_parts(&cid) else {
+                    continue;
+                };
+                let at = all
+                    .entry(digest)
+                    .or_insert_with(|| (cid, file.read, Vec::new()));
+                if file.read < at.1 {
+                    at.1 = file.read;
+                    at.2.clear();
+                }
+                if at.1 == super::read::LIST {
+                    at.2.extend(file.readers.iter().cloned());
+                    at.2.sort();
+                    at.2.dedup();
+                }
+            }
+        }
+        all
+    }
+
+    /// The level of each of the blocks `ids` that has one, as these files
+    /// say, blocks of one level together (what a root order that adopts
+    /// them says in `share`, and what permission orders give blocks that
+    /// are live already). Err: a list of more accounts than a list has
+    /// (two shared files of the same bytes).
+    pub fn shares_for<'a>(
+        files: impl IntoIterator<Item = &'a TreeFile>,
+        ids: &[Vec<u8>],
+    ) -> Result<Vec<Share>, &'static str> {
+        let adopt = ids;
+        let levels = levels(files);
+        let mut shares: Vec<Share> = Vec::new();
+        for cid in adopt {
+            let Some((_, read, readers)) = cid_parts(cid).and_then(|(_, d)| levels.get(&d)) else {
+                continue;
+            };
+            if readers.len() > super::read::MAX_READERS {
+                return Err("a block of two shared files would be read by more than 64 accounts");
+            }
+            match shares
+                .iter_mut()
+                .find(|s| s.read == *read && s.readers == *readers)
+            {
+                Some(share) => share.cids.push(cid.clone()),
+                None => shares.push(Share {
+                    read: *read,
+                    readers: readers.clone(),
+                    cids: vec![cid.clone()],
+                }),
+            }
+        }
+        Ok(shares)
+    }
+
+    /// Of `shares`, what is said of blocks in `adopt`: an order gives a
+    /// level only to what it adopts.
+    pub fn only(shares: &[Share], adopt: &[Vec<u8>]) -> Vec<Share> {
+        let adopted: std::collections::BTreeSet<[u8; 32]> = adopt
+            .iter()
+            .filter_map(|cid| cid_parts(cid).map(|(_, digest)| digest))
+            .collect();
+        let mut said = std::collections::BTreeSet::new();
+        shares
+            .iter()
+            .map(|share| Share {
+                read: share.read,
+                readers: share.readers.clone(),
+                cids: share
+                    .cids
+                    .iter()
+                    .filter(|cid| {
+                        cid_parts(cid).is_some_and(|(_, d)| adopted.contains(&d) && said.insert(d))
+                    })
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|share| !share.cids.is_empty())
+            .collect()
+    }
+
+    /// WHO MAY READ EACH BLOCK AN ORDER ADOPTS: for every id of `adopt`,
+    /// in its order, the share that names it (its index in
+    /// `order.share`), or none. Err: the shares are not ones (a level
+    /// that is none, a list with nobody or with too many, readers where
+    /// the level has none, an id the order does not adopt, an id twice).
+    pub fn shares(order: &RootOrder) -> Result<Vec<Option<usize>>, ()> {
+        if order.share.len() > ORDER_SHARES {
+            return Err(());
+        }
+        let place: std::collections::BTreeMap<[u8; 32], usize> = order
+            .adopt
+            .iter()
+            .enumerate()
+            .filter_map(|(at, cid)| cid_parts(cid).map(|(_, digest)| (digest, at)))
+            .collect();
+        let mut levels = vec![None; order.adopt.len()];
+        for (index, share) in order.share.iter().enumerate() {
+            let listed = share.read == super::read::LIST;
+            if !super::read::known(share.read)
+                || share.readers.len() > super::read::MAX_READERS
+                || listed == share.readers.is_empty()
+                || share.cids.is_empty()
+            {
+                return Err(());
+            }
+            for cid in &share.cids {
+                let at = cid_parts(cid).and_then(|(_, digest)| place.get(&digest));
+                match at {
+                    Some(at) if levels[*at].is_none() => levels[*at] = Some(index),
+                    _ => return Err(()),
+                }
+            }
+        }
+        Ok(levels)
     }
 
     /// THE TWO LISTS OF A ROOT UPDATE, from what the root before names
@@ -1361,7 +1545,7 @@ pub mod live {
         let adopt = digests(&order.adopt)?;
         let release = digests(&order.release)?;
         if order.root.set.len() != 32
-            || order.root.delta != delta_digest(&order.adopt, &order.release)
+            || order.root.delta != delta_digest(&order.adopt, &order.release, &order.share)
         {
             return Err((400, ""));
         }

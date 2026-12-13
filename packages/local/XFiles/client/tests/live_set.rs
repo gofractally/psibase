@@ -327,6 +327,7 @@ async fn walk() -> Result<String> {
             1,
             &[late.clone(), top.clone()],
             &[wire::cid_from_text(&live_before[0]).unwrap()],
+            &[],
         )
         .await?;
     check(
@@ -344,7 +345,7 @@ async fn walk() -> Result<String> {
         .map(|n| wire::cid_bytes(0x55, &wire::sha256(&n.to_le_bytes())))
         .collect();
     let (before, signed) = (mark(), SIGNED.with(|s| *s.borrow()));
-    let over = store.move_root(&top, 0, 1, &many, &[]).await;
+    let over = store.move_root(&top, 0, 1, &many, &[], &[]).await;
     check(
         over.as_ref().err().map(word) == Some(kind::TOO_MANY)
             && asked_since(before).is_empty()
@@ -366,7 +367,7 @@ async fn walk() -> Result<String> {
     let x_top = x.put(b"x's list, made from the root x read").await?;
     let ghost = wire::cid_bytes(0x55, &wire::sha256(b"a block x believes is kept live"));
     let refused = x
-        .move_root(&x_top, 0, 1, std::slice::from_ref(&x_top), &[ghost])
+        .move_root(&x_top, 0, 1, std::slice::from_ref(&x_top), &[ghost], &[])
         .await?;
     check(
         matches!(refused, Moved::Mismatch),
@@ -376,7 +377,7 @@ async fn walk() -> Result<String> {
     let y_block = y.put(b"what y wrote meanwhile").await?;
     let y_top = y.put(b"y's list, naming it").await?;
     let taken = y
-        .move_root(&y_top, 0, 1, &[y_block.clone(), y_top.clone()], &[])
+        .move_root(&y_top, 0, 1, &[y_block.clone(), y_top.clone()], &[], &[])
         .await?;
     let Moved::Taken(y_root) = taken else {
         return Err(Error::new("NOT SO: y's update is taken"));
@@ -384,7 +385,7 @@ async fn walk() -> Result<String> {
     played::device(0);
     let (before, signed) = (mark(), SIGNED.with(|s| *s.borrow()));
     let repaired = x
-        .move_root_to(&x_top, 0, 1, std::slice::from_ref(&x_top))
+        .move_root_to(&x_top, 0, 1, std::slice::from_ref(&x_top), &[])
         .await?;
     check(
         matches!(repaired, Moved::Stale),

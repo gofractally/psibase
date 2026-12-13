@@ -26,9 +26,10 @@
 //!    (a pssz record), sealed to the account and opened by its vault. The
 //!    host stores it as one block it cannot read.
 //!
-//! 6. `permit_body`: the record that says who may read files, as bytes
-//!    to post (no key is used). `host_statement`: a host's signed statement
-//!    of a month, checked against the host's key on chain.
+//! 6. `host_statement`: a host's signed statement of a month, checked
+//!    against the host's key on chain. (Who may read a file is the Files
+//!    page's `share` call: the plugin gives the level to every block the
+//!    file names and posts the orders itself.)
 //!
 //! WHO MAY CALL is the exporting plugin's choice of gate (`xfiles-client`:
 //! `own_page`, the app's own page and nobody else, is the one Files uses).
@@ -165,6 +166,12 @@ pub struct HostFile {
     /// The content ids (binary) of its blocks at the host, in order.
     pub parts: Vec<Vec<u8>>,
     pub time_ms: u64,
+    /// Who the account shares it with: 0, nobody; 1, anyone; 2, anyone
+    /// signed in at the host; 3, the accounts of `readers`. WHAT THE
+    /// LIST SAYS: a page reads it here and changes it only by the
+    /// `share` call (what a page writes here is not taken).
+    pub read: u8,
+    pub readers: Vec<String>,
 }
 
 /// A month's use at a host, as the host signed it (`xfiles_wire::Statement`).
@@ -262,6 +269,10 @@ macro_rules! hosts_interface {
             /// A COPY BY PIN: names under `file.path` an unsealed file whose blocks the host holds already
             /// and this account may read there. No byte is sent. `not-stored` where it may not.
             fn copy(domain: String, file: $crate::HostFile) -> $crate::Put;
+            /// WHO MAY READ the file `path`, or every file in the folder `path`: 0 the owner alone, 1 anyone
+            /// (the person is asked: they pay for the reads), 2 anyone signed in at the host, 3 `readers`.
+            /// Every block the files name is given the level. The number of files.
+            fn share(domain: String, path: String, read: u8, readers: Vec<String>) -> u32;
         );
     };
     (@make $name:literal; $($more:tt)*) => {
@@ -275,7 +286,6 @@ macro_rules! hosts_interface {
         fn open_keys(sealed: Vec<Vec<u8>>) -> Vec<Vec<u8>>;
         fn tree_open(block: Vec<u8>) -> Option<Vec<$crate::HostFile>>;
         fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::HostFile>) -> Option<$crate::TreeRoot>;
-        fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Vec<u8>;
         fn host_statement(domain: String, body: Vec<u8>) -> $crate::Statement;
         $($more)*
     }
