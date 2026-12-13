@@ -157,8 +157,204 @@ fn root_updates_follow_each_other_and_both_sign() {
 
 #[test]
 fn records_cross_as_they_were_packed() {
-    let who = WhoAmI { version: VERSION, account: "hosta".into(), domains: vec!["a.example".into()], key: vec![2; 33], block: 7, block_ms: NOW };
+    let who = WhoAmI { version: VERSION, account: "hosta".into(), domains: vec!["a.example".into()], key: vec![2; 33], block: 7, block_ms: NOW, features: vec![feature::BLOCKS.into()] };
     assert_eq!(psio::from_pssz::<WhoAmI>(&psio::to_pssz(&who)).unwrap(), who);
     let stats = Stats { account: "alice".into(), bytes: 5, byte_ms: 1 << 70, ..Default::default() };
     assert_eq!(psio::from_pssz::<Stats>(&psio::to_pssz(&stats)).unwrap(), stats);
+}
+
+/// THE RULE THAT LETS A HOST AND A CLIENT OF DIFFERENT AGES TALK: a record
+/// grows only by optional fields at its end. One written by newer code is
+/// read by older code (what it does not know is skipped); one written by
+/// older code is read by newer code (what is missing is none).
+#[test]
+fn a_record_that_grew_is_read_by_both_ages() {
+    use psio::{PsszPack, PsszUnpack};
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+    struct Before {
+        account: String,
+        bytes: u64,
+        parts: Vec<Vec<u8>>,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+    struct After {
+        account: String,
+        bytes: u64,
+        parts: Vec<Vec<u8>>,
+        relay: Option<u64>,
+        note: Option<String>,
+    }
+    let old = Before { account: "alice".into(), bytes: 7, parts: vec![vec![1, 2], vec![3]] };
+    let new = After { account: "alice".into(), bytes: 7, parts: vec![vec![1, 2], vec![3]], relay: Some(9), note: Some("x".into()) };
+    // Newer writes, older reads.
+    assert_eq!(psio::from_pssz::<Before>(&psio::to_pssz(&new)).unwrap(), old);
+    // Older writes, newer reads.
+    assert_eq!(psio::from_pssz::<After>(&psio::to_pssz(&old)).unwrap(), After { relay: None, note: None, ..new.clone() });
+    // A record that did not use what was added is, byte for byte, the old one.
+    assert_eq!(psio::to_pssz(&After { relay: None, note: None, ..new }), psio::to_pssz(&old));
+    // What is SIGNED is checked over the bytes that crossed, never over a
+    // record read and written again: an older reader would drop the end.
+    let grown = psio::to_pssz(&After { account: "alice".into(), bytes: 7, parts: vec![], relay: Some(1), note: None });
+    assert_ne!(psio::to_pssz(&psio::from_pssz::<Before>(&grown).unwrap()), grown);
+}
+
+#[test]
+fn months_begin_and_end_where_the_calendar_says() {
+    const DAY: u64 = 86_400_000;
+    assert_eq!(period_of(0), 197001);
+    assert_eq!(period_end(197001), 31 * DAY);
+    // 2026-12-12 and the turn of the year.
+    let dec = 1_797_033_600_000u64; // 2026-12-12T00:00:00Z
+    assert_eq!(period_of(dec), 202612);
+    assert_eq!(period_of(period_end(202612) - 1), 202612);
+    assert_eq!(period_of(period_end(202612)), 202701);
+    // February in a leap year and in a common one.
+    assert_eq!(period_end(202402) - period_end(202401), 29 * DAY);
+    assert_eq!(period_end(202602) - period_end(202601), 28 * DAY);
+    assert_eq!(period_end(210002) - period_end(210001), 28 * DAY, "2100 is not a leap year");
+    for period in [202601, 202602, 202611, 202612, 202701] {
+        assert_eq!(period_of(period_end(period) - 1), period);
+        assert_ne!(period_of(period_end(period)), period);
+    }
+}
+
+#[test]
+fn what_is_stored_is_counted_in_each_month_for_the_time_it_was_there() {
+    const DAY: u64 = 86_400_000;
+    let nov20 = period_end(202610) + 19 * DAY;
+    let mut meter = Meter { bytes: 1000, period: 202611, byte_ms: 5, at_ms: nov20 };
+    let mut ended = Vec::new();
+    // Nothing asked until the 3rd of February: November, December and January each end on the way.
+    let feb3 = period_end(202701) + 2 * DAY;
+    advance(&mut meter, feb3, |m| ended.push(m.clone()));
+    assert_eq!(
+        ended,
+        vec![
+            Meter { bytes: 1000, period: 202611, byte_ms: 5 + 1000 * (11 * DAY) as u128, at_ms: period_end(202611) },
+            Meter { bytes: 1000, period: 202612, byte_ms: 1000 * (31 * DAY) as u128, at_ms: period_end(202612) },
+            Meter { bytes: 1000, period: 202701, byte_ms: 1000 * (31 * DAY) as u128, at_ms: period_end(202701) },
+        ]
+    );
+    assert_eq!(meter, Meter { bytes: 1000, period: 202702, byte_ms: 1000 * (2 * DAY) as u128, at_ms: feb3 });
+    // Every millisecond is in exactly one month.
+    let total: u128 = ended.iter().map(|m| m.byte_ms).sum::<u128>() + meter.byte_ms;
+    assert_eq!(total, 5 + 1000 * (feb3 - nov20) as u128);
+    // Within a month nothing ends; a clock that went back changes nothing.
+    let before = meter.clone();
+    advance(&mut meter, feb3 - DAY, |_| panic!("no month ended"));
+    assert_eq!(meter, before);
+    advance(&mut meter, feb3 + DAY, |_| panic!("no month ended"));
+    assert_eq!(meter.byte_ms, before.byte_ms + 1000 * DAY as u128);
+}
+
+#[test]
+fn a_statement_is_the_hosts_signed_word_and_its_charge_follows_from_its_numbers() {
+    let host_secret = [3u8; 32];
+    let host_key = host_public(&host_secret).unwrap();
+    let mut s = Statement {
+        host: "hosta".into(),
+        domain: "a.example".into(),
+        account: "alice".into(),
+        app: "ipfs".into(),
+        period: 202612,
+        // 5 GB kept for thirty days, at 8,000 for a GB-month.
+        byte_ms: 5 * GB * PRICE_MONTH_MS,
+        storage_price: 8_000,
+        // 1.5 GB in, 2 GB read, 0.25 GB read by the public, 0.25 GB by the relay, at 1,000 a GB.
+        bytes_in: 1_500_000_000,
+        bytes_out: 2_000_000_000,
+        public_out: 250_000_000,
+        relay_bytes: 250_000_000,
+        net_price: 1_000,
+        cpu_price: 77,
+        requests: 1_000_000,
+        ..Default::default()
+    };
+    assert_eq!(charge_of(&s), 5 * 8_000 + 4 * 1_000);
+    s.charge = charge_of(&s);
+    let sign = |s: &Statement| SignedStatement { statement: s.clone(), host_signature: host_sign(&host_secret, &statement_digest(s)).unwrap() };
+    let signed = sign(&s);
+    let check = |signed: &SignedStatement| check_statement(signed, "hosta", "a.example", "alice", "ipfs", &host_key);
+    assert_eq!(check(&signed), Ok(()));
+    // About somebody else, by another key, or changed after signing.
+    assert!(check_statement(&signed, "hosta", "a.example", "bob", "ipfs", &host_key).unwrap_err().contains("somebody else"));
+    assert!(check_statement(&signed, "hostb", "a.example", "alice", "ipfs", &host_key).unwrap_err().contains("somebody else"));
+    assert!(check_statement(&signed, "hosta", "a.example", "alice", "ipfs", &host_public(&[4u8; 32]).unwrap()).unwrap_err().contains("not signed"));
+    let mut changed = signed.clone();
+    changed.statement.bytes_out += 1_000_000_000;
+    assert!(check(&changed).is_err());
+    // A HOST THAT SIGNS A CHARGE ITS OWN NUMBERS DO NOT GIVE is caught by the client, signature and all.
+    let mut over = s.clone();
+    over.charge += 1;
+    assert!(check(&sign(&over)).unwrap_err().contains("not what the statement's own numbers give"));
+    // Small use rounds down to nothing, never up.
+    assert_eq!(charge_of(&Statement { byte_ms: GB * PRICE_MONTH_MS - 1, storage_price: 1, bytes_out: 999_999_999, net_price: 1, ..Default::default() }), 0);
+    // Numbers at the top of their range do not wrap.
+    assert_eq!(charge_of(&Statement { byte_ms: u128::MAX, storage_price: u64::MAX, bytes_out: u64::MAX, net_price: u64::MAX, ..Default::default() }), u64::MAX);
+}
+
+#[test]
+fn a_relay_credential_is_the_standard_shared_secret_one() {
+    // RFC 2202, HMAC-SHA1 test case 2, as base64: the hash is the scheme's own.
+    assert_eq!(ice_credential(b"Jefe", "what do ya want for nothing?"), "7/zfauXrL6LSdBbV8YTfnCWafHk=");
+    let name = ice_username(1_797_033_600_999, "alice", "chat");
+    assert_eq!(name, "1797033600:alice.chat");
+    assert_eq!(ice_user(&name), Some(("alice".to_string(), "chat".to_string())));
+    for not in ["alice.chat", "x:alice.chat", "1797033600:alice", "1797033600:Alice.chat", "1797033600:alice.chat.more", ""] {
+        assert_eq!(ice_user(not), None, "{not}");
+    }
+    assert_ne!(ice_credential(b"one secret of the relay", &name), ice_credential(b"another secret of it", &name));
+    assert_ne!(ice_credential(b"one secret of the relay", &name), ice_credential(b"one secret of the relay", &ice_username(1_797_033_601_000, "alice", "chat")));
+}
+
+#[test]
+fn a_range_is_the_bytes_asked_for_or_none() {
+    assert_eq!(range_of(None, 100), Ok(None));
+    assert_eq!(range_of(Some("bytes=0-"), 100), Ok(Some((0, 100))));
+    assert_eq!(range_of(Some("bytes=10-19"), 100), Ok(Some((10, 10))));
+    assert_eq!(range_of(Some("bytes=90-1000"), 100), Ok(Some((90, 10))));
+    assert_eq!(range_of(Some("bytes=-30"), 100), Ok(Some((70, 30))));
+    assert_eq!(range_of(Some("bytes=-300"), 100), Ok(Some((0, 100))));
+    // Bytes that are not there.
+    assert_eq!(range_of(Some("bytes=100-"), 100), Err(()));
+    assert_eq!(range_of(Some("bytes=-0"), 100), Err(()));
+    assert_eq!(range_of(Some("bytes=0-"), 0), Err(()));
+    // What this host does not act on is answered whole, as the standard lets it.
+    for whole in ["bytes=0-1,5-6", "items=0-1", "bytes=5-2", "bytes=a-b", "bytes=", "bytes=-", "bytes=99999999999999999999-"] {
+        assert_eq!(range_of(Some(whole), 100), Ok(None), "{whole}");
+    }
+}
+
+#[test]
+fn a_files_blocks_are_read_from_its_top_block() {
+    // A dag-pb node as the profile writes one: for each block a link
+    // (field 2) of the id (1), an empty name (2) and a size (3); then the
+    // file's own data (field 1).
+    let leaf = |n: u8| cid_bytes(CODEC_RAW, &[n; 32]);
+    let link = |cid: &[u8], size: u8| {
+        let mut body = vec![0x0a, cid.len() as u8];
+        body.extend_from_slice(cid);
+        body.extend_from_slice(&[0x12, 0x00, 0x18, size]);
+        let mut out = vec![0x12, body.len() as u8];
+        out.extend(body);
+        out
+    };
+    let mut node = Vec::new();
+    for n in 1..=3 {
+        node.extend(link(&leaf(n), 100));
+    }
+    node.extend_from_slice(&[0x0a, 0x04, 0x08, 0x02, 0x18, 0x07]);
+    assert_eq!(file_links(&node), Some(vec![leaf(1), leaf(2), leaf(3)]));
+    // Not such a node: cut short, a link that is no content id, no links, other bytes.
+    assert_eq!(file_links(&node[..node.len() - 3]), None);
+    assert_eq!(file_links(&link(&[1, 2, 3], 1)), None);
+    assert_eq!(file_links(&[0x0a, 0x02, 0x08, 0x02]), None);
+    assert_eq!(file_links(&[0xff; 40]), None);
+    assert_eq!(file_links(&[]), None);
+    // The types a public file is served as: never a page or a script.
+    assert_eq!(public_type(Some("video/mp4")), "video/mp4");
+    for never in ["text/html", "image/svg+xml", "application/javascript", "text/css", "application/xhtml+xml", "VIDEO/MP4", ""] {
+        assert_eq!(public_type(Some(never)), "application/octet-stream", "{never}");
+    }
+    assert_eq!(public_type(None), "application/octet-stream");
 }

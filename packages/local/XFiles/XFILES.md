@@ -8,7 +8,8 @@
   and on-chain Files). A block is read only by the account that stored it;
 - **a root**: the account's latest signed statement of what its tree is,
   with the host's counter-signature;
-- **usage**: bytes and blocks kept, and this month's traffic.
+- **usage**: bytes and blocks kept, and each month's traffic, as a statement
+  the host signs.
 
 Everything a person stores is **sealed on the device by default** (below), so
 a host holds bytes it cannot read. Nothing here is chain state.
@@ -49,10 +50,48 @@ the key the node holds, verifies. An account's own site under the network's
 root (`<account>.<root>`) is not a host: it is not in `hosts`' domains, and
 nothing is sent to it.
 
+## The version, and how this surface grows without replacing an install
+
+**Every door a host and a client use is under `/v1/`** (`xfiles_wire::PATH`).
+The two doors of the node's owner (`/config`, `/relay-usage`) have no
+version: they are between an operator and their own node.
+
+Why the path and not a header: a later version is then served **beside**
+this one by the same install (`/v2/...`), with `/v1` still answered as
+written here, so no client and no operator is forced to move on one day; a
+proxy in front of the node can route or limit by it; and a header of our
+own on every read would cost a browser one extra request (a CORS
+preflight) before each.
+
+Three rules keep v1 itself open:
+
+1. **`/v1/whoami` lists `features`** (`xfiles_wire::feature`): `blocks`,
+   `roots`, `public`, `range`, `allowance`, `statement`, and `ice` where the
+   owner configured a relay. A client uses a door only if its word is
+   listed. New doors come with new words; a word is never reused. Reserved
+   and not served: `receipts`, `mirror`, `host-keys`, `charge`.
+2. **A record grows only by optional fields at its end** (pssz: an older
+   reader skips what it does not know; a newer reader finds what is missing
+   absent). Tested in `wire/src/tests.rs`,
+   `a_record_that_grew_is_read_by_both_ages`. The same rule holds for the
+   node's own rows, so an upgraded package reads what the one before wrote
+   (the rows this version added are written that way already).
+3. **What is signed is checked over the bytes that crossed**, never over a
+   record read and written again; and every signature begins with a tag or
+   context that names its record and version, so a new record can never be
+   passed off as an old one.
+
+What is frozen with this surface, because `x-files` reads it directly:
+the rows of `hosts` (`HostTable`, `DomainTable`) and `key-roots`
+(`RootsTable`) listed under "What this service reads". Those services may
+add fields at the end of a row; they may not change or reorder what is
+there, or every host's node stops verifying.
+
 ## Doors
 
 `GET` and `POST` only; bodies and answers at most 1 MiB; no redirect; no
-cookie is read or set. `OPTIONS` is answered for any path.
+cookie is read or set. `OPTIONS` is answered for any path. Paths below are
+written without the `/v1` they all begin with.
 
 Every record below is answered as pssz (`application/octet-stream`). To
 `Accept: application/json` the same record is answered as psio writes it in
@@ -65,7 +104,7 @@ list of blocks, the numbers). Whatever is **signed** (`ChallengeAnswer`,
 | | body → answer |
 |---|---|
 | `GET /ping` | → 200, empty, `Cache-Control: no-store`. For measuring the round trip. Nothing is recorded. |
-| `GET /whoami` | → `WhoAmI { version, account, domains, key, block, block_ms }`. `account` is "" until the node's owner sets it. Unsigned: believed only with the two checks above. |
+| `GET /whoami` | → `WhoAmI { version, account, domains, key, block, block_ms, features }`. `account` is "" until the node's owner sets it. Unsigned: believed only with the two checks above. |
 | `POST /challenge` | `Challenge { nonce: 32 bytes, domain }` → `ChallengeAnswer { signed: { account, domain, time_ms, nonce, host_nonce: 16 bytes }, signature }`. Signature: the host key over `sha256("psibase/x-files/challenge/v1" ‖ len ‖ pssz(signed))`. Refused unless `domain` is the domain the request came to **and** the account claims it on chain. `host_nonce` is good for one session statement for 2 minutes. |
 | `POST /session` | `SessionRequest { session: { host, domain, account, app, expires_ms, host_nonce }, signature }` → `SessionAnswer { token: 32 bytes, expires_ms, block, roots_version }`. |
 
@@ -88,6 +127,9 @@ same step** (a statement seen twice is refused the second time).
 | `catching-up` | the node's head block is more than `MAX_LAG_MS` (60 s) older than the node's own clock: it cannot vouch for what the chain says now | "This host is catching up with the network. Try again shortly." |
 | `not-set-up` | the node's owner has not said which host account it is | "This host is not set up yet." |
 | `no-chain` | the node has no chain | the same |
+| `over-allowance` (429) | the account has moved as much this month as this host moves for one account | "You have used this month's transfer at this host." |
+| `too-often` (429) | relay credentials asked for more than 30 times in an hour | (nothing: the last ones are still good) |
+| `no-relay` (404) | `GET /ice` at a host that runs no relay | (nothing: a host without a relay is a host) |
 
 `/challenge`, `/session` and `POST /root` answer so. `/ping` always answers;
 `/whoami` then names its account with no domains and `block` 0 (it proves nothing by itself: the challenge does); the doors
@@ -104,12 +146,137 @@ Everything below is about the session's own (account, app) and nothing else.
 | | |
 |---|---|
 | `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
-| `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. (The node sends the file itself.) |
+| `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when the month's transfer is used. (The node sends the file itself.) |
 | `POST /delete/<cid>` | → 200, or 404. The file goes when no account keeps it. |
-| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size }], more }`, 1,000 at a time. |
+| `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, public }], more }`, 1,000 at a time. |
+| `POST /publish` | `Publish { cids, public }` → `Published { blocks }`: marks blocks of the account's as readable by anyone, or as its own again. |
+| `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
+| `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
+| `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
 | `GET /root` | → the stored `RootAck`, or 404. |
 | `POST /root` | `RootUpdate { root, signature }` → `RootAck`; 409 if it is not the next. |
-| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota }`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. |
+| `GET /stats` | → `Stats { account, app, bytes, blocks, files, root, storage_price, net_price, cpu_price, credit_limit, period, bytes_in, bytes_out, requests, byte_ms, block, quota, transfer, public_out, relay_bytes }`. Prices are the host's row on chain; `storage_price` is per GB for thirty days. Not signed: for showing. The signed word is the statement. |
+
+### Large files: in pieces, resumed, and read in part
+
+A file is its blocks (1 MiB each). **Uploading in pieces with resume is the
+protocol itself**: each block is one request; a block sent again is answered
+"stored already"; `GET /blocks` says what is there, so a client that was cut
+off sends only what is missing. Nothing about an upload is kept by the host
+between requests. **Reading in part**: every read takes `Range`; a sealed
+file is read part by part by its client (a part is one block: the client
+asks for the blocks its range falls in and opens those).
+
+### Public files: read by anyone, no sign-in
+
+A block the account marked public (`POST /publish`) is read at
+
+`GET /pub/<account>/<app>/<content id>[?type=<content type>]`
+
+- a **raw** id: that block (whole, or the `Range` asked for);
+- a **file's** id (the dag-pb top block of `unixfs-v1-2025`, up to 1,024
+  blocks, 1 GiB): the bytes of the file. Every block it names must be public
+  too, or 404. `Range: bytes=a-b` is answered with 206 and the bytes from
+  `a` **as far as the block they begin in goes**; the reader asks again from
+  where that ended, as a media player does by itself. A file of several
+  blocks asked for with no `Range` is answered 400 with `X-Files-Size` (see
+  "What the node itself limits").
+- `type` may be one of a short list of media types (video, audio, images,
+  `text/plain`, `text/vtt`, pdf); anything else, and the default, is
+  `application/octet-stream`. Never `text/html`, never a script or a
+  stylesheet. Every answer carries `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: sandbox; default-src 'none'` and
+  `Cross-Origin-Resource-Policy: cross-origin`: whatever the bytes are, a
+  browser shows them and never runs them, on any page.
+
+Public means **stored unsealed and readable by anyone who has the id**.
+There is no list of an account's public files at the host: an app publishes
+ids where it wants them found.
+
+### What is counted, for whom, and the month's allowance
+
+For each (account, app) and calendar month (UTC): `bytes_in` (what it
+stored), `bytes_out` (what it read, with its own session), `public_out`,
+`relay_bytes`, `requests`, and storage as byte-milliseconds.
+
+**Who is counted for a public read**: a reader who sends a session of their
+own (`Authorization`) is — in the reader's `bytes_out`, against the reader's
+allowance. A reader with no session is nobody the host knows, so the read is
+counted to the account whose file it is (`public_out`), against that
+account's allowance. An app that wants its viewers to carry the traffic (a
+video page) has them open a session at the host and read with it; the same
+door serves both.
+
+**The allowance**: beside `quota` (bytes kept) the node's owner sets
+`transfer` (bytes moved in a month for one account in one app:
+`bytes_out + public_out + relay_bytes`; 10 GiB if never set; 0 for no
+limit). When it is used, reads and relay credentials are refused with 429
+and `X-Files-State: over-allowance`, until the month ends or the owner
+raises it. Storing, deleting, root updates and statements are never refused
+for it, and **nothing is ever deleted for it**. These two numbers are the
+free allowance of v1; an allowance per account (for one who paid) is what
+the reserved `charge` feature adds.
+
+### The statement: the host's signed word on a month
+
+`SignedStatement { statement, host_signature }`, the host key over
+`sha256("psibase/x-files/statement/v1" ‖ len ‖ pssz(statement))` (as its
+other signatures).
+`Statement { host, domain, account, app, period, closed, time_ms, bytes,
+blocks, byte_ms, bytes_in, bytes_out, public_out, relay_bytes, requests,
+storage_price, net_price, cpu_price, block, charge, root_sequence,
+root_hash }`.
+
+- The present month is made when asked (`closed: false`). A month that is
+  over is written down once, when the account's row is next touched after
+  it ended, with the prices of the host's row on chain at that moment, and
+  never changes (`closed: true`). Storage is counted in each month for
+  exactly the time it was there, also through months in which the account
+  asked nothing (`wire/src/tests.rs`,
+  `what_is_stored_is_counted_in_each_month_…`).
+- `charge` is `xfiles_wire::charge_of`: `byte_ms × storage_price / (1 GB ×
+  30 days)` plus `(bytes_in + bytes_out + public_out + relay_bytes) ×
+  net_price / 1 GB`, each rounded down. `cpu_price` is in the statement and
+  not charged: v1 does not measure that time.
+- **What the account can check**: the signature against the key on chain;
+  that the charge is what the statement's own numbers give (a client refuses
+  a statement whose charge is not, signature or no); the prices against the
+  chain at `block`; `root_sequence` and `root_hash` against its own last
+  countersigned root; `bytes`, `byte_ms`, `bytes_in`, `bytes_out` against
+  what its own client stored and read. **What it cannot check**:
+  `public_out` and `relay_bytes` are the host's own count.
+- Nothing is charged by this version: there is no balance here. See
+  `Hosts/DESIGN.md`, part A.
+
+### The relay (STUN/TURN), where a host runs one
+
+A host may run a relay beside the node for calls between people (psinode
+itself has no UDP: the relay is its own process, the operator's). A host
+that runs none is a host like any other.
+
+`GET /ice` (with a session) answers the standard shape a browser's
+`RTCPeerConnection` takes: `urls`, `username`, `credential`, and when the
+credential ends. **It is one source of such servers for a client, never the
+only one**: a client adds these to whatever the person configured
+themselves (their own or a public STUN/TURN server), and a call works
+without this door.
+
+- The credential is the TURN servers' standard shared-secret one:
+  `username = <unix time it ends>:<account>.<app>`, `credential =
+  base64(HMAC-SHA1(secret, username))`, good for one hour
+  (`refresh_ms`: ask again ten minutes before the end; a call that is
+  already connected is not cut when its credential ends, only new
+  allocations need a fresh one). The relay checks it with the same secret
+  and needs no list of accounts and nothing from the chain.
+- At most 30 credentials an hour for one account in one app (429
+  `too-often`); none when the month's transfer is used (429
+  `over-allowance`).
+- What the relay carried is counted into the account's `relay_bytes` by
+  `POST /relay-usage` (the node's owner's door): one entry for each relay
+  session that ended, `{id, username, bytes}`, each counted once (a report
+  sent again adds nothing; ids are remembered 40 days). The relay's log of
+  ended sessions is where an operator's script reads them.
+
 
 **The root update**: `Root { account, app, host, domain, root (a content id,
 or empty), sequence, bytes, files, time_ms, previous }`, signed by the account
@@ -146,9 +313,16 @@ secret), and naming another account gains nothing without that account's
 
 ### The node's owner
 
-`POST /config {"account": "<host account>", "quota": <bytes per account and
-app, optional; 1 GiB if never set>}` → `{account, key, quota}`; `GET /config`
-the same. The first `POST` makes the node's key (random, made on the node,
+`POST /config {"account": "<host account>", "quota": <bytes kept per account
+and app; 1 GiB if never set>, "transfer": <bytes moved per account and app in
+a month; 10 GiB if never set, 0: no limit>, "relay": {"urls": ["stun:…",
+"turn:…", "turns:…"], "secret": "<the relay's shared secret>"}}` (all but
+`account` optional; `"relay": {"urls": []}` ends the relay) → `{account, key,
+quota, transfer, relay}`; `GET /config` the same. No door answers the relay's
+secret.
+
+`POST /relay-usage {"entries": [{"id", "username", "bytes"}]}` →
+`{counted, counted_before, not_ours}`. The first `POST` makes the node's key (random, made on the node,
 never leaves it; it is the node's key, no person's). The owner then publishes
 it: `hosts.setKey(key)`.
 
@@ -209,7 +383,8 @@ version lists several.
   each file, plus about 200 bytes a file): past that the client says so. A
   tree of several blocks is not built.
 - "Public" for a file at a host means stored unsealed: the host can read it.
-  It is still served only to its owner in v1 (no public door).
+  It is served to others only once the account marks its blocks public
+  (`POST /publish`).
 
 Two copies of a file are known to be the same by the content id of the plain
 bytes, which the client computes and checks after every copy; a host cannot
@@ -218,7 +393,10 @@ compute it for a sealed file and is not asked to.
 ## Who may call a host (CORS and the page's policy)
 
 `x-files` answers `Access-Control-Allow-Origin: *`, methods `GET, POST,
-OPTIONS`, headers `Authorization, Content-Type`. That is safe **for the
+OPTIONS`, headers `Authorization, Content-Type, Range`, and lets a page read
+`X-Files-State`, `X-Files-Size`, `Retry-After`, `Content-Range`,
+`Accept-Ranges`, `Content-Length`, `ETag`. A page of ANY domain can therefore
+read a public file, and use a session it was given. That is safe **for the
 host**: nothing is answered on the strength of anything a browser adds by
 itself (no cookie; the token is held only by the account's client), so a
 page that can read an answer learns nothing it could not ask for directly.
@@ -251,12 +429,27 @@ For each (account, app): the whole last `RootAck` (statement with sequence,
 `previous`, bytes, files, time; the account's signature; the host's time, its
 measured bytes, its signature), and usage as byte-milliseconds in the month.
 
+## What the node itself limits
+
+`x-files` needs nothing new in the psinode binary. One limit of the binary
+shapes a door: **a local service's answer can hand the node one stretch of
+one stored file** (`X-Psibase-Send-File: <file>;<offset>;<length>`), and
+each block is its own file. So one answer carries the bytes of one block:
+a ranged read ends at its block's end, and a public file of several blocks
+is not sent whole in one plain `GET`. Players and this library read by
+ranges, so nothing here waits for it. If the node later takes a list of
+stretches, `GET /pub/…` with no `Range` answers 200 with the whole file and
+nothing else changes: it is the same door.
+
 ## Not built
 
-Charging; a public door; several keys per host; several nodes of one host
-sharing a store; removal of an account's data after it stops paying;
-garbage collection of blocks no root reaches (the client deletes what it
-replaces).
+Charging and balances (`charge`); receipts and settlement (`receipts`);
+several keys per host (`host-keys`); a host keeping a copy of another's
+blocks (`mirror`); several nodes of one host sharing a store; removal of an
+account's data after it stops paying; garbage collection of blocks no root
+reaches (the client deletes what it replaces); files of more than 1,024
+blocks through the public door (they are read block by block); measuring
+the time a request takes (`cpu_price`).
 
 ## Trying it
 

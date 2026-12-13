@@ -40,12 +40,29 @@ impl Vault {
     }
 }
 
+/// A door as a client asks it: under `/v1`, but for the node's owner's two.
+fn door(target: &str) -> String {
+    if target.starts_with("/config") || target.starts_with("/relay-usage") || target.starts_with("/old/") {
+        target.trim_start_matches("/old").to_string()
+    } else {
+        format!("{}{target}", wire::PATH)
+    }
+}
+
 fn ask(chain: &Chain, host: &str, method: &str, target: &str, body: Vec<u8>, token: &[u8]) -> HttpReply {
-    let mut headers = Vec::new();
+    ask_with(chain, host, method, target, body, token, &[])
+}
+
+fn ask_with(chain: &Chain, host: &str, method: &str, target: &str, body: Vec<u8>, token: &[u8], more: &[(&str, &str)]) -> HttpReply {
+    let mut headers: Vec<HttpHeader> = more.iter().map(|(name, value)| HttpHeader::new(name, value)).collect();
     if !token.is_empty() {
         headers.push(HttpHeader::new("Authorization", &format!("Bearer {}", wire::hex(token))));
     }
-    chain.http(&HttpRequest { host: host.into(), method: method.into(), target: target.to_string().into(), contentType: "application/octet-stream".into(), headers, body: body.into() }).unwrap()
+    chain.http(&HttpRequest { host: host.into(), method: method.into(), target: door(target).into(), contentType: "application/octet-stream".into(), headers, body: body.into() }).unwrap()
+}
+
+fn header(reply: &HttpReply, name: &str) -> Option<String> {
+    reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_str().unwrap().to_string())
 }
 
 const AT: &str = "x-files.psibase.io";
@@ -148,7 +165,7 @@ fn who_this_node_is(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert!(ping.headers.iter().any(|h| h.matches("Access-Control-Allow-Origin")));
 
     // The same record as JSON, for a page that only shows it.
-    let json = chain.http(&HttpRequest { host: AT.into(), method: "GET".into(), target: "/whoami".to_string().into(), contentType: String::new(), headers: vec![HttpHeader::new("Accept", "application/json")], body: Vec::new().into() }).unwrap();
+    let json = chain.http(&HttpRequest { host: AT.into(), method: "GET".into(), target: "/v1/whoami".to_string().into(), contentType: String::new(), headers: vec![HttpHeader::new("Accept", "application/json")], body: Vec::new().into() }).unwrap();
     let shown: serde_json::Value = serde_json::from_slice(&json.body).unwrap();
     assert_eq!((json.contentType.as_str(), shown["account"].as_str(), shown["domains"][0].as_str(), shown["key"].as_str().map(str::to_lowercase)), ("application/json", Some("hosta"), Some(DOMAIN), Some(wire::hex(&key))), "{}", says(&json));
 
@@ -356,5 +373,197 @@ fn a_node_behind_the_network_says_so(mut chain: psibase::Chain) -> Result<(), ps
     assert_eq!((reply.status, state(&reply).as_deref()), (503, Some(wire::state::CATCHING_UP)), "{}", says(&reply));
     assert!(says(&reply).contains("catching up"));
     assert!(reply.headers.iter().any(|h| h.matches("Retry-After")));
+    Ok(())
+}
+
+/// WHAT A VIDEO PAGE NEEDS OF A HOST, and what a bill is made from: files
+/// anyone may read, in parts; who is counted for a read; the month's
+/// allowance; the signed statement; the relay's credentials and its bytes.
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (vault, key) = host(&mut chain);
+    let alice = open(&chain, &vault, &key, ALICE, 1);
+    let bob = open(&chain, &vault, &key, BOB, 2);
+    let stats = |token: &[u8]| psio::from_pssz::<wire::Stats>(&ask(&chain, AT, "GET", "/stats", vec![], token).body).unwrap();
+
+    // The doors are under /v1 and nowhere else.
+    assert_ne!(ask(&chain, AT, "GET", "/old/whoami", vec![], &[]).status, 200);
+    assert_ne!(ask(&chain, AT, "GET", "/old/ping", vec![], &[]).status, 200);
+    let who: wire::WhoAmI = psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    for word in ["blocks", "roots", "public", "range", "allowance", "statement"] {
+        assert!(who.features.iter().any(|f| f == word), "{word}");
+    }
+    assert!(!who.features.iter().any(|f| f == "ice"), "no relay until the owner configures one");
+
+    // ---- a file of three blocks, as the profile stores one
+    let leaves = [vec![1u8; 1000], vec![2u8; 2000], vec![3u8; 500]];
+    let mut node = Vec::new();
+    for leaf in &leaves {
+        let id = wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(leaf));
+        let mut link = vec![0x0a, id.len() as u8];
+        link.extend_from_slice(&id);
+        link.extend_from_slice(&[0x12, 0x00]);
+        node.push(0x12);
+        node.push(link.len() as u8);
+        node.extend(link);
+        assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(leaf)), leaf.clone(), &alice).status, 201);
+    }
+    node.extend_from_slice(&[0x0a, 0x02, 0x08, 0x02]);
+    let file_id = wire::cid_bytes(wire::CODEC_DAG_PB, &wire::sha256(&node));
+    let file = wire::cid_text(&file_id);
+    assert_eq!(ask(&chain, AT, "POST", &format!("/block/{file}"), node.clone(), &alice).status, 201);
+    let at = format!("/pub/alice/{APP}/{file}");
+    let leaf_at = |n: usize| format!("/pub/alice/{APP}/{}", cid(&leaves[n]));
+    let read = |target: &str, range: &str, token: &[u8]| {
+        let asked = [("Range", range)];
+        ask_with(&chain, AT, "GET", target, vec![], token, if range.is_empty() { &[] } else { &asked })
+    };
+    // (The simulated node hands back the reply as the service made it: which file, from where, how much.)
+    let sent = |reply: &HttpReply| header(reply, "X-Psibase-Send-File").unwrap_or_default();
+    let block_file = |n: usize| format!("b{}", wire::hex(&wire::sha256(&leaves[n])));
+
+    // NOTHING IS PUBLIC UNTIL ITS OWNER SAYS SO, and every part must be.
+    assert_eq!(read(&at, "bytes=0-", &[]).status, 404);
+    let publish = |cids: Vec<Vec<u8>>, public: bool, token: &[u8]| psio::from_pssz::<wire::Published>(&ask(&chain, AT, "POST", "/publish", psio::to_pssz(&wire::Publish { cids, public }), token).body).unwrap().blocks;
+    assert_eq!(publish(vec![file_id.clone()], true, &alice), 1);
+    let part = read(&at, "bytes=0-", &[]);
+    assert_eq!(part.status, 404, "{}", says(&part));
+    assert!(says(&part).contains("not public"));
+    let all: Vec<Vec<u8>> = leaves.iter().map(|leaf| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(leaf))).chain([file_id.clone()]).collect();
+    // Another account cannot publish what is not its own.
+    assert_eq!(publish(all.clone(), true, &bob), 0);
+    assert_eq!(publish(all.clone(), true, &alice), 4);
+    assert_eq!(ask(&chain, AT, "POST", "/publish", psio::to_pssz(&wire::Publish { cids: all.clone(), public: true }), &[]).status, 401);
+    let list: wire::BlockList = psio::from_pssz(&ask(&chain, AT, "GET", "/blocks", vec![], &alice).body).unwrap();
+    assert!(list.blocks.len() == 4 && list.blocks.iter().all(|b| b.public));
+
+    // ---- read by anyone, in parts: each answer is the bytes of one block
+    let whole = read(&at, "", &[]);
+    assert_eq!((whole.status, header(&whole, "X-Files-Size").as_deref(), header(&whole, "Accept-Ranges").as_deref()), (400, Some("3500"), Some("bytes")), "a file of several blocks is asked for with Range");
+    for (range, status, content_range, file_sent) in [
+        ("bytes=0-", 206, "bytes 0-999/3500", format!("{};0;1000", block_file(0))),
+        ("bytes=1500-1599", 206, "bytes 1500-1599/3500", format!("{};500;100", block_file(1))),
+        ("bytes=2990-3200", 206, "bytes 2990-2999/3500", format!("{};1990;10", block_file(1))),
+        ("bytes=3000-", 206, "bytes 3000-3499/3500", format!("{};0;500", block_file(2))),
+        ("bytes=-1", 206, "bytes 3499-3499/3500", format!("{};499;1", block_file(2))),
+    ] {
+        let reply = read(&at, range, &[]);
+        assert_eq!((reply.status, header(&reply, "Content-Range").as_deref()), (status, Some(content_range)), "{range}: {}", says(&reply));
+        if !sent(&reply).is_empty() {
+            assert_eq!(sent(&reply), file_sent, "{range}");
+        }
+    }
+    let past = read(&at, "bytes=3500-", &[]);
+    assert_eq!((past.status, header(&past, "Content-Range").as_deref()), (416, Some("bytes */3500")));
+    // One block is answered whole without a Range, and in part with one.
+    let one = read(&leaf_at(0), "", &[]);
+    assert_eq!((one.status, header(&one, "Content-Range")), (200, None));
+    assert_eq!(read(&leaf_at(0), "bytes=10-19", &[]).status, 206);
+    // WHATEVER THE BYTES ARE, A BROWSER NEVER RUNS THEM; any page may show them.
+    assert_eq!(header(&one, "X-Content-Type-Options").as_deref(), Some("nosniff"));
+    assert!(header(&one, "Content-Security-Policy").unwrap().starts_with("sandbox"));
+    assert_eq!(header(&one, "Access-Control-Allow-Origin").as_deref(), Some("*"));
+    assert_eq!(one.contentType, "application/octet-stream");
+    assert_eq!(read(&format!("{}?type=video/mp4", leaf_at(0)), "", &[]).contentType, "video/mp4");
+    assert_eq!(read(&format!("{}?type=text/html", leaf_at(0)), "", &[]).contentType, "application/octet-stream");
+    // Not under another account's name, nor another app's.
+    assert_eq!(read(&format!("/pub/bob/{APP}/{file}"), "bytes=0-", &[]).status, 404);
+    assert_eq!(read(&format!("/pub/alice/chat/{file}"), "bytes=0-", &[]).status, 404);
+
+    // ---- WHO IS COUNTED: the owner for readers who did not sign in...
+    let read_so_far = 1000 + 100 + 10 + 500 + 1 + 1000 + 10 + 1000 + 1000;
+    let hers = stats(&alice);
+    assert_eq!((hers.public_out, hers.bytes_out), (read_so_far, 0));
+    // ...and a reader who did, in the reader's own count.
+    assert_eq!(read(&at, "bytes=1000-", &bob).status, 206);
+    assert_eq!(stats(&alice).public_out, read_so_far);
+    assert_eq!(stats(&bob).bytes_out, 2000);
+    // The owner's own reads, in part too.
+    let mine = read(&format!("/block/{}", cid(&leaves[1])), "bytes=100-199", &alice);
+    assert_eq!((mine.status, header(&mine, "Content-Range").as_deref()), (206, Some("bytes 100-199/2000")));
+    assert_eq!(stats(&alice).bytes_out, 100);
+
+    // ---- THE MONTH'S ALLOWANCE: reads stop with a word a client shows; storing and the statement do not
+    let limit = read_so_far + 100;
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", format!(r#"{{"account":"hosta","transfer":{limit}}}"#).into_bytes(), &[]).status, 200);
+    assert_eq!(stats(&alice).transfer, limit);
+    let refused = read(&at, "bytes=0-", &[]);
+    assert_eq!((refused.status, header(&refused, "X-Files-State").as_deref()), (429, Some(wire::state::OVER_ALLOWANCE)), "{}", says(&refused));
+    assert_eq!(read(&format!("/block/{}", cid(&leaves[1])), "", &alice).status, 429);
+    assert_eq!(stats(&alice).public_out, read_so_far, "a refused read is not counted");
+    // Bob has moved less: he still reads her public file, in his own count.
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 206);
+    assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(b"more")), b"more".to_vec(), &alice).status, 201);
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","transfer":0}"#.to_vec(), &[]).status, 200);
+    assert_eq!(read(&at, "bytes=0-99", &[]).status, 206, "0: no limit");
+
+    // ---- TAKEN BACK
+    assert_eq!(publish(all.clone(), false, &alice), 4);
+    assert_eq!(read(&at, "bytes=0-", &[]).status, 404);
+    assert_eq!(read(&leaf_at(0), "", &bob).status, 404);
+
+    // ---- THE RELAY: none until the node's owner says where it is
+    let none = ask(&chain, AT, "GET", "/ice", vec![], &alice);
+    assert_eq!((none.status, header(&none, "X-Files-State").as_deref()), (404, Some(wire::state::NO_RELAY)));
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","relay":{"urls":["turn:turn.psibase.io:3478"]}}"#.to_vec(), &[]).status, 400, "a relay needs its secret");
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta","relay":{"urls":["http://x"],"secret":"0123456789abcdef0123"}}"#.to_vec(), &[]).status, 400);
+    const SECRET: &str = "the relay's and this node's own secret";
+    let set = ask(&chain, "x-files.\0", "POST", "/config", format!(r#"{{"account":"hosta","relay":{{"urls":["stun:turn.psibase.io:3478","turn:turn.psibase.io:3478?transport=udp","turns:turn.psibase.io:5349?transport=tcp"],"secret":"{SECRET}"}}}}"#).into_bytes(), &[]);
+    assert_eq!(set.status, 200, "{}", says(&set));
+    assert!(!says(&set).contains(SECRET), "no door answers the secret");
+    assert!(says(&set).contains("turns:turn.psibase.io:5349"));
+    let who: wire::WhoAmI = psio::from_pssz(&ask(&chain, AT, "GET", "/whoami", vec![], &[]).body).unwrap();
+    assert!(who.features.iter().any(|f| f == "ice"));
+    assert_eq!(ask(&chain, AT, "GET", "/ice", vec![], &[]).status, 401, "only for an account with a session");
+    let ice: wire::Ice = psio::from_pssz(&ask(&chain, AT, "GET", "/ice", vec![], &alice).body).unwrap();
+    assert_eq!(ice.urls.len(), 3);
+    let now = now_ms(&chain);
+    assert!(ice.expires_ms > now + 50 * 60 * 1000 && ice.expires_ms <= now + 70 * 60 * 1000, "about an hour");
+    assert_eq!(ice.username, wire::ice_username(ice.expires_ms, "alice", APP));
+    // What the relay computes from the name and the secret it shares.
+    assert_eq!(ice.credential, wire::ice_credential(SECRET.as_bytes(), &ice.username));
+    assert_eq!(ice.refresh_ms, wire::ICE_REFRESH_MS);
+    // Not without end.
+    let mut last = 200;
+    for _ in 0..wire::ICE_PER_HOUR {
+        last = ask(&chain, AT, "GET", "/ice", vec![], &alice).status;
+    }
+    assert_eq!(last, 429);
+    let often = ask(&chain, AT, "GET", "/ice", vec![], &alice);
+    assert_eq!(header(&often, "X-Files-State").as_deref(), Some(wire::state::TOO_OFTEN));
+    assert_eq!(ask(&chain, AT, "GET", "/ice", vec![], &bob).status, 200, "each account by itself");
+
+    // ---- WHAT THE RELAY CARRIED, reported by the node's owner, counted once
+    let report = format!(r#"{{"entries":[{{"id":"session-1","username":"{0}","bytes":5000}},{{"id":"session-1","username":"{0}","bytes":5000}},{{"id":"session-2","username":"somebody else's user","bytes":9}}]}}"#, ice.username);
+    let outsider = chain.http(&HttpRequest { host: AT.into(), method: "POST".into(), target: "/relay-usage".to_string().into(), contentType: "application/json".into(), headers: vec![HttpHeader::new("Forwarded", "for=203.0.113.9")], body: report.clone().into_bytes().into() }).unwrap();
+    assert_ne!(outsider.status, 200, "only the node's owner reports");
+    let counted: serde_json::Value = serde_json::from_slice(&ask(&chain, "x-files.\0", "POST", "/relay-usage", report.clone().into_bytes(), &[]).body).unwrap();
+    assert_eq!((counted["counted"].as_u64(), counted["counted_before"].as_u64(), counted["not_ours"].as_u64()), (Some(1), Some(1), Some(1)));
+    let again: serde_json::Value = serde_json::from_slice(&ask(&chain, "x-files.\0", "POST", "/relay-usage", report.into_bytes(), &[]).body).unwrap();
+    assert_eq!(again["counted"].as_u64(), Some(0), "the same report again adds nothing");
+    assert_eq!(stats(&alice).relay_bytes, 5000);
+
+    // ---- THE STATEMENT: the host's signed word, which the account checks against the key on chain
+    let reply = ask(&chain, AT, "GET", "/statement", vec![], &alice);
+    assert_eq!(reply.status, 200, "{}", says(&reply));
+    let signed: wire::SignedStatement = psio::from_pssz(&reply.body).unwrap();
+    assert_eq!(wire::check_statement(&signed, "hosta", DOMAIN, "alice", APP, &key), Ok(()));
+    let (s, now_stats) = (&signed.statement, stats(&alice));
+    assert_eq!(s.period, wire::period_of(now_ms(&chain)));
+    assert!(!s.closed);
+    assert_eq!((s.bytes, s.blocks, s.bytes_in, s.bytes_out, s.public_out, s.relay_bytes), (now_stats.bytes, now_stats.blocks, now_stats.bytes_in, now_stats.bytes_out, now_stats.public_out, 5000));
+    assert_eq!((s.storage_price, s.net_price, s.cpu_price), (3_000, 2, 1), "the prices of the host's row on chain");
+    assert!(s.block > 0);
+    // Bob's statement is not hers, and hers does not pass as his.
+    let his: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &bob).body).unwrap();
+    assert_eq!(wire::check_statement(&his, "hosta", DOMAIN, "bob", APP, &key), Ok(()));
+    assert!(wire::check_statement(&signed, "hosta", DOMAIN, "bob", APP, &key).is_err());
+    assert_eq!(ask(&chain, AT, "GET", "/statement", vec![], &[]).status, 401);
+    // The months there are: this one. A month to come is not asked for; one in which nothing was kept has none.
+    let months: wire::Periods = psio::from_pssz(&ask(&chain, AT, "GET", "/statements", vec![], &alice).body).unwrap();
+    assert_eq!(months.periods, vec![s.period]);
+    assert_eq!(ask(&chain, AT, "GET", "/statement?period=999912", vec![], &alice).status, 400);
+    assert_eq!(ask(&chain, AT, "GET", "/statement?period=202001", vec![], &alice).status, 404);
+    assert_eq!(ask(&chain, AT, "GET", &format!("/statement?period={}", s.period), vec![], &alice).status, 200);
     Ok(())
 }

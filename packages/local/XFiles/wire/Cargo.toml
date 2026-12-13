@@ -14,6 +14,11 @@ psibase_names = { path = "../../../../rust/psibase_names" }
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "alloc"] }
 sha2 = { version = "0.10", default-features = false }
 
+# The relay credential (the TURN servers' shared-secret scheme: HMAC-SHA1, base64).
+hmac = "0.12.1"
+sha1 = "0.10.6"
+base64 = "0.22.1"
+
 [dev-dependencies]
 # examples/walk_keys.rs: a vault for a walk without a browser (a test tool).
 serde_json.workspace = true

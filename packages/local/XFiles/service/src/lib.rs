@@ -32,6 +32,15 @@ pub mod tables {
         pub secret: Vec<u8>,
         /// The most bytes one (account, app) may store here.
         pub quota: u64,
+        // (Added after the first installs: optional, at the end, so that a
+        // node's rows of before are still read. The rule for every row here.)
+        /// The most bytes moved for one (account, app) in a month; 0: no limit.
+        pub transfer: Option<u64>,
+        /// The relay this host runs beside the node, if any: its addresses
+        /// (`stun:`, `turn:`, `turns:`) and the secret it shares with this
+        /// node. The secret is never answered by any door.
+        pub relay_urls: Option<Vec<String>>,
+        pub relay_secret: Option<String>,
     }
     impl Config {
         #[primary_key]
@@ -69,6 +78,8 @@ pub mod tables {
         pub digest: Checksum256,
         pub codec: u8,
         pub size: u32,
+        /// Anyone may read it.
+        pub public: Option<bool>,
     }
     impl Pin {
         #[primary_key]
@@ -103,6 +114,10 @@ pub mod tables {
         /// Byte-milliseconds stored in `period`, up to `at_ms`.
         pub byte_ms: u128,
         pub at_ms: u64,
+        /// Bytes of its public blocks read by readers who did not sign in.
+        pub public_out: Option<u64>,
+        /// Bytes the host's relay carried for it.
+        pub relay_bytes: Option<u64>,
     }
     impl Usage {
         #[primary_key]
@@ -129,12 +144,76 @@ pub mod tables {
             (self.account, self.app)
         }
     }
+
+    /// A MONTH THAT IS OVER, for an account in an app: its counters as they
+    /// stood at its end and the host's prices when it was closed. Written
+    /// once, never changed: a statement for that month is made from this.
+    #[table(name = "PeriodTable", index = 7, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Closed {
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        pub period: u32,
+        pub bytes: u64,
+        pub blocks: u32,
+        pub byte_ms: u128,
+        pub bytes_in: u64,
+        pub bytes_out: u64,
+        pub public_out: u64,
+        pub relay_bytes: u64,
+        pub requests: u64,
+        pub storage_price: u64,
+        pub net_price: u64,
+        pub cpu_price: u64,
+        pub block: u32,
+        pub closed_ms: u64,
+        pub root_sequence: u64,
+        pub root_hash: Vec<u8>,
+    }
+    impl Closed {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber, u32) {
+            (self.account, self.app, self.period)
+        }
+    }
+
+    /// How many relay credentials an account was given in the hour that
+    /// began at `from_ms`, in an app.
+    #[table(name = "IceTable", index = 8, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct IceGiven {
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        pub from_ms: u64,
+        pub count: u32,
+    }
+    impl IceGiven {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.app)
+        }
+    }
+
+    /// A relay session whose bytes were counted: counted once.
+    #[table(name = "RelaySeenTable", index = 9, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RelaySeen {
+        /// sha256 of the relay's own name for the session.
+        #[primary_key]
+        pub id: Checksum256,
+        pub exp_ms: u64,
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
 pub const DEFAULT_QUOTA: u64 = 1 << 30;
 /// The most sessions and nonces kept; the expired go first.
 pub const MAX_NONCES: usize = 10_000;
+/// The transfer an account has in a month where the node's owner set none: 10 GiB.
+pub const DEFAULT_TRANSFER: u64 = 10 << 30;
+/// How long a counted relay session is remembered (so that the same
+/// report, sent again, is not counted again): 40 days.
+pub const RELAY_SEEN_MS: u64 = 40 * 86_400_000;
 
 #[cfg(all(test, target_family = "wasm"))]
 mod tests;
@@ -148,6 +227,14 @@ mod files {
         fn fileCommit(pending: *const u8, pending_len: u32, name: *const u8, name_len: u32) -> i32;
         fn fileRemove(name: *const u8, name_len: u32, pending: u32) -> i32;
         fn fileSize(name: *const u8, name_len: u32, pending: u32) -> u32;
+        fn fileRead(name: *const u8, name_len: u32, offset: u64, length: u32) -> u32;
+    }
+
+    /// A whole block's bytes (at most 1 MiB).
+    pub fn read(digest: &[u8; 32]) -> Option<Vec<u8>> {
+        let name = name('b', digest);
+        let n = unsafe { fileRead(name.as_ptr(), name.len() as u32, 0, xfiles_wire::MAX_BLOCK as u32) };
+        (n != u32::MAX).then(|| psibase::get_result_bytes(n))
     }
 
     pub fn name(kind: char, digest: &[u8; 32]) -> String {
@@ -199,7 +286,7 @@ fn account_of(name: &str) -> Option<AccountNumber> {
 #[psibase::service(name = "x-files", tables = "tables")]
 pub mod service {
     use crate::tables::*;
-    use crate::{account_of, files, DEFAULT_QUOTA, MAX_NONCES};
+    use crate::{account_of, files, DEFAULT_QUOTA, DEFAULT_TRANSFER, MAX_NONCES, RELAY_SEEN_MS};
     use psibase::services::x_admin::Wrapper as XAdmin;
     use psibase::*;
     use xfiles_wire as wire;
@@ -219,9 +306,9 @@ pub mod service {
         vec![
             HttpHeader::new("Access-Control-Allow-Origin", "*"),
             HttpHeader::new("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-            HttpHeader::new("Access-Control-Allow-Headers", "Authorization, Content-Type"),
+            HttpHeader::new("Access-Control-Allow-Headers", "Authorization, Content-Type, Range"),
             HttpHeader::new("Access-Control-Max-Age", "600"),
-            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, Retry-After"),
+            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, X-Files-Size, Retry-After, Content-Range, Accept-Ranges, Content-Length, ETag"),
             HttpHeader::new("Cache-Control", "no-store"),
         ]
     }
@@ -233,6 +320,35 @@ pub mod service {
         headers.push(HttpHeader::new("X-Files-State", why.0));
         headers.push(HttpHeader::new("Retry-After", "10"));
         Some(HttpReply { status: 503, contentType: "text/plain".into(), body: why.1.as_bytes().to_vec().into(), headers })
+    }
+
+    /// A refusal with its reason as a word (`X-Files-State`).
+    fn refused(status: u16, state: &str, message: &str) -> Option<HttpReply> {
+        let mut headers = cors();
+        headers.push(HttpHeader::new("X-Files-State", state));
+        Some(HttpReply { status, contentType: "text/plain".into(), body: message.as_bytes().to_vec().into(), headers })
+    }
+
+    fn over_allowance() -> Option<HttpReply> {
+        refused(429, wire::state::OVER_ALLOWANCE, "this account has moved as much this month as this host moves for one account")
+    }
+
+    /// The reply that has the node send (part of) one stored block: the
+    /// bytes `at..at+length` of it, as bytes `from..` of something `whole`
+    /// long. `ranged`: the request asked for a part (206).
+    fn send(digest: &[u8; 32], at: u64, length: u64, from: u64, whole: u64, ranged: bool, content_type: &str, mut headers: Vec<HttpHeader>) -> Option<HttpReply> {
+        headers.push(HttpHeader::new("Accept-Ranges", "bytes"));
+        if ranged {
+            headers.push(HttpHeader::new("Content-Range", &format!("bytes {from}-{}/{whole}", from + length.max(1) - 1)));
+        }
+        headers.push(HttpHeader::new("X-Psibase-Send-File", &format!("{};{at};{length}", files::name('b', digest))));
+        Some(HttpReply { status: if ranged { 206 } else { 200 }, contentType: content_type.into(), body: Vec::new().into(), headers })
+    }
+
+    fn unsatisfiable(whole: u64) -> Option<HttpReply> {
+        let mut headers = cors();
+        headers.push(HttpHeader::new("Content-Range", &format!("bytes */{whole}")));
+        Some(HttpReply { status: 416, contentType: "text/plain".into(), body: b"no such bytes".to_vec().into(), headers })
     }
 
     const NOT_SET_UP: (&str, &str) = (wire::state::NOT_SET_UP, "this node's owner has not said which host it is");
@@ -355,37 +471,92 @@ pub mod service {
     // ---- what an account uses ----------------------------------------------
 
     fn period_of(ms: u64) -> u32 {
-        // Days since 1970-01-01 to (year, month), proleptic Gregorian.
-        let days = (ms / 86_400_000) as i64;
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let month = if mp < 10 { mp + 3 } else { mp - 9 };
-        let year = yoe + era * 400 + (month <= 2) as i64;
-        (year * 100 + month) as u32
+        wire::period_of(ms)
     }
 
-    /// The account's usage row brought to `now`: the time its bytes were
-    /// stored is added up, and a new month starts its counters again.
-    fn usage(who: &Who, now: u64) -> Usage {
-        let mut row = UsageTable::read().get_index_pk().get(&(who.account, who.app)).unwrap_or(Usage { account: who.account, app: who.app, at_ms: now, period: period_of(now), ..Default::default() });
-        row.byte_ms += row.bytes as u128 * now.saturating_sub(row.at_ms) as u128;
-        row.at_ms = now;
-        let period = period_of(now);
-        if row.period != period {
-            // (What was stored across the boundary is counted in the month
-            // it began in: a bill by receipts is exact; this figure is for
-            // the person's eyes.)
-            row.period = period;
+    /// The account's row brought to `now`. EACH MONTH THAT ENDED SINCE THE
+    /// ROW WAS LAST TOUCHED is handed to `closed` as it stood at its end
+    /// (`wire::advance`: what was stored is counted in each month for
+    /// exactly the time it was stored in it).
+    fn advance(mut row: Usage, now: u64, mut closed: impl FnMut(&Usage)) -> Usage {
+        let mut meter = wire::Meter { bytes: row.bytes, period: row.period, byte_ms: row.byte_ms, at_ms: row.at_ms };
+        wire::advance(&mut meter, now, |ended| {
+            row.period = ended.period;
+            row.byte_ms = ended.byte_ms;
+            row.at_ms = ended.at_ms;
+            closed(&row);
             row.bytes_in = 0;
             row.bytes_out = 0;
             row.requests = 0;
-            row.byte_ms = 0;
-        }
+            row.public_out = None;
+            row.relay_bytes = None;
+        });
+        row.period = meter.period;
+        row.byte_ms = meter.byte_ms;
+        row.at_ms = meter.at_ms;
         row
+    }
+
+    fn stored_usage(who: &Who, now: u64) -> Usage {
+        UsageTable::read().get_index_pk().get(&(who.account, who.app)).unwrap_or(Usage { account: who.account, app: who.app, at_ms: now, period: period_of(now), ..Default::default() })
+    }
+
+    /// What the account uses, as of now. Reads only.
+    fn usage(who: &Who, now: u64) -> Usage {
+        advance(stored_usage(who, now), now, |_| {})
+    }
+
+    /// The same, INSIDE A WRITE: a month that ended is written down as it
+    /// ended (`PeriodTable`), with the host's prices as the chain has them
+    /// now and the account's last root. The caller puts the row.
+    fn touch(who: &Who, now: u64) -> Usage {
+        let stored = stored_usage(who, now);
+        if stored.period >= period_of(now) {
+            return advance(stored, now, |_| {});
+        }
+        let prices = config().and_then(|c| my_row(c.account)).unwrap_or_default();
+        let block = head(now).map_or(0, |h| h.block);
+        let root = stored_ack(who);
+        let periods = PeriodTable::new();
+        advance(stored, now, |row| {
+            periods
+                .put(&Closed {
+                    account: row.account,
+                    app: row.app,
+                    period: row.period,
+                    bytes: row.bytes,
+                    blocks: row.blocks,
+                    byte_ms: row.byte_ms,
+                    bytes_in: row.bytes_in,
+                    bytes_out: row.bytes_out,
+                    public_out: row.public_out.unwrap_or(0),
+                    relay_bytes: row.relay_bytes.unwrap_or(0),
+                    requests: row.requests,
+                    storage_price: prices.storage_price,
+                    net_price: prices.net_price,
+                    cpu_price: prices.cpu_price,
+                    block,
+                    closed_ms: now,
+                    root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
+                    root_hash: root.as_ref().map_or(Vec::new(), |a| wire::sha256(&psio::to_pssz(&a.root)).to_vec()),
+                })
+                .unwrap();
+        })
+    }
+
+    /// The most the host moves for one account in a month; 0: no limit.
+    fn transfer_limit() -> u64 {
+        config().and_then(|c| c.transfer).unwrap_or(DEFAULT_TRANSFER)
+    }
+
+    fn moved(row: &Usage) -> u64 {
+        row.bytes_out.saturating_add(row.public_out.unwrap_or(0)).saturating_add(row.relay_bytes.unwrap_or(0))
+    }
+
+    /// Whether the account has used its month's transfer.
+    fn spent(row: &Usage) -> bool {
+        let limit = transfer_limit();
+        limit != 0 && moved(row) >= limit
     }
 
     fn sweep(now: u64) {
@@ -409,13 +580,34 @@ pub mod service {
             return Some(refused);
         }
         #[derive(serde::Deserialize)]
+        struct Relay {
+            urls: Vec<String>,
+            /// The secret the relay has too (its `static-auth-secret`). Absent: the one set before stays.
+            secret: Option<String>,
+        }
+        #[derive(serde::Deserialize)]
         struct Set {
             account: String,
             quota: Option<u64>,
+            transfer: Option<u64>,
+            /// `{"urls": [...], "secret": "..."}`; `{"urls": []}` ends it. Absent: as before.
+            relay: Option<Relay>,
         }
         if request.method == "POST" {
-            let Ok(set) = serde_json::from_slice::<Set>(&request.body) else { return text(400, "{\"account\": \"<the host's account>\", \"quota\": <bytes for each account, optional>}") };
+            let Ok(set) = serde_json::from_slice::<Set>(&request.body) else {
+                return text(400, "{\"account\": \"<the host's account>\", \"quota\": <bytes kept for each account, optional>, \"transfer\": <bytes moved for each account in a month, optional; 0: no limit>, \"relay\": {\"urls\": [\"stun:...\", \"turn:...\"], \"secret\": \"<the relay's shared secret>\"} (optional)}");
+            };
             let Some(account) = account_of(&set.account) else { return text(400, "not an account") };
+            if let Some(relay) = &set.relay {
+                let ok = relay.urls.len() <= 8 && relay.urls.iter().all(|u| u.len() <= 200 && (u.starts_with("stun:") || u.starts_with("turn:") || u.starts_with("turns:")) && u.bytes().all(|b| b.is_ascii_graphic()));
+                if !ok {
+                    return text(400, "a relay's addresses begin with stun:, turn: or turns:");
+                }
+                if relay.secret.as_ref().is_some_and(|s| s.len() < 16 || s.len() > 256) {
+                    return text(400, "a relay's secret is 16 to 256 characters");
+                }
+            }
+            let mut fault = None;
             subjective_tx! {
                 let table = ConfigTable::new();
                 let old = table.get_index_pk().get(&());
@@ -430,7 +622,21 @@ pub mod service {
                     },
                 };
                 let quota = set.quota.or(old.as_ref().map(|o| o.quota)).unwrap_or(DEFAULT_QUOTA);
-                table.put(&Config { account, secret, quota }).unwrap();
+                let transfer = set.transfer.or(old.as_ref().and_then(|o| o.transfer));
+                let (relay_urls, relay_secret) = match &set.relay {
+                    None => (old.as_ref().and_then(|o| o.relay_urls.clone()), old.as_ref().and_then(|o| o.relay_secret.clone())),
+                    Some(relay) if relay.urls.is_empty() => (None, None),
+                    Some(relay) => (Some(relay.urls.clone()), relay.secret.clone().or(old.as_ref().and_then(|o| o.relay_secret.clone()))),
+                };
+                fault = None;
+                if relay_urls.is_some() && relay_secret.is_none() {
+                    fault = Some("a relay needs its secret the first time");
+                } else {
+                    table.put(&Config { account, secret, quota, transfer, relay_urls, relay_secret }).unwrap();
+                }
+            }
+            if let Some(fault) = fault {
+                return text(400, fault);
             }
         } else if request.method != "GET" {
             return text(405, "GET or POST /config");
@@ -440,7 +646,65 @@ pub mod service {
             "account": config.as_ref().map(|c| c.account.to_string()).unwrap_or_default(),
             "key": config.as_ref().and_then(|c| wire::host_public(&c.secret)).map(|k| wire::hex(&k)).unwrap_or_default(),
             "quota": config.as_ref().map(|c| c.quota).unwrap_or(DEFAULT_QUOTA),
+            "transfer": transfer_limit(),
+            // (The relay's secret is never answered.)
+            "relay": config.as_ref().and_then(|c| c.relay_urls.clone()).unwrap_or_default(),
         });
+        Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.to_string().into_bytes().into(), headers: cors() })
+    }
+
+    /// THE RELAY'S REPORT OF WHAT IT CARRIED, from the node's owner (the
+    /// same door-keeper as `/config`): one entry for each relay session
+    /// that ended, by the relay's own name for it. Each is counted once
+    /// into the account's transfer for the month it is reported in.
+    fn serve_relay_usage(request: &HttpRequest, socket: Option<i32>, now: u64) -> Option<HttpReply> {
+        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
+            return Some(refused);
+        }
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            id: String,
+            username: String,
+            bytes: u64,
+        }
+        #[derive(serde::Deserialize)]
+        struct Report {
+            entries: Vec<Entry>,
+        }
+        if request.method != "POST" {
+            return text(405, "POST /relay-usage");
+        }
+        let Ok(report) = serde_json::from_slice::<Report>(&request.body) else { return text(400, "{\"entries\": [{\"id\": \"<the relay's name for the session>\", \"username\": \"<the relay user name>\", \"bytes\": <sent and received>}]}") };
+        if report.entries.len() > 1000 {
+            return text(413, "at most 1,000 entries at a time");
+        }
+        let (mut counted, mut again, mut unknown) = (0u32, 0u32, 0u32);
+        subjective_tx! {
+            (counted, again, unknown) = (0, 0, 0);
+            let seen = RelaySeenTable::new();
+            let old: Vec<RelaySeen> = seen.get_index_pk().iter().take(2000).filter(|s| s.exp_ms <= now).collect();
+            for s in old {
+                seen.erase(&s.id);
+            }
+            for entry in &report.entries {
+                let who = wire::ice_user(&entry.username).and_then(|(account, app)| Some(Who { account: account_of(&account)?, app: account_of(&app)? }));
+                let Some(who) = who else {
+                    unknown += 1;
+                    continue;
+                };
+                let id = id_of(entry.id.as_bytes());
+                if entry.id.is_empty() || seen.get_index_pk().get(&id).is_some() {
+                    again += 1;
+                    continue;
+                }
+                seen.put(&RelaySeen { id, exp_ms: now + RELAY_SEEN_MS }).unwrap();
+                let mut row = touch(&who, now);
+                row.relay_bytes = Some(row.relay_bytes.unwrap_or(0).saturating_add(entry.bytes));
+                UsageTable::new().put(&row).unwrap();
+                counted += 1;
+            }
+        }
+        let body = serde_json::json!({ "counted": counted, "counted_before": again, "not_ours": unknown });
         Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.to_string().into_bytes().into(), headers: cors() })
     }
 
@@ -458,6 +722,14 @@ pub mod service {
             key: config.as_ref().and_then(|c| wire::host_public(&c.secret)).map(|k| k.to_vec()).unwrap_or_default(),
             block: head.as_ref().map_or(0, |h| h.block),
             block_ms: head.as_ref().map_or(0, |h| h.block_ms),
+            features: {
+                use wire::feature::*;
+                let mut features: Vec<String> = [BLOCKS, ROOTS, PUBLIC, RANGE, ALLOWANCE, STATEMENT].iter().map(|f| f.to_string()).collect();
+                if config.as_ref().is_some_and(|c| c.relay_urls.is_some()) {
+                    features.push(ICE.to_string());
+                }
+                features
+            },
         })
     }
 
@@ -552,7 +824,239 @@ pub mod service {
             byte_ms: row.byte_ms,
             block: head(now).map_or(0, |h| h.block),
             quota: config.quota,
+            transfer: transfer_limit(),
+            public_out: row.public_out.unwrap_or(0),
+            relay_bytes: row.relay_bytes.unwrap_or(0),
         })
+    }
+
+    // ---- statements --------------------------------------------------------
+
+    fn signed(config: &Config, mut statement: wire::Statement) -> Option<HttpReply> {
+        statement.charge = wire::charge_of(&statement);
+        let Some(host_signature) = wire::host_sign(&config.secret, &wire::statement_digest(&statement)) else { return text(500, "this node could not sign") };
+        packed(&wire::SignedStatement { statement, host_signature })
+    }
+
+    /// `GET /v1/statement[?period=YYYYMM]`: the month asked for (the
+    /// present one where none is), signed by the host key.
+    fn serve_statement(request: &HttpRequest, who: &Who, now: u64) -> Option<HttpReply> {
+        let Some(config) = config() else { return unready(NOT_SET_UP) };
+        let Some(domain) = domain_of(request) else { return text(400, "not a domain of x-files") };
+        // (A month that ended since the account last asked anything is written down first.)
+        subjective_tx! {
+            let row = touch(who, now);
+            UsageTable::new().put(&row).unwrap();
+        }
+        let present = period_of(now);
+        let period = match request.query().get("period") {
+            None => present,
+            Some(asked) => match asked.parse::<u32>() {
+                Ok(period) if period <= present => period,
+                _ => return text(400, "period is year * 100 + month, not after the present month"),
+            },
+        };
+        let base = wire::Statement { host: config.account.to_string(), domain, account: who.account.to_string(), app: who.app.to_string(), period, time_ms: now, ..Default::default() };
+        if period == present {
+            let row = usage(who, now);
+            let prices = my_row(config.account).unwrap_or_default();
+            let root = stored_ack(who);
+            return signed(&config, wire::Statement {
+                closed: false,
+                bytes: row.bytes,
+                blocks: row.blocks,
+                byte_ms: row.byte_ms,
+                bytes_in: row.bytes_in,
+                bytes_out: row.bytes_out,
+                public_out: row.public_out.unwrap_or(0),
+                relay_bytes: row.relay_bytes.unwrap_or(0),
+                requests: row.requests,
+                storage_price: prices.storage_price,
+                net_price: prices.net_price,
+                cpu_price: prices.cpu_price,
+                block: head(now).map_or(0, |h| h.block),
+                root_sequence: root.as_ref().map_or(0, |a| a.root.sequence),
+                root_hash: root.as_ref().map_or(Vec::new(), |a| wire::sha256(&psio::to_pssz(&a.root)).to_vec()),
+                ..base
+            });
+        }
+        let Some(row) = PeriodTable::read().get_index_pk().get(&(who.account, who.app, period)) else { return text(404, "nothing of yours was kept here in that month") };
+        signed(&config, wire::Statement {
+            closed: true,
+            bytes: row.bytes,
+            blocks: row.blocks,
+            byte_ms: row.byte_ms,
+            bytes_in: row.bytes_in,
+            bytes_out: row.bytes_out,
+            public_out: row.public_out,
+            relay_bytes: row.relay_bytes,
+            requests: row.requests,
+            storage_price: row.storage_price,
+            net_price: row.net_price,
+            cpu_price: row.cpu_price,
+            block: row.block,
+            root_sequence: row.root_sequence,
+            root_hash: row.root_hash,
+            ..base
+        })
+    }
+
+    fn serve_statements(who: &Who, now: u64) -> Option<HttpReply> {
+        subjective_tx! {
+            let row = touch(who, now);
+            UsageTable::new().put(&row).unwrap();
+        }
+        let mut periods: Vec<u32> = PeriodTable::read().get_index_pk().range((who.account, who.app, 0)..=(who.account, who.app, u32::MAX)).map(|row| row.period).collect();
+        periods.push(period_of(now));
+        packed(&wire::Periods { periods })
+    }
+
+    // ---- the relay ---------------------------------------------------------
+
+    /// `GET /v1/ice`: the host's relay, and a credential for it that ends
+    /// in an hour. ONE SOURCE of such servers for a client, never the only
+    /// one: a client adds these to whatever else the person configured.
+    fn serve_ice(who: &Who, now: u64) -> Option<HttpReply> {
+        let relay = config().and_then(|c| Some((c.relay_urls?, c.relay_secret?)));
+        let Some((urls, secret)) = relay else { return refused(404, wire::state::NO_RELAY, "this host runs no relay") };
+        if spent(&usage(who, now)) {
+            return over_allowance();
+        }
+        let mut often = false;
+        subjective_tx! {
+            let table = IceTable::new();
+            let mut given = table.get_index_pk().get(&(who.account, who.app)).unwrap_or(IceGiven { account: who.account, app: who.app, from_ms: now, count: 0 });
+            if now.saturating_sub(given.from_ms) >= 3_600_000 {
+                given.from_ms = now;
+                given.count = 0;
+            }
+            often = given.count >= wire::ICE_PER_HOUR;
+            if !often {
+                given.count += 1;
+                table.put(&given).unwrap();
+            }
+        }
+        if often {
+            let mut reply = refused(429, wire::state::TOO_OFTEN, "asked for relay credentials too often: the last ones are still good")?;
+            reply.headers.push(HttpHeader::new("Retry-After", "600"));
+            return Some(reply);
+        }
+        let expires_ms = now + wire::ICE_MS;
+        let username = wire::ice_username(expires_ms, &who.account.to_string(), &who.app.to_string());
+        let credential = wire::ice_credential(secret.as_bytes(), &username);
+        packed(&wire::Ice { urls, username, credential, expires_ms: expires_ms / 1000 * 1000, refresh_ms: wire::ICE_REFRESH_MS })
+    }
+
+    // ---- public blocks and files -------------------------------------------
+
+    /// `POST /v1/publish`.
+    fn serve_publish(request: &HttpRequest, who: &Who) -> Option<HttpReply> {
+        let Ok(ask) = psio::from_pssz::<wire::Publish>(&request.body) else { return text(400, "not a list of content ids") };
+        if ask.cids.len() > wire::LIST_PAGE {
+            return text(413, "at most 1,000 at a time");
+        }
+        let mut blocks = 0u32;
+        subjective_tx! {
+            blocks = 0;
+            let pins = PinTable::new();
+            for cid in &ask.cids {
+                let Some((_, digest)) = wire::cid_parts(cid) else { continue };
+                if let Some(mut pin) = pins.get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))) {
+                    pin.public = ask.public.then_some(true);
+                    pins.put(&pin).unwrap();
+                    blocks += 1;
+                }
+            }
+        }
+        packed(&wire::Published { blocks })
+    }
+
+    /// What a public read is answered with, beside the bytes: a browser
+    /// never runs it, whatever it is, and any page may show it.
+    fn public_headers(cid: &str) -> Vec<HttpHeader> {
+        let mut headers: Vec<HttpHeader> = cors().into_iter().filter(|h| !h.matches("Cache-Control")).collect();
+        headers.push(HttpHeader::new("Cache-Control", "public, max-age=3600"));
+        headers.push(HttpHeader::new("ETag", &format!("\"{cid}\"")));
+        headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
+        headers.push(HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"));
+        headers.push(HttpHeader::new("Cross-Origin-Resource-Policy", "cross-origin"));
+        headers
+    }
+
+    /// `GET /v1/pub/<account>/<app>/<content id>[?type=<content type>]`:
+    /// a block, or a whole file by its top block, that the account marked
+    /// public. NO SIGN-IN. With `Range`, the bytes asked for, as far as the
+    /// block they begin in goes (a reader asks again from where that
+    /// ended, as players do). WHO IS COUNTED: a reader who sends a session
+    /// of its own is (its `bytes_out`, its allowance); otherwise the
+    /// account whose file it is (`public_out`, its allowance).
+    fn serve_pub(request: &HttpRequest, rest: &str, now: u64) -> Option<HttpReply> {
+        if request.method != "GET" {
+            return text(405, "GET /v1/pub/<account>/<app>/<content id>");
+        }
+        let mut names = rest.split('/');
+        let (Some(account), Some(app), Some(id), None) = (names.next().and_then(account_of), names.next().and_then(account_of), names.next(), names.next()) else {
+            return text(404, "GET /v1/pub/<account>/<app>/<content id>");
+        };
+        let owner = Who { account, app };
+        let Some((codec, digest)) = wire::cid_from_text(id).and_then(|cid| wire::cid_parts(&cid)) else { return text(400, "not a content id this host stores") };
+        let public = |digest: &[u8; 32]| PinTable::read().get_index_pk().get(&(owner.account, owner.app, Checksum256::from(*digest))).filter(|pin| pin.public == Some(true));
+        let Some(top) = public(&digest) else { return text(404, "no such public file") };
+        // The blocks the bytes are in, in order: the block itself, or those its top block names.
+        let mut parts: Vec<([u8; 32], u64)> = Vec::new();
+        if codec == wire::CODEC_RAW {
+            parts.push((digest, top.size as u64));
+        } else {
+            let Some(links) = files::read(&digest).and_then(|node| wire::file_links(&node)) else { return text(404, "not a file") };
+            for link in links {
+                let Some((wire::CODEC_RAW, leaf)) = wire::cid_parts(&link) else { return text(501, "a file of more than 1,024 blocks is read block by block") };
+                let Some(pin) = public(&leaf) else { return text(404, "a part of this file is not public here") };
+                parts.push((leaf, pin.size as u64));
+            }
+        }
+        let whole: u64 = parts.iter().map(|p| p.1).sum();
+        let range = match wire::range_of(request.get_header("range"), whole) {
+            Ok(range) => range,
+            Err(()) => return unsatisfiable(whole),
+        };
+        if range.is_none() && parts.len() > 1 {
+            // One answer is the bytes of one block.
+            let mut reply = text(400, "this file is kept in parts: ask for it with Range")?;
+            reply.headers.push(HttpHeader::new("Accept-Ranges", "bytes"));
+            reply.headers.push(HttpHeader::new("X-Files-Size", &whole.to_string()));
+            return Some(reply);
+        }
+        let (from, wanted) = range.unwrap_or((0, whole));
+        // The block `from` is in, and how far into it.
+        let (mut start, mut found) = (0u64, None);
+        for (digest, size) in &parts {
+            if from < start + size || whole == 0 {
+                found = Some((*digest, from - start, (*size - (from - start)).min(wanted)));
+                break;
+            }
+            start += size;
+        }
+        let Some((block, at, length)) = found else { return unsatisfiable(whole) };
+        let reader = bearer(request, now);
+        let mut over = false;
+        subjective_tx! {
+            let counted = reader.as_ref().unwrap_or(&owner);
+            let mut row = touch(counted, now);
+            over = spent(&row);
+            if !over {
+                row.requests += 1;
+                if reader.is_some() {
+                    row.bytes_out += length;
+                } else {
+                    row.public_out = Some(row.public_out.unwrap_or(0) + length);
+                }
+            }
+            UsageTable::new().put(&row).unwrap();
+        }
+        if over {
+            return over_allowance();
+        }
+        send(&block, at, length, from, whole, range.is_some(), wire::public_type(request.query().get("type").map(String::as_str)), public_headers(id))
     }
 
     fn serve_block(request: &HttpRequest, who: &Who, id: &str, now: u64) -> Option<HttpReply> {
@@ -562,16 +1066,26 @@ pub mod service {
         if request.method == "GET" {
             // ONLY THE ACCOUNT THAT STORED IT, in the app it stored it in.
             let Some(pin) = PinTable::read().get_index_pk().get(&key) else { return text(404, "no such block of yours") };
-            let name = files::name('b', &digest);
+            let whole = pin.size as u64;
+            let range = match wire::range_of(request.get_header("range"), whole) {
+                Ok(range) => range,
+                Err(()) => return unsatisfiable(whole),
+            };
+            let (from, length) = range.unwrap_or((0, whole));
+            let mut over = false;
             subjective_tx! {
-                let mut row = usage(who, now);
-                row.requests += 1;
-                row.bytes_out += pin.size as u64;
+                let mut row = touch(who, now);
+                over = spent(&row);
+                if !over {
+                    row.requests += 1;
+                    row.bytes_out += length;
+                }
                 UsageTable::new().put(&row).unwrap();
             }
-            let mut headers = cors();
-            headers.push(HttpHeader::new("X-Psibase-Send-File", &format!("{name};0;{}", pin.size)));
-            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: Vec::new().into(), headers });
+            if over {
+                return over_allowance();
+            }
+            return send(&digest, from, length, from, whole, range.is_some(), "application/octet-stream", cors());
         }
         if request.method != "POST" {
             return text(405, "GET or POST /block/<content id>");
@@ -591,7 +1105,7 @@ pub mod service {
         }
         subjective_tx! {
             let pins = PinTable::new();
-            let mut row = usage(who, now);
+            let mut row = touch(who, now);
             row.requests += 1;
             row.bytes_in += size as u64;
             if pins.get_index_pk().get(&key).is_some() {
@@ -600,7 +1114,7 @@ pub mod service {
                 answer = (507, "this would be more than this host keeps for one account");
             } else {
                 answer = (201, "stored");
-                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size }).unwrap();
+                pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, public: None }).unwrap();
                 let blocks = BlockTable::new();
                 let mut block = blocks.get_index_pk().get(&Checksum256::from(digest)).unwrap_or(Stored { digest: digest.into(), pins: 0, size });
                 block.pins += 1;
@@ -624,7 +1138,7 @@ pub mod service {
         let mut last = false;
         subjective_tx! {
             let pins = PinTable::new();
-            let mut row = usage(who, now);
+            let mut row = touch(who, now);
             row.requests += 1;
             found = false;
             last = false;
@@ -677,7 +1191,7 @@ pub mod service {
                 list.more = true;
                 break;
             }
-            list.blocks.push(wire::BlockRef { cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)), size: pin.size });
+            list.blocks.push(wire::BlockRef { cid: wire::cid_bytes(pin.codec, &crate::digest_of(&pin.digest)), size: pin.size, public: pin.public == Some(true) });
         }
         packed(&list)
     }
@@ -737,26 +1251,41 @@ pub mod service {
             return Some(HttpReply { status: 200, contentType: String::new(), body: Vec::new().into(), headers: cors() });
         }
         AS_JSON.with(|j| j.set(request.get_header("accept").is_some_and(|accept| accept.contains("application/json"))));
-        let path = request.path().to_string();
+        let whole = request.path().to_string();
         let now = now_ms();
-        match path.as_str() {
+        // THE NODE'S OWNER'S DOORS, with no version: they are not part of
+        // what a host and a client say to each other.
+        match whole.as_str() {
             "/config" => return serve_config(&request, socket),
-            // Tiny, never kept by anything between, nothing recorded.
-            "/ping" => return if request.method == "GET" { text(200, "") } else { text(405, "GET /ping") },
-            "/whoami" => return if request.method == "GET" { serve_whoami(now) } else { text(405, "GET /whoami") },
-            "/challenge" => return if request.method == "POST" { serve_challenge(&request, now) } else { text(405, "POST /challenge") },
-            "/session" => return if request.method == "POST" { serve_session(&request, now) } else { text(405, "POST /session") },
+            "/relay-usage" => return serve_relay_usage(&request, socket, now),
             _ => {}
         }
-        let known = path == "/stats" || path == "/blocks" || path == "/root" || path.starts_with("/block/") || path.starts_with("/delete/");
+        // EVERYTHING ELSE IS UNDER /v1 (`wire::PATH`). A later version is
+        // served beside it; what is not a door of this one is not answered
+        // here at all.
+        let Some(path) = whole.strip_prefix(wire::PATH) else { return None };
+        match path {
+            // Tiny, never kept by anything between, nothing recorded.
+            "/ping" => return if request.method == "GET" { text(200, "") } else { text(405, "GET /v1/ping") },
+            "/whoami" => return if request.method == "GET" { serve_whoami(now) } else { text(405, "GET /v1/whoami") },
+            "/challenge" => return if request.method == "POST" { serve_challenge(&request, now) } else { text(405, "POST /v1/challenge") },
+            "/session" => return if request.method == "POST" { serve_session(&request, now) } else { text(405, "POST /v1/session") },
+            _ if path.starts_with("/pub/") => return serve_pub(&request, &path["/pub/".len()..], now),
+            _ => {}
+        }
+        let known = ["/stats", "/blocks", "/root", "/publish", "/statement", "/statements", "/ice"].contains(&path) || path.starts_with("/block/") || path.starts_with("/delete/");
         if !known {
             return None;
         }
-        let Some(who) = bearer(&request, now) else { return text(401, "open a session first: POST /challenge, then POST /session") };
-        match path.as_str() {
+        let Some(who) = bearer(&request, now) else { return text(401, "open a session first: POST /v1/challenge, then POST /v1/session") };
+        match path {
             "/stats" if request.method == "GET" => serve_stats(&who, now),
             "/blocks" if request.method == "GET" => serve_blocks(&request, &who),
             "/root" => serve_root(&request, &who, now),
+            "/publish" if request.method == "POST" => serve_publish(&request, &who),
+            "/statement" if request.method == "GET" => serve_statement(&request, &who, now),
+            "/statements" if request.method == "GET" => serve_statements(&who, now),
+            "/ice" if request.method == "GET" => serve_ice(&who, now),
             _ if path.starts_with("/block/") => serve_block(&request, &who, &path["/block/".len()..], now),
             _ if path.starts_with("/delete/") && request.method == "POST" => serve_delete(&who, &path["/delete/".len()..], now),
             _ => text(405, "not a way to ask this"),

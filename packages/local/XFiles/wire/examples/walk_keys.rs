@@ -165,6 +165,31 @@ fn main() {
                     None => json!({ "files": null }),
                 }
             }
+            // A STATEMENT of this account's use, checked as the plugin checks one: against the key the chain has for the host.
+            "statement" => match (verified.get(&domain), psio::from_pssz::<wire::SignedStatement>(&h(&c["body"]))) {
+                (Some(at), Ok(signed)) => match wire::check_statement(&signed, &at.0, &domain, &user, &app, &at.1) {
+                    Ok(()) => {
+                        let s = &signed.statement;
+                        json!({ "state": "ok", "period": s.period, "closed": s.closed, "bytes": s.bytes, "blocks": s.blocks, "byteMs": s.byte_ms.to_string(), "bytesIn": s.bytes_in, "bytesOut": s.bytes_out, "publicOut": s.public_out, "relayBytes": s.relay_bytes, "requests": s.requests, "storagePrice": s.storage_price, "netPrice": s.net_price, "charge": s.charge, "rootSequence": s.root_sequence })
+                    }
+                    Err(why) => json!({ "state": "not-verified", "why": why }),
+                },
+                (None, _) => json!({ "state": "not-verified", "why": "this host has not been verified" }),
+                (_, Err(_)) => json!({ "state": "not-verified", "why": "not a statement" }),
+            },
+            "publishBody" => json!({ "body": wire::hex(&psio::to_pssz(&wire::Publish { cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), public: c["public"].as_bool().unwrap_or(false) })) }),
+            // What a relay computes for a user name from the secret it shares with the node.
+            "relayPassword" => json!({ "credential": wire::ice_credential(c["secret"].as_str().unwrap_or_default().as_bytes(), c["username"].as_str().unwrap_or_default()), "user": wire::ice_user(c["username"].as_str().unwrap_or_default()) }),
+            // FOR A TEST OF SOMEBODY IN THE MIDDLE: an answer to `hello` as a node WITHOUT the host's key would
+            // make one, naming `account` and signed with a key made here.
+            "impostor" => match psio::from_pssz::<wire::Challenge>(&h(&c["hello"])) {
+                Ok(asked) => {
+                    let signed = wire::ChallengeSigned { account: c["account"].as_str().unwrap_or_default().to_string(), domain: asked.domain, time_ms: now_ms(), nonce: asked.nonce, host_nonce: random()[..16].to_vec() };
+                    let signature = wire::host_sign(&random(), &wire::challenge_digest(&signed)).unwrap();
+                    json!({ "body": wire::hex(&psio::to_pssz(&wire::ChallengeAnswer { signed, signature })) })
+                }
+                Err(_) => json!({ "error": "not a challenge" }),
+            },
             other => json!({ "error": format!("no such command: {other}") }),
         };
         let mut out = std::io::stdout().lock();

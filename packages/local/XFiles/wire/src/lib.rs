@@ -17,6 +17,37 @@ use psibase_app_keys as keys;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const VERSION: u32 = 1;
+/// What every door but the operator's begins with. A later version is
+/// served BESIDE this one (`/v2/...`) by the same install; `/v1` is then
+/// still answered as it is here.
+pub const PATH: &str = "/v1";
+/// What a host can do, as `/v1/whoami` lists it (`WhoAmI::features`). A
+/// client uses a door only if its word is listed. Words are added, never
+/// changed or reused.
+pub mod feature {
+    /// Blocks by content id, the account's own.
+    pub const BLOCKS: &str = "blocks";
+    /// Countersigned root updates.
+    pub const ROOTS: &str = "roots";
+    /// Blocks and files marked public, read by anyone.
+    pub const PUBLIC: &str = "public";
+    /// `Range` on every read.
+    pub const RANGE: &str = "range";
+    /// A monthly transfer allowance beside the storage quota.
+    pub const ALLOWANCE: &str = "allowance";
+    /// Signed statements of use, month by month.
+    pub const STATEMENT: &str = "statement";
+    /// STUN/TURN addresses and short-lived credentials (listed only where
+    /// the node's owner configured a relay).
+    pub const ICE: &str = "ice";
+    /// RESERVED, not served by this version: `receipts` (triple-signed
+    /// receipts over root updates, settlement), `mirror` (a host keeping a
+    /// copy of another host's blocks), `host-keys` (several keys for one
+    /// host), `charge` (refusal by prepaid balance).
+    pub const RESERVED: &[&str] = &["receipts", "mirror", "host-keys", "charge"];
+}
+/// What begins the bytes a host signs under a statement of use.
+pub const STATEMENT_TAG: &[u8] = b"psibase/x-files/statement/v1";
 /// The node-local service's account: a host serves it at `x-files.<domain>`.
 pub const SERVICE: &str = "x-files";
 /// What begins the bytes a host signs in answer to a challenge.
@@ -55,6 +86,13 @@ pub mod state {
     /// Its owner has not said which host account it is.
     pub const NOT_SET_UP: &str = "not-set-up";
     pub const NO_CHAIN: &str = "no-chain";
+    /// 429: the account has moved more this month than this host lets one
+    /// account move (reads, public reads, relay).
+    pub const OVER_ALLOWANCE: &str = "over-allowance";
+    /// 429: asked too often (credentials for the relay).
+    pub const TOO_OFTEN: &str = "too-often";
+    /// 404 at `/v1/ice`: this host runs no relay.
+    pub const NO_RELAY: &str = "no-relay";
 }
 /// A file of an account's tree at a host. THE CLIENT'S RECORD: the host
 /// holds it sealed and never reads it.
@@ -130,6 +168,8 @@ pub struct WhoAmI {
     /// The head block this node answered at, and its time.
     pub block: u32,
     pub block_ms: u64,
+    /// What this host can do (`feature`).
+    pub features: Vec<String>,
 }
 
 /// `POST /challenge`, the body.
@@ -260,6 +300,348 @@ pub struct Stats {
     pub block: u32,
     /// The most bytes the host keeps for one account in one app.
     pub quota: u64,
+    /// The most bytes the host moves for one account in one app in a
+    /// month: `bytes_out + public_out + relay_bytes`. 0: no limit.
+    pub transfer: u64,
+    /// Bytes of this account's PUBLIC blocks read this period by readers
+    /// who did not sign in (a reader who did is counted in the reader's
+    /// own `bytes_out`).
+    pub public_out: u64,
+    /// Bytes the host's relay carried for this account this period.
+    pub relay_bytes: u64,
+}
+
+/// `GET /v1/statement[?period=<year * 100 + month>]`: what an account
+/// used at a host in one calendar month (UTC), and what that costs at the
+/// host's prices. SIGNED BY THE HOST KEY (`statement_digest`).
+///
+/// WHAT AN ACCOUNT CAN CHECK ITSELF: `root_sequence` and `root_hash` are
+/// its own last countersigned root; `bytes` and `byte_ms` follow from the
+/// roots it signed and when; `bytes_in`, `bytes_out` from what its own
+/// client sent and read; the prices from the host's row on chain at
+/// `block`; `charge` from those by `charge_of`. `public_out` and
+/// `relay_bytes` are the host's own count: the account sees them here and
+/// cannot recompute them (a later version has the relay and the reader
+/// sign for them: `feature::RESERVED`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Statement {
+    pub host: String,
+    pub domain: String,
+    pub account: String,
+    pub app: String,
+    /// Year * 100 + month.
+    pub period: u32,
+    /// The month is over: these numbers do not change again.
+    pub closed: bool,
+    /// When the host made this statement.
+    pub time_ms: u64,
+    /// Held when the statement was made (a closed month: at its end).
+    pub bytes: u64,
+    pub blocks: u32,
+    /// Byte-milliseconds stored in the month.
+    pub byte_ms: u128,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub public_out: u64,
+    pub relay_bytes: u64,
+    pub requests: u64,
+    /// The host's prices as its row on chain had them at `block`, when
+    /// the statement was made (a closed month: when it was closed).
+    pub storage_price: u64,
+    pub net_price: u64,
+    pub cpu_price: u64,
+    pub block: u32,
+    /// `charge_of` these numbers at these prices.
+    pub charge: u64,
+    /// The account's last root update the host took (0, empty: none).
+    pub root_sequence: u64,
+    /// `sha256(pssz(that Root))`.
+    pub root_hash: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct SignedStatement {
+    pub statement: Statement,
+    pub host_signature: Vec<u8>,
+}
+
+/// `GET /v1/statements`: the months a statement can be asked for, the
+/// present one last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Periods {
+    pub periods: Vec<u32>,
+}
+
+// ---- months ----------------------------------------------------------------
+
+/// The calendar month (UTC) a time is in: year * 100 + month.
+pub fn period_of(ms: u64) -> u32 {
+    // Days since 1970-01-01 to (year, month), proleptic Gregorian.
+    let days = (ms / 86_400_000) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + (month <= 2) as i64;
+    (year * 100 + month) as u32
+}
+
+/// The first millisecond after the month `period`.
+pub fn period_end(period: u32) -> u64 {
+    let (mut year, mut month) = ((period / 100) as i64, (period % 100) as i64 + 1);
+    if month > 12 {
+        (year, month) = (year + 1, 1);
+    }
+    // Days from 1970-01-01 to the first of that month.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    ((era * 146_097 + doe - 719_468).max(0) as u64) * 86_400_000
+}
+
+/// What is stored, and for how long it has been in the month `period`,
+/// counted up to `at_ms`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Meter {
+    pub bytes: u64,
+    pub period: u32,
+    pub byte_ms: u128,
+    pub at_ms: u64,
+}
+
+/// Brings a meter to `now`. EACH MONTH THAT ENDED on the way is handed to
+/// `ended` as it stood at its last millisecond, and the next begins at
+/// zero: what is stored is counted in each month for exactly the time it
+/// was stored in it, also across months in which nothing was asked. A
+/// clock that went back changes nothing.
+pub fn advance(meter: &mut Meter, now: u64, mut ended: impl FnMut(&Meter)) {
+    let period = period_of(now);
+    // (At most twenty years of months in one step.)
+    for _ in 0..240 {
+        if meter.period >= period {
+            break;
+        }
+        let end = period_end(meter.period).max(meter.at_ms);
+        meter.byte_ms += meter.bytes as u128 * (end - meter.at_ms) as u128;
+        meter.at_ms = end;
+        ended(meter);
+        meter.period = period_of(end).max(meter.period + 1);
+        meter.byte_ms = 0;
+    }
+    if meter.period < period {
+        meter.period = period;
+        meter.byte_ms = 0;
+        meter.at_ms = now;
+    }
+    meter.byte_ms += meter.bytes as u128 * now.saturating_sub(meter.at_ms) as u128;
+    meter.at_ms = meter.at_ms.max(now);
+}
+
+pub const GB: u128 = 1_000_000_000;
+/// Thirty days, in milliseconds: the "month" a storage price is for.
+pub const PRICE_MONTH_MS: u128 = 30 * 86_400_000;
+
+/// What a month's use costs at a host's prices, rounded DOWN, each part
+/// by itself: storage (`storage_price` for one GB kept thirty days), and
+/// transfer (`net_price` for one GB sent or received: stored by the
+/// account, read by it, read by the public from it, carried by the
+/// relay). `cpu_price` (per second of handling) is in the statement and
+/// NOT charged in v1: this version does not measure that time.
+pub fn charge_of(statement: &Statement) -> u64 {
+    let storage = statement.byte_ms.saturating_mul(statement.storage_price as u128) / (GB * PRICE_MONTH_MS);
+    let moved = statement.bytes_in as u128 + statement.bytes_out as u128 + statement.public_out as u128 + statement.relay_bytes as u128;
+    let transfer = moved.saturating_mul(statement.net_price as u128) / GB;
+    u64::try_from(storage.saturating_add(transfer)).unwrap_or(u64::MAX)
+}
+
+/// The digest the host signs under a statement (as its other signatures: the tag, then the record).
+pub fn statement_digest(statement: &Statement) -> [u8; 32] {
+    tagged(STATEMENT_TAG, &[&psio::to_pssz(statement)])
+}
+
+/// A statement as a client takes one: signed by the key ON CHAIN for the
+/// host it names, about this account and app, with the charge its own
+/// numbers give.
+pub fn check_statement(signed: &SignedStatement, host: &str, domain: &str, account: &str, app: &str, host_key: &[u8]) -> Result<(), &'static str> {
+    let s = &signed.statement;
+    if s.host != host || s.domain != domain || s.account != account || s.app != app {
+        return Err("a statement about somebody else");
+    }
+    if s.charge != charge_of(s) {
+        return Err("the charge is not what the statement's own numbers give");
+    }
+    if !host_verify(host_key, &statement_digest(s), &signed.host_signature) {
+        return Err("the statement is not signed by this host's key on chain");
+    }
+    Ok(())
+}
+
+/// `POST /v1/publish`: marks blocks of the account's as public (anyone
+/// may read them at `/v1/pub/...`) or as its own again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Publish {
+    /// Content ids (36 bytes each), at most `LIST_PAGE`.
+    pub cids: Vec<Vec<u8>>,
+    pub public: bool,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Published {
+    /// How many of them are the account's and are now as asked.
+    pub blocks: u32,
+}
+
+/// `GET /v1/ice`: where the host's relay is, and a credential for it that
+/// ends at `expires_ms`. As a page hands it to `RTCPeerConnection`:
+/// `{ urls, username, credential }`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Ice {
+    /// `stun:`, `turn:` and `turns:` addresses, as the node's owner wrote them.
+    pub urls: Vec<String>,
+    pub username: String,
+    pub credential: String,
+    pub expires_ms: u64,
+    /// Ask again this long before the end (milliseconds): a call that is
+    /// still going then gets a fresh credential in time.
+    pub refresh_ms: u64,
+}
+
+/// How long a relay credential lasts, and how long before its end a
+/// client asks for the next.
+pub const ICE_MS: u64 = 60 * 60 * 1000;
+pub const ICE_REFRESH_MS: u64 = 10 * 60 * 1000;
+/// The most credentials one account is given in an hour, in one app.
+pub const ICE_PER_HOUR: u32 = 30;
+
+/// The relay's name for who is using it: `<when it ends, seconds>:<account>.<app>`.
+/// THE STANDARD SHARED-SECRET SCHEME of TURN servers ("TURN REST API",
+/// coturn's `use-auth-secret`): the relay recomputes the password from the
+/// name and the secret it shares with this node, checks the time, and
+/// needs no list of accounts and nothing from the chain.
+pub fn ice_username(expires_ms: u64, account: &str, app: &str) -> String {
+    format!("{}:{account}.{app}", expires_ms / 1000)
+}
+
+/// The account and app of a relay user name; None: not one of ours.
+pub fn ice_user(username: &str) -> Option<(String, String)> {
+    let (expires, who) = username.split_once(':')?;
+    expires.parse::<u64>().ok()?;
+    let (account, app) = who.split_once('.')?;
+    (number_of(account).is_some() && number_of(app).is_some()).then(|| (account.to_string(), app.to_string()))
+}
+
+/// The password for a relay user name: base64 of HMAC-SHA1 of the name
+/// under the shared secret (the scheme's own choice of hash).
+pub fn ice_credential(secret: &[u8], username: &str) -> String {
+    use base64::Engine;
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(secret).expect("any length of key");
+    mac.update(username.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+}
+
+// ---- reading part of a file ------------------------------------------------
+
+/// The bytes a `Range` header asks for, of something `size` long.
+/// `Ok(None)`: no header, or one this host does not act on (several
+/// ranges, another unit): the whole is meant. `Err`: it asks for bytes
+/// that are not there (416).
+pub fn range_of(header: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else { return Ok(None) };
+    if spec.contains(',') {
+        return Ok(None);
+    }
+    let Some((first, last)) = spec.split_once('-') else { return Ok(None) };
+    let number = |text: &str| -> Result<Option<u64>, ()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if text.len() > 19 || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        text.parse().map(Some).map_err(|_| ())
+    };
+    let (Ok(first), Ok(last)) = (number(first), number(last)) else { return Ok(None) };
+    match (first, last) {
+        (None, None) => Ok(None),
+        // The last n bytes.
+        (None, Some(n)) if n == 0 || size == 0 => Err(()),
+        (None, Some(n)) => Ok(Some((size - n.min(size), n.min(size)))),
+        (Some(first), _) if first >= size => Err(()),
+        (Some(first), Some(last)) if last < first => Ok(None),
+        (Some(first), last) => Ok(Some((first, last.map_or(size - 1, |l| l.min(size - 1)) - first + 1))),
+    }
+}
+
+/// THE BLOCKS OF A FILE, in order, as its top block names them. The top
+/// block of a file of more than one block is a dag-pb node of the profile
+/// `unixfs-v1-2025` (IPFS's format, not one of ours: read here by its
+/// published layout, and only as far as the links): each link is a
+/// content id this profile has. None: not such a node.
+pub fn file_links(node: &[u8]) -> Option<Vec<Vec<u8>>> {
+    // A protobuf message: fields as (number << 3 | wire type); PBNode's
+    // field 2 is a PBLink (length-delimited), whose field 1 is the id.
+    fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+        let mut value = 0u64;
+        for shift in (0..64).step_by(7) {
+            let byte = *bytes.get(*at)?;
+            *at += 1;
+            value |= ((byte & 0x7f) as u64) << shift;
+            if byte & 0x80 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    }
+    fn fields<'a>(bytes: &'a [u8], mut each: impl FnMut(u64, &'a [u8]) -> Option<()>) -> Option<()> {
+        let mut at = 0;
+        while at < bytes.len() {
+            let tag = varint(bytes, &mut at)?;
+            match tag & 7 {
+                0 => {
+                    varint(bytes, &mut at)?;
+                }
+                2 => {
+                    let len = usize::try_from(varint(bytes, &mut at)?).ok()?;
+                    let end = at.checked_add(len)?;
+                    each(tag >> 3, bytes.get(at..end)?)?;
+                    at = end;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+    let mut links = Vec::new();
+    fields(node, |field, body| {
+        if field == 2 {
+            let mut id = None;
+            fields(body, |inner, value| {
+                if inner == 1 {
+                    id = Some(value);
+                }
+                Some(())
+            })?;
+            let id = id?;
+            cid_parts(id)?;
+            links.push(id.to_vec());
+        }
+        Some(())
+    })?;
+    (!links.is_empty()).then_some(links)
+}
+
+/// The content types a public file may be served as (asked for with
+/// `?type=`); anything else is `application/octet-stream`. NEVER one a
+/// browser runs as a page or a script.
+pub fn public_type(asked: Option<&str>) -> &'static str {
+    const KNOWN: &[&str] = &["video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/webm", "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "text/plain", "text/vtt", "application/pdf"];
+    asked.and_then(|asked| KNOWN.iter().find(|known| **known == asked).copied()).unwrap_or("application/octet-stream")
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -267,6 +649,8 @@ pub struct BlockRef {
     /// The content id (36 bytes).
     pub cid: Vec<u8>,
     pub size: u32,
+    /// Anyone may read it (`/v1/pub/...`).
+    pub public: bool,
 }
 
 /// `GET /blocks`.
