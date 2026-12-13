@@ -1939,7 +1939,8 @@ const drawBar = () => {
                 el("b", {}, name),
                 ` keep and read your files at `,
                 el("b", {}, hostWanted.domain),
-                `? It is outside ${networkLabel()}. Registered as a host by `,
+                // (A network with no name of its own is "this network": seen on a live chain as "outside network".)
+                `? It is outside ${brand.name ?? networkName ?? "this network"}. Registered as a host by `,
                 ...hostWanted.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
                 hostWanted.claimants.length > MAX_CLAIMANTS ? ` and ${hostWanted.claimants.length - MAX_CLAIMANTS} more.` : `.`,
             ),
@@ -2215,8 +2216,11 @@ const start = (account_: string | null) => {
         },
         // (Not for any app while this device's supervisor is not entered as the dock's account. Who an app's own
         // host is entered as is not asked: the channel is the dock's account's, and the supervisor holds it to that.)
-        // (The dock itself is one of them: its own plugin keeps its settings file.)
-        serves: (app) => apart === undefined && (isListed(app) || app === DOCK_APP),
+        // (The dock itself is one of them: its own plugin keeps its settings file. So is the Hosts registry, LISTED IN
+        // THE STORE OR NOT: the question about a host outside the network is put only after the registry is read
+        // (`askHost`), and a network whose store does not list Hosts must not thereby answer every such question
+        // "not registered". Found on a live chain, where Hosts was installed and not listed.)
+        serves: (app) => apart === undefined && (isListed(app) || app === DOCK_APP || app === HOSTS_APP),
         device: onDevice,
     });
     if (!listening) {

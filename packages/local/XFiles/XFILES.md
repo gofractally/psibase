@@ -874,9 +874,22 @@ a frame of another origin), so the press is the dock's word. If the
 supervisor is to hold the press itself and not take the dock's word, the
 "Allow" button has to be drawn in a frame of the supervisor's own origin
 (as the vault's approval is): the same three actions then stand, with `add`
-sent by that frame. Chromium is where the press reading was written for;
-it is not yet run in a browser at all (see "Trying it"), and Safari and
-Firefox are NOT VERIFIED. The dock FAILS CLOSED: only the browser's own
+sent by that frame.
+
+*Run in a browser (headless Chromium, "Chrome for Testing" build 1255,
+against a development chain over https, 2026-12-13):* a request an app's
+script posts with no press: the dock's top page reads `isActive` false,
+answers `no-press`, draws nothing. The same request posted by the handler
+of a real click on a button INSIDE the app's frame (another origin than
+the dock's): the dock's top page reads `isActive` true, reads the registry
+and draws the question naming who registered the domain. The same request
+8 s after a press: `isActive` false again. (A debugger's script injection
+counts as a press to the browser, so the walk measures on timers and reads
+afterwards.) Safari and Firefox are NOT VERIFIED. The same run found that
+the dock asked the registry only where the store lists the Hosts app, so
+on a network that had installed and not listed it every question was
+answered "not registered": the dock now reads the Hosts registry listed or
+not. The dock FAILS CLOSED: only the browser's own
 `navigator.userActivation.isActive === true` at the dock's top page is a
 press; where a browser has no `userActivation`, or does not report a press
 made inside a framed app to the page above it, no question is drawn and no
