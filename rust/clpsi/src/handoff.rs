@@ -252,8 +252,8 @@ pub struct Record {
 
 /// The account's two ROOT PRIVATE KEYS (`psibase_app_keys`): each its
 /// private key and its chain code, 64 bytes, hex. Its key in every app
-/// is derived from them, so they go where its signing key goes: into the
-/// vault, and nowhere else.
+/// is derived from them, so they go into the vault process's MEMORY and
+/// nowhere else: nothing of them is ever written to a file.
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roots {

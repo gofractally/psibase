@@ -249,9 +249,10 @@ made (`Supervisor/ui/src/host/seal.ts:42-58`); a request has no field for an app
   passkey was used on `/cli-login.html`, sealed with HPKE to a one-time key the terminal made and put in the
   link it printed (`Vault/ui/src/cli-login/{hpke.ts,cli-login-link.ts,page.ts}`), posted only to
   `http://127.0.0.1:*` (the page's `form-action`), and only after the page read the account's present key from
-  the chain. AT REST as the terminal keeps the signing key today: a key file per secret, the secret under
-  AES-256-GCM with a key made from the user's passphrase by PBKDF2-HMAC-SHA256, the file's name authenticated
-  with it (`rust/psibase_vault/src/lib.rs`, header). THE RULE "A CHILD SCALAR NEVER LEAVES THE VAULT" HOLDS IN THE
+  the chain. AT REST: NOWHERE (the owner, 2026-12-13: in memory only, through the web login's hand-off). The
+  terminal's vault process holds the roots in its memory; no file, passphrase or keychain entry holds them, and
+  when the process ends the terminal is handed them again by the next sign-in through the browser
+  (`rust/psibase_vault/src/roots.rs`, `rust/clpsi/src/vaultd.rs`). THE RULE "A CHILD SCALAR NEVER LEAVES THE VAULT" HOLDS IN THE
   TERMINAL TOO: the roots live in the terminal's vault process and nowhere else; a client plugin or a view under
   clpsi gets the same two operations as in a browser (decap, sign), named by the broker for the calling app,
   never a scalar and never a root. So the two host calls are answered in the terminal as well, and Chat's

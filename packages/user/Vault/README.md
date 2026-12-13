@@ -401,42 +401,44 @@ before the passkey is asked for.
 - **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
   AES-128-GCM, as the record always was), sealed to the terminal's one-time
   key, bound to that sign-in's nonce, posted to `127.0.0.1` (or pasted).
-- **At rest**: clpsi's vault process (`rust/clpsi/src/vaultd.rs`) keeps
-  them in `~/.clpsi/keys/<account>.roots`, mode 0600: PBKDF2-HMAC-SHA256
-  (200,000 rounds) and AES-256-GCM under the passphrase the account's key
-  is under, the account's name authenticated. The file names the two
-  PUBLIC roots in the clear.
+- **At rest: nowhere.** clpsi's vault process (`rust/clpsi/src/vaultd.rs`)
+  hands them to `vault.wasm`, which holds them IN ITS MEMORY and has no
+  method that makes a file of them or reads one. No file, no passphrase
+  and no keychain entry holds the roots or anything made from them. When
+  the vault process ends (told to stop, idle for `$CLPSI_VAULT_IDLE`
+  seconds, the machine restarted) they are gone: the account's signing
+  key unlocks again with its passphrase, and the account's key in an app
+  is answered again only after the next sign-in through the browser,
+  which hands the roots over anew.
 - **In use**: only `vault.wasm` (`rust/psibase_vault/src/roots.rs`, no
-  imports) has them unlocked. It answers a box's secret or a signature
-  under ONE app's key; the app is the broker's stamp
+  imports) has them. It answers a box's secret or a signature under ONE
+  app's key; the app is the broker's stamp
   (`psibase_broker::Broker::app_keys`), never a plugin's word. There is no
-  method that gives a root or an app's private key out, and `export` does
-  not open the roots' file.
+  method that gives a root or an app's private key out.
 
-**What the terminal ends up holding**: the account's signing (active) key,
-and the two root private keys with their chain codes: the account's key in
-EVERY app on this network, present and future, for as long as these roots
-are the account's. Not the owner key, not the passkey's secret, not P.
+**What the terminal ends up holding**: on disk, the account's signing
+(active) key under its passphrase, as before, and nothing else. In the
+vault process's memory, while it lives: the two root private keys with
+their chain codes, which are the account's key in EVERY app on this
+network, present and future, for as long as these roots are the account's.
+Not the owner key, not the passkey's secret, not P.
 
-**What a stolen key file gives.** `<account>.roots` alone: the two public
-roots (which the chain publishes anyway) and an offline guess at the
-passphrase, 200,000 PBKDF2 rounds a guess. With the passphrase (or where
-clpsi made and keeps the passphrase itself: with the user's login, which
-holds both): everything ever sealed to the account's key in any app can be
-opened, what will be sealed to it can be, and the account's app signatures
-can be forged. REPLACING THE ACCOUNT'S SIGNING KEY DOES NOT UNDO THIS: the
-roots come from the passkey, not from the signing key, and publishing the
-same passkey's roots again gives the same keys. Taking it back needs roots
-that are NOT these (another passkey for the account, or a root derivation
-with a counter, which the suite does not have) and every peer re-sealing:
-neither is built. The roots' file goes where the account's key goes: where
-signing out takes the key out of the terminal's vault (a key under a
-passphrase clpsi made itself), the roots' file is deleted; where the key
-stays (a passphrase the user gave), the roots stay with it; a change of
-passphrase rewraps both.
+**What a stolen key file gives.** The signing key under an offline guess
+at its passphrase, as before key roots, and NOTHING of the roots: no file
+of the terminal's home is of them. What can read the vault process's
+memory while it holds them (the same user's other processes, a debugger,
+root) has what the browser's vault has while it is open: everything ever
+sealed to the account's key in any app can be opened, what will be sealed
+to it can be, and the account's app signatures can be forged. REPLACING
+THE ACCOUNT'S SIGNING KEY DOES NOT UNDO THAT: the roots come from the
+passkey, not from the signing key, and publishing the same passkey's roots
+again gives the same keys. Taking it back needs roots that are NOT these
+(another passkey for the account, or a root derivation with a counter,
+which the suite does not have) and every peer re-sealing: neither is
+built. Signing out of the terminal forgets the roots it holds.
 
 **Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
-(2), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
+(2), `rust/clpsi/src/vaultd.rs` (the roots are in no file of the home), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
 `KeyNotes/e2e/key-roots-terminal.mjs` (12 steps: the note sealed in the
 browser read in the terminal, and back).
 

@@ -1010,10 +1010,11 @@ carries one more member, after `expires`:
 ```
 
 each the root's private key (32 bytes) followed by its chain code (32): the root things are
-sealed to, and the root that signs. The terminal puts them in its vault under the passphrase
-the account's key is under (a file of their own, `keys/<account>.roots`; there is no export of
-them) and answers its plugins' `app_decap` and `app_sign` from them, as the browser's vault
-does. An account handed over without the member (one signed in from a key file has no roots)
+sealed to, and the root that signs. The terminal hands them to its vault process, which holds
+them in memory only (no file, no passphrase and no keychain entry holds them; there is no
+export of them; they are gone when that process ends, and the next sign-in through the browser
+hands them over again) and answers its plugins' `app_decap` and `app_sign` from them, as the
+browser's vault does. An account handed over without the member (one signed in from a key file has no roots)
 is signed in, and a plugin that asks for its key in an app is told `vault-locked`, with the way
 on. What the member gives whoever opens the record is more than the signing key and outlives
 it: the account's key in every app, which replacing the signing key does not take back.

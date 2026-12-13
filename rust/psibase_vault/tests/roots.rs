@@ -1,6 +1,6 @@
-//! The account's key roots in the terminal's vault module: taken in once,
-//! kept under the passphrase, used for one app at a time, and never given
-//! out. Held to `psibase_app_keys` (what a sender and the browser's vault
+//! The account's key roots in the terminal's vault module: handed in,
+//! held in memory only (the module makes no file of them and reads
+//! none), used for one app at a time, and never given out. Held to `psibase_app_keys` (what a sender and the browser's vault
 //! compute) from the outside: through `Vault::handle` alone.
 
 use psibase_app_keys as keys;
@@ -29,8 +29,8 @@ fn request(method: &str) -> Request {
     Request { method: method.to_string(), name: "alice".to_string(), ..Request::default() }
 }
 
-fn sealed(vault: &mut Vault, text: &str) -> Reply {
-    vault.handle(&Request { passphrase: "correct horse".into(), text: text.into(), entropy: (1..=28).collect(), ..request(method::ROOTS_SEAL) })
+fn held(vault: &mut Vault, text: &str) -> Reply {
+    vault.handle(&Request { text: text.into(), ..request(method::ROOTS_HOLD) })
 }
 
 fn used(vault: &mut Vault, method: &str, asked: &Use) -> Result<Vec<Vec<u8>>, String> {
@@ -73,26 +73,32 @@ fn holds(reply: &Reply, secret: &[u8]) -> bool {
 }
 
 #[test]
-fn the_roots_are_taken_in_kept_under_the_passphrase_and_open_what_was_sealed_to_the_accounts_key_in_an_app() {
+fn the_roots_are_held_in_memory_alone_and_open_what_was_sealed_to_the_accounts_key_in_an_app() {
     let (enc, sig, text) = roots(1);
-    let mut vault = Vault::new();
-    let taken = sealed(&mut vault, &text);
-    assert_eq!(taken.error, None);
-    // What comes back: the two PUBLIC roots, as the chain holds them.
-    assert_eq!(taken.bytes, [enc.public().unwrap().encode(), sig.public().unwrap().encode()].concat());
-    let file = String::from_utf8(taken.file.clone()).unwrap();
-    assert!(file.contains("psibase-key-roots/1") && file.contains("pbkdf2-hmac-sha256/aes-256-gcm") && file.contains(&hex(&taken.bytes)));
-
-    // Another start: locked, until the passphrase; and only as the account it was kept for.
     let mut again = Vault::new();
     let (eph, sealed_box) = a_box(&enc, NOTES, b"note/1", b"hello alice", 5);
     let ask = Use { app: NOTES, expected: vec![], items: vec![Item { value: eph.clone(), context: b"note/1".to_vec() }] };
-    assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::LOCKED));
-    let open = |vault: &mut Vault, name: &str, passphrase: &str| vault.handle(&Request { name: name.into(), passphrase: passphrase.into(), file: taken.file.clone(), ..request(method::ROOTS_OPEN) });
-    assert_eq!(open(&mut again, "alice", "wrong").error.as_deref(), Some("wrong passphrase"));
-    assert!(open(&mut again, "bob", "correct horse").error.is_some(), "the account's name is part of the file");
-    assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::LOCKED), "a refusal unlocks nothing");
-    assert_eq!(open(&mut again, "alice", "correct horse").bytes, taken.bytes);
+    // A vault that was not handed them: not held, and it says so.
+    assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::NOT_HELD));
+    assert!(!again.handle(&request(method::ROOTS_HELD)).flag);
+    let taken = held(&mut again, &text);
+    assert_eq!(taken.error, None);
+    // What comes back: the two PUBLIC roots, as the chain holds them, and NOTHING to store.
+    assert_eq!(taken.bytes, [enc.public().unwrap().encode(), sig.public().unwrap().encode()].concat());
+    assert!(taken.file.is_empty() && taken.text.is_empty());
+    assert!(again.handle(&request(method::ROOTS_HELD)).flag);
+    // Held as the account they were handed for, and no other.
+    assert!(!again.handle(&Request { name: "bob".into(), ..request(method::ROOTS_HELD) }).flag);
+    assert!(again.handle(&Request { name: "bob".into(), bytes: psio::to_pssz(&ask), ..request(method::APP_DECAP) }).error.unwrap().starts_with(fault::NOT_HELD));
+    // ANOTHER START of the module (the vault process ended): nothing is held, and nothing brings them
+    // back but being handed them again. No passphrase does, with any file: there is no such method.
+    let mut next = Vault::new();
+    assert!(used(&mut next, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::NOT_HELD));
+    for gone in ["roots-open", "roots-seal", "roots-rewrap"] {
+        let reply = next.handle(&Request { passphrase: "correct horse".into(), text: text.clone(), file: text.clone().into_bytes(), entropy: vec![9; 60], ..request(gone) });
+        assert!(reply.error.is_some() && reply.file.is_empty() && reply.bytes.is_empty(), "{gone}");
+        assert!(!next.handle(&request(method::ROOTS_HELD)).flag, "{gone}");
+    }
 
     // The box's secret: what the sender computed, and it opens the box.
     let secrets = used(&mut again, method::APP_DECAP, &ask).unwrap();
@@ -115,9 +121,12 @@ fn the_roots_are_taken_in_kept_under_the_passphrase_and_open_what_was_sealed_to_
     assert!(!keys::verify_for(&key, &scope(NOTES), b"signed-text/2", &digest, &signed[0]));
     assert!(!keys::verify_for(&keys::app_public(&sig.public().unwrap(), OTHER_APP).unwrap(), &scope(OTHER_APP), b"signed-text/1", &digest, &signed[0]));
 
-    // Locked: nothing more.
+    // Forgotten for the account alone, or with everything (`lock`): nothing more.
+    again.handle(&request(method::ROOTS_FORGET));
+    assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::NOT_HELD));
+    held(&mut again, &text);
     again.handle(&request(method::LOCK));
-    assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::LOCKED));
+    assert!(used(&mut again, method::APP_DECAP, &ask).unwrap_err().starts_with(fault::NOT_HELD));
 }
 
 #[test]
@@ -125,7 +134,7 @@ fn the_key_the_asker_expects_is_checked_before_anything_is_done() {
     let (enc, sig, text) = roots(1);
     let (other_enc, _, _) = roots(2);
     let mut vault = Vault::new();
-    sealed(&mut vault, &text);
+    held(&mut vault, &text);
     let item = |value: Vec<u8>| vec![Item { value, context: b"note/1".to_vec() }];
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
     let mine = keys::app_public(&enc.public().unwrap(), NOTES).unwrap().to_vec();
@@ -143,7 +152,7 @@ fn the_key_the_asker_expects_is_checked_before_anything_is_done() {
 fn one_item_that_is_not_allowed_refuses_the_whole_request() {
     let (enc, _, text) = roots(1);
     let mut vault = Vault::new();
-    sealed(&mut vault, &text);
+    held(&mut vault, &text);
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
     let good = Item { value: eph.clone(), context: b"note/1".to_vec() };
     let refused = |vault: &mut Vault, method: &str, items: Vec<Item>| {
@@ -176,34 +185,35 @@ fn one_item_that_is_not_allowed_refuses_the_whole_request() {
 }
 
 #[test]
-fn no_answer_of_the_vault_and_no_file_holds_a_root_or_an_apps_private_key() {
+fn no_answer_of_the_vault_holds_a_root_or_an_apps_private_key_and_none_is_a_file() {
     let (enc, sig, text) = roots(1);
     let never = secrets(&enc, &sig);
     let mut vault = Vault::new();
-    let taken = sealed(&mut vault, &text);
+    let taken = held(&mut vault, &text);
     let (eph, _) = a_box(&enc, NOTES, b"note/1", b"x", 5);
     let asked = |app: u64, value: Vec<u8>, context: &[u8]| psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value, context: context.to_vec() }] });
-    let with = |method: &str, passphrase: &str, text: &str, bytes: Vec<u8>, file: &[u8]| Request { passphrase: passphrase.into(), text: text.into(), bytes, file: file.to_vec(), entropy: vec![9; 60], ..request(method) };
-    let roots_file = &taken.file[..];
-    // Every method there is, with the roots' file and its passphrase where one is taken: the ones
-    // that give a SIGNING key out (`export`, in each form) among them.
+    let with = |method: &str, passphrase: &str, text: &str, bytes: Vec<u8>| Request { passphrase: passphrase.into(), text: text.into(), bytes, entropy: vec![9; 60], ..request(method) };
+    // Every method there is while the roots are held: the ones that give a SIGNING key out (`export`,
+    // in each form) and the ones that make a key's file (`seal`) among them.
     let every = [
-        with(method::ROOTS_OPEN, "correct horse", "", vec![], roots_file),
-        with(method::ROOTS_REWRAP, "correct horse", "another", vec![], roots_file),
-        with(method::APP_DECAP, "", "", asked(NOTES, eph.clone(), b"note/1"), &[]),
-        with(method::APP_DECAP, "", "", asked(OTHER_APP, eph.clone(), b"note/1"), &[]),
-        with(method::APP_SIGN, "", "", asked(NOTES, vec![9; 32], b"signed-text/1"), &[]),
-        with(method::APP_SIGN, "", "", asked(OTHER_APP, vec![9; 32], b"signed-text/1"), &[]),
-        with(method::EXPORT, "correct horse", "", vec![], roots_file),
-        with(method::EXPORT, "correct horse", "pem", vec![], roots_file),
-        with(method::EXPORT, "correct horse", "wif", vec![], roots_file),
-        with(method::OPEN, "correct horse", "", vec![], roots_file),
-        with(method::PUBLIC, "", "", vec![], roots_file),
-        with(method::SPKI, "", "", vec![], &[]),
-        with(method::SIGN, "", "", vec![9; 32], &[]),
-        with(method::UNLOCKED, "", "", vec![], &[]),
-        with("roots-export", "correct horse", "", vec![], roots_file),
-        with("app-private", "correct horse", "", asked(NOTES, eph, b"note/1"), roots_file),
+        with(method::ROOTS_HELD, "", "", vec![]),
+        with(method::APP_DECAP, "", "", asked(NOTES, eph.clone(), b"note/1")),
+        with(method::APP_DECAP, "", "", asked(OTHER_APP, eph.clone(), b"note/1")),
+        with(method::APP_SIGN, "", "", asked(NOTES, vec![9; 32], b"signed-text/1")),
+        with(method::APP_SIGN, "", "", asked(OTHER_APP, vec![9; 32], b"signed-text/1")),
+        with(method::SEAL, "correct horse", "", vec![]),
+        with(method::EXPORT, "correct horse", "", vec![]),
+        with(method::EXPORT, "correct horse", "pem", vec![]),
+        with(method::EXPORT, "correct horse", "wif", vec![]),
+        with(method::OPEN, "correct horse", "", vec![]),
+        with(method::PUBLIC, "", "", vec![]),
+        with(method::SPKI, "", "", vec![]),
+        with(method::SIGN, "", "", vec![9; 32]),
+        with(method::UNLOCKED, "", "", vec![]),
+        with("roots-export", "correct horse", "", vec![]),
+        with("roots-seal", "correct horse", &text, vec![]),
+        with("roots-rewrap", "correct horse", "another", vec![]),
+        with("app-private", "correct horse", "", asked(NOTES, eph, b"note/1")),
     ];
     let mut replies = vec![taken.clone()];
     for request in &every {
@@ -214,18 +224,17 @@ fn no_answer_of_the_vault_and_no_file_holds_a_root_or_an_apps_private_key() {
             assert!(!holds(reply, secret), "answer {index} holds a private key");
         }
     }
-    // The methods that give a signing key out do not open the roots' file; there is no method that gives roots out.
+    // Nothing the module answers about the roots is a file: its host has nothing of them to store.
+    // (The one answer with a file is `seal`'s, the SIGNING key's, which is another key.)
     for (index, request) in every.iter().enumerate() {
-        if [method::EXPORT, method::OPEN, "roots-export", "app-private"].contains(&request.method.as_str()) {
-            assert!(replies[index + 1].error.is_some(), "{}", request.method);
+        let reply = &replies[index + 1];
+        if request.method != method::SEAL {
+            assert!(reply.file.is_empty(), "{} answered a file", request.method);
+        }
+        if ["roots-export", "roots-seal", "roots-rewrap", "app-private"].contains(&request.method.as_str()) {
+            assert!(reply.error.is_some(), "{}", request.method);
         }
     }
-    // The file under another passphrase is the same roots, and the old passphrase does not open it.
-    let rewrapped = &replies[2];
-    assert!(rewrapped.error.is_none() && rewrapped.bytes.is_empty() && rewrapped.text.is_empty());
-    let mut other = Vault::new();
-    assert!(other.handle(&Request { passphrase: "correct horse".into(), file: rewrapped.file.clone(), ..request(method::ROOTS_OPEN) }).error.is_some());
-    assert_eq!(other.handle(&Request { passphrase: "another".into(), file: rewrapped.file.clone(), ..request(method::ROOTS_OPEN) }).bytes, taken.bytes);
 }
 
 #[test]
@@ -243,9 +252,8 @@ fn what_is_not_key_roots_is_not_taken_in() {
         text.replace(r#""sig":""#, r#""sig":"00"#),
         text.replace("{", r#"{"extra":1,"#),
     ] {
-        let reply = sealed(&mut vault, &bad);
-        assert!(reply.error.is_some() && reply.file.is_empty(), "{bad}");
+        let reply = held(&mut vault, &bad);
+        assert!(reply.error.is_some() && reply.bytes.is_empty(), "{bad}");
+        assert!(!vault.handle(&request(method::ROOTS_HELD)).flag, "{bad}");
     }
-    let short = vault.handle(&Request { passphrase: "p".into(), text, entropy: vec![1; 8], ..request(method::ROOTS_SEAL) });
-    assert!(short.error.unwrap().contains("randomness"));
 }

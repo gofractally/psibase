@@ -5,13 +5,15 @@
 //   1. bob signs a terminal in through the browser: clpsi's OWN sign-in screen (headless), the Vault's cli-login page
 //      in a browser where bob is signed in, bob's passkey asked anew. The page says what is handed over. The record
 //      (HPKE-sealed to the terminal's one-time key) carries bob's signing key and bob's key roots;
-//   2. the terminal's vault keeps them as two files, each under the passphrase; nothing gives the roots out;
+//   2. the terminal's home holds one file of the account, its signing key: the roots are in the vault process's
+//      memory and in no file; nothing gives the roots out;
 //   3. `clpsi call notes-x inbox` opens the note sealed in the browser (app_decap, answered by the terminal's vault);
 //      the terminal has the same key in notes-x as the browser; notes-y in the terminal cannot open the note;
 //   4. a text signed in the terminal is bob's when alice checks it in the browser's notes-x, and not in notes-y;
 //      and a note sealed in the terminal opens in alice's browser;
 //   5. the apps' terminal view (`clpsi open notes-x`) shows the key and the note;
-//   6. with the vault process stopped and no passphrase the plugin is told `vault-locked`.
+//   6. with the vault process stopped the roots are gone: the passphrase unlocks the signing key and nothing more,
+//      and the plugin is told `vault-locked`, to sign in through the browser again.
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -135,18 +137,27 @@ try {
                 child.kill();
             }
         });
-        await step("the terminal's vault holds two files of the account, each the user's alone: its signing key and its key roots, neither in the clear", async () => {
+        await step("the terminal's home holds ONE file of the account, its signing key: the key roots are in the vault process's memory and in no file", async () => {
             const files = fs.readdirSync(path.join(home, "keys")).sort();
-            if (files.join(",") !== `${bob}.key,${bob}.roots`) throw new Error(files.join(","));
-            const roots = fs.readFileSync(path.join(home, "keys", `${bob}.roots`), "utf8");
-            const file = JSON.parse(roots);
-            const mode = (fs.statSync(path.join(home, "keys", `${bob}.roots`)).mode & 0o777).toString(8);
-            if (file.kind !== "psibase-key-roots/1" || file.kdf !== "pbkdf2-hmac-sha256/aes-256-gcm" || file.public_roots.length !== 260 || mode !== "600") throw new Error(`${file.kind} ${file.kdf} ${mode}`);
-            if (Object.keys(file).sort().join(",") !== "ciphertext,iterations,kdf,kind,nonce,public_roots,salt") throw new Error(Object.keys(file).join(","));
+            if (files.join(",") !== `${bob}.key`) throw new Error(files.join(","));
+            // Every file of the clpsi home, whatever it is: none is of key roots, none names them.
+            const all = [];
+            const walk = (dir) => {
+                for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                    const full = path.join(dir, entry.name);
+                    if (entry.isDirectory()) walk(full);
+                    else if (entry.isFile()) all.push(full);
+                }
+            };
+            walk(home);
+            for (const file of all) {
+                const text = fs.readFileSync(file).toString("latin1");
+                if (/\.roots$/.test(file) || text.includes("psibase-key-roots") || text.includes('"enc"') || text.includes("public_roots")) throw new Error(`${path.relative(home, file)} is of key roots`);
+            }
             // `clpsi key export` gives a SIGNING key out; there is no way to have the roots out.
             const exported = await clpsi(["key", "export", bob]);
-            if (exported.out.includes(file.ciphertext.slice(0, 16))) throw new Error("export wrote the roots' file");
-            return `keys/${files.join(", keys/")} (mode ${mode}); ${file.kdf}, ${file.iterations} rounds; the file names its two PUBLIC roots`;
+            if (/roots/i.test(exported.out)) throw new Error("export says something of roots");
+            return `keys/${files.join(", keys/")}; ${all.length} files in the terminal's home, none of key roots`;
         });
         await step(`clpsi reads the note ${alice} sealed in notes-x in the BROWSER (app_decap answered by the terminal's vault)`, async () => {
             const inbox = await call("notes-x", "inbox");
@@ -211,14 +222,16 @@ try {
             if (r.code !== 0 || !key("notes-y", screen) || key("notes-y", screen) === key("notes-x", x) || !screen.includes("This app keeps no notes")) throw new Error(screen.slice(0, 300));
             return `notes-y ${key("notes-y", screen)}; notes-x ${key("notes-x", x)}`;
         });
-        await step("the vault process stopped: locked. Without the passphrase the plugin is told `vault-locked`, in words; with it the note opens again", async () => {
+        await step("the vault process stopped: the roots are gone with it. With the passphrase the signing key unlocks again and the roots do NOT come back: the plugin is told `vault-locked`, to sign in through the browser again; no file of them appeared", async () => {
             await clpsi(["vault", "stop"]);
-            const { CLPSI_PASSPHRASE: _, ...without } = env;
-            const r = await new Promise((done) => execFile(CLPSI, [...node, "call", "notes-x", "inbox", "{}"], { env: without, timeout: 60000 }, (error, out, err) => done({ code: error ? 1 : 0, text: (err || out).trim() })));
-            if (r.code === 0 || !r.text.includes("vault-locked") || !r.text.includes("is locked in this terminal's vault")) throw new Error(r.text.slice(-300));
-            const inbox = await call("notes-x", "inbox");
-            if (!inbox.some((n) => n.text === NOTE && n.opened)) throw new Error("not opened with the passphrase");
-            return `"${r.text.split("\n").slice(-1)[0].slice(0, 110)}…"`;
+            // (With the passphrase in the environment: it unlocks the key's file, and that is all it can do.)
+            const r = await new Promise((done) => execFile(CLPSI, [...node, "call", "notes-x", "inbox", "{}"], { env, timeout: 60000 }, (error, out, err) => done({ code: error ? 1 : 0, text: (err || out).trim() })));
+            if (r.code === 0 || !r.text.includes("vault-locked") || !r.text.includes("does not hold the key roots") || !r.text.includes("through the browser")) throw new Error(r.text.slice(-300));
+            const who = (await clpsi(["whoami"])).out;
+            if (!who.includes(bob)) throw new Error(`whoami: ${who.slice(0, 120)}`);
+            const files = fs.readdirSync(path.join(home, "keys")).sort();
+            if (files.join(",") !== `${bob}.key`) throw new Error(files.join(","));
+            return `"${r.text.split("\n").slice(-1)[0].slice(0, 130)}…"; still signed in as ${bob}; keys/${files.join(",")}`;
         });
     } finally {
         await clpsi(["vault", "stop"]);
