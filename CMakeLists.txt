@@ -1315,22 +1315,25 @@ psibase_package(
         WASM ${CMAKE_CURRENT_BINARY_DIR}/CommonApi.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/CommonApi-schema.json
         SERVER common-api
-        DATA      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
-        DATA      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
-        DATA      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
-        DATA GLOB ${COMMON_API}/common/resources/*.mjs                        common/
-        DATA GLOB ${THIRD_FILES}                                              common
-        DATA      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/plugin-tester/ui/dist/* /common/plugin-tester/
-        DATA      ${COMMON_API}/common/default-pages/index.html               /common/default-pages/index.html
-        DATA      ${COMMON_API}/common/default-pages/style.css                /common/default-pages/style.css
-        DATA      ${COMMON_API}/common/default-pages/page.js                  /common/default-pages/page.js
-    POSTINSTALL ${COMMON_API}/postinstall.json
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/common-lib.js common/common-lib.js
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/account.js    common/account.js
+        SITE      ${COMMON_API}/common/packages/common-lib/dist/preferences.js common/preferences.js
+        SITE GLOB ${COMMON_API}/common/resources/*.mjs                        common/
+        SITE GLOB ${THIRD_FILES}                                              common
+        SITE      ${COMPONENT_BIN_DIR}/${ComponentParser_OUTPUT_FILE}         /common/${ComponentParser_OUTPUT_FILE}
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/CommonApi/common/packages/plugin-tester/ui/dist/* /common/plugin-tester/
+        SITE      ${COMMON_API}/common/default-pages/index.html               /common/default-pages/index.html
+        SITE      ${COMMON_API}/common/default-pages/style.css                /common/default-pages/style.css
+        SITE      ${COMMON_API}/common/default-pages/page.js                  /common/default-pages/page.js
+        # The shared library is kept in Files: the folder `site` of common-api's files (its `/common/...`), which
+        # the http service asks on every host (packages/user/Ipfs/SITES.md). The policy of the one page that has
+        # its own (the "Nothing here yet" page) is `_csp-paths`, word for word what `sites` was told.
+        SITE      ${COMMON_API}/site-settings/_csp-paths                      /_csp-paths
     DEPENDS CommonApiCommonLib_js
     DEPENDS ${ComponentParser_DEP}
     DEPENDS ${PluginTester_js_DEP}
     DEPENDS wasm
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1383,10 +1386,10 @@ psibase_package(
     SERVICE auth-none
         WASM ${CMAKE_CURRENT_BINARY_DIR}/AuthNone.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/AuthNone-schema.json
-        DATA ${Plugins_OUTPUT_FILE_auth_none} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_auth_none} /plugin.wasm
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1618,7 +1621,7 @@ psibase_package(
     SERVICE setcode
         WASM ${CMAKE_CURRENT_BINARY_DIR}/SetCode.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/SetCode-schema.json
-        DATA ${Plugins_OUTPUT_FILE_setcode} /plugin.wasm
+        SITE ${Plugins_OUTPUT_FILE_setcode} /plugin.wasm
         FLAGS isPrivileged
         SERVER setcode+1
         INIT
@@ -1627,7 +1630,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/RSetCode-schema.json
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)"
 )
 
 psibase_package(
@@ -1782,11 +1785,14 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/Supervisor.psi
     NAME Supervisor
     VERSION ${PSIBASE_VERSION}.0
-    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)"
-    POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/postinstall.json
+    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)"
     SERVICE supervisor
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
-        DATA ${SUPERVISOR_WASM} /supervisor.wasm
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
+        SITE ${SUPERVISOR_WASM} /supervisor.wasm
+        # The site is kept in Files (packages/user/Ipfs/SITES.md). The policy of the site (`_csp`) and of each
+        # page that has its own (`_csp-paths`) are files of the folder, word for word what `sites` was told.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/site-settings/_csp-paths /_csp-paths
     DEPENDS ${Supervisor_js_DEP} SupervisorWasm ${SUPERVISOR_WASM}
 )
 

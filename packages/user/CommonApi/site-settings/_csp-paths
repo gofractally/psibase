@@ -1,0 +1,3 @@
+{
+  "/common/default-pages/index.html": "default-src 'self';script-src 'self';style-src 'self';img-src 'self';font-src 'self';connect-src 'self' branding.{{root}} packages.{{root}};frame-src 'none';frame-ancestors 'self';base-uri 'none';form-action 'self';object-src 'none';"
+}
