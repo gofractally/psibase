@@ -1677,6 +1677,30 @@ TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey 
    CHECK(!f.startListening(password, http, true).has_value());
    CHECK(!f.state().enrolled);
    CHECK(f.state().armed);
+
+   // A VAULT THAT A PASSKEY UNLOCKED IS NOT A DEVELOPMENT NODE'S. Only a
+   // vault whose state says `development` (the node was started with
+   // --insecure-test-mode, which the node itself refuses on any listener
+   // beyond this machine and on any public host name) lets a node with a
+   // TCP listener start with neither a passkey nor a password; the node's
+   // own test holds that case (programs/psinode/tests/test_admin_login.py,
+   // test_start_in_insecure_test_mode). Here the vault is made and
+   // unlocked by the passkey, the passkey's row is taken out, and the start
+   // is refused as ever. (The faults: the check skipped always; skipped
+   // for any vault that is unlocked.)
+   {
+      REQUIRE(f.enroll().status == HttpStatus::ok);
+      auto [made, session] = f.vaultSignIn(secretOf(0x71));
+      REQUIRE(made == "made");
+      auto view = f.vault({remote, cookie(session)});
+      REQUIRE(view.state() == "unlocked");
+      auto table = XAdmin{}.open<AdminPasskeyTable>();
+      auto row   = table.get({});
+      REQUIRE(row.has_value());
+      table.remove(*row);
+      refused(f.startListening("", http), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+      refused(f.startListening("", https), "PSIBASE_ADMIN_ENROLL_PASSWORD is not set");
+   }
 }
 
 TEST_CASE("x-admin login: the admin page's browser can use the other local services")
