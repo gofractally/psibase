@@ -55,6 +55,11 @@ namespace psibase
       return records && records->usable();
    }
 
+   std::string NativeAotCache::unusableBecause() const
+   {
+      return records ? records->unusableBecause() : std::string("it could not be set up");
+   }
+
    std::optional<std::vector<char>> NativeAotCache::load(const Key& key) const noexcept
    {
       try
@@ -63,7 +68,14 @@ namespace psibase
             return std::nullopt;
          auto record = records->read(key);
          if (!record)
+         {
+            while (auto refused = records->takeRefusedRecord())
+               PSIBASE_LOG(loggers::generic::get(), warning)
+                   << "Compiled-module cache record " << *refused
+                   << " was erased and not loaded: a record must be a file of this user that "
+                      "nobody else can write to (mode 0600). The module will be compiled again";
             return std::nullopt;
+         }
          if (!verified(key, *record))
          {
             records->erase(key);

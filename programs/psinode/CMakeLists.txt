@@ -115,6 +115,7 @@ if(Python_Interpreter_FOUND)
     set_tests_properties(py_test_keepalive_retry PROPERTIES
         ENVIRONMENT PYTHONPATH=${PSINODE_TEST_PYTHONPATH})
     add_psinode_test(test_connect)
+    add_psinode_test(test_module_cache)
     add_psinode_test(test_routing)
     set_tests_properties(psinode_test_routing PROPERTIES PROCESSORS 7)
     add_psinode_test(test_crash ${LIBSOFTHSM2_ARG})

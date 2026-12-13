@@ -5,8 +5,11 @@
 #include <psibase/NativeFunctions.hpp>
 #include <psibase/NativeHostFunctions.hpp>
 #include <psibase/crypto.hpp>
+#include <psibase/log.hpp>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
+#include <set>
 #include <tuple>
 #include <unistd.h>
 #if defined(PSIBASE_VM_LLVM_AOT)
@@ -69,6 +72,39 @@ namespace psibase
       }
    }  // namespace
 
+   namespace
+   {
+      // The one line about a cache directory that is not used, once per
+      // directory in a process. Without it nothing told a directory that was
+      // used from one that was not: the process compiled every module at
+      // every start and said nothing (2026-12: a directory another program
+      // had made 0755 cost every test node its cache for hours). `instead`
+      // is where compiled modules are kept now.
+      void sayNotUsed(const std::filesystem::path& path,
+                      const NativeAotCache&        cache,
+                      std::string_view             instead)
+      {
+         try
+         {
+            static std::mutex            mutex;
+            static std::set<std::string> said;
+            {
+               std::lock_guard lock{mutex};
+               if (!said.insert(path.string()).second)
+                  return;
+            }
+            PSIBASE_LOG(loggers::generic::get(), warning)
+                << "The compiled-module cache " << path.string()
+                << " is not used: " << NativeAotDirectory::requirement
+                << ". Found: " << cache.unusableBecause() << ". " << instead;
+         }
+         catch (...)
+         {
+            // As everything about the cache: it cannot stop the process.
+         }
+      }
+   }  // namespace
+
    std::filesystem::path nativeAotCachePath(const std::filesystem::path& fallback)
    {
       if (const char* path = std::getenv("PSIBASE_NATIVE_AOT_CACHE"); path && *path)
@@ -79,8 +115,14 @@ namespace psibase
    std::shared_ptr<NativeAotCache> nativeAotCacheFromEnvironment()
    {
       if (auto path = nativeAotCachePath(userCacheDirectory()); !path.empty())
-         if (auto cache = std::make_shared<NativeAotCache>(path); cache->usable())
+      {
+         auto cache = std::make_shared<NativeAotCache>(path);
+         if (cache->usable())
             return cache;
+         sayNotUsed(path, *cache,
+                    "Modules are compiled at every start: this process keeps what it compiles "
+                    "only until it ends");
+      }
       return processNativeAotCache();
    }
 
@@ -99,12 +141,21 @@ namespace psibase
          cleared = true;
          store->clear();
       }
+      auto own = std::make_shared<NativeAotCache>(std::move(store));
       if (auto path = nativeAotCachePath({}); !path.empty())
-         return std::make_shared<NativeAotCache>(path);
-      auto cache = std::make_shared<NativeAotCache>(std::move(store));
+      {
+         auto named = std::make_shared<NativeAotCache>(path);
+         if (named->usable())
+            return named;
+         // A directory that is named and cannot be used does not leave the
+         // node without a cache: it has its own.
+         if (own->usable())
+            sayNotUsed(path, *named,
+                       "The node keeps its compiled modules in its own database instead");
+      }
       // A read-only database has no cache root to write; the node still keeps
       // what it compiles, where a process that configures nothing does.
-      return cache->usable() ? cache : nativeAotCacheFromEnvironment();
+      return own->usable() ? own : nativeAotCacheFromEnvironment();
    }
 
    std::optional<psizam::float_profile> nativeFloatProfile(std::uint8_t vmVersion)

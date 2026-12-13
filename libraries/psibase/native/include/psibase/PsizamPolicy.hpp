@@ -24,7 +24,10 @@ namespace psibase
    /// PSIBASE_NATIVE_AOT_CACHE when set, otherwise `fallback`.
    std::filesystem::path nativeAotCachePath(const std::filesystem::path& fallback);
    /// The cache for a process that configures none: PSIBASE_NATIVE_AOT_CACHE,
-   /// else one shared by the user's processes.
+   /// else one shared by the user's processes. If that directory cannot be
+   /// used (NativeAotDirectory has the rule: the user's, and nobody else can
+   /// write to it) the process says so in one warning that names it and
+   /// keeps what it compiles only until it ends.
    std::shared_ptr<NativeAotCache> nativeAotCacheFromEnvironment();
    /// The cache of a node: records under `root`, the root of the node's
    /// database that is no part of the chain (NativeAotDatabase), holding at
@@ -34,7 +37,9 @@ namespace psibase
    /// changes. If PSIBASE_NATIVE_AOT_CACHE is set it names a directory to use
    /// instead, as for every other program: that is how the nodes of a test
    /// share what one of them compiled, which a root of one node's database
-   /// cannot.
+   /// cannot. A directory that is named and cannot be used is named in one
+   /// warning, and the node then uses the root of its database as if none
+   /// had been named: it is never without a cache for that.
    std::shared_ptr<NativeAotCache> nodeNativeAotCache(storage::cache_root root);
 
    /// The float profile a code version (CodeRow::vmVersion) executes under:

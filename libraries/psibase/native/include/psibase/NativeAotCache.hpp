@@ -6,9 +6,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <psibase/storage.hpp>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace psibase
@@ -24,15 +26,49 @@ namespace psibase
       virtual std::optional<std::vector<char>> read(const Key& key) noexcept    = 0;
       virtual void write(const Key& key, std::span<const char> record) noexcept = 0;
       virtual void erase(const Key& key) noexcept                               = 0;
+      // For the one log line about a store that is not usable: what was
+      // found where a usable store was expected. Empty if the store is
+      // usable or has nothing to say.
+      virtual std::string unusableBecause() const { return {}; }
+      // For a log line: a record that read() found under a key it was asked
+      // for, did not return and erased, because nobody vouches for what it
+      // holds. Each such record is returned once.
+      virtual std::optional<std::string> takeRefusedRecord() noexcept { return std::nullopt; }
    };
 
    // Records as files in a directory private to the user. Any number of
    // processes may share one directory: a record becomes visible by rename.
+   //
+   // What a record holds is native code that is executed as it is, and the
+   // digest NativeAotCache adds shows that a record is whole, not who wrote
+   // it. So the rule is about who can write, and it is the same rule as the
+   // Rust node's and tools' (rust/node/psizam, engine/cache.rs), which share
+   // the directory:
+   //
+   //  - The directory is used only if it is a directory, reached through no
+   //    link but the system's own, that belongs to the user the process runs
+   //    as (the effective user) and that neither group nor others can write
+   //    to. One that meets this with another mode (0755, as a program that
+   //    did not know the rule made it) is set to 0700 and used. A missing
+   //    one is made, 0700. Anything else is not used: usable() is false,
+   //    nothing is read or written, and unusableBecause() says what was
+   //    found.
+   //  - A record is used only if it is a regular file of that user that
+   //    neither group nor others can write to, has no other name and is
+   //    neither empty nor larger than maxRecordSize. It is opened without
+   //    following a link and judged by what the open file says. One that
+   //    meets this with another mode (0644) is set to 0600 and used. One
+   //    that belongs to somebody else or that others can write to is erased
+   //    and not loaded (takeRefusedRecord). Records are written 0600, under
+   //    a name of their own, and renamed into place.
    class NativeAotDirectory final : public NativeArtifactStore
    {
      public:
       // Largest record read or written.
       static constexpr std::size_t maxRecordSize = 256u * 1024u * 1024u + 64u;
+      // What a directory must be, for the log line about one that is not.
+      static constexpr const char* requirement =
+          "it must be a directory of this user that nobody else can write to (mode 0700)";
 
       explicit NativeAotDirectory(const std::filesystem::path& directory) noexcept;
       ~NativeAotDirectory();
@@ -43,9 +79,20 @@ namespace psibase
       std::optional<std::vector<char>> read(const Key& key) noexcept override;
       void write(const Key& key, std::span<const char> record) noexcept override;
       void erase(const Key& key) noexcept override;
+      std::string                unusableBecause() const override;
+      std::optional<std::string> takeRefusedRecord() noexcept override;
 
      private:
+      void refuse(const char* name, unsigned mode, unsigned owner) noexcept;
+
       int directory = -1;
+      // The directory's path, for what is said about it.
+      std::string where;
+      // What the constructor found, if it found no directory to use.
+      std::string found;
+      // Records erased and not yet reported.
+      std::mutex               refusedMutex;
+      std::vector<std::string> refused;
    };
 
    // Records under a root of the node's own database: what a node uses. The
@@ -127,6 +174,8 @@ namespace psibase
       NativeAotCache& operator=(const NativeAotCache&) = delete;
 
       bool                             usable() const noexcept;
+      // NativeArtifactStore::unusableBecause.
+      std::string                      unusableBecause() const;
       std::optional<std::vector<char>> load(const Key& key) const noexcept;
       void store(const Key& key, std::span<const char> artifact) const noexcept;
       void remove(const Key& key) const noexcept;

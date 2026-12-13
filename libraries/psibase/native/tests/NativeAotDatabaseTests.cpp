@@ -1,11 +1,19 @@
 // The node's compiled-module store: records under the cache root of the
 // node's own database (NativeAotDatabase over storage::cache_root).
 
+#include <boost/log/core.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
+#include <boost/smart_ptr/make_shared.hpp>
 #include <catch2/catch_all.hpp>
 #include <psibase/CpuAccounting.hpp>
 #include <psibase/NativeAotCache.hpp>
+#include <psibase/PsizamPolicy.hpp>
 #include <psibase/db.hpp>
 #include <psibase/nativeTables.hpp>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -14,6 +22,7 @@
 #include <functional>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <thread>
 #include "TempDirectory.hpp"
 
@@ -919,4 +928,182 @@ TEST_CASE("Nothing a snapshot or a state hash reads contains a compiled module")
       CHECK(std::search(value.begin(), value.end(), module.begin(), module.begin() + 64) ==
             value.end());
    }
+}
+
+// The directory PSIBASE_NATIVE_AOT_CACHE names, in place of the node's own
+// store: when it is used, and what a node or another process does when it is
+// not (PsizamPolicy.hpp; NativeAotDirectory has the rule and
+// NativeAotCacheTests the cases of it).
+namespace
+{
+   // Everything logged while this exists.
+   struct LogCapture
+   {
+      using Sink = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+      boost::shared_ptr<std::ostringstream> stream = boost::make_shared<std::ostringstream>();
+      boost::shared_ptr<Sink>               sink   = boost::make_shared<Sink>();
+      LogCapture()
+      {
+         sink->locked_backend()->add_stream(stream);
+         boost::log::core::get()->add_sink(sink);
+      }
+      ~LogCapture() { boost::log::core::get()->remove_sink(sink); }
+      std::string text() const
+      {
+         sink->flush();
+         return stream->str();
+      }
+   };
+
+   std::size_t count(const std::string& text, const std::string& part)
+   {
+      std::size_t result = 0;
+      for (auto at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+         ++result;
+      return result;
+   }
+
+   // PSIBASE_NATIVE_AOT_CACHE for as long as this exists; what it was before
+   // (a test run names a directory of its own) afterwards.
+   struct NamedDirectory
+   {
+      std::optional<std::string> before;
+      std::filesystem::path      path;
+      NamedDirectory(const std::filesystem::path& path, mode_t mode) : path(path)
+      {
+         if (const char* value = std::getenv("PSIBASE_NATIVE_AOT_CACHE"))
+            before = value;
+         REQUIRE(::mkdir(path.c_str(), 0700) == 0);
+         REQUIRE(::chmod(path.c_str(), mode) == 0);
+         REQUIRE(::setenv("PSIBASE_NATIVE_AOT_CACHE", path.c_str(), 1) == 0);
+      }
+      ~NamedDirectory()
+      {
+         if (before)
+            ::setenv("PSIBASE_NATIVE_AOT_CACHE", before->c_str(), 1);
+         else
+            ::unsetenv("PSIBASE_NATIVE_AOT_CACHE");
+      }
+      mode_t mode() const
+      {
+         struct stat st;
+         REQUIRE(::stat(path.c_str(), &st) == 0);
+         return st.st_mode & 07777;
+      }
+      std::vector<std::filesystem::path> records() const
+      {
+         return {std::filesystem::directory_iterator(path), std::filesystem::directory_iterator{}};
+      }
+   };
+
+   std::string owner()
+   {
+      return "owner uid " + std::to_string(static_cast<unsigned long>(::geteuid()));
+   }
+}  // namespace
+
+TEST_CASE(
+    "A node whose named module directory others can write to says so once and uses its own "
+    "database")
+{
+   TempDirectory  root;
+   NamedDirectory named{root.path / "modules", 0777};
+   LogCapture     log;
+   {
+      SharedDatabase shared(root.path / "node", config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot());
+      REQUIRE(cache->usable());
+      cache->store(key(1), artifact(1, 1000));
+      CHECK(cache->load(key(1)) == artifact(1, 1000));
+      // The second cache of the same run (a node has one more, for code that counts gas)
+      auto again = nodeNativeAotCache(shared.cacheRoot());
+      CHECK(again->load(key(1)) == artifact(1, 1000));
+   }
+   CHECK(named.records().empty());
+   CHECK(named.mode() == 0777);
+   {
+      // The node's next run finds what it stored: it is in its database.
+      SharedDatabase shared(root.path / "node", config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot());
+      REQUIRE(cache->usable());
+      CHECK(cache->load(key(1)) == artifact(1, 1000));
+   }
+   const auto text = log.text();
+   INFO(text);
+   CHECK(count(text, "is not used") == 1);
+   CHECK(count(text, "The compiled-module cache " + named.path.string() +
+                         " is not used: it must be a directory of this user that nobody else can "
+                         "write to (mode 0700). Found: mode 0777, " +
+                         owner() +
+                         ". The node keeps its compiled modules in its own database instead") == 1);
+}
+
+TEST_CASE("A node's named module directory that only the user writes is made private and shared")
+{
+   TempDirectory  root;
+   NamedDirectory named{root.path / "modules", 0755};
+   LogCapture     log;
+   {
+      SharedDatabase shared(root.path / "a", config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot());
+      REQUIRE(cache->usable());
+      cache->store(key(1), artifact(1, 1000));
+      CHECK(cache->load(key(1)) == artifact(1, 1000));
+   }
+   CHECK(named.mode() == 0700);
+   REQUIRE(named.records().size() == 1);
+   {
+      // Another node, with another database, finds what the first compiled.
+      SharedDatabase shared(root.path / "b", config);
+      auto           cache = nodeNativeAotCache(shared.cacheRoot());
+      REQUIRE(cache->usable());
+      CHECK(cache->load(key(1)) == artifact(1, 1000));
+      // A record as a program that did not know the rule wrote it is used
+      // and made 0600; one that others can write is erased and said.
+      const auto record = named.records().front();
+      REQUIRE(::chmod(record.c_str(), 0644) == 0);
+      CHECK(cache->load(key(1)) == artifact(1, 1000));
+      struct stat st;
+      REQUIRE(::stat(record.c_str(), &st) == 0);
+      CHECK((st.st_mode & 07777) == 0600);
+      CHECK(count(log.text(), "erased") == 0);
+      REQUIRE(::chmod(record.c_str(), 0666) == 0);
+      CHECK_FALSE(cache->load(key(1)).has_value());
+      CHECK(named.records().empty());
+      CHECK(cache->discarded() == 0);
+      CHECK(count(log.text(), "Compiled-module cache record " + record.string() + " (mode 0666, " +
+                                  owner() +
+                                  ") was erased and not loaded: a record must be a file of this "
+                                  "user that nobody else can write to (mode 0600). The module will "
+                                  "be compiled again") == 1);
+   }
+   CHECK(count(log.text(), "is not used") == 0);
+}
+
+TEST_CASE(
+    "A process whose module directory others can write to says so once and keeps what it compiles "
+    "until it ends")
+{
+   TempDirectory  root;
+   NamedDirectory named{root.path / "modules", 0775};
+   LogCapture     log;
+   auto           first  = nativeAotCacheFromEnvironment();
+   auto           second = nativeAotCacheFromEnvironment();
+   REQUIRE(first);
+   REQUIRE(first->usable());
+   first->store(key(1), artifact(1, 1000));
+   // Every cache the process makes is the one it has for itself.
+   CHECK(second->load(key(1)) == artifact(1, 1000));
+   first->remove(key(1));
+   CHECK(named.records().empty());
+   CHECK(named.mode() == 0775);
+   const auto text = log.text();
+   INFO(text);
+   CHECK(count(text, "is not used") == 1);
+   CHECK(count(text, "The compiled-module cache " + named.path.string() +
+                         " is not used: it must be a directory of this user that nobody else can "
+                         "write to (mode 0700). Found: mode 0775, " +
+                         owner() +
+                         ". Modules are compiled at every start: this process keeps what it "
+                         "compiles only until it ends") == 1);
 }
