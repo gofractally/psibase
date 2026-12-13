@@ -590,11 +590,23 @@ namespace LocalService
    ///   max_per_day, max_total, dev_provider, providers}`; a PUT may leave
    ///   out any member, which then has its default (`fuel` and `max_total`:
    ///   none). `/inviter`: `{account, key, ready, made_today, made_total,
-   ///   unfinished}`: the inviting account, the public key this node signs
+   ///   unfinished, balance, deposit, fuel, invite_cost, unit, covers}`:
+   ///   the inviting account, the public key this node signs
    ///   as it with, whether the account exists on chain with that key, how
    ///   many invites were made in the current 24 hours and in all, and how
    ///   many of them this node has not finished with (unused, or used and
-   ///   not yet deleted). `POST /inviter/accept`: the inviting account
+   ///   not yet deleted). And WHAT THE ACCOUNT HOLDS, so that the operator
+   ///   sees it run dry before it has: `balance` (what invites are paid
+   ///   out of), `deposit` (what it has with the invite service), `fuel`
+   ///   (what its transactions are billed to), `invite_cost` (what one
+   ///   invite made now takes: gift, fuel and the invite service's own
+   ///   cost), as decimals of the token called `unit`, and `covers`: how
+   ///   many more invites that funds, the least of what the balance with
+   ///   the deposit pays for and of what the fuel carries (an estimate for
+   ///   the fuel). They are asked as the account itself, which this node
+   ///   holds the key of (`x-keys.askAs`): the chain tells them to nobody
+   ///   else. Left out while the account is not ready or the network bills
+   ///   in no token. `POST /inviter/accept`: the inviting account
    ///   accepts the network's token (`tokens.accept` and `setState`, signed
    ///   here and handed to the node), so that payments to it land in its
    ///   balance: its own act, which only this node can sign.
