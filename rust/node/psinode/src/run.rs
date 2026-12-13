@@ -332,6 +332,28 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
     Ok((system_context, shared))
 }
 
+/// C++ `node.set_producer_id(config.producer)`: a producer name changed
+/// through x-admin (`admin_config.rs`) becomes the node's, unless the node
+/// has no key yet (it is then nobody, and takes the name when its vault
+/// is unlocked: `wanted`).
+fn take_producer_change(node: &mut Node, wanted: &mut psibase::AccountNumber, no_key: bool) {
+    let Some(producer) = crate::admin_config::take_producer_change() else {
+        return;
+    };
+    *wanted = producer;
+    if no_key {
+        return;
+    }
+    match node.set_producer_id(producer) {
+        Ok(()) => {
+            log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
+        }
+        Err(e) => {
+            log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
+        }
+    }
+}
+
 /// "If the server's config file doesn't exist yet, create it"
 /// (`main.cpp:1702-1713`): a copy of the installation's template.
 pub fn create_config_file(database: &Path, template: &Path) {
@@ -761,6 +783,13 @@ async fn event_loop(
             // a request or its reply runs here (gofractally/psibase#2277).
             Some(event) = async { match &mut http { Some(h) => h.next_event().await, None => None } } => {
                 if let Some(http) = &mut http {
+                    // A producer name that x-admin has just stored is
+                    // the node's before what x-admin asks next is done:
+                    // the admin page writes the name and boots the chain
+                    // at once, and the boot was refused, "no producer
+                    // name set", by a node that had the name and took it
+                    // only after this turn.
+                    take_producer_change(node, &mut wanted_producer, no_key);
                     http.handle(node, event);
                 }
                 Ok(None)
@@ -840,19 +869,7 @@ async fn event_loop(
             }
             // C++ `node.set_producer_id(config.producer)`: a producer name
             // changed through x-admin (`admin_config.rs`).
-            if let Some(producer) = crate::admin_config::take_producer_change() {
-                wanted_producer = producer;
-                if !no_key {
-                    match node.set_producer_id(producer) {
-                        Ok(()) => {
-                            log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
-                        }
-                        Err(e) => {
-                            log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
-                        }
-                    }
-                }
-            }
+            take_producer_change(node, &mut wanted_producer, no_key);
         }
         // The vault was unlocked or locked (VAULT.md, sections 8 and 10):
         // with its key the node is the producer it is configured to be,
