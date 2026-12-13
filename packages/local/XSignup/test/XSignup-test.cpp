@@ -1931,3 +1931,118 @@ TEST_CASE("x-signup: where the visitor was going is carried from the first reque
    f.t.kvPut(DbId::subjective, key, *row);
    CHECK(told(mine.invite.address, cookie) == std::optional<std::string>{"chat/other%20room"});
 }
+
+namespace
+{
+   // What GET /inviter says the inviting account holds
+   struct InviterFunds
+   {
+      AccountNumber                account;
+      bool                         ready;
+      std::uint64_t                made_total;
+      std::optional<std::string>   balance;
+      std::optional<std::string>   deposit;
+      std::optional<std::string>   fuel;
+      std::optional<std::string>   invite_cost;
+      std::optional<std::string>   unit;
+      std::optional<std::uint64_t> covers;
+      PSIO_REFLECT(InviterFunds, account, ready, made_total, balance, deposit, fuel, invite_cost, unit, covers)
+   };
+
+   // A decimal of the network's token (four places) in its smallest unit
+   std::uint64_t unitsIn(const std::optional<std::string>& said)
+   {
+      REQUIRE(said.has_value());
+      auto          point = said->find('.');
+      std::uint64_t whole = std::stoull(said->substr(0, point));
+      std::string   rest  = point == std::string::npos ? "" : said->substr(point + 1);
+      REQUIRE(rest.size() <= 4);
+      rest.resize(4, '0');
+      return whole * psi + std::stoull(rest);
+   }
+}  // namespace
+
+TEST_CASE("x-signup: the operator is told what the inviting account holds and how many invites that funds")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"gift":"2.5","fuel":"7")");
+   auto funds = [&] { return f.t.http(XSignup::service).get<InviterFunds>("/inviter"); };
+
+   // What the invite service takes for an invite beyond what it gives
+   auto reserve = f.t.from(producer).to<Invite>().getGiftCost().returnVal().value;
+   REQUIRE(reserve > 0);
+   const std::uint64_t each = 2 * psi + psi / 2 + 7 * psi + reserve;
+
+   // As the fixture left it: all of what it was sent is in its balance,
+   // nothing in its deposit, and its fuel is what it was sent less what
+   // accepting the token cost.
+   auto before = funds();
+   CHECK(before.ready);
+   CHECK(before.unit == std::optional<std::string>{"PSI"});
+   CHECK(unitsIn(before.balance) == 100000 * psi);
+   CHECK(unitsIn(before.deposit) == 0);
+   CHECK(unitsIn(before.fuel) > 0);
+   CHECK(unitsIn(before.fuel) <= 1000 * psi);
+   CHECK(unitsIn(before.invite_cost) == each);
+   // How many more invites: the least of what the balance with the
+   // deposit pays for, and of what the fuel carries (a transaction that
+   // makes an invite is reckoned at what the one that uses it is).
+   auto covered = [&](const InviterFunds& now)
+   {
+      return std::min((unitsIn(now.balance) + unitsIn(now.deposit)) / each,
+                      unitsIn(now.fuel) / reserve);
+   };
+   REQUIRE(before.covers.has_value());
+   CHECK(*before.covers == covered(before));
+   CHECK(*before.covers > 0);
+
+   // After each invite: the balance is lower by exactly what one takes,
+   // the deposit is empty again, the fuel is lower by what the
+   // transaction cost.
+   auto last = before;
+   for (int n = 1; n <= 3; ++n)
+   {
+      Key k;
+      (void)f.invited(f.begun("dev").ticket, k);
+      f.settle();
+      auto now = funds();
+      INFO(n);
+      CHECK(now.made_total == static_cast<std::uint64_t>(n));
+      CHECK(unitsIn(now.balance) == 100000 * psi - n * each);
+      CHECK(unitsIn(now.deposit) == 0);
+      CHECK(unitsIn(now.fuel) < unitsIn(last.fuel));
+      REQUIRE(now.covers.has_value());
+      CHECK(*now.covers == covered(now));
+      CHECK(*now.covers <= *last.covers);
+      last = now;
+   }
+
+   // An account that is nearly dry: what it has left pays for two.
+   f.configure(std::format(R"("open":true,"dev_provider":true,"gift":"{}","fuel":"7")",
+                           (unitsIn(last.balance) - 2 * (7 * psi + reserve)) / (2 * psi) - 1));
+   auto low = funds();
+   CHECK(low.covers == std::optional<std::uint64_t>{2});
+   {
+      Key k;
+      (void)f.invited(f.begun("dev").ticket, k);
+      f.settle();
+   }
+   CHECK(funds().covers == std::optional<std::uint64_t>{1});
+
+   // A visitor is told none of it.
+   {
+      HttpRequestBuilder visitor{XSignup::service};
+      visitor.header("X-Forwarded-For", "203.0.113.9");
+      auto reply = f.t.http(visitor.get("/inviter"));
+      CHECK(reply.status == HttpStatus::unauthorized);
+      CHECK(textOf(reply).find("balance") == std::string::npos);
+   }
+
+   // Before there is an account to ask as, the figures are left out and
+   // the rest is said as before.
+   Fixture bare;
+   auto    none = bare.t.http(XSignup::service).get<InviterFunds>("/inviter");
+   CHECK(!none.ready);
+   CHECK(!none.balance.has_value());
+   CHECK(!none.covers.has_value());
+}
