@@ -80,3 +80,25 @@ export const keptBrand = (kept: string | null): Brand | undefined => {
         return undefined;
     }
 };
+
+/**
+ * What `branding` said of the network's profile: `{ id }` (the document's id, or null: the network has none), or
+ * undefined: NOTHING IS CONCLUDED, and what the dock showed stays. That is so for any status but 200 (401 where the
+ * node lets nobody through without a session and nobody is signed in; an error), for a service without the field
+ * (it says so in `errors`), and for an answer of another form. The dock asks once as it loads and not again.
+ */
+export const saidProfile = (status: number, answer: unknown): { id: string | null } | undefined => {
+    if (status !== 200 || !answer || typeof answer !== "object") return undefined;
+    const data = (answer as { data?: unknown }).data;
+    if (!data || typeof data !== "object" || !("networkProfile" in data)) return undefined;
+    const id = (data as { networkProfile?: unknown }).networkProfile;
+    return { id: typeof id === "string" ? id : null };
+};
+
+/**
+ * THE NAME THE BAR SHOWS FOR THE NETWORK, NEVER EMPTY: the name its profile says; else its proven name (`branding`'s
+ * `networkName`); else the host this page is at; and where even that is nothing, the plain words. (Its picture, where
+ * the profile gave none, is the letter mark of that name: main.ts `drawTop`. Never a picture that may not come.)
+ */
+export const PLAIN_NETWORK = "this network";
+export const networkLabelOf = (profileName: string | undefined, provenName: string | undefined, host: string): string => profileName?.trim() || provenName?.trim() || host.trim() || PLAIN_NETWORK;

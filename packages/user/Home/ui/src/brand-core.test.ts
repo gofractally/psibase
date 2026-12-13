@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { PjsonObject, pjsonEncode } from "../../../../../external/psio/js/src/pjson";
-import { BRAND_KEY, byId, digestOf, imageType, keptBrand, names, readProfile } from "./brand-core";
+import { BRAND_KEY, PLAIN_NETWORK, byId, digestOf, imageType, keptBrand, names, networkLabelOf, readProfile, saidProfile } from "./brand-core";
 import { readPjson } from "./pjson";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -63,5 +63,30 @@ describe("the network's name and logo, from its profile document", () => {
         expect(keptBrand(JSON.stringify({ profile, logo: "data:image/svg+xml;base64,AAAA" }))).toEqual({ profile });
         expect(keptBrand(JSON.stringify({ profile, logo: "https://elsewhere.example/a.png" }))).toEqual({ profile });
         for (const not of [null, "", "{", JSON.stringify({ name: "Psinet" }), JSON.stringify({ profile: "x" })]) expect(keptBrand(not)).toBeUndefined();
+    });
+});
+
+describe("what the bar shows of the network when its profile cannot be asked", () => {
+    it("a refusal (401: nobody signed in, at a node that lets nobody through), an error or an answer of another form concludes nothing", () => {
+        expect(saidProfile(401, undefined)).toBeUndefined();
+        expect(saidProfile(401, { data: { networkProfile: "bafkx" } })).toBeUndefined();
+        expect(saidProfile(500, { data: { networkProfile: null } })).toBeUndefined();
+        expect(saidProfile(200, undefined)).toBeUndefined();
+        expect(saidProfile(200, "Not authorized")).toBeUndefined();
+        expect(saidProfile(200, { data: null, errors: [{ message: "no such field" }] })).toBeUndefined();
+        expect(saidProfile(200, { data: {} })).toBeUndefined();
+    });
+    it("an answer says the document's id, or that the network has none", () => {
+        expect(saidProfile(200, { data: { networkProfile: "bafkx" } })).toEqual({ id: "bafkx" });
+        expect(saidProfile(200, { data: { networkProfile: null } })).toEqual({ id: null });
+        expect(saidProfile(200, { data: { networkProfile: 7 } })).toEqual({ id: null });
+    });
+    it("the name is never empty: the profile's, else the proven name, else the host, else plain words", () => {
+        expect(networkLabelOf("Psinet", "psinet", "psibase.io")).toBe("Psinet");
+        expect(networkLabelOf(undefined, "psinet", "psibase.io")).toBe("psinet");
+        // (Signed out at a node that refuses the profile: neither name is had.)
+        expect(networkLabelOf(undefined, undefined, "psibase.io")).toBe("psibase.io");
+        expect(networkLabelOf("  ", "", "")).toBe(PLAIN_NETWORK);
+        expect(PLAIN_NETWORK).toBe("this network");
     });
 });

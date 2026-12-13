@@ -67,6 +67,7 @@ import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
+import { networkLabelOf } from "./brand-core";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardOf, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
@@ -1290,7 +1291,7 @@ const readSoon = () => {
 };
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
-const networkLabel = () => brand.name ?? networkName ?? NETWORK;
+const networkLabel = () => networkLabelOf(brand.name, networkName, NETWORK);
 // (The network's profile was read, or is another: the bar, the landing page and what pwa.ts says are drawn again.)
 brand.onChange(() => {
     drawDesktop();

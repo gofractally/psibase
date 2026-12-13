@@ -10,7 +10,7 @@
 //
 // A network with no profile has no name of this kind and no logo: the bar shows what it showed before (the proven
 // name, or the host, and a letter). Nothing here is an account's.
-import { type Brand, BRAND_KEY, MAX_LOGO, MAX_PROFILE, byId, imageType, keptBrand, names, readProfile } from "./brand-core";
+import { type Brand, BRAND_KEY, MAX_LOGO, MAX_PROFILE, byId, imageType, keptBrand, names, readProfile, saidProfile } from "./brand-core";
 import { readPjson } from "./pjson";
 
 const kept = (): Brand | undefined => {
@@ -48,19 +48,18 @@ const dataAddress = (type: string, bytes: Uint8Array) => {
 
 const read = async () => {
     const reply = await fetch("/proxy/branding/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ networkProfile }" });
-    if (!reply.ok) return;
-    const answer = (await reply.json()) as { data?: { networkProfile?: unknown } | null };
-    // (A branding service that does not have the field says so in an error: nothing is concluded.)
-    if (!answer.data || !("networkProfile" in answer.data)) return;
-    const id = answer.data.networkProfile;
+    // (Refused, an error, or no such field: nothing is concluded and nothing is asked again; brand-core `saidProfile`.)
+    const said = saidProfile(reply.status, reply.status === 200 ? await reply.json().catch(() => undefined) : undefined);
+    if (!said) return;
+    const id = said.id;
     let next: Brand | undefined;
-    if (typeof id === "string") {
+    if (id !== null) {
         if (now?.profile === id) return;
         const document = await checked(id, MAX_PROFILE);
         if (!document) return;
-        const said = readProfile(readPjson(document));
-        next = { profile: id, ...(said.name ? { name: said.name } : {}) };
-        const image = said.icon ? await checked(said.icon, MAX_LOGO) : undefined;
+        const profile = readProfile(readPjson(document));
+        next = { profile: id, ...(profile.name ? { name: profile.name } : {}) };
+        const image = profile.icon ? await checked(profile.icon, MAX_LOGO) : undefined;
         const type = image && imageType(image);
         if (image && type) next.logo = dataAddress(type, image);
     }
