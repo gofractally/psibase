@@ -598,7 +598,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Hosts:hosts)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -1005,10 +1005,12 @@ cargo_psibase_package(
     DEPENDS ${Contacts_js_DEP} ClientPlugins
 )
 
+# (Its site, kept in Files, is its client plugin and terminal view: they are built first.)
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Hosts.psi
     PATH packages/user/Hosts
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
 )
 
 cargo_psibase_package(
