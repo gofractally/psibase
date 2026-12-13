@@ -2262,6 +2262,8 @@ async fn ask_stored<T: Read + Seek>(
     package: &mut PackagedService<T>,
     files_installed: bool,
     files_serve_apps: bool,
+    sites_installed: bool,
+    old: Option<&psibase::PackageManifest>,
 ) -> Result<(), anyhow::Error> {
     if !package.has_site() {
         return Ok(());
@@ -2276,7 +2278,7 @@ async fn ask_stored<T: Read + Seek>(
     // The http service and the file store are never refused themselves.
     if files_installed && !files_serve_apps && !["Ipfs", "HttpServer"].contains(&package.name()) {
         return Err(anyhow!(
-            "The package {} keeps its site in Files, and the file store on this chain is older than that: it does not serve an account's site files beside the account's own server (its query service has no action serveSiteFiles). Nothing was changed. First install the http service and the file store in a run of their own, then run this again:\n    psibase install --reinstall HttpServer Ipfs",
+            "The package {} keeps its site in Files, and the file store on this chain is older than that: it does not serve an account's site files beside the account's own server (its query service has no action serveSiteFiles). Nothing was changed. First install the http service and the file store, BOTH, in a run of their own (never the file store alone: the http service is the one that asks it), then run this again:\n    psibase install --reinstall HttpServer Ipfs",
             package.name()
         ));
     }
@@ -2285,6 +2287,17 @@ async fn ask_stored<T: Read + Seek>(
             "The package {} keeps its site in Files (site-store = \"files\"), and Files is not installed on this chain. Install it first: psibase install Ipfs",
             package.name()
         ));
+    }
+    // One store per account, asked of the chain: what `sites` still has
+    // for an account of this site after this install wins over Files.
+    if sites_installed {
+        let mut accounts: Vec<AccountNumber> =
+            package.manifest().files.unwrap_or_default().iter().map(|file| file.account).collect();
+        accounts.sort();
+        accounts.dedup();
+        for account in accounts {
+            psibase::refuse_site_in_both(base_url, client, package.name(), account, old).await?;
+        }
     }
     let plans = package.site_plans()?;
     let handles: Vec<_> = plans.iter().flat_map(|plan| plan.handles()).collect();
@@ -2346,12 +2359,41 @@ async fn apply_packages<
     // files beside the account's own server (ask_stored). Asked before
     // anything of this run is sent: a run that also replaces the file
     // store does not count.
-    let files_serve_apps = files_installed
-        && HttpSchemaFetcher { client, base_url }
+    //
+    // WHAT IS ASKED, AND ITS LIMIT. The file store's query service has
+    // the action `serveSiteFiles` exactly from the release that serves
+    // such sites: a real action, found in the schema the chain keeps.
+    // The other half of the rule is in the http service, which makes
+    // that call, and nothing on the chain says which http service is
+    // installed: packages carry the tree's one version, and the http
+    // service has no action that came with the rule. So a chain with the
+    // new file store under an OLD http service passes here, and sites
+    // moved onto it are not served until the http service is installed.
+    // THE RULE that keeps a chain out of that state is the order of the
+    // two runs, and it is said in the refusal: the http service and the
+    // file store are installed TOGETHER, in a run of their own
+    // (`psibase install --reinstall HttpServer Ipfs`; the http service
+    // goes first in it, the file store depends on it), and never the file
+    // store alone.
+    //
+    // A question that FAILS is reported as that, not as an old chain: the
+    // advice for an old chain would not help.
+    let files_serve_apps = if files_installed {
+        HttpSchemaFetcher { client, base_url }
             .fetch_schema(psibase::services::r_ipfs::SERVICE)
             .await
-            .map(|schema| schema.actions.contains_key("serveSiteFiles"))
-            .unwrap_or(false);
+            .with_context(|| {
+                format!(
+                    "Cannot ask the chain for the schema of the file store's query service ({}), which says whether a site kept in Files is served beside an account's own server. Nothing was changed",
+                    psibase::services::r_ipfs::SERVICE
+                )
+            })?
+            .actions
+            .contains_key("serveSiteFiles")
+    } else {
+        false
+    };
+    let sites_installed = existing.contains_package("Sites");
     let updated_packages = existing.into_updated(&ops, sender);
     for op in ops {
         match op {
@@ -2366,7 +2408,7 @@ async fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps).await?;
+                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps, sites_installed, None).await?;
                 out.push_all(psibase::package_actions(
                     &mut package,
                     None,
@@ -2395,7 +2437,7 @@ async fn apply_packages<
                 ));
                 let old_manifest =
                     get_installed_manifest(base_url, client, &meta.name, sender).await?;
-                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps).await?;
+                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps, sites_installed, Some(&old_manifest)).await?;
                 // A site that leaves `sites` with this upgrade leaves no
                 // setting behind there (psibase::sites_settings_cleanup).
                 let cleanup = psibase::sites_settings_cleanup(

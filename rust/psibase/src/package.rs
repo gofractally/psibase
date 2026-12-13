@@ -1867,7 +1867,7 @@ fn account_in_both(data: &[AccountNumber], site: &[AccountNumber]) -> Option<Acc
 /// is carried: `<name>` or `<name>.br`) or a folder with an index.html.
 /// A file that is not such JSON is left to the file store, which closes
 /// the site for it.
-fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
+pub fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
     let keys: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(paths).ok()?;
     let has = |name: &str| files.iter().any(|f| *f == name || f.strip_suffix(".br") == Some(name));
     keys.keys()
@@ -1879,6 +1879,24 @@ fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
             }
         })
         .cloned()
+}
+
+/// For every package that is on the chain already, is not part of this
+/// run, and is one the file store's package needs: its record's edge to
+/// the file store is dropped (see where this is called).
+fn free_installed_from_files(
+    service_deps: &mut HashMap<String, Vec<&PackageRef>>,
+    needed_by_files: &HashSet<String>,
+    files: &str,
+    updated: &HashSet<&str>,
+) {
+    for name in needed_by_files {
+        if name != files && !updated.contains(name.as_str()) {
+            if let Some(deps) = service_deps.get_mut(name) {
+                deps.retain(|dep| dep.name != files);
+            }
+        }
+    }
 }
 
 /// The packages `root` needs: everything reachable from its dependencies
@@ -1934,6 +1952,91 @@ mod order_tests {
         assert_eq!(account_in_both(&[a, b], &[c]), None);
         assert_eq!(account_in_both(&[], &[a]), None);
         assert_eq!(account_in_both(&[a, b, b], &[c, b]), Some(b));
+    }
+
+    // A chain that was upgraded: SetCode and AuthNone are installed with
+    // their sites in Files, so the chain's record of each names Ipfs, and
+    // Ipfs needs both. Installing Ipfs again must not have to wait for
+    // itself ("Cycle in install dependencies for Ipfs"); Relay, which the
+    // file store does not need, still waits for it.
+    #[test]
+    fn the_file_store_can_be_installed_again_on_a_chain_whose_packages_keep_sites_in_it() {
+        let r = |name: &str| PackageRef { name: name.to_string(), version: "*".to_string() };
+        let refs = [r("Ipfs"), r("SetCode"), r("AuthNone"), r("Accounts"), r("Relay")];
+        let (ipfs, setcode, authnone, accounts) = (&refs[0], &refs[1], &refs[2], &refs[3]);
+        let graph = || -> HashMap<String, Vec<&PackageRef>> {
+            HashMap::from([
+                ("Ipfs".to_string(), vec![setcode, accounts]),
+                ("SetCode".to_string(), vec![authnone, ipfs]),
+                ("AuthNone".to_string(), vec![ipfs]),
+                ("Accounts".to_string(), vec![]),
+                ("Relay".to_string(), vec![ipfs]),
+            ])
+        };
+        let reached = |deps: &HashMap<String, Vec<&PackageRef>>, from: &str| {
+            let (mut visited, mut out) = (HashSet::new(), Vec::new());
+            for dep in &deps[from] {
+                get_transitive_services(&dep.name, deps, &mut visited, &mut out).unwrap();
+            }
+            out
+        };
+        // As it was: what Ipfs needs reaches Ipfs itself.
+        assert!(reached(&graph(), "Ipfs").contains(&"Ipfs".to_string()));
+
+        let names: HashMap<String, Vec<String>> =
+            graph().iter().map(|(k, v)| (k.clone(), v.iter().map(|d| d.name.clone()).collect())).collect();
+        let needed = packages_needed_by("Ipfs", &names);
+        // Only Ipfs is part of the run.
+        let updated: HashSet<&str> = ["Ipfs"].into_iter().collect();
+        let mut deps = graph();
+        free_installed_from_files(&mut deps, &needed, "Ipfs", &updated);
+        assert!(!reached(&deps, "Ipfs").contains(&"Ipfs".to_string()), "no cycle");
+        assert!(reached(&deps, "Ipfs").contains(&"AuthNone".to_string()), "what it needs is still reached");
+        assert_eq!(deps["Relay"].len(), 1, "a package the file store does not need keeps waiting for it");
+        assert_eq!(deps["Ipfs"].len(), 2, "the file store's own needs are untouched");
+
+        // A package that IS part of the run is not this function's: its
+        // edge is decided where its site is known.
+        let updated: HashSet<&str> = ["Ipfs", "SetCode"].into_iter().collect();
+        let mut deps = graph();
+        free_installed_from_files(&mut deps, &needed, "Ipfs", &updated);
+        assert_eq!(deps["SetCode"].len(), 2);
+        assert_eq!(deps["AuthNone"].len(), 0);
+    }
+
+    #[test]
+    fn rows_in_sites_that_no_manifest_lists_are_found_and_a_move_is_refused_where_it_cannot_be_asked() {
+        let a = "alice".parse::<AccountNumber>().unwrap();
+        let b = "bob".parse::<AccountNumber>().unwrap();
+        let file = |account, name: &str| PackageDataFile { account, filename: name.to_string() };
+        let old = PackageManifest {
+            services: Default::default(),
+            data: vec![file(a, "/index.html"), file(a, "/app.js"), file(b, "/hand.html")],
+            files: None,
+        };
+        let on_chain = vec!["/app.js".to_string(), "/hand.html".to_string(), "/index.html".to_string()];
+        // What the old package listed for the account is removed by the upgrade:
+        // only the rest is left to win.
+        assert_eq!(sites_rows_kept(a, &on_chain, Some(&old)), vec!["/hand.html".to_string()]);
+        // Another account's row of the same name is not this account's.
+        assert_eq!(sites_rows_kept(b, &on_chain[..1], Some(&old)), vec!["/app.js".to_string()]);
+        // A first install removes nothing.
+        assert_eq!(sites_rows_kept(a, &on_chain, None), on_chain);
+        assert!(sites_rows_kept(a, &[], Some(&old)).is_empty());
+
+        // The site of alice moves to Files, bob's stays in `sites`.
+        let moved = PackageManifest {
+            services: Default::default(),
+            data: vec![file(b, "/hand.html")],
+            files: Some(vec![file(a, "/index.html")]),
+        };
+        let words = site_move_refused("Demo", &old, &moved).unwrap();
+        assert!(words.contains("alice") && !words.contains("bob"), "{words}");
+        assert!(words.contains("psibase install --reinstall HttpServer Ipfs"), "{words}");
+        assert!(words.contains("Nothing was changed"), "{words}");
+        // Nothing moves: not refused.
+        assert_eq!(site_move_refused("Demo", &old, &old), None);
+        assert_eq!(site_move_refused("Demo", &moved, &moved), None);
     }
 
     #[test]
@@ -2059,6 +2162,15 @@ fn build_package_order_graph<R: Read + Seek>(
             }
         }
         let needed_by_files = packages_needed_by(&files, &names);
+        // ... and the same for a package ALREADY ON THE CHAIN that is not
+        // part of this run. Once SetCode or AuthNone is installed with its
+        // site in Files, the chain's own record of it names the file
+        // store, and the file store's package needs it: without this the
+        // file store could never be installed again on such a chain
+        // ("Cycle in install dependencies for Ipfs", seen on a chain two
+        // runs after its upgrade). What an installed package's site step
+        // needed is in the past; nothing of it is run here.
+        free_installed_from_files(&mut service_deps, &needed_by_files, &files, &updated_packages);
         for package in packages {
             match package {
                 PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
@@ -2774,6 +2886,131 @@ impl PackageManifest {
         }
         out
     }
+}
+
+/// THE ONE WAY A SITE LEAVES `sites`: by `psibase install`, which asks the
+/// chain first (that its http service and file store serve such a site,
+/// what else the account has in `sites`) and resets the account's settings
+/// there. An installer that cannot ask those questions (the Packages app's
+/// plugin: it reaches its own service only) does not move a site: it
+/// refuses the upgrade with these words. Upgrading CommonApi that way on a
+/// chain whose http service is older took `/common/*` away from every
+/// host, the Packages page included.
+pub fn site_move_refused(name: &str, old: &PackageManifest, new: &PackageManifest) -> Option<String> {
+    let leaving = old.accounts_leaving_sites(new);
+    if leaving.is_empty() {
+        return None;
+    }
+    let accounts = leaving.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "This upgrade of {name} moves the site of {accounts} out of `sites`. That step is made from the command line, which first asks the chain whether such a site will be served. Nothing was changed. Run:\n    psibase install --reinstall HttpServer Ipfs\n    psibase install --reinstall {name}"
+    ))
+}
+
+/// What an account still has in `sites` that this install does not take
+/// away: the paths `sites` holds for it that the package being replaced
+/// does not list (a hand upload, a postinstall's `storeSys`, another
+/// package's files). `sites` answers before the file store, so each would
+/// go on being served, with `sites`' policy, over the same path of the
+/// site in Files.
+pub fn sites_rows_kept(
+    account: AccountNumber,
+    on_chain: &[String],
+    old: Option<&PackageManifest>,
+) -> Vec<String> {
+    on_chain
+        .iter()
+        .filter(|path| {
+            !old.is_some_and(|old| {
+                old.data.iter().any(|file| file.account == account && &file.filename == *path)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// ONE STORE PER ACCOUNT, ASKED OF THE CHAIN. For an account whose site a
+/// package keeps in Files: what `sites` has for it now. Files that the
+/// replaced package does not list, or a proxy, are refused: the installer
+/// is not the account and cannot remove them, and left there they win.
+///
+/// Nothing is asked where `sites` is not on the chain.
+#[cfg(not(target_family = "wasm"))]
+pub async fn refuse_site_in_both(
+    base_url: &reqwest::Url,
+    client: &mut reqwest::Client,
+    package: &str,
+    account: AccountNumber,
+    old: Option<&PackageManifest>,
+) -> Result<(), anyhow::Error> {
+    #[derive(serde::Deserialize)]
+    struct Config {
+        proxy: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Node {
+        path: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Edge {
+        node: Node,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(non_snake_case)]
+    struct PageInfo {
+        hasNextPage: bool,
+        // null where the account has no file there
+        endCursor: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(non_snake_case)]
+    struct Content {
+        pageInfo: PageInfo,
+        edges: Vec<Edge>,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(non_snake_case)]
+    struct Answer {
+        getConfig: Option<Config>,
+        getContent: Content,
+    }
+    let mut paths = Vec::new();
+    let mut after = String::new();
+    loop {
+        let answer: Answer = crate::gql_query(
+            base_url,
+            client,
+            sites::SERVICE,
+            format!(
+                "query {{ getConfig(account: \"{account}\") {{ proxy }} getContent(account: \"{account}\", first: 100{after}) {{ pageInfo {{ hasNextPage endCursor }} edges {{ node {{ path }} }} }} }}"
+            ),
+        )
+        .await
+        .with_context(|| format!("Cannot ask `sites` what it has for {account}"))?;
+        if let Some(config) = &answer.getConfig {
+            if !config.proxy.is_empty() {
+                Err(anyhow!(
+                    "{package}: the account {account} has a proxy in `sites` ({}), and `sites` answers before the file store: its site in Files would not be the one served. Nothing was changed. The account clears it first (sites::clearProxy).",
+                    config.proxy
+                ))?
+            }
+        }
+        paths.extend(answer.getContent.edges.into_iter().map(|edge| edge.node.path));
+        let Some(cursor) = answer.getContent.pageInfo.endCursor.filter(|_| answer.getContent.pageInfo.hasNextPage) else {
+            break;
+        };
+        after = format!(", after: \"{cursor}\"");
+    }
+    let kept = sites_rows_kept(account, &paths, old);
+    if !kept.is_empty() {
+        let shown = kept.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+        Err(anyhow!(
+            "{package}: the account {account} has {} file(s) in `sites` that no package being replaced lists ({shown}{}), and `sites` answers before the file store: they would go on being served over the site in Files. Nothing was changed. The account removes them first (sites::remove, one per path).",
+            kept.len(),
+            if kept.len() > 5 { ", ..." } else { "" }
+        ))?
+    }
+    Ok(())
 }
 
 /// THE SETTINGS A SITE LEAVES BEHIND IN `sites` when a package's site moves
