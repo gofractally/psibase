@@ -268,10 +268,84 @@ impl Core {
 /// Writes the marks changed in memory.
 pub async fn flush() -> Result<()> {
     let (key, dirty) = with(|core| (core.key, std::mem::take(&mut core.dirty)));
-    for entry in dirty {
-        store::put::<store::Marks>(&key, entry.key.as_bytes(), &pack(&entry)).await?;
+    for entry in &dirty {
+        store::put::<store::Marks>(&key, entry.key.as_bytes(), &pack(entry)).await?;
+    }
+    // The person's other devices that are open hear of it at once.
+    crate::direct::push_state(&dirty);
+    Ok(())
+}
+
+/// Marks another device of this account said: the later writer of each holds. Not said back.
+pub async fn merge_marks(entries: &[Entry]) -> Result<()> {
+    let (key, taken) = with(|core| (core.key, core.marks.merge(entries)));
+    for entry in &taken {
+        store::put::<store::Marks>(&key, entry.key.as_bytes(), &pack(entry)).await?;
+    }
+    // What the other device deleted for good goes here too.
+    let gone: Vec<Id> = with(|core| core.msgs.keys().filter(|id| core.facts(id).gone).copied().collect());
+    for id in &gone {
+        forget(id).await?;
+    }
+    if !taken.is_empty() {
+        changed("");
+        emit().status();
     }
     Ok(())
+}
+
+/// A draft another device of this account said: the later stamp holds.
+pub async fn merge_draft(draft: DraftRec) -> Result<()> {
+    if draft.mail.check().is_err() && !draft.deleted {
+        return Ok(());
+    }
+    let id = draft.id;
+    let newer = with(|core| {
+        let newer = core.drafts.get(&id).is_none_or(|mine| (draft.lamport, draft.device) > (mine.lamport, mine.device));
+        if newer {
+            core.drafts.insert(id, draft);
+        }
+        newer
+    });
+    if newer {
+        let Some((key, row)) = with(|core| core.drafts.get(&id).map(|draft| (core.key, pack(draft)))) else { return Ok(()) };
+        store::put::<store::Draft>(&key, &id, &row).await?;
+        changed("");
+    }
+    Ok(())
+}
+
+/// Every reader said over a channel that they have it: sent, with no transaction.
+pub async fn delivered(id: &Id) -> Result<()> {
+    let root = with(|core| {
+        let stored = core.msgs.get_mut(id)?;
+        stored.state = code::SENT;
+        stored.direct = true;
+        stored.note = String::new();
+        Some(hex(&thread::root(&stored.mail)))
+    });
+    if let Some(root) = root {
+        save(id).await?;
+        changed(&root);
+        emit().status();
+    }
+    Ok(())
+}
+
+/// A message that was to go directly goes by the mailbox instead: the same envelopes.
+pub async fn by_mailbox(id: &Id) -> Result<()> {
+    let ours = with(|core| match core.msgs.get_mut(id) {
+        Some(stored) if stored.mine && stored.state == code::SENDING => {
+            stored.state = code::FAILED;
+            stored.direct = false;
+            true
+        }
+        _ => false,
+    });
+    if !ours {
+        return Ok(());
+    }
+    retry(id).await
 }
 
 pub async fn save(id: &Id) -> Result<()> {
@@ -292,8 +366,10 @@ pub async fn forget(id: &Id) -> Result<()> {
 }
 
 pub async fn save_draft(id: &Id) -> Result<()> {
-    let Some((key, row)) = with(|core| core.drafts.get(id).map(|draft| (core.key, pack(draft)))) else { return Ok(()) };
-    store::put::<store::Draft>(&key, id, &row).await
+    let Some((key, row, draft)) = with(|core| core.drafts.get(id).map(|draft| (core.key, pack(draft), draft.clone()))) else { return Ok(()) };
+    store::put::<store::Draft>(&key, id, &row).await?;
+    crate::direct::push_draft(&draft);
+    Ok(())
 }
 
 async fn save_fetched() -> Result<()> {
@@ -366,6 +442,7 @@ pub async fn open() -> Result<()> {
         fresh.settings = unpack::<api::Settings>(&row).unwrap_or_default();
     }
     with(|core| *core = fresh);
+    crate::direct::forget();
     emit().status();
     Ok(())
 }
@@ -423,7 +500,11 @@ async fn envelopes(mine: &Peer, mail: &Mail, named: &[Peer], blind: &[Peer]) -> 
     groups.extend(blind.chunks(1));
     let mut unsigned = Vec::new();
     for group in &groups {
-        let readers: Vec<(&str, &dyn PeerKeys)> = group.iter().map(|peer| (peer.account.as_str(), &*peer.keys as &dyn PeerKeys)).collect();
+        let mut readers: Vec<(&str, &dyn PeerKeys)> = group.iter().map(|peer| (peer.account.as_str(), &*peer.keys as &dyn PeerKeys)).collect();
+        // The sender is a reader of its own mail: so its other devices open what this one sent.
+        if !group.iter().any(|peer| peer.account == mine.account) {
+            readers.push((mine.account.as_str(), &*mine.keys as &dyn PeerKeys));
+        }
         unsigned.push(seal::seal(CONTEXT_MAIL, &mine.account, mine.keys.version(), &readers, &plain, &random()?).map_err(|why| Error::new(format!("the message could not be sealed: {why:?}")))?);
     }
     let signatures = keys::sign(mine, unsigned.iter().map(|one| (one.digest, CONTEXT_MAIL)).collect()).await?;
@@ -512,9 +593,21 @@ pub async fn send(out: Outgoing) -> Result<api::Sent> {
     let stored = Stored { mail: mail.clone(), cids: envelopes.iter().map(|e| e.cid).collect(), mine: true, at_ms: pcp::now_ms(), state: code::SENDING, waiting: waiting.clone(), ..Stored::default() };
     with(|core| core.msgs.insert(id, stored));
     save(&id).await?;
-    let result = submit(&envelopes, &waiting, mail.expires_s).await;
+    // BOTH HERE: every reader has a verified channel to this device, so the envelopes go over those and no
+    // transaction is made. A reader that does not say it has them in time gets them by the mailbox (`overdue`).
+    let direct = waiting.is_empty() && crate::direct::routable(&everybody);
+    let result = if direct {
+        crate::direct::carry(id, &envelopes.iter().map(|e| (e.cid, e.packed.clone(), e.to.clone())).collect::<Vec<_>>());
+        Ok(())
+    } else {
+        submit(&envelopes, &waiting, mail.expires_s).await
+    };
+    if result.is_ok() {
+        envelopes.iter().for_each(|envelope| crate::direct::push_own(&envelope.packed));
+    }
     let (state, note) = match &result {
         Err(error) => (code::FAILED, error.to_string()),
+        Ok(()) if direct => (code::SENDING, String::new()),
         Ok(()) if waiting.is_empty() => (code::SENT, String::new()),
         Ok(()) => (code::WAITING, format!("Waiting for {}: they have not set up their keys yet. They were told you want to write.", waiting.join(", "))),
     };
@@ -535,7 +628,7 @@ pub async fn send(out: Outgoing) -> Result<api::Sent> {
     }
     changed(&root);
     emit().status();
-    Ok(api::Sent { id: hex(&id), thread: root, state: crate::state_word(state).to_string(), note, refused: Vec::new(), waiting, transactions: result.is_ok() as u32 })
+    Ok(api::Sent { id: hex(&id), thread: root, state: crate::state_word(state).to_string(), note, refused: Vec::new(), waiting, transactions: (result.is_ok() && !direct) as u32 })
 }
 
 /// A failed message's envelopes go again; a waiting one's readers are looked up again.
@@ -620,73 +713,66 @@ async fn envelopes_each(mine: &Peer, mail: &Mail, readers: &[Peer]) -> Result<Ve
     envelopes(mine, mail, &[], readers).await
 }
 
-/// Reads the mailbox. The caller holds the turn. Returns how many new messages came.
-pub async fn sync() -> Result<u32> {
+/// A sealed envelope that came: by the mailbox (`from`: who the chain says
+/// sent it) or over a verified channel (`from`: the account at the other
+/// end, or none between two devices of one account).
+pub struct Arrived {
+    pub cid: Cid,
+    pub packed: Vec<u8>,
+    pub from: Option<String>,
+    pub direct: bool,
+}
+
+#[derive(Default)]
+pub struct Took {
+    /// Messages that are new on this device.
+    pub new: u32,
+    /// The envelopes this device holds now (new, or it had the message already).
+    pub have: Vec<Cid>,
+}
+
+/// Envelopes are held to their sender's keys, opened (one question to the
+/// vault for all of them) and placed. The caller holds the turn.
+pub async fn receive(arrived: Vec<Arrived>) -> Result<Took> {
     let me = must_be_open()?;
     let now = now_s();
-    let mut pointers = Vec::new();
-    let mut after: Option<String> = None;
-    loop {
-        let page = answers::read_inbox(&ask(answers::inbox(&me, after.as_deref())).await?)?;
-        pointers.extend(page.pointers);
-        match (page.more, page.end) {
-            (true, Some(end)) => after = Some(end),
-            _ => break,
-        }
-    }
-    let there: BTreeSet<u64> = pointers.iter().map(|pointer| pointer.id).collect();
-    let fresh: Vec<answers::Pointer> = with(|core| pointers.into_iter().filter(|pointer| !core.fetched.contains(&pointer.id)).collect());
     let key = with(|core| core.key);
     let mine = mine()?;
     let my_version = mine.keys.version();
-
-    // Fetched, held to the content id, read as the schema's `mail`, checked against the sender's keys.
     struct Came {
-        pointer: u64,
         cid: Cid,
         packed: Vec<u8>,
         sealed: mail_core::wire::SealedMail,
         safety: bool,
+        direct: bool,
     }
     let mut came = Vec::new();
     let mut items = Vec::new();
-    let mut dealt = Vec::new();
-    for pointer in &fresh {
-        dealt.push(pointer.id);
-        if pointer.expires <= now {
+    for one in arrived {
+        let Ok((MailWire::Mail(sealed), _)) = schema::open(Carrier::Mailbox, &one.packed, true) else { continue };
+        if one.from.as_ref().is_some_and(|from| sealed.header.from != *from) {
             continue;
         }
-        let Some(packed) = answers::read_body(&ask(answers::body(&me, pointer.id)).await?)? else { continue };
-        let cid = sha256(&[&packed]);
-        if cid[..] != pointer.cid[..] {
-            pcp::log(&format!("mail {}: the bytes are not what the chain names", pointer.id));
-            continue;
-        }
-        let Ok((MailWire::Mail(sealed), _)) = schema::open(Carrier::Mailbox, &packed, true) else { continue };
-        if sealed.header.from != pointer.from {
-            continue;
-        }
-        let Ok(sender) = lookup(std::slice::from_ref(&pointer.from)).await?.remove(0) else { continue };
+        let Ok(sender) = lookup(std::slice::from_ref(&sealed.header.from)).await?.remove(0) else { continue };
         if !seal::verify(&sealed, &*sender.keys, CONTEXT_MAIL) {
-            pcp::log(&format!("mail {}: not signed by {}", pointer.id, pointer.from));
+            pcp::log(&format!("mail: an envelope is not signed by {}", sealed.header.from));
             continue;
         }
         let Ok((eph, slot)) = seal::slot_of(&sealed, &me, keys::boxes()) else { continue };
         if slot.version != my_version {
-            pcp::log(&format!("mail {}: sealed for other keys of this account than it has now", pointer.id));
+            pcp::log("mail: an envelope is sealed for other keys of this account than it has now");
             continue;
         }
-        let safety = pinned(&sender).await?;
+        let safety = if sealed.header.from == me { false } else { pinned(&sender).await? };
         items.push((eph, CONTEXT_MAIL));
-        came.push(Came { pointer: pointer.id, cid, packed, sealed, safety });
+        came.push(Came { cid: one.cid, packed: one.packed, sealed, safety, direct: one.direct });
     }
     let secrets = if items.is_empty() { Vec::new() } else { keys::decap(&mine, items).await? };
     if secrets.len() != came.len() {
         return Err(Error::new("the vault did not answer for every message"));
     }
 
-    let mut new = 0;
-    let mut roots: BTreeSet<String> = BTreeSet::new();
+    let mut took = Took::default();
     for (one, secret) in came.into_iter().zip(secrets) {
         let Ok(plain) = seal::open(CONTEXT_MAIL, &one.sealed, &me, &secret, keys::boxes()) else { continue };
         let Ok(mail) = seal::mail_of(&one.sealed, &me, &plain) else { continue };
@@ -711,6 +797,7 @@ pub async fn sync() -> Result<u32> {
             Some(true) => {
                 store::put::<store::Env>(&key, &one.cid, &one.packed).await?;
                 save(&id).await?;
+                took.have.push(one.cid);
                 continue;
             }
             None => {}
@@ -723,37 +810,78 @@ pub async fn sync() -> Result<u32> {
             let rules: Vec<Rule> = core.rules().into_iter().map(|(_, rule)| rule).collect();
             let verdict = rules::apply(&rules, &mail);
             let spam = !mine && (by_sender == Some(true) || (verdict.spam && by_sender != Some(false)));
-            if spam {
-                core.put_in(&id, Place::Spam);
-            } else if verdict.trash {
-                core.put_in(&id, Place::Trash);
-            } else if verdict.archive {
-                core.put_in(&id, Place::Archive);
-            }
-            if verdict.star {
-                core.set(&marks::key(marks::STAR, &id), &[1]);
-            }
-            if verdict.read {
-                core.see(&id);
-            }
-            for label in &verdict.labels {
-                if core.marks.get(&format!("{}{label}", marks::LABELDEF)).is_none() {
-                    core.set(&format!("{}{label}", marks::LABELDEF), &0u16.to_le_bytes());
+            if !mine {
+                if spam {
+                    core.put_in(&id, Place::Spam);
+                } else if verdict.trash {
+                    core.put_in(&id, Place::Trash);
+                } else if verdict.archive {
+                    core.put_in(&id, Place::Archive);
                 }
-                core.set(&marks::label_key(&id, label), &[1]);
+                if verdict.star {
+                    core.set(&marks::key(marks::STAR, &id), &[1]);
+                }
+                if verdict.read {
+                    core.see(&id);
+                }
+                for label in &verdict.labels {
+                    if core.marks.get(&format!("{}{label}", marks::LABELDEF)).is_none() {
+                        core.set(&format!("{}{label}", marks::LABELDEF), &0u16.to_le_bytes());
+                    }
+                    core.set(&marks::label_key(&id, label), &[1]);
+                }
             }
-            core.msgs.insert(id, Stored { mail: mail.clone(), cids: vec![one.cid], mine, at_ms: pcp::now_ms(), state: if mine { code::SENT } else { code::RECEIVED }, safety: one.safety, ..Stored::default() });
+            core.msgs.insert(id, Stored { mail: mail.clone(), cids: vec![one.cid], mine, at_ms: pcp::now_ms(), state: if mine { code::SENT } else { code::RECEIVED }, safety: one.safety, direct: one.direct, ..Stored::default() });
             spam || verdict.trash || verdict.archive || verdict.read || mine
         });
         save(&id).await?;
-        let _ = one.pointer;
-        new += 1;
-        roots.insert(root.clone());
+        took.new += 1;
+        took.have.push(one.cid);
+        changed(&root);
+        // This account's other devices that are open get it at once.
+        crate::direct::push_own(&one.packed);
         let notify = with(|core| core.settings.notify.clone());
         if notify == "all" || (notify == "inbox" && !quiet) {
             emit().arrived(with(|core| core.shown(&mail.from)), mail.subject.clone(), root);
         }
     }
+    flush().await?;
+    Ok(took)
+}
+
+/// Reads the mailbox. The caller holds the turn. Returns how many new messages came.
+pub async fn sync() -> Result<u32> {
+    let me = must_be_open()?;
+    let now = now_s();
+    let mut pointers = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = answers::read_inbox(&ask(answers::inbox(&me, after.as_deref())).await?)?;
+        pointers.extend(page.pointers);
+        match (page.more, page.end) {
+            (true, Some(end)) => after = Some(end),
+            _ => break,
+        }
+    }
+    let there: BTreeSet<u64> = pointers.iter().map(|pointer| pointer.id).collect();
+    let fresh: Vec<answers::Pointer> = with(|core| pointers.into_iter().filter(|pointer| !core.fetched.contains(&pointer.id)).collect());
+    let mut arrived = Vec::new();
+    let mut dealt = Vec::new();
+    for pointer in &fresh {
+        dealt.push(pointer.id);
+        if pointer.expires <= now {
+            continue;
+        }
+        let Some(packed) = answers::read_body(&ask(answers::body(&me, pointer.id)).await?)? else { continue };
+        let cid = sha256(&[&packed]);
+        if cid[..] != pointer.cid[..] {
+            pcp::log(&format!("mail {}: the bytes are not what the chain names", pointer.id));
+            continue;
+        }
+        arrived.push(Arrived { cid, packed, from: Some(pointer.from.clone()), direct: false });
+    }
+    let took = receive(arrived).await?;
+    let mut new = took.new;
     flush().await?;
 
     // What was dealt with is not asked for again; what the chain dropped is forgotten here too.
@@ -789,9 +917,12 @@ pub async fn sync() -> Result<u32> {
         with(|core| core.knocks = knocks);
     }
     with(|core| core.synced_ms = pcp::now_ms());
-    if new > 0 || gone > 0 {
+    if gone > 0 && new == 0 {
         changed("");
     }
+    // What went over a channel and was not acknowledged in time goes by the mailbox; a send that a closed page
+    // left half done too.
+    crate::direct::overdue().await?;
     emit().status();
     Ok(new)
 }

@@ -446,6 +446,11 @@ interface! {
         /// At every start of the page: whether it is in the dock (the introducer is there).
         fn intro_state(up: bool);
         fn presence(accounts: Vec<Presence>);
+        /// The person is writing to these addresses: where both are
+        /// here a direct connection is made meanwhile, so that the
+        /// message goes with no transaction. Costs nothing, sends
+        /// nothing to an account that has no keys.
+        fn expect(accounts: Vec<String>);
         fn rtc_local(cid: String, sdp: String);
         fn rtc_open(cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
         fn rtc_frame(cid: String, bytes: Vec<u8>);

@@ -12,6 +12,7 @@
 pub use mail_client_api as api;
 
 pub mod answers;
+pub mod direct;
 pub mod engine;
 pub mod files;
 pub mod keys;
@@ -89,8 +90,8 @@ fn status_now() -> api::Status {
             device: if ours && core.open { hex(&core.device) } else { String::new() },
             unread: if ours { core.unread() } else { 0 },
             waiting: if ours { core.waiting() } else { 0 },
-            introducer: "none".to_string(),
-            devices: 0,
+            introducer: direct::introducer().to_string(),
+            devices: direct::devices(&core.user),
             synced_ms: if ours { core.synced_ms } else { 0 },
         }
     })
@@ -925,35 +926,57 @@ impl ApiHandler for MailApp {
         Ok(())
     }
 
-    // ---- the direct carrier: not built yet; a view's reports are taken and nothing is done ----
+    // ---- the direct carrier: the page reports, `direct` decides ----
 
-    async fn peer_in(&self, _from: String, _instance: String, _bytes: Vec<u8>) -> Result<()> {
-        me().map(|_| ())
+    async fn peer_in(&self, from: String, instance: String, bytes: Vec<u8>) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::peer_in(&from, &instance, &bytes).await
     }
-    async fn intro_state(&self, _up: bool) -> Result<()> {
-        me().map(|_| ())
+    async fn intro_state(&self, up: bool) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::intro_state(up).await
     }
-    async fn presence(&self, _accounts: Vec<api::Presence>) -> Result<()> {
-        me().map(|_| ())
+    async fn presence(&self, accounts: Vec<api::Presence>) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::presence(accounts.into_iter().map(|one| (one.account, one.online)).collect()).await
     }
-    async fn rtc_local(&self, _cid: String, _sdp: String) -> Result<()> {
-        me().map(|_| ())
+    async fn expect(&self, accounts: Vec<String>) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        let mut refused = Vec::new();
+        direct::want(&engine::accounts(&accounts, &mut refused)).await
     }
-    async fn rtc_open(&self, _cid: String, _fp_local: Vec<u8>, _fp_remote: Vec<u8>) -> Result<()> {
-        me().map(|_| ())
+    async fn rtc_local(&self, cid: String, sdp: String) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::rtc_local(&cid, sdp).await
     }
-    async fn rtc_frame(&self, _cid: String, _bytes: Vec<u8>) -> Result<()> {
-        me().map(|_| ())
+    async fn rtc_open(&self, cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::rtc_open(&cid, fp_local, fp_remote).await
     }
-    async fn rtc_closed(&self, _cid: String) -> Result<()> {
-        me().map(|_| ())
+    async fn rtc_frame(&self, cid: String, bytes: Vec<u8>) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::rtc_frame(&cid, bytes).await
     }
-    async fn rtc_failed(&self, _cid: String) -> Result<()> {
-        me().map(|_| ())
+    async fn rtc_closed(&self, cid: String) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::rtc_closed(&cid).await
+    }
+    async fn rtc_failed(&self, cid: String) -> Result<()> {
+        me()?;
+        let _turn = turn().await;
+        direct::rtc_closed(&cid).await
     }
     async fn channels(&self) -> Result<Vec<api::Channel>> {
         me()?;
-        Ok(Vec::new())
+        Ok(direct::channels())
     }
 }
 
