@@ -277,7 +277,9 @@ fn the_list_requests_first_then_who_what_when_and_how_many_unread() {
         let group = row(&said, "Climbing");
         assert!(group.starts_with("  Climbing") && group.contains("@bob: rope") && group.ends_with("Yesterday"), "{group}");
         assert!(row(&said, "You: buy milk").starts_with("  Notes to") && row(&said, "You: buy milk").ends_with("2 Nov"));
-        assert!(row(&said, "@bob ").contains("[waiting] You: ping"));
+        assert!(row(&said, "@bob ").contains("[waiting] You: pi"));
+        // (An account name of ten characters is whole at 40 columns too.)
+        assert!(cols > 40 || draw::draw(&Screenful { lines: vec![api::ConvLine { peer: Some("termblwisv".into()), title: "termblwisv".into(), ..Default::default() }], status: shown.status.clone(), opened: true, ..Default::default() }, 40, 20)[2].to_string().starts_with("> @termblwisv "));
         let order: Vec<usize> = ["Requests 1", "@mallory", "Chats", "@alice", "Climbing"].iter().map(|what| said.iter().position(|row| row.contains(what)).unwrap()).collect();
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{said:?}");
 
@@ -486,6 +488,15 @@ fn what_stands_in_the_way_is_said_in_plain_words() {
         let shown = started(&plugin, cols, rows);
         let said = screen(&shown);
         assert!(says(&said, "Chat could not start") && says(&said, "Your vault is locked on this device") && !said.join(" ").contains("vault-locked"), "{said:?}");
+        // (Not "sign in": somebody is, and s does nothing.)
+        let mut shown = shown;
+        assert_eq!(hint(&shown), "r try again   ? help   q leave");
+        assert!(press(&mut shown, &plugin, &["s"]).jobs.is_empty());
+        // A terminal client that has no such service of the host (met in the walk): said as that.
+        *plugin.open_fails.borrow_mut() = Some(pcp::Error::unknown_method("app_secret"));
+        press(&mut shown, &plugin, &["r"]);
+        let said = screen(&shown);
+        assert!(says(&said, "This terminal client and Chat do not fit each other") && !said.join(" ").contains("app_secret"), "{said:?}");
     }
 }
 

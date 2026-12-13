@@ -219,6 +219,8 @@ pub fn said(error: &pcp::Error) -> String {
         pcp::kind::OTHER_PASSKEY => "This device signed in with another passkey than the one your account's keys were made with: it cannot open your messages.".to_string(),
         pcp::kind::NOT_SIGNED_IN => "Nobody is signed in.".to_string(),
         pcp::kind::UNKNOWN_OUTCOME => "No answer came: it may still have happened. Read again to see.".to_string(),
+        // (The host has no such service: a terminal client from before accounts had key roots.)
+        _ if error.is_unknown_method() => "This terminal client and Chat do not fit each other: one is older than the other needs. Update clpsi, then open Chat again.".to_string(),
         _ if error.is_timeout() => "No answer came: it may still have happened. Read again to see.".to_string(),
         _ if error.text().trim().is_empty() => "That did not work.".to_string(),
         _ => draw::clean(error.text(), false),
@@ -235,6 +237,11 @@ fn say(shown: &mut Screenful, text: &str) {
 
 fn ready(shown: &Screenful) -> bool {
     !shown.status.user.is_empty() && shown.status.keys == api::keys::READY
+}
+
+/// Nobody is signed in (and that, not a failure, is why Chat is not open).
+fn signed_out(shown: &Screenful) -> bool {
+    shown.opened && shown.trouble.is_empty() && shown.status.user.is_empty()
 }
 
 fn thread_of(shown: &mut Screenful) -> Option<&mut Thread> {
@@ -410,7 +417,7 @@ async fn on_key(shown: &mut Screenful, plugin: &impl Plugin, key: Key, out: &mut
             "q" | "Esc" => out.quit = true,
             "?" => shown.help = true,
             "r" => start(shown, plugin, out).await,
-            "s" if shown.opened && shown.status.user.is_empty() => out.jobs.push(Job::SignIn),
+            "s" if signed_out(shown) => out.jobs.push(Job::SignIn),
             _ => {}
         }
         return;
@@ -663,7 +670,7 @@ pub fn hint(shown: &Screenful) -> &'static str {
         return "Up/Down scroll   any other key: back";
     }
     if draw::gate(shown).is_some() {
-        return if shown.opened && shown.status.user.is_empty() { "s sign in   ? help   q leave" } else { "r try again   ? help   q leave" };
+        return if signed_out(shown) { "s sign in   ? help   q leave" } else { "r try again   ? help   q leave" };
     }
     match &shown.mode {
         Mode::List if shown.lines.get(shown.selected).is_some_and(|line| line.request) => "Enter read   a accept   d delete   n new message   r read again   ? help   q leave",

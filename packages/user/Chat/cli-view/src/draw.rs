@@ -412,7 +412,8 @@ fn list_parts(shown: &Screenful, cols: usize) -> Parts {
         body.extend(wrapped("From people who are not in your contacts. They are not told whether you read this.", cols, dim()));
     }
     // (A narrow terminal gives the names less, so that some of the last line is always seen.)
-    let names = (cols / 4).clamp(8, 18);
+    // (A third of it: an account name of ten characters is whole at 40 columns.)
+    let names = (cols / 3).clamp(8, 18);
     for (n, line) in shown.lines.iter().enumerate() {
         if requests > 0 && n == requests {
             body.push(plain(""));
