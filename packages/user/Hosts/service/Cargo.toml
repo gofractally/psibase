@@ -8,6 +8,13 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-hosts"
+# The site, kept in Files: the client plugin other apps' plugins read the
+# registry through (`/client/client-plugin.wasm`, which the build puts in
+# ../client-plugin/dist). The page is added to it when it is built.
+site-store = "files"
+data = [
+    { src = "../client-plugin/dist", dst = "/" },
+]
 
 [dependencies]
 psio.workspace = true
