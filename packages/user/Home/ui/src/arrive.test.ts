@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, atListing, carriedWords, isOwn, mayFrame, mayGoOn, mayPutOnTop, shownPath, signInFirst } from "./arrive";
+import { MAX_SHOWN_PATH, askedOnce, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, shownPath, signInFirst } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -74,38 +74,89 @@ describe("going on to what was kept", () => {
 
 describe("the address asked for, as text", () => {
     it("is shown as it would be sent, never decoded", () => {
-        expect(shownPath("/x?y=1#z")).toBe("/x?y=1#z");
-        expect(shownPath("/a/%2e%2e/pay?to=%40mallory")).toBe("/a/%2e%2e/pay?to=%40mallory");
+        expect(plainPath("/x?y=1#z")).toBe("/x?y=1#z");
+        expect(plainPath("/a/%2e%2e/pay?to=%40mallory")).toBe("/a/%2e%2e/pay?to=%40mallory");
     });
     it("writes anything that is not plain printable ASCII in its percent form", () => {
-        expect(shownPath("/a b")).toBe("/a%20b");
+        expect(plainPath("/a b")).toBe("/a%20b");
         // (A Cyrillic "а", and the character that turns a line round.)
-        expect(shownPath("/pаy")).toBe("/p%D0%B0y");
-        expect(shownPath("/x‮gnp.exe")).toBe("/x%E2%80%AEgnp.exe");
-        expect(shownPath("/x\u007f")).toBe("/x%7F");
+        expect(plainPath("/p\u0430y")).toBe("/p%D0%B0y");
+        expect(plainPath("/x\u202egnp.exe")).toBe("/x%E2%80%AEgnp.exe");
+        expect(plainPath("/x\u007f")).toBe("/x%7F");
     });
     it("survives half of a pair", () => {
-        expect(shownPath("/x\ud800")).toBe("/x%EF%BF%BD");
+        expect(plainPath("/x\ud800")).toBe("/x%EF%BF%BD");
     });
-    it("is cut to a length, and says so", () => {
-        const shown = shownPath(`/${"a".repeat(500)}`);
-        expect(shown.startsWith(`/${"a".repeat(MAX_SHOWN_PATH - 1)}…`)).toBe(true);
-        expect(shown).toContain("(501 characters)");
+    it("where nothing is opened by it, a long one is shown by its start and its END, with its length", () => {
+        const long = `/${"a".repeat(300)}?to=mallory`;
+        const shown = shownPath(long);
+        expect(shown.startsWith("/aaaa")).toBe(true);
+        expect(shown).toContain("?to=mallory (312 characters)");
+        expect(shown).toContain("…");
         expect(shownPath(`/${"a".repeat(MAX_SHOWN_PATH - 1)}`)).toBe(`/${"a".repeat(MAX_SHOWN_PATH - 1)}`);
+    });
+});
+
+describe("the place the dock keeps is the place it shows, whole", () => {
+    it("keeps a place that is shown whole", () => {
+        expect(keptPlace("/x?y=1#z")).toEqual({ path: "/x?y=1#z" });
+        const most = `/${"a".repeat(MAX_SHOWN_PATH - 1)}`;
+        expect(keptPlace(most)).toEqual({ path: most });
+        expect(carriedWords({ app: "evil", path: most, name: "" }).where).toBe(most);
+    });
+    it("REFUSES one longer than the line shows: the app's first page is kept, and the length said (the end can hide nothing)", () => {
+        // (Review 3: 160 harmless characters, then what matters.)
+        const long = `/${"a".repeat(MAX_SHOWN_PATH)}?to=mallory`;
+        expect(keptPlace(long)).toEqual({ path: "/", cut: long.length });
+        // (Measured as it is shown: a short path of characters that are written long is refused too.)
+        expect(keptPlace(`/${"\u0430".repeat(30)}`)).toEqual({ path: "/", cut: 181 });
+        const words = carriedWords({ app: "evil", name: "", ...keptPlace(long) });
+        expect(words.where).toBe("/");
+        expect(words.after).toContain(`too long to show, ${long.length} characters, and was not kept`);
+    });
+});
+
+describe("a listing's name in the dock's own sentences", () => {
+    it("is said as plain text: no mark that turns the line round or hides in it, no quotation marks, single spaces", () => {
+        expect(plainName("Wallet")).toBe("Wallet");
+        expect(plainName("  My\t  App\u2028 ")).toBe("My App");
+        expect(plainName("Tokens\u202e\u2066\u200b\u200f\ufeff")).toBe("Tokens");
+        expect(plainName('Say "hi" \u201cnow\u201d')).toBe("Say hi now");
+        expect(plainName("\u0645\u062d\u0641\u0638\u0629")).toBe("\u0645\u062d\u0641\u0638\u0629");
+        expect([...plainName("x".repeat(90))].length).toBe(40);
+    });
+    it("is not said at all where it writes an account", () => {
+        expect(plainName("Tokens (@tokens)")).toBe("");
+        expect(plainName("Tokens (\uff20tokens)")).toBe("");
+        expect(plainName("@tokens")).toBe("");
+    });
+    it("comes AFTER the account, in the dock's quotation marks; the account alone where the name says no more", () => {
+        expect(namedApp("evil", "Wallet")).toBe('@evil ("Wallet")');
+        expect(namedApp("evil", "")).toBe("@evil");
+        expect(namedApp("evil", "Evil")).toBe("@evil");
+        expect(namedApp("evil", "Tokens (@tokens)\u202e")).toBe("@evil");
     });
 });
 
 describe("the dock's line over the store's page", () => {
     const at = { app: "evil", path: "/pay?to=mallory#now", name: "Wallet" };
-    it("says the account whatever the listing calls itself, and the place as text", () => {
+    it("says the account first, whatever the listing calls itself, and the place as text", () => {
         const words = carriedWords(at);
-        expect(words.said).toBe("You were sent to Wallet (@evil), which is not one of your apps.");
+        expect(words.said).toBe('You were sent to @evil ("Wallet"), which is not one of your apps.');
         expect(words.then).toContain("Nothing of it has been loaded.");
         expect(words.where).toBe("/pay?to=mallory#now");
+        expect(words.after).toBe(".");
         expect(words.no).toBe("Not now");
     });
-    it("names the app that asked, where one did", () => {
-        expect(carriedWords({ ...at, asker: "Forum" }).said).toBe("Forum wants to open Wallet (@evil), which is not one of your apps.");
+    it("a listing that names itself as another account, with a mark that turns the line round, is named by its account alone", () => {
+        // (Review 3: the line began "You were sent to Tokens (@tokens)" with the true account after it, reversed.)
+        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent to @evil, which is not one of your apps.");
+        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent to @evil ("Tokens"), which is not one of your apps.');
+    });
+    it("names the app that asked BY ITS ACCOUNT, where one did", () => {
+        expect(carriedWords({ ...at, asker: { app: "forum", name: "Forum" } }).said).toBe('@forum wants to open @evil ("Wallet"), which is not one of your apps.');
+        expect(carriedWords({ ...at, asker: { app: "shop", name: "Wallet (@tokens)" } }).said).toBe('@shop wants to open @evil ("Wallet"), which is not one of your apps.');
+        expect(carriedWords({ ...at, asker: { app: "shop", name: "Corner Shop" } }).said).toBe('@shop ("Corner Shop") wants to open @evil ("Wallet"), which is not one of your apps.');
     });
     it("goes by the account alone where the listing has no name of its own", () => {
         expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent to @evil, which is not one of your apps.");
@@ -116,5 +167,56 @@ describe("the dock's line over the store's page", () => {
 describe("signed out, at an app's address", () => {
     it("says where the person was going, as text", () => {
         expect(signInFirst({ app: "forum", path: "/c/x?y" })).toBe("You were going to @forum, at /c/x?y. Sign in first.");
+    });
+    it("says nothing of the kind for the dock's own two: nobody is told to sign in first for the store", () => {
+        expect(signInFirst({ app: "appstore", path: "/app/forum" })).toBe("");
+        expect(signInFirst({ app: "supervisor", path: "/" })).toBe("");
+    });
+});
+
+describe("how the person came to the store's page, said as it was", () => {
+    const at = { app: "vserver", path: "/#get", name: "Resources" };
+    it("a row of the dock's own that the person pressed: nobody sent them", () => {
+        const words = carriedWords({ ...at, how: "pressed" });
+        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.said).not.toContain("sent");
+        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
+    });
+    it("an app that left the list while it was in front", () => {
+        const words = carriedWords({ ...at, how: "removed" });
+        expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
+        expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
+    });
+    it("another app's asking is said as that, however else it is marked", () => {
+        expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
+    });
+    it("the store's page takes no press at first unless the person's own press on the dock brought it up", () => {
+        expect(holdsPresses({})).toBe(true);
+        expect(holdsPresses({ how: "removed" })).toBe(true);
+        expect(holdsPresses({ how: "pressed" })).toBe(false);
+    });
+});
+
+describe("a second request for an app while the store is being asked about it", () => {
+    it("asks once, and the newest request is what the answer is acted on for", () => {
+        const asked = askedOnce<{ path: string }>();
+        expect(asked.waits("evil")).toBe(false);
+        expect(asked.want("evil", { path: "/one" })).toBe(true);
+        expect(asked.waits("evil")).toBe(true);
+        // (The second press, before the answer: not asked again, and not taken for "the store does not list it".)
+        expect(asked.want("evil", { path: "/two" })).toBe(false);
+        expect(asked.take("evil")).toEqual({ path: "/two" });
+        // (Acted on once.)
+        expect(asked.take("evil")).toBeUndefined();
+        expect(asked.waits("evil")).toBe(false);
+    });
+    it("keeps each app's apart, and nothing across a change of account", () => {
+        const asked = askedOnce<number>();
+        asked.want("a", 1);
+        asked.want("b", 2);
+        expect(asked.take("b")).toBe(2);
+        asked.clear();
+        expect(asked.waits("a")).toBe(false);
+        expect(asked.take("a")).toBeUndefined();
     });
 });
