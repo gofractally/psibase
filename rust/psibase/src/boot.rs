@@ -209,10 +209,17 @@ pub fn get_initial_actions<
     builder.set_label("Creating system accounts".to_string());
 
     // Producers::init may already create this account. Preserve it when
-    // present, and create it when booting a package set that does not.
+    // present, and create it when booting a package set that does not. It
+    // is made with the auth service it is left with, so that a boot with a
+    // key names nothing of auth-any: that package need not be in the set.
+    let producer_auth = if tx_signing_key.is_some() {
+        auth_sig::SERVICE
+    } else {
+        auth_any::SERVICE
+    };
     builder.push(accounts::Wrapper::pack().newAccount(
         initial_producer,
-        auth_any::SERVICE,
+        producer_auth,
         accounts::NewAccountMode::KeepExisting,
     ))?;
 
@@ -424,5 +431,50 @@ mod tests {
             refused.to_string(),
             "XAdmin is a node service, not a chain package: it is installed on a node (psibase install --local) and cannot be part of a chain's boot"
         );
+    }
+
+    /// A boot with a key leaves the producer on auth-sig, and it is with
+    /// auth-sig that its account is made: nothing in such a boot names
+    /// auth-any, so a set of packages without AuthAny can be booted.
+    #[test]
+    fn a_boot_with_a_key_does_not_name_auth_any() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let made_with = |auth| {
+            accounts::Wrapper::pack()
+                .newAccount(producer, auth, accounts::NewAccountMode::KeepExisting)
+                .rawData
+        };
+        let names = |key: &Option<AnyPublicKey>, auth| {
+            let mut packages = [package("Accounts", "network")];
+            let (_, groups) = create_boot_transactions(
+                key,
+                key,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            let wanted = made_with(auth);
+            groups.iter().any(|(_, transactions, _)| {
+                transactions.iter().any(|trx| {
+                    trx.transaction
+                        .bytes()
+                        .windows(wanted.len())
+                        .any(|part| part == &wanted[..])
+                })
+            })
+        };
+        let key = Some(AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        });
+        assert!(names(&key, auth_sig::SERVICE));
+        assert!(!names(&key, auth_any::SERVICE));
+        assert!(names(&None, auth_any::SERVICE));
     }
 }
