@@ -10,12 +10,9 @@ import test from "node:test";
 import { Step, createSteps } from "../src/lib/create-steps.ts";
 import { blockSigningClaim } from "../src/lib/vault-key.ts";
 
-test("the steps of the Create flow: no device step, on any template", () => {
-    const shown = (isDev) => createSteps(isDev).filter((s) => !s.skip).map((s) => s.step);
-    assert.deepEqual(shown(false),["CHAIN_TYPE", "BLOCK_PRODUCER", "PRE_BOOT_CONFIRMATION", "BOOT", "SAVE_KEY", "CONFIRM_KEY"]);
-    assert.deepEqual(shown(true),["CHAIN_TYPE", "BLOCK_PRODUCER", "PRE_BOOT_CONFIRMATION", "BOOT"]);
-    // (The fault: the step list still holding a device step, skipped or not.)
-    for (const isDev of[false, true]) for (const { step } of createSteps(isDev)) assert.equal(/DEVICE/i.test(step), false, step);
+test("the steps of the Create flow: no device step", () => {
+    // (The fault: the step list still holding a device step, skipped or not. What the steps are: test/claim-account.test.mjs.)
+    for (const { step } of createSteps()) assert.equal(/DEVICE/i.test(step), false, step);
     assert.equal(Object.values(Step).some((step) => /DEVICE/i.test(step)), false);
 });
 
