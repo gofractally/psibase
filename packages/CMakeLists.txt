@@ -115,6 +115,20 @@ if(DEFINED IS_WASM)
     )
     set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
         ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
+    # Favor's chain tests, and with them a gift invite from end to end
+    # (invite_tests.rs): the account an invite makes is funded, has its
+    # inviter as recovery partner, and only the inviter is told that the
+    # invite was used (gofractally/psibase#2532). They were run by hand only.
+    # UNLIKE THE OTHERS they are given the service as the build made it, two
+    # files the tests read when they are compiled (FAVOR_TEST_SERVICE,
+    # FAVOR_TEST_QUERY_SERVICE): favor.wasm and r-favor.wasm of the user
+    # workspace's target directory, where the build of the Favor package
+    # leaves them. (One more case, the upgrade from a live chain's code, says
+    # SKIPPED without FAVOR_TEST_OLD_DIR.)
+    add_usr_cargo_psibase_test(Favor)
+    set_property(TEST rs-test-Favor APPEND PROPERTY ENVIRONMENT
+        FAVOR_TEST_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/favor.wasm
+        FAVOR_TEST_QUERY_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-favor.wasm)
     # The exchange holds users' funds: its chain tests (custody against the
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.
