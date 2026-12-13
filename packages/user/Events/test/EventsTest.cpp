@@ -1708,6 +1708,47 @@ TEST_CASE("events: a group declared at the start; what its indexes cost")
 // service makes on a first emit is there after `init`: the number of the
 // next event, for the merkle events and for the history events. A first
 // event then changes a row; it makes none.
+struct SwitchOut
+{
+   std::string  who;
+   std::int64_t i = 0;
+   std::int64_t n = 0;
+   REFLECT_EVENT(SwitchOut, who, i, n)
+};
+
+// An event's arguments are the columns of its table, under their own names,
+// and a name may be a word of SQL: the App Store's `added(account, app, on,
+// count)`. Declared with the bare name the table could not be made, and
+// every query of the event was answered "no such table". Such a column is
+// named quoted in a query, as SQL has it; the others as ever.
+TEST_CASE("events: an event with an argument named as a word of SQL is indexed and read")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   expect(testService.to<Packages>().setSchema(ServiceSchema::make<TestService>()).trace());
+   expect(testService.to<Events>()
+              .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"switched"}, 0)
+              .trace());
+   const AccountNumber alice{"alice"};
+   const AccountNumber bob{"bob"};
+   expect(testService.to<TestService>().sendSwitch(alice, 1, 10).trace());
+   expect(testService.to<TestService>().sendSwitch(bob, 1, 20).trace());
+   expect(testService.to<TestService>().sendSwitch(alice, 0, 30).trace());
+   chain.finishBlock();
+
+   const std::string from =
+       R"(SELECT account AS who, "on" AS i, "order" AS n FROM "history.test-svc.switched" )";
+   // All of it, in order.
+   CHECK(query<SwitchOut>(chain, from + "ORDER BY ROWID") ==
+         std::vector<SwitchOut>{{"alice", 1, 10}, {"bob", 1, 20}, {"alice", 0, 30}});
+   // By the indexed column: the newest of one account, as the App Store reads it.
+   CHECK(query<SwitchOut>(chain, from + "WHERE account = 'alice' ORDER BY ROWID DESC LIMIT 1") ==
+         std::vector<SwitchOut>{{"alice", 0, 30}});
+   // By the columns whose names are words of SQL.
+   CHECK(query<SwitchOut>(chain, from + R"(WHERE "on" = 1 AND "order" >= 20 ORDER BY ROWID)") ==
+         std::vector<SwitchOut>{{"bob", 1, 20}});
+}
+
 TEST_CASE("events: a first event makes no row: init made them")
 {
    DefaultTestChain chain;
