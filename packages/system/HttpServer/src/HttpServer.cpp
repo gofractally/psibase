@@ -704,6 +704,16 @@ namespace SystemService
       {
          auto folder = std::string{IpfsSiteInterface::siteFolder};
          auto ask    = withoutBody(req);
+         // TO DROP THE RULE "where an account's registered server has no
+         // answer, the files of its site folder are served" (option A),
+         // change ONE line: make the next statement
+         //    if (registered) return std::nullopt;
+         // Reverting the commit that brought the rule is no longer the
+         // way: the action serveSiteFiles stays, the not-found page
+         // (notFoundPage) and `/common/*` (common-api has a registered
+         // server) are served through it. Dropping the rule this way also
+         // takes `/common/*` out of Files: common-api's files would then
+         // have to be asked for by name where notFoundPage does.
          if (registered)
             return ipfs.serveSiteFiles(account, folder, ask);
          return ipfs.serveSite(account, folder, ask);
