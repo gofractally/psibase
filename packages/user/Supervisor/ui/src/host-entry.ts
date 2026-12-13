@@ -82,6 +82,12 @@ const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, nam
     return vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data });
 };
 
+/** The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. */
+const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => {
+    const { vaultRequest } = await import("./vault-client");
+    return vaultRequest("host", "host", { ...request, account });
+};
+
 /** The account's preferences from its own files (host/user-preferences.ts): the file fetched, opened by the vault's frame. */
 const preferencesOfAccount = async (account: string, token: () => Promise<string | undefined>) => {
     const [{ readPreferences }, { filesDoor }] = await Promise.all([import("./host/user-preferences"), import("./host/files-door")]);
@@ -136,6 +142,7 @@ const host = createClientPluginHost(
         },
         held,
         seal,
+        appKeys,
         preferences: preferencesOfAccount,
         learn,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.

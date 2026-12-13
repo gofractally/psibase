@@ -70,6 +70,7 @@ import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
+import type { AppKeyDoor } from "./app-keys";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -112,6 +113,8 @@ export type Legacy = {
      * as it came. Asked as Supervisor's own `host`. Optional: where there is none the page is told `unavailable`.
      */
     seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string): Promise<VaultSaid>;
+    /** THE VAULT'S FRAME, asked to use `account`'s key in an app for that app's plugin (./app-keys.ts, which decided the app). Optional: where there is none the plugin is told the vault could not be asked. */
+    appKeys?: AppKeyDoor;
     /**
      * `account`'s own preferences as its files keep them (the dock's sealed file, opened by the vault's frame), for
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
@@ -306,13 +309,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         submit: services.submit,
                         refused: services.refused,
                         outside: services.outside,
+                        appKeys: services.appKeys,
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
                 ),
             // This frame is gone when its host is.
             () => undefined,
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside);
+        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
@@ -343,6 +347,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             tokenOf(origin, user),
             refusedFrame,
             outside,
+            legacy.appKeys,
         );
     };
 
