@@ -219,6 +219,35 @@ A service may send: `spki`/`public`, `sign`, `app-sign`, `app-decap`,
 `mac`, `secret`, `epoch`, `unlocked`. Not `seal`, `export`, `lock`, the
 rotation steps or anything of the admins: those are an admin's.
 
+The host function is `vault` (`doc/consensus/host-api.md`, section 17).
+Which field of the `Request` carries what (`psinode-vault`, `handle`):
+
+| method | request | reply |
+|---|---|---|
+| `unlocked` | | `flag` |
+| `spki` | `name`; `text` an epoch in decimal, or empty for the one that signs | `bytes` the public key, DER |
+| `sign` | `name`, `bytes` a 32-byte digest, `text` as for `spki` | `bytes` r and s |
+| `mac` | `name`, `bytes` the data | `bytes` HMAC-SHA256 |
+| `secret` | `name` | `flag` whether there is one, `bytes` its value |
+| `epoch` | `name` | `text` the epoch that signs, `flag` whether the next is prepared |
+
+`spki`, `sign` and `epoch` make the service's key at their first use (a
+key the vault derives; nothing secret is made by naming it). For x-admin
+alone, with whole labels in `name`; a touch is `passphrase` the acting
+credential's id in hex, `entropy` the challenge's nonce, `file` the box:
+
+| method | request | reply |
+|---|---|---|
+| `challenge` | | `bytes` the node's point (65) and the nonce (32) |
+| `unlock` | a touch, `name` the name the passkey is enrolled under | `text` `made`, `unlocked` or `waiting` |
+| `state` | | `text` JSON: `state`, `admins`, `keys`, `secrets` |
+| `lock` | | |
+| `approve`, `remove-admin` | a touch, `text` the other credential's id in hex | |
+| `set-secret` | a touch, `name`, `bytes` the value | |
+| `remove-secret`, `prepare`, `activate` | a touch, `name` | |
+| `import` | a touch, `name`, `text` the key (PEM or WIF) | |
+| `export` | a touch, `name`, `bytes` the receiving point (65) | `bytes` the box |
+
 x-files: `x-files.host` (secp256k1, signs digests), `x-files.nonce` (MAC),
 `x-files.relay` (a text secret used through `mac` with HMAC-SHA1).
 x-signup: its provider secrets under `x-signup.*`.
