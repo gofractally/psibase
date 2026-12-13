@@ -497,17 +497,33 @@ impl Vault {
                 let held = roots::Roots::handed(&r.text)?;
                 let bytes = held.public()?;
                 self.roots.insert(r.name.clone(), held);
-                Ok(Reply { bytes, ..Reply::default() })
+                Ok(Reply {
+                    bytes,
+                    ..Reply::default()
+                })
             }
-            method::ROOTS_HELD => Ok(Reply { flag: self.roots.contains_key(&r.name), ..Reply::default() }),
+            method::ROOTS_HELD => Ok(Reply {
+                flag: self.roots.contains_key(&r.name),
+                ..Reply::default()
+            }),
             method::ROOTS_FORGET => {
                 self.roots.remove(&r.name);
                 Ok(Reply::default())
             }
             method::APP_DECAP | method::APP_SIGN => {
-                let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`)", roots::fault::NOT_HELD, r.name))?;
-                let asked: roots::Use = psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
-                Ok(Reply { bytes: psio::to_pssz(&held.used(r.method == method::APP_SIGN, &asked)?), ..Reply::default() })
+                let held = self.roots.get(&r.name).ok_or_else(|| {
+                    format!(
+                        "{}: sign in to {} through the browser (`clpsi login`)",
+                        roots::fault::NOT_HELD,
+                        r.name
+                    )
+                })?;
+                let asked: roots::Use =
+                    psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
+                Ok(Reply {
+                    bytes: psio::to_pssz(&held.used(r.method == method::APP_SIGN, &asked)?),
+                    ..Reply::default()
+                })
             }
             other => Err(format!("the vault has no `{other}`")),
         }

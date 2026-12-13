@@ -44,7 +44,10 @@ pub fn random() -> Option<[u8; 32]> {
 pub fn random() -> Option<[u8; 32]> {
     use std::io::Read;
     let mut out = [0u8; 32];
-    std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut out)).ok().map(|_| out)
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut file| file.read_exact(&mut out))
+        .ok()
+        .map(|_| out)
 }
 
 /// The plugin's interface and its records, declared once: for the plugin
@@ -54,19 +57,23 @@ pub fn random() -> Option<[u8; 32]> {
 #[macro_export]
 macro_rules! api {
     ($name:literal) => {
+        use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
         use $crate::psio;
         use $crate::rt::interface;
-        use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
         /// What became of sealing: `state` is the directory's (1: sealed; 2: the account has published no roots; 3: no such account).
-        #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+        #[derive(
+            Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+        )]
         pub struct Sealed {
             pub state: u8,
             pub sealed: Vec<u8>,
         }
 
         /// One note of the inbox: opened (`text`), or why not (`problem`).
-        #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+        #[derive(
+            Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+        )]
         pub struct Read {
             pub n: u32,
             pub from: String,
@@ -77,7 +84,9 @@ macro_rules! api {
         }
 
         /// The user's own keys in this app as the directory gives them (`state` as above; empty keys unless 1).
-        #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+        #[derive(
+            Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText,
+        )]
         pub struct Mine {
             pub app: String,
             pub state: u8,
@@ -119,8 +128,12 @@ macro_rules! plugin {
 
         /// The directory's entry of one account.
         async fn entry(account: &str) -> Result<roots::Entry> {
-            let mut entries = roots::api::Proxy(Remote::new(roots::SERVICE)).roots_of(vec![account.to_string()]).await?;
-            entries.pop().ok_or_else(|| Error::new("the key roots directory answered nothing"))
+            let mut entries = roots::api::Proxy(Remote::new(roots::SERVICE))
+                .roots_of(vec![account.to_string()])
+                .await?;
+            entries
+                .pop()
+                .ok_or_else(|| Error::new("the key roots directory answered nothing"))
         }
 
         /// The signed-in user's own keys in this app, or the typed reason there are none.
@@ -150,11 +163,22 @@ macro_rules! plugin {
             // THE RECIPIENT'S KEY IN THIS APP, from its published roots. No roots: said, and NOTHING is sealed.
             let keys = match entry(to).await?.keys(&host::service(), &chain()?) {
                 Ok(keys) => keys,
-                Err(no) => return Ok(Sealed { state: state_of(&no)?, sealed: Vec::new() }),
+                Err(no) => {
+                    return Ok(Sealed {
+                        state: state_of(&no)?,
+                        sealed: Vec::new(),
+                    })
+                }
             };
-            let ephemeral = $crate::random().ok_or_else(|| Error::new("the host gave no randomness"))?;
-            let sealed = keys.seal(NOTE, text.as_bytes(), &ephemeral).map_err(|no| Error::new(format!("{no}")))?;
-            Ok(Sealed { state: state::ROOTS, sealed })
+            let ephemeral =
+                $crate::random().ok_or_else(|| Error::new("the host gave no randomness"))?;
+            let sealed = keys
+                .seal(NOTE, text.as_bytes(), &ephemeral)
+                .map_err(|no| Error::new(format!("{no}")))?;
+            Ok(Sealed {
+                state: state::ROOTS,
+                sealed,
+            })
         }
 
         /// Opens what can be opened of `sealed`, in ONE call of the vault. Each: the text, or why not.
@@ -165,14 +189,29 @@ macro_rules! plugin {
             };
             // (What is not a box is left out of the call: a vault refuses a whole call for one bad one-time key.)
             let parts: Vec<_> = sealed.iter().map(|s| keys::split_sealed(s).ok()).collect();
-            let items: Vec<DecapItem> = parts.iter().flatten().map(|(eph, _)| DecapItem { eph: eph.to_vec(), context: NOTE.to_vec() }).collect();
-            let mut secrets = if items.is_empty() { Vec::new() } else { host::app_decap(mine.enc.to_vec(), items).await? }.into_iter();
+            let items: Vec<DecapItem> = parts
+                .iter()
+                .flatten()
+                .map(|(eph, _)| DecapItem {
+                    eph: eph.to_vec(),
+                    context: NOTE.to_vec(),
+                })
+                .collect();
+            let mut secrets = if items.is_empty() {
+                Vec::new()
+            } else {
+                host::app_decap(mine.enc.to_vec(), items).await?
+            }
+            .into_iter();
             Ok(parts
                 .iter()
                 .map(|part| {
-                    let Some((_, boxed)) = part else { return Err("not a sealed note".to_string()) };
+                    let Some((_, boxed)) = part else {
+                        return Err("not a sealed note".to_string());
+                    };
                     let secret = secrets.next().ok_or("the vault answered too few")?;
-                    let text = roots::open_box(&secret, NOTE, boxed).ok_or("not sealed to your key in this app")?;
+                    let text = roots::open_box(&secret, NOTE, boxed)
+                        .ok_or("not sealed to your key in this app")?;
                     String::from_utf8(text).map_err(|_| "not text".to_string())
                 })
                 .collect())
@@ -186,8 +225,19 @@ macro_rules! plugin {
             async fn mine(&self) -> Result<Mine> {
                 let app = host::service();
                 Ok(match own().await? {
-                    Ok(keys) => Mine { app, state: state::ROOTS, enc: keys.enc.to_vec(), sig: keys.sig.to_vec(), keeps: $keeps },
-                    Err(no) => Mine { app, state: state_of(&no)?, keeps: $keeps, ..Mine::default() },
+                    Ok(keys) => Mine {
+                        app,
+                        state: state::ROOTS,
+                        enc: keys.enc.to_vec(),
+                        sig: keys.sig.to_vec(),
+                        keeps: $keeps,
+                    },
+                    Err(no) => Mine {
+                        app,
+                        state: state_of(&no)?,
+                        keeps: $keeps,
+                        ..Mine::default()
+                    },
                 })
             }
 
@@ -197,11 +247,14 @@ macro_rules! plugin {
 
             async fn send(&self, to: String, text: String) -> Result<Sealed> {
                 if !$keeps {
-                    return Err(Error::new("this app keeps no notes: seal_for and open_given only"));
+                    return Err(Error::new(
+                        "this app keeps no notes: seal_for and open_given only",
+                    ));
                 }
                 let sealed = seal(&to, &text).await?;
                 if sealed.state == state::ROOTS {
-                    let to = roots::number_of(&to).ok_or_else(|| Error::new("not an account's name"))?;
+                    let to =
+                        roots::number_of(&to).ok_or_else(|| Error::new("not an account's name"))?;
                     let mut transaction = host::transaction();
                     transaction.add("post", psio::to_pssz(&(to, sealed.sealed.clone())));
                     transaction.submit().await?;
@@ -217,10 +270,29 @@ macro_rules! plugin {
                 if user.is_empty() {
                     return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
                 }
-                let answer = host::query(format!("query {{ inbox(account: \"{user}\") {{ n from sealed }} }}")).await?;
-                let value: serde_json::Value = serde_json::from_str(&answer).map_err(|_| Error::new("the inbox's answer is not one"))?;
-                let rows = value["data"]["inbox"].as_array().ok_or_else(|| Error::new(format!("the inbox was not read: {}", value["errors"][0]["message"].as_str().unwrap_or("no answer"))))?;
-                let unhex = |text: &str| (text.len() % 2 == 0).then(|| (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).flatten();
+                let answer = host::query(format!(
+                    "query {{ inbox(account: \"{user}\") {{ n from sealed }} }}"
+                ))
+                .await?;
+                let value: serde_json::Value = serde_json::from_str(&answer)
+                    .map_err(|_| Error::new("the inbox's answer is not one"))?;
+                let rows = value["data"]["inbox"].as_array().ok_or_else(|| {
+                    Error::new(format!(
+                        "the inbox was not read: {}",
+                        value["errors"][0]["message"]
+                            .as_str()
+                            .unwrap_or("no answer")
+                    ))
+                })?;
+                let unhex = |text: &str| {
+                    (text.len() % 2 == 0)
+                        .then(|| {
+                            (0..text.len() / 2)
+                                .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok())
+                                .collect::<Option<Vec<u8>>>()
+                        })
+                        .flatten()
+                };
                 let mut notes = Vec::new();
                 for row in rows {
                     notes.push(Read {
@@ -241,7 +313,11 @@ macro_rules! plugin {
             }
 
             async fn open_given(&self, sealed: Vec<u8>) -> Result<String> {
-                open(&[sealed]).await?.pop().unwrap_or_else(|| Err("nothing".to_string())).map_err(Error::new)
+                open(&[sealed])
+                    .await?
+                    .pop()
+                    .unwrap_or_else(|| Err("nothing".to_string()))
+                    .map_err(Error::new)
             }
 
             async fn sign(&self, text: String) -> Result<Vec<u8>> {
@@ -250,15 +326,31 @@ macro_rules! plugin {
                     Err(no) => return Err(Error::new(format!("your account: {no}"))),
                 };
                 let digest = keys::sha256(text.as_bytes());
-                let mut signatures = host::app_sign(mine.sig.to_vec(), vec![SignItem { digest: digest.to_vec(), context: SIGNED.to_vec() }]).await?;
-                signatures.pop().ok_or_else(|| Error::new("the vault answered nothing"))
+                let mut signatures = host::app_sign(
+                    mine.sig.to_vec(),
+                    vec![SignItem {
+                        digest: digest.to_vec(),
+                        context: SIGNED.to_vec(),
+                    }],
+                )
+                .await?;
+                signatures
+                    .pop()
+                    .ok_or_else(|| Error::new("the vault answered nothing"))
             }
 
-            async fn verify(&self, account: String, text: String, signature: Vec<u8>) -> Result<bool> {
-                Ok(match entry(&account).await?.keys(&host::service(), &chain()?) {
-                    Ok(keys) => keys.verify(SIGNED, &keys::sha256(text.as_bytes()), &signature),
-                    Err(_) => false,
-                })
+            async fn verify(
+                &self,
+                account: String,
+                text: String,
+                signature: Vec<u8>,
+            ) -> Result<bool> {
+                Ok(
+                    match entry(&account).await?.keys(&host::service(), &chain()?) {
+                        Ok(keys) => keys.verify(SIGNED, &keys::sha256(text.as_bytes()), &signature),
+                        Err(_) => false,
+                    },
+                )
             }
         }
 

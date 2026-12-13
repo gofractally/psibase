@@ -40,7 +40,8 @@ pub const ROOT_LEN: usize = psibase_app_keys::XPUB_LEN;
 
 pub const NOT_AT_VERSION: &str = "the roots are not at the version expected";
 pub const UNKNOWN_SUITE: &str = "a suite this service does not know";
-pub const NOT_A_ROOT: &str = "a root is 65 bytes: a compressed point of secp256k1, then a chain code";
+pub const NOT_A_ROOT: &str =
+    "a root is 65 bytes: a compressed point of secp256k1, then a chain code";
 pub const SAME_ROOT: &str = "the root that is sealed to and the root that signs must differ";
 pub const UNCHANGED: &str = "these are the account's roots already";
 
@@ -50,7 +51,18 @@ pub mod tables {
 
     /// An account's roots as they are now. Public.
     #[table(name = "RootsTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Roots {
         #[primary_key]
         pub account: AccountNumber,
@@ -68,7 +80,18 @@ pub mod tables {
 
     /// A pair that was replaced. Public; never removed.
     #[table(name = "HistoryTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct History {
         pub account: AccountNumber,
         pub version: u32,
@@ -127,7 +150,11 @@ pub mod service {
         if suite != SUITE {
             abort_message(UNKNOWN_SUITE);
         }
-        if encRoot.len() != ROOT_LEN || sigRoot.len() != ROOT_LEN || !a_root(&encRoot) || !a_root(&sigRoot) {
+        if encRoot.len() != ROOT_LEN
+            || sigRoot.len() != ROOT_LEN
+            || !a_root(&encRoot)
+            || !a_root(&sigRoot)
+        {
             abort_message(NOT_A_ROOT);
         }
         if encRoot[..33] == sigRoot[..33] {
@@ -139,16 +166,33 @@ pub mod service {
         if before.as_ref().map_or(0, |row| row.version) != expectVersion {
             abort_message(NOT_AT_VERSION);
         }
-        let Some(version) = expectVersion.checked_add(1) else { abort_message("no more versions") };
+        let Some(version) = expectVersion.checked_add(1) else {
+            abort_message("no more versions")
+        };
         let at = now();
         if let Some(old) = before {
             if old.suite == suite && old.enc_root == encRoot && old.sig_root == sigRoot {
                 abort_message(UNCHANGED);
             }
-            let kept = History { account, version: old.version, suite: old.suite, enc_root: old.enc_root, sig_root: old.sig_root, set_at: old.set_at, replaced_at: at };
+            let kept = History {
+                account,
+                version: old.version,
+                suite: old.suite,
+                enc_root: old.enc_root,
+                sig_root: old.sig_root,
+                set_at: old.set_at,
+                replaced_at: at,
+            };
             stored(HistoryTable::new().put(&kept));
         }
-        stored(roots.put(&Roots { account, version, suite, enc_root: encRoot, sig_root: sigRoot, set_at: at }));
+        stored(roots.put(&Roots {
+            account,
+            version,
+            suite,
+            enc_root: encRoot,
+            sig_root: sigRoot,
+            set_at: at,
+        }));
     }
 }
 

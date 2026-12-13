@@ -314,7 +314,9 @@ impl Record {
     /// JSON): with the network and the account's number they are of.
     pub fn roots_for_the_vault(&self) -> Option<String> {
         let roots = self.roots.as_ref()?;
-        let account = psibase::AccountNumber::from_exact(&self.account).ok()?.value;
+        let account = psibase::AccountNumber::from_exact(&self.account)
+            .ok()?
+            .value;
         Some(serde_json::json!({ "chain": self.chain.to_ascii_lowercase(), "account": account.to_string(), "enc": roots.enc, "sig": roots.sig }).to_string())
     }
 }
@@ -322,7 +324,16 @@ impl Record {
 /// A record is never printed: it is two kinds of private key.
 impl std::fmt::Debug for Record {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Record {{ v: {}, chain: {}, account: {}, keyType: {}, expires: {}, roots: {} }}", self.v, self.chain, self.account, self.key_type, self.expires, self.roots.is_some())
+        write!(
+            f,
+            "Record {{ v: {}, chain: {}, account: {}, keyType: {}, expires: {}, roots: {} }}",
+            self.v,
+            self.chain,
+            self.account,
+            self.key_type,
+            self.expires,
+            self.roots.is_some()
+        )
     }
 }
 

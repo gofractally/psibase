@@ -184,7 +184,10 @@ where
     let at = psio::to_pssz(at);
     let over = psio::to_pssz(over);
     assert!(psio::from_pssz::<B>(&at).is_ok(), "{field}: at the bound");
-    assert!(psio::from_pssz::<B>(&over).is_err(), "{field}: one over the bound was read");
+    assert!(
+        psio::from_pssz::<B>(&over).is_err(),
+        "{field}: one over the bound was read"
+    );
 }
 
 fn s(n: usize) -> String {
@@ -196,7 +199,11 @@ fn ids(n: usize) -> Vec<[u8; 16]> {
 
 #[test]
 fn every_unpack_refuses_a_field_over_its_bound() {
-    let slot = Slot { to: 1, version: 1, wrapped: [0; 48] };
+    let slot = Slot {
+        to: 1,
+        version: 1,
+        wrapped: [0; 48],
+    };
     let sealed = |slots: usize, text: usize| SealedT {
         suite: 1,
         from: 1,
@@ -207,54 +214,213 @@ fn every_unpack_refuses_a_field_over_its_bound() {
         text: vec![0; text],
         sig: [0; 64],
     };
-    bounded::<Sealed, _>("Sealed.slots", &sealed(MAX_SLOTS, 16), &sealed(MAX_SLOTS + 1, 16));
-    bounded::<Sealed, _>("Sealed.text", &sealed(1, MAX_SEALED), &sealed(1, MAX_SEALED + 1));
+    bounded::<Sealed, _>(
+        "Sealed.slots",
+        &sealed(MAX_SLOTS, 16),
+        &sealed(MAX_SLOTS + 1, 16),
+    );
+    bounded::<Sealed, _>(
+        "Sealed.text",
+        &sealed(1, MAX_SEALED),
+        &sealed(1, MAX_SEALED + 1),
+    );
 
-    let text = |t: usize, a: usize| TextT { text: s(t), reply_to: None, attachments: vec![AttachmentT::default(); a] };
+    let text = |t: usize, a: usize| TextT {
+        text: s(t),
+        reply_to: None,
+        attachments: vec![AttachmentT::default(); a],
+    };
     bounded::<Text, _>("Text.text", &text(MAX_TEXT, 0), &text(MAX_TEXT + 1, 0));
-    bounded::<Text, _>("Text.attachments", &text(1, MAX_ATTACHMENTS), &text(1, MAX_ATTACHMENTS + 1));
-    let att = |n: usize, m: usize, b: usize| AttachmentT { name: s(n), mime: s(m), bytes: vec![0; b] };
-    bounded::<Attachment, _>("Attachment.name", &att(MAX_ATTACHMENT_NAME, 1, 1), &att(MAX_ATTACHMENT_NAME + 1, 1, 1));
-    bounded::<Attachment, _>("Attachment.mime", &att(1, MAX_MIME, 1), &att(1, MAX_MIME + 1, 1));
+    bounded::<Text, _>(
+        "Text.attachments",
+        &text(1, MAX_ATTACHMENTS),
+        &text(1, MAX_ATTACHMENTS + 1),
+    );
+    let att = |n: usize, m: usize, b: usize| AttachmentT {
+        name: s(n),
+        mime: s(m),
+        bytes: vec![0; b],
+    };
+    bounded::<Attachment, _>(
+        "Attachment.name",
+        &att(MAX_ATTACHMENT_NAME, 1, 1),
+        &att(MAX_ATTACHMENT_NAME + 1, 1, 1),
+    );
+    bounded::<Attachment, _>(
+        "Attachment.mime",
+        &att(1, MAX_MIME, 1),
+        &att(1, MAX_MIME + 1, 1),
+    );
     bounded::<Attachment, _>("Attachment.bytes", &att(1, 1, 256_000), &att(1, 1, 256_001));
-    let react = |n: usize| ReactT { target: [0; 16], emoji: s(n), on: true };
+    let react = |n: usize| ReactT {
+        target: [0; 16],
+        emoji: s(n),
+        on: true,
+    };
     bounded::<React, _>("React.emoji", &react(MAX_EMOJI), &react(MAX_EMOJI + 1));
-    let receipt = |d: usize, r: usize| ReceiptT { delivered: ids(d), read: ids(r) };
-    bounded::<Receipt, _>("Receipt.delivered", &receipt(MAX_RECEIPT_IDS, 0), &receipt(MAX_RECEIPT_IDS + 1, 0));
-    bounded::<Receipt, _>("Receipt.read", &receipt(0, MAX_RECEIPT_IDS), &receipt(0, MAX_RECEIPT_IDS + 1));
-    let ops = |n: usize| GroupOpsT { ops: vec![SignedOp::default(); n] };
+    let receipt = |d: usize, r: usize| ReceiptT {
+        delivered: ids(d),
+        read: ids(r),
+    };
+    bounded::<Receipt, _>(
+        "Receipt.delivered",
+        &receipt(MAX_RECEIPT_IDS, 0),
+        &receipt(MAX_RECEIPT_IDS + 1, 0),
+    );
+    bounded::<Receipt, _>(
+        "Receipt.read",
+        &receipt(0, MAX_RECEIPT_IDS),
+        &receipt(0, MAX_RECEIPT_IDS + 1),
+    );
+    let ops = |n: usize| GroupOpsT {
+        ops: vec![SignedOp::default(); n],
+    };
     bounded::<GroupOps, _>("GroupOps.ops", &ops(MAX_OPS), &ops(MAX_OPS + 1));
-    let picture = |n: usize| GroupPictureT { op: SignedOp::default(), bytes: vec![0; n] };
-    bounded::<chat_core::wire::GroupPicture, _>("GroupPicture.bytes", &picture(chat_core::wire::MAX_PICTURE_BYTES), &picture(chat_core::wire::MAX_PICTURE_BYTES + 1));
-    let named = |n: usize| PictureRefT { hash: [0; 32], mime: s(n), size: 1 };
-    bounded::<chat_core::wire::PictureRef, _>("PictureRef.mime", &named(MAX_MIME), &named(MAX_MIME + 1));
-    bounded::<Sdp, _>("Sdp.sdp", &SdpT { sdp: s(MAX_SDP) }, &SdpT { sdp: s(MAX_SDP + 1) });
-    let call = |n: usize| CallSdpT { video: true, sdp: s(n) };
+    let picture = |n: usize| GroupPictureT {
+        op: SignedOp::default(),
+        bytes: vec![0; n],
+    };
+    bounded::<chat_core::wire::GroupPicture, _>(
+        "GroupPicture.bytes",
+        &picture(chat_core::wire::MAX_PICTURE_BYTES),
+        &picture(chat_core::wire::MAX_PICTURE_BYTES + 1),
+    );
+    let named = |n: usize| PictureRefT {
+        hash: [0; 32],
+        mime: s(n),
+        size: 1,
+    };
+    bounded::<chat_core::wire::PictureRef, _>(
+        "PictureRef.mime",
+        &named(MAX_MIME),
+        &named(MAX_MIME + 1),
+    );
+    bounded::<Sdp, _>(
+        "Sdp.sdp",
+        &SdpT { sdp: s(MAX_SDP) },
+        &SdpT {
+            sdp: s(MAX_SDP + 1),
+        },
+    );
+    let call = |n: usize| CallSdpT {
+        video: true,
+        sdp: s(n),
+    };
     bounded::<CallSdp, _>("CallSdp.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
-    let entry = |k: usize, v: usize| EntryT { key: s(k), value: vec![0; v], lamport: 1, device: [0; 16], deleted: false };
-    bounded::<Entry, _>("Entry.key", &entry(MAX_STATE_KEY, 1), &entry(MAX_STATE_KEY + 1, 1));
-    bounded::<Entry, _>("Entry.value", &entry(1, MAX_STATE_VALUE), &entry(1, MAX_STATE_VALUE + 1));
-    let own = |n: usize| OwnT { entries: vec![entry(1, 1); n] };
+    let entry = |k: usize, v: usize| EntryT {
+        key: s(k),
+        value: vec![0; v],
+        lamport: 1,
+        device: [0; 16],
+        deleted: false,
+    };
+    bounded::<Entry, _>(
+        "Entry.key",
+        &entry(MAX_STATE_KEY, 1),
+        &entry(MAX_STATE_KEY + 1, 1),
+    );
+    bounded::<Entry, _>(
+        "Entry.value",
+        &entry(1, MAX_STATE_VALUE),
+        &entry(1, MAX_STATE_VALUE + 1),
+    );
+    let own = |n: usize| OwnT {
+        entries: vec![entry(1, 1); n],
+    };
     bounded::<Own, _>("Own.entries", &own(MAX_ENTRIES), &own(MAX_ENTRIES + 1));
-    let state = |n: usize| StateEntriesT { entries: vec![entry(1, 1); n] };
-    bounded::<StateEntries, _>("StateEntries.entries", &state(MAX_FRAME_ENTRIES), &state(MAX_FRAME_ENTRIES + 1));
-    let create = |n: usize, m: usize| CreateT { name: s(n), members: vec![5; m], salt: [0; 16] };
-    bounded::<Create, _>("Create.name", &create(MAX_GROUP_NAME, 1), &create(MAX_GROUP_NAME + 1, 1));
-    bounded::<Create, _>("Create.members", &create(1, MAX_MEMBERS - 1), &create(1, MAX_MEMBERS));
-    let members = |n: usize| MembersT { members: vec![5; n] };
-    bounded::<Members, _>("Members.members", &members(MAX_MEMBERS), &members(MAX_MEMBERS + 1));
-    bounded::<Name, _>("Name.name", &NameT { name: s(MAX_GROUP_NAME) }, &NameT { name: s(MAX_GROUP_NAME + 1) });
-    let part = |n: usize| PartT { id: [0; 16], index: 0, count: 1, bytes: vec![0; n] };
-    bounded::<Part, _>("Part.bytes", &part(MAX_PART_BYTES), &part(MAX_PART_BYTES + 1));
-    bounded::<Ack, _>("Ack.ids", &AckT { ids: ids(MAX_RECEIPT_IDS) }, &AckT { ids: ids(MAX_RECEIPT_IDS + 1) });
-    let have = |n: usize| HaveT { space: Space::default(), more: false, ids: ids(n) };
-    bounded::<Have, _>("Have.ids", &have(MAX_IDS_PER_FRAME), &have(MAX_IDS_PER_FRAME + 1));
-    let want = |n: usize| WantT { space: Space::default(), ids: ids(n) };
-    bounded::<Want, _>("Want.ids", &want(MAX_IDS_PER_FRAME), &want(MAX_IDS_PER_FRAME + 1));
-    let row = |n: usize| RowT { nonce: [0; 12], sealed: vec![0; n] };
+    let state = |n: usize| StateEntriesT {
+        entries: vec![entry(1, 1); n],
+    };
+    bounded::<StateEntries, _>(
+        "StateEntries.entries",
+        &state(MAX_FRAME_ENTRIES),
+        &state(MAX_FRAME_ENTRIES + 1),
+    );
+    let create = |n: usize, m: usize| CreateT {
+        name: s(n),
+        members: vec![5; m],
+        salt: [0; 16],
+    };
+    bounded::<Create, _>(
+        "Create.name",
+        &create(MAX_GROUP_NAME, 1),
+        &create(MAX_GROUP_NAME + 1, 1),
+    );
+    bounded::<Create, _>(
+        "Create.members",
+        &create(1, MAX_MEMBERS - 1),
+        &create(1, MAX_MEMBERS),
+    );
+    let members = |n: usize| MembersT {
+        members: vec![5; n],
+    };
+    bounded::<Members, _>(
+        "Members.members",
+        &members(MAX_MEMBERS),
+        &members(MAX_MEMBERS + 1),
+    );
+    bounded::<Name, _>(
+        "Name.name",
+        &NameT {
+            name: s(MAX_GROUP_NAME),
+        },
+        &NameT {
+            name: s(MAX_GROUP_NAME + 1),
+        },
+    );
+    let part = |n: usize| PartT {
+        id: [0; 16],
+        index: 0,
+        count: 1,
+        bytes: vec![0; n],
+    };
+    bounded::<Part, _>(
+        "Part.bytes",
+        &part(MAX_PART_BYTES),
+        &part(MAX_PART_BYTES + 1),
+    );
+    bounded::<Ack, _>(
+        "Ack.ids",
+        &AckT {
+            ids: ids(MAX_RECEIPT_IDS),
+        },
+        &AckT {
+            ids: ids(MAX_RECEIPT_IDS + 1),
+        },
+    );
+    let have = |n: usize| HaveT {
+        space: Space::default(),
+        more: false,
+        ids: ids(n),
+    };
+    bounded::<Have, _>(
+        "Have.ids",
+        &have(MAX_IDS_PER_FRAME),
+        &have(MAX_IDS_PER_FRAME + 1),
+    );
+    let want = |n: usize| WantT {
+        space: Space::default(),
+        ids: ids(n),
+    };
+    bounded::<Want, _>(
+        "Want.ids",
+        &want(MAX_IDS_PER_FRAME),
+        &want(MAX_IDS_PER_FRAME + 1),
+    );
+    let row = |n: usize| RowT {
+        nonce: [0; 12],
+        sealed: vec![0; n],
+    };
     bounded::<Row, _>("Row.sealed", &row(MAX_ROW), &row(MAX_ROW + 1));
-    let aad = |t: usize, k: usize| RowAadT { table: s(t), key: vec![0; k] };
-    bounded::<RowAad, _>("RowAad.table", &aad(MAX_ROW_TABLE, 1), &aad(MAX_ROW_TABLE + 1, 1));
+    let aad = |t: usize, k: usize| RowAadT {
+        table: s(t),
+        key: vec![0; k],
+    };
+    bounded::<RowAad, _>(
+        "RowAad.table",
+        &aad(MAX_ROW_TABLE, 1),
+        &aad(MAX_ROW_TABLE + 1, 1),
+    );
     bounded::<RowAad, _>("RowAad.key", &aad(1, MAX_ROW_KEY), &aad(1, MAX_ROW_KEY + 1));
 }
 
@@ -264,12 +430,19 @@ fn an_over_long_field_deep_inside_a_message_refuses_the_whole_message() {
         id: [1; 16],
         conv: [2; 16],
         sent_ms: 3,
-        body: BodyT::Text(TextT { text: s(t), reply_to: None, attachments: vec![] }),
+        body: BodyT::Text(TextT {
+            text: s(t),
+            reply_to: None,
+            attachments: vec![],
+        }),
     };
     let ok = psio::to_pssz(&message(MAX_TEXT));
     let got = wire::unpack::<Message>(&ok).unwrap();
     assert!(matches!(got.body, Body::Text(ref t) if t.text.len() == MAX_TEXT));
-    assert_eq!(wire::unpack::<Message>(&psio::to_pssz(&message(MAX_TEXT + 1))), Err(WireError::Malformed));
+    assert_eq!(
+        wire::unpack::<Message>(&psio::to_pssz(&message(MAX_TEXT + 1))),
+        Err(WireError::Malformed)
+    );
 }
 
 #[test]
@@ -278,32 +451,67 @@ fn pack_refuses_a_field_over_its_bound_too() {
         id: [1; 16],
         conv: [2; 16],
         sent_ms: 3,
-        body: Body::Text(Text { text: s(MAX_TEXT + 1), reply_to: None, attachments: vec![] }),
+        body: Body::Text(Text {
+            text: s(MAX_TEXT + 1),
+            reply_to: None,
+            attachments: vec![],
+        }),
     };
     assert_eq!(wire::pack(&long), Err(WireError::Malformed));
     let alice = who(1);
     assert!(seal(&alice.id, alice.account, 1, &[alice.pin()], &long, &rnd(1)).is_err());
-    let part = Part { id: [0; 16], index: 0, count: 1, bytes: vec![0; MAX_PART_BYTES + 1] };
+    let part = Part {
+        id: [0; 16],
+        index: 0,
+        count: 1,
+        bytes: vec![0; MAX_PART_BYTES + 1],
+    };
     assert_eq!(wire::pack(&Frame::Part(part)), Err(WireError::Malformed));
-    let ack = Ack { ids: ids(MAX_RECEIPT_IDS + 1) };
+    let ack = Ack {
+        ids: ids(MAX_RECEIPT_IDS + 1),
+    };
     assert_eq!(wire::pack(&Frame::Ack(ack)), Err(WireError::Malformed));
 }
 
 #[test]
 fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
-    assert_eq!(wire::unpack::<Frame>(&vec![0u8; MAX_FRAME + 1]), Err(WireError::TooLarge));
-    assert_eq!(wire::unpack::<Sealed>(&vec![0u8; MAX_SEALED + 1]), Err(WireError::TooLarge));
-    assert_eq!(wire::unpack::<SignedOp>(&vec![0u8; 2000]), Err(WireError::TooLarge));
+    assert_eq!(
+        wire::unpack::<Frame>(&vec![0u8; MAX_FRAME + 1]),
+        Err(WireError::TooLarge)
+    );
+    assert_eq!(
+        wire::unpack::<Sealed>(&vec![0u8; MAX_SEALED + 1]),
+        Err(WireError::TooLarge)
+    );
+    assert_eq!(
+        wire::unpack::<SignedOp>(&vec![0u8; 2000]),
+        Err(WireError::TooLarge)
+    );
     assert_eq!(wire::unpack::<Frame>(&[]), Err(WireError::Malformed));
-    assert_eq!(wire::unpack::<Frame>(&[200, 1, 2, 3]), Err(WireError::Malformed), "no such alternative");
-    assert_eq!(wire::unpack::<Sealed>(&[1, 2, 3]), Err(WireError::Malformed));
+    assert_eq!(
+        wire::unpack::<Frame>(&[200, 1, 2, 3]),
+        Err(WireError::Malformed),
+        "no such alternative"
+    );
+    assert_eq!(
+        wire::unpack::<Sealed>(&[1, 2, 3]),
+        Err(WireError::Malformed)
+    );
     // A real frame, cut short at every length, and with every byte set to 0xFF:
     // an error or another value, never a panic and never something that opens.
     // (In pssz the last variable field of a record ends where the record
     // ends, so a cut inside `text` is a well-formed envelope with a
     // shorter text: the signature is what refuses it.)
     let alice = who(1);
-    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &text([1; 16], 1, "hello"), &rnd(1)).unwrap();
+    let sealed = seal(
+        &alice.id,
+        alice.account,
+        1,
+        &[alice.pin()],
+        &text([1; 16], 1, "hello"),
+        &rnd(1),
+    )
+    .unwrap();
     let frame = wire::pack(&Frame::Mail(sealed.clone())).unwrap();
     let opens = |bytes: &[u8]| match wire::unpack::<Frame>(bytes) {
         Ok(Frame::Mail(s)) if s == sealed => true,
@@ -323,7 +531,16 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
         }
     }
     // A frame holding a whole frame's worth of mail is over the frame limit.
-    let big = Sealed { suite: 1, from: 1, from_version: 1, eph: [2; 33], slots: vec![], nonce: [0; 12], text: vec![0; MAX_FRAME], sig: [0; 64] };
+    let big = Sealed {
+        suite: 1,
+        from: 1,
+        from_version: 1,
+        eph: [2; 33],
+        slots: vec![],
+        nonce: [0; 12],
+        text: vec![0; MAX_FRAME],
+        sig: [0; 64],
+    };
     assert!(!wire::fits_frame(wire::pack(&big).unwrap().len()));
     assert_eq!(wire::pack(&Frame::Mail(big)), Err(WireError::TooLarge));
 }
@@ -332,34 +549,113 @@ fn unpack_refuses_too_many_bytes_before_reading_and_garbage_after() {
 fn every_frame_and_body_round_trips() {
     let id = [7u8; 16];
     let op = SignedOp::default();
-    let entry = Entry { key: "k".into(), value: vec![1, 2], lamport: 9, device: id, deleted: false };
+    let entry = Entry {
+        key: "k".into(),
+        value: vec![1, 2],
+        lamport: 9,
+        device: id,
+        deleted: false,
+    };
     let bodies = vec![
-        Body::Text(Text { text: "héllo".into(), reply_to: Some(id), attachments: vec![Attachment { name: "a".into(), mime: "b/c".into(), bytes: vec![1, 2, 3] }] }),
-        Body::React(React { target: id, emoji: "🎉".into(), on: false }),
-        Body::Receipt(Receipt { delivered: vec![id], read: vec![id, id] }),
-        Body::Group(GroupOps { ops: vec![op.clone()] }),
-        Body::Missed(Missed { call: id, video: true }),
-        Body::Intro(Intro { from_device: id, to_device: None, cid: [1; 8], what: IntroWhat::Hello }),
-        Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Offer(Sdp { sdp: "v=0".into() }) }),
-        Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Answer(Sdp { sdp: "v=0".into() }) }),
-        Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Bye }),
-        Body::Own(Own { entries: vec![entry.clone()] }),
-        Body::Picture(chat_core::wire::GroupPicture { op: op.clone(), bytes: vec![9, 8, 7] }),
+        Body::Text(Text {
+            text: "héllo".into(),
+            reply_to: Some(id),
+            attachments: vec![Attachment {
+                name: "a".into(),
+                mime: "b/c".into(),
+                bytes: vec![1, 2, 3],
+            }],
+        }),
+        Body::React(React {
+            target: id,
+            emoji: "🎉".into(),
+            on: false,
+        }),
+        Body::Receipt(Receipt {
+            delivered: vec![id],
+            read: vec![id, id],
+        }),
+        Body::Group(GroupOps {
+            ops: vec![op.clone()],
+        }),
+        Body::Missed(Missed {
+            call: id,
+            video: true,
+        }),
+        Body::Intro(Intro {
+            from_device: id,
+            to_device: None,
+            cid: [1; 8],
+            what: IntroWhat::Hello,
+        }),
+        Body::Intro(Intro {
+            from_device: id,
+            to_device: Some(id),
+            cid: [1; 8],
+            what: IntroWhat::Offer(Sdp { sdp: "v=0".into() }),
+        }),
+        Body::Intro(Intro {
+            from_device: id,
+            to_device: Some(id),
+            cid: [1; 8],
+            what: IntroWhat::Answer(Sdp { sdp: "v=0".into() }),
+        }),
+        Body::Intro(Intro {
+            from_device: id,
+            to_device: Some(id),
+            cid: [1; 8],
+            what: IntroWhat::Bye,
+        }),
+        Body::Own(Own {
+            entries: vec![entry.clone()],
+        }),
+        Body::Picture(chat_core::wire::GroupPicture {
+            op: op.clone(),
+            bytes: vec![9, 8, 7],
+        }),
     ];
     for body in bodies {
-        let m = Message { id, conv: id, sent_ms: 1, body };
-        assert_eq!(wire::unpack::<Message>(&wire::pack(&m).unwrap()), Ok(m.clone()));
+        let m = Message {
+            id,
+            conv: id,
+            sent_ms: 1,
+            body,
+        };
+        assert_eq!(
+            wire::unpack::<Message>(&wire::pack(&m).unwrap()),
+            Ok(m.clone())
+        );
         // The JSON form a plugin hands to a view round-trips too.
         let json = psio::to_json(&m);
         assert_eq!(psio::from_json::<Message>(&json).unwrap(), m, "{json}");
     }
     let alice = who(1);
-    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &text(id, 1, "x"), &rnd(1)).unwrap();
-    let space = Space { kind: SPACE_STATE, conv: [0; 16] };
+    let sealed = seal(
+        &alice.id,
+        alice.account,
+        1,
+        &[alice.pin()],
+        &text(id, 1, "x"),
+        &rnd(1),
+    )
+    .unwrap();
+    let space = Space {
+        kind: SPACE_STATE,
+        conv: [0; 16],
+    };
     let whats = vec![
-        CallWhat::Offer(CallSdp { video: true, sdp: "v=0".into() }),
-        CallWhat::Answer(CallSdp { video: false, sdp: "v=0".into() }),
-        CallWhat::Ring(Ring { conv: id, video: true }),
+        CallWhat::Offer(CallSdp {
+            video: true,
+            sdp: "v=0".into(),
+        }),
+        CallWhat::Answer(CallSdp {
+            video: false,
+            sdp: "v=0".into(),
+        }),
+        CallWhat::Ring(Ring {
+            conv: id,
+            video: true,
+        }),
         CallWhat::Accept,
         CallWhat::Decline,
         CallWhat::Hangup,
@@ -369,16 +665,43 @@ fn every_frame_and_body_round_trips() {
         Frame::Hello(make_hello(&alice.id, 1, 1, id, [1; 32], [2; 32], [3; 32])),
         Frame::Proof(Proof { sig: [4; 64] }),
         Frame::Mail(sealed),
-        Frame::Part(Part { id, index: 1, count: 2, bytes: vec![1, 2, 3] }),
+        Frame::Part(Part {
+            id,
+            index: 1,
+            count: 2,
+            bytes: vec![1, 2, 3],
+        }),
         Frame::Typing(Typing { conv: id, on: true }),
         Frame::Ack(Ack { ids: vec![id] }),
-        Frame::CallBind(CallBind { call: id, fp_local: [1; 32], fp_remote: [2; 32], sig: [3; 64] }),
-        Frame::Summary(Summary { space, count: 3, xor: id }),
-        Frame::Have(Have { space, more: true, ids: vec![id] }),
-        Frame::Want(Want { space, ids: vec![id] }),
-        Frame::State(StateEntries { entries: vec![entry] }),
+        Frame::CallBind(CallBind {
+            call: id,
+            fp_local: [1; 32],
+            fp_remote: [2; 32],
+            sig: [3; 64],
+        }),
+        Frame::Summary(Summary {
+            space,
+            count: 3,
+            xor: id,
+        }),
+        Frame::Have(Have {
+            space,
+            more: true,
+            ids: vec![id],
+        }),
+        Frame::Want(Want {
+            space,
+            ids: vec![id],
+        }),
+        Frame::State(StateEntries {
+            entries: vec![entry],
+        }),
     ];
-    frames.extend(whats.into_iter().map(|what| Frame::Call(Call { call: id, what })));
+    frames.extend(
+        whats
+            .into_iter()
+            .map(|what| Frame::Call(Call { call: id, what })),
+    );
     for f in frames {
         let bytes = wire::pack(&f).unwrap();
         assert_eq!(wire::unpack::<Frame>(&bytes), Ok(f));
@@ -450,10 +773,31 @@ fn sizes_of_what_travels_fit_their_carriers() {
     let hundred = "x".repeat(100);
 
     let dm = text(conv::dm(alice.account, bob.account), 1, &hundred);
-    let one = wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin(), alice.pin()], &dm, &rnd(1)).unwrap()).unwrap();
+    let one = wire::pack(
+        &seal(
+            &alice.id,
+            alice.account,
+            1,
+            &[bob.pin(), alice.pin()],
+            &dm,
+            &rnd(1),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let group = text([9; 16], 1, &hundred);
-    let all = wire::pack(&seal(&alice.id, alice.account, 1, &pins, &group, &rnd(1)).unwrap()).unwrap();
-    let hello = wire::pack(&Frame::Hello(make_hello(&alice.id, alice.account, 1, [1; 16], [2; 32], [3; 32], [4; 32]))).unwrap();
+    let all =
+        wire::pack(&seal(&alice.id, alice.account, 1, &pins, &group, &rnd(1)).unwrap()).unwrap();
+    let hello = wire::pack(&Frame::Hello(make_hello(
+        &alice.id,
+        alice.account,
+        1,
+        [1; 16],
+        [2; 32],
+        [3; 32],
+        [4; 32],
+    )))
+    .unwrap();
     let intro = Message {
         id: [1; 16],
         conv: conv::dm(alice.account, bob.account),
@@ -462,27 +806,65 @@ fn sizes_of_what_travels_fit_their_carriers() {
             from_device: [1; 16],
             to_device: Some([2; 16]),
             cid: [3; 8],
-            what: IntroWhat::Offer(Sdp { sdp: "a".repeat(700) }),
+            what: IntroWhat::Offer(Sdp {
+                sdp: "a".repeat(700),
+            }),
         }),
     };
-    let intro_sealed = wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin()], &intro, &rnd(1)).unwrap()).unwrap();
-    let intro_frame = wire::pack(&Frame::Mail(wire::unpack::<Sealed>(&intro_sealed).unwrap())).unwrap();
-    let presence = Message { body: Body::Intro(Intro { from_device: [1; 16], to_device: None, cid: [3; 8], what: IntroWhat::Hello }), ..intro.clone() };
-    let presence = wire::pack(&seal(&alice.id, alice.account, 1, &[alice.pin()], &presence, &rnd(1)).unwrap()).unwrap();
+    let intro_sealed =
+        wire::pack(&seal(&alice.id, alice.account, 1, &[bob.pin()], &intro, &rnd(1)).unwrap())
+            .unwrap();
+    let intro_frame =
+        wire::pack(&Frame::Mail(wire::unpack::<Sealed>(&intro_sealed).unwrap())).unwrap();
+    let presence = Message {
+        body: Body::Intro(Intro {
+            from_device: [1; 16],
+            to_device: None,
+            cid: [3; 8],
+            what: IntroWhat::Hello,
+        }),
+        ..intro.clone()
+    };
+    let presence = wire::pack(
+        &seal(
+            &alice.id,
+            alice.account,
+            1,
+            &[alice.pin()],
+            &presence,
+            &rnd(1),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let max_text = text([9; 16], 1, &"x".repeat(MAX_TEXT));
-    let full = wire::pack(&seal(&alice.id, alice.account, 1, &pins, &max_text, &rnd(1)).unwrap()).unwrap();
+    let full =
+        wire::pack(&seal(&alice.id, alice.account, 1, &pins, &max_text, &rnd(1)).unwrap()).unwrap();
 
-    println!("SIZE sealed 100-char text, 1 recipient + own slot: {}", one.len());
+    println!(
+        "SIZE sealed 100-char text, 1 recipient + own slot: {}",
+        one.len()
+    );
     println!("SIZE sealed 100-char text, 32 slots: {}", all.len());
     println!("SIZE Hello frame: {}", hello.len());
-    println!("SIZE sealed Intro offer with 700-byte SDP, 1 slot: {} (as Frame::Mail {})", intro_sealed.len(), intro_frame.len());
+    println!(
+        "SIZE sealed Intro offer with 700-byte SDP, 1 slot: {} (as Frame::Mail {})",
+        intro_sealed.len(),
+        intro_frame.len()
+    );
     println!("SIZE sealed Intro presence to self: {}", presence.len());
     println!("SIZE sealed {MAX_TEXT}-byte text, 32 slots: {}", full.len());
 
     assert!(one.len() <= 600);
     assert!(all.len() <= MAX_SIGNAL + 600 && all.len() <= MAX_MAILBOX);
     assert!(hello.len() <= 256);
-    assert!(intro_frame.len() <= MAX_SIGNAL, "an offer with a 700-byte SDP fits one signalling event");
-    assert!(full.len() <= MAX_MAILBOX, "the longest text to a full group fits the mailbox");
+    assert!(
+        intro_frame.len() <= MAX_SIGNAL,
+        "an offer with a 700-byte SDP fits one signalling event"
+    );
+    assert!(
+        full.len() <= MAX_MAILBOX,
+        "the longest text to a full group fits the mailbox"
+    );
     assert!(wire::fits_frame(full.len()));
 }

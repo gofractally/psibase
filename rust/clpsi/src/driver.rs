@@ -2567,8 +2567,12 @@ impl Driver {
             // so, and the plugin is told to sign in through the browser
             // again: no passphrase brings them back.
             "app_decap" | "app_sign" => {
-                let asked = self.broker.app_keys(id).map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
-                let of_the_vault = crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
+                let asked = self
+                    .broker
+                    .app_keys(id)
+                    .map_err(|why| anyhow!("{}", failure(kind::HOST, why)))?;
+                let of_the_vault =
+                    crate::appkeys::asked_of_the_vault(&asked).map_err(|why| anyhow!("{why}"))?;
                 let said = self.vault.app_keys(&asked.user, asked.sign, &of_the_vault);
                 let answer = said
                     .map_err(|error| crate::appkeys::refusal(&asked.user, &format!("{error:#}")))

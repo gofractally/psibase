@@ -93,7 +93,11 @@ mod service {
             } else {
                 STATE_NO_ACCOUNT
             };
-            Entry { account, state: state.to_string(), roots }
+            Entry {
+                account,
+                state: state.to_string(),
+                roots,
+            }
         }
     }
 
@@ -112,41 +116,66 @@ mod service {
                 return Err("at most 64 accounts".to_string());
             }
             let table = RootsTable::with_service(KEY_ROOTS);
-            Ok(accounts.iter().map(|account| self.entry(&table, *account)).collect())
+            Ok(accounts
+                .iter()
+                .map(|account| self.entry(&table, *account))
+                .collect())
         }
 
         /// The pair an account had at `version`: the one it has now, or
         /// one that was replaced. None: it never had that version.
         fn rootAt(&self, account: AccountNumber, version: u32) -> Answer<Option<Roots>> {
             self.signed_in()?;
-            if let Some(now) = self.entry(&RootsTable::with_service(KEY_ROOTS), account).roots {
+            if let Some(now) = self
+                .entry(&RootsTable::with_service(KEY_ROOTS), account)
+                .roots
+            {
                 if now.version == version {
                     return Ok(Some(now));
                 }
             }
-            Ok(HistoryTable::with_service(KEY_ROOTS).get_index_pk().get(&(account, version)).map(|row| Roots {
-                account: row.account,
-                version: row.version,
-                suite: row.suite as u32,
-                enc_root: psio::hex::to_hex_lower(&row.enc_root),
-                sig_root: psio::hex::to_hex_lower(&row.sig_root),
-                set_at: row.set_at,
-                replaced_at: row.replaced_at,
-            }))
+            Ok(HistoryTable::with_service(KEY_ROOTS)
+                .get_index_pk()
+                .get(&(account, version))
+                .map(|row| Roots {
+                    account: row.account,
+                    version: row.version,
+                    suite: row.suite as u32,
+                    enc_root: psio::hex::to_hex_lower(&row.enc_root),
+                    sig_root: psio::hex::to_hex_lower(&row.sig_root),
+                    set_at: row.set_at,
+                    replaced_at: row.replaced_at,
+                }))
         }
     }
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        assert_eq!(
+            get_sender(),
+            http_server::SERVICE,
+            "permission denied: only 'http-server' may call serveSys"
+        );
 
         // A session of another host, or a request another app's page made
         // through the node, is nobody's.
         let root = http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
-        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("key-roots.{root}"))).then_some(user).flatten();
+        let via_another_app = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
+        let user = (!via_another_app
+            && request
+                .host
+                .eq_ignore_ascii_case(&format!("key-roots.{root}")))
+        .then_some(user)
+        .flatten();
 
         let root = Query { user };
         serve_pql(&request, &root).or_else(|| psibase::serve_site(&request, "site"))

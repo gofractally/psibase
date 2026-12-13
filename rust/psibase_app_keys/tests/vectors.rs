@@ -9,7 +9,10 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
 }
 fn arr<const N: usize>(bytes: &[u8]) -> [u8; N] {
     bytes.try_into().unwrap()
@@ -32,7 +35,10 @@ fn base58check(text: &str) -> Vec<u8> {
     const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     let mut bytes: Vec<u8> = Vec::new();
     for ch in text.bytes() {
-        let mut carry = ALPHABET.iter().position(|a| *a == ch).expect("a base58 character") as u32;
+        let mut carry = ALPHABET
+            .iter()
+            .position(|a| *a == ch)
+            .expect("a base58 character") as u32;
         for byte in bytes.iter_mut().rev() {
             carry += *byte as u32 * 58;
             *byte = carry as u8;
@@ -44,7 +50,11 @@ fn base58check(text: &str) -> Vec<u8> {
         }
     }
     let (payload, check) = bytes.split_at(bytes.len() - 4);
-    assert_eq!(&Sha256::digest(Sha256::digest(payload))[..4], check, "the checksum of {text}");
+    assert_eq!(
+        &Sha256::digest(Sha256::digest(payload))[..4],
+        check,
+        "the checksum of {text}"
+    );
     payload.to_vec()
 }
 
@@ -52,7 +62,11 @@ fn base58check(text: &str) -> Vec<u8> {
 fn parse(text: &str) -> ([u8; 32], Vec<u8>) {
     let raw = base58check(text);
     assert_eq!(raw.len(), 78);
-    let key = if text.starts_with("xprv") { raw[46..].to_vec() } else { raw[45..].to_vec() };
+    let key = if text.starts_with("xprv") {
+        raw[46..].to_vec()
+    } else {
+        raw[45..].to_vec()
+    };
     (arr(&raw[13..45]), key)
 }
 
@@ -71,7 +85,13 @@ fn bip32_test_vectors_1_to_4() {
         mac.update(&unhex(vector["seed"].as_str().unwrap()));
         let i: [u8; 64] = mac.finalize().into_bytes().into();
         let mut by_path = std::collections::BTreeMap::new();
-        by_path.insert("m".to_string(), Xprv { key: arr(&i[..32]), chain_code: arr(&i[32..]) });
+        by_path.insert(
+            "m".to_string(),
+            Xprv {
+                key: arr(&i[..32]),
+                chain_code: arr(&i[32..]),
+            },
+        );
         for chain in vector["chains"].as_array().unwrap() {
             let path = chain["path"].as_str().unwrap();
             let (want_chain, want_key) = parse(chain["xprv"].as_str().unwrap());
@@ -92,7 +112,10 @@ fn bip32_test_vectors_1_to_4() {
                     assert_eq!(child.chain_code, public_chain, "{path}");
                     public_steps += 1;
                 } else {
-                    assert_eq!(ckd_pub(&parent.public().unwrap(), index), Err(Error::InvalidInput));
+                    assert_eq!(
+                        ckd_pub(&parent.public().unwrap(), index),
+                        Err(Error::InvalidInput)
+                    );
                 }
             }
             let got = &by_path[path];
@@ -131,8 +154,17 @@ fn the_vectors_shared_with_the_vault() {
         for app in case["apps"].as_array().unwrap() {
             let of = |name: &str| app[name].as_str().unwrap();
             let number: u64 = of("app_number").parse().unwrap();
-            let scope = Scope { chain_id, account, app: number };
-            let path: Vec<u64> = app["path"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+            let scope = Scope {
+                chain_id,
+                account,
+                app: number,
+            };
+            let path: Vec<u64> = app["path"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_u64().unwrap())
+                .collect();
             assert_eq!(app_path(number).unwrap().map(u64::from).to_vec(), path);
             let enc_key = app_public(&enc_root, number).unwrap();
             let sig_key = app_public(&sig_root, number).unwrap();
@@ -143,17 +175,46 @@ fn the_vectors_shared_with_the_vault() {
             let (eph, secret) = encapsulate(&enc_key, &scope, &context, &ephemeral).unwrap();
             assert_eq!(hex(&eph), of("eph"));
             assert_eq!(hex(&secret), of("kem_secret"));
-            assert_eq!(decapsulate(&enc_secret, &scope, &context, &eph).unwrap(), secret);
+            assert_eq!(
+                decapsulate(&enc_secret, &scope, &context, &eph).unwrap(),
+                secret
+            );
             // What the TypeScript sealed, this opens; and this seals to the same bytes.
             let sealed = unhex(of("sealed"));
             let (their_eph, their_box) = split_sealed(&sealed).unwrap();
-            let opened = box_open(&decapsulate(&enc_secret, &scope, &context, &their_eph).unwrap(), &context, their_box).unwrap();
+            let opened = box_open(
+                &decapsulate(&enc_secret, &scope, &context, &their_eph).unwrap(),
+                &context,
+                their_box,
+            )
+            .unwrap();
             assert_eq!(opened, plaintext);
-            assert_eq!(hex(&seal_to(&enc_key, &scope, &context, &plaintext, &ephemeral).unwrap()), of("sealed"));
+            assert_eq!(
+                hex(&seal_to(&enc_key, &scope, &context, &plaintext, &ephemeral).unwrap()),
+                of("sealed")
+            );
             // What the TypeScript signed, this verifies; and this signs to the same bytes (RFC 6979).
-            assert_eq!(hex(&signed_digest(&scope, &context, &digest).unwrap()), of("signed_digest"));
-            assert!(verify_for(&sig_key, &scope, &context, &digest, &unhex(of("signature"))));
-            assert_eq!(hex(&sign_for(&app_private(&sig, number).unwrap(), &scope, &context, &digest).unwrap()), of("signature"));
+            assert_eq!(
+                hex(&signed_digest(&scope, &context, &digest).unwrap()),
+                of("signed_digest")
+            );
+            assert!(verify_for(
+                &sig_key,
+                &scope,
+                &context,
+                &digest,
+                &unhex(of("signature"))
+            ));
+            assert_eq!(
+                hex(&sign_for(
+                    &app_private(&sig, number).unwrap(),
+                    &scope,
+                    &context,
+                    &digest
+                )
+                .unwrap()),
+                of("signature")
+            );
             checked += 1;
         }
     }
@@ -164,7 +225,10 @@ fn roots(stream: &mut Stream) -> (Xprv, Xprv) {
     let p = stream.next();
     let chain = stream.next();
     let account = stream.number();
-    (root_private(&p, &chain, account, KIND_ENC).unwrap(), root_private(&p, &chain, account, KIND_SIG).unwrap())
+    (
+        root_private(&p, &chain, account, KIND_ENC).unwrap(),
+        root_private(&p, &chain, account, KIND_SIG).unwrap(),
+    )
 }
 
 #[test]
@@ -175,20 +239,35 @@ fn property_the_public_derivation_is_the_public_key_of_the_private_derivation() 
         let app = stream.number();
         for root in [&enc, &sig] {
             let secret = app_private(root, app).unwrap();
-            let public = Xprv { key: secret, chain_code: [0; 32] }.public().unwrap().key;
+            let public = Xprv {
+                key: secret,
+                chain_code: [0; 32],
+            }
+            .public()
+            .unwrap()
+            .key;
             assert_eq!(public, app_public(&root.public().unwrap(), app).unwrap());
         }
         // Another app, and the other root, give another key.
         let other = if app == u64::MAX { 1 } else { app + 1 };
-        assert_ne!(app_public(&enc.public().unwrap(), app).unwrap(), app_public(&enc.public().unwrap(), other).unwrap());
-        assert_ne!(app_public(&enc.public().unwrap(), app).unwrap(), app_public(&sig.public().unwrap(), app).unwrap());
+        assert_ne!(
+            app_public(&enc.public().unwrap(), app).unwrap(),
+            app_public(&enc.public().unwrap(), other).unwrap()
+        );
+        assert_ne!(
+            app_public(&enc.public().unwrap(), app).unwrap(),
+            app_public(&sig.public().unwrap(), app).unwrap()
+        );
     }
 }
 
 #[test]
 fn the_path_is_the_number_and_never_hardened() {
     assert_eq!(app_path(1).unwrap(), [0, 0, 1]);
-    assert_eq!(app_path(u64::MAX).unwrap(), [0x3f_ffff, 0x1f_ffff, 0x1f_ffff]);
+    assert_eq!(
+        app_path(u64::MAX).unwrap(),
+        [0x3f_ffff, 0x1f_ffff, 0x1f_ffff]
+    );
     assert_eq!(app_path((5 << 42) | (6 << 21) | 7).unwrap(), [5, 6, 7]);
     assert_eq!(app_path(0), Err(Error::InvalidInput));
     let mut stream = Stream(100);
@@ -211,21 +290,40 @@ fn a_step_with_no_key_fails_on_both_sides_as_bip32_says() {
         i
     };
     // The order of the group, and the largest 256-bit number: I_L is not below the order.
-    let n: [u8; 32] = arr(&unhex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"));
+    let n: [u8; 32] = arr(&unhex(
+        "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141",
+    ));
     for left in [n, [0xff; 32]] {
-        assert_eq!(hazmat::ckd_pub_with_i(&public, &with_left(left)), Err(Error::InvalidChild));
-        assert!(matches!(hazmat::ckd_priv_with_i(&enc, &with_left(left)), Err(Error::InvalidChild)));
+        assert_eq!(
+            hazmat::ckd_pub_with_i(&public, &with_left(left)),
+            Err(Error::InvalidChild)
+        );
+        assert!(matches!(
+            hazmat::ckd_priv_with_i(&enc, &with_left(left)),
+            Err(Error::InvalidChild)
+        ));
     }
     // I_L = n - d: the child is the scalar zero, the point at infinity.
     let cancel = hazmat::negated(&enc.key).unwrap();
-    assert_eq!(hazmat::ckd_pub_with_i(&public, &with_left(cancel)), Err(Error::InvalidChild));
-    assert!(matches!(hazmat::ckd_priv_with_i(&enc, &with_left(cancel)), Err(Error::InvalidChild)));
+    assert_eq!(
+        hazmat::ckd_pub_with_i(&public, &with_left(cancel)),
+        Err(Error::InvalidChild)
+    );
+    assert!(matches!(
+        hazmat::ckd_priv_with_i(&enc, &with_left(cancel)),
+        Err(Error::InvalidChild)
+    ));
     // n - 1, and zero (the parent's own key again), are keys, and the two sides agree on them.
     let mut most = n;
     most[31] -= 1;
     for left in [most, [0; 32]] {
         let secret = hazmat::ckd_priv_with_i(&enc, &with_left(left)).unwrap();
-        assert_eq!(secret.public().unwrap().key, hazmat::ckd_pub_with_i(&public, &with_left(left)).unwrap().key);
+        assert_eq!(
+            secret.public().unwrap().key,
+            hazmat::ckd_pub_with_i(&public, &with_left(left))
+                .unwrap()
+                .key
+        );
     }
 }
 
@@ -251,51 +349,169 @@ fn a_root_that_is_not_a_point_is_refused() {
 fn a_wrong_label_app_account_or_network_neither_opens_nor_verifies() {
     let mut stream = Stream(21);
     let (enc, sig) = roots(&mut stream);
-    let scope = Scope { chain_id: stream.next(), account: stream.number(), app: stream.number() };
+    let scope = Scope {
+        chain_id: stream.next(),
+        account: stream.number(),
+        app: stream.number(),
+    };
     let key = app_public(&enc.public().unwrap(), scope.app).unwrap();
     let secret = app_private(&enc, scope.app).unwrap();
-    let sealed = seal_to(&key, &scope, b"note/1", b"hello", &hazmat::reduce(&stream.next())).unwrap();
+    let sealed = seal_to(
+        &key,
+        &scope,
+        b"note/1",
+        b"hello",
+        &hazmat::reduce(&stream.next()),
+    )
+    .unwrap();
     let (eph, boxed) = split_sealed(&sealed).unwrap();
-    assert_eq!(box_open(&decapsulate(&secret, &scope, b"note/1", &eph).unwrap(), b"note/1", boxed).unwrap(), b"hello");
+    assert_eq!(
+        box_open(
+            &decapsulate(&secret, &scope, b"note/1", &eph).unwrap(),
+            b"note/1",
+            boxed
+        )
+        .unwrap(),
+        b"hello"
+    );
     // The label: neither the secret another label gives, nor the right secret under another label.
-    assert_eq!(box_open(&decapsulate(&secret, &scope, b"note/2", &eph).unwrap(), b"note/2", boxed), Err(Error::NotOpened));
-    assert_eq!(box_open(&decapsulate(&secret, &scope, b"note/1", &eph).unwrap(), b"note/2", boxed), Err(Error::NotOpened));
+    assert_eq!(
+        box_open(
+            &decapsulate(&secret, &scope, b"note/2", &eph).unwrap(),
+            b"note/2",
+            boxed
+        ),
+        Err(Error::NotOpened)
+    );
+    assert_eq!(
+        box_open(
+            &decapsulate(&secret, &scope, b"note/1", &eph).unwrap(),
+            b"note/2",
+            boxed
+        ),
+        Err(Error::NotOpened)
+    );
     let others = [
-        Scope { app: scope.app ^ 1, ..scope },
-        Scope { account: scope.account ^ 1, ..scope },
-        Scope { chain_id: [3; 32], ..scope },
+        Scope {
+            app: scope.app ^ 1,
+            ..scope
+        },
+        Scope {
+            account: scope.account ^ 1,
+            ..scope
+        },
+        Scope {
+            chain_id: [3; 32],
+            ..scope
+        },
     ];
     for other in others {
-        assert_eq!(box_open(&decapsulate(&secret, &other, b"note/1", &eph).unwrap(), b"note/1", boxed), Err(Error::NotOpened));
+        assert_eq!(
+            box_open(
+                &decapsulate(&secret, &other, b"note/1", &eph).unwrap(),
+                b"note/1",
+                boxed
+            ),
+            Err(Error::NotOpened)
+        );
     }
     // Another app's key of the same account (what app Y's operation uses), and the signing root's child.
     let other_app = app_private(&enc, scope.app ^ 1).unwrap();
-    assert_eq!(box_open(&decapsulate(&other_app, &Scope { app: scope.app ^ 1, ..scope }, b"note/1", &eph).unwrap(), b"note/1", boxed), Err(Error::NotOpened));
-    assert_eq!(box_open(&decapsulate(&app_private(&sig, scope.app).unwrap(), &scope, b"note/1", &eph).unwrap(), b"note/1", boxed), Err(Error::NotOpened));
+    assert_eq!(
+        box_open(
+            &decapsulate(
+                &other_app,
+                &Scope {
+                    app: scope.app ^ 1,
+                    ..scope
+                },
+                b"note/1",
+                &eph
+            )
+            .unwrap(),
+            b"note/1",
+            boxed
+        ),
+        Err(Error::NotOpened)
+    );
+    assert_eq!(
+        box_open(
+            &decapsulate(
+                &app_private(&sig, scope.app).unwrap(),
+                &scope,
+                b"note/1",
+                &eph
+            )
+            .unwrap(),
+            b"note/1",
+            boxed
+        ),
+        Err(Error::NotOpened)
+    );
     let mut changed = boxed.to_vec();
     changed[0] ^= 1;
-    assert_eq!(box_open(&decapsulate(&secret, &scope, b"note/1", &eph).unwrap(), b"note/1", &changed), Err(Error::NotOpened));
+    assert_eq!(
+        box_open(
+            &decapsulate(&secret, &scope, b"note/1", &eph).unwrap(),
+            b"note/1",
+            &changed
+        ),
+        Err(Error::NotOpened)
+    );
     // A one-time key that is no point; a context that is too long.
     let mut bad = [0u8; 33];
     bad[0] = 2;
     bad[32] = 5;
-    assert_eq!(decapsulate(&secret, &scope, b"note/1", &bad), Err(Error::InvalidKey));
-    assert_eq!(decapsulate(&secret, &scope, &[0u8; 257], &eph), Err(Error::InvalidInput));
+    assert_eq!(
+        decapsulate(&secret, &scope, b"note/1", &bad),
+        Err(Error::InvalidKey)
+    );
+    assert_eq!(
+        decapsulate(&secret, &scope, &[0u8; 257], &eph),
+        Err(Error::InvalidInput)
+    );
 
     let sign_key = app_public(&sig.public().unwrap(), scope.app).unwrap();
     let digest = stream.next();
-    let signature = sign_for(&app_private(&sig, scope.app).unwrap(), &scope, b"note/1", &digest).unwrap();
-    assert!(verify_for(&sign_key, &scope, b"note/1", &digest, &signature));
-    assert!(!verify_for(&sign_key, &scope, b"note/2", &digest, &signature));
+    let signature = sign_for(
+        &app_private(&sig, scope.app).unwrap(),
+        &scope,
+        b"note/1",
+        &digest,
+    )
+    .unwrap();
+    assert!(verify_for(
+        &sign_key, &scope, b"note/1", &digest, &signature
+    ));
+    assert!(!verify_for(
+        &sign_key, &scope, b"note/2", &digest, &signature
+    ));
     assert!(!verify_for(&sign_key, &scope, b"", &digest, &signature));
     for other in others {
-        assert!(!verify_for(&sign_key, &other, b"note/1", &digest, &signature));
+        assert!(!verify_for(
+            &sign_key, &other, b"note/1", &digest, &signature
+        ));
     }
     assert!(!verify_for(&key, &scope, b"note/1", &digest, &signature));
-    assert!(!verify_for(&sign_key, &scope, b"note/1", &stream.next(), &signature));
-    assert!(!verify_for(&sign_key, &scope, b"note/1", &digest, &signature[1..]));
+    assert!(!verify_for(
+        &sign_key,
+        &scope,
+        b"note/1",
+        &stream.next(),
+        &signature
+    ));
+    assert!(!verify_for(
+        &sign_key,
+        &scope,
+        b"note/1",
+        &digest,
+        &signature[1..]
+    ));
     // A high S (the other signature of the same message) is refused.
-    let n = k256::elliptic_curve::scalar::ScalarPrimitive::<k256::Secp256k1>::from_slice(&signature[32..]).unwrap();
+    let n = k256::elliptic_curve::scalar::ScalarPrimitive::<k256::Secp256k1>::from_slice(
+        &signature[32..],
+    )
+    .unwrap();
     let high: [u8; 32] = (-k256::Scalar::from(n)).to_bytes().into();
     let mut other = signature;
     other[32..].copy_from_slice(&high);
@@ -314,9 +530,19 @@ fn a_box_whose_one_time_key_is_not_a_point_is_not_split() {
     sealed[32] = 5;
     assert_eq!(split_sealed(&sealed).err(), Some(Error::InvalidKey));
     // The generator's x: a point.
-    let g = [0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87, 0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16, 0xF8, 0x17, 0x98];
+    let g = [
+        0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87, 0x0B,
+        0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16, 0xF8,
+        0x17, 0x98,
+    ];
     sealed[1..33].copy_from_slice(&g);
     assert!(split_sealed(&sealed).is_ok());
-    assert_eq!(split_sealed(&sealed[..SEAL_OVERHEAD - 1]).err(), Some(Error::InvalidInput));
-    assert_eq!(psibase_app_keys::sha256(b"abc")[..4], [0xba, 0x78, 0x16, 0xbf]);
+    assert_eq!(
+        split_sealed(&sealed[..SEAL_OVERHEAD - 1]).err(),
+        Some(Error::InvalidInput)
+    );
+    assert_eq!(
+        psibase_app_keys::sha256(b"abc")[..4],
+        [0xba, 0x78, 0x16, 0xbf]
+    );
 }

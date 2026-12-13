@@ -24,7 +24,8 @@ pub fn compare(a: &Entry, b: &Entry) -> Ordering {
 /// A well-formed entry, in its one form: a lamport of at least 1, the key
 /// and the value within their bounds, no value on a tombstone.
 pub fn check(entry: &Entry) -> Option<Entry> {
-    if entry.lamport == 0 || entry.key.len() > MAX_STATE_KEY || entry.value.len() > MAX_STATE_VALUE {
+    if entry.lamport == 0 || entry.key.len() > MAX_STATE_KEY || entry.value.len() > MAX_STATE_VALUE
+    {
         return None;
     }
     let mut clean = entry.clone();
@@ -38,7 +39,10 @@ pub fn check(entry: &Entry) -> Option<Entry> {
 /// SHA-256("psibase chat/1/state" | pssz(Entry)). For an entry `check` passed;
 /// panics for one over its wire bounds.
 pub fn entry_digest(entry: &Entry) -> Id {
-    let hash = digest(DOMAIN_STATE, &wire::pack(entry).expect("a checked entry is within its bounds"));
+    let hash = digest(
+        DOMAIN_STATE,
+        &wire::pack(entry).expect("a checked entry is within its bounds"),
+    );
     let mut out = [0u8; 16];
     out.copy_from_slice(&hash[..16]);
     out
@@ -63,7 +67,12 @@ pub struct StateMap {
 impl StateMap {
     /// `device`: the stable id of this device, the tie-breaker in stamps.
     pub fn new(device: Id) -> StateMap {
-        StateMap { device, clock: 0, map: BTreeMap::new(), by_digest: BTreeMap::new() }
+        StateMap {
+            device,
+            clock: 0,
+            map: BTreeMap::new(),
+            by_digest: BTreeMap::new(),
+        }
     }
 
     /// The lamport clock: the highest stamp seen or made.
@@ -73,7 +82,10 @@ impl StateMap {
 
     /// The live value: none when absent or deleted.
     pub fn get(&self, key: &str) -> Option<&[u8]> {
-        self.map.get(key).filter(|e| !e.deleted).map(|e| e.value.as_slice())
+        self.map
+            .get(key)
+            .filter(|e| !e.deleted)
+            .map(|e| e.value.as_slice())
     }
 
     /// Every entry, tombstones included, by key.
@@ -91,12 +103,24 @@ impl StateMap {
     /// Sets a value here. Returns the entry to push to the other devices;
     /// none if the key or the value is over its bound.
     pub fn set(&mut self, key: &str, value: &[u8]) -> Option<Entry> {
-        self.write(Entry { key: key.to_string(), value: value.to_vec(), lamport: 0, device: self.device, deleted: false })
+        self.write(Entry {
+            key: key.to_string(),
+            value: value.to_vec(),
+            lamport: 0,
+            device: self.device,
+            deleted: false,
+        })
     }
 
     /// Deletes here, leaving a tombstone.
     pub fn delete(&mut self, key: &str) -> Option<Entry> {
-        self.write(Entry { key: key.to_string(), value: Vec::new(), lamport: 0, device: self.device, deleted: true })
+        self.write(Entry {
+            key: key.to_string(),
+            value: Vec::new(),
+            lamport: 0,
+            device: self.device,
+            deleted: true,
+        })
     }
 
     fn write(&mut self, mut entry: Entry) -> Option<Entry> {
@@ -126,7 +150,8 @@ impl StateMap {
                 }
                 self.by_digest.remove(&entry_digest(current));
             }
-            self.by_digest.insert(entry_digest(&entry), entry.key.clone());
+            self.by_digest
+                .insert(entry_digest(&entry), entry.key.clone());
             self.map.insert(entry.key.clone(), entry.clone());
             changed.push(entry);
         }

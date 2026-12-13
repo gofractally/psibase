@@ -112,7 +112,10 @@ pub struct AppKeys {
 /// the vault's `accountNumber`); `None` for what is not a name of an
 /// account or an app: only `a-z`, `0-9` and `-`, and no sub-account.
 pub fn number_of(name: &str) -> Option<u64> {
-    if !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
         return None;
     }
     Some(psibase_names::account_number_from_str(name)).filter(|n| *n != 0)
@@ -134,9 +137,15 @@ impl Entry {
         }
         let enc = keys::Xpub::decode(&self.enc_root).map_err(|_| NoKeys::BadRoots)?;
         let sig = keys::Xpub::decode(&self.sig_root).map_err(|_| NoKeys::BadRoots)?;
-        let (Some(account), Some(app)) = (number_of(&self.account), number_of(app)) else { return Err(NoKeys::Invalid) };
+        let (Some(account), Some(app)) = (number_of(&self.account), number_of(app)) else {
+            return Err(NoKeys::Invalid);
+        };
         Ok(AppKeys {
-            scope: keys::Scope { chain_id: *chain, account, app },
+            scope: keys::Scope {
+                chain_id: *chain,
+                account,
+                app,
+            },
             version: self.version,
             enc: keys::app_public(&enc, app).map_err(|_| NoKeys::BadRoots)?,
             sig: keys::app_public(&sig, app).map_err(|_| NoKeys::BadRoots)?,
@@ -148,8 +157,14 @@ impl AppKeys {
     /// `eph || box`: `plaintext` sealed to the account's key in the app,
     /// as a message of the kind `context` names. `ephemeral`: 32 fresh
     /// random bytes, used for this one box.
-    pub fn seal(&self, context: &[u8], plaintext: &[u8], ephemeral: &[u8; 32]) -> Result<Vec<u8>, NoKeys> {
-        keys::seal_to(&self.enc, &self.scope, context, plaintext, ephemeral).map_err(|_| NoKeys::Invalid)
+    pub fn seal(
+        &self,
+        context: &[u8],
+        plaintext: &[u8],
+        ephemeral: &[u8; 32],
+    ) -> Result<Vec<u8>, NoKeys> {
+        keys::seal_to(&self.enc, &self.scope, context, plaintext, ephemeral)
+            .map_err(|_| NoKeys::Invalid)
     }
 
     /// Whether `signature` is the account's, in the app, over `digest`,

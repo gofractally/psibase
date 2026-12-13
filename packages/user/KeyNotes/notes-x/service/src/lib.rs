@@ -18,7 +18,18 @@ pub mod tables {
     use psibase::AccountNumber;
 
     #[table(name = "NoteTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Note {
         pub to: AccountNumber,
         /// The note's place in `to`'s inbox, from 0.
@@ -34,7 +45,18 @@ pub mod tables {
     }
 
     #[table(name = "InboxTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Inbox {
         #[primary_key]
         pub account: AccountNumber,
@@ -65,7 +87,21 @@ pub mod service {
         if n >= MAX_NOTES {
             abort_message("that inbox is full");
         }
-        if NoteTable::new().put(&Note { to, n, from: get_sender(), sealed }).is_err() || inboxes.put(&Inbox { account: to, count: n + 1 }).is_err() {
+        if NoteTable::new()
+            .put(&Note {
+                to,
+                n,
+                from: get_sender(),
+                sealed,
+            })
+            .is_err()
+            || inboxes
+                .put(&Inbox {
+                    account: to,
+                    count: n + 1,
+                })
+                .is_err()
+        {
             abort_message("a row could not be stored");
         }
     }

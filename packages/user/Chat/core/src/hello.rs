@@ -35,12 +35,21 @@ pub enum HelloError {
 }
 
 fn hello_digest(hello: &Hello) -> [u8; 32] {
-    digest(DOMAIN_HELLO, &wire::pack(hello).expect("a Hello is fixed-size"))
+    digest(
+        DOMAIN_HELLO,
+        &wire::pack(hello).expect("a Hello is fixed-size"),
+    )
 }
 
 fn proof_digest(signer: &Hello, peer: &Hello) -> [u8; 32] {
-    let transcript = Transcript { signer: signer.clone(), peer: peer.clone() };
-    digest(DOMAIN_PROOF, &wire::pack(&transcript).expect("a Transcript is fixed-size"))
+    let transcript = Transcript {
+        signer: signer.clone(),
+        peer: peer.clone(),
+    };
+    digest(
+        DOMAIN_PROOF,
+        &wire::pack(&transcript).expect("a Transcript is fixed-size"),
+    )
 }
 
 /// This side's Hello. `nonce` is 32 fresh random bytes; `fp_local` and
@@ -55,14 +64,25 @@ pub fn make_hello(
     fp_local: [u8; 32],
     fp_remote: [u8; 32],
 ) -> SignedHello {
-    let hello = Hello { account, version, device, nonce, fp_local, fp_remote };
+    let hello = Hello {
+        account,
+        version,
+        device,
+        nonce,
+        fp_local,
+        fp_remote,
+    };
     let sig = identity.sign_digest(&hello_digest(&hello));
     SignedHello { hello, sig }
 }
 
 /// Checks the peer's Hello against this side's own (`mine`: this side's
 /// fingerprints, device and nonce) and the peer's pinned key.
-pub fn verify_hello(mine: &Hello, theirs: &SignedHello, peer: &PinnedKey) -> Result<(), HelloError> {
+pub fn verify_hello(
+    mine: &Hello,
+    theirs: &SignedHello,
+    peer: &PinnedKey,
+) -> Result<(), HelloError> {
     let hello = &theirs.hello;
     if hello.account != peer.account {
         return Err(HelloError::WrongAccount);
@@ -85,12 +105,19 @@ pub fn verify_hello(mine: &Hello, theirs: &SignedHello, peer: &PinnedKey) -> Res
 /// The answer to a Hello that verified: a signature over this side's
 /// Hello and the peer's.
 pub fn make_proof(identity: &Identity, mine: &Hello, theirs: &Hello) -> Proof {
-    Proof { sig: identity.sign_digest(&proof_digest(mine, theirs)) }
+    Proof {
+        sig: identity.sign_digest(&proof_digest(mine, theirs)),
+    }
 }
 
 /// Checks the peer's Proof: it covers the peer's Hello and this side's,
 /// with this side's fresh nonce.
-pub fn verify_proof(mine: &Hello, theirs: &Hello, proof: &Proof, peer: &PinnedKey) -> Result<(), HelloError> {
+pub fn verify_proof(
+    mine: &Hello,
+    theirs: &Hello,
+    proof: &Proof,
+    peer: &PinnedKey,
+) -> Result<(), HelloError> {
     if theirs.account != peer.account {
         return Err(HelloError::WrongAccount);
     }
@@ -104,9 +131,17 @@ pub fn verify_proof(mine: &Hello, theirs: &Hello, proof: &Proof, peer: &PinnedKe
 }
 
 fn bind_digest(account: Account, version: u32, bind: &CallBind) -> [u8; 32] {
-    let signed =
-        CallBindSigned { account, version, call: bind.call, fp_local: bind.fp_local, fp_remote: bind.fp_remote };
-    digest(DOMAIN_CALLBIND, &wire::pack(&signed).expect("a CallBindSigned is fixed-size"))
+    let signed = CallBindSigned {
+        account,
+        version,
+        call: bind.call,
+        fp_local: bind.fp_local,
+        fp_remote: bind.fp_remote,
+    };
+    digest(
+        DOMAIN_CALLBIND,
+        &wire::pack(&signed).expect("a CallBindSigned is fixed-size"),
+    )
 }
 
 /// Binds `call` to the DTLS session whose fingerprints are given (this
@@ -119,7 +154,12 @@ pub fn make_call_bind(
     fp_local: [u8; 32],
     fp_remote: [u8; 32],
 ) -> CallBind {
-    let mut bind = CallBind { call, fp_local, fp_remote, sig: [0u8; 64] };
+    let mut bind = CallBind {
+        call,
+        fp_local,
+        fp_remote,
+        sig: [0u8; 64],
+    };
     bind.sig = identity.sign_digest(&bind_digest(account, version, &bind));
     bind
 }
@@ -139,7 +179,11 @@ pub fn verify_call_bind(
     if &bind.fp_local != my_fp_remote || &bind.fp_remote != my_fp_local {
         return Err(HelloError::WrongFingerprint);
     }
-    if !verify_digest(&peer.sign, &bind_digest(peer.account, peer.version, bind), &bind.sig) {
+    if !verify_digest(
+        &peer.sign,
+        &bind_digest(peer.account, peer.version, bind),
+        &bind.sig,
+    ) {
         return Err(HelloError::BadSignature);
     }
     Ok(())

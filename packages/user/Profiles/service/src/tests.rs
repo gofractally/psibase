@@ -176,38 +176,82 @@ mod tests {
     /// kept in a table of its own: said, read as data, changed, taken back;
     /// one account's is not another's; what is not an origin is refused.
     #[psibase::test_case(packages("Profiles"))]
-    fn an_account_names_its_preferred_provider(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn an_account_names_its_preferred_provider(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
         let (alice, bob) = (account!("alice"), account!("bob"));
         chain.new_account(alice)?;
         chain.new_account(bob)?;
         let asked = r#"query { provider(account: "alice") }"#;
-        let provider = |chain: &Chain, of: &str| asked_both_ways(chain, &format!(r#"query {{ provider(account: "{of}") }}"#))["data"]["provider"].clone();
+        let provider = |chain: &Chain, of: &str| {
+            asked_both_ways(chain, &format!(r#"query {{ provider(account: "{of}") }}"#))["data"]
+                ["provider"]
+                .clone()
+        };
         // None said: empty, with or without a profile.
-        assert_eq!(asked_both_ways(&chain, asked), serde_json::json!({ "data": { "provider": "" } }));
-        crate::Wrapper::push_from(&chain, alice).setProvider("https://node.example".into()).get()?;
+        assert_eq!(
+            asked_both_ways(&chain, asked),
+            serde_json::json!({ "data": { "provider": "" } })
+        );
+        crate::Wrapper::push_from(&chain, alice)
+            .setProvider("https://node.example".into())
+            .get()?;
         chain.finish_block();
         chain.start_block();
         assert_eq!(provider(&chain, "alice"), "https://node.example");
         // Bob's word is bob's: alice's stays, and there is no way to say another's.
-        crate::Wrapper::push_from(&chain, bob).setProvider("http://psichat.localhost:8380".into()).get()?;
+        crate::Wrapper::push_from(&chain, bob)
+            .setProvider("http://psichat.localhost:8380".into())
+            .get()?;
         chain.finish_block();
         chain.start_block();
         assert_eq!(provider(&chain, "alice"), "https://node.example");
         assert_eq!(provider(&chain, "bob"), "http://psichat.localhost:8380");
         // What is not a node's origin is refused, and changes nothing.
         let long = format!("https://{}.example", "a".repeat(crate::MAX_PROVIDER));
-        for bad in ["node.example", "ftp://node.example", "https://node.example/", "https://node.example/path", "https://node.example?x=1", "https://user:pw@node.example", "https://user@node.example", "https://Node.example", "https://", "https://node.example:", "https://node.example:99999", "https://node..example", " https://node.example", "https://node.example#f", long.as_str()] {
+        for bad in [
+            "node.example",
+            "ftp://node.example",
+            "https://node.example/",
+            "https://node.example/path",
+            "https://node.example?x=1",
+            "https://user:pw@node.example",
+            "https://user@node.example",
+            "https://Node.example",
+            "https://",
+            "https://node.example:",
+            "https://node.example:99999",
+            "https://node..example",
+            " https://node.example",
+            "https://node.example#f",
+            long.as_str(),
+        ] {
             assert!(!crate::valid_provider(bad), "{bad}");
-            assert!(crate::Wrapper::push_from(&chain, alice).setProvider(bad.into()).get().is_err(), "{bad}");
+            assert!(
+                crate::Wrapper::push_from(&chain, alice)
+                    .setProvider(bad.into())
+                    .get()
+                    .is_err(),
+                "{bad}"
+            );
         }
-        for good in ["https://node.example", "http://psichat.localhost:8380", "https://a-b.c1.example:443", "http://127.0.0.1:8080", "http://[::1]:8080", "https://[2001:db8::1]"] {
+        for good in [
+            "https://node.example",
+            "http://psichat.localhost:8380",
+            "https://a-b.c1.example:443",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+            "https://[2001:db8::1]",
+        ] {
             assert!(crate::valid_provider(good), "{good}");
         }
         chain.finish_block();
         chain.start_block();
         assert_eq!(provider(&chain, "alice"), "https://node.example");
         // Taken back: the row is gone.
-        crate::Wrapper::push_from(&chain, alice).setProvider(String::new()).get()?;
+        crate::Wrapper::push_from(&chain, alice)
+            .setProvider(String::new())
+            .get()?;
         chain.finish_block();
         chain.start_block();
         assert_eq!(provider(&chain, "alice"), "");
@@ -223,24 +267,49 @@ mod tests {
     /// action and the query, before and after the account names a provider,
     /// and naming one changes none of its bytes.
     #[psibase::test_case(packages("Profiles"))]
-    fn a_profile_row_from_before_the_provider_still_reads(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    fn a_profile_row_from_before_the_provider_still_reads(
+        chain: psibase::Chain,
+    ) -> Result<(), psibase::Error> {
         use crate::tables::Profile;
         let alice = account!("alice");
         chain.new_account(alice)?;
-        crate::Wrapper::push_from(&chain, alice).setProfile("Alice".into(), "Builds things".into()).get()?;
+        crate::Wrapper::push_from(&chain, alice)
+            .setProfile("Alice".into(), "Builds things".into())
+            .get()?;
         chain.finish_block();
         chain.start_block();
         // The layout of before: (account, display_name, bio) and nothing else.
         let before = psio::to_pssz(&(alice, "Alice".to_string(), "Builds things".to_string()));
-        assert_eq!(psio::to_pssz(&Profile { account: alice, display_name: "Alice".into(), bio: "Builds things".into() }), before);
-        let read = |chain: &Chain| crate::Wrapper::push(chain).getProfile(alice).get().unwrap().map(|row| psio::to_pssz(&row));
+        assert_eq!(
+            psio::to_pssz(&Profile {
+                account: alice,
+                display_name: "Alice".into(),
+                bio: "Builds things".into()
+            }),
+            before
+        );
+        let read = |chain: &Chain| {
+            crate::Wrapper::push(chain)
+                .getProfile(alice)
+                .get()
+                .unwrap()
+                .map(|row| psio::to_pssz(&row))
+        };
         assert_eq!(read(&chain), Some(before.clone()));
-        crate::Wrapper::push_from(&chain, alice).setProvider("https://node.example".into()).get()?;
+        crate::Wrapper::push_from(&chain, alice)
+            .setProvider("https://node.example".into())
+            .get()?;
         chain.finish_block();
         chain.start_block();
         assert_eq!(read(&chain), Some(before));
-        let whole = asked_both_ways(&chain, r#"{ profile(account: "alice") { account displayName bio } provider(account: "alice") }"#);
-        assert_eq!(whole["data"], serde_json::json!({ "profile": { "account": "alice", "displayName": "Alice", "bio": "Builds things" }, "provider": "https://node.example" }));
+        let whole = asked_both_ways(
+            &chain,
+            r#"{ profile(account: "alice") { account displayName bio } provider(account: "alice") }"#,
+        );
+        assert_eq!(
+            whole["data"],
+            serde_json::json!({ "profile": { "account": "alice", "displayName": "Alice", "bio": "Builds things" }, "provider": "https://node.example" })
+        );
         Ok(())
     }
 }

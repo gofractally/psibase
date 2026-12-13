@@ -6,7 +6,10 @@
 //! by the sender.
 
 use crate::keys::{self, digest, Identity, PinnedKey};
-use crate::wire::{self, Account, Message, Sealed, SealedHeader, Slot, WireError, MAX_SEALED, MAX_SLOTS, SUITE_P256};
+use crate::wire::{
+    self, Account, Message, Sealed, SealedHeader, Slot, WireError, MAX_SEALED, MAX_SLOTS,
+    SUITE_P256,
+};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
@@ -51,8 +54,11 @@ pub enum OpenError {
 fn slot_key(shared: &[u8; 32], from: Account, to: Account, eph: &[u8; 33]) -> Zeroizing<[u8; 32]> {
     let hk = Hkdf::<Sha256>::new(None, shared);
     let mut key = Zeroizing::new([0u8; 32]);
-    hk.expand_multi_info(&[INFO_SLOT, &from.to_le_bytes(), &to.to_le_bytes(), eph], &mut *key)
-        .expect("32 bytes is a valid HKDF length");
+    hk.expand_multi_info(
+        &[INFO_SLOT, &from.to_le_bytes(), &to.to_le_bytes(), eph],
+        &mut *key,
+    )
+    .expect("32 bytes is a valid HKDF length");
     key
 }
 
@@ -105,27 +111,49 @@ pub fn seal(
     let eph_secret = keys::scalar(&hk, b"eph");
     let eph = keys::compress(&eph_secret.public_key());
     let mut content_key = Zeroizing::new([0u8; 32]);
-    hk.expand(b"key", &mut *content_key).expect("32 bytes is a valid HKDF length");
+    hk.expand(b"key", &mut *content_key)
+        .expect("32 bytes is a valid HKDF length");
     let mut nonce = [0u8; 12];
-    hk.expand(b"nonce", &mut nonce).expect("12 bytes is a valid HKDF length");
+    hk.expand(b"nonce", &mut nonce)
+        .expect("12 bytes is a valid HKDF length");
 
     let mut slots = Vec::with_capacity(recipients.len());
     for r in recipients {
         let shared = keys::ecdh(&eph_secret, &r.enc).ok_or(SealError::BadKey(r.account))?;
         let key = slot_key(&shared, from, r.account, &eph);
         let cipher = Aes256Gcm::new_from_slice(&*key).expect("32-byte key");
-        let wrapped = cipher.encrypt(Nonce::from_slice(&[0u8; 12]), &content_key[..]).expect("AES-GCM of 32 bytes");
-        let mut slot = Slot { to: r.account, version: r.version, wrapped: [0u8; 48] };
+        let wrapped = cipher
+            .encrypt(Nonce::from_slice(&[0u8; 12]), &content_key[..])
+            .expect("AES-GCM of 32 bytes");
+        let mut slot = Slot {
+            to: r.account,
+            version: r.version,
+            wrapped: [0u8; 48],
+        };
         slot.wrapped.copy_from_slice(&wrapped);
         slots.push(slot);
     }
 
-    let mut sealed =
-        Sealed { suite: SUITE_P256, from, from_version, eph, slots, nonce, text: Vec::new(), sig: [0u8; 64] };
+    let mut sealed = Sealed {
+        suite: SUITE_P256,
+        from,
+        from_version,
+        eph,
+        slots,
+        nonce,
+        text: Vec::new(),
+        sig: [0u8; 64],
+    };
     let aad = header_aad(&sealed).map_err(|_| SealError::TooLarge)?;
     let cipher = Aes256Gcm::new_from_slice(&*content_key).expect("32-byte key");
     sealed.text = cipher
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: &plain[..], aad: &aad })
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &plain[..],
+                aad: &aad,
+            },
+        )
         .map_err(|_| SealError::TooLarge)?;
     let digest = signed_digest(&sealed).map_err(|_| SealError::TooLarge)?;
     sealed.sig = identity.sign_digest(&digest);
@@ -171,7 +199,11 @@ pub fn open(
     sender: &PinnedKey,
 ) -> Result<Message, OpenError> {
     verify(sealed, sender)?;
-    let slot = match sealed.slots.iter().find(|s| s.to == me && s.version == my_version) {
+    let slot = match sealed
+        .slots
+        .iter()
+        .find(|s| s.to == me && s.version == my_version)
+    {
         Some(slot) => slot,
         None if sealed.slots.iter().any(|s| s.to == me) => return Err(OpenError::WrongSlotVersion),
         None => return Err(OpenError::NotForMe),
@@ -180,13 +212,21 @@ pub fn open(
     let key = slot_key(&shared, sealed.from, me, &sealed.eph);
     let cipher = Aes256Gcm::new_from_slice(&*key).expect("32-byte key");
     let content_key = Zeroizing::new(
-        cipher.decrypt(Nonce::from_slice(&[0u8; 12]), &slot.wrapped[..]).map_err(|_| OpenError::Tampered)?,
+        cipher
+            .decrypt(Nonce::from_slice(&[0u8; 12]), &slot.wrapped[..])
+            .map_err(|_| OpenError::Tampered)?,
     );
     let aad = header_aad(sealed).map_err(|_| OpenError::Malformed)?;
     let cipher = Aes256Gcm::new_from_slice(&content_key[..]).map_err(|_| OpenError::Tampered)?;
     let plain = Zeroizing::new(
         cipher
-            .decrypt(Nonce::from_slice(&sealed.nonce), Payload { msg: &sealed.text, aad: &aad })
+            .decrypt(
+                Nonce::from_slice(&sealed.nonce),
+                Payload {
+                    msg: &sealed.text,
+                    aad: &aad,
+                },
+            )
             .map_err(|_| OpenError::Tampered)?,
     );
     wire::unpack::<Message>(&plain[..]).map_err(|e| match e {
