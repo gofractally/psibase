@@ -705,13 +705,15 @@ withdrawn.)
      extended: the app's key under `enc`; the kind is the one the app declared on that device, plain where it
      declared none).
   4. The asker's host opens it with `s`. It opens only if whoever sealed it holds the ask private key.
-  `context = "psibase/key-ask/v1" || app u64le || nonce[16]`, in the scope (chain, the ACCOUNT ASKED, key-roots):
+  `context = "psibase/key-ask/v1" || app u64le || nonce[16] || u8(kind)` (THE KIND ADDED WHEN IT WAS BUILT, part
+  7: one secret must never seal two texts), in the scope (chain, the ACCOUNT ASKED, key-roots):
   the app asked about, the chain, the account and THIS ASK's own random value are bound, and the KEM binds the
   asker's one-time key and the ask key themselves. A fresh `s` an ask: an old answer opens nothing (6.2).
 - STATIC-EPHEMERAL, CHOSEN, and why not ephemeral-ephemeral plus static: forward secrecy protects what was
   SAID, and what is said here is a public key. What is needed is that only the account can answer, which the
   static key gives in one message each way. The second form costs another exchange and buys nothing.
-- WHAT THIS ADDS TO THE VAULT'S INTERFACE: ONE operation, `ks/key-answer { account, app, eph }`, answering the
+- WHAT THIS ADDS TO THE VAULT'S INTERFACE (as first written; BUILT AS THREE, part 7: the asker's two became
+  the vault's when the one-time secret became derived, 6.2): ONE operation, `ks/key-answer { account, app, eph }`, answering the
   sealed bytes. The vault seals ONLY ITS OWN DERIVED VALUES: no caller's bytes are sealed or signed, the
   context is the vault's, `eph` is checked to be a point of the curve. It is not a transaction and costs no
   fuel. Only the supervisor's own `host` asks it; no plugin call reaches it. (What an attacker gets by sending
@@ -906,7 +908,7 @@ PRIVATE KEY AT ITS NEXT ANSWER. Proposed, with nothing new in the cryptography:
   nonce 16 bytes of `5a`): `e = eeabd394…79fb`; bob's ask key
   `03e2dd8eeb65d7f1d7db13019b28ec9f73e1a9ad813286b0d4ef0373bf3e17b8ee`; `eph =
   032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6`; the box of (kind 1, bob's plain key)
-  `d295fcc9…eb28` (50 bytes). The test also shows that the answer opens for no other nonce and no other app,
+  `70e08b90…3f40` (50 bytes; it was `d295fcc9…eb28` before the kind went into the context, part 7). The test also shows that the answer opens for no other nonce and no other app,
   and that a box made without the ask key's private half does not open.
 - AN ANSWER IS ATTACHED ONLY TO A REPLY THE PERSON IS SENDING to that same account in that same app (the
   review's condition). NEVER a transaction or a message made to carry it: nothing is sent that the person did
@@ -921,6 +923,93 @@ PRIVATE KEY AT ITS NEXT ANSWER. Proposed, with nothing new in the cryptography:
 
 Nothing of the app rows or their publication path is deleted. The consent suffix keeps its two shapes
 (`publishAccount`, then `publishAppKey`). What is proposed instead is the table of STATES in part 5.
+
+### 7. BUILT: the library and the vault's three operations; and what an app calls (nothing of an app is changed)
+
+**One amendment found while building, to what the review read.** A box's nonce comes from its secret (one box a
+secret). As 6.2 stood, the secret of an answer depended on the ask alone. TWO DEVICES OF THE ASKED ACCOUNT on
+which the app declared DIFFERENT KINDS (one plain, one extended) would then have sealed two different texts
+under one key and nonce, each beside a reply, and whoever saw both could forge an answer to that ask. So THE
+KIND OF KEY ANSWERED IS IN THE CONTEXT (`... || nonce || u8(kind)`): each kind has a secret of its own; two
+devices that answer with the same kind seal the same text, byte for byte. The kind is not sent in the clear:
+the answer's length says it (66 bytes: plain; 98: extended) and the asker's vault opens under that kind's
+secret. The ask itself is unchanged (`nonce || eph`, and `eph` is the one-time secret's point alone). The
+vector's box changed with it. Tested in both implementations.
+
+**The library** (`rust/psibase_app_keys/src/ask.rs`; the vault's TypeScript `packages/user/Vault/ui/src/ask.ts`
+gives the same bytes, checked against the same vectors):
+
+```
+ask_key(first_contact) -> [33]                                     anybody, from the row
+ask(asker's extension in key-roots, asked, asked's first_contact, app, nonce[16]) -> nonce || eph      49 bytes
+answer(asked's master, app, kind, ask) -> nonce || box            66 or 98 bytes; the key is the vault's own, under `enc`
+open_answer(asker's extension in key-roots, asked, asked's first_contact, app, answer) -> (kind, key) | NotOpened
+```
+
+**The vault** (browser; `keystore.ts`; hex throughout; only Supervisor's `host` asks, as for every `ks/*`):
+
+```
+ks/key-ask         { account, to, firstContact, app, nonce }      -> { ask }
+ks/key-answer      { account, app, kind, ask }                    -> { answer }
+ks/key-answer-open { account, from, firstContact, app, answer }   -> { opened: true, kind, key } | { opened: false }
+```
+
+Every value in and out is public. Nothing of the caller's is sealed or signed: `ks/key-answer` seals the kind
+and the key THE VAULT derived. Each refuses, before the vault is opened, an app or an account that is not a
+name, a row that is not 65 bytes with a point, a nonce that is not 16 bytes, an ask that is not 49, a kind that
+is not 1 or 2, an answer that is not 66 or 98. Tests: `ask.test.ts` (the vectors; what does not open),
+`app-keys-ops.test.ts` (through the vault's door: both kinds, another app, somebody else's answer, another
+row; an app's own request refused; no answer holds a private key, an extension or a master of either account),
+and the guard that lists which files may make a private key (`ask.ts` is the one added, called by `session.ts`
+alone). Rust: `tests/ask_key.rs` (5).
+
+NOT BUILT, and who builds it:
+- THE HOST'S PART (Supervisor): the two host calls below, the read of the row, the nonce (16 random bytes of
+  the host's), the remembering of an answer under the row it was verified under, `key_of`'s third branch, and
+  the bounds of part 1 (the vault asked at most once a (sender, app) a minute and 60 times an hour). Until it
+  is built no plugin can reach the three operations.
+- THE TERMINAL: its vault process holds no master, so it makes and answers no ask.
+- The live carrier of part 1 (the introducer's `key-ask` / `key-answer` blobs).
+
+**What an app calls (for Chat and Mail; PROPOSED shape of the two host calls; the app's part is to CARRY TWO
+BYTE STRINGS IT DOES NOT READ).**
+
+```
+key_of(account, app) -> KeyOf { state, key, kind, ..., ask: Option<bytes[49]> }        (exists; `ask` is new)
+key_reply(account, app, ask: Option<bytes[49]>, answer: Option<bytes>) -> Option<bytes>          (new)
+```
+
+The app is the broker's stamp in both, never an argument an app chooses.
+
+SENDING to somebody (`to`):
+1. `k = key_of(to)`. Seal to `k.key` as today (`KeyOf::seal`).
+2. If `k.ask` is there, put it IN THE MESSAGE, in a field of the app's own envelope, INSIDE WHAT IS SEALED OR
+   BESIDE IT (it is public; inside costs nothing and tells an onlooker less). It is there exactly while the
+   host holds no answered key for `to`: the app does not decide.
+
+RECEIVING a message from somebody (`from`), after opening it:
+3. Hand the host what came with it: `key_reply(from, ask = the message's ask if it had one, answer = the
+   message's answer if it had one)`. The host verifies an answer under `from`'s row as it remembers it and
+   remembers the key; a wrong or stale answer is dropped in silence and changes nothing.
+4. `key_reply` RETURNS BYTES ONLY WHEN THERE IS AN ASK TO ANSWER: the answer of this account's vault. The app
+   KEEPS THEM WITH THE CONVERSATION (its own store) and attaches them to THE NEXT MESSAGE THE PERSON SENDS to
+   `from` in this app, in the envelope's answer field. Never a message made to carry it. If the person never
+   replies, nothing is sent, and the sender stays on the public child (the accepted end state for one-way mail).
+5. Keep attaching the same answer to each reply UNTIL a box from `from` opens under the app's own key
+   (`AppKey::plain("enc")` and not `AppKey::first_contact()`): that says the move is done. Nothing is
+   acknowledged; a lost reply only means the next one carries it again.
+
+WHAT THE ENVELOPE NEEDS: two optional fields, `ask: Option<[u8; 49]>` and `answer: Option<Vec<u8>>` (66 or 98
+bytes), packed with the envelope (pssz) as any other member. Trailing and optional, so an envelope without them
+is the bytes it was.
+
+FOR A ROOM (Chat; children of the room owner's extended key): the same two fields in the first message to the
+owner; the answer's kind is 2 and the key is the owner's extended key, from which members derive the room's
+children.
+
+WHAT AN APP MUST NOT DO: read, change or make either value; attach an answer to anything the person did not
+send; send an ask to anybody but the account `key_of` was asked about; treat an answer as proof of anything to a
+third party (it is none: the asker could have made it).
 
 ### Open, for the owner or the coordinator
 

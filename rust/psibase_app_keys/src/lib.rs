@@ -91,6 +91,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 mod extension;
 pub use extension::*;
+mod ask;
+pub use ask::*;
 
 /// A public extended key: what anybody has. Its key is a checked point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -5,6 +5,7 @@ import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, Keys, VaultError, cleanPhrase } from "./core";
 import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
+import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, openAnswer } from "./ask";
 import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
 import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import * as store from "./store";
@@ -338,6 +339,23 @@ export const accountKeysOf = (account: string, v: Uint8Array): Promise<{ firstCo
             first.chainCode.fill(0);
         }
     });
+
+/**
+ * THE ASK (ask.ts; the design's 6C). Each answers public values and nothing else; undefined: P is not here yet.
+ * (`answer` uses the master only before its first wait: withMaster wipes it when the call returns.)
+ */
+export const keyAskOf = (account: string, v: Uint8Array, asked: string, firstContact: Uint8Array, app: string, nonce: Uint8Array): Promise<Uint8Array | undefined> =>
+    withMaster(account, v, (m, whose) => makeAsk(m, whose, accountNumber(asked), firstContact, appNumber(app), nonce));
+export const keyAnswerOf = async (account: string, v: Uint8Array, app: string, kind: AnswerKind, asked: Uint8Array): Promise<Uint8Array | undefined> => {
+    const made = await withMaster(account, v, (m, whose) => ({ answer: answerAsk(m, whose, appNumber(app), kind, asked) }));
+    return made ? made.answer : undefined;
+};
+/** `null`: not the asked account's answer to this account's ask about this app. */
+export const keyAnswerOpenedOf = async (account: string, v: Uint8Array, asked: string, firstContact: Uint8Array, app: string, answered: Uint8Array): Promise<{ kind: AnswerKind; key: Uint8Array } | null | undefined> => {
+    const under = await withMaster(account, v, (m, whose) => ({ secret: answerSecret(m, whose, accountNumber(asked), firstContact, appNumber(app), answered) }));
+    if (!under) return undefined;
+    return (await openAnswer(under.secret, answered)) ?? null;
+};
 
 /** THE PUBLIC KEY (33 bytes) of the account's plain key in `app` under `label`. Undefined: P is not here yet. */
 export const appPubOf = (account: string, app: string, v: Uint8Array, label: string): Promise<Uint8Array | undefined> =>

@@ -36,7 +36,7 @@ import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
-import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, appSign, appXpubOf, chainId, openBytes, rootsOf, sealBytes, settingsKeyOf } from "./session";
+import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, rootsOf, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -385,6 +385,16 @@ export type KeyStoreOp =
      *   `AppKeyRef`; none: the form before this one, the `enc` root's child).
      */
     | { op: "ks/account-keys"; account: string }
+    /**
+     * THE ASK (ask.ts; the design's 6C), hex throughout. `ks/key-ask`: the 49 bytes to put beside a message to `to`
+     * in `app` (`firstContact`: `to`'s row, as the host read it; `nonce`: 16 fresh random bytes of the host's).
+     * `ks/key-answer`: the vault's own key in `app` under `enc`, of `kind` (1 plain, 2 extended), sealed for the one
+     * who asked: to put beside the person's own reply. `ks/key-answer-open`: what `from`'s answer says, or
+     * `opened: false`. Every value in and out is public; nothing of the caller's is sealed or signed.
+     */
+    | { op: "ks/key-ask"; account: string; to: string; firstContact: string; app: string; nonce: string }
+    | { op: "ks/key-answer"; account: string; app: string; kind: number; ask: string }
+    | { op: "ks/key-answer-open"; account: string; from: string; firstContact: string; app: string; answer: string }
     | { op: "ks/app-pub"; account: string; app: string; label: string }
     | { op: "ks/app-xpub"; account: string; app: string; label: string }
     | { op: "ks/child-public"; xpub: string; child: string }
@@ -587,6 +597,41 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             const keys = await accountKeysOf(account, v).finally(() => v.fill(0));
             if (!keys) throw noPortable(account);
             return { firstContact: bytesToHex(keys.firstContact) };
+        }
+        case "ks/key-ask":
+        case "ks/key-answer":
+        case "ks/key-answer-open": {
+            const account = String(request.account);
+            const app = appOf(request.app);
+            // (Read and bounded before the vault is opened.)
+            const other = request.op === "ks/key-ask" ? request.to : request.op === "ks/key-answer-open" ? request.from : undefined;
+            if (request.op !== "ks/key-answer" && (typeof other !== "string" || accountNumber(other) === 0n)) throw new VaultError("invalid-input", "the other account is not named");
+            const first = request.op === "ks/key-answer" ? undefined : bytesOf(request.firstContact, 65, "a first-contact key");
+            const nonce = request.op === "ks/key-ask" ? bytesOf(request.nonce, 16, "an ask's random bytes") : undefined;
+            const asked = request.op === "ks/key-answer" ? bytesOf(request.ask, 49, "an ask") : undefined;
+            if (request.op === "ks/key-answer" && request.kind !== 1 && request.kind !== 2) throw new VaultError("invalid-input", "a key is plain (1) or extended (2)");
+            const answered = request.op === "ks/key-answer-open" ? bytesOf(request.answer, undefined, "an answer") : undefined;
+            if (answered && answered.length !== 66 && answered.length !== 98) throw new VaultError("invalid-input", "an answer is 66 or 98 bytes");
+            const v = await vaultForRoots(account, direct);
+            try {
+                if (request.op === "ks/key-ask") {
+                    const out = await keyAskOf(account, v, other as string, first!, app, nonce!);
+                    if (!out) throw noPortable(account);
+                    return { ask: bytesToHex(out) };
+                }
+                if (request.op === "ks/key-answer") {
+                    const out = await keyAnswerOf(account, v, app, request.kind as 1 | 2, asked!);
+                    if (!out) throw noPortable(account);
+                    return { answer: bytesToHex(out) };
+                }
+                const out = await keyAnswerOpenedOf(account, v, other as string, first!, app, answered!);
+                if (out === undefined) throw noPortable(account);
+                return out ? { opened: true, kind: out.kind, key: bytesToHex(out.key) } : { opened: false };
+            } catch (e) {
+                return asVault(e);
+            } finally {
+                v.fill(0);
+            }
         }
         case "ks/app-pub":
         case "ks/app-xpub": {

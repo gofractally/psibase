@@ -173,6 +173,72 @@ describe("what the vault says of an account's and an app's keys", () => {
     });
 });
 
+describe("the ask (ks/key-ask, ks/key-answer, ks/key-answer-open): one account learns the key another's vault makes for an app", () => {
+    const NONCE = "5a".repeat(16);
+    it("alice asks, bob's vault answers with ITS OWN key in the app, and alice's vault opens it; each kind; nothing else opens", async () => {
+        browser().use();
+        await open(passkey(0x2a, "bob"), "bob");
+        await open(passkey(0x2b, "alice"), "alice");
+        const bobs = await firstContact("bob");
+        const asked = (await ks<{ ask: string }>({ op: "ks/key-ask", account: "alice", to: "bob", firstContact: bobs, app: "chat", nonce: NONCE })).ask;
+        expect(asked).toMatch(/^(5a){16}0[23][0-9a-f]{64}$/);
+        const plain = (await ks<{ answer: string }>({ op: "ks/key-answer", account: "bob", app: "chat", kind: 1, ask: asked })).answer;
+        expect(plain.length).toBe(2 * 66);
+        expect(await ks({ op: "ks/key-answer-open", account: "alice", from: "bob", firstContact: bobs, app: "chat", answer: plain })).toEqual({ opened: true, kind: 1, key: await pub("bob", "chat", "enc") });
+        const extended = (await ks<{ answer: string }>({ op: "ks/key-answer", account: "bob", app: "chat", kind: 2, ask: asked })).answer;
+        expect(await ks({ op: "ks/key-answer-open", account: "alice", from: "bob", firstContact: bobs, app: "chat", answer: extended })).toEqual({ opened: true, kind: 2, key: await xpub("bob", "chat", "enc") });
+        // Another app; the answer of somebody who is not bob (alice's own vault); bob's row as another account's.
+        expect(await ks({ op: "ks/key-answer-open", account: "alice", from: "bob", firstContact: bobs, app: "mail", answer: plain })).toEqual({ opened: false });
+        const forged = (await ks<{ answer: string }>({ op: "ks/key-answer", account: "alice", app: "chat", kind: 1, ask: asked })).answer;
+        expect(await ks({ op: "ks/key-answer-open", account: "alice", from: "bob", firstContact: bobs, app: "chat", answer: forged })).toEqual({ opened: false });
+        expect(await ks({ op: "ks/key-answer-open", account: "alice", from: "bob", firstContact: await firstContact("alice"), app: "chat", answer: plain })).toEqual({ opened: false });
+        // NO ANSWER HOLDS A PRIVATE KEY, AN EXTENSION OR THE MASTER of either account.
+        expect(asked.length).toBe(2 * 49);
+        const said = [asked, plain, extended, forged].join(" ");
+        for (const [name, secret] of [["bob", 0x2a], ["alice", 0x2b]] as const) {
+            const p = passkey(secret, name).p;
+            const m = masterFrom(p, whose(name), 0);
+            const first = firstContactPrivate(m, whose(name));
+            for (const app of ["chat", "key-roots"]) {
+                const e = extensionOf(m, whose(name), appNumber(app));
+                for (const hidden of [p, m, e, first.key, plainPrivate(e, whose(name), appNumber(app), "enc"), extendedPrivate(e, whose(name), appNumber(app), "enc").key]) expect(said).not.toContain(hex(hidden));
+            }
+        }
+    });
+
+    it("only Supervisor's host asks; and what is not an ask, an answer, an account, an app or a kind is refused before the vault is opened", async () => {
+        browser().use();
+        const first = `02${"11".repeat(32)}${"22".repeat(32)}`;
+        const asked = `${NONCE}02${"11".repeat(32)}`;
+        const good = [
+            { op: "ks/key-ask", account: "bob", to: "alice", firstContact: first, app: "chat", nonce: NONCE },
+            { op: "ks/key-answer", account: "bob", app: "chat", kind: 1, ask: asked },
+            { op: "ks/key-answer-open", account: "bob", from: "alice", firstContact: first, app: "chat", answer: "00".repeat(66) },
+        ];
+        for (const request of good) {
+            // (An app's own request: refused. Supervisor's: as far as the vault, which is locked here.)
+            await expect(ks(request, "chat", "bob"), request.op).rejects.toMatchObject({ code: "invalid-input" });
+            await expect(ks(request), request.op).rejects.toMatchObject({ code: "locked" });
+        }
+        for (const bad of [
+            { ...good[0], to: "psibase/coordinator" },
+            { ...good[0], to: undefined },
+            { ...good[0], app: "psibase/key-ask" },
+            { ...good[0], nonce: "5a".repeat(15) },
+            { ...good[0], firstContact: first.slice(2) },
+            { ...good[1], kind: 0 },
+            { ...good[1], kind: 3 },
+            { ...good[1], kind: "1" },
+            { ...good[1], ask: asked.slice(2) },
+            { ...good[1], app: undefined },
+            { ...good[2], answer: "00".repeat(65) },
+            { ...good[2], answer: "00".repeat(99) },
+            { ...good[2], from: "Not A Name" },
+        ])
+            await expect(ks(bad), JSON.stringify(bad)).rejects.toMatchObject({ code: "invalid-input" });
+    });
+});
+
 describe("ks/app-decap with a key: what was sealed to one of the account's keys in an app", () => {
     it("THE APP'S OWN KEY: sealed to what `ks/app-pub` said, opened by the same app's request and no other's, under that label and no other", async () => {
         browser().use();
