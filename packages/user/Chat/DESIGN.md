@@ -466,6 +466,22 @@ sheet in a frame nobody sees would have rung for nobody anyway. AS BUILT:
   minutes for an app. Accept: the dock brings Chat to the front and Chat accepts the call it verified. Decline:
   Chat sends its Decline. The caller gave up, or another device answered: Chat tells the dock to stop. When the
   page comes to be shown, its own sheet is what rings and the dock's bar goes.
+- AFTER THE REVIEW OF THE RING (psibase-ea, 2026-12-13; `~/agents/app/notes/dock-ring-api-review.md`):
+  - ACCEPT IN THE DOCK ANSWERS WITH SOUND ONLY, also a call with video: Chat's own sheet lets the person choose
+    "Audio only", the dock's bar has one Accept, and one press in the dock must not send the camera. The bar says
+    so for a call with video; the camera is turned on by a press in Chat.
+  - THE BAR, AND THE SWITCHES of Settings that came up at Chat's `dock.settings()`, take no press for 1.2 s: Chat
+    chose the moment they came up.
+  - The tab's title names the app first (`@chat: @alice is calling`), and the rows of the grants name it by its
+    account first.
+  - At most 3 rings in ten minutes for ONE caller inside the 6 for the app (the dock counts per app and caller). A
+    ring the dock refuses as "busy" (it is ringing for something else) is asked again every 2 s while the call
+    still rings.
+  - Only an app IN THE ACCOUNT'S DOCK rings. An app taken out of the dock rings no more and reaches nobody while
+    closed; its grants leave the settings file with the person's next change there (the dock writes no file by
+    itself: that would be a transaction nobody asked for). KNOWN GAP: put back into the dock before any such
+    change, the app has its grants again.
+  - "Stop @chat ringing" leaves "May reach you when closed" on, and the bar says so.
 - EVERY DEVICE of the callee rings so, each through its own dock; one answering stops the others as before
   (`Taken`).
 - NOT BUILT: no dock tab open at all (the browser closed, the phone locked): nothing rings; the caller's `Missed`

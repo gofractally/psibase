@@ -463,6 +463,11 @@ const flows = async (d, legs, video) => {
     }, 40000, 500);
     return m;
 };
+/**
+ * THE DOCK'S SETTINGS CAME UP AT AN APP'S ASKING (`dock.settings()`): its switches take no press for a moment (the
+ * app chose when they came up). The walk waits as a person does: until they stop looking held.
+ */
+const switchesReady = (d) => until(`${d.label}: the dock's switches to take a press`, () => d.page.evaluate(() => !document.getElementById("panel-me").classList.contains("hold")), 8000, 50);
 const noLive = async (d) => (await chatSays(d, "calls").catch(() => [])).filter((c) => c.state !== "ended").length === 0;
 /** Home's own switch "May use the camera and microphone" for Chat, in the dock's Settings. */
 const mediaSwitch = async (d, on) => {
@@ -534,6 +539,7 @@ try {
         const off = flat(await sw.innerText());
         hold((await sw.getAttribute("aria-checked")) === "false", `Chat's switch before she pressed: ${await sw.getAttribute("aria-checked")}`);
         await shot(A, "g1-settings-alice");
+        await switchesReady(A);
         await sw.click();
         await until("the switch on", async () => (await A.page.locator('#panel-me [data-do="media"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
         const on = flat(await A.page.locator('#panel-me [data-do="media"][data-app="chat"]').innerText());
@@ -561,6 +567,7 @@ try {
         const reach = A.page.locator('#panel-me [data-do="reach"][data-app="chat"]');
         await until("the dock's Settings, with Chat under May reach you when closed", () => reach.isVisible(), 15000);
         hold((await reach.getAttribute("aria-checked")) === "false" && (await A.page.locator('#panel-me [data-do="ring"][data-app="chat"]').getAttribute("aria-checked")) === "false", "a switch of Chat's was on before she pressed");
+        await switchesReady(A);
         await reach.click();
         await until("the switch on", async () => (await A.page.locator('#panel-me [data-do="reach"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
         await A.page.keyboard.press("Escape");
@@ -571,6 +578,7 @@ try {
         await at(A, "reach-settings").click();
         const ring = A.page.locator('#panel-me [data-do="ring"][data-app="chat"]');
         await until("the dock's Settings", () => ring.isVisible(), 15000);
+        await switchesReady(A);
         await ring.click();
         await until("the switch on", async () => (await A.page.locator('#panel-me [data-do="ring"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
         await A.page.keyboard.press("Escape");
@@ -1009,21 +1017,22 @@ try {
             if (said && said.dock === 1 && typeof said.type === "string" && /^(peer-|ring|shown|hello)/.test(said.type)) window.__w.push(`${said.type}${said.op ? `.${said.op}` : ""}${said.value !== undefined ? `=${JSON.stringify(said.value)}` : ""}${said.data ? `:${said.data.length ?? said.data.byteLength}` : ""}${said.type === "hello" || said.type === "shown" ? `:${said.shown}` : ""}@${Math.round(performance.now())}`);
         });
     });
-    const herCall = async () => {
+    const barReady = () => until("the dock's bar to take a press", () => C.page.evaluate(() => !document.getElementById("ring").classList.contains("hold")), 8000, 50);
+    const herCall = async (video = false) => {
         await openConv(A, convAC);
         await clear(A);
         C.log.push(`[walk] ---- ${alice} presses call at ${new Date().toISOString()}`);
-        await at(A, "call-audio").click();
+        await at(A, video ? "call-video" : "call-audio").click();
         await wait(A, "her call's screen", async () => (await callState(A)) === "ringing-out", 20000, 50);
     };
-    const dockRings = async () => {
+    const dockRings = async (video = false) => {
         await until(`the dock's own bar at ${carol}`, () => ringBar.isVisible(), 30000, 100).catch(async (e) => {
             const f = F(C);
             const inChat = f && !f.isDetached() ? await f.evaluate(async () => { const { dock, clientPlugin } = await import("/common/common-lib.js"); return { visible: dock.visible(), allowed: await dock.ring.allowed(), reached: await dock.peer.reachesClosed(), calls: await clientPlugin().call("calls", {}).then((all) => all.map((c) => `${c.state}/${c.outgoing ? "out" : "in"}/${c.from}/${c.reason}/${c.call}`), (x) => String(x)) }; }).catch((x) => String(x)) : "no frame of Chat";
             throw new Error(`${e.message}; in ${carol}'s Chat: ${JSON.stringify(inChat)}; her dock: front ${await C.page.evaluate(() => window.__home.active ?? null)}, frames ${JSON.stringify(await C.page.evaluate(() => window.__home.frames))}, held ${JSON.stringify(await C.page.evaluate(() => window.__home.peer?.held ?? "?"))}; what the dock told her Chat: ${JSON.stringify(f && !f.isDetached() ? await f.evaluate(() => window.__w).catch((x) => String(x)) : null)}; her console (${C.log.length} lines) is in ${(fs.writeFileSync(path.join(SHOTS, "w-carol-console.log"), C.log.join("\n")), path.join(SHOTS, "w-carol-console.log"))}`);
         });
         const said = flat(await ringBar.innerText());
-        hold(said.startsWith("@chat") && said.includes(`@${alice} is calling.`) && said.includes("Accept") && said.includes("Decline") && said.includes("Stop @chat ringing"), `the bar says: ${said}`);
+        hold(said.startsWith("@chat") && said.includes(video ? `@${alice} is calling, with video. Accept answers without your camera` : `@${alice} is calling.`) && said.includes("Accept") && said.includes("Decline") && said.includes("Stop @chat ringing"), `the bar says: ${said}`);
         // (Nothing was brought to the front by the ring itself, and nothing of Chat's is what rings.)
         hold(!(await C.page.evaluate(() => window.__home.active)), `an app was brought to the front by the ring: ${await C.page.evaluate(() => window.__home.active)}`);
         return said;
@@ -1055,7 +1064,14 @@ try {
         const sw = C.page.locator('#panel-me [data-do="ring"][data-app="chat"]');
         await until("the dock's Settings, with Chat under May ring you", () => sw.isVisible(), 15000);
         hold((await sw.getAttribute("aria-checked")) === "false", `Chat's ring switch before she pressed: ${await sw.getAttribute("aria-checked")}`);
+        // (CHAT CHOSE WHEN THESE SETTINGS CAME UP: a press that lands at once, as one already on its way to Chat's
+        // own button would, gives nothing.)
+        hold(await C.page.evaluate(() => document.getElementById("panel-me").classList.contains("hold")), "the switches were not held when the Settings came up at Chat's asking");
         await sw.click();
+        await sleep(300);
+        hold((await C.page.locator('#panel-me [data-do="ring"][data-app="chat"]').getAttribute("aria-checked")) === "false", "A PRESS THAT LANDED AS THE SETTINGS CAME UP GAVE CHAT THE GRANT");
+        await switchesReady(C);
+        await C.page.locator('#panel-me [data-do="ring"][data-app="chat"]').click();
         await until("ring on, and reach with it", async () => (await C.page.locator('#panel-me [data-do="ring"][data-app="chat"]').getAttribute("aria-checked")) === "true" && (await C.page.locator('#panel-me [data-do="reach"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
         const row = flat(await C.page.locator('#panel-me [data-do="ring"][data-app="chat"]').innerText());
         await shot(C, "w2-settings-carol");
@@ -1069,19 +1085,27 @@ try {
         const rang = Date.now() - t0;
         const sound = await ringBar.getAttribute("data-sound");
         const title = await C.page.title();
-        hold(title === `@${alice} is calling`, `the tab's title while it rings: ${title}`);
+        hold(title === `@chat: @${alice} is calling`, `the tab's title while it rings: ${title}`);
         await shot(C, "w2-ring-carol");
+        // (CHAT CHOSE WHEN THE BAR CAME UP: a press that lands at once does nothing; a moment later it does.)
+        if (await C.page.evaluate(() => document.getElementById("ring").classList.contains("hold"))) {
+            await C.page.locator('#ring [data-do="ring-accept"]').click();
+            await sleep(200);
+            hold((await ringBar.isVisible()) && !(await C.page.evaluate(() => window.__home.active)), "A PRESS THAT LANDED AS THE BAR CAME UP ACCEPTED THE CALL");
+        }
+        await barReady();
         await C.page.locator('#ring [data-do="ring-decline"]').click();
         await until("the bar to go", async () => !(await ringBar.isVisible()), 10000);
         const hers = await ended(A, "declined", 30000);
         hold((await C.page.title()) !== title, "the tab's title still says somebody is calling");
         return `the dock's row: "${row}"; rang ${rang} ms after her press; the bar: "${said}"; sound started by the dock: ${sound} (this page had a press of hers); the tab's title: "${title}"; she declined in the bar: ${alice} sees "${hers}"`;
     });
-    await step(`W3: ${alice} calls again; ${carol} presses ACCEPT in the dock's bar: Chat comes to the front INTO THE CALL, verified, with sound both ways`, async () => {
+    await step(`W3: ${alice} calls again, WITH VIDEO; the bar says so and that Accept answers without her camera; ${carol} presses ACCEPT in the dock's bar: Chat comes to the front INTO THE CALL, verified, with sound both ways and NOTHING OF HER CAMERA sent`, async () => {
         await clear(A);
         await atDesktop(C, carol);
-        await herCall();
-        await dockRings();
+        await herCall(true);
+        await dockRings(true);
+        await barReady();
         await C.page.locator('#ring [data-do="ring-accept"]').click({ timeout: 8000 }).catch(async (e) => {
             const f = F(C);
             throw new Error(`${e.message.split("\n")[0]}; the dock heard: ${JSON.stringify(await C.page.evaluate(() => window.__w))}; her Chat heard: ${JSON.stringify(f && !f.isDetached() ? await f.evaluate(() => window.__w).catch((x) => String(x)) : null)}`);
@@ -1092,20 +1116,24 @@ try {
         await active(C);
         await flows(A, 1, false);
         await flows(C, 1, false);
+        // (ONE PRESS IN THE DOCK DID NOT SEND HER CAMERA: the call had video, and nothing of hers goes out but sound.)
+        const hers = await moved(C);
+        hold(hers.every((leg) => leg.outVideoFrames === 0 && leg.now.outVideoFrames === 0), `${carol}'s camera went out after the dock's Accept: ${JSON.stringify(hers.map((leg) => leg.now.outVideoFrames))}`);
         await shot(C, "w3-accepted-carol");
         await at(A, "call-end").click();
         for (const d of [A, C]) await wait(d, "no call", async () => (await noLive(d)) && (await statsOf(d)).length === 0, 20000);
-        return `accepted in the dock's bar: the call was active and verified on both, sound flowed both ways`;
+        return `accepted in the dock's bar: the call was active and verified on both, sound flowed both ways, and no picture of hers went out`;
     });
     await step(`W4: ${alice} calls once more; ${carol} presses "Stop @chat ringing": the ring stops, the bar says what was done and where to undo it, and Chat's switch under "May ring you" is off`, async () => {
         await clear(A);
         await atDesktop(C, carol);
         await herCall();
         await dockRings();
+        await barReady();
         await C.page.locator('#ring [data-do="ring-off"]').click();
         await until("the bar to say what was done", async () => flat(await ringBar.innerText()).includes("may no longer ring you"), 10000);
         const said = flat(await ringBar.innerText());
-        hold(said.startsWith("@chat") && said.includes("May ring you") && said.includes("Settings") && !said.includes("Accept"), `the bar says: ${said}`);
+        hold(said.startsWith("@chat") && said.includes("may still reach you while it is closed") && said.includes("May ring you") && said.includes("May reach you when closed") && said.includes("Settings") && !said.includes("Accept"), `the bar says: ${said}`);
         await C.page.locator('#ring [data-do="ring-settings"]').click();
         const sw = C.page.locator('#panel-me [data-do="ring"][data-app="chat"]');
         await until("the dock's Settings", () => sw.isVisible(), 15000);
