@@ -655,3 +655,45 @@ fn a_signed_out_page_load_is_sent_to_the_entering_page_when_the_vaults_pages_are
     assert!(load("/", "document").contains("sign-in"));
     Ok(())
 }
+
+/// THE SHARED LIBRARY (`/common/...`) IS `common-api`'S SITE IN FILES, served on every host; and the page a page load
+/// gets where nothing answers is a file of it. No other account's folder is ever served under `/common/`.
+#[psibase::test_case(packages("Ipfs", "IpfsSiteTest"))]
+fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_no_other(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    // A test chain is booted without the pages of its packages: the library's folder is stored here, as the
+    // package `CommonApi` carries it (`site/common-api/...`, the policy of its one page in `_csp-paths`).
+    publish(
+        &chain,
+        account!("common-api"),
+        "/site",
+        &[
+            ("common/common-lib.js", b"library()"),
+            ("common/default-pages/index.html", b"<p>Nothing here yet</p>"),
+            ("_csp-paths", br#"{"/common/default-pages/index.html":"default-src 'self'; frame-src 'none'"}"#),
+        ],
+    );
+    let library = site_id(&chain, account!("common-api"), "/site");
+    // An account with a site that holds a `common` folder of its own, an account with a server, and one with nothing.
+    publish(&chain, alice, "/site", &[("index.html", b"<p>alice</p>"), ("common/common-lib.js", b"alices()"), ("common/x.js", b"never()")]);
+    for host in ["alice", "site-app", "bob", "common-api", "ipfs"] {
+        let reply = get(&chain, host, "/common/common-lib.js");
+        assert_eq!((reply.status, reply.contentType.as_str()), (200, "text/javascript"), "{host}");
+        assert_eq!(header(&reply, VERSION), library, "{host}: the library's folder, whoever's host");
+        assert_eq!(body(&reply), "library()", "{host}");
+        assert_eq!(header(&reply, "Access-Control-Allow-Origin"), "*", "{host}");
+        assert_eq!(get(&chain, host, "/common/x.js").status, 404, "{host}");
+        // Files only: no document for a path of the library that names nothing.
+        assert_eq!(page(&chain, host, "/common/zz/route").status, 404, "{host}");
+    }
+    // The settings of the library's folder are not served.
+    assert_eq!(get(&chain, "alice", "/_csp-paths").status, 404);
+    // A page load that nothing answers: the library's "Nothing here yet" page, 404, with that page's own policy.
+    let reply = page(&chain, "bob", "/");
+    assert_eq!((reply.status, reply.contentType.as_str()), (404, "text/html"));
+    assert_eq!(body(&reply), "<p>Nothing here yet</p>");
+    assert!(header(&reply, "Content-Security-Policy").contains("frame-src 'none'"), "{}", header(&reply, "Content-Security-Policy"));
+    // Not a page load: this service's plain 404.
+    assert_eq!(get(&chain, "bob", "/").status, 404);
+    Ok(())
+}

@@ -66,6 +66,8 @@ pub const INDEX: &str = "index.html";
 /// What every host answers under this is not a site's
 /// (`HttpServer::commonApiPrefix`).
 pub const COMMON_PREFIX: &str = "/common/";
+/// The account whose site is the shared library: the only one served under `COMMON_PREFIX`.
+pub const COMMON_API: AccountNumber = psibase::account!("common-api");
 /// A policy file longer than this is not used.
 pub const MAX_CSP: u64 = core::site_policy::MAX_SITE;
 /// A file stored compressed is decoded for a client that does not take
@@ -231,9 +233,16 @@ pub fn serve_as(account: AccountNumber, folder: &str, request: &HttpRequest, sin
         return None;
     }
     // `/common/` on every host is the shared library and the common
-    // queries, which `sites` answers when this has no answer: it is never
-    // a path of a site (nor, with `_spa`, the app's to route).
-    if request.path().starts_with(COMMON_PREFIX) {
+    // queries: it is never a path of an app's site (nor, with `_spa`, the
+    // app's to route), whatever the app's folder holds. THE ONE ACCOUNT
+    // whose folder has files there is `common-api`: the shared library is
+    // its site (`/site/common/...`). The http service asks for a `/common/`
+    // path as `common-api` on every host, before it looks at whose host it
+    // is (HttpServer.cpp, commonApiPrefix), so what runs on every app's
+    // origin from `/common/` can only be a file that `common-api` itself
+    // put in its own folder, as it could only be a row of `common-api` in
+    // `sites` before.
+    if request.path().starts_with(COMMON_PREFIX) && account != COMMON_API {
         return None;
     }
     let target = request.target.to_str().ok();
