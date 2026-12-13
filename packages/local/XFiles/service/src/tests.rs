@@ -1845,6 +1845,18 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
         )
     };
     use wire::read::{LIST, PUBLIC, SIGNED_IN};
+    // What the node's owner sees: (files on the disk, their bytes), (pins billed, their bytes).
+    let disk = || {
+        let config: serde_json::Value =
+            serde_json::from_slice(&ask(&chain, "x-files.\0", "GET", "/config", vec![], &[]).body)
+                .unwrap();
+        let n = |a: &str, b: &str| config[a][b].as_u64().unwrap();
+        (
+            (n("disk", "files"), n("disk", "bytes")),
+            (n("billed", "blocks"), n("billed", "bytes")),
+        )
+    };
+    assert_eq!(disk(), ((0, 0), (0, 0)));
 
     // Alice keeps a tree of three blocks, live, hers alone to read. Bob keeps a root block of his own.
     let (tree, shared, open_one, private) = (
@@ -1892,6 +1904,7 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
     );
     assert_eq!(update(BOB, &[&his], &[&his], &[]).status, 200);
     let (in_before, his_before) = (stats(&bob).bytes_in, listed(&bob));
+    assert_eq!(disk(), ((5, 21_800), (5, 21_800)));
 
     // WHAT HE MAY NOT READ HE CANNOT PIN, and the answer is the one for an id this host never saw.
     let nobodys = vec![5u8; 6_000];
@@ -1937,6 +1950,8 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
     both.sort();
     assert_eq!(listed(&bob), both);
     assert_eq!(read(&shared, &bob), 200);
+    // TWO HOLDERS, ONE FILE: the disk is as it was; what is billed is one block more.
+    assert_eq!(disk(), ((5, 21_800), (6, 27_800)));
     // A block anybody signed in may read, and one anybody may read, are pinned the same way; one of those in
     // an order with one he may not read is refused whole, and names only the one.
     assert_eq!(permit(ALICE, &[&open_one], SIGNED_IN, &[]), 200);
@@ -1988,6 +2003,7 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
         200
     );
     assert_eq!((read(&shared, &alice), read(&shared, &bob)), (404, 200));
+    assert_eq!(disk(), ((5, 21_800), (7, 36_800)));
     assert_eq!(stats(&alice).bytes, 15_500);
     // (She cannot pin it back by its id: bob's copy is his alone. She would send it again.)
     assert_eq!(
@@ -2009,6 +2025,8 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
         (read(&shared, &bob), stats(&bob).bytes, stats(&bob).blocks),
         (404, 15_300, 3)
     );
+    // THE LAST RELEASE REMOVES THE FILE.
+    assert_eq!(disk(), ((4, 15_800), (6, 30_800)));
     assert_eq!(
         state(&update(
             BOB,

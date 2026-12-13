@@ -1467,11 +1467,31 @@ IS THE ONE FOR AN ID THE HOST DOES NOT KEEP: `not-stored`, from the same
 lines (one function says "may read, and this size" or nothing). The
 reason for the bound: whoever may fetch a block could send it again
 anyway, so pinning it by its id gives them nothing new; whoever may not
-must learn nothing by guessing ids. (The host looks at no more than 64
-pins of one block for one that lets the asker read; a block kept by more
-accounts than that, none of the first 64 readable, is answered
-`not-stored` and the client sends it. A block being removed in that
-moment likewise.)
+must learn nothing by guessing ids. Stated limits:
+
+- The host looks at no more than 64 pins of one block for one that lets
+  the asker read; a block kept by more accounts than that, none of the
+  first 64 readable, is answered `not-stored` and the client sends it. A
+  block being removed in that moment likewise.
+- EQUAL ANSWERS, NOT PROVABLY EQUAL TIME. An id the host keeps for
+  somebody else alone and an id it does not keep get the same status,
+  word, headers and length of answer, from the same function; but that
+  function reads no pin row for the one and up to 64 for the other. A
+  measurer of the host's answer times is not ruled out by this design.
+- ONLY LIVE BLOCKS OF OTHERS CAN BE PINNED: a read level exists only on
+  a live block.
+- A copy sends nothing, so it costs no `bytes_in`; it is charged as
+  storage from its order on.
+- THE SAME APP ONLY, for a block shared by list: the read door lets a
+  listed reader in only from the app the pin is in, and adoption by id
+  follows it exactly (that IS "you can only pin that which you have auth
+  to read"). So A COPY ACROSS APPS (a Chat attachment saved into Files)
+  needs the sharing app to share the block into the other app, or the
+  bytes to be fetched and stored. OPEN, NOT DESIGNED, NOT BUILT.
+
+THE NODE'S OWNER SEES THE DEDUP: `GET /config` answers `disk { files,
+bytes }` (each block once) beside `billed { blocks, bytes }` (every
+account's pin in full).
 
 - THE COPY'S PIN IS ITS OWN. Its read level is "the owner alone" and its
   list is empty: A COPY INHERITS NOTHING. What the source does afterwards

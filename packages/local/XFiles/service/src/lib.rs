@@ -85,6 +85,33 @@ pub mod tables {
         fn pk(&self) {}
     }
 
+    /// WHAT THIS HOST HAS ON ITS DISK, AND WHAT IT BILLS: the blocks it
+    /// keeps a file of (each once, however many accounts keep it) beside
+    /// the pins of all accounts (each billed in full). For the node's
+    /// owner (`GET /config`). Kept in step with the rows, in their own
+    /// transactions; never read to decide anything.
+    #[table(name = "DiskTable", index = 15, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Disk {
+        pub files: u64,
+        pub file_bytes: u64,
+        pub pins: u64,
+        pub pin_bytes: u64,
+    }
+    impl Disk {
+        #[primary_key]
+        fn pk(&self) {}
+    }
+
     /// A HOST NONCE THAT WAS TAKEN: the statement that carried it made a
     /// session, and no second one will. Written only when a session is
     /// made (so only by an account's own signature), kept until the nonce
@@ -802,8 +829,20 @@ pub mod service {
     }
 
     /// A pin of the block went (INSIDE A WRITE): its count goes down, and with the last its file is to go.
+    /// (INSIDE A WRITE.) The host's own count of files and pins moves.
+    fn disk(change: impl FnOnce(&mut Disk)) {
+        let table = DiskTable::new();
+        let mut row = table.get_index_pk().get(&()).unwrap_or_default();
+        change(&mut row);
+        table.put(&row).unwrap();
+    }
+
     fn unpin(blocks: &BlockTable, digest: &Checksum256) {
         if let Some(mut block) = blocks.get_index_pk().get(digest) {
+            disk(|d| {
+                d.pins = d.pins.saturating_sub(1);
+                d.pin_bytes = d.pin_bytes.saturating_sub(block.size as u64);
+            });
             // (The row stays, with no pin, until its file is gone: `retire`.)
             let (kept, last) = wire::keep::unpin(wire::keep::Kept {
                 pins: block.pins,
@@ -1521,6 +1560,10 @@ pub mod service {
             return text(405, "GET or POST /config");
         }
         let config = config();
+        let kept = DiskTable::read()
+            .get_index_pk()
+            .get(&())
+            .unwrap_or_default();
         let body = serde_json::json!({
             "account": config.as_ref().map(|c| c.account.to_string()).unwrap_or_default(),
             "key": config.as_ref().map(|c| wire::hex(&c.key)).unwrap_or_default(),
@@ -1528,6 +1571,9 @@ pub mod service {
             "relay": config.as_ref().map(|c| c.relay_urls.clone()).unwrap_or_default(),
             "window_ms": window_ms(),
             "test_window": config.as_ref().is_some_and(|c| c.test_window),
+            // What is on the disk (each block once) beside what is billed (each account's pin in full).
+            "disk": { "files": kept.files, "bytes": kept.file_bytes },
+            "billed": { "blocks": kept.pins, "bytes": kept.pin_bytes },
             // Whether the key is in the node's memory now. (No secret is ever answered.)
             "locked": vault::locked(),
         });
@@ -2496,8 +2542,14 @@ pub mod service {
         files::remove(digest);
         subjective_tx! {
             let blocks = BlockTable::new();
-            if wire::keep::end(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), mine) {
+            let row = blocks.get_index_pk().get(&id);
+            if wire::keep::end(row.as_ref().map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), mine) {
                 blocks.erase(&id);
+                let size = row.map_or(0, |r| r.size as u64);
+                disk(|d| {
+                    d.files = d.files.saturating_sub(1);
+                    d.file_bytes = d.file_bytes.saturating_sub(size);
+                });
             }
         }
     }
@@ -2612,6 +2664,7 @@ pub mod service {
             row.bytes_in += size as u64;
             let blocks = BlockTable::new();
             let kept = blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms });
+            let is_new = kept.is_none();
             if let Some(mut pin) = pins.get_index_pk().get(&key) {
                 answer = (200, "stored already");
                 // STORED AGAIN BEFORE ITS TIME: its time is counted anew. (A live block has none.)
@@ -2627,6 +2680,14 @@ pub mod service {
                 pins.put(&Pin { account: who.account, app: who.app, digest: digest.into(), codec, size, read: wire::read::LIST, readers: Vec::new(), stored_ms: now, due_ms: now + window }).unwrap();
                 stored = wire::StoredBlock { live: false, free_at_ms: now + window };
                 blocks.put(&Stored { digest: id.clone(), pins: kept.pins, size, removing_ms: 0 }).unwrap();
+                disk(|d| {
+                    if is_new {
+                        d.files += 1;
+                        d.file_bytes += size as u64;
+                    }
+                    d.pins += 1;
+                    d.pin_bytes += size as u64;
+                });
                 row.bytes += size as u64;
                 row.blocks += 1;
             } else {
@@ -2938,6 +2999,10 @@ pub mod service {
             })
             .unwrap();
             row.blocks += 1;
+            disk(|d| {
+                d.pins += 1;
+                d.pin_bytes += size as u64;
+            });
         }
         for pin in releasing {
             // (Its read level and its readers' list go with it.)
