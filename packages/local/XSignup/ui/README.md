@@ -6,7 +6,10 @@ by an invite (gofractally/psibase#2532): the service makes one, as an account it
 for a visitor a provider vouches for. These are its two pages:
 
 - `index.html` ("how"): the ways this node offers and what its invite carries. Reached as `/`, or as
-  `/?app=<app>&path=<page in the app>` (where "Not now" goes back to).
+  `/?app=<app>&path=<page in the app>` (where "Not now" goes back to). With
+  `&next=<app>/<page in the app>` (one percent-encoded value) it is told where the visitor was
+  going: it gives that to `/begin`, the service keeps it with the ticket, and the new account's
+  arrival at Home carries it (`/?welcome=<inviter>&invite=<id>&next=<app>/<page>`).
 - `ready.html`: after the provider has answered. Reached as `/ready?ticket=<ticket>`. It makes the
   invite's key and the link's secret in the browser, tells the service's `/invite` the key's
   fingerprint and the key sealed under the secret, and goes to the invite's own address,
