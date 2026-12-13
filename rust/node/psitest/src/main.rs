@@ -344,8 +344,15 @@ fn format_g(value: f64) -> String {
 fn real_main() -> i32 {
     // Must run before any additional threads are started
     {
-        if let Ok(prefix) = psinode_config::prefix::install_prefix() {
-            std::env::set_var("PSIBASE_DATADIR", prefix.join("share").join("psibase"));
+        // Where the packages are (`$PSIBASE_DATADIR/packages`): beside this
+        // program as installed (`<prefix>/share/psibase`), unless the
+        // caller says where. A tester run from a cargo target directory,
+        // or against another build's package set, has nothing beside it.
+        let given = std::env::var_os("PSIBASE_DATADIR").is_some_and(|dir| !dir.is_empty());
+        if !given {
+            if let Ok(prefix) = psinode_config::prefix::install_prefix() {
+                std::env::set_var("PSIBASE_DATADIR", prefix.join("share").join("psibase"));
+            }
         }
         // WASI libc resolves relative paths using PWD. Test launchers can
         // change cwd without updating that inherited environment variable.
