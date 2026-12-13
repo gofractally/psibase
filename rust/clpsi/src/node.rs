@@ -101,6 +101,9 @@ pub const PUSH_LEVEL: &str = "block";
 pub enum PushAnswer {
     /// The node looked at the transaction: the reply says what became of it.
     Answered(PushReply),
+    /// The node REFUSED it (status 500): who refused, which top-level
+    /// action, the bytes and the words (refusal.rs). Nothing is applied.
+    Refused(crate::refusal::PushRefusal),
     /// The node did NOT look at it, and says so in these words: it was
     /// pushed for a block (`after`) the node's head did not reach in the
     /// node's time, or is too far from, or the node holds nothing for
@@ -618,6 +621,15 @@ impl Node {
             if let Some(words) = ended_by_the_node(text.as_bytes()) {
                 bail!("{words} ({status})");
             }
+            // A REFUSAL OF THE TRANSACTION is status 500 and one JSON
+            // form (refusal.rs). A 500 that is not that form says nothing
+            // that can be relied on: it is an error, with what was wrong.
+            if status.as_u16() == 500 {
+                return match crate::refusal::PushRefusal::read(&text) {
+                    Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
+                    Err(why) => bail!("the node refused the transaction (500), and its answer could not be read: {why}"),
+                };
+            }
             bail!("the node refused the transaction ({status}): {text}");
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
@@ -1088,20 +1100,35 @@ mod tests {
         let (node, seen) = node_answering("409 Conflict", said).await;
         match node.push(vec![1, 2, 3], Some(70)).await.unwrap() {
             PushAnswer::NotTried(words) => assert_eq!(words, said),
-            PushAnswer::Answered(_) => panic!("a 409 is not an answer about the transaction"),
+            PushAnswer::Answered(_) | PushAnswer::Refused(_) => panic!("a 409 is not an answer about the transaction"),
         }
         assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block&after=70 HTTP/1.1"]);
     }
 
     #[tokio::test]
     async fn a_push_with_no_block_to_wait_for_names_none_and_a_refusal_stays_a_refusal() {
-        let (node, seen) = node_answering("500 Internal Server Error", "transaction has expired").await;
+        // The node's answer for a refusal: status 500, who refused, which
+        // action (none here: the expiry is outside any), the words.
+        let said: &'static str = crate::refusal::answer("service", "", "00", "transaction has expired").leak();
+        let (node, seen) = node_answering("500 Internal Server Error", said).await;
+        match node.push(vec![1, 2, 3], None).await.unwrap() {
+            PushAnswer::Refused(refusal) => {
+                assert_eq!(refusal.words(), "transaction has expired");
+                assert_eq!(refusal.step(), None);
+            }
+            _ => panic!("a 500 with the node's answer is a refusal"),
+        }
+        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block HTTP/1.1"]);
+    }
+
+    #[tokio::test]
+    async fn a_500_that_is_not_the_nodes_answer_for_a_refusal_is_an_error_saying_so() {
+        let (node, _) = node_answering("500 Internal Server Error", "service 'transact' aborted with message: transaction has expired").await;
         let error = match node.push(vec![1, 2, 3], None).await {
             Err(error) => format!("{error:#}"),
-            Ok(_) => panic!("a 500 is an error"),
+            Ok(_) => panic!("what cannot be read is not a refusal that can be relied on"),
         };
-        assert!(error.contains("transaction has expired"), "{error}");
-        assert_eq!(*seen.lock().unwrap(), ["POST /push_transaction?wait_for=block HTTP/1.1"]);
+        assert!(error.contains("its answer could not be read"), "{error}");
     }
 
     #[tokio::test]

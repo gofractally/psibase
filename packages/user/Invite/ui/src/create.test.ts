@@ -96,18 +96,21 @@ describe("a refusal of the header's time", () => {
     });
 
     it("is read from a reply that is an error status: the node refuses such a transaction before it tries it", () => {
-        // (What the node of this rule answers the page that signed its clock + 60 s: status 500, this text.)
-        const said = `service 'transact' aborted with message: ${TOO_EARLY}`;
-        expect(refusalOf(500, said)).toBe(said);
-        expect(isTimeRefusal(refusalOf(500, said))).toBe(true);
-        expect(isTimeRefusal(refusalOf(500, "service 'transact' aborted with message: transaction has expired"))).toBe(true);
-        expect(refusalOf(500, "service 'transact' aborted with message: something else")).toBe("unreachable");
+        // (What the node answers the page that signed its clock + 60 s: status 500 and its answer for a refusal,
+        // whose text is Transact's own words with no service name before them.)
+        const refused = (text: string) => JSON.stringify({ cause: "service", error: { trxId: "00".repeat(32), bytes: "00" }, text });
+        expect(refusalOf(500, refused(TOO_EARLY))).toBe(TOO_EARLY);
+        expect(isTimeRefusal(refusalOf(500, refused(TOO_EARLY)))).toBe(true);
+        expect(refusalOf(500, refused("transaction has expired"))).toBe("transaction has expired");
+        expect(refusalOf(500, refused("something else"))).toBe("unreachable");
+        // A 500 that is not the node's answer for a refusal says nothing that is relied on.
+        expect(refusalOf(500, `service 'transact' aborted with message: ${TOO_EARLY}`)).toBe("unreachable");
         expect(refusalOf(502, "")).toBe("unreachable");
-        expect(refusalOf(401, said)).toBe("closed");
+        expect(refusalOf(401, refused(TOO_EARLY))).toBe("closed");
         expect(refusalOf(403, "")).toBe("closed");
     });
 
-    for (const refusal of [TOO_EARLY, EXPIRED, `service 'transact' aborted with message: ${TOO_EARLY}`]) {
+    for (const refusal of [TOO_EARLY, EXPIRED]) {
         it(`reads the head again and signs again once: "${refusal.slice(0, 60)}"`, async () => {
             const clock = { time: "2027-01-15T08:00:00.000000Z", blockNum: 100 };
             const { node, log, signed } = nodeOf(clock, [{ ok: false, why: refusal }, { ok: true }]);

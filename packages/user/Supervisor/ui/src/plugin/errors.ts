@@ -1,4 +1,4 @@
-import { PluginError, QualifiedPluginId } from "@psibase/common-lib";
+import { PluginError, type PushRefusal, QualifiedPluginId, refusalWords } from "@psibase/common-lib";
 
 export class PluginDownloadFailed extends PluginError {
     /** `url`: the address that was tried. The message names the plugin and that address. */
@@ -41,7 +41,73 @@ export interface RecoverableErrorPayload {
     code: number;
     message: string;
     producer: QualifiedPluginId;
+    /**
+     * Set by the legacy `transact` plugin's `finish-tx` when the node
+     * refused the transaction (its `tx-error`): who refused, which
+     * top-level action, the bytes as bytes, the service's words.
+     */
+    refusal?: PushRefusal;
 }
+
+/**
+ * The `code` of the error a plugin is given when its push was answered
+ * with status 500: the message is then the node's answer as it was sent
+ * (`{ cause, error, text }`), which the legacy `transact` plugin reads
+ * (its refusal.rs has the same number).
+ */
+export const REFUSED_PUSH = 500;
+
+/** Whether a request is a push of a transaction. */
+export const isPush = (req: { uri: string }): boolean => {
+    try {
+        return new URL(req.uri, globalThis.location?.href).pathname.endsWith("/push_transaction");
+    } catch {
+        return false;
+    }
+};
+
+const isBytes = (value: unknown): value is Uint8Array => value instanceof Uint8Array;
+const optional = (value: unknown, type: string) => value === undefined || value === null || typeof value === type;
+
+/**
+ * The node's refusal of the transaction, if that is what `e` is: the
+ * `refusal` of the error `finish-tx` returned. The bytes are bytes; a
+ * member the plugin left out is undefined.
+ */
+export const getPushRefusal = (e: unknown): PushRefusal | undefined => {
+    const said = getRecoverableError(e)?.refusal as any;
+    if (
+        typeof said !== "object" ||
+        said === null ||
+        (said.cause !== "service" && said.cause !== "node") ||
+        typeof said.text !== "string" ||
+        !isBytes(said.bytes) ||
+        !isBytes(said.trxId) ||
+        !optional(said.actionIndex, "number") ||
+        !optional(said.service, "string") ||
+        !optional(said.method, "string")
+    )
+        return undefined;
+    return {
+        cause: said.cause,
+        trxId: said.trxId,
+        actionIndex: said.actionIndex ?? undefined,
+        service: said.service ?? undefined,
+        method: said.method ?? undefined,
+        bytes: said.bytes,
+        text: said.text,
+    };
+};
+
+/**
+ * What a person is shown for a failed call: a refused transaction's words
+ * (the service's own, or the sentence of the node's cause), else the
+ * error's message as it is.
+ */
+export const failureWords = (error: RecoverableErrorPayload): string => {
+    const refusal = getPushRefusal(error);
+    return refusal ? refusalWords(refusal) : error.message;
+};
 
 // A recoverable error should be passed to prior plugins in the callstack, as they
 // may choose to handle the error rather than returning an error back to the UI.

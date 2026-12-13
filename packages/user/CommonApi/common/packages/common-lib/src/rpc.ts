@@ -5,11 +5,18 @@ import {
     publicKeyPairToDER,
     signDigest,
 } from "./key-conversions";
+import { type PushRefusal, readPushRefusal, refusalWords } from "./push-refusal";
 import { fetchHead, hashTapos } from "./tapos";
 import { requireVerifierFor } from "./verifier";
 
 export class RPCError extends Error {
     trace: any;
+    /**
+     * Set when the node refused a pushed transaction (status 500): who
+     * refused, which top-level action, and the bytes (push-refusal.ts). The
+     * message is then what a person is shown.
+     */
+    refusal?: PushRefusal;
 
     constructor(message: any, trace?: any) {
         super(message);
@@ -406,6 +413,24 @@ export async function packSignedTransaction(
 }
 
 /**
+ * The error for a push the node refused: `body` is the answer's JSON
+ * (push-refusal.ts). The message is the service's own words, or the
+ * sentence of the node's cause; `refusal` has the rest. A body that is not
+ * that answer is an error saying so.
+ */
+export function refusedPush(body: string): RPCError {
+    let refusal: PushRefusal;
+    try {
+        refusal = readPushRefusal(body);
+    } catch (e) {
+        return new RPCError(`The node refused the transaction, and its answer could not be read: ${(e as Error).message}`);
+    }
+    const error = new RPCError(refusalWords(refusal));
+    error.refusal = refusal;
+    return error;
+}
+
+/**
  * The node's reply to a push once the transaction is accepted
  * (packages/system/Transact/PUSH-LEVELS.md). `outcome` is "ok" when `level`
  * was reached; otherwise `level` was not reached and `error` says why.
@@ -427,17 +452,27 @@ export type PushReply = {
  * is published (`wait_for=block`), so that a query made next reads it; a
  * transaction whose trial fails is answered at once. Returns the reply:
  * `block.number` is the block to read at or after, `trace` is what block
- * production saw. Throws an RPCError (carrying the reply's trace, and the
- * reply as `reply`) when the transaction is not in a block.
+ * production saw. Throws an RPCError when the transaction is not in a
+ * block: for one the node refused (status 500) it carries the `refusal`
+ * (who refused, which action, the bytes) and its message is what a person
+ * is shown; for one that was accepted and then not applied it carries the
+ * reply's trace, and the reply as `reply`.
  */
 export async function pushPackedSignedTransactionToBlock(
     baseUrl: string,
     packed: any,
 ): Promise<PushReply> {
-    const reply: PushReply = await postArrayBufferGetJson(
-        siblingUrl(baseUrl, "transact", "/push_transaction?wait_for=block"),
-        packed,
+    const url = siblingUrl(baseUrl, "transact", "/push_transaction?wait_for=block");
+    const response = await fetch(
+        url,
+        networkFetchOptions(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: packed,
+        }),
     );
+    if (response.status === 500) throw refusedPush(await response.text());
+    const reply: PushReply = await (await throwIfError(response)).json();
     if (reply.outcome !== "ok") {
         const error = new RPCError(
             reply.error || "The transaction was not applied.",
