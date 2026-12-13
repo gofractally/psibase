@@ -279,9 +279,22 @@ try {
         must((await isPresent(fa, B)).here === true, `while ${A}'s ${APP} page is still told yes: one app's presence says nothing of another's`);
     }
 
-    // ---- An app that is not open. Chat may reach the account while closed BY DEFAULT (every other app: off until
-    // the account says so, and no other app publishes a message schema yet): the dock is present for it, holds
-    // what comes, says so in its bar and loads the page behind. Then the account turns it off in Settings.
+    // ---- An app that is not open. NO APP may reach the account while closed until the account says so (not Chat
+    // either: an app is a name on the chain). The app's page asked to be present, so Settings has a row for it, off;
+    // the account turns it on. Then the dock is present for it, holds what comes, says so in its bar and loads the
+    // page behind. Then the account turns it off again.
+    {
+        must(!(await peerOfDock(b)).reach.includes(APP), `before ${B} said anything, ${APP} may not reach it while closed`);
+        await b.page.click("#me");
+        await b.page.click('#panel-me [data-do="me-settings"]');
+        const row = b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`);
+        await until("the row for the app whose page asked to be present", () => row.isVisible());
+        must((await row.getAttribute("aria-checked")) === "false", `${B}'s Settings list "May reach you when closed": ${APP}, OFF until pressed`);
+        await row.click();
+        must((await b.page.locator(`#panel-me [data-do="reach"][data-app="${APP}"]`).getAttribute("aria-checked")) === "true", "pressed: on");
+        await b.page.keyboard.press("Escape");
+        await sleep(4000);
+    }
     await b.page.goto(`${originOf("home")}/`);
     await until("B's dock at its desktop again", async () => (await b.page.evaluate(() => window.__home?.account ?? null)) === B && (await peerOfDock(b)).reach.includes(APP));
     await sleep(1500);

@@ -298,6 +298,25 @@ test("peer: the ICE servers are the dock's answer, asked each time, each part ta
     await refused(fourth, "signed-out");
 });
 
+test("peer: whether this app is reached while closed is the dock's yes and nothing else", async () => {
+    const { peer, posted, said, settle } = peerPage();
+    const first = peer.reachesClosed();
+    await settle();
+    assert.deepEqual(posted, [{ type: "peer", op: "reach", id: 1 }]);
+    said({ type: "peer-reply", id: 1, ok: true, value: true });
+    assert.equal(await first, true);
+    const second = peer.reachesClosed();
+    await settle();
+    said({ type: "peer-reply", id: 2, ok: true, value: "yes" });
+    assert.equal(await second, false);
+    // A dock that refuses (nobody signed in), or a page that is not in the dock: no.
+    const third = peer.reachesClosed();
+    await settle();
+    said({ type: "peer-reply", id: 3, ok: false, code: "signed-out", message: "nobody is signed in" });
+    assert.equal(await third, false);
+    assert.equal(await peerPage(null).peer.reachesClosed(), false);
+});
+
 // ---------------------------------------------------------------------
 // SHOWN TO THE PERSON OR NOT (`dock.visible`, `dock.onVisibility`, `dock.every`).
 

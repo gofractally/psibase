@@ -537,10 +537,17 @@ const ice = await dock.peer.iceServers();   // { stun, turn[{…, from: "host" |
   on and could read them. A `clear` type is for what must be readable by somebody who has no key yet, and should
   be signed and carry no content.
 - **While your page is closed** the dock takes messages for your app only if the account's Settings say your app
-  may reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns
-  it on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app,
+  may reach it then ("May reach you when closed": OFF FOR EVERY APP until the account turns it on; an app whose
+  page called `present()` has a row there). `await dock.peer.reachesClosed()` tells your page whether YOUR app is;
+  where it is not, say so plainly and offer `dock.settings()` in a press: the dock shows its own Settings over
+  your page (asking changes nothing). With it on, the dock holds them for a minute, says in its own bar who is trying to reach the account in which app,
   and loads your page in the background; they are handed to your page when it calls `present()`. So: call
   `onMessage` and then `present()` as your page starts, on every page of yours that should take them.
+- **The camera and microphone** are the same: no app's frame may ask for them until the account turns the app on
+  under "May use the camera and microphone" in the dock's Settings, and the grant holds from the next time the
+  app's frame is made. Before that `getUserMedia` is refused by the frame's policy
+  (`document.featurePolicy.allowsFeature("microphone") === false` where the browser tells): say what to turn on,
+  that the page must be loaded again, and offer `dock.settings()`. Never fail silently.
 
 ## 13. Shown or not: no periodic work in the back — there
 

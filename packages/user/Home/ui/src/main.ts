@@ -45,7 +45,7 @@
 // list says of it. And THE WELCOME of a new account ("the welcome", below)
 // is an itinerary of the dock's: three apps' own welcome pages, one after
 // the other, and then that landing page.
-import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
+import { type Appearance, type Settings, DOCK_APP, DOCK_SETTINGS_PATH, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -1794,6 +1794,9 @@ window.addEventListener("message", (event: MessageEvent) => {
             // account's own site, an app the dock does not list) has a tab of its own.
             if (app !== active || !isApp(m.app)) return;
             // THE DOCK ITSELF: Home. (For the app a welcome stands at: that step is done. "The welcome", above.)
+            // ITS SETTINGS, where the app in front asked for them (`dock.settings()`: it told the person what to
+            // allow there): the dock's own panel over that app. Nothing is changed by the asking.
+            if (m.app === DOCK_APP && m.path === DOCK_SETTINGS_PATH) return openPanel("me", "settings");
             if (m.app === DOCK_APP) return homeAsked(app);
             return openFor(app, m.app, isRoute(m.path) ? m.path : undefined);
         case "leave":

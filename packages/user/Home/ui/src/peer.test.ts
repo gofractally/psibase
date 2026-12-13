@@ -278,6 +278,25 @@ describe("who may reach the account", () => {
         expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: false, code: "signed-out" });
     });
 
+    it("an app's page is told whether the account lets IT be reached while closed, and nothing of another app", async () => {
+        const { alice } = pair();
+        alice.say(1, "chat", { op: "reach", id: 1 });
+        expect(alice.replies(1).at(-1)).toEqual({ dock: 1, type: "peer-reply", id: 1, ok: true, value: false });
+        // The person turned another app on: Chat's answer is still no.
+        alice.state.reach = ["mailapp"];
+        alice.say(1, "chat", { op: "reach", id: 2 });
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 2, ok: true, value: false });
+        alice.state.reach = ["mailapp", "chat"];
+        alice.say(1, "chat", { op: "reach", id: 3 });
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 3, ok: true, value: true });
+        // An app the dock does not serve is told nothing; nobody signed in: no answer of the kind.
+        alice.say(2, "strangerapp", { op: "reach", id: 1 });
+        expect(alice.replies(2)).toHaveLength(0);
+        alice.state.who = null;
+        alice.say(1, "chat", { op: "reach", id: 4 });
+        expect(alice.replies(1).at(-1)).toMatchObject({ id: 4, ok: false, code: "signed-out" });
+    });
+
     it("a yes that was not asked for, or that carries another question's number, is nobody's answer", async () => {
         const { net, time, alice, bob } = pair();
         alice.say(1, "chat", { op: "present", id: 1 });

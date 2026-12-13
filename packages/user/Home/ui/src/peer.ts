@@ -20,8 +20,8 @@
 //   - A blob from anybody else is a REQUEST: `REQUESTS_PER_SENDER` are let through an hour for each sender (and
 //     `REQUESTS_ALL` an hour in all), the rest dropped. The sender is told nothing either way.
 //
-// AN APP THAT IS NOT OPEN. With the account's setting "may reach me when closed" for the app (main.ts: on for
-// `chat`, off for the rest until the account says otherwise) the dock is present for the app without its page:
+// AN APP THAT IS NOT OPEN. With the account's setting "may reach me when closed" for the app (off for every
+// app until the account says otherwise: desk.ts `REACH_DEFAULT`) the dock is present for the app without its page:
 // a blob for it is HELD here, briefly (`HOLD_MS`, `HOLD_MAX` an app), the dock says so in its own bar (who, and
 // which app: nothing of the blob) and loads the app's page in the background; the page gets what was held when
 // it says `present`. Without the setting a blob for an app with no page is dropped.
@@ -340,6 +340,12 @@ export const peerRouter = (deps: {
                     }
                     deps.changed();
                 }
+                return true;
+            }
+            if (m.op === "reach") {
+                // WHETHER THE ACCOUNT LETS THIS APP BE REACHED WHILE CLOSED: said to the app's own page (it then
+                // tells the person plainly, and where to allow it). Nothing of any other app.
+                reply({ ok: true, value: deps.reachClosed().includes(app) });
                 return true;
             }
             if (m.op === "ice") {

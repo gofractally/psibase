@@ -52,6 +52,8 @@ export const DOCK_APP = "home";
 
 /** What goes between an app's page and the dock: every message is `{ dock: 1, type, ... }`. */
 export const DOCK_PROTOCOL = 1;
+/** The path an app names with the dock's own account to have the dock's Settings shown (`dock.settings()`). */
+export const DOCK_SETTINGS_PATH = "/settings";
 
 /** What the dock said when the page said hello. */
 export interface DockHello {
@@ -760,6 +762,12 @@ export interface Peer {
     onMessage(handler: (message: PeerMessage) => void): () => void;
     /** The STUN and TURN servers a direct connection may try (`IceServers`): the dock's answer, asked each time. Empty until the person adds servers or their host offers some. */
     iceServers(): Promise<IceServers>;
+    /**
+     * Whether the account lets THIS app be reached while its page is closed (the dock's Settings, "May reach you
+     * when closed"; no app is until the person says so). `false` also where the dock gives no answer. A page that
+     * finds `false` says so plainly and offers `dock.settings()`.
+     */
+    reachesClosed(): Promise<boolean>;
 }
 
 type PeerWaits = { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout>; onReply?(reply: PeerMessage): void };
@@ -919,6 +927,9 @@ export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message:
         async iceServers() {
             return iceSaid(await ask<unknown>("ice"));
         },
+        async reachesClosed() {
+            return (await ask<unknown>("reach").catch(() => false)) === true;
+        },
     };
     return peer;
 };
@@ -990,6 +1001,14 @@ export const dock = {
     /** Asks the dock to open another app. */
     open(app: string, path = "/") {
         post({ type: "open-app", app, path });
+    },
+    /**
+     * Asks the dock to show ITS OWN SETTINGS (where the person lets an app use the camera and microphone, or be
+     * reached while closed). CALL IT INSIDE THE PERSON'S PRESS, beside words that say what to turn on: the dock
+     * opens its panel over the app in front and changes nothing by itself.
+     */
+    settings() {
+        post({ type: "open-app", app: DOCK_APP, path: DOCK_SETTINGS_PATH });
     },
     /**
      * A WINDOW OF ANOTHER NETWORK, to exchange messages with (see `DockWindow`). `href`: an `https` address that
