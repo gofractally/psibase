@@ -122,15 +122,21 @@ claim an update was taken that was not. This pair is the hook for receipts
 
 The node's administrator, as the node's other admin doors decide it
 (`x-admin`'s `checkAuth`): **by the socket the request arrives on, not by the
-name it asks for**. A request over the node's own local socket or from
-loopback (or an address in `PSIBASE_ADMIN_IP`) with no `Forwarded` /
-`X-Forwarded-For` naming another address is the administrator; so is an
-account in the node's admin list with a sign-in, or its admin passkey.
-Accepted for v1 and to be known: **any program on the host's machine that can
-reach the node's port over loopback can say which account the node is.** It
-cannot read the node's key (no door returns the secret), and naming another
-account gains nothing without that account's `setKey` on chain; it can stop
-the host from being verified.
+name it asks for**.
+
+- A node administered by passkey (one started with an enrol password, or
+  with a passkey enrolled: every node that listens on TCP as the scripts here
+  start them): the node's own UNIX socket, or the admin sign-in. Loopback TCP
+  is **not** the administrator. Seen on the scratch node: `GET /config` over
+  TCP from the same machine answers 401, over the socket 200.
+- A node with neither: loopback TCP and the addresses of `PSIBASE_ADMIN_IP`
+  too, when no `Forwarded` / `X-Forwarded-For` names another address. There,
+  **any program on the machine that reaches the node's port can say which
+  account the node is.** Accepted for v1 and to be known.
+
+Whoever configures it cannot read the node's key (no door returns the
+secret), and naming another account gains nothing without that account's
+`setKey` on chain; it can stop the host from being verified.
 
 ### The node's owner
 
