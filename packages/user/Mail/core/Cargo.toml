@@ -1,0 +1,28 @@
+[package]
+name = "mail-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "ChainMail's formats (pssz), sealing over the keys traits, threads, marks, rules, search and attachment blocks, with no host, chain, clock or randomness of its own"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# THE DOUBLE of the keys traits: the same shapes made by hashing an account's
+# name, with no secrecy. For tests, and for a build made before key roots
+# are in the tree. Never in a build that is to keep a secret.
+double = []
+
+[dependencies]
+psio.workspace = true
+# The app's message schema: the declaration macro, the envelope, the published document.
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+# Unchanged from Chat: the last-writer-wins map, reconciliation, parts, row sealing and their wire types.
+chat-core = { path = "../../Chat/core", version = "0.29.0" }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+mail-core = { path = ".", features = ["double"] }

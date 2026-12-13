@@ -49,6 +49,7 @@ members = [
     "Chat/client-plugin",
     "Chat/client-plugin/api",
     "Chat/cli-view",
+    "Mail/core",
     "Profiles",
     "Profiles/service",
     "Profiles/plugin",
