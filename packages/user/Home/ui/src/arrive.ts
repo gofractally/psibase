@@ -64,6 +64,16 @@ export const mayPutOnTop = (
     now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean },
 ): boolean => !now.asking && asked.askerApp === now.active && now.loaded(asked.askerApp) && now.mayShow(asked.app);
 
+/**
+ * WHY NO APPROVAL PAGE WAS PUT UP, where the person should be told: the app in front asked, nothing else was in the
+ * way, and the one reason is that the app whose answer is needed is NOT INSTALLED. (A second request while one is up,
+ * or one from an app that is not in front, is refused silently as before: nothing the person did is left hanging.)
+ */
+export const refusedForNotInstalled = (
+    asked: { app: string; askerApp: string },
+    now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean },
+): boolean => !now.mayShow(asked.app) && mayPutOnTop(asked, { ...now, mayShow: () => true });
+
 /** Where the person was going when the dock took them to the store instead: the dock's own record, never anything a page said. */
 export type Carried = {
     /** The app that is not installed. */
@@ -238,3 +248,36 @@ export const askedOnce = <W>() => {
         clear: (): void => waiting.clear(),
     };
 };
+
+/**
+ * THE DOCK'S NOTE WHEN AN APPROVAL WAS REFUSED because the app whose answer is needed is not installed (main.ts
+ * `ask`, `refused`). Without it the asking app's call just failed and the person was told nothing. The dock's own
+ * words, accounts first; the names are the listings' (`namedApp`), and nothing either app said is in it.
+ */
+export const refusedWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { said: string; then: string; store: string; ok: string } => ({
+    said: `${namedApp(at.asker.app, at.asker.name)} asked ${namedApp(at.app, at.name)} for something that needs your answer.`,
+    then: `@${at.app} is not one of your apps, so it was not asked and nothing was done.`,
+    store: "See it in the App Store",
+    ok: "OK",
+});
+
+/**
+ * THE DOCK'S WORDS OVER AN APPROVAL PAGE (main.ts "asking"): whose page it is and who asked, ACCOUNTS FIRST like
+ * every other sentence of the dock's about an app (`namedApp`). The page under them is the owning app's own; a
+ * listing's name alone ("Wallet") over it let any listed app that names itself so pass for the wallet.
+ */
+export const askingWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { app: string; why: string; title: string; noPage: string; undecided: string; back: string } => ({
+    app: namedApp(at.app, at.name),
+    why: `${namedApp(at.asker.app, at.asker.name)} asked for this. @${at.app} needs your answer.`,
+    title: `${namedApp(at.app, at.name)}: your answer`,
+    noPage: `@${at.app} could not show its question here.`,
+    undecided: `Nothing was decided. @${at.asker.app} goes on without it; you can answer in @${at.app} itself.`,
+    back: `Back to @${at.asker.app}`,
+});
+
+/** The dock's bar when an app asks for a window of another network, and its header while that window is open: the app by its account first. */
+export const outsideWords = (at: { app: string; name: string; host: string }): { who: string; opens: string; openFor: string } => ({
+    who: namedApp(at.app, at.name),
+    opens: " wants to open ",
+    openFor: `${at.host} is open in another window, for ${namedApp(at.app, at.name)}`,
+});
