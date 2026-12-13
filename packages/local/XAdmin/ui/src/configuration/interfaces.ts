@@ -28,16 +28,6 @@ export type PsinodeConfigUI = {
     loggers: { [index: string]: LogConfig };
 };
 
-export type KeyDevice = {
-    id: string;
-    name: string;
-    unlocked: boolean;
-};
-
-export type ServerKey = {
-    rawData: string;
-    service: string;
-};
 
 const port = z.coerce.number();
 

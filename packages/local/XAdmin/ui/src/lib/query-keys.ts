@@ -16,9 +16,6 @@ export const queryKeys = {
     adminAccounts: ["adminAccounts"] as const,
     setAdminAccount: ["setAdminAccount"] as const,
 
-    // security devices
+    // the node's keys
     addServerKey: ["addServerKey"] as const,
-    keyDevices: ["keyDevices"] as const,
-    unlockKeyDevice: ["unlockKeyDevice"] as const,
-    serverKeys: ["serverKeys"] as const,
 };

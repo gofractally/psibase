@@ -2,7 +2,6 @@ import {
     Activity,
     FileText,
     HeartPulse,
-    Key,
     LayoutDashboard,
     Network,
     Package,
@@ -19,7 +18,6 @@ import { LogsPage } from "./log/logs-page";
 import { CreatePage } from "./pages/create-page";
 import { DashboardPage } from "./pages/dashboard-page";
 import { JoinPage } from "./pages/join-page";
-import { KeysPage } from "./pages/keys-page";
 import { NodeLocalPage } from "./pages/node-local-page";
 import { SetupPage } from "./pages/setup-page";
 import { UsagePage } from "./pages/usage-page";
@@ -67,13 +65,6 @@ export const routes = [
         icon: Package,
         path: "packages",
         element: <NodeLocalPage />,
-    },
-    {
-        name: "Keys & Devices",
-        icon: Key,
-        path: "keys-and-devices",
-        element: <KeysPage />,
-        secureOnly: true,
     },
 ];
 
