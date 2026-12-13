@@ -44,13 +44,13 @@ fn nonce(index: u32) -> [u8; 12] {
 
 /// A chunk sealed, and its name. (A key is used for one file only, so a
 /// nonce is used once.) `packed`: the slice is compressed first.
-pub fn seal_chunk(key: &[u8; 32], index: u32, plain: &[u8], packed: bool) -> Option<(Cid, Vec<u8>)> {
+pub fn seal_chunk(key: &[u8; 32], index: u32, plain: &[u8], packed: bool, hidden: bool) -> Option<(Cid, Vec<u8>)> {
     if plain.is_empty() || plain.len() > CHUNK_PLAIN {
         return None;
     }
     let squeezed = packed.then(|| crate::pack::squeeze_chunk(plain));
-    // (Padded to a bucket's length whether compressed or not: one form.)
-    let inside = crate::pack::pad(squeezed.as_deref().unwrap_or(plain));
+    // (Framed whether compressed or not: one form. `hidden`: padded to a bucket's length.)
+    let inside = crate::pack::frame(squeezed.as_deref().unwrap_or(plain), hidden);
     if inside.len() > CHUNK_INSIDE {
         return None;
     }
@@ -78,7 +78,7 @@ pub fn open_chunk(key: &[u8; 32], index: u32, named: &Cid, sealed: &[u8], packed
     }
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| ChunkError::Sealed)?;
     let inside = cipher.decrypt(Nonce::from_slice(&nonce(index)), Payload { msg: sealed, aad: AAD }).map_err(|_| ChunkError::Sealed)?;
-    let inside = crate::pack::unpad(&inside).map_err(|_| ChunkError::Length)?;
+    let inside = crate::pack::unframe(&inside).map_err(|_| ChunkError::Length)?;
     let plain = if packed { crate::pack::unsqueeze_chunk(inside, length).map_err(|_| ChunkError::Length)? } else { inside.to_vec() };
     if plain.len() != length || length > CHUNK_PLAIN {
         return Err(ChunkError::Length);
@@ -103,24 +103,28 @@ mod tests {
         assert_eq!(chunk_count(CHUNK_PLAIN as u64 + 1), 2);
         assert_eq!(chunk_range(CHUNK_PLAIN as u64 + 5, 1), Some((CHUNK_PLAIN as u64, 5)));
         assert_eq!(chunk_range(10, 1), None);
-        let (_, sealed) = seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN], false).unwrap();
+        let (_, sealed) = seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN], false, true).unwrap();
         assert_eq!(sealed.len(), CHUNK_INSIDE + 16, "a full chunk is the largest bucket and the seal");
         assert!(CHUNK_INSIDE + 16 <= CHUNK_SEALED && crate::pack::bucket(CHUNK_INSIDE) == CHUNK_INSIDE);
-        assert!(seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN + 1], false).is_none());
+        assert!(seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN + 1], false, true).is_none());
         // Compressed first: bytes that cannot shrink still fit a file of the folder; bytes that can are small.
         let noise: Vec<u8> = (0..CHUNK_PLAIN as u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 11) as u8 ^ (n >> 3) as u8).collect();
-        let (name, sealed) = seal_chunk(&[7; 32], 0, &noise, true).unwrap();
+        let (name, sealed) = seal_chunk(&[7; 32], 0, &noise, true, true).unwrap();
         assert!(sealed.len() <= CHUNK_INSIDE + 16, "{}", sealed.len());
         assert!(open_chunk(&[7; 32], 0, &name, &sealed, true, noise.len()).unwrap() == noise);
-        let (_, small) = seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN], true).unwrap();
+        let (_, small) = seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN], true, true).unwrap();
         assert!(small.len() < 1024);
+        // The length shown: exactly the count, the bytes and the seal; and it opens the same.
+        let (name, shown) = seal_chunk(&[7; 32], 0, b"the minutes", false, false).unwrap();
+        assert_eq!(shown.len(), 4 + 11 + 16);
+        assert_eq!(open_chunk(&[7; 32], 0, &name, &shown, false, 11).unwrap(), b"the minutes");
     }
 
     #[test]
     fn a_chunk_opens_only_as_named_with_its_key_at_its_place() {
         let key = [7; 32];
         for packed in [false, true] {
-            let (name, sealed) = seal_chunk(&key, 3, b"the minutes", packed).unwrap();
+            let (name, sealed) = seal_chunk(&key, 3, b"the minutes", packed, true).unwrap();
             assert_eq!(open_chunk(&key, 3, &name, &sealed, packed, 11).unwrap(), b"the minutes");
             assert_eq!(open_chunk(&key, 4, &name, &sealed, packed, 11), Err(ChunkError::Sealed), "moved to another place in the file");
             assert_eq!(open_chunk(&[8; 32], 3, &name, &sealed, packed, 11), Err(ChunkError::Sealed));
@@ -132,7 +136,7 @@ mod tests {
             assert_eq!(chunk_path(&name).len(), 2 + 64);
         }
         // A chunk made to blow up: a mebibyte of zeros named as an 11-byte slice is refused at 12 bytes.
-        let (name, sealed) = seal_chunk(&key, 0, &vec![0u8; CHUNK_PLAIN], true).unwrap();
+        let (name, sealed) = seal_chunk(&key, 0, &vec![0u8; CHUNK_PLAIN], true, true).unwrap();
         assert_eq!(open_chunk(&key, 0, &name, &sealed, true, 11), Err(ChunkError::Length));
     }
 }

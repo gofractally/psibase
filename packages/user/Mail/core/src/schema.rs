@@ -25,7 +25,7 @@ pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of ChainMail's, as any carrier has it.
-    pub enum MailWire: app = "mail", version = 3 {
+    pub enum MailWire: app = "mail", version = 4 {
         sealed Mail("mail") => SealedMail, max = MAX_SEALED;
         sealed Intro("intro") => SealedMail, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 256;

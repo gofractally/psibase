@@ -3,7 +3,7 @@
 
 mod common;
 use common::*;
-use mail_client_plugin::api::{folder, keys, mark, person, state, RuleView, Space};
+use mail_client_plugin::api::{folder, keys, mark, person, state, RuleView, Settings, Space};
 
 fn has(haystack: &[u8], needle: &str) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle.as_bytes())
@@ -455,4 +455,88 @@ fn a_grant_too_small_is_said_before_anything_is_written_and_more_room_lets_the_s
     let mut message = mail(&["bob"], "Pictures", "One picture.");
     message.attachments = vec![attached];
     assert!(send(&alice, message).refused.is_empty());
+}
+
+/// The sealed text of what the chain keeps for `to`.
+fn kept_text(chain: &Shared, to: &str) -> Vec<usize> {
+    let chain = chain.lock().unwrap();
+    chain
+        .mails
+        .values()
+        .filter(|kept| kept.to.iter().any(|name| name == to))
+        .map(|kept| sealed_text(&kept.body))
+        .collect()
+}
+
+#[test]
+fn what_the_chain_keeps_is_padded_or_exactly_what_was_compressed_as_the_sender_set() {
+    let chain = chain(&["alice", "bob"], &[]);
+    let (alice, bob) = (Peer::start(&chain, "alice"), Peer::start(&chain, "bob"));
+    open(&alice);
+    open(&bob);
+    let words = "The same words, sent twice: once hidden in a crowd of lengths, once exactly as long as they are. ".repeat(9);
+    // As it comes: the length is hidden. The sealed text is one of the ladder's lengths and the seal's 16.
+    assert!(alice.call::<_, Settings>("settings", ()).unwrap().hide_length);
+    send(&alice, mail(&["bob"], "Hidden", &words));
+    let hidden = kept_text(&chain, "bob")[0];
+    assert_eq!(mail_core::pack::bucket(hidden - 16), hidden - 16);
+    // Off: the count, the compressed bytes, the seal's 16, and not a byte more.
+    let mut settings: Settings = alice.call("settings", ()).unwrap();
+    settings.hide_length = false;
+    alice.call::<_, ()>("set_settings", (settings,)).unwrap();
+    send(&alice, mail(&["bob"], "Shown!", &words));
+    let shown = kept_text(&chain, "bob")[1];
+    assert!(shown < hidden, "{shown} < {hidden}");
+    assert_ne!(mail_core::pack::bucket(shown - 16), shown - 16, "a length of its own");
+    assert!(hidden - shown < 256 && mail_core::pack::bucket(shown - 16) == hidden - 16, "the same words, the next step of the ladder up: {shown} {hidden}");
+    // He reads both, whatever he set himself.
+    assert_eq!(sync(&bob), 2);
+    for subject in ["Hidden", "Shown!"] {
+        let line = threads(&bob, folder::INBOX, subject).remove(0);
+        assert_eq!(thread(&bob, &line.thread).messages[0].body, words);
+    }
+}
+
+#[test]
+fn the_settings_are_one_sealed_file_in_the_accounts_files_and_its_other_devices_have_them() {
+    let chain = chain(&["alice"], &[]);
+    let phone = Peer::start(&chain, "alice");
+    open(&phone);
+    let mut settings: Settings = phone.call("settings", ()).unwrap();
+    settings.signature = "Alice, from the hills".to_string();
+    settings.hide_length = false;
+    // No room in Files yet: nobody is asked anything, the settings hold on this device, and why is said.
+    phone.call::<_, ()>("set_settings", (settings.clone(),)).unwrap();
+    let note: String = phone.call("settings_note", ()).unwrap();
+    assert!(note.starts_with("These settings are kept on this device only for now.") && note.contains("no room in your Files"), "{note}");
+    assert!(chain.lock().unwrap().asked.is_empty() && chain.lock().unwrap().files.is_empty());
+    assert_eq!(phone.call::<_, Settings>("settings", ()).unwrap(), settings);
+    // With room: one file, one write, nothing of it in the clear.
+    chain.lock().unwrap().quotas.insert("alice".into(), 1 << 20);
+    phone.call::<_, ()>("set_settings", (settings.clone(),)).unwrap();
+    assert_eq!(phone.call::<_, String>("settings_note", ()).unwrap(), "");
+    {
+        let chain = chain.lock().unwrap();
+        let file = &chain.files[&("alice".to_string(), "settings".to_string())];
+        assert!(chain.files.len() == 1 && chain.writes == 1 && !has(file, "hills") && !has(file, "Alice"));
+    }
+    // Her laptop (the same passkey, nothing kept) has them when it opens.
+    let laptop = Peer::start(&chain, "alice");
+    open(&laptop);
+    assert_eq!(laptop.call::<_, Settings>("settings", ()).unwrap(), settings);
+    // What is set later on the laptop is what the phone has when it is next opened; the newer holds.
+    laptop.on(|host| host.wait(60_000));
+    settings.signature = "Alice".to_string();
+    settings.hide_length = true;
+    laptop.call::<_, ()>("set_settings", (settings.clone(),)).unwrap();
+    let store = phone.stop();
+    let phone = Peer::start_with(&chain, "alice", store, 0);
+    open(&phone);
+    assert_eq!(phone.call::<_, Settings>("settings", ()).unwrap(), settings);
+    // A file somebody changed is not believed: the device keeps what it had.
+    chain.lock().unwrap().files.get_mut(&("alice".to_string(), "settings".to_string())).unwrap()[40] ^= 1;
+    let store = phone.stop();
+    let phone = Peer::start_with(&chain, "alice", store, 0);
+    assert!(open(&phone).open);
+    assert_eq!(phone.call::<_, Settings>("settings", ()).unwrap(), settings);
 }

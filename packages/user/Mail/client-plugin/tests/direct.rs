@@ -216,6 +216,39 @@ fn a_message_nobody_acknowledges_goes_by_the_mailbox_once() {
 }
 
 #[test]
+fn what_falls_back_to_the_mailbox_is_sealed_again_without_padding_where_the_sender_set_so() {
+    let chain = chain(&["alice", "bob"], &[]);
+    let (alice, bob) = (Peer::start(&chain, "alice"), Peer::start(&chain, "bob"));
+    let mut net = acquainted(&chain, &alice, &bob);
+    let mut settings: mail_client_plugin::api::Settings = alice.call("settings", ()).unwrap();
+    settings.hide_length = false;
+    alice.call::<_, ()>("set_settings", (settings,)).unwrap();
+    expect(&alice, &["bob"]);
+    net.pump();
+    assert!(channels(&alice)[0].verified);
+    let before = transactions(&chain);
+    net.mute = Some(1);
+    let sent = send(&alice, mail(&["bob"], "Lost ack", "Did you get this? It went over the channel padded, as everything there does."));
+    net.pump();
+    assert_eq!(transactions(&chain), before);
+    wait(&[&alice], 11_000);
+    sync(&alice);
+    assert_eq!(transactions(&chain), before + 1);
+    // What the chain keeps is NOT what went over the channel: exactly the count, the compressed bytes and the seal.
+    let text = {
+        let chain = chain.lock().unwrap();
+        let kept = chain.mails.values().last().unwrap(); // (the first is how they met)
+        sealed_text(&kept.body)
+    };
+    assert_ne!(mail_core::pack::bucket(text - 16), text - 16, "{text}: no padding");
+    assert_eq!(thread(&alice, &sent.thread).messages[0].state, state::SENT);
+    // He had it from the channel: the mailbox's (another envelope of the same mail) is the same message, kept once.
+    sync(&bob);
+    assert_eq!(threads(&bob, folder::INBOX, "Lost").len(), 1);
+    assert_eq!(thread(&bob, &threads(&bob, folder::INBOX, "Lost")[0].thread).messages.len(), 1);
+}
+
+#[test]
 fn somebody_in_the_middle_is_never_verified_and_a_stranger_is_not_answered() {
     let chain = chain(&["alice", "bob", "mallory"], &[]);
     let (alice, bob, mallory) = (Peer::start(&chain, "alice"), Peer::start(&chain, "bob"), Peer::start(&chain, "mallory"));

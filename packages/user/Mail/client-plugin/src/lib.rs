@@ -813,11 +813,29 @@ impl ApiHandler for MailApp {
             return Err(Error::new("These are not settings of ChainMail."));
         }
         let key = with(|core| if core.open { Ok(core.key) } else { Err(Error::new("ChainMail is not open on this device yet")) })?;
-        store::put::<store::Meta>(&key, engine::META_SETTINGS, &engine::pack(&settings)).await?;
-        with(|core| core.settings = settings);
+        // On this device at once; then the one sealed file in the account's Files, for its other devices. Where
+        // Files does not take it (it asks first, there is no room, no fuel) the settings hold here all the same
+        // and why is kept for the page to say (`settings_note`).
+        let file = engine::SettingsFile { at_ms: pcp::now_ms(), settings: settings.clone() };
+        store::put::<store::Meta>(&key, engine::META_SETTINGS, &engine::pack(&file)).await?;
+        with(|core| (core.settings, core.settings_at) = (settings, file.at_ms));
+        let note = match engine::settings_to_files(&key, &file).await {
+            Ok(()) => String::new(),
+            Err(error) => {
+                let said = error.to_string();
+                let said = api::failure::ALL.iter().find_map(|kind| said.strip_prefix(&format!("{kind}: "))).unwrap_or(&said).to_string();
+                format!("These settings are kept on this device only for now. {said}")
+            }
+        };
+        with(|core| core.settings_note = note);
         engine::expire().await?;
         changed("");
         Ok(())
+    }
+
+    async fn settings_note(&self) -> Result<String> {
+        me()?;
+        Ok(with(|core| core.settings_note.clone()))
     }
 
     async fn attach(&self, name: String, mime: String, bytes: Vec<u8>) -> Result<api::Attached> {
@@ -843,11 +861,13 @@ impl ApiHandler for MailApp {
         // chunks really take is then known, and the room is looked at before the first is written.
         let mime = clip(mime.trim(), 127);
         let packed = !mail_core::pack::already_compressed(&mime, &name);
+        // (The pieces are kept on chain: padded or not as the person set.)
+        let hide = with(|core| core.settings.hide_length);
         let key = crate::rand::bytes::<32>()?;
         let mut sealed_chunks = Vec::new();
         for index in 0..blocks::chunk_count(bytes.len() as u64) {
             let (offset, length) = blocks::chunk_range(bytes.len() as u64, index).ok_or_else(|| Error::new("the file could not be cut"))?;
-            sealed_chunks.push(blocks::seal_chunk(&key, index as u32, &bytes[offset as usize..offset as usize + length], packed).ok_or_else(|| Error::new("the file could not be sealed"))?);
+            sealed_chunks.push(blocks::seal_chunk(&key, index as u32, &bytes[offset as usize..offset as usize + length], packed, hide).ok_or_else(|| Error::new("the file could not be sealed"))?);
         }
         let need: u64 = sealed_chunks.iter().map(|(_, sealed)| sealed.len() as u64).sum();
         let room = files::make_room(need, &what).await?;

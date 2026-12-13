@@ -2,8 +2,8 @@
 //! sealed (headers and body: the whole packed [`crate::wire::Mail`]), and
 //! an attachment's chunks are too unless the file's type is one that is
 //! compressed already ([`already_compressed`]). There is ONE format and
-//! no flag for a message: the schema's version says it (3: compressed, then
-//! padded to a bucket's length, below).
+//! no flag for a message: the schema's version says it (4: compressed, then
+//! framed, with or without padding to a bucket's length, below).
 //!
 //! Brotli (the tree's compressor: the `brotli` crate, as Files uses it),
 //! which runs in the client plugin's wasm and natively. Its built-in
@@ -100,22 +100,31 @@ pub fn unsqueeze_chunk(packed: &[u8], max: usize) -> Result<Vec<u8>, PackError> 
     Ok(out)
 }
 
-// ---------------------------------------------------------------- padding
+// ---------------------------------------------------------------- the frame, and padding
 //
-// WHAT IS SEALED HAS ONE OF A FEW LENGTHS. Compression makes the length of
-// what is sealed depend on what is written, and the length of sealed bytes
-// is public (on chain, in Files). So the compressed bytes are padded INSIDE
-// the seal, always, messages and the chunks of files alike:
+// WHAT IS SEALED IS ALWAYS THIS FRAME:
 //
 //     inside = u32 LE (length of the compressed bytes) | compressed bytes | zeros
 //
-// up to the next bucket: a multiple of 256 bytes up to 4 KiB, and above
-// that a multiple of 1/16 of the power of two at or below the length
-// (4 KiB..8 KiB: 256; 8..16 KiB: 512; ...; 512 KiB..1 MiB: 32 KiB). At most
-// 255 bytes more for a short message and at most 1/16 (6.25%) more for a
-// long one. Who sees the sealed bytes learns the bucket and nothing finer.
-// A reader refuses anything that is not exactly this: another length than
-// a bucket's, or padding that is not zeros.
+// THE ZEROS ARE THE SENDER'S CHOICE (the owner's ruling: storage on chain
+// costs, so hiding the length is a setting of the sender's, on by default).
+// Compression makes the length of what is sealed depend on what is written,
+// and the length of sealed bytes is public (on chain, in Files).
+//
+//   - HIDDEN (`frame(.., true)`): zeros up to the next bucket: a multiple
+//     of 256 bytes up to 4 KiB, and above that a multiple of 1/16 of the
+//     power of two at or below the length (4..8 KiB: 256; 8..16 KiB: 512;
+//     ...; 512 KiB..1 MiB: 32 KiB). At most 255 bytes more for a short
+//     message and at most 1/16 (6.25%) more for a long one. Who sees the
+//     sealed bytes learns the bucket and nothing finer.
+//   - SHOWN (`frame(.., false)`): no zeros. The compressed length is seen
+//     by whoever reads the chain; never the content.
+//
+// ONE FORMAT: a reader takes both and nothing else. The frame is exactly
+// the count and the bytes, or exactly that padded with zeros to ITS bucket;
+// another length, or padding that is not zeros, is refused (a sender cannot
+// signal in the padding). What goes device to device costs nothing to pad
+// and is always hidden.
 
 /// Up to this many bytes a bucket is a multiple of [`PAD_STEP`].
 pub const PAD_FINE: usize = 4096;
@@ -129,21 +138,23 @@ pub fn bucket(n: usize) -> usize {
     n.max(1).div_ceil(step) * step
 }
 
-/// The compressed bytes as they are sealed: counted, and padded to their bucket.
-pub fn pad(packed: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bucket(4 + packed.len()));
+/// The compressed bytes as they are sealed: counted, and with `hidden`
+/// padded to their bucket.
+pub fn frame(packed: &[u8], hidden: bool) -> Vec<u8> {
+    let whole = if hidden { bucket(4 + packed.len()) } else { 4 + packed.len() };
+    let mut out = Vec::with_capacity(whole);
     out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
     out.extend_from_slice(packed);
-    out.resize(bucket(4 + packed.len()), 0);
+    out.resize(whole, 0);
     out
 }
 
-/// The compressed bytes of what [`pad`] made, and of nothing else.
-pub fn unpad(inside: &[u8]) -> Result<&[u8], PackError> {
+/// The compressed bytes of what [`frame`] made, either way, and of nothing else.
+pub fn unframe(inside: &[u8]) -> Result<&[u8], PackError> {
     let count = inside.get(..4).ok_or(PackError::Malformed)?;
     let length = u32::from_le_bytes(count.try_into().expect("four bytes")) as usize;
     let end = length.checked_add(4).filter(|end| *end <= inside.len()).ok_or(PackError::Malformed)?;
-    if inside.len() != bucket(end) || inside[end..].iter().any(|byte| *byte != 0) {
+    if inside.len() != end && (inside.len() != bucket(end) || inside[end..].iter().any(|byte| *byte != 0)) {
         return Err(PackError::Malformed);
     }
     Ok(&inside[4..end])
@@ -273,24 +284,35 @@ mod tests {
         // Every length in a bucket comes out as the same length, and comes back.
         for n in [0usize, 1, 100, 251, 252, 253, 4000, 5000, 70_000] {
             let bytes: Vec<u8> = (0..n).map(|i| (i * 7 + 1) as u8).collect();
-            let padded = pad(&bytes);
+            let padded = frame(&bytes, true);
             assert_eq!(padded.len(), bucket(n + 4));
-            assert_eq!(unpad(&padded).unwrap(), &bytes[..]);
+            assert_eq!(unframe(&padded).unwrap(), &bytes[..]);
+            // SHOWN: exactly the count and the bytes, and it comes back too.
+            let shown = frame(&bytes, false);
+            assert_eq!(shown.len(), n + 4);
+            assert_eq!(&shown[4..], &bytes[..]);
+            assert_eq!(unframe(&shown).unwrap(), &bytes[..]);
         }
-        assert_eq!(pad(&[1; 1]).len(), pad(&[2; 252]).len());
-        assert_ne!(pad(&[2; 252]).len(), pad(&[2; 253]).len());
-        // Not exactly what `pad` makes: refused.
-        let good = pad(&[9; 100]);
+        assert_eq!(frame(&[1; 1], true).len(), frame(&[2; 252], true).len());
+        assert_ne!(frame(&[2; 252], true).len(), frame(&[2; 253], true).len());
+        // Neither exactly the bytes nor exactly their bucket: refused.
+        let good = frame(&[9; 100], true);
         let mut dirty = good.clone();
         *dirty.last_mut().unwrap() = 1;
-        assert_eq!(unpad(&dirty), Err(PackError::Malformed), "padding that is not zeros");
-        assert_eq!(unpad(&good[..good.len() - 1]), Err(PackError::Malformed), "not a bucket's length");
+        assert_eq!(unframe(&dirty), Err(PackError::Malformed), "padding that is not zeros");
+        assert_eq!(unframe(&good[..good.len() - 1]), Err(PackError::Malformed), "neither the bytes nor a bucket");
         let mut longer = good.clone();
         longer.resize(512, 0);
-        assert_eq!(unpad(&longer), Err(PackError::Malformed), "a larger bucket than the bytes need");
+        assert_eq!(unframe(&longer), Err(PackError::Malformed), "a larger bucket than the bytes need");
+        let mut one_more = frame(&[9; 100], false);
+        one_more.push(0);
+        assert_eq!(unframe(&one_more), Err(PackError::Malformed), "one zero after the bytes is no padding");
         let mut lying = good.clone();
         lying[..4].copy_from_slice(&1000u32.to_le_bytes());
-        assert_eq!(unpad(&lying), Err(PackError::Malformed), "a count beyond the bytes");
-        assert_eq!(unpad(&[1, 0]), Err(PackError::Malformed));
+        assert_eq!(unframe(&lying), Err(PackError::Malformed), "a count beyond the bytes");
+        let mut short = frame(&[9; 100], false);
+        short[..4].copy_from_slice(&50u32.to_le_bytes());
+        assert_eq!(unframe(&short), Err(PackError::Malformed), "a count short of the bytes, with what follows not zeros");
+        assert_eq!(unframe(&[1, 0]), Err(PackError::Malformed));
     }
 }

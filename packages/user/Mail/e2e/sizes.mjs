@@ -67,6 +67,16 @@ try {
         await fa.locator('.compose .tools button[aria-label^="Discard"]').click();
         return ok || undefined;
     }, 120000, 1500);
+    // HIDE=off: she turns "Hide message length" off first (Settings), so what the chain keeps is not padded.
+    if (process.env.HIDE === "off") {
+        await fa.locator(".side button", { hasText: "Settings" }).click();
+        const tick = fa.locator('.settings input[aria-label="Hide message length"]');
+        await tick.waitFor();
+        await tick.uncheck();
+        await until("saved", async () => /Saved/.test(await fa.locator(".toast").innerText().catch(() => "")) || undefined, 30000);
+        console.log(`SETTING hide message length: off; note: ${(await fa.locator("[data-settings-note]").innerText().catch(() => "(none: in Files)")).trim()}`);
+        await fa.locator('.settings [aria-label="Back to the mail"]').click();
+    }
     for (const [name, bytes] of [["a first one (not counted: the first send of a new page)", 100], ["4 kB", 4000], ["60 kB", 60000], ["short (21 bytes)", 21]]) {
         try {
             await fa.locator(".side .write").click();

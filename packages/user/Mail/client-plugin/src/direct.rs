@@ -266,7 +266,7 @@ async fn send_intro(account: &str, instance: &str, to_device: Option<Id>, conn: 
     let intro = Intro { from_device: device, to_device, cid: conn, kind, sdp, at_ms: pcp::now_ms() };
     let plain = wire::pack(&intro, wire::MAX_MAIL).map_err(|_| Error::new("the introduction is too large"))?;
     let readers: Vec<(&str, &dyn PeerKeys)> = vec![(account, &*reader.keys as &dyn PeerKeys)];
-    let unsigned = seal::seal(CONTEXT_INTRO, &user, mine.keys.version(), &readers, &plain, &random()?).map_err(|_| Error::new("the introduction could not be sealed"))?;
+    let unsigned = seal::seal(CONTEXT_INTRO, &user, mine.keys.version(), &readers, &plain, &random()?, true).map_err(|_| Error::new("the introduction could not be sealed"))?;
     let signature = keys::sign(&mine, vec![(unsigned.digest, CONTEXT_INTRO)]).await?.pop().ok_or_else(|| Error::new("the vault did not sign"))?;
     let bytes = schema::pack(&MailWire::Intro(unsigned.signed(signature))).map_err(|_| Error::new("the introduction is too large"))?;
     if bytes.len() > wire::MAX_PEER {

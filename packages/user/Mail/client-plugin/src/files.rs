@@ -126,6 +126,11 @@ pub async fn make_room(need: u64, what: &str) -> Result<Usage> {
     }
 }
 
+/// A file of ChainMail's folder in the account's own Files. None: it is not there. Asks nobody.
+pub async fn read(path: &str) -> Result<Option<Vec<u8>>> {
+    proxy().app_read(path.to_string()).await
+}
+
 /// One file of ChainMail's folder: one transaction. A refusal is in ChainMail's words.
 pub async fn write(path: String, bytes: Vec<u8>, usage: &Usage, need: u64, what: &str) -> Result<()> {
     proxy().app_write(path, bytes).await.map_err(|error| plain(error, usage, need, what))

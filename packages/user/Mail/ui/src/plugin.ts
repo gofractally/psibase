@@ -87,7 +87,7 @@ export type Refused = { address: string; why: "no-keys" | "no-account" | "other-
 export type Sent = { id: Hex | ""; thread: Hex | ""; state: string; note: string; refused: Refused[]; waiting: string[]; transactions: number };
 export type Person = { account: string; nickname: string; name: string; avatar: string; state: "ready" | "no-keys" | "no-account" | "other-network" | "not-an-address"; me: boolean };
 export type RuleView = { n: number; field: string; contains: string; action: string; label: string };
-export type Settings = { signature: string; ttl_s: number; read_timer_s: number; keep_network: boolean; copy_host: boolean; keep_device: boolean; sync_devices: boolean; notify: "all" | "inbox" | "none" };
+export type Settings = { signature: string; ttl_s: number; read_timer_s: number; keep_network: boolean; copy_host: boolean; keep_device: boolean; sync_devices: boolean; notify: "all" | "inbox" | "none"; hide_length: boolean };
 
 type M<A, R> = { args: A; result: R };
 type None = Record<string, never>;
@@ -115,6 +115,8 @@ export type Methods = {
     rule_remove: M<{ n: number }, null>;
     settings: M<None, Settings>;
     set_settings: M<{ settings: Settings }, null>;
+    /** Empty: the settings are in the account's Files, for its other devices. Otherwise why not, in plain words. */
+    settings_note: M<None, string>;
     attach: M<{ name: string; mime: string; bytes: string }, Attached>;
     attachment: M<{ id: Hex; index: number }, string>;
     space: M<None, Space>;

@@ -336,11 +336,17 @@ pub struct Settings {
     pub sync_devices: bool,
     /// Notifications: `all`, `inbox` (not spam, not what a rule archived) or `none`.
     pub notify: String,
+    /// HIDE MESSAGE LENGTH: what this account's devices keep ON CHAIN (a
+    /// message in the mailbox, the pieces of a file in Files) is padded
+    /// to one of a few lengths. Off: nothing is added, and whoever reads
+    /// the chain sees the compressed length of each (never the content).
+    /// What goes device to device is always padded: it costs nothing.
+    pub hide_length: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { signature: String::new(), ttl_s: 30 * 24 * 60 * 60, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox".to_string() }
+        Settings { signature: String::new(), ttl_s: 30 * 24 * 60 * 60, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox".to_string(), hide_length: true }
     }
 }
 
@@ -413,8 +419,12 @@ interface! {
         fn rule_add(rule: RuleView) -> u32;
         fn rule_remove(n: u32);
         fn settings() -> Settings;
-        /// One transaction (the file in Files).
+        /// Kept on this device, and as one sealed file in the account's Files (one transaction).
         fn set_settings(settings: Settings);
+        /// Empty: the settings are in the account's Files (sealed), where
+        /// the person's other devices read them. Otherwise why they are on
+        /// this device only, in plain words; `set_settings` again tries again.
+        fn settings_note() -> String;
 
         /// Seals `bytes` (a whole file, at most 4 MiB a call here) into
         /// chunks kept in the person's Files folder for the app: one

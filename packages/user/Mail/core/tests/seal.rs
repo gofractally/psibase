@@ -21,7 +21,7 @@ fn mail() -> Mail {
 fn sealed_to(readers: &[&str], mail: &Mail, n: u8) -> SealedMail {
     let all: Vec<DoubleKeys> = readers.iter().map(|r| keys(r)).collect();
     let readers: Vec<(&str, &dyn mail_core::keys::PeerKeys)> = readers.iter().zip(&all).map(|(name, keys)| (*name, keys as _)).collect();
-    let unsigned = seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &wire::pack(mail, wire::MAX_MAIL).unwrap(), &random(n)).unwrap();
+    let unsigned = seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &wire::pack(mail, wire::MAX_MAIL).unwrap(), &random(n), true).unwrap();
     let signature = sign("alice", 1, CONTEXT_MAIL, &unsigned.digest);
     unsigned.signed(signature)
 }
@@ -110,12 +110,12 @@ fn the_mail_inside_is_held_to_its_envelope() {
 fn sealing_refuses_nobody_twice_and_too_many() {
     let plain = wire::pack(&mail(), wire::MAX_MAIL).unwrap();
     let bob = keys("bob");
-    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &[], &plain, &random(1)).unwrap_err(), SealError::NoReader);
-    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &[("bob", &bob), ("bob", &bob)], &plain, &random(1)).unwrap_err(), SealError::Twice);
+    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &[], &plain, &random(1), true).unwrap_err(), SealError::NoReader);
+    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &[("bob", &bob), ("bob", &bob)], &plain, &random(1), true).unwrap_err(), SealError::Twice);
     let names: Vec<String> = (0..40).map(|n| format!("reader{n}")).collect();
     let all: Vec<DoubleKeys> = names.iter().map(|n| keys(n)).collect();
     let many: Vec<(&str, &dyn mail_core::keys::PeerKeys)> = names.iter().zip(&all).map(|(n, k)| (n.as_str(), k as _)).collect();
-    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &many, &plain, &random(1)).unwrap_err(), SealError::TooManyReaders);
+    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &many, &plain, &random(1), true).unwrap_err(), SealError::TooManyReaders);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn what_is_sealed_is_compressed_first_and_a_bomb_is_refused_at_the_bound() {
         let one = Mail { subject: "Size".into(), body, ..mail() };
         let before = wire::pack(&one, wire::MAX_MAIL).unwrap().len() + 16;
         let after = sealed_to(&["bob", "alice"], &one, 6).text.len();
-        println!("a body of {} bytes: sealed text {before} bytes uncompressed (schema 1), {after} bytes compressed and padded (schema 3)", one.body.len());
+        println!("a body of {} bytes: sealed text {before} bytes uncompressed (schema 1), {after} bytes compressed and padded (schema 4)", one.body.len());
         assert!(after <= before.max(256) + 16 + 8);
         assert_eq!(after - 16, mail_core::pack::bucket(after - 16), "the sealed text is a bucket and the seal's 16 bytes");
     }
@@ -222,7 +222,7 @@ fn what_is_sealed_is_compressed_first_and_a_bomb_is_refused_at_the_bound() {
     // is tested where the bytes can be made by hand (pack.rs).
     let all = [keys("bob")];
     let readers: Vec<(&str, &dyn mail_core::keys::PeerKeys)> = vec![("bob", &all[0] as _)];
-    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &vec![0u8; 8 << 20], &random(5)).err(), Some(SealError::TooLarge));
+    assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &vec![0u8; 8 << 20], &random(5), true).err(), Some(SealError::TooLarge));
 }
 
 #[test]
@@ -250,4 +250,24 @@ fn the_length_of_what_is_sealed_says_only_the_bucket() {
     assert_eq!(open_as(&sealed, "bob").unwrap(), mail());
     sealed.text.push(0);
     assert!(open_as(&sealed, "bob").is_err());
+}
+
+#[test]
+fn a_sender_may_show_the_length_and_every_reader_opens_either() {
+    let all = [keys("bob")];
+    let readers: Vec<(&str, &dyn mail_core::keys::PeerKeys)> = vec![("bob", &all[0] as _)];
+    let plain = wire::pack(&mail(), wire::MAX_MAIL).unwrap();
+    let sealed = |hidden: bool| {
+        let unsigned = seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &plain, &random(11), hidden).unwrap();
+        let signature = sign("alice", 1, CONTEXT_MAIL, &unsigned.digest);
+        unsigned.signed(signature)
+    };
+    let (hidden, shown) = (sealed(true), sealed(false));
+    // SHOWN is exactly the count, the compressed bytes and the seal's 16: nothing more is stored.
+    let compressed = mail_core::pack::squeeze(&plain).unwrap().len();
+    assert_eq!(shown.text.len(), 4 + compressed + 16);
+    assert_eq!(hidden.text.len(), mail_core::pack::bucket(4 + compressed) + 16);
+    assert!(shown.text.len() < hidden.text.len());
+    assert_eq!(open_as(&hidden, "bob").unwrap(), mail());
+    assert_eq!(open_as(&shown, "bob").unwrap(), mail());
 }

@@ -62,6 +62,10 @@ pub struct Core {
     pub pins: BTreeMap<String, Pinned>,
     pub fetched: BTreeSet<u64>,
     pub settings: api::Settings,
+    /// When the settings were last set, on whichever device (the newer of this device's and Files' holds).
+    pub settings_at: u64,
+    /// Why the settings are not in Files; empty: they are.
+    pub settings_note: String,
     /// What Profiles said of an account: its name and picture.
     pub names: BTreeMap<String, (String, String)>,
     pub knocks: Vec<String>,
@@ -86,6 +90,8 @@ impl Default for Core {
             pins: BTreeMap::new(),
             fetched: BTreeSet::new(),
             settings: api::Settings::default(),
+            settings_at: 0,
+            settings_note: String::new(),
             names: BTreeMap::new(),
             knocks: Vec::new(),
             synced_ms: 0,
@@ -345,6 +351,24 @@ pub async fn by_mailbox(id: &Id) -> Result<()> {
     if !ours {
         return Ok(());
     }
+    // What went over the channel was padded. Where the person keeps nothing padded on chain, the mailbox gets
+    // the same mail SEALED AGAIN without padding (new envelopes; a reader who had the first keeps one message).
+    if !hide_length() {
+        let (mine, key) = (mine()?, with(|core| core.key));
+        let Some(mail) = with(|core| core.msgs.get(id).map(|stored| stored.mail.clone())) else { return Ok(()) };
+        let everybody: Vec<String> = mail.recipients().cloned().collect();
+        let readers: Vec<Peer> = lookup(&everybody).await?.into_iter().flatten().collect();
+        let (blind, named): (Vec<Peer>, Vec<Peer>) = readers.into_iter().partition(|peer| mail.bcc.contains(&peer.account));
+        let fresh = envelopes(&mine, &mail, &named, &blind, false).await?;
+        for envelope in &fresh {
+            store::put::<store::Env>(&key, &envelope.cid, &envelope.packed).await?;
+        }
+        with(|core| {
+            if let Some(stored) = core.msgs.get_mut(id) {
+                stored.cids = fresh.iter().map(|envelope| envelope.cid).collect();
+            }
+        });
+    }
     retry(id).await
 }
 
@@ -438,8 +462,15 @@ pub async fn open() -> Result<()> {
     if let Some(row) = store::get::<store::Meta>(&key, META_FETCHED).await? {
         fresh.fetched = unpack::<store::Fetched>(&row).map(|fetched| fetched.ids.into_iter().collect()).unwrap_or_default();
     }
-    if let Some(row) = store::get::<store::Meta>(&key, META_SETTINGS).await? {
-        fresh.settings = unpack::<api::Settings>(&row).unwrap_or_default();
+    if let Some(file) = store::get::<store::Meta>(&key, META_SETTINGS).await?.and_then(|row| unpack::<SettingsFile>(&row)) {
+        (fresh.settings, fresh.settings_at) = (file.settings, file.at_ms);
+    }
+    // The account's Files hold them for every device: the newer holds. (Files is asked nothing it must decide.)
+    if let Some(file) = settings_in_files(&key).await {
+        if file.at_ms > fresh.settings_at {
+            store::put::<store::Meta>(&key, META_SETTINGS, &pack(&file)).await?;
+            (fresh.settings, fresh.settings_at) = (file.settings, file.at_ms);
+        }
     }
     with(|core| *core = fresh);
     crate::direct::forget();
@@ -488,9 +519,49 @@ fn random() -> Result<Random> {
     Ok(Random { content_key: rand::bytes()?, nonce: rand::bytes()?, ephemeral: rand::bytes()? })
 }
 
+/// THE SETTINGS AS THEY ARE KEPT: on the device (a sealed row) and as one
+/// file of the app's folder in the account's Files, `settings`, sealed
+/// with the same key (the vault's secret for this app: every device of the
+/// passkey opens it, nobody else).
+#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack)]
+pub struct SettingsFile {
+    pub at_ms: u64,
+    pub settings: api::Settings,
+}
+
+pub const SETTINGS_PATH: &str = "settings";
+const SETTINGS_TABLE: &str = "settings-file";
+
+async fn settings_in_files(key: &[u8; 32]) -> Option<SettingsFile> {
+    let sealed = crate::files::read(SETTINGS_PATH).await.ok().flatten()?;
+    let plain = chat_core::store::open_row(key, SETTINGS_TABLE, SETTINGS_PATH.as_bytes(), &sealed).ok()?;
+    unpack::<SettingsFile>(&plain)
+}
+
+/// The settings into the account's Files: one transaction. A refusal is in plain words.
+pub async fn settings_to_files(key: &[u8; 32], file: &SettingsFile) -> Result<()> {
+    let sealed = chat_core::store::seal_row(key, SETTINGS_TABLE, SETTINGS_PATH.as_bytes(), &pack(file), &rand::bytes()?).map_err(|_| Error::new("the settings could not be sealed"))?;
+    let need = sealed.len() as u64;
+    // (Saving a setting asks the person nothing: where ChainMail has no room in Files yet, that is said.)
+    let usage = crate::files::usage().await?;
+    if !usage.granted {
+        return Err(Error::new("ChainMail has no room in your Files yet: give it room (below), then save again, and your other devices will have them too."));
+    }
+    if usage.used + need > usage.quota {
+        return Err(Error::new("The room ChainMail has in your Files is full: give it more (below), then save again."));
+    }
+    crate::files::write(SETTINGS_PATH.to_string(), sealed, &usage, need, "your settings").await
+}
+
+/// Whether what this account keeps on chain is padded (the person's setting).
+fn hide_length() -> bool {
+    with(|core| core.settings.hide_length)
+}
+
 /// The mail sealed and signed: once for `named` together (none: no such
 /// envelope), once for each of `blind` alone.
-async fn envelopes(mine: &Peer, mail: &Mail, named: &[Peer], blind: &[Peer]) -> Result<Vec<Envelope>> {
+/// `hidden`: padded to a bucket's length (always for what goes device to device).
+async fn envelopes(mine: &Peer, mail: &Mail, named: &[Peer], blind: &[Peer], hidden: bool) -> Result<Vec<Envelope>> {
     // What a reader gets never says who the blind readers are.
     let plain = mail_core::wire::pack(&Mail { bcc: Vec::new(), ..mail.clone() }, mail_core::wire::MAX_MAIL).map_err(|_| Error::new("the message is too large"))?;
     let mut groups: Vec<&[Peer]> = Vec::new();
@@ -505,7 +576,7 @@ async fn envelopes(mine: &Peer, mail: &Mail, named: &[Peer], blind: &[Peer]) -> 
         if !group.iter().any(|peer| peer.account == mine.account) {
             readers.push((mine.account.as_str(), &*mine.keys as &dyn PeerKeys));
         }
-        unsigned.push(seal::seal(CONTEXT_MAIL, &mine.account, mine.keys.version(), &readers, &plain, &random()?).map_err(|why| Error::new(format!("the message could not be sealed: {why:?}")))?);
+        unsigned.push(seal::seal(CONTEXT_MAIL, &mine.account, mine.keys.version(), &readers, &plain, &random()?, hidden).map_err(|why| Error::new(format!("the message could not be sealed: {why:?}")))?);
     }
     let signatures = keys::sign(mine, unsigned.iter().map(|one| (one.digest, CONTEXT_MAIL)).collect()).await?;
     if signatures.len() != unsigned.len() {
@@ -585,7 +656,11 @@ pub async fn send(out: Outgoing) -> Result<api::Sent> {
     }
     let id = mail.id;
     let root = hex(&thread::root(&mail));
-    let envelopes = envelopes(&mine, &mail, &named, &blind).await?;
+    // BOTH HERE: every reader has a verified channel to this device, so the envelopes go over those and no
+    // transaction is made. A reader that does not say it has them in time gets them by the mailbox (`overdue`).
+    let direct = waiting.is_empty() && crate::direct::routable(&everybody);
+    // (Device to device costs nothing to pad: always. What the chain keeps follows the person's setting.)
+    let envelopes = envelopes(&mine, &mail, &named, &blind, direct || hide_length()).await?;
     let key = with(|core| core.key);
     for envelope in &envelopes {
         store::put::<store::Env>(&key, &envelope.cid, &envelope.packed).await?;
@@ -593,9 +668,6 @@ pub async fn send(out: Outgoing) -> Result<api::Sent> {
     let stored = Stored { mail: mail.clone(), cids: envelopes.iter().map(|e| e.cid).collect(), mine: true, at_ms: pcp::now_ms(), state: code::SENDING, waiting: waiting.clone(), ..Stored::default() };
     with(|core| core.msgs.insert(id, stored));
     save(&id).await?;
-    // BOTH HERE: every reader has a verified channel to this device, so the envelopes go over those and no
-    // transaction is made. A reader that does not say it has them in time gets them by the mailbox (`overdue`).
-    let direct = waiting.is_empty() && crate::direct::routable(&everybody);
     let result = if direct {
         crate::direct::carry(id, &envelopes.iter().map(|e| (e.cid, e.packed.clone(), e.to.clone())).collect::<Vec<_>>());
         Ok(())
@@ -710,7 +782,7 @@ async fn envelopes_each(mine: &Peer, mail: &Mail, readers: &[Peer]) -> Result<Ve
         return Ok(Vec::new());
     }
     // An envelope with one slot opens for a reader named in the mail and for a blind one alike.
-    envelopes(mine, mail, &[], readers).await
+    envelopes(mine, mail, &[], readers, hide_length()).await
 }
 
 /// A sealed envelope that came: by the mailbox (`from`: who the chain says

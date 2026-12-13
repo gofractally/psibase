@@ -617,3 +617,12 @@ pub fn mark(peer: &Peer, ids: &[&str], what: &str, threads: bool) {
 pub fn folder(peer: &Peer, id: &str) -> Folder {
     peer.call::<_, Vec<Folder>>("folders", ()).unwrap().into_iter().find(|folder| folder.id == id).unwrap()
 }
+
+/// How long the sealed text of a body the chain keeps is.
+pub fn sealed_text(body: &[u8]) -> usize {
+    use mail_core::schema::{self, Carrier, MailWire};
+    match schema::open(Carrier::Mailbox, body, true) {
+        Ok((MailWire::Mail(sealed), _)) => sealed.text.len(),
+        _ => panic!("what the chain keeps is no sealed mail"),
+    }
+}

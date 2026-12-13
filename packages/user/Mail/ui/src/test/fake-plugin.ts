@@ -52,7 +52,7 @@ export const fakePlugin = (user = "dana", keys: "ready" | "no-roots" | "other-pa
     const all = sample();
     const drafts: Compose[] = [{ draft: hex(99), to: ["alice"], cc: [], bcc: [], subject: "Half a thought", body: "I was going to say", in_reply_to: "", ttl_s: 0, attachments: [] }];
     let roomGiven = false;
-    let settings: Settings = { signature: "Dana", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox" };
+    let settings: Settings = { signature: "Dana", ttl_s: 30 * 86400, read_timer_s: 0, keep_network: true, copy_host: false, keep_device: true, sync_devices: true, notify: "inbox", hide_length: true };
     const heard = new Map<string, Set<(args: never) => void>>();
     const changed = () => heard.get("changed")?.forEach((handler) => (handler as (args: { thread: string }) => void)({ thread: "" }));
     const inFolder = (folder: string, m: Kept) =>
@@ -159,6 +159,7 @@ export const fakePlugin = (user = "dana", keys: "ready" | "no-roots" | "other-pa
         settings: () => settings,
         space: () => ({ granted: true, quota: 16 * 1024 * 1024, used: 5 * 1024 * 1024 }),
         set_settings: ({ settings: next }) => ((settings = next), null),
+        settings_note: () => "",
         retry: () => null,
         empty: () => 0,
     };
