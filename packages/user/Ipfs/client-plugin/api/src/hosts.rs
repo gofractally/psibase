@@ -168,6 +168,11 @@ interface! {
         /// plugin keeps for two minutes. For a domain that is not one a
         /// host can register: an error.
         fn host_hello(domain: String) -> Hello;
+        /// The accounts that claim `domain` in the Hosts registry, as
+        /// the person's own node has it (empty: nobody does). What the
+        /// page asks BEFORE it contacts a name at all: nothing is sent to
+        /// a domain no host registered.
+        fn host_listed(domain: String) -> Vec<String>;
         /// `answer`: what the node answered to the last `host_hello` for
         /// `domain` (the bytes, as they came). See the module's words for
         /// what is checked. A nonce is used once: ask `host_hello` again

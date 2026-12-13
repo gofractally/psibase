@@ -108,6 +108,10 @@ impl World {
                     continue;
                 }
                 let body = match (envelope.to.as_str(), envelope.method.as_str()) {
+                    ("hosts", "claimants") => {
+                        let (domain,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                        psio::to_pssz(&self.registry.iter().filter(|(_, (domains, _))| domains.contains(&domain)).map(|(account, _)| account.clone()).collect::<Vec<String>>())
+                    }
                     ("hosts", "host") => {
                         let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
                         psio::to_pssz(&self.registry.get(&account).map(|(domains, key)| Row { account: account.clone(), domains: domains.clone(), key: key.clone(), ..Row::default() }))
@@ -198,6 +202,7 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("host_hello", psio::to_pssz(&(DOMAIN.to_string(),))),
         ("host_open", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
+        ("host_listed", psio::to_pssz(&(DOMAIN.to_string(),))),
         ("host_root", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), Vec::<u8>::new(), 0u64, 0u32))),
         ("host_seen", psio::to_pssz(&(DOMAIN.to_string(), Vec::<u8>::new(), vec![1u8; 8]))),
         ("seal_keys", psio::to_pssz(&(1u32,))),
@@ -462,4 +467,13 @@ fn a_statement_is_shown_only_as_the_verified_hosts_signed_word_about_this_accoun
     assert_eq!(psio::from_pssz::<wire::Publish>(&body).unwrap(), wire::Publish { cids: vec![cid], public: true });
     assert!(world.view("publish_body", psio::to_pssz(&(vec![vec![1u8, 2, 3]], true))).unwrap_err().contains("not a content id"));
     assert_eq!(world.signed.len(), signed_before);
+}
+
+#[test]
+fn the_page_learns_whether_a_domain_is_a_registered_hosts_before_it_contacts_it() {
+    let mut world = World::start();
+    let listed = |world: &mut World, domain: &str| -> Vec<String> { psio::from_pssz(&world.view("host_listed", psio::to_pssz(&(domain.to_string(),))).unwrap()).unwrap() };
+    assert_eq!(listed(&mut world, DOMAIN), vec!["hosta".to_string()]);
+    assert!(listed(&mut world, "nobody.example").is_empty());
+    assert!(world.view("host_listed", psio::to_pssz(&("not a domain".to_string(),))).is_err());
 }

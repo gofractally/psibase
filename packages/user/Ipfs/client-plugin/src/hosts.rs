@@ -122,6 +122,12 @@ impl ApiHandler for Hosts {
         Ok(Hello { body: psio::to_pssz(&wire::Challenge { nonce, domain }) })
     }
 
+    async fn host_listed(&self, domain: String) -> Result<Vec<String>> {
+        own_page()?;
+        domain_ok(&domain)?;
+        registry::api::Proxy(Remote::new(registry::SERVICE)).claimants(domain).await
+    }
+
     async fn host_open(&self, domain: String, answer: Vec<u8>) -> Result<Opening> {
         let user = own_page()?;
         domain_ok(&domain)?;
