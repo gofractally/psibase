@@ -12,10 +12,10 @@
 //!
 //! What is answered is public: an invite's terms hold no secret (the secret
 //! is in the link's fragment, which no server is sent; the key it unlocks is
-//! stored encrypted under it). ONE QUERY IS NOT: `consumed`, the stored
-//! events that say which account each of an inviter's invites made, is
-//! answered to that inviter's own session and refused to everybody else
-//! (gofractally/psibase#2532).
+//! stored encrypted under it). WHICH ACCOUNT AN INVITE MADE IS NOT
+//! (gofractally/psibase#2532): `consumed`, `giftInvites` and the `account`
+//! of an invite's record are the inviter's own session's, and `made` is
+//! answered to the inviter's and to the session of the account it names.
 
 pub mod card;
 pub mod page;
@@ -628,14 +628,21 @@ mod service {
                 .collect())
         }
 
-        /// Whether the gift invite `id` made the account `account`. The
-        /// asker names the account: an account's welcome asks it of its
-        /// own name, and who does not know the name is told nothing.
+        /// Whether the gift invite `id` made the account `account`:
+        /// ANSWERED TO THAT ACCOUNT'S OWN SESSION (a new account's welcome
+        /// asks it of its own name) AND TO THE INVITER'S. Ids are small
+        /// numbers and names are public, so anybody else, and a request
+        /// with no session, is answered what an invite that made nobody is
+        /// answered: false, and no refusal that says more.
         fn made(&self, id: u32, account: String) -> bool {
+            let Some(asker) = self.user else {
+                return false;
+            };
             invite::Wrapper::call().getGift(id).is_some_and(|gift| {
                 gift.state == invite::GIFT_USED
                     && gift.account.value != 0
                     && gift.account.to_string() == account
+                    && (asker == gift.account || asker == gift.inviter)
             })
         }
 
@@ -875,7 +882,7 @@ mod service {
         user: Option<AccountNumber>,
     ) -> Option<HttpReply> {
         // WHO ASKS matters to which account an invite made (`consumed`,
-        // `giftInvites`, `giftInvite`'s `account`, the invite's page). It is the word of the
+        // `giftInvites`, `giftInvite`'s `account`, `made`, the invite's page). It is the word of the
         // invite service's first query service (`invite+1`, which hands
         // these paths here and takes it from `http-server`), for a request
         // to the invite service's own host that no other app's page made
