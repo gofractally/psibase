@@ -76,6 +76,13 @@ if(DEFINED IS_WASM)
     add_sys_cargo_psibase_test(StagedTx)
     add_sys_cargo_psibase_test(VirtualServer)
     add_sys_cargo_psibase_test(WsAuth)
+    # Prototypes (gofractally/psibase#2536): N of M accounts and an NFT's
+    # owner as an account's authority. MultiAuth's tests install the Rust
+    # `producers` (rust/node/psinode-native/tests/data/producers-service.wasm).
+    add_sys_cargo_psibase_test(MultiAuth)
+    add_sys_cargo_psibase_test(NftAuth)
+    # The registry those two publish to (same prototype).
+    add_sys_cargo_psibase_test(Roles)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)

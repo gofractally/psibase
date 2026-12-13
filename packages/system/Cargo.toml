@@ -23,6 +23,13 @@ members = [
     "AuthRecover/plugin",
     "WsAuth",
     "WsAuth/service",
+    "MultiAuth",
+    "MultiAuth/service",
+    "NftAuth",
+    "NftAuth/service",
+    "Roles",
+    "Roles/service",
+    "Roles/query-service",
 ]
 
 exclude = [
