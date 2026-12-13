@@ -643,6 +643,15 @@ The questions are `host::ask`: drawn by the client (the supervisor, the
 dock, the terminal), never by the page, with the plugin's words: before
 a file is replaced or removed, and before one is made public.
 
+**IN A BROWSER NOBODY CAN BE ASKED YET.** The supervisor's host answers
+`host::ask` "declined: this client cannot ask that question yet"
+(`Supervisor/ui/src/host/host.ts`: it has no surface of its own to ask
+on). So from the Files page today a file can be stored, read, copied by
+pin and shared with named accounts or with anybody signed in, and it
+CANNOT be replaced, removed or made public: each is declined and nothing
+changes at the host (shown, below). That is the supervisor's to build
+(or the question moves to another surface); the terminal asks.
+
 **What a Files page that runs hostile code can and cannot do** (a preview
 that runs script; it IS the own page, so the gate passes). It can read
 the list and the plain bytes of any file the person could open (part by
@@ -1011,6 +1020,39 @@ a wrong host would fail:
   again.
 NOT IN IT: storage charged over time (the storage price is nothing in
 the walk), and a second app of the account.
+
+FROM A BROWSER, AS SHOWN 2026-12-13 (headless Chromium; the head C++
+node; two new accounts made by the invite page, each with the Files page
+open in Home and the Files plugin of this branch; the walk is
+`files-live-set.mjs` of the scratch notes, not in the tree). WHAT IS
+PLAYED: the calls a button of the page would make are made from the
+page's own frame through its own connection to its plugin (the page has
+no button for a host's files yet); the page's question to the dock is
+posted by a button the walk puts there, pressed by a real pointer press,
+as Home's "Allow" is; and Home's question to the registry about the
+account's own hosts is answered for a twin account that lists the host
+(NOTHING IN A BROWSER SETS `hosts.setMyHosts` YET). The person's press of
+"Publish my keys" in the account panel is real, and NEEDED: a new
+account has no key roots, and `put_begin` answers `no-roots` until then.
+Each line is one a wrong host would fail:
+- a file of 1,000,000 bytes stored: the list at the host names it with
+  the id the plugin computed, and its part reads back as the bytes sent;
+- replacing it, removing it, making it public: each `declined` (nobody
+  could be asked); the list, the level and the owner's count of the disk
+  are as they were, and no block left the device;
+- another account names the file by its ids under a path of its own
+  BEFORE it is shared: `not-stored`, and its list does not have it;
+- shared with that account alone (no question), the same call is taken:
+  its device sent the host 890 bytes in three requests for the 1,000,000,
+  the disk grew by 226 bytes, and it reads the same bytes.
+NOT SHOWN FROM A BROWSER: a replacement and a removal carried out (the
+library's own walk at this node shows them); a file larger than one
+block (an unsealed file is one block for now, and only an unsealed file
+is copied by pin).
+A FAULT THE BROWSER FOUND that nothing native had: the Files plugin could
+not state its schema (two types named `Upload`) and never started; every
+call of the page was answered "unreachable". `Ipfs/client-plugin/tests/
+files.rs` now asks the plugin for its schema.
 
 **What is missing, and is not this package's to build (the supervisor's):**
 

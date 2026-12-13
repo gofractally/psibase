@@ -189,6 +189,7 @@ pub struct Put {
     pub parts: u32,
 }
 
+/// The most keys one `seal_keys` or `open_keys` handles.
 pub const MAX_KEYS: usize = 256;
 
 /// THE ACCOUNT'S FILES AT A HOST THROUGH THE APP'S PLUGIN, under the
