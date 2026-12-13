@@ -47,7 +47,7 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, atListing, carriedWords, mayFrame, mayGoOn, signInFirst } from "./arrive";
+import { type Carried, atListing, carriedWords, mayFrame, mayGoOn, mayPutOnTop, signInFirst } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
@@ -1613,7 +1613,7 @@ const drawAsking = () => {
 const ask = (asked: Asked) => {
     if (!who) return;
     // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
-    // they are looking at, and is not brought forward for it. Only an app of the dock's list is put on top.
+    // they are looking at, and is not brought forward for it. Only an app the account has installed is put on top.
     //
     // THE SAME REQUEST, SAID AGAIN while its page is up, is that page's: nothing is refused and nothing new is shown.
     // An app that asks for many things at once (Forum: a profile for every account on the page) has each of its
@@ -1622,7 +1622,10 @@ const ask = (asked: Asked) => {
     // shown, every waiting call was refused, and the page then stayed up after the person answered, with nobody
     // waiting for it (seen with Forum and Profiles, 2026-12-10).
     if (asking && asking.app === asked.app && asking.request === asked.request && asking.channel === asked.channel) return;
-    if (asking || asked.askerApp !== active || !frames.has(asked.askerApp) || !isListed(asked.app)) return void carry?.undecided(asked);
+    // ONLY A PAGE OF AN APP THE ACCOUNT HAS INSTALLED (arrive.ts `mayPutOnTop`: the rule a frame on the stage is made
+    // by, `mayShow`). An app the store lists that the person has not added is not framed here either: the call is
+    // answered with its own refusal.
+    if (!mayPutOnTop(asked, { asking: !!asking, active, loaded: (app) => frames.has(app), mayShow })) return void carry?.undecided(asked);
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = `${appOf(asked.app)?.name ?? asked.app}: your answer`;
@@ -1858,7 +1861,11 @@ const start = (account_: string | null) => {
         // (Not for any app while this device's supervisor is not entered as the dock's account. Who an app's own
         // host is entered as is not asked: the channel is the dock's account's, and the supervisor holds it to that.)
         // (The dock itself is one of them: its own plugin keeps its settings file.)
-        serves: (app) => apart === undefined && (isListed(app) || app === DOCK_APP),
+        // A PAGE is spoken for by the rule its frame is made by (`mayShow`: installed, or the dock's own two): an app
+        // the store lists that the account has not added has nothing carried, whatever frame of it there were.
+        serves: (app) => apart === undefined && (mayShow(app) || app === DOCK_APP),
+        // THE DOCK'S OWN QUESTIONS go to any app the store lists (the fuel, the balance, the store itself).
+        asks: (app) => apart === undefined && (isListed(app) || app === DOCK_APP),
         device: onDevice,
     });
     if (!listening) {

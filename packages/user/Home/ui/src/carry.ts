@@ -167,8 +167,17 @@ export const carrier = (deps: {
     present(asked: Asked): void;
     /** That request is decided: its page comes down. */
     dismiss(app: string, request: string): void;
-    /** Whether the dock speaks for `app`: it is one of the dock's apps. For any other page nothing is answered and nothing is carried. */
+    /**
+     * Whether the dock speaks for A PAGE of `app`: an app the account has installed, or one of the dock's own (main.ts
+     * `mayShow`: the same rule a frame is made by). For any other page nothing is answered and nothing is carried.
+     */
     serves(app: string): boolean;
+    /**
+     * Whether THE DOCK ITSELF may ask `app`'s plugin a question of its own (`ask`): an app this network's store lists,
+     * installed or not (the account's fuel and balance are read of the apps that own them; the store is asked what it
+     * lists). Wider than `serves`, and no page can reach it: these channels are the dock's own (`dock/<app>`).
+     */
+    asks(app: string): boolean;
     /**
      * The supervisor's frame says who the dock is entered as ON THIS DEVICE ("": nobody), each time it says so. Where
      * that is not the dock's account the page whose channel said it is not told, and the dock puts it right.
@@ -221,7 +230,7 @@ export const carrier = (deps: {
         },
         ask(app, method, args) {
             return new Promise((resolve, reject) => {
-                if (!APP.test(app) || !deps.who() || !deps.serves(app)) return reject(new Error("not asked"));
+                if (!APP.test(app) || !deps.who() || !deps.asks(app)) return reject(new Error("not asked"));
                 const channel = `dock/${app}`;
                 let of = asks.get(channel);
                 if (!of) {
