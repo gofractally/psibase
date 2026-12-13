@@ -1,0 +1,143 @@
+//! FILES AT A HOST (`x-files`): what the Files page cannot do itself.
+//!
+//! The page moves bytes; it holds no key and decides nothing about who a
+//! host is. This module does the four things that need the chain's word or
+//! the person's key (`packages/local/XFiles/XFILES.md` is the contract with
+//! the host; the records are `xfiles_wire`'s):
+//!
+//! 1. `host_hello` / `host_open`: IS THIS DOMAIN THE HOST IT CLAIMS TO BE,
+//!    and if so, a session statement for it. The plugin makes the nonce,
+//!    reads the host's row from the Hosts registry THROUGH THE PERSON'S OWN
+//!    NODE (never from the host), checks that the registry lists the domain
+//!    for that account and that the node's answer is signed by the key in
+//!    that row, and only then signs the statement.
+//! 2. `host_root` / `host_seen`: a signed root update, and the check of
+//!    what the host answered (its countersignature, by the same key).
+//! 3. `seal_keys`: fresh content keys, each with its box sealed to the
+//!    person's own encryption key in this app.
+//! 4. `open_keys`: the content keys of boxes, opened by the person's vault.
+//!
+//! WHO MAY CALL: THE FILES APP'S OWN PAGE, AND NOBODY ELSE. Another app's
+//! plugin, another app's page, the host: refused, each method, before
+//! anything is read or made (`own page only`).
+//!
+//! NO SIGNING ORACLE. Nothing a caller passes is signed as given. The
+//! plugin signs exactly two records, each built here, each under its own
+//! context label, by the person's signing key IN THIS APP (which signs
+//! nothing on chain):
+//!
+//! - `xfiles_wire::Session` (`x-files.Session.v1`): host account and domain
+//!   as VERIFIED in step 1 (the caller names only a domain it has just had
+//!   verified), the signed-in account, this app, an expiry the plugin sets
+//!   (30 minutes), the host's one-time nonce from its signed answer.
+//! - `xfiles_wire::Root` (`x-files.Root.v1`): the same verified host and
+//!   domain, the signed-in account, this app, the plugin's clock; from the
+//!   caller: the root's content id (checked to be one), the byte and file
+//!   counts, and the previous root as the host answered it (checked: both
+//!   signatures), from which the sequence and the link are derived here.
+//!
+//! WHAT LEAVES THE PLUGIN, to the page: bytes to post (a challenge, a
+//! signed statement, a signed update), verdicts, and CONTENT KEYS: one
+//! random 32-byte key per file, used for that file's parts and nothing
+//! else. No key of the person's leaves the vault, and none is in the
+//! plugin. A page of another origin gets none of it: it cannot call.
+
+use psibase_client_plugin::interface;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// How a step ended, in a word the page turns into its own plain words.
+pub mod state {
+    pub const OK: &str = "ok";
+    /// Nothing is sent to this domain: `why` says which check failed.
+    pub const NOT_VERIFIED: &str = "not-verified";
+    /// The signed-in account has published no key roots: it cannot use a
+    /// host yet. An ordinary state, not a failure.
+    pub const NO_ROOTS: &str = "no-roots";
+    /// The person's vault is not open on this device, or is another
+    /// passkey's: `why` is the host's kind (`vault-locked`, …).
+    pub const NO_VAULT: &str = "no-vault";
+}
+
+/// The question to put to a host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Hello {
+    /// `POST https://x-files.<domain>/challenge` with exactly these bytes.
+    pub body: Vec<u8>,
+}
+
+/// Whether the host is who the chain says, and the statement that opens a
+/// session with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Opening {
+    /// `state::*`
+    pub state: String,
+    pub why: String,
+    /// The host's account, where verified.
+    pub host: String,
+    /// `state::OK`: `POST https://x-files.<domain>/session` with exactly
+    /// these bytes. Otherwise empty.
+    pub body: Vec<u8>,
+    pub expires_ms: u64,
+}
+
+/// A root as the host holds it, checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Seen {
+    /// `state::OK` or `state::NOT_VERIFIED`.
+    pub state: String,
+    pub why: String,
+    /// The root's content id (binary), or empty: the account's tree here.
+    pub root: Vec<u8>,
+    pub sequence: u64,
+    pub bytes: u64,
+    pub files: u32,
+    /// When the account signed it, and when the host took it.
+    pub time_ms: u64,
+    pub host_time_ms: u64,
+    /// The bytes the host says it holds for the account.
+    pub host_bytes: u64,
+}
+
+/// A file's content key and its box.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct FileKey {
+    /// 32 random bytes: for this one file's parts (AES-256-GCM).
+    pub key: Vec<u8>,
+    /// The key sealed to the person's encryption key in this app: what is
+    /// kept beside the file. Only their vault opens it.
+    pub sealed: Vec<u8>,
+}
+
+/// The most keys one `seal_keys` or `open_keys` handles.
+pub const MAX_KEYS: usize = 256;
+
+interface! {
+    pub trait Api = "ipfs.hosts" {
+        /// A question for the node at `domain`, with a fresh nonce the
+        /// plugin keeps for two minutes. For a domain that is not one a
+        /// host can register: an error.
+        fn host_hello(domain: String) -> Hello;
+        /// `answer`: what the node answered to the last `host_hello` for
+        /// `domain` (the bytes, as they came). See the module's words for
+        /// what is checked. A nonce is used once: ask `host_hello` again
+        /// for another session.
+        fn host_open(domain: String, answer: Vec<u8>) -> Opening;
+        /// A signed update of the account's root at a host verified in
+        /// this run of the plugin: the bytes to `POST …/root`. `last`:
+        /// the root as the host last answered it (`RootAck` bytes; empty:
+        /// there is none). `root`: the new root's content id (binary), or
+        /// empty.
+        fn host_root(domain: String, last: Vec<u8>, root: Vec<u8>, bytes: u64, files: u32) -> Vec<u8>;
+        /// Checks a root the host answered (`RootAck` bytes): signed by
+        /// this account, countersigned by the host's key on chain.
+        /// `sent`: the update it answers (`host_root`'s bytes), or empty
+        /// for a root read back.
+        fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> Seen;
+        /// `count` fresh content keys with their boxes. None: the account
+        /// has no key roots.
+        fn seal_keys(count: u32) -> Option<Vec<FileKey>>;
+        /// The content key of each box; empty for one that is not a box
+        /// of this account in this app.
+        fn open_keys(sealed: Vec<Vec<u8>>) -> Vec<Vec<u8>>;
+    }
+}
