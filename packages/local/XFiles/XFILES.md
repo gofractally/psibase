@@ -257,3 +257,37 @@ Charging; a public door; several keys per host; several nodes of one host
 sharing a store; removal of an account's data after it stops paying;
 garbage collection of blocks no root reaches (the client deletes what it
 replaces).
+
+## Trying it
+
+Two nodes on one machine are enough: one serves the network (its host's
+domain is the network's root, so a page reaches it directly), the other is
+started with another `--host` name and peers with the first (its domain is
+outside the root, so a page reaches it only through Home).
+
+1. On each node, install the service through the node's own socket (on a
+   node administered with a passkey the socket is the only administrator):
+   `psibase install --local -a http://<host>/ --proxy unix:<node dir>/socket --package-source <packages> -y XFiles`
+2. On the chain, the host's account registers in one transaction of four
+   actions of `hosts`: `register`, `setListing`, `addDomain`, `setKey`.
+3. On each node, `POST /config` (through the socket) names the account, the
+   domain and the host key's secret. `GET /whoami` then answers.
+4. The walk without a browser:
+   `packages/user/Ipfs/ui/src/stores/walk.live.test.ts`, run with
+   `XFILES_WALK=1`, `WALK_KEYS` (the built example `walk_keys` of the wire
+   crate: a test vault from a seed, never part of a node or a page),
+   `WALK_PSIBASE` (the `psibase` tool), `WALK_CHAIN_ID`, and where the two
+   hosts are (`WALK_ROOT`, `WALK_PORT`, `WALK_OUTSIDE`, `WALK_OUTSIDE_PORT`).
+   It makes an account, publishes its key roots (two transactions, the only
+   ones), then: stores a 20 MiB file sealed, reads it back in a new session
+   and checks it by content id, copies host to device, is refused at the
+   outside host until that domain is approved, moves host to host (copy,
+   read back, delete at the source), and checks that a statement made for
+   one host is refused by the other, that a statement is taken once, that
+   one host's token opens nothing at the other, and that a node signs no
+   challenge for a domain its account did not register.
+
+What that walk does not show: a real domain with a certificate, a browser,
+two machines. A registered domain carries no port, so on a development
+network the outside host's port is given beside it; on a real network every
+host is at `https://x-files.<domain>` and nothing else is asked.

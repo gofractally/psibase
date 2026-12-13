@@ -6780,6 +6780,7 @@ dependencies = [
  "psibase_app_keys",
  "psibase_names",
  "psio",
+ "serde_json",
  "sha2",
 ]
 

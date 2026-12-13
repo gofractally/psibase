@@ -13,3 +13,7 @@ psibase_app_keys = { path = "../../../../rust/psibase_app_keys" }
 psibase_names = { path = "../../../../rust/psibase_names" }
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic", "alloc"] }
 sha2 = { version = "0.10", default-features = false }
+
+[dev-dependencies]
+# examples/walk_keys.rs: a vault for a walk without a browser (a test tool).
+serde_json.workspace = true
