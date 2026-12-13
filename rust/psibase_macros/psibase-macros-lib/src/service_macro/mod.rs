@@ -681,8 +681,13 @@ fn process_mod(
                         {
                             let _running = #psibase_mod::enter_action(sender, service, method, args, args_len);
                             #psibase_mod::with_current_action(|_, _, method, raw_data| {
-                                dispatch(method, raw_data)
-                                    .unwrap_or_else(|_| #psibase_mod::abort_message("unpack action data failed"));
+                                // (the text of the C++ dispatch; the detail is the codec's)
+                                dispatch(method, raw_data).unwrap_or_else(|e| {
+                                    #psibase_mod::abort_message(&format!(
+                                        "invalid argument encoding for {}: {}",
+                                        method, e
+                                    ))
+                                });
                             });
                         }
                         #psibase_mod::set_sender(prev);

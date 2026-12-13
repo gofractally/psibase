@@ -165,6 +165,11 @@ impl Chain {
     /// One action in this mode, in a block of its own: its return value,
     /// or the text it failed with.
     fn act(&mut self, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
+        self.act_as_given(mode, packed_empty(action))
+    }
+
+    /// [`Self::act`] with the action's arguments exactly as given
+    fn act_as_given(&mut self, mode: DbMode, action: Action) -> Result<Vec<u8>, String> {
         let bc = self.block();
         let tc = TransactionContext::new(&bc, Rc::new(SignedTransaction::default()), mode);
         let session = bc.db.start_write(self.writer.clone()).unwrap();
@@ -230,6 +235,15 @@ impl Chain {
             .unwrap_or_else(|e| panic!("{method}: {e}"));
         psio::from_pssz(&answer).unwrap()
     }
+}
+
+/// An action that takes no arguments is sent the packed empty argument
+/// list (one byte, 00), as every caller sends it
+fn packed_empty(mut action: Action) -> Action {
+    if action.rawData.is_empty() {
+        action.rawData = psio::to_pssz(&()).into();
+    }
+    action
 }
 
 fn key(name: &str) -> Vec<u8> {
@@ -710,6 +724,27 @@ fn the_small_services_answer() {
         chain.call("vserver", "cpu-limit", "setCpuLimit", psio::to_pssz(&(Some(10_000_000_000u64),))),
         Ok(Vec::new())
     );
+    // AN ACTION THAT TAKES NO ARGUMENTS takes the packed empty list and
+    // nothing else: no bytes and other bytes are refused, as the C++
+    // dispatch refuses them
+    for (service, method) in [("accounts", "init"), ("producers", "getProducers"), ("db", "blockRange")] {
+        for bytes in [Vec::new(), vec![1u8], vec![0u8, 0], b"junk".to_vec()] {
+            let error = chain
+                .act_as_given(
+                    DbMode::rpc(),
+                    Action {
+                        sender: account("conformcap"),
+                        service: account(service),
+                        method: MethodNumber::from(method),
+                        rawData: bytes.clone().into(),
+                    },
+                )
+                .expect_err("arguments of an action that takes none");
+            let start = format!("service '{service}' aborted with message: invalid argument encoding for {}: ", MethodNumber::from(method));
+            assert!(error.starts_with(&start), "{service}::{method} {bytes:?}: {error}");
+        }
+    }
+
     // The clock is not a transaction's
     let error = chain.call("transact", "cpu-limit", "getCpuTime", Vec::new()).unwrap_err();
     assert_eq!(error, "clockGetTime cannot be called in a deterministic context");
@@ -1087,6 +1122,7 @@ fn action(sender: &str, service: &str, method: &str, args: Vec<u8>) -> Action {
 }
 
 fn signed(tapos: Tapos, actions: Vec<Action>) -> SignedTransaction {
+    let actions = actions.into_iter().map(packed_empty).collect();
     let transaction = Transaction { tapos, actions, claims: Vec::new() };
     SignedTransaction {
         transaction: psio::pssz::Nested::new(&transaction).unwrap(),
@@ -1481,6 +1517,7 @@ impl Key {
 fn signed_by(tapos: Tapos, actions: Vec<Action>, keys: &[&Key]) -> SignedTransaction {
     use k256::ecdsa::signature::hazmat::PrehashSigner;
     let claims = keys.iter().map(|key| Claim { service: account("verify-k1"), rawData: key.spki.clone().into() }).collect();
+    let actions: Vec<Action> = actions.into_iter().map(packed_empty).collect();
     let transaction = psio::pssz::Nested::new(&Transaction { tapos, actions, claims }).unwrap();
     let id = psibase::sha256(transaction.bytes());
     let proofs = keys

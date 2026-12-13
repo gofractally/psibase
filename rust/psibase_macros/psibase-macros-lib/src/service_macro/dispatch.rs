@@ -16,7 +16,10 @@ pub fn process_dispatch_body(
     let args_unpacking = if !invoke_struct_args.is_empty() {
         quote! { let args = #psio_mod::from_pssz::<super::#args_mod::#name>(raw_data)?; }
     } else {
-        quote! {}
+        // An action that takes none is given the packed empty list, as
+        // every caller sends it, and nothing else: no bytes and other
+        // bytes are refused, as the C++ dispatch refuses them.
+        quote! { #psio_mod::from_pssz::<()>(raw_data)?; }
     };
 
     let action_invoking = if f.sig.output == ReturnType::Default {
