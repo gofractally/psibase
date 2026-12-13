@@ -16,6 +16,7 @@
 //! it answers belongs to the one thing being done.)
 
 use crate::answers;
+use crate::calls;
 use crate::carrier::{self, Carried, Route};
 use crate::direct;
 use crate::keyring::{self, Keyring};
@@ -540,7 +541,7 @@ async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>],
         store::put::<store::Loc>(keyring, &store::key_loc(conv, &held.id), &(seq + 1 + moved as u32).to_le_bytes()).await?;
     }
     // (The last line the list shows is the last text or missed call: this one, unless one comes after it.)
-    let last = !after.iter().any(|held| !held.deleted && (held.kind == code::TEXT || held.kind == code::MISSED));
+    let last = !after.iter().any(|held| !held.deleted && (held.kind == code::TEXT || held.kind == code::CALL));
     with(|core| {
         if let Some(row) = core.convs.get_mut(conv) {
             row.count = count + 1;
@@ -551,8 +552,8 @@ async fn append(keyring: &Keyring, conv: &Id, msg: Msg, attachments: &[Vec<u8>],
                     row.last_text = if msg.text.is_empty() && !msg.attachments.is_empty() { "Attachment".to_string() } else { preview(&msg.text) };
                     row.last_from = msg.from;
                 }
-                code::MISSED if last => {
-                    row.last_text = "Missed call".to_string();
+                code::CALL if last => {
+                    row.last_text = call_said(&msg.note).to_string();
                     row.last_from = msg.from;
                 }
                 _ => {}
@@ -685,6 +686,95 @@ pub async fn set_state(keyring: &Keyring, key: &str, value: Option<&[u8]>) -> Re
     Ok(true)
 }
 
+// ------------------------------------------------------- a call's line
+
+/// Whether a line of somebody else's counts as unread: a text, and a call that was missed.
+pub fn counts_unread(msg: &Msg) -> bool {
+    msg.kind == code::TEXT || (msg.kind == code::CALL && msg.note == api::call_note::MISSED)
+}
+
+fn call_word(outcome: u8) -> &'static str {
+    use wire::call_outcome::*;
+    match outcome {
+        MISSED => api::call_note::MISSED,
+        NO_ANSWER => api::call_note::NO_ANSWER,
+        CANCELLED => api::call_note::CANCELLED,
+        BUSY => api::call_note::BUSY,
+        DECLINED => api::call_note::DECLINED,
+        _ => api::call_note::ANSWERED,
+    }
+}
+
+/// What the list of conversations says of a call's line.
+fn call_said(note: &str) -> &'static str {
+    match note {
+        api::call_note::MISSED => "Missed call",
+        api::call_note::NO_ANSWER => "No answer",
+        api::call_note::CANCELLED => "Cancelled call",
+        api::call_note::BUSY => "Busy",
+        api::call_note::DECLINED => "Declined call",
+        _ => "Call",
+    }
+}
+
+pub fn call_key(conv: &Id, call: &Id) -> String {
+    format!("{}{}/{}", state::CALL, hex(conv), hex(call))
+}
+
+/// WHAT BECAME OF A CALL, as this device knows it: written as STATE
+/// (`call/<conv>/<call>` = `wire::CallLog`), the one path the account's
+/// devices already reconcile by, and the call's line is drawn from the
+/// entry (here, and on each device the entry reaches: `merge_state`). Of
+/// two words about one call the greater holds (`chat_core::state`): where
+/// this device holds a greater one already, nothing is written. Under the lock.
+pub async fn call_log(keyring: &Keyring, conv: &Id, call: &Id, log: wire::CallLog) -> Result<()> {
+    let key = call_key(conv, call);
+    let rank = |log: &wire::CallLog| (log.outcome, log.secs);
+    let held = with(|core| core.state.as_ref().and_then(|state| state.entry_of(&key)).and_then(state::call_log));
+    if held.as_ref().is_some_and(|held| rank(held) >= rank(&log)) {
+        return Ok(());
+    }
+    let value = wire::pack(&log).map_err(|_| Error::new("a call's outcome was not packed"))?;
+    set_state(keyring, &key, Some(&value)).await?;
+    call_line(keyring, conv, call).await?;
+    changed(conv);
+    Ok(())
+}
+
+/// The line of a call, from its state entry: put in at the time it rang,
+/// or, where it stands already, made to say what the entry says now.
+async fn call_line(keyring: &Keyring, conv: &Id, call: &Id) -> Result<()> {
+    let Some(log) = with(|core| core.state.as_ref().and_then(|state| state.entry_of(&call_key(conv, call))).and_then(state::call_log)) else { return Ok(()) };
+    let me = with(|core| core.me);
+    if !with(|core| core.convs.contains_key(conv)) {
+        // (A conversation of two that is not on this device yet: it is made, as the account's own.)
+        if log.peer == 0 || log.peer == me || conv::dm(me, log.peer) != *conv {
+            return Ok(());
+        }
+        ensure_dm(keyring, log.peer, true).await?;
+    }
+    let (note, text) = (call_word(log.outcome).to_string(), format!("{} {}", if log.video { "video" } else { "voice" }, log.secs));
+    if loc(keyring, conv, call).await?.is_some() {
+        let (n, t) = (note.clone(), text.clone());
+        update(keyring, conv, call, move |msg| {
+            let moved = msg.note != n || msg.text != t;
+            msg.note = n;
+            msg.text = t;
+            moved
+        })
+        .await?;
+        let last = with(|core| core.convs.get(conv).map(|row| row.count)).unwrap_or(0);
+        if last > 0 && line_at(keyring, conv, last - 1).await?.is_some_and(|msg| msg.id == *call) {
+            with(|core| core.convs.get_mut(conv).map(|row| row.last_text = call_said(&note).to_string()));
+            save_conv(keyring, conv).await?;
+        }
+        return Ok(());
+    }
+    let line = Msg { id: *call, from: log.from, sent_ms: log.at_ms, kind: code::CALL, state: code::SENT, note, text, ..Msg::default() };
+    let unread = counts_unread(&line) && line.from != me && !with(|core| core.flag(&seen_key(conv, call)));
+    append(keyring, conv, line, &[], unread).await
+}
+
 /// The key of the state entry that says when a message was first read, on
 /// any of the account's devices: `seen/<conv>/<message>`, the time as 8
 /// bytes. THE EARLIEST HOLDS (`chat_core::state`).
@@ -752,7 +842,7 @@ async fn recount_unread(keyring: &Keyring, conv: &Id) -> Result<()> {
             chunk = (seq / CHUNK, read_chunk(keyring, conv, seq / CHUNK).await?);
         }
         if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize) {
-            let counts = msg.from != me && !msg.deleted && (msg.kind == code::TEXT || msg.kind == code::MISSED);
+            let counts = msg.from != me && !msg.deleted && counts_unread(msg);
             if counts && !with(|core| core.flag(&seen_key(conv, &msg.id))) {
                 unread += 1;
             }
@@ -810,6 +900,13 @@ pub async fn merge_state(keyring: &Keyring, entries: &[wire::Entry]) -> Result<(
             "react" => {
                 if let (Some((id, by, emoji)), Some(said)) = (parts_of(&entry.key), state::reacted(&entry)) {
                     update(keyring, &conv, &id, |msg| react_in(msg, by, emoji, said.on)).await?;
+                }
+            }
+            // WHAT BECAME OF A CALL, as another device of mine says it (the greater word holds): its line.
+            "call" => {
+                if let Some(id) = entry.key.split('/').nth(2).and_then(|part| id_of(part).ok()) {
+                    call_line(keyring, &conv, &id).await?;
+                    recount.insert(conv);
                 }
             }
             // A line first arrived, on another device of mine, earlier than it says or than it did here: its place.
@@ -1205,21 +1302,21 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
             incoming_text(keyring, from, &message, text, source, to).await?;
             true
         }
+        // A CALL THAT REACHED NO DEVICE OF THIS ACCOUNT (none was open): its caller says so by the mailbox. It is
+        // kept as what became of that call (state, as a call that rang here is), and its line is drawn from that.
         Body::Missed(missed) => {
+            if from == me {
+                return Ok(Placed::Dropped("a missed call of this account's own"));
+            }
             if !is_group {
                 let Some(peer) = peer else { return Ok(Placed::Dropped("it is of no conversation here")) };
-                ensure_dm(keyring, peer, from == me).await?;
+                ensure_dm(keyring, peer, false).await?;
             }
-            let note = if missed.video { "video" } else { "voice" }.to_string();
-            if source != Source::Own {
-                arrived(keyring, &conv, &message.id, message.sent_ms).await?;
-            }
-            let line = Msg { id: message.id, from, sent_ms: message.sent_ms, kind: code::MISSED, state: code::SENT, note, ..Msg::default() };
-            let unread = from != me && !with(|core| core.flag(&seen_key(&conv, &message.id)));
-            append(keyring, &conv, line, &[], unread).await?;
-            changed(&conv);
+            call_log(keyring, &conv, &missed.call, wire::CallLog { from, video: missed.video, outcome: wire::call_outcome::MISSED, at_ms: message.sent_ms.min(pcp::now_ms()), secs: 0, peer: if is_group { 0 } else { from } }).await?;
             true
         }
+        // (A call's signal comes in its own envelopes, live: never as mail.)
+        Body::Call(_) => return Ok(Placed::Dropped("a call's signal is no mail")),
         Body::React(said) => {
             if said.emoji.is_empty() {
                 return Ok(Placed::Dropped("a reaction with no emoji"));
@@ -1862,6 +1959,10 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
             }
         }
         ChatWire::Intro(sealed) => direct::intro_in(from, instance, sealed, bytes.len(), false).await?,
+        // A call's signal: sealed and signed like an introduction, and nothing in it is acted on before that is checked.
+        ChatWire::CallOffer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallOffer).await?,
+        ChatWire::CallAnswer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallAnswer).await?,
+        ChatWire::Call(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::Call).await?,
         // A piece of an introduction that is larger than the introducer passes at once.
         ChatWire::Part(part) => direct::peer_part(from, instance, part).await?,
         _ => {}
@@ -2512,6 +2613,7 @@ pub fn close(state: &'static str) {
         changed
     });
     direct::forget();
+    calls::forget();
     if changed {
         status_changed();
     }
@@ -2636,6 +2738,7 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
     };
 
     direct::forget();
+    calls::forget();
     with(|core| {
         let (epoch, started, knocks) = (core.epoch + 1, core.started, std::mem::take(&mut core.knocks));
         *core = Core { user, me, keyring: Some(keyring.clone()), keys: api::keys::READY, epoch, started, knocks, device, pins, groups, pictures, convs, state: Some(state), held: held.into(), outbox, due, ..Core::default() };

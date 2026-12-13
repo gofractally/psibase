@@ -58,14 +58,14 @@ fn groups() -> Vec<(Id, Id)> {
     with(|core| core.groups.iter().filter(|(conv, _)| core.convs.contains_key(*conv)).filter_map(|(conv, group)| group.head().map(|(_, head)| (*conv, group_id(conv, &head)))).collect())
 }
 
-/// The messages of a conversation that are lines of their own (texts and
-/// missed calls), newest first: `(id, deleted)`.
+/// The messages of a conversation that are lines of their own and have an
+/// envelope (texts; a call's line is drawn from state), newest first: `(id, deleted)`.
 async fn lines(keyring: &Keyring, conv: &Id) -> Result<Vec<(Id, bool)>> {
     let count = with(|core| core.convs.get(conv).map_or(0, |row| row.count));
     let mut all = Vec::new();
     for n in (0..count.div_ceil(CHUNK)).rev() {
         let chunk = engine::read_chunk(keyring, conv, n).await?;
-        all.extend(chunk.messages.iter().rev().filter(|msg| msg.kind == code::TEXT || msg.kind == code::MISSED).map(|msg| (msg.id, msg.deleted)));
+        all.extend(chunk.messages.iter().rev().filter(|msg| msg.kind == code::TEXT).map(|msg| (msg.id, msg.deleted)));
     }
     Ok(all)
 }

@@ -50,6 +50,7 @@
 
 use crate::engine::{self, changed, emit, hex, keyring, lock, name, with, Placed, Source};
 use crate::keyring::Keyring;
+use crate::calls;
 use crate::own;
 use crate::rand;
 use crate::store::{code, OutRow};
@@ -334,20 +335,46 @@ async fn send_intro(keyring: &Keyring, account: Account, instance: &str, chain: 
         };
         with(|core| core.signals.push((account, datas)));
         engine::want_sync();
-    } else if size > wire::MAX_PEER {
-        // AN INTRODUCTION WITH MANY CANDIDATES (a machine with several interfaces; a server's candidates) is
-        // larger than the introducer passes at once. It is NOT dropped and nothing is cut out of it: it goes as
-        // the schema's `part`s, each within what the introducer passes, and the other side puts them together
-        // and opens the whole as the sealed, signed `intro` it is (`peer_part`).
-        let all = parts::split(&bytes, wire::PEER_PART_BYTES).map_err(|_| Error::new("the introduction is too large for the introducer"))?;
-        let packed = all.into_iter().map(|part| schema::pack(&ChatWire::Part(part))).collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Error::new("the introduction is too large for the introducer"))?;
-        for part in packed {
-            emit().peer_send(name(account), instance.to_string(), part);
-        }
     } else {
-        emit().peer_send(name(account), instance.to_string(), bytes);
+        peer_out(account, instance, bytes)?;
     }
     Ok(size)
+}
+
+/// A SEALED ENVELOPE (an introduction, a call's signal) through the dock's
+/// introducer, to `instance` of `account` ("": every instance of it).
+/// ONE WITH MANY CANDIDATES (a machine with several interfaces; a server's
+/// candidates; a call's description of sound and pictures) is larger than
+/// the introducer passes at once. It is NOT dropped and nothing is cut out
+/// of it: it goes as the schema's `part`s, each within what the introducer
+/// passes, and the other side puts them together and opens the whole as the
+/// sealed, signed envelope it is (`peer_part`).
+pub(crate) fn peer_out(account: Account, instance: &str, bytes: Vec<u8>) -> Result<()> {
+    if bytes.len() <= wire::MAX_PEER {
+        emit().peer_send(name(account), instance.to_string(), bytes);
+        return Ok(());
+    }
+    let all = parts::split(&bytes, wire::PEER_PART_BYTES).map_err(|_| Error::new("that is too large for the introducer"))?;
+    let packed = all.into_iter().map(|part| schema::pack(&ChatWire::Part(part))).collect::<std::result::Result<Vec<_>, _>>().map_err(|_| Error::new("that is too large for the introducer"))?;
+    for part in packed {
+        emit().peer_send(name(account), instance.to_string(), part);
+    }
+    Ok(())
+}
+
+/// The verified channels to `account`: to that one device of it, or to all.
+pub(crate) fn channels_to(account: Account, device: Option<Id>) -> Vec<Cid> {
+    d(|direct| direct.sessions.iter().filter(|(_, session)| session.account == account && session.stage == Stage::Verified && device.is_none_or(|device| session.device == device)).map(|(cid, _)| *cid).collect())
+}
+
+/// One packed envelope, at most a frame, over a verified channel.
+pub(crate) fn send_whole(cid: &Cid, bytes: &[u8]) {
+    emit().rtc_send(hex(cid), bytes.to_vec());
+}
+
+/// Whether the dock's introducer is there.
+pub(crate) fn introducer_up() -> bool {
+    d(|direct| direct.up == Some(true))
 }
 
 fn count_out(account: Account, cid: Option<&Cid>, bytes: usize) {
@@ -382,6 +409,8 @@ pub async fn intro_state(up: bool) -> Result<()> {
     if let Ok(keyring) = keyring() {
         let _guard = lock().await;
         fall_back(&keyring, None).await?;
+        // (A call's connections were that page's too: the call is over here, and the others are told.)
+        calls::page_started(&keyring).await?;
     }
     engine::status_changed();
     changed(&[0; 16]);
@@ -510,8 +539,16 @@ pub async fn peer_part(from: Account, instance: &str, part: wire::Part) -> Resul
         direct.peer_parts.entry(key).or_insert_with(|| Assembler::new(2)).push(part)
     });
     let Ok(Some(whole)) = whole else { return Ok(()) };
+    if whole.len() > wire::MAX_FRAME {
+        return Ok(());
+    }
+    let via = || calls::Via::Peer(instance.to_string());
     match ChatWire::open_with_id(&whole) {
-        Ok((ChatWire::Intro(sealed), None)) if whole.len() <= wire::MAX_FRAME => intro_in(from, instance, sealed, whole.len(), false).await,
+        Ok((ChatWire::Intro(sealed), None)) => intro_in(from, instance, sealed, whole.len(), false).await,
+        // (A call's offer or answer: sealed and signed as a whole, like an introduction.)
+        Ok((ChatWire::CallOffer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallOffer).await,
+        Ok((ChatWire::CallAnswer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallAnswer).await,
+        Ok((ChatWire::Call(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::Call).await,
         _ => Ok(()),
     }
 }
@@ -878,7 +915,11 @@ async fn channel(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
         }
         ChatWire::Have(have) if own => have_frame(keyring, cid, have).await,
         ChatWire::State(entries) if own => engine::merge_state(keyring, &entries.entries).await,
-        // (Calls come with the next stage.)
+        // A CALL'S SIGNAL: sealed and signed as it is through the introducer (one form on every carrier), from
+        // the account this channel is verified to be of.
+        ChatWire::CallOffer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallOffer).await,
+        ChatWire::CallAnswer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallAnswer).await,
+        ChatWire::Call(sealed) => calls::signal_in(account, calls::Via::Channel, sealed, Kind::Call).await,
         _ => Ok(()),
     }
 }

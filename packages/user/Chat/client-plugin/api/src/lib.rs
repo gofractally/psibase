@@ -53,14 +53,65 @@ pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// The most accounts one `presence` tells of.
 pub const MAX_PRESENCE: usize = 64;
-/// What every method of calls answers today.
-pub const NOT_BUILT: &str = "not built yet";
+/// The most accounts in one call, this one included (chat-core `wire::MAX_CALL_PARTIES`).
+pub const MAX_CALL_PARTIES: usize = 4;
+/// How long a call rings (chat-core `call::RING_MS`).
+pub const RING_MS: u64 = 45_000;
+
+/// `CallInfo::state`
+pub mod call_state {
+    /// This device called: it rings elsewhere.
+    pub const RINGING_OUT: &str = "ringing-out";
+    /// It rings here.
+    pub const RINGING_IN: &str = "ringing-in";
+    /// Accepted (here, or by somebody this device called): the connection is being made and checked.
+    pub const CONNECTING: &str = "connecting";
+    /// At least one connection is verified: media flows.
+    pub const ACTIVE: &str = "active";
+    pub const ENDED: &str = "ended";
+}
+
+/// `CallInfo::reason`, of a call that ended ("": it was hung up, here or there).
+pub mod call_reason {
+    pub const DECLINED: &str = "declined";
+    pub const BUSY: &str = "busy";
+    /// This device's call was not answered in time.
+    pub const NO_ANSWER: &str = "no-answer";
+    /// It rang here and was not answered (the caller gave up, or its time ran out).
+    pub const MISSED: &str = "missed";
+    /// This device's call, taken back before an answer.
+    pub const CANCELLED: &str = "cancelled";
+    /// It rang here and was answered on another device of the account.
+    pub const ELSEWHERE: &str = "answered-elsewhere";
+    /// It rang here and was declined on another device of the account.
+    pub const DECLINED_ELSEWHERE: &str = "declined-elsewhere";
+    /// The connection was not between the certificates the two accounts signed: nothing was sent or played.
+    pub const UNVERIFIED: &str = "unverified";
+    /// No connection could be made, or it was lost.
+    pub const FAILED: &str = "failed";
+    /// The group call that was to be joined is over.
+    pub const OVER: &str = "over";
+    /// Nobody could be reached at all: no device of the other account is open.
+    pub const UNREACHABLE: &str = "unreachable";
+}
+
+/// `MessageLine::note` of a `call` line.
+pub mod call_note {
+    pub const MISSED: &str = "missed";
+    pub const NO_ANSWER: &str = "no-answer";
+    pub const CANCELLED: &str = "cancelled";
+    pub const BUSY: &str = "busy";
+    pub const DECLINED: &str = "declined";
+    pub const ANSWERED: &str = "answered";
+}
 
 /// `MessageLine::kind`
 pub mod kind {
     pub const TEXT: &str = "text";
-    /// A call that was not answered. `note`: `video` or `voice`.
-    pub const MISSED: &str = "missed";
+    /// A call, as it ended for this account. `from` called; `note`: one of
+    /// [`super::call_note`]; `text`: `video` or `voice`, a space, and the
+    /// seconds it was talked for (0 unless `answered`).
+    pub const CALL: &str = "call";
     /// A membership operation. `note`: one of [`super::group_note`];
     /// `from` did it; `text` is what it was done to (the group's name, or
     /// the accounts, separated by spaces).
@@ -210,6 +261,9 @@ pub struct ConvInfo {
     /// now: what is written goes over it, with no transaction. False
     /// where there is nobody else.
     pub direct: bool,
+    /// A group call is on here, as far as this device knows, that it is
+    /// not in: `call_start` joins it.
+    pub call_on: bool,
 }
 
 /// A connection to another device, for a view that tells of them.
@@ -329,8 +383,44 @@ pub struct Presence {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct CallPeer {
     pub account: String,
-    pub cid: String,
+    /// The one device of the account that is in the call ("": it only rings so far).
+    pub device: String,
+    /// The connection to it: 8 bytes as 16 hex digits, what `call_offer`, `call_answer`, `call_local` name.
+    pub leg: String,
+    /// `ringing` (not answered yet), `connecting`, `active`.
+    pub state: String,
+    /// THE CONNECTION TO IT IS THE ONE BOTH ACCOUNTS SIGNED: only then is anything sent to it or played from it.
     pub verified: bool,
+    /// What it says it sends now.
+    pub audio: bool,
+    pub video: bool,
+}
+
+/// A call on this device, as it is now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallInfo {
+    pub call: String,
+    pub conv: String,
+    pub group: bool,
+    /// Who called.
+    pub from: String,
+    /// This device called.
+    pub outgoing: bool,
+    /// It was called as a video call.
+    pub video: bool,
+    /// One of [`call_state`].
+    pub state: String,
+    /// One of [`call_reason`], of a call that ended.
+    pub reason: String,
+    /// Every connection of the call is verified (and there is one).
+    pub verified: bool,
+    /// When it rang, and when its first connection was verified (0: not yet).
+    pub at_ms: u64,
+    pub active_ms: u64,
+    /// What this device sends.
+    pub audio: bool,
+    pub camera: bool,
+    pub peers: Vec<CallPeer>,
 }
 
 interface! {
@@ -486,12 +576,31 @@ interface! {
         /// The connections to other devices, as they are now.
         fn channels() -> Vec<Channel>;
 
-        // ---- declared, not built (calls): every one answers `NOT_BUILT` ----
+        // ---- calls (DESIGN.md, "Calls") ----
+        /// Calls the people of `conv` (at most [`MAX_CALL_PARTIES`] with
+        /// the user), or joins the group call that is on there. The page
+        /// HAS the microphone (and the camera) already: it asked before
+        /// this. The call's id; `call_offer` events follow.
         fn call_start(conv: String, video: bool) -> String;
-        fn call_accept(call: String);
+        /// Accepts the call that rings here (the page has the media).
+        fn call_accept(call: String, video: bool);
         fn call_decline(call: String);
+        /// Leaves the call, or stops calling.
         fn call_hangup(call: String);
-        fn call_sdp(call: String, cid: String, kind: String, sdp: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+        /// The offer or the answer the page made for the connection `leg` (ICE gathered).
+        fn call_local(call: String, leg: String, sdp: String);
+        /// The connection `leg` stands: the SHA-256 DTLS fingerprints (32
+        /// bytes each) of the descriptions it uses, this side's and the
+        /// other's. The plugin compares them with what the two accounts
+        /// signed; the `call` event that follows says `verified`, or the
+        /// connection is closed.
+        fn call_connected(call: String, leg: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+        /// The connection `leg` could not be made, or ended.
+        fn call_lost(call: String, leg: String);
+        /// What this device sends now (mute, camera).
+        fn call_media(call: String, audio: bool, video: bool);
+        /// The call on this device, if any (and one that just ended).
+        fn calls() -> Vec<CallInfo>;
     }
 }
 
@@ -536,9 +645,17 @@ pub mod events {
             fn rtc_send(cid: String, bytes: Vec<u8>);
             fn rtc_close(cid: String);
 
-            // ---- declared for calls; not emitted yet ----
-            fn call(call: String, conv: String, from: String, video: bool, state: String, reason: String, verified: bool, peers: Vec<CallPeer>);
-            fn call_sdp(call: String, cid: String, kind: String, sdp: String);
+            // ---- calls ----
+            /// A call on this device changed: this is how it is now.
+            fn call(info: CallInfo);
+            /// Make a connection for the call's media to `account` and its offer (`call_local`).
+            fn call_offer(call: String, leg: String, account: String);
+            /// Take this offer, make the connection and its answer (`call_local`).
+            fn call_answer(call: String, leg: String, account: String, sdp: String);
+            /// Take this answer.
+            fn call_accept(call: String, leg: String, sdp: String);
+            /// Close that connection.
+            fn call_close(call: String, leg: String);
         }
     }
 }

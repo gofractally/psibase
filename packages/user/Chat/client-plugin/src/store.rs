@@ -191,7 +191,8 @@ pub struct ConvRow {
 /// A message's kinds and states, as stored.
 pub mod code {
     pub const TEXT: u8 = 0;
-    pub const MISSED: u8 = 1;
+    /// A call, as it ended for this account (`note`: its outcome; `text`: `video|voice <seconds>`).
+    pub const CALL: u8 = 1;
     pub const GROUP: u8 = 2;
     pub const SAFETY: u8 = 3;
 

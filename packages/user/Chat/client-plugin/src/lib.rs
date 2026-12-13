@@ -7,12 +7,14 @@
 //! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
 //! - [`carrier`]: which carrier takes a sealed message: the direct channels, or the chain's mailbox.
 //! - [`direct`]: the direct carrier: introductions, the verified data channels, what goes over them.
+//! - [`calls`]: a call: who rings whom, its state on this device, and whether a connection is the one both accounts signed.
 //! - [`own`]: what two devices of one account hold, so that each asks the other for what it lacks.
 //! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
 
 pub use chat_client_api as api;
 
 pub mod answers;
+pub mod calls;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
@@ -98,10 +100,6 @@ fn me() -> Result<String> {
     Ok(user)
 }
 
-fn not_built<T>() -> Result<T> {
-    Err(Error::new(api::NOT_BUILT))
-}
-
 async fn status_now() -> Result<api::Status> {
     let user = host::user();
     let mut status = with(|core| api::Status {
@@ -134,7 +132,7 @@ fn state_word(state: u8) -> &'static str {
 
 fn kind_word(kind: u8) -> &'static str {
     match kind {
-        code::MISSED => api::kind::MISSED,
+        code::CALL => api::kind::CALL,
         code::GROUP => api::kind::GROUP,
         code::SAFETY => api::kind::SAFETY,
         _ => api::kind::TEXT,
@@ -527,6 +525,7 @@ impl ApiHandler for Chat {
             left: row.left,
             picture,
             direct: is_direct,
+            call_on: row.group && calls::joinable(&id),
         })
     }
 
@@ -702,7 +701,7 @@ impl ApiHandler for Chat {
                     chunk = (seq / CHUNK, engine::read_chunk(&keyring, &conv, seq / CHUNK).await?);
                 }
                 // (What was read already, here or on another device of mine, is not read again: its time holds.)
-                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && (msg.kind == code::TEXT || msg.kind == code::MISSED)) {
+                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && engine::counts_unread(msg)) {
                     if with(|core| core.flag(&engine::seen_key(&conv, &msg.id))) {
                         continue;
                     }
@@ -1046,22 +1045,49 @@ impl ApiHandler for Chat {
         Ok(direct::channels())
     }
 
-    // ---- declared, not built: calls ----
+    // ---- calls ----
 
-    async fn call_start(&self, _conv: String, _video: bool) -> Result<String> {
-        not_built()
+    async fn call_start(&self, conv: String, video: bool) -> Result<String> {
+        me()?;
+        let keyring = keyring()?;
+        let (id, row) = conv_row(&conv)?;
+        let others = recipients(&id, &row)?;
+        calls::start(&keyring, id, row.group, others, video).await.map(|call| hex(&call))
     }
-    async fn call_accept(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_accept(&self, call: String, video: bool) -> Result<()> {
+        me()?;
+        calls::accept(&*keyring()?, id_of(&call)?, video).await
     }
-    async fn call_decline(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_decline(&self, call: String) -> Result<()> {
+        me()?;
+        calls::hangup(&*keyring()?, id_of(&call)?).await
     }
-    async fn call_hangup(&self, _call: String) -> Result<()> {
-        not_built()
+    async fn call_hangup(&self, call: String) -> Result<()> {
+        me()?;
+        calls::hangup(&*keyring()?, id_of(&call)?).await
     }
-    async fn call_sdp(&self, _call: String, _cid: String, _kind: String, _sdp: String, _fp_local: Vec<u8>, _fp_remote: Vec<u8>) -> Result<()> {
-        not_built()
+    async fn call_local(&self, call: String, leg: String, sdp: String) -> Result<()> {
+        me()?;
+        if sdp.len() > wire::MAX_SDP {
+            return Err(Error::new(format!("a description is at most {} bytes", wire::MAX_SDP)));
+        }
+        calls::local(&*keyring()?, id_of(&call)?, calls::leg_of(&leg)?, sdp).await
+    }
+    async fn call_connected(&self, call: String, leg: String, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Result<()> {
+        me()?;
+        calls::connected(&*keyring()?, id_of(&call)?, calls::leg_of(&leg)?, fp_local, fp_remote).await
+    }
+    async fn call_lost(&self, call: String, leg: String) -> Result<()> {
+        me()?;
+        calls::lost(&*keyring()?, id_of(&call)?, calls::leg_of(&leg)?).await
+    }
+    async fn call_media(&self, call: String, audio: bool, video: bool) -> Result<()> {
+        me()?;
+        calls::media(&*keyring()?, id_of(&call)?, audio, video).await
+    }
+    async fn calls(&self) -> Result<Vec<api::CallInfo>> {
+        me()?;
+        Ok(calls::all())
     }
 }
 
