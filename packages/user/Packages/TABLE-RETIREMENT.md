@@ -1,112 +1,142 @@
-# Table retirement
+# Dropping and reusing tables
 
 What `packages` lets a service's schema become when its package is installed again, how the rows of a table
-that left the schema are collected, what that costs (measured), and what is proposed and still open.
+that left the schema are deleted, what that costs (measured), and what is proposed and still open.
+
+There is no registry of dropped tables. Only the service can read or delete the rows under its own table
+numbers, so nothing has to be remembered about a number: it is enough that nothing is stored under it when a new
+table starts on it.
 
 ## The rule (`Packages::setSchema`, src/Packages.cpp)
 
-Only a schema incompatibility blocks an install, and only if the table is not empty.
+1. A table that the new schema leaves out is accepted, with rows or without. The rows stay where they are.
+2. A table that the new schema declares is accepted if it continues the recorded table of that number: optional
+   members appended, the same indexes. Rows do not matter.
+3. Any other table that the new schema declares is accepted only if NOTHING IS STORED under its number: a number
+   that the recorded schema does not have (new, or coming back after it was left out), another row type, other
+   indexes.
 
-| Change to a recorded table | Outcome |
+| The new schema | Outcome |
 |---|---|
-| Members appended, optional; same indexes | Accepted, as before |
-| Row type changed incompatibly, or indexes changed, table EMPTY | Accepted |
-| The same, table has rows | Refused: `Incompatible update for table T: <path>: <reason>: table N (T) still has rows: delete them first`, or `Cannot change indexes for table T: table N (T) still has rows: delete them first` |
-| Table left out of the new schema | Accepted, always. If it has rows it is recorded as RETIRING |
-| A retiring table's number declared again, old rows remain | Refused: `Cannot declare table N again: retired table N (T) still has rows: delete them first` |
-| The same, no rows remain | Accepted; the entry is forgotten |
+| leaves a recorded table out | Accepted, always |
+| appends optional members to a table's row; same indexes | Accepted, as before |
+| declares a number the recorded schema does not have; nothing stored | Accepted |
+| the same, something stored | Refused: `Cannot declare table T: table N still has rows: delete them first` |
+| changes a table's row type incompatibly; nothing stored | Accepted |
+| the same, something stored | Refused: `Incompatible update for table T: <path>: <reason>: table N (T) still has rows: delete them first` |
+| changes a table's indexes; nothing stored | Accepted |
+| the same, something stored | Refused: `Cannot change indexes for table T: table N (T) still has rows: delete them first` |
 
-Those two refusals are the only ones for tables. Declaring a retired number again over the old rows is refused
-because the old rows would be read as rows of the new type.
+(In the first refusal `T` is the new table's name: nothing is recorded about what is stored. In the others it is
+the recorded table's.) Gaps in the table numbers are fine.
 
-**Empty** means: no key at all under the table's prefix in the `service` database. The prefix is the service's
-account (8 bytes) and the table number (2 bytes) (`psibase::tablePrefix`); under it, index 0 holds the rows and
-indexes 1.. hold the secondary keys. So a secondary key left behind without its row counts as a row, and a
-table is never taken as empty while anything of it is stored.
+**Nothing stored** means: no key at all under the table's prefix in the `service` database. The prefix is the
+service's account (8 bytes) and the table number (2 bytes) (`psibase::tablePrefix`); under it, index 0 holds the
+rows and indexes 1.. hold the secondary keys. So a secondary key left behind without its row counts as a row.
 
-**Other databases.** Only `service` can be read in a transaction. `writeOnly` cannot be read in a transaction
-and `subjective` / `session` are each node's own, so nothing a transaction decides can depend on them. For a
-table there: an incompatible change is refused (`... table N (T) is in the subjective database, whose rows cannot
-be read in a transaction`); leaving it out is accepted and it is recorded as retiring, for good (nothing can show
-that it is empty), so its number in that database cannot be declared again. The same number in another database
-is another table.
+**A number that was left out comes back only empty**, also with the row type it had: nothing is recorded for it,
+so the rows under it are not known to be of that type. A release that leaves a table out by mistake is therefore
+not undone by declaring the table again; the rows are still the service's, and its code can read them by key and
+write them to a table under another number.
 
 **Events** (history, merkle): unchanged. An event cannot be removed and its type can only evolve. An emitted
-event is not a row the service can delete: it stays in the chain's event log and in what indexes and proofs were
-made from it, and is read with the recorded type for as long as it is kept. There is no "empty" to wait for.
-
-**The record.** `RetiringTableTable` (appended to the tables of `packages`, which its own rule accepts): `service`,
-`db`, `table`, `name`, `prefix`, `since` (block number). Read with:
-
-- `Packages::retiring(service) -> [RetiringStatus { table, hasRows }]` (an action; `hasRows` is absent for a
-  database that cannot be read);
-- `packages+1`, GraphQL: `retiring(service: "...") { db table name prefix since hasRows }`.
-
-An entry is forgotten when its table is found empty: by `setSchema` of the service, or by
-`Packages::retired(service)`, which anyone may call and which returns how many tables are still retiring.
+event is not a row the service can delete: there is no "empty" to wait for.
 
 **How `packages` reads another service's rows.** It is not privileged, and `db` gave a service only its own
-prefix. `db` now lets the account `packages` open any prefix of the `service` database, read only
-(packages/system/Db/src/Db.cpp). So this change is two packages: Db and Packages. With the new Packages and the
-old Db, a schema that removes or reshapes a table is refused by `db` (`packages cannot read from another service's
-prefix`); every other install is unaffected, because the read is made only when a table is removed or reshaped
-or a service has retiring tables.
+prefix. `db` lets the account `packages` open any prefix of the `service` database, read only
+(packages/system/Db/src/Db.cpp). So this change is two packages, Db first, then Packages. With the new Packages
+and the old Db, an install that adds a table or reshapes one is refused by `db` (`packages cannot read from
+another service's prefix`).
 
-## Collecting the rows
+### Two things accepted unseen (exceptions to rule 3, both needed for a chain to boot)
+
+Both were tried without the exception (logs `packages-test-literal.log`, `packages-test-literal2.log`):
+
+- **A service's first schema.** When nothing is recorded for the service, nothing is compared and nothing is
+  read: the schema is accepted whatever is stored. Without this a chain does not boot (`Failed to boot: ...
+  Cannot declare table TransactStatusTable: table 0 still has rows`): the services of the first block have rows
+  before any schema is recorded, and `packages` records the other services' schemas in the very table its own
+  schema declares. It is also what a service met on an old chain needs if it was deployed (`setCode`) and used
+  before it ever recorded a schema: its first `setSchema` says what its rows are, as it always did. A recorded
+  schema cannot be removed, so this is no way around the rule. From the first schema on, the rule holds.
+- **A number new to a database no transaction can read.** `writeOnly` is not read in a transaction and
+  `subjective` / `session` are each node's own. For a table there, a change of row type or indexes is refused
+  (`...: table N (T) is in the subjective database, whose rows cannot be read in a transaction`), and leaving it
+  out is accepted. Declaring a number that the recorded schema does not have there is accepted without a look.
+  Refusing it would mean that no service could ever add such a table (without the exception the boot stops at
+  `Cannot declare table PendingRequestTable: table 0 is in the session database, ...`, and with only the first
+  exception every later upgrade that adds one would be refused). What is given up: a number left out of such a
+  database and declared again later with another type is not caught; what a node still holds under it is read
+  with the new type.
+
+Both are for the owner to confirm. Each is one condition in `setSchema` (`if (auto existing = ...)`, and
+`if (prev)` before the refusal for an unreadable database).
+
+## Deleting the rows
 
 The rows are in the service's key space: only its own code can delete them. No row type is needed, a row is
-deleted by its key. The crate `psibase-retire` (retire/, beside this note) has the one helper and both ways to
-use it:
+deleted by its key. There is no platform action and no platform policy for this: each service exposes its own
+action, names it and guards it as it sees fit (anyone, its own account, a role of the app). The crate
+`psibase-retire` (retire/, beside this note) is a library for the body of that action:
 
 ```rust
-psibase_retire::sweep_retired(max_rows) -> u32   // asks packages for the list; deletes up to max_rows keys
-psibase_retire::sweep_one(RETIRED)               // RETIRED: &[u16], compiled in; deletes one key
+pub fn table_prefix(table: u16) -> Vec<u8>
+pub fn sweep_prefix(prefix: &[u8], max: u32) -> (u32, bool)   // (deleted, seen empty)
+pub fn sweep_tables(tables: &[u16], max_rows: u32) -> u32     // deleted
+pub fn sweep_one(tables: &[u16])                              // one key; nothing at all for an empty list
 ```
 
-Every key under a retiring prefix is deleted, rows and secondary keys alike; `max_rows` counts keys.
+Every key under the given table numbers of the calling service is deleted, rows and secondary keys alike;
+`max_rows` counts keys. The crate asks nobody which tables and tells nobody what it did: when nothing is left
+under a number, the next `setSchema` that declares it finds that out by itself.
 
-**(2) `cleanup(max)`**: an action the service exposes, `fn cleanup(max: u32) -> u32 { sweep_retired(max) }`.
-Anyone may call it. It is bounded by `max`, and does nothing and writes nothing when nothing is retiring. The
-call that sees a table empty tells `packages` (`retired`), so the entry clears by itself.
+```rust
+/// The table numbers this service declared once and left
+const RETIRED_TABLES: &[u16] = &[3];
 
-**(1) Piggyback**: `psibase_retire::sweep_one(RETIRED);` as the first line of an action that writes. One key
-per action.
+#[action]
+fn cleanup(max: u32) -> u32 {
+    // this service's own check, if it wants one
+    psibase_retire::sweep_tables(RETIRED_TABLES, max)
+}
+```
 
-- It is a line per action, not per service: the service macro and the C++ dispatcher are not changed (see
-  the proposal below).
-- It must be placed only in actions that write. It opens the retired prefix `ReadWrite` (through `db`, which
-  grants a write handle only under the caller's own account); a query may not write, so the line in a query
-  would abort it. Nothing in the crate can tell the two apart today: the author does.
-- It asks `packages` nothing. The table numbers are a constant of the release that drops the tables, so the
-  marker is set by the same package that changes the schema: code and schema cannot disagree for longer than
-  the install itself.
-- Zero reads when nothing is retiring means `RETIRED` is empty: then `sweep_one` is an inlined test of a
-  constant and compiles to nothing. After the table is collected and before the next release, an action still
-  pays one seek that finds nothing (measured below). The marker is cleared by the next release: remove the
-  number once `retiring` shows nothing. Removing it early is safe (the rows stay for `cleanup`). Listing a
-  number whose table the schema still declares is NOT safe: live rows would be deleted. `sweep_retired` cannot
-  make that mistake, since its list is what `packages` recorded.
+A number must never be given while the schema declares its table: the rows of a live table would be deleted.
+For a Rust service the service macro guards that (rust/psibase_macros, `service_tables_macro.rs`): a
+`const RETIRED_TABLES: &[u16] = &[..];` in the tables module is the service's own note of the numbers it left.
+The macro lets exactly those numbers be gaps, refuses a table declared with one of them, and still refuses any
+other gap, so a table removed or misnumbered by accident does not compile. It is no registry: nothing of it
+reaches the chain, and a number is taken off the list in the release that declares it again.
+
+`sweep_one` deletes one key from inside an action that writes anyway (it opens the prefix for writing, which a
+query may not do). It is a function of the library like the others, not something the platform does for a
+service.
 
 ## Measurements
 
-Throwaway node (psinode of the private tools, DevDefault booted from the borrowed packages, then this Db and this
+Throwaway node (psinode of the private tools, DevDefault booted from the borrowed packages, then this Db and
 Packages installed over them), test service `retiretest` (packages/user/RetireTest: four releases of one
-service). Rows of the retired table: 40-byte data with one secondary index, 185 billed bytes a row (two keys).
+service). Rows of the dropped table: 40-byte data with one secondary index, 185 billed bytes a row (two keys).
 Fuel in units of the billing token (4 decimals). Logs: `retire-prove.log`, `retire-measure.log`.
 
-**Cost of an action with and without the piggyback** (an update in place of one row; 10 runs each, twice):
+These were measured on the EARLIER build of this change, in which `cleanup` asked `packages` for the list of
+tables and told it when one was empty (the two extra calls of the `cleanup` lines below). `sweep_tables` makes
+neither call now; the `cleanup` times were not measured again. `touchSweep` is `sweep_one`, unchanged. The
+rule as it is now was proved end to end on the same node (`retire-prove2.log`: 32 of 32 checks).
+
+**Cost of an action with and without `sweep_one`** (an update in place of one row; 10 runs each, twice):
 
 | Action | Fuel billed | Time of the action in the trace (median, ns) | Calls to other services |
 |---|---|---|---|
-| `touch` (no piggyback) | 69 | 20,771 / 23,750 | 1 |
+| `touch` (no `sweep_one`) | 69 | 20,771 / 23,750 | 1 |
 | `touchSweep` (one key deleted) | 69 | 24,666 / 25,938 | 2 |
 | `touch`, table empty | 69 | 20,646 | 1 |
 | `touchSweep`, table empty (one seek) | 69 | 24,666 | 2 |
 | `cleanup(1)` | 69 | 41,209 | 4 |
 | `cleanup(10)` | 69 | 62,250 | 4 |
-| `cleanup(5)`, nothing retiring | 69 | 29,000 | 2 |
+| `cleanup(5)`, nothing to delete | 69 | 29,000 | 2 |
 
-The piggyback adds about 2 to 4 microseconds and one call (`db.open` for the retired prefix), whether or not it
+`sweep_one` adds about 2 to 4 microseconds and one call (`db.open` for the dropped table's prefix), whether or not it
 finds a key. It does not show in the bill: every one of these transactions was billed the same 69 units.
 
 **Is the bounty positive?** It depends on who calls, because of how freed bytes are settled today (vserver,
@@ -116,7 +146,7 @@ proportion to their bytes paid for).
 
 | Caller | Call | Fuel | What it received |
 |---|---|---|---|
-| An account that paid for 38 bytes in all | piggyback, 3 actions (3 keys) | 0 more than without | 38 bytes reserved once (its own 38 paid bytes), then nothing |
+| An account that paid for 38 bytes in all | `touchSweep`, 3 actions (3 keys) | 0 more than without | 38 bytes reserved once (its own 38 paid bytes), then nothing |
 | The same | `cleanup(5)` (5 keys) | -69 | 0 |
 | The account that had paid for the rows (3,700 bytes) | `cleanup(10)` | -69 | 966 bytes reserved |
 | The same | `cleanup(100)` (the last 22 keys) | -69 | 2,098 bytes reserved |
@@ -129,26 +159,16 @@ The bytes it frees go to the pool: of the 636 bytes that the stranger's eight de
 of the account that had paid for them, that account accrued 6 from the pool and 38 went to the stranger. Under current billing `cleanup` is not a bounty for the public; it
 is a way for those who paid to take their bytes back. A public bounty needs the settlement to credit the deleter.
 
-## Proposals (not built)
+## Proposal (not built): typed gradual migration
 
-**Generating the hook.** Rust: the service macro knows the table numbers. A retired slot is declared instead of
-deleted, e.g. `#[retired_table(index = 3)]`, which (a) refuses at compile time a table declared with that
-index, (b) generates `cleanup(max)`, and (c) with `#[psibase::service(sweep = true)]` makes the dispatcher call
-`sweep_one` before every action not marked as read-only. The macro sees every action, so the author marks the read-only ones once
-instead of placing a line in each writing one. C++: `DbTables<Db, A, void, C>` already leaves
-a hole for a table number (`makeTable` skips `void`), so `void` slots are the compiled-in list; `PSIBASE_DISPATCH`
-can generate `cleanup` and the sweep before an action the same way. With no retired slot, neither generates
-anything: zero cost. When this exists, `psibase-retire` moves into `rust/psibase` and the C++ SDK gets the same
-helper.
-
-**Typed gradual migration.** For a change of row type or indexes of a table that has rows, which stays refused
-today. The author keeps the old table as a retired slot WITH its old row type, declares the new table under a new
-number, and supplies `migrate_one(old) -> new rows`. The schema records the pair (old number, new number), and
-`packages` accepts it as it accepts a retirement. Reads of the new table that miss fall back to the old one,
-migrate that row and delete it (lazy, on access, in writing actions; a query reads through without writing).
-The same sweep moves one more row per action, or `max` per `cleanup`, by calling `migrate_one` instead of only
-deleting. When the old prefix is empty the entry clears as a retiring one does. Index changes are the same
-thing with an identity `migrate_one`. This needs the hook above, since the row type is involved.
+For a change of row type or indexes of a table that has rows, which stays refused. It needs nothing new from
+`packages`: the author leaves the old table out (its number goes on `RETIRED_TABLES`), declares the new table
+under a new number, and supplies `migrate_one(old row bytes) -> new rows`. Reads of the new table that miss fall
+back to the old prefix, migrate that row and delete it (in writing actions; a query reads through without
+writing); the service's cleanup moves `max` more a call instead of only deleting. When nothing is left under
+the old number it is free again. An index change is the same with an identity `migrate_one`. What is missing
+is a typed read of the old prefix: the service macro could keep the old row type for a number on
+`RETIRED_TABLES` and generate the fallback.
 
 ## What a refused `setSchema` leaves of an install
 
@@ -171,9 +191,9 @@ seen on a running chain (Chat, whose room tables had changed) behaved as read.
 - A package WITHOUT a site in Files (or installed without an uploader) is several transactions: one per
   account, then each other action on its own. A refusal for the second service of such a package leaves the
   first service already on its new code and schema, and the package's record at the old version. That is the
-  installer's grouping, as it was before this change; the new rule only makes the refusal rarer.
+  installer's grouping, as it was before this change.
 
-## Who is credited when rows are deleted (the billing finding, with the rule as it stands)
+## Who is credited when rows are deleted (the billing finding)
 
 `packages/system/VirtualServer/service/src/tables/disk.rs`, `Disk::settle_root_action` (line 695), called for
 each root action with the bytes it added and removed and the transaction's payer:
@@ -187,7 +207,7 @@ each root action with the bytes it added and removed and the transaction's payer
    gives the reason for the cap: the node does not record who paid for a row.
 
 So the one who deletes IS the one credited, but only up to what that account has itself paid for. An account
-that has paid for nothing and sweeps somebody else's retired rows gets nothing for them beyond its share of the
+that has paid for nothing and deletes somebody else's dropped rows gets nothing for them beyond its share of the
 pool (measured above: 69 units spent, 0 returned), and an account that has paid for much is credited for rows it
 never paid for, up to its own total.
 
@@ -204,17 +224,16 @@ One constant and three lines in `settle_root_action`; `to_pool` and the curve ar
 at line 683 warns of remains true and is the thing to decide with the number: bytes credited beyond what the
 payer paid for are disk gained outside the market, so a service could write rows at its users' cost and have a
 favoured account delete them. With the share at 0 this is today's rule; at 1,000,000 the deleter takes all and
-the pool nothing. A sweep of retired rows becomes worth a stranger's transaction once
+the pool nothing. Deleting dropped rows becomes worth a stranger's transaction once
 `share × bytes per call × price per byte` exceeds the cost of the call (69 units here; about 1.1 units a byte and
 about 90 bytes a key were measured, so with ten keys a call any share above roughly 7% pays).
 
 ## Open
 
-- The owner has not chosen between (1) the piggyback and (2) `cleanup`. Both are behind one helper; a service
-  can have either or both.
-- The bounty is not positive for a stranger under current billing (above). Whether freed storage should credit
-  the deleter is a billing decision, outside this change.
-- Tables of `writeOnly`, `subjective` and `session` retire for good: their numbers cannot be reused.
-- An install is several transactions. What a refused `setSchema` leaves of the rest of the package (the new
-  code) was not examined here.
-- `rust/psibase`'s `services::packages` does not have `retiring` / `retired`: the crate declares them itself.
+- The two things accepted unseen (above) are exceptions to the rule as the owner stated it.
+- A table left out of `writeOnly`, `subjective` or `session` and declared again with another type is not caught.
+- A number that was left out comes back only empty, even with the row type it had (above).
+- Deleting somebody else's dropped rows does not pay under current billing (above): a billing decision, outside
+  this change.
+- The C++ SDK has no counterpart of `psibase-retire` or of the macro's `RETIRED_TABLES`
+  (`DbTables<Db, A, void, C>` already leaves a hole for a number).
