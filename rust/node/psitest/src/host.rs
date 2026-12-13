@@ -267,6 +267,8 @@ fn push_transaction(
         for i in 0..signed.proofs.len() {
             let _transaction = TransactionScope::new(id);
             let (proof_trace, result) = proof_bc.verify_proof(&shared, i, None, &[0u8; 32]);
+            // Who failed it is the run's to say (`fail_trace` reads the mark)
+            trace.cause = proof_trace.cause;
             trace.action_traces.extend(proof_trace.action_traces);
             if let Err(e) = result {
                 psinode_native::error::fail_trace(&mut trace, &e);
@@ -283,6 +285,7 @@ fn push_transaction(
         } else {
             bc.push_transaction(signed, true, true)
         };
+        trace.cause = exec_trace.cause;
         trace.action_traces.extend(exec_trace.action_traces);
         match result {
             Ok(()) => {

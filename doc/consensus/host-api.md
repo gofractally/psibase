@@ -394,6 +394,17 @@ the REFUSAL:
   the used-sequence refusal of PUSH-LEVELS.md is the case): status 500,
   `Content-Type: application/json`, the refusal with `cause` "service" and `error` holding
   `trxId` and `bytes` only.
+- `bytes` is the hex of the trace's `error`. Today the node writes words there: bytes of an
+  abort that are not UTF-8 are replaced, and where a trace is kept and a caller replaced a
+  callee's abort the words are those of the FIRST abort. The service's bytes exactly as given
+  come with typed errors (section 15, 6), on purpose not before.
+- A RUN OF `serve` THAT FAILS (any query service; Transact's own refusals inside a push
+  request, an expiry, an authorization, a sender that does not exist, are the case: RTransact
+  is told of the abort and must itself abort, so it writes no body). THE NODE answers, status
+  500, `Content-Type: application/json`, with the same object, `cause` and `bytes` as above,
+  no action, and `trxId` the EMPTY string (the node knows no transaction; the type is
+  unchanged). To build in the Rust node; until then such an answer is the words as text, and
+  a reader takes a 500 that is not JSON as the words.
 - A failed trial (`trial_failed`; a duplicate is one, with the id and no action) stays status
   200 with a `PushReply`; `PushReply` gains a trailing optional member `refusal` holding the
   same object. Its `error` text stays as it is. Replies whose outcome is `failed` or `expired`
