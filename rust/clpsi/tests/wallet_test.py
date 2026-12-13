@@ -1613,6 +1613,24 @@ def c7_refused(alice):
     finally:
         alice.env = env
     check(log_of(alice).count('tokens: its subscription is asked for again in') >= 2, 'the schedule is the client\'s, for every plugin')
+    # An answer that cannot be READ (the service answers, and not what the plugin's query was compiled for: a
+    # hook of clpsi's keeps the compiled reading for the broken query) comes to nothing in the same way: the
+    # plugin, which asks again at once, is held back on the same schedule.
+    held = log_of(alice).count('tokens: its subscription is asked for again in')
+    alice.new_session()
+    alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:2:compiled')
+    try:
+        s = alice.session()
+        started = time.time()
+        error = s.fails('balances', PAGE)
+        check(error and error.startswith('refused:') and 'cannot be read' in error, 'an answer that cannot be read with the schema held: the read fails, kind `refused`: ' + (error or '')[:90])
+        s.wait('synced', 60)
+        check(s.call('summary')['status'] == 'live', 'the plugin asked again until an answer could be read: live after %.0f s' % (time.time() - started))
+        check(time.time() - started >= 8 and log_of(alice).count('tokens: its subscription is asked for again in') >= held + 2,
+              'and was held back each time (3 s, then 6 s): an unreadable answer is not asked for again as fast as the plugin asks')
+        s.close()
+    finally:
+        alice.env = env
     screen = None
     alice.env = dict(env, CLPSI_BREAK_QUERY='tokens:1')
     try:
