@@ -288,11 +288,6 @@ std::int64_t psibase::raw::kvScan(KvHandle      db,
    walk(*KvBucket::from(db), {lower, lowerLen}, {upper, upperLen}, flags,
         [&](std::span<const char> key, std::vector<char>& value)
         {
-           if (rows.size() == maxRows)
-           {
-              more = true;
-              return false;
-           }
            auto copied = std::min<std::uint32_t>(value.size(), maxValue);
            auto with   = size + 4 + 2 + static_cast<std::uint32_t>(key.size()) +
                          (maxValue != 0 ? 4 + copied : 0);
@@ -306,7 +301,11 @@ std::int64_t psibase::raw::kvScan(KvHandle      db,
            auto valueSize = static_cast<std::uint32_t>(value.size());
            value.resize(copied);
            rows.push_back({{key.begin(), key.end()}, std::move(value), valueSize});
-           return true;
+           // Stopped by maxRows: true without looking further, so a range
+           // of exactly maxRows rows says there is more and the next call
+           // returns no row (doc/consensus/host-api.md, section 2)
+           more = rows.size() == maxRows;
+           return !more;
         });
    // The packed ScanResult (doc/consensus/host-api-vectors/scan-result.json)
    std::vector<char> packed;
@@ -361,13 +360,10 @@ std::int64_t psibase::raw::kvRemoveRange(KvHandle      db,
    walk(*bucket, {lower, lowerLen}, {upper, upperLen}, flags,
         [&](std::span<const char> key, std::vector<char>&)
         {
-           if (keys.size() == maxRows)
-           {
-              more = true;
-              return false;
-           }
            keys.push_back(bucket->key(key.data(), key.size()));
-           return true;
+           // (as kvScan: true whenever maxRows stopped it)
+           more = keys.size() == maxRows;
+           return !more;
         });
    for (const auto& key : keys)
       psibase::tester::raw::kvRemove(psibase::tester::raw::getSelectedChain(), bucket->db,
