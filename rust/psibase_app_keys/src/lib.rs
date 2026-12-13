@@ -89,6 +89,9 @@ impl std::error::Error for Error {}
 
 pub type Result<T> = core::result::Result<T, Error>;
 
+mod extension;
+pub use extension::*;
+
 /// A public extended key: what anybody has. Its key is a checked point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Xpub {
@@ -123,14 +126,14 @@ fn point(key: &[u8; 33]) -> Result<ProjectivePoint> {
     Ok(affine.into())
 }
 
-fn compressed(point: &ProjectivePoint) -> [u8; 33] {
+pub(crate) fn compressed(point: &ProjectivePoint) -> [u8; 33] {
     let mut out = [0u8; 33];
     out.copy_from_slice(point.to_affine().to_encoded_point(true).as_bytes());
     out
 }
 
 /// A scalar from 1 to n-1, or `InvalidKey`.
-fn scalar(bytes: &[u8; 32]) -> Result<Scalar> {
+pub(crate) fn scalar(bytes: &[u8; 32]) -> Result<Scalar> {
     let found: Option<Scalar> = Scalar::from_repr((*bytes).into()).into();
     match found {
         Some(s) if !bool::from(s.is_zero()) => Ok(s),
@@ -138,7 +141,7 @@ fn scalar(bytes: &[u8; 32]) -> Result<Scalar> {
     }
 }
 
-fn hmac512(key: &[u8], parts: &[&[u8]]) -> [u8; 64] {
+pub(crate) fn hmac512(key: &[u8], parts: &[&[u8]]) -> [u8; 64] {
     let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(key).expect("any length is a key");
     for part in parts {
         mac.update(part);
