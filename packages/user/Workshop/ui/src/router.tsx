@@ -6,8 +6,6 @@ import { AppExists } from "./components/app-exists";
 import { Layout } from "./components/layout";
 import { Loader } from "./pages/loader";
 import { Settings } from "./pages/settings";
-import { Support } from "./pages/support";
-import { Thread } from "./pages/support/thread";
 import { Upload } from "./pages/upload";
 
 export const router = createBrowserRouter([
@@ -36,24 +34,6 @@ export const router = createBrowserRouter([
                         <AppExists>
                             <Upload />
                         </AppExists>
-                    </ProtectedRoute>
-                ),
-            },
-            {
-                path: ":appName/support",
-                element: (
-                    <ProtectedRoute>
-                        <AppExists>
-                            <Support />
-                        </AppExists>
-                    </ProtectedRoute>
-                ),
-            },
-            {
-                path: ":appName/support/:threadId",
-                element: (
-                    <ProtectedRoute>
-                        <Thread />
                     </ProtectedRoute>
                 ),
             },
