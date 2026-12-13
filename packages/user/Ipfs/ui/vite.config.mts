@@ -37,8 +37,9 @@ export default defineConfig((config) => ({
                         : html,
             },
         },
-        // The data layer of the screens under review (src/data), and the dummy server (packages/user/UI-LOOP.md).
-        uiLoop(config, { appDirectory }),
+        // The data layer of the screens under review (src/data), and the dummy server, which draws src/review.tsx in
+        // place of the page (packages/user/UI-LOOP.md).
+        uiLoop(config, { appDirectory, review: "/src/review.tsx" }),
     ],
     build: {
         minify: true,
