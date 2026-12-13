@@ -49,6 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, DOCK_SETTINGS_PATH, account, 
 
 import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
+import { type Fact, type Fresh, FRESH_KEY, askListStamp, askSettingsHandle, keepFresh, keptFresh, listHolds, settingsHold, withList, withSeen, withSettings, withoutSettings } from "./fresh";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 import { RING_OFF_SAID, pressHold, ringRouter, ringSaid, ringTitle } from "./ring";
@@ -409,6 +410,50 @@ const unloadAll = () => {
 };
 
 // ---------------------------------------------------------------------
+// What this device remembers, and whether the chain says it still holds (fresh.ts).
+
+/** The Files app, whose public query says a file's handle. */
+const FILES_APP = "ipfs";
+/** What is remembered for the dock's account. */
+let fresh: Fresh = {};
+/** The store's stamp said, since the dock started as this account, that the device's copy of the list still holds. */
+let listHeld = false;
+/** The settings file's handle said the same of the device's copy of the settings. */
+let settingsHeld = false;
+/** The latest block of an answer this page has RECEIVED from the node itself: what a copy read after it is no older than. */
+let seenNow: number | undefined;
+/** The settings file's handle as the node last said it to this page. */
+let lastHandle: Fact<string> | undefined;
+const keepFreshNow = () => {
+    if (!who) return;
+    try {
+        localStorage.setItem(FRESH_KEY, keepFresh(localStorage.getItem(FRESH_KEY), who, fresh));
+    } catch {
+        // Not kept: the next opening goes the long way.
+    }
+};
+/** An answer of the node came to this page at `block`. */
+const sawBlock = (block: number | undefined) => {
+    if (block === undefined) return;
+    if (seenNow === undefined || block > seenNow) seenNow = block;
+    const next = withSeen(fresh, block);
+    if (next !== fresh) {
+        fresh = next;
+        keepFreshNow();
+    }
+};
+const pageFetch = (url: string, init: RequestInit) => fetch(url, init);
+const askHandle = async (): Promise<Fact<string> | undefined> => {
+    const as = who;
+    if (!as) return undefined;
+    const got = await askSettingsHandle(pageFetch, `/proxy/${FILES_APP}`, as, `/apps/${DOCK_APP}/${SETTINGS_NAME}`);
+    if (who !== as) return undefined;
+    if (got) lastHandle = got;
+    sawBlock(got?.block);
+    return got;
+};
+
+// ---------------------------------------------------------------------
 // Showing.
 
 /**
@@ -423,7 +468,8 @@ const show = (app: string, path: string | undefined, push: boolean, asker?: stri
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
     // asked for waits for the store's answer and is shown through here again, by the list as it is now: `known`.)
-    if (!appsRead || waitsForStore(app, dockRead)) {
+    // (THE STORE'S STAMP may have said that the copy still holds, fresh.ts: then the copy is the store's answer.)
+    if (!appsRead || waitsForStore(app, dockRead || listHeld)) {
         pending = { app, path, push, ...(asker ? { asker } : {}), ...(how ? { how } : {}) };
         // (The list is drawn already, from the device's copy: the landing page is not flashed under an app's address.)
         return void (appsRead && draw());
@@ -788,6 +834,8 @@ const readDock = async (): Promise<boolean> => {
     const as = who;
     if (!as || !carry) return false;
     try {
+        // (The block this reading is no older than: the latest one this page had seen WHEN IT ASKED. fresh.ts)
+        const floor = seenNow;
         const cards = cardsOf(await carry.ask(STORE_APP, "my_apps"));
         if (who !== as) return false;
         noteCards(cards);
@@ -807,6 +855,11 @@ const readDock = async (): Promise<boolean> => {
         } catch {
             // Not kept.
         }
+        // (The copy is remembered with that block. A reading asked before this page had seen any block is asked
+        // once more now that it has, so that the copy can be vouched for the next time.)
+        fresh = withList(fresh, floor);
+        keepFreshNow();
+        if (floor === undefined && seenNow !== undefined) void readDock();
         drawDesktop();
         draw();
         // THE APP A PLACE WAS KEPT FOR IS NOW IN THE ACCOUNT'S LIST (the person added it in the store's page): the
@@ -1433,6 +1486,9 @@ const syncSettings = () => {
     if (!mine || syncing || !carry || apart !== undefined || device === undefined) return;
     syncing = true;
     syncedAt = Date.now();
+    // (The file's handle as this page knew it BEFORE the reading is asked for: fresh.ts `withSettings`.)
+    const before = lastHandle;
+    const as = who;
     void mine
         .load()
         .catch(() => false)
@@ -1441,6 +1497,18 @@ const syncSettings = () => {
             if (settings !== mine) return;
             // (The first read has settled, whichever way: the frames that waited for it are made now.)
             settingsGate.lift();
+            // THE COPY IS THE FILE'S NOW (read, nothing here unwritten, and not an older file put back): it is
+            // remembered under the file's handle, if that was the same before and after. Otherwise nothing is.
+            if (done && !mine.unwritten && !mine.older) {
+                void askHandle().then((after) => {
+                    if (who !== as || settings !== mine || mine.unwritten) return;
+                    fresh = withSettings(fresh, before, after);
+                    keepFreshNow();
+                });
+            } else if (mine.older || mine.unwritten) {
+                fresh = withoutSettings(fresh);
+                keepFreshNow();
+            }
             const now = done && !mine.unwritten;
             if (now !== synced || mine.older !== olderSaid) {
                 synced = now;
@@ -1506,6 +1574,12 @@ const takeSettings = () => {
                 return typeof bytes === "string" ? fromHex(bytes) : null;
             },
             write: async (bytes) => {
+                // (This device changes the file: its copy is no longer known to be the file the handle named.)
+                if (who === as) {
+                    fresh = withoutSettings(fresh);
+                    lastHandle = undefined;
+                    keepFreshNow();
+                }
                 try {
                     await carrying().ask(DOCK_APP, "settings_write", { bytes: toHex(bytes) });
                 } catch (e) {
@@ -2612,6 +2686,11 @@ const start = (account_: string | null) => {
     removed = [];
     appsRead = false;
     dockRead = false;
+    fresh = {};
+    listHeld = false;
+    settingsHeld = false;
+    seenNow = undefined;
+    lastHandle = undefined;
     storeKnown.clear();
     storeAskedOf.clear();
     storeAsking.clear();
@@ -2687,6 +2766,33 @@ const start = (account_: string | null) => {
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     const as = who;
+    // THE TWO FACTS (fresh.ts), asked now, by this page itself, side by side, of the store and of the Files app
+    // (through the dock's own host: no user goes with them, and none is needed):
+    // whether what this device remembers of the account's list and of its settings still holds. Each is judged
+    // against what was remembered WHEN THE DOCK STARTED (the two answers may be a block apart).
+    fresh = keptFresh(localStorage.getItem(FRESH_KEY), as);
+    const remembered = fresh;
+    void askListStamp(pageFetch, `/proxy/${STORE_APP}`, as).then((stamp) => {
+        if (who !== as) return;
+        sawBlock(stamp?.block);
+        // (A reading of the list that was asked before any block was seen: asked once more, `readDock`.)
+        if (dockRead && fresh.list === undefined && seenNow !== undefined) void readDock();
+        if (dockRead || !listHolds(remembered, stamp) || !keptDock(localStorage.getItem(DOCK_KEY), as)) return;
+        // THE COPY OF THE LIST HOLDS: what waited for the store's answer is shown now, by the copy.
+        listHeld = true;
+        const waited = pending;
+        if (!waited || !appsRead) return void draw();
+        pending = undefined;
+        if (!waited.asker || active === waited.asker) show(waited.app, waited.path, waited.push, waited.asker, waited.how);
+    });
+    void askHandle().then((handle) => {
+        if (who !== as || settingsGate.open || !settingsHold(remembered, handle)) return;
+        // (A file there is must have its copy here; "no file" is the defaults, which need none.)
+        if (handle?.value !== "" && localStorage.getItem(settingsKeyOf(as)) === null) return;
+        // THE COPY OF THE SETTINGS HOLDS: the frames that waited for the file's reading are made now, from the copy.
+        settingsHeld = true;
+        settingsGate.lift();
+    });
     /** Whether the store was asked for this account's apps, and whether the rest of the start (below) was done. */
     let storeAsked = false;
     let settled = false;
@@ -2822,6 +2928,10 @@ const onDevice = (user: string) => {
     },
     get stray() {
         return stray?.app;
+    },
+    /** What the device remembers and whether the chain vouched for it since the dock started (fresh.ts). */
+    get fresh() {
+        return { list: listHeld, settings: settingsHeld, kept: { ...fresh }, seen: seenNow ?? null };
     },
     /** The place the dock keeps while the store's page of an app that is not installed is shown (README, decision 45); null: none. */
     get carried() {
