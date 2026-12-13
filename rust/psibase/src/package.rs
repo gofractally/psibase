@@ -2536,6 +2536,76 @@ pub async fn get_package_sources(
     Ok(result.sources)
 }
 
+impl PackageManifest {
+    /// The accounts whose site this (installed) package keeps in `sites`
+    /// and the package that replaces it does not: the site left `sites`
+    /// (it is kept in Files now, or the package has none any more).
+    pub fn accounts_leaving_sites(&self, new: &PackageManifest) -> Vec<AccountNumber> {
+        let mut out = Vec::new();
+        for file in &self.data {
+            if !out.contains(&file.account) && !new.data.iter().any(|other| other.account == file.account) {
+                out.push(file.account);
+            }
+        }
+        out
+    }
+}
+
+/// THE SETTINGS A SITE LEAVES BEHIND IN `sites` when a package's site moves
+/// out of it. `PackageManifest::upgrade` removes the old package's FILES
+/// from `sites` (the account removes them, so the account is credited for
+/// the storage). The account's settings row there (single-page mode, a
+/// policy for every path, caching off) was written by the old package's
+/// postinstall actions, which no manifest records: it is read here, and
+/// what is not the default is put back to the default, from the account,
+/// in the transaction that installs the new package. `sites` has no action
+/// that deletes the row itself: a row of defaults is left, which answers
+/// nothing, until `sites`' tables are retired. A proxy is not a package's
+/// setting and is left alone.
+///
+/// Nothing is asked or done where `sites` is not on the chain.
+#[cfg(not(target_family = "wasm"))]
+pub async fn sites_settings_cleanup(
+    base_url: &reqwest::Url,
+    client: &mut reqwest::Client,
+    old: &PackageManifest,
+    new: &PackageManifest,
+) -> Result<Vec<Action>, anyhow::Error> {
+    #[derive(serde::Deserialize)]
+    #[allow(non_snake_case)]
+    struct Config {
+        spa: bool,
+        cache: bool,
+        globalCsp: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[allow(non_snake_case)]
+    struct Answer {
+        getConfig: Option<Config>,
+    }
+    let mut out = Vec::new();
+    for account in old.accounts_leaving_sites(new) {
+        let answer: Answer = crate::gql_query(
+            base_url,
+            client,
+            sites::SERVICE,
+            format!("query {{ getConfig(account: \"{account}\") {{ spa cache globalCsp }} }}"),
+        )
+        .await?;
+        let Some(config) = answer.getConfig else { continue };
+        if config.spa {
+            out.push(sites::Wrapper::pack_from(account).enableSpa(false));
+        }
+        if !config.globalCsp.is_empty() {
+            out.push(sites::Wrapper::pack_from(account).deleteCsp("*".to_string().into()));
+        }
+        if !config.cache {
+            out.push(sites::Wrapper::pack_from(account).enableCache(true));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub async fn get_installed_manifest(
     base_url: &reqwest::Url,
