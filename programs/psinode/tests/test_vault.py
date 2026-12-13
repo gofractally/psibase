@@ -16,7 +16,7 @@ class TestVault(unittest.TestCase):
         '''A node's block-signing key is in its vault (rust/node/psinode/VAULT.md):
         the node holds its claim and signs with it while the vault is
         unlocked; started locked, it holds no key, produces nothing and
-        still answers reads; unlocked again it is the same key and it
+        answers only x-admin's host; unlocked again it is the same key and it
         produces. The vault is unlocked here the way a development node
         is, from PSINODE_DEV_VAULT_SECRET, with no passkey.'''
         name = testutil.generate_names(1)[0]
@@ -55,16 +55,19 @@ class TestVault(unittest.TestCase):
             self.assertEqual(reply.json(), [claim])
         signed = a.get_block_header()['blockNum']
 
-        # Started locked: no key, no blocks, reads answered
+        # Started locked: the node has no key, and does nothing but answer
+        # x-admin's host (VAULT.md, sections 8 and 10)
         a.shutdown()
-        del a.env['PSINODE_DEV_VAULT_SECRET']
+        a.env['PSINODE_DEV_VAULT_SECRET'] = None
         a.start()
         self.assertEqual(claims(), [])
-        head = a.get_block_header()['blockNum']
-        self.assertGreaterEqual(head, signed)
+        for service in ('transact', 'common-api', None):
+            with a.get('/common/tapos/head', service=service) as reply:
+                self.assertEqual(reply.status_code, 503)
+                self.assertEqual(reply.text, "The node has no key yet: an admin signs in at x-admin to unlock the node's vault")
+        with a.log() as f:
+            self.assertIn("Until then the node answers only x-admin's host", f.read())
         time.sleep(4)
-        self.assertEqual(a.get_block_header()['blockNum'], head)
-        self.assertEqual(a.get_producers(), ([name], []))
 
         # Another secret does not unlock it: the node says so and stops
         a.shutdown()
@@ -82,6 +85,22 @@ class TestVault(unittest.TestCase):
         a.shutdown(force=True)
         with a.log() as f:
             self.assertIn('refused on a node that listens beyond this machine', f.read())
+        # and with no secret such a node does not start either: nothing is
+        # served over plain HTTP on a port, on this machine's own address
+        # either
+        a.env['PSINODE_DEV_VAULT_SECRET'] = None
+        with self.assertRaises(Exception):
+            a.start()
+        a.shutdown(force=True)
+        with a.log() as f:
+            self.assertIn('nothing is served over plain HTTP on a port', f.read())
+        a.listen = ['127.0.0.1:0']
+        with self.assertRaises(Exception):
+            a.start()
+        a.shutdown(force=True)
+        with a.log() as f:
+            self.assertIn('listen = 127.0.0.1:0: nothing is served over plain HTTP on a port', f.read())
+        a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
         a.listen = []
         # nor on one that has a name others resolve, though it listens
         # here alone (a node behind a reverse proxy)
@@ -97,8 +116,39 @@ class TestVault(unittest.TestCase):
         a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
         a.start()
         self.assertEqual(claims(), [claim])
+        # (nothing was produced while it was locked)
+        self.assertLessEqual(a.get_block_header()['blockNum'], signed + 3)
         a.wait(predicates.new_block())
-        self.assertGreater(a.get_block_header()['blockNum'], head)
+        self.assertGreater(a.get_block_header()['blockNum'], signed)
+
+    @testutil.psinode_test
+    def test_a_node_without_its_key_connects_to_nobody(self, cluster):
+        '''Every node has a key and does nothing until it has it (VAULT.md,
+        section 8): a node that follows, started with its vault locked,
+        does not connect to the peer of its configuration and takes no
+        block; started unlocked it connects and follows.'''
+        (a, b) = cluster.complete(*testutil.generate_names(2))
+        a.boot(packages=['Minimal', 'Explorer'])
+        b.wait(predicates.new_block())
+        b.shutdown()
+
+        b.env['PSINODE_DEV_VAULT_SECRET'] = None
+        b.extra_args = ['--peer', a.socketpath]
+        b.start()
+        time.sleep(5)
+        with b.get('/common/tapos/head') as reply:
+            self.assertEqual(reply.status_code, 503)
+        with a.get('/peers', service='x-peers') as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.json(), [])
+        b.shutdown()
+        with b.log() as f:
+            self.assertIn('Peer connections: 0 made, 0 ended', f.read().rsplit('Until then the node answers only', 1)[1])
+
+        del b.env['PSINODE_DEV_VAULT_SECRET']
+        b.start()
+        a.wait(predicates.new_block())
+        b.wait(predicates.irreversible(a.get_block_header()['blockNum']))
 
 
 if __name__ == '__main__':

@@ -347,6 +347,31 @@ pub fn create_config_file(database: &Path, template: &Path) {
 /// node's keys from here on, holding a claim while the vault is unlocked
 /// and none while it is locked or not made.
 ///
+/// What a node asked to listen with plain HTTP is told.
+pub const PLAIN_HTTP_REFUSED: &str = "nothing is served over plain HTTP on a port";
+
+/// The owner, 2026-12-13: "we shouldn't serve anything over plain http",
+/// "even localhost should refuse http", and "a proxy on unix sockets
+/// where the proxy serves https is acceptable". So a TCP listener is
+/// HTTPS, on loopback too (any page in a browser of this machine reaches a
+/// loopback port); what is not HTTPS is a UNIX socket, which is no port:
+/// the tests, the tools of this machine, a proxy that serves HTTPS.
+fn refuse_plain_http(options: &Options) -> Result<(), String> {
+    use psinode_options::listen::{Address, ListenSpec};
+    for spec in &options.listen {
+        if let ListenSpec::Http(address, port) = spec {
+            let text = match address {
+                Address::V4(a) => std::net::Ipv4Addr::from(*a).to_string(),
+                Address::V6(a, _) => format!("[{}]", std::net::Ipv6Addr::from(*a)),
+            };
+            return Err(format!(
+                "listen = {text}:{port}: {PLAIN_HTTP_REFUSED}. Listen with https (https://{text}:{port}, with tls-cert and tls-key), or on a UNIX socket"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `PSINODE_DEV_VAULT_SECRET` (64 hex digits), for a development node and
 /// for tests: the vault is made or unlocked from this value at start, with
 /// no passkey. Said in the log every time; a value that does not unlock
@@ -397,6 +422,12 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
             _ => log::warn!(target: "psinode",
                 "DEVELOPMENT: the vault is unlocked from PSINODE_DEV_VAULT_SECRET, without a passkey"),
         }
+    }
+    // From here the node does nothing but answer x-admin's host until its
+    // vault is unlocked (VAULT.md, section 8).
+    system_context.vault_gate.enforce();
+    if system_context.vault_gate.closed() {
+        log::warn!(target: "psinode", "{}. Until then the node answers only x-admin's host: no peers, no sync, no blocks", psinode_vault::Gate::CLOSED);
     }
     options
         .keys
@@ -645,6 +676,9 @@ async fn event_loop(
     let mut ticker = tokio::time::interval(Duration::from_secs(settings.status_interval.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_line = String::new();
+    let vault_gate = node.chain.system_context().vault_gate.clone();
+    let mut no_key = vault_gate.closed();
+    let mut wanted_producer = settings.producer;
     // The node's own timers (`Node::poll_timers`).
     let mut timers = tokio::time::interval(Duration::from_millis(200));
     timers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -791,14 +825,38 @@ async fn event_loop(
             // C++ `node.set_producer_id(config.producer)`: a producer name
             // changed through x-admin (`admin_config.rs`).
             if let Some(producer) = crate::admin_config::take_producer_change() {
-                match node.set_producer_id(producer) {
-                    Ok(()) => {
-                        log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
-                    }
-                    Err(e) => {
-                        log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
+                wanted_producer = producer;
+                if !no_key {
+                    match node.set_producer_id(producer) {
+                        Ok(()) => {
+                            log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
+                        }
+                        Err(e) => {
+                            log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
+                        }
                     }
                 }
+            }
+        }
+        // The vault was unlocked or locked (VAULT.md, sections 8 and 10):
+        // with its key the node is the producer it is configured to be,
+        // without it it is nobody.
+        let closed = vault_gate.closed();
+        if closed != no_key {
+            no_key = closed;
+            let (name, what) = match closed {
+                true => (
+                    psibase::AccountNumber::default(),
+                    "locked: the node answers only x-admin's host",
+                ),
+                false => (
+                    wanted_producer,
+                    "unlocked: the node serves and connects to its peers",
+                ),
+            };
+            log::info!(target: "psinode", "The node's vault is {what}");
+            if let Err(e) = node.set_producer_id(name) {
+                log::error!(target: "psinode", "The producer name was not changed to {name}: {e:?}");
             }
         }
         // What the peers of the services brought (connections, messages,
@@ -1241,6 +1299,7 @@ fn run_with(
         .map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
     attach_vault(options, &system_context)?;
+    refuse_plain_http(options)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
     // the delta set of each checkpoint. Nothing of the node waits for it.
@@ -1464,9 +1523,15 @@ fn run_node(
     }
     // T23: the producer's name and keys before `load_producers`
     // (`main.cpp:1949-1959`).
+    // A node that has no key yet has no producer's name either: the
+    // loop gives it the name when the vault is unlocked.
+    let no_key = chain.system_context().vault_gate.closed();
     let mut node = Node::new_producer(
         chain,
-        settings.producer,
+        match no_key {
+            true => psibase::AccountNumber::default(),
+            false => settings.producer,
+        },
         options.keys.clone(),
         Duration::from_millis(settings.proof_timeout_ms.max(1)),
     )
