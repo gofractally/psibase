@@ -112,7 +112,8 @@ const recordOf = async (page, name) => {
         throw new Error(`auth-sig answered ${said.status}: ${said.text.slice(0, 200)}`);
     }
 };
-const giftOf = async (id) => (await text("invite", `{ giftInvite(id: ${id}) { id inviter state account fuel gift label } }`)).data?.giftInvite;
+/** An invite's record, as a visitor with no session is told it (or, with `headers`, as that session is). */
+const giftOf = async (id, headers = {}) => (await text("invite", `{ giftInvite(id: ${id}) { id inviter state account fuel gift label } }`, headers)).data?.giftInvite;
 
 /** A session of an account that signs with nothing (made with `psibase create -i`): the node's token for it, on the app `app`. */
 const loginAs = async (account, app) => {
@@ -286,7 +287,8 @@ await step(a, `${A}'s recovery partner is the inviting account, and the invite i
     check(record, `${A} is not an account`);
     check(record.partner === INVITER, `the recovery partner of ${A} is ${record.partner}, not ${INVITER}`);
     const gift = await giftOf(inviteA);
-    check(gift.state === "used" && gift.account === A, `the invite's record: ${JSON.stringify(gift)}`);
+    // (To a visitor: that it was used. Which account it made is its inviter's to read, below.)
+    check(gift.state === "used" && gift.account === "", `the invite's record, to a visitor: ${JSON.stringify(gift)}`);
     const after = admin("/inviter");
     check(after.made_total === a.madeBefore + 1, `the sign-up service counted ${after.made_total - a.madeBefore} invites for one sign-up`);
     return `partner ${record.partner}; invites made by the node: ${after.made_total} (today ${after.made_today})`;
@@ -295,7 +297,7 @@ await step(a, `${A}'s recovery partner is the inviting account, and the invite i
 await step(a, GIFT === "0" ? "there is no gift to take" : `the gift (${GIFT} PSI) was taken in the sign-up, or waits to be taken`, async () => {
     // What still waits for the account, held by the invite service: the query that gives the page its claim.
     for (let i = 0; i < 20; ++i) {
-        const claim = (await text("invite", `{ claim(id: ${inviteA}) { account amount } }`)).data?.claim;
+        const claim = (await text("invite", `{ claim(id: ${inviteA}, account: "${A}") { amount } }`)).data?.claim;
         if (GIFT === "0") {
             check(!claim, `something waits where no gift was set: ${JSON.stringify(claim)}`);
             return "nothing waits";
@@ -304,7 +306,7 @@ await step(a, GIFT === "0" ? "there is no gift to take" : `the gift (${GIFT} PSI
         a.waits = claim;
         await new Promise((r) => setTimeout(r, 500));
     }
-    check(a.waits.account === A && Number(a.waits.amount) === Number(GIFT), `what waits is not the gift: ${JSON.stringify(a.waits)}`);
+    check(Number(a.waits.amount) === Number(GIFT), `what waits is not the gift: ${JSON.stringify(a.waits)}`);
     return `${a.waits.amount} PSI still wait for ${A} (the sign-up did not take them)`;
 });
 
@@ -421,6 +423,52 @@ await step(b, `${CAROL} is told that her invite was used and which account it ma
     check(JSON.stringify(theirs).includes("permission denied") && !JSON.stringify(theirs).includes(A), `carol was told of the operator's invite: ${JSON.stringify(theirs).slice(0, 300)}`);
     refused.push(`${CAROL} asking about ${INVITER}'s`);
     return `carol: invite #${node.inviteId} made ${node.account}; refused: ${refused.join(", ")}`;
+});
+
+await step(b, "which account an invite made is told to its inviter alone: not to a visitor, another account, or another app's page", async () => {
+    const page36 = async (id, headers = {}) => (await ask(`${S}://invite.${root}/i/${id.toString(36)}`, { headers, cache: "no-store" })).text();
+    const list = (inviter) => `{ giftInvites(inviter: "${inviter}") { id state account } }`;
+    const names = (said) => [A, B].filter((name) => JSON.stringify(said).includes(name));
+    // A VISITOR with no session, about both used invites: the record, the page, the gift that waits, the inviter's list.
+    for (const [id, account, inviter] of [[inviteA, A, INVITER], [inviteB, B, CAROL]]) {
+        const record = await giftOf(id);
+        check(record?.state === "used" && record.account === "" && record.inviter === inviter, `a visitor's record of #${id}: ${JSON.stringify(record)}`);
+        const document = await page36(id);
+        check(document.includes('"state":"used"') && names(document).length === 0, `the page of #${id} names ${names(document)} to a visitor`);
+        // (The gift is asked for by the account's name: who does not say it is told nothing.)
+        for (const guess of [inviter, DAVE, "nobodyhere"]) {
+            const claim = await text("invite", `{ claim(id: ${id}, account: "${guess}") { amount accept take } made(id: ${id}, account: "${guess}") }`);
+            check(!claim.errors && claim.data?.claim === null && claim.data?.made === false, `a visitor naming ${guess} for #${id}: ${JSON.stringify(claim).slice(0, 300)}`);
+        }
+        const made = await text("invite", `{ made(id: ${id}, account: "${account}") }`);
+        check(made.data?.made === true, `the invite #${id} is not said to have made ${account}: ${JSON.stringify(made)}`);
+        const listed = await text("invite", list(inviter));
+        check(JSON.stringify(listed).includes("permission denied") && names(listed).length === 0, `a visitor was given ${inviter}'s list: ${JSON.stringify(listed).slice(0, 300)}`);
+    }
+    // ANOTHER ACCOUNT's session.
+    const dave = { Authorization: `Bearer ${daveToken}` };
+    const his = await giftOf(inviteB, dave);
+    check(his?.state === "used" && his.account === "", `another account's record: ${JSON.stringify(his)}`);
+    check(names(await page36(inviteB, dave)).length === 0, "the page names the account to another account");
+    const hisList = await text("invite", list(CAROL), dave);
+    check(JSON.stringify(hisList).includes("permission denied") && names(hisList).length === 0, `another account was given carol's list: ${JSON.stringify(hisList).slice(0, 300)}`);
+    // ANOTHER APP'S PAGE, signed in (Home, as the new account): the record without the account.
+    const through = await b.home.evaluate(async (query) => {
+        const reply = await fetch("/proxy/invite/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
+        return `${reply.status} ${(await reply.text()).slice(0, 400)}`;
+    }, `{ giftInvite(id: ${inviteB}) { state account } }`);
+    check(through.includes('"state":"used"') && through.includes('"account":""') && names(through).length === 0, `Home's page was told: ${through}`);
+    // THE INVITER's own session: the account, in the record, the list and the page.
+    const carol = { Authorization: `Bearer ${carolToken}` };
+    const hers = await giftOf(inviteB, carol);
+    check(hers?.state === "used" && hers.account === B, `carol's record of her invite: ${JSON.stringify(hers)}`);
+    const herList = await text("invite", list(CAROL), carol);
+    check(!herList.errors && herList.data?.giftInvites?.some((row) => row.id === inviteB && row.account === B), `carol's list: ${JSON.stringify(herList).slice(0, 300)}`);
+    check((await page36(inviteB, carol)).includes(`"account":"${B}"`), "carol's page of her invite does not name the account");
+    // (And the operator's invite is not hers.)
+    const theirs = await giftOf(inviteA, carol);
+    check(theirs?.account === "", `carol was told the account of the operator's invite: ${JSON.stringify(theirs)}`);
+    return `a visitor, ${DAVE} and Home's page: used, no account; ${CAROL}: invite #${inviteB} made ${hers.account}`;
 });
 
 console.log(`\n${passed} passed, 0 failed`);

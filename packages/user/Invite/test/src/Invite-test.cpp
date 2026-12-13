@@ -390,3 +390,73 @@ SCENARIO("Accepting an invite")
       }
    }
 }
+
+// The history of an invite says who made it, who accepted it and which
+// account it created: it is the inviter's to read, signed in to the invite
+// service's own host (gofractally/psibase#2532). A request with no session,
+// another account's session, and a request made through another app's host
+// (`/proxy/invite/...`), whoever is signed in there, are refused.
+TEST_CASE("An invite's history is answered to its inviter alone")
+{
+   DefaultTestChain t;
+
+   auto alice   = t.from(t.addAccount("alice"_a));
+   auto bob     = t.from(t.addAccount("bob"_a));
+   auto invited = t.from(Credentials::CREDENTIAL_SENDER);
+   auto i       = invited.with(KeyList{{invPub, invPriv}}).to<Invite>();
+
+   auto a  = alice.to<Invite>();
+   auto id = createInvite(a, invPub).returnVal();
+   REQUIRE(i.createAccount("alexandria"_a, userPub).succeeded());
+   t.finishBlock();
+
+   auto aliceToken = t.login(alice.id, Invite::service);
+   auto bobToken   = t.login(bob.id, Invite::service);
+
+   auto query = std::format(
+       R"(query {{ history(inviteId: {}) {{ edges {{ node {{ inviteId actor event }} }} }} }})", id);
+   auto ask = [&](std::optional<std::string_view> token, bool throughAnotherApp)
+   {
+      auto reply = throughAnotherApp
+                       ? t.post(AccountNumber{"tokens"}, "/proxy/invite/graphql",
+                                GraphQLBody{query}, token)
+                       : t.post(Invite::service, "/graphql", GraphQLBody{query}, token);
+      return std::string(reply.body.begin(), reply.body.end());
+   };
+
+   // The inviter: that it made the invite, and the account the invite created.
+   auto told = ask(aliceToken, false);
+   INFO(told);
+   CHECK(told.find(R"("actor":"alice","event":"created")") != std::string::npos);
+   CHECK(told.find(R"("actor":"alexandria","event":"accountRedeemed")") != std::string::npos);
+
+   // Anybody else: refused, and told no event.
+   struct Asker
+   {
+      std::string_view                who;
+      std::optional<std::string_view> token;
+      bool                            throughAnotherApp;
+   };
+   for (auto asker : {Asker{"nobody", std::nullopt, false}, Asker{"another account", bobToken, false},
+                      Asker{"nobody, through another app", std::nullopt, true},
+                      Asker{"the inviter, through another app", aliceToken, true}})
+   {
+      auto reply = ask(asker.token, asker.throughAnotherApp);
+      INFO(asker.who << ": " << reply);
+      CHECK(reply.find("permission denied") != std::string::npos);
+      CHECK(reply.find("alexandria") == std::string::npos);
+      CHECK(reply.find("\"event\"") == std::string::npos);
+   }
+
+   // An id that is no invite's has no inviter: nobody is answered.
+   auto none = std::string{};
+   {
+      auto reply = t.post(Invite::service, "/graphql",
+                          GraphQLBody{std::string{
+                              "query { history(inviteId: 999999) { edges { node { event } } } }"}},
+                          std::optional<std::string_view>{aliceToken});
+      none = std::string(reply.body.begin(), reply.body.end());
+   }
+   INFO(none);
+   CHECK(none.find("permission denied") != std::string::npos);
+}

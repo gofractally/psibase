@@ -197,6 +197,19 @@ namespace
          return body;
       }
 
+      // A query with `token`'s session at auth-sig's own host or, where
+      // `through` names an app, through that app's host (`/proxy/auth-sig/...`).
+      std::string graphqlAs(std::string                     query,
+                            std::optional<std::string_view> token,
+                            std::optional<AccountNumber>    through = std::nullopt)
+      {
+         auto res  = through ? t.post(*through, "/proxy/auth-sig/graphql", GraphQLBody{query}, token)
+                             : t.post(AuthService::service, "/graphql", GraphQLBody{query}, token);
+         auto body = std::string(res.body.begin(), res.body.end());
+         UNSCOPED_INFO(body);
+         return body;
+      }
+
       Status status(AccountNumber account)
       {
          auto body = graphql(std::format(R"(query {{ account(name: "{}") {{ {} }} }})",
@@ -1020,13 +1033,23 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
                   {})
                .succeeded());
 
+   // A partner's accounts are the partner's to list: each asks as itself,
+   // signed in to auth-sig's own host.
+   std::map<AccountNumber, std::string> sessions{
+       {f.partner, f.t.login(f.partner, AuthService::service)},
+       {f.other, f.t.login(f.other, AuthService::service)}};
+   auto pageQuery = [&](std::string_view queryName, AccountNumber partner, int first,
+                        const std::optional<std::string>& after)
+   {
+      auto afterArg = after ? std::format(R"(, after: "{}")", *after) : std::string{};
+      return std::format(
+          R"(query {{ {}(partner: "{}", first: {}{}) {{ edges {{ node {{ {} }} }} pageInfo {{ hasNextPage endCursor }} }} }})",
+          queryName, partner.str(), first, afterArg, statusFields);
+   };
    auto page = [&](std::string_view queryName, AccountNumber partner, int first,
                    const std::optional<std::string>& after)
    {
-      auto afterArg = after ? std::format(R"(, after: "{}")", *after) : std::string{};
-      return f.graphql(std::format(
-          R"(query {{ {}(partner: "{}", first: {}{}) {{ edges {{ node {{ {} }} }} pageInfo {{ hasNextPage endCursor }} }} }})",
-          queryName, partner.str(), first, afterArg, statusFields));
+      return f.graphqlAs(pageQuery(queryName, partner, first, after), sessions.at(partner));
    };
 
    const int               pageSize = 40;
@@ -1105,6 +1128,32 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
    CHECK(list[2].node.state == AccountState::frozen);
    REQUIRE(list[2].node.recoveryRequests.size() == 1);
    CHECK(list[2].node.recoveryRequests[0].owner.key == o.pub);
+
+   // WHO IS TOLD (gofractally/psibase#2532): the partner alone. A request
+   // with no session, another account's session, and a request made
+   // through another app's host, whoever is signed in there, are refused
+   // and told no account: neither the partner's accounts nor those that
+   // wait for it.
+   struct Asker
+   {
+      std::string_view                who;
+      std::optional<std::string_view> token;
+      std::optional<AccountNumber>    through;
+   };
+   for (auto queryName : {"accountsByPartner", "requestsForPartner"})
+      for (auto asker :
+           {Asker{"nobody", std::nullopt, std::nullopt},
+            Asker{"another account", sessions.at(f.other), std::nullopt},
+            Asker{"nobody, through another app", std::nullopt, AccountNumber{"tokens"}},
+            Asker{"the partner, through another app", sessions.at(f.partner),
+                  AccountNumber{"tokens"}}})
+      {
+         auto reply = f.graphqlAs(pageQuery(queryName, f.partner, 50, {}), asker.token, asker.through);
+         INFO(queryName << ", " << asker.who << ": " << reply);
+         CHECK(reply.find("permission denied") != std::string::npos);
+         CHECK(reply.find("acct1") == std::string::npos);
+         CHECK(reply.find("alicealice") == std::string::npos);
+      }
 
    auto otherList = waiting(f.other);
    REQUIRE(otherList.size() == 1);
