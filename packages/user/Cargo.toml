@@ -104,6 +104,7 @@ members = [
     "Mailbox/client-plugin",
     "Mailbox/client-plugin/api",
     "Mailbox/cli-view",
+    "PsiTube/core",
     "Registry",
     "Registry/service",
     "Registry/query",

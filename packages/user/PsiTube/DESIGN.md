@@ -224,8 +224,9 @@ validation hook reads the expected hash from the `url` it is handed.
     }
     Segment { cid: Cid, bytes: u32, duration_ms: u32 }
 
-At 44 bytes a segment one manifest block holds about 23,000 segments, a
-day of video at 4 seconds each. The manifest's own content id is what
+As psio packs it a segment is 49 bytes (44 of fields), so one manifest
+block holds about 21,200 segments: 23 and a half hours of video at 4
+seconds each (BUILT and measured: `core/src/tests.rs`). The manifest's own content id is what
 PsiTube's record keeps: from it everything else is checked (the manifest
 against its id, the init and every segment against the ids in it).
 
@@ -768,7 +769,7 @@ uploads it; the proof's fixture is made exactly that way.
 - SIZE BOUNDS. The 2,048-parts refusal is for ONE FILE written in one
   call. A video here is NOT one file: it is a list of blocks adopted in
   several root orders, so the 2 GB bound does not apply to it as such. Its
-  own bounds: the manifest block (about 23,000 segments, 1.3), the
+  own bounds: the manifest block (about 21,200 segments, 1.3), the
   account's quota at the host (507 is turned into "ask for more room"),
   and the app's list block if it names every segment (PROPOSED: the list
   names the manifest and the manifest names the segments, so `named`

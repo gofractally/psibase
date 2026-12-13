@@ -3973,6 +3973,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "psitube-core"
+version = "0.29.0"
+dependencies = [
+ "ipfs-core",
+ "psio",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
