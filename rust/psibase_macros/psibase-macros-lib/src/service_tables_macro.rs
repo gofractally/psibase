@@ -92,15 +92,31 @@ pub(crate) fn process_mod(psibase_mod: &proc_macro2::TokenStream, impl_mod: &mut
 
         process_table_schema_root(psibase_mod, items, table_names);
 
-        // Validate table indexes
+        // Validate table indexes. A number the module says it RETIRED
+        // (`const RETIRED_TABLES: &[u16] = &[..];`: a table an earlier
+        // release declared and this one dropped, whose rows `packages`
+        // records as retiring) is the one gap allowed, and no table may be
+        // declared with it.
+        let retired = retired_tables(items);
         processed_tables.sort_by_key(|t| t.1);
-        for (expected_idx, (table_struct, tb_index)) in processed_tables.iter().enumerate() {
+        let mut expected_idx = 0usize;
+        for (table_struct, tb_index) in processed_tables.iter() {
+            if retired.contains(tb_index) {
+                emit_error!(
+                    table_struct,
+                    format!("Table index {} is in RETIRED_TABLES: a retired table's number is not declared again.", tb_index)
+                );
+            }
+            while retired.contains(&(expected_idx as u16)) {
+                expected_idx += 1;
+            }
             if *tb_index as usize != expected_idx {
                 emit_error!(
                     table_struct,
                     format!("Missing expected table index {}; tables may not have gaps and may not be removed or reordered.", expected_idx)
                 );
             }
+            expected_idx += 1;
         }
     } else {
         emit_error!(
@@ -109,3 +125,28 @@ pub(crate) fn process_mod(psibase_mod: &proc_macro2::TokenStream, impl_mod: &mut
         )
     }
 } // process_mod
+
+/// The table numbers the module declares retired: the integer literals of
+/// `const RETIRED_TABLES: &[u16] = &[..];`, if it has one.
+fn retired_tables(items: &[Item]) -> Vec<u16> {
+    fn literals(expr: &syn::Expr, out: &mut Vec<u16>) {
+        match expr {
+            syn::Expr::Reference(reference) => literals(&reference.expr, out),
+            syn::Expr::Array(array) => array.elems.iter().for_each(|elem| literals(elem, out)),
+            syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) => match int.base10_parse::<u16>() {
+                Ok(number) => out.push(number),
+                Err(_) => emit_error!(int, "a table number is a u16"),
+            },
+            other => emit_error!(other, "RETIRED_TABLES is a list of table numbers written out: `&[0, 3]`"),
+        }
+    }
+    let mut out = Vec::new();
+    for item in items {
+        if let Item::Const(item) = item {
+            if item.ident == "RETIRED_TABLES" {
+                literals(&item.expr, &mut out);
+            }
+        }
+    }
+    out
+}
