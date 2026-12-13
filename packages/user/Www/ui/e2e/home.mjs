@@ -471,12 +471,12 @@ await step("i2", "the wallet's account menu lists the other account it has been 
     // An address cannot switch an app to an account it has never been
     // entered as: the sign-in app asks, as for any first entry.
     const probe = await b.newPage();
-    await visit(probe, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=chainmail&path=/&switch=${B2}`);
+    await visit(probe, `https://${SUPERVISOR_HOST}/sign-in.html?step=account&app=symbol&path=/&switch=${B2}`);
     await probe.locator('#acct-list button:has-text("Continue as")').first().waitFor({ timeout: T });
     await probe.waitForTimeout(1500);
     check(new URL(probe.url()).host === SUPERVISOR_HOST, `the app was entered without asking: ${probe.url()}`);
     check(!new URL(probe.url()).searchParams.has("switch"), "the request to switch stays in the address, to be tried again on a reload");
-    const never = (await probe.context().cookies("https://chainmail." + SUPERVISOR_HOST.split(".").slice(1).join(".") + "/")).find((c) => c.name === "__Host-SESSION");
+    const never = (await probe.context().cookies("https://symbol." + SUPERVISOR_HOST.split(".").slice(1).join(".") + "/")).find((c) => c.name === "__Host-SESSION");
     check(!never?.value, "an app the account never entered was given a session");
     await probe.close();
     return `offered: ${offered.join(", ")}; both tabs became ${B2}, and ${B} again when switched back from the other tab; the home page stayed ${B}; an app never entered as ${B2} asks before it is`;

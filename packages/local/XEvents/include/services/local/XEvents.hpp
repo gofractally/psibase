@@ -107,7 +107,7 @@ namespace LocalService
    ///
    ///     {token: "..."}                                     first: who is asking
    ///     {query: {sub: 17, service: tokens, body: "{ balances { ... } }"}}
-   ///     {query: {sub: 18, service: chainmail, body: "..."}}
+   ///     {query: {sub: 18, service: symbol, body: "..."}}
    ///     {unsubscribe: [tokens]}
    ///
    /// A query is answered on the socket with its block, and from the block

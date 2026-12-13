@@ -1040,7 +1040,7 @@ def main():
     parser.add_argument('--transfers', type=int, default=10)
     parser.add_argument('--follow-seconds', type=int, default=30,
                         help='how long the single scenario keeps running at the end (about a block a second)')
-    parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Chainmail', 'Docs'],
+    parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Docs'],
                         help='packages the single scenario tries to install on the running chain, in order, until one is new')
     parser.add_argument('--time-limit', type=int, default=840, help='seconds before everything is stopped')
     parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',
