@@ -30,6 +30,8 @@
 //! - [`host`]: the broker's services.
 //! - [`command`]: a method made for one line of a command line.
 //! - [`term`]: a terminal view's side of the screen.
+//! - [`message`]: an app's message schema: the types it sends app to app
+//!   outside the chain, declared once, published, and one envelope for all.
 //!
 //! Built natively the three imports are a thread-local outbox and clock
 //! ([`rt::testing`]), so a module's logic is tested with `cargo test`.
@@ -41,6 +43,8 @@ pub mod command;
 pub mod envelope;
 pub mod host;
 mod macros;
+pub mod message;
+pub mod message_calls;
 pub mod page;
 pub mod rt;
 pub mod stamp;
