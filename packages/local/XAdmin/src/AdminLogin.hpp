@@ -75,6 +75,14 @@ namespace LocalService::AdminLogin
    /// way to a newer one, or is forgotten by a reset.
    void rememberChainToken(const std::string& session, const std::string& id, std::int64_t exp);
 
+   /// The routes of the node's vault, /vault and under /vault/
+   /// (rust/node/psinode/VAULT.md, section 6). `authorized` says whether
+   /// the request passes x-admin's admin check: any admin reads the state;
+   /// everything else is a passkey session's, from the admin host's own
+   /// pages.
+   std::optional<psibase::HttpReply> serveVault(const psibase::HttpRequest&  req,
+                                                const std::function<bool()>& authorized);
+
    /// The routes under /admin-login/. `authorized` says whether the request
    /// passes x-admin's admin check; it is asked only by the state route.
    std::optional<psibase::HttpReply> serve(const psibase::HttpRequest&  req,
