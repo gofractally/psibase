@@ -33,6 +33,7 @@ mod pql;
 mod reflect;
 mod refusal;
 mod screen;
+mod settings;
 mod signin;
 mod tui;
 mod vaultd;
@@ -230,11 +231,60 @@ enum Command {
         #[command(subcommand)]
         command: BrokerCommand,
     },
+    /// Your settings on this network, as Home's Settings has them, and
+    /// this terminal's vault: `clpsi settings`, `clpsi settings <section>`
+    Settings(SettingsArgs),
+    /// What this terminal signed for you: `clpsi activity`, `clpsi activity <id>`
+    Activity(ActivityArgs),
     /// Open an app, full screen (no app: the home screen)
     Open(OpenArgs),
     /// `clpsi <app>` opens the app
     #[command(external_subcommand)]
     App(Vec<String>),
+}
+
+/// How a settings screen is drawn, where that is not this terminal's own way.
+#[derive(Args)]
+struct LookArgs {
+    /// Draw from made-up data instead of this terminal's: empty, typical, heavy or as-web
+    #[arg(long, value_name = "SCENARIO")]
+    mock: Option<String>,
+    /// Draw for this many columns (default: the terminal's; 80 where there is none)
+    #[arg(long)]
+    width: Option<usize>,
+}
+
+#[derive(Args)]
+struct SettingsArgs {
+    /// A section (general, apps, limits, activity, keys, connections,
+    /// vault), then a press as the section shows it; or `screens`: every
+    /// screen from made-up data, at 80 and 120 columns
+    words: Vec<String>,
+    /// Yes to the question a press asks first
+    #[arg(long)]
+    yes: bool,
+    /// With `connections remove-host`: the app whose plugin contacts the host, where it is another
+    #[arg(long)]
+    via: Option<String>,
+    #[command(flatten)]
+    look: LookArgs,
+}
+
+#[derive(Args)]
+struct ActivityArgs {
+    /// An entry's id; or `staged <number> [accept|reject]`
+    words: Vec<String>,
+    /// Only this app's
+    #[arg(long)]
+    app: Option<String>,
+    /// Only these: failed, refused, or open (not settled)
+    #[arg(long)]
+    state: Option<String>,
+    /// Only what names this: an app, a service or an action
+    #[arg(long)]
+    search: Option<String>,
+    #[command(flatten)]
+    look: LookArgs,
 }
 
 #[derive(Args)]
@@ -398,6 +448,81 @@ fn forget_key_of(home: &Home, key: Option<&str>) {
     for line in keep::sign_out(&keep::Keep::locate(home), &VaultClient::new(home), key) {
         eprintln!("clpsi: {line}");
     }
+}
+
+/// `clpsi logout`, and "Sign out of this terminal" in Settings: nobody
+/// is signed in on this home's own network after it.
+fn sign_out_here(home: &Home) -> Result<()> {
+    let mut session = Session::load(home);
+    forget_key_of(home, session.key.as_deref());
+    session.user = None;
+    session.token = None;
+    session.key = None;
+    session.save(home)
+}
+
+fn mock_scenario(name: &str) -> Result<settings::dummy::Scenario> {
+    settings::dummy::Scenario::of(name)
+        .ok_or_else(|| anyhow!("--mock takes empty, typical, heavy or as-web, not {name}"))
+}
+
+/// Colour on a settings screen: the terminal's word (`settings::text::paint_for`).
+fn settings_paint() -> settings::text::Paint {
+    use std::io::IsTerminal;
+    settings::text::paint_for(
+        std::io::stdout().is_terminal(),
+        std::env::var("NO_COLOR").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
+    )
+}
+
+/// Runs a press against the hooks (this terminal's, or `--mock`'s) and
+/// shows the place it leaves: the screen, then what the press said.
+fn show_settings(
+    look: &LookArgs,
+    press: impl FnOnce(&mut dyn settings::hooks::Hooks) -> settings::hooks::Answer<settings::Shown>,
+) -> Result<()> {
+    use std::io::IsTerminal;
+    let width = look
+        .width
+        .or_else(|| {
+            std::io::stdout()
+                .is_terminal()
+                .then(|| {
+                    crossterm::terminal::size()
+                        .ok()
+                        .map(|(columns, _)| columns as usize)
+                })
+                .flatten()
+        })
+        .unwrap_or(80);
+    let mut hooks: Box<dyn settings::hooks::Hooks> = match &look.mock {
+        Some(name) => Box::new(settings::dummy::Dummy::new(mock_scenario(name)?)),
+        None => {
+            let home = Home::locate()?;
+            let now = chrono::Local::now();
+            Box::new(settings::real::Real {
+                kept: Session::load(&home),
+                vault: VaultClient::new(&home),
+                idle_env: std::env::var("CLPSI_VAULT_IDLE").ok(),
+                sign_out: sign_out_here,
+                now: (now.timestamp_millis(), now.offset().local_minus_utc() / 60),
+                home,
+            })
+        }
+    };
+    let shown = press(hooks.as_mut()).map_err(|fault| anyhow!("{}", fault.words()))?;
+    print!(
+        "{}",
+        settings::text::write(
+            &settings::draw(hooks.as_ref(), &shown.place, width),
+            settings_paint()
+        )
+    );
+    if let Some(said) = shown.said {
+        println!("\n{said}");
+    }
+    Ok(())
 }
 
 impl keep::Keys for VaultClient {
@@ -773,15 +898,52 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Logout { .. } => {
-            let home = Home::locate()?;
-            let mut session = Session::load(&home);
-            forget_key_of(&home, session.key.as_deref());
-            session.user = None;
-            session.token = None;
-            session.key = None;
-            session.save(&home)?;
-            Ok(())
+        Command::Logout { .. } => sign_out_here(&Home::locate()?),
+        Command::Settings(args) => {
+            let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
+            if words == ["screens"] {
+                let scenarios = match &args.look.mock {
+                    Some(name) => vec![mock_scenario(name)?],
+                    None => settings::dummy::Scenario::ALL.to_vec(),
+                };
+                let widths = args.look.width.map_or(vec![80, 120], |width| vec![width]);
+                print!(
+                    "{}",
+                    settings::all_screens(&scenarios, &widths, settings_paint())
+                );
+                return Ok(());
+            }
+            show_settings(&args.look, |hooks| {
+                let mut secret = |prompt: &str| {
+                    use std::io::IsTerminal;
+                    if !std::io::stdin().is_terminal() {
+                        return Err(
+                            "A password is asked for on the terminal: run this in one.".to_string()
+                        );
+                    }
+                    rpassword::prompt_password(prompt).map_err(|e| e.to_string())
+                };
+                settings::settings(
+                    hooks,
+                    &words,
+                    &mut settings::With {
+                        yes: args.yes,
+                        via: args.via.as_deref(),
+                        secret: &mut secret,
+                    },
+                )
+            })
+        }
+        Command::Activity(args) => {
+            let words: Vec<&str> = args.words.iter().map(String::as_str).collect();
+            show_settings(&args.look, |hooks| {
+                let filter = settings::screens::Filter {
+                    app: args.app.clone(),
+                    only: settings::only_of(args.state.as_deref())?,
+                    search: args.search.clone().unwrap_or_default(),
+                };
+                settings::activity(hooks, &words, filter)
+            })
         }
         Command::Whoami => {
             for line in networks::whoami(&Home::locate()?) {

@@ -20,6 +20,7 @@ clpsi ipfs upload notes.txt shots/ --to @me/docs                     # an app's 
 clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `wait <event> [s]`, `events`
 clpsi open tokens --headless --size 100x30 --keys 'until:PSI 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
+clpsi settings ;  clpsi settings limits ;  clpsi activity      # Home's Settings and Activity as text, and this terminal's vault (SETTINGS.md)
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`
@@ -127,6 +128,7 @@ another network; clpsi itself calls, there, only that network's own
 | `reflect.rs` | `call`, `describe` (`--typescript`: the types a web view is checked with), `session`: a plugin with no view, by its schema |
 | `apps.rs` | where modules come from: the app's site, or `--dev` |
 | `files.rs` | the user's own files for an app: clpsi's chooser of files (a plugin's `host.pick_files` / `save_file`; no view draws it), and what an app may then read or write by the handles it was given: only what the user chose, for that app, in this session. Files named on `clpsi <app> <command> <file>…` are chosen the same way |
+| `settings/` | `clpsi settings`, `clpsi activity`: Home's Settings in a terminal, and the vault's own section. What is the same setting as the web's, what is the terminal's, and what nothing answers yet: `SETTINGS.md`. (An app named `settings` or `activity` is opened with `clpsi open <app>`) |
 | `signin.rs` | signing in: clpsi's own screen, reached from a view's `sign_in` (the landing page's "Sign in"). An account whose key is in the vault, or an account name and a key file; the node says whether the key is the account's. Its first entry, signing in through the browser, is one function still to be written |
 
 ## Build
