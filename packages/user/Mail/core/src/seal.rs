@@ -94,8 +94,8 @@ pub fn seal(context: &[u8], from: &str, from_version: u32, readers: &[(&str, &dy
     }
     let header = Header { suite: SUITE, from: from.to_string(), from_version, slots };
     let cipher = Aes256Gcm::new_from_slice(&random.content_key).expect("a 32-byte key");
-    // Compressed, then sealed: always (crate::pack).
-    let packed = crate::pack::squeeze(plain).ok_or(SealError::TooLarge)?;
+    // Compressed, padded to a bucket's length, then sealed: always (crate::pack).
+    let packed = crate::pack::pad(&crate::pack::squeeze(plain).ok_or(SealError::TooLarge)?);
     let text = cipher.encrypt(Nonce::from_slice(&random.nonce), Payload { msg: &packed, aad: &header_hash(&header) }).map_err(|_| SealError::TooLarge)?;
     let sealed = SealedMail { header, nonce: random.nonce, text, sig: Vec::new() };
     let digest = digest(&sealed);
@@ -139,7 +139,8 @@ pub fn open(context: &[u8], sealed: &SealedMail, me: &str, secret: &[u8], boxes:
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| OpenError::Slot)?;
     let packed = cipher.decrypt(Nonce::from_slice(&sealed.nonce), Payload { msg: &sealed.text, aad: &header_hash(&sealed.header) }).map_err(|_| OpenError::Content)?;
     // (Bounded: what a hostile sender compressed costs at most the largest message. crate::pack.)
-    crate::pack::unsqueeze(&packed, wire::MAX_MAIL).map_err(|_| OpenError::Malformed)
+    let packed = crate::pack::unpad(&packed).map_err(|_| OpenError::Malformed)?;
+    crate::pack::unsqueeze(packed, wire::MAX_MAIL).map_err(|_| OpenError::Malformed)
 }
 
 /// The mail of an opened envelope, held to the envelope: the same sender,

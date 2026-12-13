@@ -378,7 +378,10 @@ fn a_file_is_sealed_in_chunks_in_the_senders_files_and_the_message_carries_its_k
     let attached: Attached = alice.call("attach", ("report.pdf".to_string(), "application/pdf".to_string(), file.clone())).unwrap();
     assert_eq!((attached.name.as_str(), attached.size), ("report.pdf", file.len() as u64));
     let space: Space = alice.call("space", ()).unwrap();
-    assert_eq!((space.granted, space.quota, space.used), (true, 16 << 20, file.len() as u64 + 3 * 16));
+    // (What is kept is each chunk padded to a bucket's length and sealed: a little more than the file, never less.)
+    let kept: u64 = chain.lock().unwrap().files.values().map(|bytes| bytes.len() as u64).sum();
+    assert_eq!((space.granted, space.quota, space.used), (true, 16 << 20, kept));
+    assert!(kept >= file.len() as u64 && kept <= file.len() as u64 * 17 / 16 + 3 * (256 + 16), "{kept} for {}", file.len());
     {
         let chain = chain.lock().unwrap();
         assert_eq!(chain.files.len(), 3);

@@ -196,7 +196,7 @@ fn what_is_sealed_is_compressed_first_and_a_bomb_is_refused_at_the_bound() {
     assert_eq!(open_as(&sealed, "bob").unwrap(), long);
     // A short one does not grow by more than a few bytes.
     let short = wire::pack(&mail(), wire::MAX_MAIL).unwrap();
-    assert!(sealed_to(&["bob"], &mail(), 4).text.len() <= short.len() + 16 + 8);
+    assert!(sealed_to(&["bob"], &mail(), 4).text.len() <= short.len().max(256) + 16 + 8);
     // THE MEASUREMENT (cargo test -p mail-core --test seal -- --nocapture): the bytes of an envelope's sealed text
     // (what the chain keeps, beside a header that is the same either way) for the three bodies e2e/sizes.mjs sends.
     let words = "the meeting on Friday is moved to noon because council passed a budget that nobody expected and we need figures before then please confirm".split(' ').collect::<Vec<_>>();
@@ -214,12 +214,40 @@ fn what_is_sealed_is_compressed_first_and_a_bomb_is_refused_at_the_bound() {
         let one = Mail { subject: "Size".into(), body, ..mail() };
         let before = wire::pack(&one, wire::MAX_MAIL).unwrap().len() + 16;
         let after = sealed_to(&["bob", "alice"], &one, 6).text.len();
-        println!("a body of {} bytes: sealed text {before} bytes uncompressed (schema 1), {after} bytes compressed (schema 2)", one.body.len());
-        assert!(after <= before + 8);
+        println!("a body of {} bytes: sealed text {before} bytes uncompressed (schema 1), {after} bytes compressed and padded (schema 3)", one.body.len());
+        assert!(after <= before.max(256) + 16 + 8);
+        assert_eq!(after - 16, mail_core::pack::bucket(after - 16), "the sealed text is a bucket and the seal's 16 bytes");
     }
     // Nobody seals what a reader would refuse (megabytes of nothing in a few dozen bytes): the bound on opening
     // is tested where the bytes can be made by hand (pack.rs).
     let all = [keys("bob")];
     let readers: Vec<(&str, &dyn mail_core::keys::PeerKeys)> = vec![("bob", &all[0] as _)];
     assert_eq!(seal::seal(CONTEXT_MAIL, "alice", 1, &readers, &vec![0u8; 8 << 20], &random(5)).err(), Some(SealError::TooLarge));
+}
+
+#[test]
+fn the_length_of_what_is_sealed_says_only_the_bucket() {
+    // Messages of many different lengths: the sealed text has few lengths, each a bucket of the ladder plus the
+    // seal's 16 bytes, and messages that differ by a word are as long as each other.
+    let noise = |n: usize, seed: u64| {
+        let mut x = seed;
+        (0..n).map(|_| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); char::from(b'a' + ((x >> 40) % 26) as u8) }).collect::<String>()
+    };
+    let length = |body: String| sealed_to(&["bob"], &Mail { body, ..mail() }, 8).text.len();
+    let mut seen = std::collections::BTreeSet::new();
+    for n in 0..120 {
+        let sealed = length(noise(n, 1));
+        assert_eq!(sealed - 16, mail_core::pack::bucket(sealed - 16));
+        seen.insert(sealed);
+    }
+    assert!(seen.len() <= 2, "120 short messages of different lengths have at most two lengths sealed: {seen:?}");
+    assert_eq!(length("Yes.".into()), length("No, never, not on any account.".into()));
+    // A long one: within 1/16 above, and the same as a neighbour's.
+    let (a, b) = (length(noise(20_000, 2)), length(noise(20_010, 3)));
+    assert_eq!(a, b);
+    // Padding that is not exactly the ladder's is not opened (a sender cannot signal in it).
+    let mut sealed = sealed_to(&["bob"], &mail(), 9);
+    assert_eq!(open_as(&sealed, "bob").unwrap(), mail());
+    sealed.text.push(0);
+    assert!(open_as(&sealed, "bob").is_err());
 }

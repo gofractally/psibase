@@ -2,7 +2,8 @@
 //! sealed (headers and body: the whole packed [`crate::wire::Mail`]), and
 //! an attachment's chunks are too unless the file's type is one that is
 //! compressed already ([`already_compressed`]). There is ONE format and
-//! no flag for a message: schema version 2 says it.
+//! no flag for a message: the schema's version says it (3: compressed, then
+//! padded to a bucket's length, below).
 //!
 //! Brotli (the tree's compressor: the `brotli` crate, as Files uses it),
 //! which runs in the client plugin's wasm and natively. Its built-in
@@ -97,6 +98,55 @@ pub fn unsqueeze_chunk(packed: &[u8], max: usize) -> Result<Vec<u8>, PackError> 
         return Err(PackError::TooLarge);
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------- padding
+//
+// WHAT IS SEALED HAS ONE OF A FEW LENGTHS. Compression makes the length of
+// what is sealed depend on what is written, and the length of sealed bytes
+// is public (on chain, in Files). So the compressed bytes are padded INSIDE
+// the seal, always, messages and the chunks of files alike:
+//
+//     inside = u32 LE (length of the compressed bytes) | compressed bytes | zeros
+//
+// up to the next bucket: a multiple of 256 bytes up to 4 KiB, and above
+// that a multiple of 1/16 of the power of two at or below the length
+// (4 KiB..8 KiB: 256; 8..16 KiB: 512; ...; 512 KiB..1 MiB: 32 KiB). At most
+// 255 bytes more for a short message and at most 1/16 (6.25%) more for a
+// long one. Who sees the sealed bytes learns the bucket and nothing finer.
+// A reader refuses anything that is not exactly this: another length than
+// a bucket's, or padding that is not zeros.
+
+/// Up to this many bytes a bucket is a multiple of [`PAD_STEP`].
+pub const PAD_FINE: usize = 4096;
+pub const PAD_STEP: usize = 256;
+/// Above [`PAD_FINE`]: this many buckets for each doubling of the length.
+pub const PAD_PER_DOUBLING: u32 = 16;
+
+/// The length that `n` bytes (the count and the compressed bytes) are padded to.
+pub fn bucket(n: usize) -> usize {
+    let step = if n <= PAD_FINE { PAD_STEP } else { 1usize << (n.ilog2() - PAD_PER_DOUBLING.ilog2()) };
+    n.max(1).div_ceil(step) * step
+}
+
+/// The compressed bytes as they are sealed: counted, and padded to their bucket.
+pub fn pad(packed: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bucket(4 + packed.len()));
+    out.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+    out.extend_from_slice(packed);
+    out.resize(bucket(4 + packed.len()), 0);
+    out
+}
+
+/// The compressed bytes of what [`pad`] made, and of nothing else.
+pub fn unpad(inside: &[u8]) -> Result<&[u8], PackError> {
+    let count = inside.get(..4).ok_or(PackError::Malformed)?;
+    let length = u32::from_le_bytes(count.try_into().expect("four bytes")) as usize;
+    let end = length.checked_add(4).filter(|end| *end <= inside.len()).ok_or(PackError::Malformed)?;
+    if inside.len() != bucket(end) || inside[end..].iter().any(|byte| *byte != 0) {
+        return Err(PackError::Malformed);
+    }
+    Ok(&inside[4..end])
 }
 
 /// THE RULE for an attachment: its chunks are compressed unless the file
@@ -204,5 +254,43 @@ mod tests {
         for (mime, name) in [("text/plain", "notes.txt"), ("image/svg+xml", "a.svg"), ("image/bmp", "a.bmp"), ("audio/wav", "a.wav"), ("application/json", "a.json"), ("", "notes.txt"), ("", "noending"), ("text/csv", "a.zip"), ("application/wasm", "a.wasm")] {
             assert!(!already_compressed(mime, name), "{mime} {name}");
         }
+    }
+
+    #[test]
+    fn what_is_sealed_has_a_buckets_length_and_only_exact_padding_is_taken() {
+        // The ladder: 256 up to 4 KiB, then sixteen buckets for each doubling.
+        assert_eq!([1, 256, 257, 4096].map(bucket), [256, 256, 512, 4096]);
+        assert_eq!([4097, 8191, 8192, 8193, 16385, 65537].map(bucket), [4352, 8192, 8192, 8704, 17408, 69632]);
+        assert_eq!(bucket(1_015_808), 1_015_808);
+        let mut last = 0;
+        for n in 1..300_000usize {
+            let b = bucket(n);
+            assert!(b >= n && b >= last, "a bucket holds its length and the ladder never goes down ({n})");
+            assert!(b - n < 256 || (b - n) * 16 <= n, "at most 255 bytes or 1/16 more ({n} -> {b})");
+            assert_eq!(bucket(b), b, "a bucket is its own");
+            last = b;
+        }
+        // Every length in a bucket comes out as the same length, and comes back.
+        for n in [0usize, 1, 100, 251, 252, 253, 4000, 5000, 70_000] {
+            let bytes: Vec<u8> = (0..n).map(|i| (i * 7 + 1) as u8).collect();
+            let padded = pad(&bytes);
+            assert_eq!(padded.len(), bucket(n + 4));
+            assert_eq!(unpad(&padded).unwrap(), &bytes[..]);
+        }
+        assert_eq!(pad(&[1; 1]).len(), pad(&[2; 252]).len());
+        assert_ne!(pad(&[2; 252]).len(), pad(&[2; 253]).len());
+        // Not exactly what `pad` makes: refused.
+        let good = pad(&[9; 100]);
+        let mut dirty = good.clone();
+        *dirty.last_mut().unwrap() = 1;
+        assert_eq!(unpad(&dirty), Err(PackError::Malformed), "padding that is not zeros");
+        assert_eq!(unpad(&good[..good.len() - 1]), Err(PackError::Malformed), "not a bucket's length");
+        let mut longer = good.clone();
+        longer.resize(512, 0);
+        assert_eq!(unpad(&longer), Err(PackError::Malformed), "a larger bucket than the bytes need");
+        let mut lying = good.clone();
+        lying[..4].copy_from_slice(&1000u32.to_le_bytes());
+        assert_eq!(unpad(&lying), Err(PackError::Malformed), "a count beyond the bytes");
+        assert_eq!(unpad(&[1, 0]), Err(PackError::Malformed));
     }
 }

@@ -14,7 +14,7 @@
 
 use ipfs_client_api::apps::{self as files, Usage};
 use mail_client_api::{self as api, failure};
-use psibase_client_plugin::{kind, Error, Remote, Result};
+use psibase_client_plugin::{self as pcp, kind, Error, Remote, Result};
 
 pub const FILES: &str = "ipfs";
 const MIB: u64 = 1 << 20;
@@ -79,6 +79,8 @@ pub fn short(more: u64, what: &str) -> Error {
 pub fn plain(error: Error, usage: &Usage, need: u64, what: &str) -> Error {
     let text = error.text().to_string();
     let has = |words: &str| text.contains(words);
+    // (The node's own words go to the log, for whoever looks into it; the person reads ChainMail's.)
+    pcp::log(&format!("mail: Files refused {what} ({}): {text}", error.kind()));
     match error.kind() {
         kind::NEEDS_USER => own(failure::FILES_ASKED, format!("Files is asking whether ChainMail may keep files for you. Answer there, then add {what} again.")),
         kind::DECLINED => own(failure::FILES_DECLINED, format!("You did not let ChainMail keep files for you, so it cannot keep {what}. You can allow it again in Files, under Apps.")),
@@ -86,7 +88,8 @@ pub fn plain(error: Error, usage: &Usage, need: u64, what: &str) -> Error {
         _ if has("over the quota") => short((usage.used + need).saturating_sub(usage.quota).max(1), what),
         _ if has("has no grant") || has("did not let") => own(failure::FILES_DECLINED, format!("ChainMail is not allowed to keep files for you now, so it cannot keep {what}. You can allow it again in Files, under Apps.")),
         _ if has("at most 1,048,576") || has("larger than an app's folder") => Error::new(format!("A piece of {what} is larger than Files takes in one piece. This is a fault of ChainMail's: nothing was sent.")),
-        _ if has("not enough") || has("insufficient") || has("fuel") => Error::new(format!("Your account has too little fuel to keep {what} now. Nothing was sent.")),
+        // (The resource service's own refusal comes as the chain's sentence, not yet as the kind: both are read.)
+        _ if error.kind() == kind::OUT_OF_FUEL || has("insufficient resource balance") => Error::of(kind::OUT_OF_FUEL, format!("Your account has too little fuel to keep {what} now (a file costs fuel for every megabyte). Nothing was sent.")),
         _ => Error::new(format!("Files could not keep {what} just now. Nothing was sent; try again in a moment.")),
     }
 }

@@ -14,10 +14,14 @@ use aes_gcm::{Aes256Gcm, Nonce};
 
 /// The most bytes of a sealed chunk: one file of the app's folder in Files.
 pub const CHUNK_SEALED: usize = 1 << 20;
-/// The bytes of the file in a chunk (all but the last are full).
-/// (1 KiB is left for a slice that compression makes a little LARGER:
-/// Brotli adds at most 4 bytes for each 16 KiB it cannot shrink.)
-pub const CHUNK_PLAIN: usize = CHUNK_SEALED - 16 - 1024;
+/// The most bytes inside a sealed chunk: the largest bucket of the padding
+/// (crate::pack) that fits with the seal's 16 bytes.
+pub const CHUNK_INSIDE: usize = 31 * 32 * 1024;
+/// The bytes of the file in a chunk (all but the last are full). (4 bytes
+/// are the padding's count, and 1 KiB is left for a slice that compression
+/// makes a little LARGER: Brotli adds at most 4 bytes for each 16 KiB it
+/// cannot shrink.)
+pub const CHUNK_PLAIN: usize = CHUNK_INSIDE - 4 - 1024;
 
 const AAD: &[u8] = b"psibase mail/1/chunk";
 
@@ -45,12 +49,13 @@ pub fn seal_chunk(key: &[u8; 32], index: u32, plain: &[u8], packed: bool) -> Opt
         return None;
     }
     let squeezed = packed.then(|| crate::pack::squeeze_chunk(plain));
-    let inside = squeezed.as_deref().unwrap_or(plain);
-    if inside.len() + 16 > CHUNK_SEALED {
+    // (Padded to a bucket's length whether compressed or not: one form.)
+    let inside = crate::pack::pad(squeezed.as_deref().unwrap_or(plain));
+    if inside.len() > CHUNK_INSIDE {
         return None;
     }
     let cipher = Aes256Gcm::new_from_slice(key).ok()?;
-    let sealed = cipher.encrypt(Nonce::from_slice(&nonce(index)), Payload { msg: inside, aad: AAD }).ok()?;
+    let sealed = cipher.encrypt(Nonce::from_slice(&nonce(index)), Payload { msg: &inside, aad: AAD }).ok()?;
     Some((sha256(&[&sealed]), sealed))
 }
 
@@ -73,7 +78,8 @@ pub fn open_chunk(key: &[u8; 32], index: u32, named: &Cid, sealed: &[u8], packed
     }
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| ChunkError::Sealed)?;
     let inside = cipher.decrypt(Nonce::from_slice(&nonce(index)), Payload { msg: sealed, aad: AAD }).map_err(|_| ChunkError::Sealed)?;
-    let plain = if packed { crate::pack::unsqueeze_chunk(&inside, length).map_err(|_| ChunkError::Length)? } else { inside };
+    let inside = crate::pack::unpad(&inside).map_err(|_| ChunkError::Length)?;
+    let plain = if packed { crate::pack::unsqueeze_chunk(inside, length).map_err(|_| ChunkError::Length)? } else { inside.to_vec() };
     if plain.len() != length || length > CHUNK_PLAIN {
         return Err(ChunkError::Length);
     }
@@ -98,12 +104,13 @@ mod tests {
         assert_eq!(chunk_range(CHUNK_PLAIN as u64 + 5, 1), Some((CHUNK_PLAIN as u64, 5)));
         assert_eq!(chunk_range(10, 1), None);
         let (_, sealed) = seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN], false).unwrap();
-        assert_eq!(sealed.len(), CHUNK_SEALED - 1024);
+        assert_eq!(sealed.len(), CHUNK_INSIDE + 16, "a full chunk is the largest bucket and the seal");
+        assert!(CHUNK_INSIDE + 16 <= CHUNK_SEALED && crate::pack::bucket(CHUNK_INSIDE) == CHUNK_INSIDE);
         assert!(seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN + 1], false).is_none());
         // Compressed first: bytes that cannot shrink still fit a file of the folder; bytes that can are small.
         let noise: Vec<u8> = (0..CHUNK_PLAIN as u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 11) as u8 ^ (n >> 3) as u8).collect();
         let (name, sealed) = seal_chunk(&[7; 32], 0, &noise, true).unwrap();
-        assert!(sealed.len() <= CHUNK_SEALED, "{}", sealed.len());
+        assert!(sealed.len() <= CHUNK_INSIDE + 16, "{}", sealed.len());
         assert!(open_chunk(&[7; 32], 0, &name, &sealed, true, noise.len()).unwrap() == noise);
         let (_, small) = seal_chunk(&[7; 32], 0, &vec![1u8; CHUNK_PLAIN], true).unwrap();
         assert!(small.len() < 1024);

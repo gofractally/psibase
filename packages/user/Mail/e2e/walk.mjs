@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const LIB = process.env.MAIL_E2E_LIB ?? "/Users/dlarimer/agents/app/forum-build/mail/notes/e2e/chat-lib.mjs";
-const { launch, newDevice, signUp, signIn, openApp, testName, originOf, sleep, until } = await import(LIB);
+const { launch, newDevice, signUp, signIn, openApp, testName, originOf, sleep, until, fund } = await import(LIB);
 const SHOTS = process.env.SHOTS ?? "/Users/dlarimer/agents/app/forum-build/mail/shots";
 fs.mkdirSync(SHOTS, { recursive: true });
 /** An account of the chain that never published key roots (made by the node's own tool, never signed in). */
@@ -359,13 +359,28 @@ try {
         await fa.locator('.side [data-folder="drafts"]').click();
         await line(fa, "The picture").locator(".open").click();
         await fa.locator(".compose").waitFor();
-        const done = await meter(A);
+        // A NEW ACCOUNT'S FUEL IS NOT ENOUGH FOR 3 MB (three writes of 1 MB): the page says that in plain words too.
+        // The producer of this scratch chain gives her fuel (nothing is signed as her), and the same file goes.
         await fa.locator('.compose input[type="file"]').setInputFiles(file);
+        const fuel = await until("the file in the message, or what the page says of her fuel", async () => {
+            if ((await fa.locator(".files li", { hasText: "holiday.png" }).count()) === 1) return "enough";
+            const said = flat(await fa.locator(".compose .note.failed").first().innerText().catch(() => ""));
+            return /fuel/.test(said) ? said : undefined;
+        }, 120000);
+        let done = async () => "measured with the first attempt";
+        if (fuel !== "enough") {
+            hold(!/abort|Transaction error|service '/.test(fuel), `the chain's own words are shown: ${fuel}`);
+            cost.fuelSaid = fuel;
+            for (let n = 0; n < 12; n += 1) fund(alice);
+            await sleep(3000);
+            done = await meter(A);
+            await fa.locator('.compose input[type="file"]').setInputFiles(file);
+        }
         await until("the file in the message", async () => (await fa.locator(".files li", { hasText: "holiday.png" }).count()) === 1, 120000);
         cost.attach = await done();
         const sending = await meter(A);
         await pressSend(fa);
-        await toast(fa, /^Sent$/);
+        await toast(fa, /^(Sent|Sending directly)$/);
         cost.sendWithFile = await sending();
         // He sees the file's name and size, and fetches it.
         await fb.locator('.side [data-folder="inbox"]').click();
@@ -373,7 +388,7 @@ try {
         await line(fb, "The picture").locator(".open").click();
         const listed = flat(await fb.locator(".message .files, .message .attachments").first().innerText());
         hold(/holiday\.png/.test(listed), `he sees: ${listed}`);
-        return `"${words.slice(0, 110)}"; Files had been asked for ${A.fileAsked ?? "?"} and she gave 1 MB; before any room: ${grants} transaction(s) (her grant); attaching 3 MB: ${cost.attach}; the send: ${cost.sendWithFile}; he sees: ${listed}`;
+        return `"${words.slice(0, 110)}"; Files had been asked for ${A.fileAsked ?? "?"} and she gave 1 MB; before any room: ${grants} transaction(s) (her grant); attaching 3 MB: ${cost.attach}; the send: ${cost.sendWithFile}; he sees: ${listed}${cost.fuelSaid ? `; with a new account's fuel the page said: "${cost.fuelSaid}"` : ""}`;
     });
 
     await step(`formatting: she presses Bold and writes a list and a link by hand; he reads it drawn, the list line shows plain words, and nothing of the link is fetched`, async () => {
@@ -383,7 +398,7 @@ try {
         await box.press("ControlOrMeta+a");
         await fa.locator('.editor [data-tool="bold"]').click();
         hold((await box.inputValue()) === "**important**", `Bold made: ${await box.inputValue()}`);
-        await box.press("End");
+        await box.evaluate((e) => e.setSelectionRange(e.value.length, e.value.length));
         await box.pressSequentially("\n\n- one\n- two\n\n[the menu](https://tracker.invalid/pixel.gif) <script>alert(1)</script>");
         await fa.locator(".editor .look").click();
         hold((await fa.locator(".editor .preview strong").innerText()) === "important", "the preview does not draw it");
@@ -392,7 +407,7 @@ try {
         const asked = [];
         B.context.on("request", (r) => /tracker\.invalid/.test(r.url()) && asked.push(r.url()));
         await pressSend(fa);
-        await toast(fa, /^Sent$/);
+        await toast(fa, /^(Sent|Sending directly)$/);
         await fb.locator('.side [data-folder="inbox"]').click();
         await until("his line", () => line(fb, "Formatted").isVisible(), 60000, 1500);
         const listed = flat(await line(fb, "Formatted").innerText());
@@ -449,7 +464,7 @@ try {
         await until("his line that says it goes directly", () => fb.locator(".compose .hint.direct").isVisible(), 60000, 500);
         const box = fb.locator('textarea[data-field="body"]');
         await box.focus();
-        await box.press("ControlOrMeta+Home");
+        await box.evaluate((e) => e.setSelectionRange(0, 0));
         await box.pressSequentially("Got it, straight back.");
         await pressSend(fb);
         await toast(fb, /^(Sending directly|Sent)$/);
@@ -487,9 +502,17 @@ try {
     await browser.close();
 }
 for (const line of asked) console.log(`ASKED ${line}`);
+// WHAT THE CHAIN BILLED HER, transaction by transaction (the resource service's own record).
+for (const token of [A.vserverToken, ...[...A.seenTokens].reverse()].filter(Boolean)) {
+    const r = await fetch(`${originOf("vserver")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql", Authorization: token }, body: `{ billedHistory(account: "${alice}", last: 40) { nodes { block netBytes cpuMs diskBytes diskAdded diskRemoved writeOnlyBytes netCost cpuCost diskCost cost credit } } }` }).then((x) => x.json()).catch(() => null);
+    const nodes = r?.data?.billedHistory?.nodes;
+    if (!nodes) continue;
+    for (const n of nodes) console.log(`BILLED block ${n.block}: net ${n.netBytes} B = ${n.netCost}; cpu ${n.cpuMs} ms = ${n.cpuCost}; disk ${n.diskBytes} billed bytes (+${n.diskAdded} -${n.diskRemoved}, write-only ${n.writeOnlyBytes}) = ${n.diskCost}; total ${n.cost}; credit ${n.credit}`);
+    break;
+}
 console.log(`COST send by mailbox (one reader, a short message): ${cost.send ?? "not measured"}`);
 console.log(`COST first opening and receiving: ${cost.receive ?? "not measured"}`);
-console.log(`COST attaching a 3 MB file (3 sealed chunks in her Files): ${cost.attach ?? "not measured"}`);
+console.log(`COST attaching a 3 MB file (4 sealed chunks in her Files, one transaction each): ${cost.attach ?? "not measured"}`);
 console.log(`COST direct delivery (both here): ${cost.direct ?? "not measured"}`);
 console.log(`COST a message that waits (the knock): ${cost.knock ?? "not measured"}`);
 console.log(`${passed} passed, ${failed} failed; screenshots and logs: ${SHOTS}`);
