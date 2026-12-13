@@ -50,8 +50,39 @@ LogEntry  { room, seq: u64, at: u32, actor: AccountNumber, kind: u8, subject: Op
 Featured  { fewer, older, name }                     as today: the order of the landing page, public rooms only
 ```
 
-**As built** (service tables 5 to 13, in the order above; limits in `chat-wire::limits`, rights in
+**As built** (service tables 9 to 17, in the order above; limits in `chat-wire::limits`, rights in
 `chat-wire::rights`, member permissions in `chat-wire::permissions`):
+- TABLE NUMBERS. The main line's first registry (DESIGN.md's stage G) is installed on the scratch chain under
+  the numbers 5 to 8, with rows. `Packages::setSchema` (../Packages/TABLE-RETIREMENT.md) takes a declared table
+  only if it continues the last declaration of its number (optional members appended, the same indexes) or if
+  nothing is stored under the number. None of the four rows of this registry continues what its number held, so
+  the whole registry has numbers of its own and the old four are retired (`RETIRED_TABLES = [0, 5, 6, 7, 8]`;
+  `cleanup(max)` deletes their rows, anybody calls it, and whoever calls is credited the storage they free):
+
+  | number | main line (recorded on the chain) | this registry | what was done |
+  |---|---|---|---|
+  | 0 | retired (the key directory) | retired | as the main line |
+  | 1 to 4 | Counter, Mail, Body, Inbox | the same | untouched |
+  | 5 | RoomTable (`creator`, `admins: Vec`, `public`; no second key) | none | RETIRED. The new `Room` drops members of the old row and has a second key: no continuation |
+  | 6 | MemberTable `{ room, account }` | none | RETIRED. (`at` could have been appended as an option, but a member row means nothing without its room's row, which is gone: no old member attaches to a new room of the name) |
+  | 7 | BanTable `{ room, account }`, no second key | none | RETIRED. The new `Ban` has a second key (by end) |
+  | 8 | FeaturedTable | none | RETIRED. The same row type, but its rows are the places of rooms that are gone |
+  | 9 | none | RoomTable | new number |
+  | 10 | none | AdminTable | new number |
+  | 11 | none | MemberTable | new number |
+  | 12 | none | BanTable | new number |
+  | 13 | none | MuteTable | new number |
+  | 14 | none | LinkTable | new number |
+  | 15 | none | RequestTable | new number |
+  | 16 | none | LogTable | new number |
+  | 17 | none | FeaturedTable | new number |
+
+  WHAT HAPPENS TO THE OLD ROWS: nothing reads them. They lie under 5 to 8 until `cleanup` has deleted them (each
+  key counts: a row, and each key of a second index). THE NETWORK'S OWN ROOM is made again in table 9 by `init`,
+  which the package's postinstall runs as `chat` at every install: it finds no room of the name in the new table
+  and makes it (owner `chat`, empty description, no admins). What the old default room said of itself, and its
+  admins, are not carried over; every other room of the old registry, with its members and bans, is gone, and
+  its name is free. (Open decision 19.) No table is declared under two shapes and no action reads a retired row.
 - `keep` and `newcomer` are each two plain fields, a kind and a number (`chat-wire::history`: `KEEP_ALL`,
   `KEEP_DAYS`, `KEEP_COUNT`; `NEWCOMER_NOTHING`, `NEWCOMER_LAST`, `NEWCOMER_ALL_KEPT`; days 1 to 3,650, lines 1 to
   1,000,000). No row, action or event in this tree carries an enum with a value in it, and a key, an action's
@@ -111,21 +142,21 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 
 | action | who | does |
 |---|---|---|
-| `createRoom(name, title, description, picture, accent, private, keeper)` | anyone with chat keys | makes the room; the sender is the owner; public: the sender is its first member |
+| `createRoom(name, title, description, picture, accent, private, keeper)` | anyone | makes the room; the sender is the owner; public: the sender is its first member |
 | `editRoom(name, title, description, picture, accent)` | [INFO] | |
 | `setModes(name, announce, slow, defaults, timer, keepKind, keepN, newcomerKind, newcomerN)` | [INFO] | all the modes at once |
 | `setRequests(name, on)` | [INVITE] | |
 | `setPrivate(name, private)` | owner | public → private drops the member rows as they are swept (the list stops being kept); private → public starts empty |
 | `setAdmin(name, account, rights, title)` | [ADMINS], rule above | makes or changes an admin; `rights == 0` removes |
 | `resign(name)` | an admin | removes the sender's own row |
-| `handOver(name, to)` | owner | `to` must have chat keys; the old owner becomes a plain member |
+| `handOver(name, to)` | owner | `to` must be an account of the network; the old owner becomes a plain member |
 | `ban(name, account, reason, until)` | [BAN] | not the owner; an admin only by one who could remove that admin; removes the member row and any request; private room: `epoch += 1` (section 7) |
 | `unban(name, account)` | [BAN] | |
 | `mute(name, account, until)` / `unmute` | [BAN] | same limits as ban |
 | `makeLink(name, id, label, expires, limit)` | [INVITE] | at most 32 links that are neither revoked nor expired |
 | `revokeLink(name, id)` | [INVITE] | |
-| `joinRoom(name)` | anyone with keys, not banned | PUBLIC room, requests off: member row. Requests on: a `Request` row |
-| `joinByLink(name, id, sig)` | anyone with keys, not banned | the link is live (not revoked, not expired, `used < limit`); `sig` is the link key's signature over `(chain id, "chat room link", name, sender)`; `used += 1`; public room: member row; private room: a `Request` row marked with the link, which any device holding the key and the INVITE right (or the member permission "add members") answers by sealing the key to the joiner and calling `admit` |
+| `joinRoom(name)` | anyone not banned | PUBLIC room, requests off: member row. Requests on: a `Request` row |
+| `joinByLink(name, id, sig)` | anyone not banned | the link is live (not revoked, not expired, `used < limit`); `sig` is the link key's signature over `(chain id, "chat room link", name, sender)`; `used += 1`; public room: member row; private room: a `Request` row marked with the link, which any device holding the key and the INVITE right (or the member permission "add members") answers by sealing the key to the joiner and calling `admit` |
 | `approve(name, account)` / `deny(name, account)` | [INVITE] | public: member row; private: the row goes (the key travels sealed, off chain) |
 | `admit(name, account)` | [INVITE], or a member where bit 4 is set and the request carries a live link | removes a link-marked request once the key has been sent |
 | `leaveRoom(name)` | a member, or one with a request | removes the row |
@@ -135,11 +166,11 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 **As built**, where the table above left something open or the build differs:
 - `keeper` is given at `createRoom` and no action changes it afterwards (the table has none that does). Open
   decision 14.
-- `setAdmin`: the admin must have chat keys, must not be banned, and of a public room must be a member (the
-  network's own room has no members: any account with chat keys). An admin of a public room who leaves
+- `setAdmin`: the admin must be an account of the network, must not be banned, and of a public room must be a
+  member (the network's own room has no members: any account). An admin of a public room who leaves
   (`leaveRoom`) gives its row up with its membership; that is a `Resigned` entry of the log. In a private room an
   admin row stands by itself: the chain knows no members there.
-- `handOver`: `to` must not be banned, and of a public room must be a member already. If `to` was an admin its row
+- `handOver`: `to` must be an account of the network, must not be banned, and of a public room must be a member already. If `to` was an admin its row
   goes: the owner has none.
 - `ban` also takes the banned account's ADMIN row (that is why only one who could remove the admin may ban it); a
   `mute` leaves the admin what it is. Nobody bans or mutes itself. A ban or mute of an account already banned or
@@ -154,7 +185,7 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 - `joinByLink` in a public room makes a member whether or not requests are on (the link is the approval).
 - `admit` by one WITHOUT the invite right: a private room keeps no member list, so the chain cannot tell a member
   from anybody else. Where the room's defaults let members add members and the request's link is neither revoked
-  nor expired, any account with chat keys that is not banned can clear the request (in a public room: a member).
+  nor expired, any account that is not banned can clear the request (in a public room: a member).
   It gives nobody the key; it can remove a request before the key was sent, and the joiner then asks again. Open
   decision 15.
 - A link that is "over" for `sweepRoom` is one that is revoked, expired or used up AND was made more than a day
@@ -164,8 +195,16 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
   row last; until then `createRoom` refuses the name.
 - `closeRoom` removes no row itself.
 - The network's own room: section 9.
-- Every "must have chat keys" of the rooms is one function of the service (`can_chat`), because the key directory
-  is about to move (KEYS-DESIGN.md).
+- NO KEYS ARE ASKED FOR. Chat has no key table any more (KEYS-DESIGN.md sections 0, 2, 4): an account's keys in
+  Chat derive from the key roots it published (`key-roots`), which the clients read (`roots_of`), and the main
+  line's `send` stores sealed bytes for any account named, roots or none. The rooms follow the same rule: the
+  sender of `createRoom`, `joinRoom`, `joinByLink` and `admit` is asked for no key and no roots, and `keeper` is
+  stored as given. An account with no roots is a member like any other to the chain; what cannot be sealed to it
+  (a private room's key) waits on the devices, as a direct message to it does. The service's one function
+  `can_chat` is gone. In its place, for the two cases where somebody ELSE names an account to a standing and no
+  member row vouches for it (`setAdmin` of a private room or the network's own; `handOver`), the service asks
+  Accounts whether the account exists (`an_account`: "no such account"), so that a room is not handed to a name
+  that is nobody's. Open decision 20.
 
 Signature check for `joinByLink`: ECDSA over **secp256k1**, the curve of the account key roots (KEYS-DESIGN.md).
 An earlier draft said P-256, for no better reason than that Chat's stand-in message keys (suite 1) are P-256, which
@@ -340,8 +379,8 @@ owner's open decision (11.1).
 picture EMPTY, and `editRoom` keeps them empty (its description and accent are its own). Everybody is in it and
 no row says so: `joinRoom`, `joinByLink` and `leaveRoom` refuse it, so it has no links and no requests
 (`makeLink`, `setRequests` refuse too), no members on chain and no place in the featured order. It cannot be
-closed, made private or handed over (handing over is refused pending 11.1). Its owner names admins (any account
-with chat keys), and they edit, ban, mute and set its modes like any room's.
+closed, made private or handed over (handing over is refused pending 11.1). Its owner names admins (any
+account), and they edit, ban, mute and set its modes like any room's.
 
 ## 10. A small group becoming a room (designed, not ruled, not to be built yet)
 
@@ -370,11 +409,20 @@ From the build of step 1:
 
 14. `keeper` cannot be changed after the room is made: which action should, and with which right.
 15. `admit` in a private room by one without the invite right (section 3, As built): the chain cannot know
-    members, so "a member may admit" is "anybody who can chat and is not banned may clear a link request". Keep
+    members, so "a member may admit" is "anybody who is not banned may clear a link request". Keep
     it, or make `admit` the invite right's alone.
 16. Whether a link join into a public room should wait for approval when requests are on (as built: it does not).
 17. No cap on bans; 64 admins; 32 links in use. Whether any of these should be different.
 18. The chain id is not in the link join's digest (section 3, As built).
+
+From the merge with the main line (keys from roots, table retirement):
+
+19. The rooms of the first registry (tables 5 to 8) are not carried into this one (section 2, As built): only the
+    network's own room is made again, by `init`, without its old description and admins. Whether any room of
+    the scratch chain is worth a one-time carrying action; as built there is none.
+20. With no key asked for, the rooms ask Accounts whether an account named an admin or the new owner exists
+    (section 3, As built). The main line asks nothing of the accounts a mail names. Keep the check, or drop it
+    and let a room be handed to any name.
 
 ## 12. Build order and what proves each step
 
@@ -383,11 +431,11 @@ From the build of step 1:
    mute of the owner refused; expired ban and mute no longer bind and can be swept; link: expired, revoked, used
    up, wrong signature, signature for another account, all refused; requests approve/deny; private-room ban bumps
    the epoch; the log's entries and its trim; storage: payer and credited deleter for every row kind.
-   NOTE: this changes the `Room`, `Member`, `Ban` rows and adds five tables. On the scratch chain that cannot be
-   reset this would need more retired declarations (see the service's tables 5 to 9); the coordinator is to be
-   told before any are added. AS BUILT there are none: tables 5 to 13 were given the new rows outright, so the
-   service must not be installed over a chain that holds rooms of the old shape. What to do with such a chain
-   is not decided here.
+   NOTE: this changes the `Room`, `Member`, `Ban` rows and adds five tables. AS BUILT the registry is in tables
+   9 to 17 and the first registry's numbers 5 to 8 are retired (section 2, As built, the table of numbers), so
+   the package installs over a chain that holds rooms of the old shape: `setSchema` accepts the tables left out
+   and the new numbers, under which nothing is stored; `init` makes the network's own room again; `cleanup`
+   deletes the old rows. (Not proved by an install: chain tests only.)
 2. **chat-core.** `RoomLine` and its bodies, sign and verify, the judgement of section 6 as one pure function of
    (line, standing at that time, room settings), the state-at-time rebuild from log entries, the link rule. Tests
    table-driven over every body kind and every refusal.
@@ -399,7 +447,7 @@ From the build of step 1:
 Built so far: STEP 1, on the branch `claude/chat-rooms`: the service (`service/src/lib.rs`), the queries
 (`query-service/src/lib.rs`), the shared limits, rights, log kinds, events and the link join's digest
 (`wire/src/lib.rs`). It replaced the registry of DESIGN.md's stage G. Proved by chain tests only
-(`service/src/rooms_tests.rs`, 26 tests; with the 27 of keys and mail, 53): it has been installed on no chain.
+(`service/src/rooms_tests.rs`, 26 tests; with the 23 of mail and `cleanup`, 49): it has been installed on no chain.
 
 What the tests prove, one edge each: an admin without each right is refused that right's actions and with only
 that right is refused all the others; a moderator names nobody; an admin gives no right it lacks and touches no
