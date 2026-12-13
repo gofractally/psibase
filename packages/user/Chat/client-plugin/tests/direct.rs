@@ -80,6 +80,15 @@ impl<'a> Net<'a> {
         self.nodes[at].peer.done("intro_state", (true,));
     }
 
+    /// The page of a node starts again with nobody told (a reload): its connections are gone with it, the
+    /// other ends still hold theirs, and its plugin, which outlives the page, is told the introducer is there.
+    fn restart(&mut self, at: usize) {
+        self.links.retain(|_, link| link.offerer != at && link.answerer != Some(at));
+        self.nodes[at].instance = format!("{:016x}", 0xc0 + at + self.frames.len());
+        self.nodes[at].peer.take_events();
+        self.nodes[at].peer.done("intro_state", (true,));
+    }
+
     fn other(&self, cid: &str, at: usize) -> Option<usize> {
         let link = self.links.get(cid)?;
         let other = if link.offerer == at { link.answerer? } else { link.offerer };
@@ -126,14 +135,16 @@ impl<'a> Net<'a> {
                     "rtc_answer" => {
                         let (cid, _account, _device, sdp): (String, String, String, String) = psio::from_pssz(&body).unwrap();
                         assert_eq!(sdp, format!("offer of {cid}"));
-                        self.links.get_mut(&cid).expect("an offer that was made").answerer = Some(at);
+                        // (An offer of a page that is gone meanwhile is answered all the same: nobody takes the answer.)
+                        let Some(link) = self.links.get_mut(&cid) else { continue };
+                        link.answerer = Some(at);
                         self.nodes[at].peer.done("rtc_local", (cid.clone(), format!("answer of {cid}")));
                         any = true;
                     }
                     "rtc_accept" => {
                         let (cid, sdp): (String, String) = psio::from_pssz(&body).unwrap();
                         assert_eq!(sdp, format!("answer of {cid}"));
-                        let link = self.links.get_mut(&cid).unwrap();
+                        let Some(link) = self.links.get_mut(&cid) else { continue };
                         link.open = true;
                         let (a, b) = (link.offerer, link.answerer.unwrap());
                         // Each page reads the two fingerprints from the descriptions it applied. With somebody
@@ -701,6 +712,10 @@ fn two_devices_of_one_account_converge_both_ways_and_stay_equal_with_no_transact
     net.run();
     assert_eq!(alice.conv(&conv).unwrap().unread, 0);
     assert_eq!(alice2.info(&conv).draft, "typed on the first");
+    // Emptied on the second: empty on the first.
+    draft(&alice2, &conv, "");
+    net.run();
+    assert_eq!((alice.info(&conv).draft.as_str(), alice2.info(&conv).draft.as_str()), ("", ""));
     assert!(!alice2.texts(&conv).contains(&"one".to_string()) && !alice.texts(&conv).contains(&"one".to_string()));
     assert!(!alice.conv(&request).unwrap().request);
     assert_eq!(alice.texts(&conv), alice2.texts(&conv));
@@ -752,6 +767,30 @@ fn a_channel_between_two_devices_that_drops_loses_nothing() {
     net.reopen(second);
     net.run();
     assert_eq!((net.sent("mail"), net.sent("part")), (mails, parts));
+}
+
+#[test]
+fn a_page_that_starts_again_at_any_moment_of_connecting_or_reconciling_is_connected_again_at_once() {
+    // (A reload tells nobody: the other device still holds a connection, verified or half made, to a page
+    // that is gone. The hello the new page says to everybody is what replaces it, at whatever stage it was.)
+    for (steps, which) in (0..14).flat_map(|steps| [(steps, 0), (steps, 1)]) {
+        let world = World::new();
+        let alice = world.member("alice");
+        let notes = alice.open_dm("alice");
+        alice.send(&notes, "before");
+        let alice2 = second_device(&world, "alice");
+        let mut net = Net::default();
+        let first = net.open(&alice);
+        let second = net.open(&alice2);
+        for _ in 0..steps {
+            net.step();
+        }
+        net.restart([first, second][which]);
+        net.run();
+        assert_eq!((verified(&alice, "alice"), verified(&alice2, "alice")), (1, 1), "restarted device {which} after {steps} steps");
+        assert_eq!((channels(&alice).len(), channels(&alice2).len()), (1, 1), "restarted device {which} after {steps} steps");
+        assert_eq!(alice2.texts(&notes), ["before"], "restarted device {which} after {steps} steps");
+    }
 }
 
 #[test]

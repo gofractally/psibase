@@ -69,7 +69,7 @@ pub const ACK_MS: u64 = 10_000;
 /// An account is said `Hello` to at most this often.
 pub const HELLO_EVERY_MS: u64 = 30_000;
 /// A connection that is being made is not begun again for this long.
-const REPLY_EVERY_MS: u64 = 3_000;
+const STALE_MS: u64 = 3_000;
 /// A connection that is not verified after this long is given up.
 pub const SESSION_MS: u64 = 30_000;
 /// An introduction older (or newer) than this is not acted on.
@@ -457,7 +457,9 @@ pub async fn presence(said: Vec<(Account, bool)>) -> Result<()> {
         changed(&[0; 16]);
     }
     let here: Vec<Account> = said.into_iter().filter(|(_, online)| *online).map(|(account, _)| account).collect();
-    want(&here, false).await
+    want(&here, false).await?;
+    // (And this account's other devices, where a connection to one ended since they were last said hello to.)
+    announce().await
 }
 
 /// An introduction of the chain's signal: whole, or one part of one.
@@ -543,10 +545,13 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, size: usize
                 d(|direct| direct.present.insert(from, (true, now)));
             }
             match existing {
-                // A hello to everybody from a device there is a channel to: its page started again, and
-                // the channel went with the page before it. One addressed here changes nothing.
-                Some((cid, Stage::Verified, _)) if intro.to_device.is_none() => drop_session(&identity, &cid).await?,
-                Some((cid, stage, at)) if stage != Stage::Verified && now.saturating_sub(at) > REPLY_EVERY_MS => drop_session(&identity, &cid).await?,
+                // A hello to everybody from a device there is a connection to, verified or still being made:
+                // its page started again (it says hello to everybody once at each start, and to an account at
+                // most once in `HELLO_EVERY_MS`), and whatever there was went with the page before it.
+                Some((cid, _, _)) if intro.to_device.is_none() => drop_session(&identity, &cid).await?,
+                // One addressed here is the answer to this device's own hello: the connection being made
+                // stands, unless it has stood for a while without getting anywhere.
+                Some((cid, stage, at)) if stage != Stage::Verified && now.saturating_sub(at) > STALE_MS => drop_session(&identity, &cid).await?,
                 Some(_) => return Ok(()),
                 None => {}
             }
@@ -698,6 +703,11 @@ pub async fn rtc_open(cid: &str, fp_local: Vec<u8>, fp_remote: Vec<u8>) -> Resul
 pub async fn rtc_closed(cid: &str) -> Result<()> {
     let cid = cid_of(cid)?;
     let Some(session) = d(|direct| direct.sessions.remove(&cid)) else { return Ok(()) };
+    if session.account == with(|core| core.me) {
+        // A connection to this account's other device ended on its own (it was not replaced by that device's
+        // hello): the account's devices are said hello to again at the page's next turn (`presence`).
+        d(|direct| direct.announced = false);
+    }
     let Ok(identity) = identity() else { return Ok(()) };
     let _guard = lock().await;
     gone(&identity, session.account, session.stage == Stage::Verified).await
