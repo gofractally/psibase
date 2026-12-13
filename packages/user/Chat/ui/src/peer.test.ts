@@ -8,7 +8,7 @@ const settle = async () => {
     for (let i = 0; i < 10; ++i) await Promise.resolve();
 };
 
-const made = (more: { inDock?: boolean } = {}) => {
+const made = (more: { inDock?: boolean; sendFails?: string } = {}) => {
     const calls: { method: string; args: unknown }[] = [];
     const handlers = new Map<string, ((args: never) => void)[]>();
     let knocks = [{ to: "dave", instance: "", bytes: "0a0b" }];
@@ -35,7 +35,10 @@ const made = (more: { inDock?: boolean } = {}) => {
             hear = handler;
             return () => void (hear = undefined);
         },
-        send: async (account: string, bytes: Uint8Array, instance?: string) => void sent.push({ account, bytes: [...bytes], instance }),
+        send: async (account: string, bytes: Uint8Array, instance?: string) => {
+            if (more.sendFails) throw Object.assign(new Error(more.sendFails), { code: more.sendFails });
+            sent.push({ account, bytes: [...bytes], instance });
+        },
         call: (account: string, bytes: Uint8Array, options?: { onReply?(reply: { from: string; instance: string; data: Uint8Array }): void }) => {
             let end: () => void = () => undefined;
             const replies = more.inDock === false ? refuse() : new Promise<unknown[]>((resolve) => (end = () => resolve([])));
@@ -64,6 +67,16 @@ describe("Chat and the peer introducer", () => {
             { account: "alice", bytes: [12], instance: "00000000000000a1" },
             { account: "alice", bytes: [13], instance: undefined },
         ]);
+    });
+
+    it("tells the plugin that an account is not here when the dock cannot reach it, and nothing for any other refusal", async () => {
+        for (const [code, told] of [["unreachable", true], ["no-instance", true], ["rate", false], ["too-large", false]] as const) {
+            const t = made({ sendFails: code });
+            await settle();
+            t.emit("peer_send", { to: "alice", instance: "", bytes: "0d" });
+            await settle();
+            expect(t.calls.filter((c) => c.method === "presence")).toEqual(told ? [{ method: "presence", args: { accounts: [{ account: "alice", online: false }] } }] : []);
+        }
     });
 
     it("knocks once at an account a message waits for: as a call, whose replies go to the plugin, and says so when the dock took it", async () => {

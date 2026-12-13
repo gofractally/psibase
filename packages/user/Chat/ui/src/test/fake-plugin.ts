@@ -47,6 +47,8 @@ export class FakePlugin implements ChatPlugin {
     contacts: Person[] = [];
     accounts = new Map<string, { name: string; avatar: string; state: PersonState }>();
     online = new Set<string>();
+    /** The accounts a verified direct channel is open to. */
+    direct = new Set<string>();
     /** Contacts' own: nicknames (lower case) only Contacts knows -> the account. */
     book = new Map<string, string>();
     /** Whether Contacts lets Chat look names up; "ask": it would ask the person first. */
@@ -257,7 +259,7 @@ export class FakePlugin implements ChatPlugin {
                     );
                 case "conversation": {
                     const c = this.conv(a.conv);
-                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null } satisfies ConvInfo;
+                    return { conv: c.conv, group: c.group, title: c.title, admin: c.admin, members: c.members.map((m) => this.memberOf(m)), request: c.request, safety_changed: c.safety_changed, draft: c.draft, left: c.left, picture: c.group && !c.request ? (c.picture?.hash ?? null) : null, direct: c.members.some((m) => m !== this.user) && c.members.every((m) => m === this.user || this.direct.has(m)) } satisfies ConvInfo;
                 }
                 case "messages": {
                     const c = this.conv(a.conv);

@@ -59,6 +59,8 @@ const fakeRtc = (plugin: FakePlugin) => {
     const pressed: string[] = [];
     const media = new Map<Hex, CallMedia>();
     const listeners = new Set<() => void>();
+    /** How the channel to an account travels, as a test says. */
+    const routes = new Map<string, "direct" | "relayed">();
     const of = (call: Hex) => media.get(call) ?? { muted: false, camera: false, route: null };
     const set = (call: Hex, patch: Partial<CallMedia>) => {
         media.set(call, { ...of(call), ...patch });
@@ -73,10 +75,15 @@ const fakeRtc = (plugin: FakePlugin) => {
         setMuted: (call, muted) => (pressed.push(`muted ${muted}`), set(call, { muted })),
         setCamera: (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
         media: of,
+        route: (account) => routes.get(account) ?? null,
         subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
         attach: (call) => (pressed.push(`attach ${call}`), () => undefined),
     };
-    return { rtc, pressed, set };
+    const routed = (account: string, route: "direct" | "relayed") => {
+        routes.set(account, route);
+        listeners.forEach((l) => l());
+    };
+    return { rtc, pressed, set, routed };
 };
 
 let root: Root;
@@ -88,20 +95,20 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
-type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; signIn: ReturnType<typeof vi.fn> };
+type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn> };
 const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
     const vault = more.vault ?? new FakeVault();
-    const { rtc, pressed, set } = fakeRtc(plugin);
+    const { rtc, pressed, set, routed } = fakeRtc(plugin);
     const signIn = vi.fn();
     const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
     const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
     await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
     await settle();
-    return { vault, pressed, setMedia: set, signIn };
+    return { vault, pressed, setMedia: set, routed, signIn };
 };
 
 const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -404,6 +411,42 @@ describe("a conversation", () => {
         await act(async () => root.unmount());
         await show(plugin, `/c/${hex16(1)}`);
         expect(composer()!.value).toBe("I will be late, sorry");
+    });
+
+    it("takes the draft another device of the account wrote, unless something is being typed here", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(composer()!.value).toBe("");
+        await say(() => {
+            plugin.conv(hex16(1)).draft = "from my phone";
+            plugin.emit("changed", { conv: hex16(1) });
+        });
+        expect(composer()!.value).toBe("from my phone");
+        // Typed here and not given to the plugin yet: what the other device wrote meanwhile does not replace it.
+        await type(composer(), "from my phone, and more");
+        await say(() => {
+            plugin.conv(hex16(1)).draft = "something else";
+            plugin.emit("changed", { conv: hex16(1) });
+        });
+        expect(composer()!.value).toBe("from my phone, and more");
+    });
+
+    it("says Direct in the conversation's head while every other member has a verified channel, Relayed where a server carries it, and nothing otherwise", async () => {
+        const plugin = talking();
+        const shown = await show(plugin, `/c/${hex16(1)}`);
+        expect(find("route")).toBeNull();
+        await say(() => {
+            plugin.direct.add("bob");
+            plugin.emit("changed", { conv: hex16(1) });
+        });
+        expect(text(find("route"))).toBe("Direct");
+        await say(() => shown.routed("bob", "relayed"));
+        expect(text(find("route"))).toBe("Relayed");
+        await say(() => {
+            plugin.direct.delete("bob");
+            plugin.emit("changed", { conv: hex16(1) });
+        });
+        expect(find("route")).toBeNull();
     });
 
     it("tells the other side that somebody types, and that they stopped when it is sent", async () => {

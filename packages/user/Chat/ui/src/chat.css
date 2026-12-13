@@ -445,6 +445,11 @@ body {
     flex-direction: column;
     min-width: 0;
 }
+/* How what is written travels where it is not by the chain: "Direct". */
+.route {
+    color: var(--primary);
+    font-weight: 600;
+}
 .conv-title {
     font-weight: 650;
     font-size: 16px;

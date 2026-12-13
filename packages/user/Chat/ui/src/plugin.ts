@@ -7,8 +7,8 @@
 // of the plugin's own `../../client-plugin/api/src/lib.rs` (and of
 // ../../DESIGN.md, "The client plugin's API", which that file follows). A
 // changed method, record or event is a change here, and where the compiler
-// then points. The carriers' half of the API (`rtc_*`, `intro_*`,
-// `call_sdp`) is in ./rtc/types.ts: the components never call it.
+// then points. The carriers' half of the API (`rtc_*`, `intro_state`,
+// `presence`, `call_sdp`) is in ./rtc/types.ts: the components never call it.
 //
 // How a value is spelled in JSON: a record's members as the Rust names them
 // (snake case), a connection's own members in camel case (`pageInfo`),
@@ -116,6 +116,26 @@ export type ConvInfo = {
     left: boolean;
     /** As `ConvLine.picture`. */
     picture: string | null;
+    /** EVERY other member has a verified direct channel to this device now: what is written goes over it, with no transaction. */
+    direct: boolean;
+};
+
+/** A connection to another device, for a view that tells of them. */
+export type Channel = {
+    /** 16 hex digits. */
+    cid: string;
+    account: string;
+    device: Hex;
+    /** Another device of my own account. */
+    own: boolean;
+    /** The far side proved it is that account's device, on this very connection. */
+    verified: boolean;
+    via: "provider" | "chain";
+    /** Bytes of introductions this device sent and received for it. */
+    intro_out: number;
+    intro_in: number;
+    /** When it was verified; 0: not yet. */
+    verified_ms: Ms;
 };
 
 export type MessageKind = "text" | "missed" | "group" | "safety";
@@ -228,6 +248,10 @@ export type Methods = {
     react: In<OnConv & { target: Hex; emoji: string; on: boolean }, null>;
     delete_for_me: In<OnConv & { id: Hex }, null>;
     mark_read: In<OnConv, null>;
+    /** When that message was first read on any of my devices; 0: not read. */
+    seen_at: In<OnConv & { id: Hex }, Ms>;
+    /** The connections to other devices as they are now. */
+    channels: In<Record<string, never>, Channel[]>;
     set_draft: In<OnConv & { text: string }, null>;
     typing: In<OnConv & { on: boolean }, null>;
 

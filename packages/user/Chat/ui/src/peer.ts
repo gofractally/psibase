@@ -5,7 +5,9 @@
 //
 //   - What arrives for Chat is handed to the plugin (`peer_in`) with who sent it: the account AND the instance,
 //     which are the node's words (never the envelope's).
-//   - The plugin's `peer_send` is sent: to the instance it names, or to every instance of the account.
+//   - The plugin's `peer_send` is sent: to the instance it names, or to every instance of the account. Where the
+//     dock says the account cannot be reached (its provider is another node, or that instance is gone) the plugin
+//     is told that it is not here (`presence`): what is written for it goes by the mailbox.
 //   - THE KNOCKS (`knocks_out`): for an account that has no chat key nothing can be sealed, so what was written
 //     waits on this device and the account is sent one clear, signed knock with no content. A knock is the request
 //     of the call `knock`: its replies (a `welcome` from each instance of the account that has a key by now) are
@@ -46,7 +48,14 @@ export const startPeer = (plugin: ChatPlugin, port: PeerPort): (() => void) => {
     };
     const stops = [
         port.onMessage(heard),
-        plugin.on("peer_send", ({ to, instance, bytes }) => void port.send(to, fromHex(bytes), instance || undefined).catch(quiet)),
+        plugin.on(
+            "peer_send",
+            ({ to, instance, bytes }) =>
+                void port.send(to, fromHex(bytes), instance || undefined).catch((error: unknown) => {
+                    const code = (error as { code?: unknown } | null)?.code;
+                    if (!over && (code === "unreachable" || code === "no-instance")) void plugin.call("presence", { accounts: [{ account: to, online: false }] }).catch(quiet);
+                }),
+        ),
         plugin.on("knock_wanted", () => void knock()),
         // (The chat key was opened: what is held is known now.)
         plugin.on("status", () => void knock()),
