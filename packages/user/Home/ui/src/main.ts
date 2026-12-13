@@ -1172,6 +1172,80 @@ const otherSentence = (app: string): string =>
         : `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's, paid from your fuel): ${app} then publishes this device's key with the next thing you do there. Devices that use the other passkey will then be the ones that cannot open what is new.`;
 /** THE DOCK'S NOTICE: the rows that hold another passkey's key, as they were last read (none: nothing is said). */
 const otherRows = (): KeyRow[] => (who && rows ? rows.filter((row) => row.other) : []);
+/**
+ * OTHER PEOPLE'S KEYS THAT CHANGED since this device last wrote to them (the directory's plugin keeps what it used:
+ * `key_of`). Until the person says so here, NOTHING IS SEALED TO THE NEW KEY OR THE OLD ONE: an app that asks for
+ * the key is told it changed. The press is the person's own; not pressing is "do not use it".
+ */
+type ChangedKey = { account: string; app: string; was: string; now: string };
+const KEY_ROOTS_APP = "key-roots";
+const FINGERPRINT = /^[0-9a-f]{4}(?: [0-9a-f]{4}){3}$/;
+let changedKeys: ChangedKey[] = [];
+let changedBusy = "";
+const changedId = (key: ChangedKey) => `${key.account} ${key.app}`;
+const changedOf = (answer: unknown): ChangedKey[] =>
+    Array.isArray(answer)
+        ? (answer as ChangedKey[])
+              .filter((k) => typeof k?.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(k.account) && typeof k.app === "string" && (k.app === "" || /^[a-z][a-z0-9-]{0,17}$/.test(k.app)) && FINGERPRINT.test(String(k.was)) && FINGERPRINT.test(String(k.now)))
+              .slice(0, 128)
+              .map((k) => ({ account: k.account, app: k.app, was: k.was, now: k.now }))
+        : [];
+const readChangedKeys = () => {
+    const as = who;
+    if (!as || !carry || apart !== undefined || changedBusy) return;
+    void carry.ask(KEY_ROOTS_APP, "changed_keys").then(
+        (answer) => {
+            if (who !== as || changedBusy) return;
+            changedKeys = changedOf(answer);
+            drawPanels();
+        },
+        () => undefined,
+    );
+};
+/** THE PERSON'S PRESS on "Use the new key" of one of them (`pressed`: the browser's word that a person made it). */
+const adoptChangedKey = (id: string, pressed: boolean) => {
+    const as = who;
+    const key = changedKeys.find((k) => changedId(k) === id);
+    if (pressed !== true || !as || !carry || apart !== undefined || changedBusy || !key) return;
+    changedBusy = id;
+    drawPanels();
+    void carry
+        .ask(KEY_ROOTS_APP, "adopt_key", { account: key.account, app: key.app, now: key.now })
+        .then(
+            () => undefined,
+            () => undefined,
+        )
+        .finally(() => {
+            if (who !== as) return;
+            changedBusy = "";
+            // (Whatever was answered: what the directory says now is what is listed.)
+            readChangedKeys();
+            drawPanels();
+        });
+};
+const changedKeysList = (): Node[] => {
+    if (!changedKeys.length) return [];
+    return [
+        el("div", { class: "head", id: "me-changed-keys" }, el("span", {}, "Keys that changed")),
+        ...changedKeys.map((key) => {
+            const whose = key.app ? `${key.account}'s key in ${key.app}` : `${key.account}'s key`;
+            return el(
+                "button",
+                { class: "item", type: "button", "data-changed-key": changedId(key), ...(changedBusy === changedId(key) ? { disabled: "" } : {}) },
+                el(
+                    "div",
+                    {},
+                    `${whose} has changed — Use the new key`,
+                    el(
+                        "small",
+                        {},
+                        `${whose} has changed since you last wrote to them. This happens when they start again with another passkey; it also happens when someone else controls their account. Until you choose, nothing is sent to them privately from this device. Before: ${key.was}. Now: ${key.now}. Press only if you are sure it is theirs (ask them, by another way, to read you the second line).`,
+                    ),
+                ),
+            );
+        }),
+    ];
+};
 /** The rows: a head, then an app a row with its "Remove". Nothing where the account has published no key. */
 const keyRowsList = (): Node[] => {
     if (!rows?.length) return [];
@@ -1355,6 +1429,7 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     if (which === "me" && of === "main") {
         readKeys();
         readKeyRows();
+        readChangedKeys();
     }
     // The keyboard goes where the eye went.
     if (moved) window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
@@ -1639,6 +1714,7 @@ const mePanel = (): (Node | string)[] => {
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
         ...keysRow(),
         ...keyRowsList(),
+        ...changedKeysList(),
         el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
         el("button", { class: "item", type: "button", "data-do": "sign-out" }, "Sign out"),
     ];
@@ -1722,7 +1798,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
-    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key]");
+    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key],[data-changed-key]");
     // (A press anywhere else than in what the bar opened closes it.)
     if (!t) return void (panel && !target.closest(".panel") && closePanel());
     // THE ONE PRESS that enters this device's supervisor as the account (the dock's note, `apart`): a round at the
@@ -1772,6 +1848,8 @@ document.addEventListener("click", (event) => {
     if (t.dataset.switch) return void account.switchTo(t.dataset.switch, { path: hereNow() });
     // THE PERSON'S OWN PRESS on a published key's row, as the browser says it: the one thing that removes it.
     if (t.dataset.removeKey !== undefined) return removeKeyRow(t.dataset.removeKey, event.isTrusted === true);
+    // THE PERSON'S OWN PRESS on a changed key: the one thing that lets this device use it.
+    if (t.dataset.changedKey !== undefined) return adoptChangedKey(t.dataset.changedKey, event.isTrusted === true);
     switch (t.dataset.do) {
         case "publish-keys":
             // THE PERSON'S OWN PRESS, as the browser says it (a click a script made is not one): the one thing that
@@ -2295,6 +2373,8 @@ const start = (account_: string | null) => {
     keysPressed = false;
     keysSaid = "";
     rows = undefined;
+    changedKeys = [];
+    changedBusy = "";
     rowBusy = "";
     rowSaid = "";
     sysToken = 0;
@@ -2349,7 +2429,8 @@ const start = (account_: string | null) => {
         // the store lists that the account has not added has nothing carried, whatever frame of it there were.
         serves: (app) => apart === undefined && (mayShow(app) || app === DOCK_APP),
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the fuel, the balance, the store itself).
-        asks: (app) => apart === undefined && (isListed(app) || app === DOCK_APP),
+        // (And the key directory's, for the account's own panel: it is the network's, listed or not.)
+        asks: (app) => apart === undefined && (isListed(app) || app === DOCK_APP || app === KEY_ROOTS_APP),
         device: onDevice,
     });
     if (!listening) {

@@ -4,7 +4,7 @@
 //! (`rust/psibase_app_keys/vectors/app-keys.json`).
 
 use key_roots_client_api::{adopted, adopted_app, decide, decide_app, fingerprint, first_contact_key, key_kind, key_state, keys, AccountRead, KeyOf, NoKeys, Remembered, RememberedApp};
-use key_roots_client_plugin::{account_query, changed_question, read_account};
+use key_roots_client_plugin::{account_query, changed_question, is_own_view, read_account};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -246,4 +246,12 @@ fn the_question_about_a_changed_key_changes_nothing_by_its_first_choice() {
     assert!(question.text.contains(&fingerprint(&first)) && question.text.contains(&fingerprint(&another)));
     assert_ne!(fingerprint(&first), fingerprint(&another));
     assert_eq!(fingerprint(&first).len(), 19);
+}
+
+#[test]
+fn only_the_directorys_own_view_reviews_and_adopts() {
+    assert!(is_own_view("key-roots/view"));
+    for other in ["key-roots", "chat", "chat/view", "home", "home/view", "host", "", "key-roots/view/x"] {
+        assert!(!is_own_view(other), "{other}");
+    }
 }

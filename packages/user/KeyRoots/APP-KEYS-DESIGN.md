@@ -743,12 +743,27 @@ answer gives (part 5):
    3. THE BACKUP BESIDE THE ROWS: it moves a conversation off the first-contact child where the row has not
    been published yet (the person made no transaction in the app), or could not be.
 
-BUILT SO FAR (398649170b): branch 3, in the directory's own client plugin (`key_of(account, app)`,
-`KeyRoots/client-plugin`), not in the host: the plugin runs in both hosts, its one table is the device's, and
-it links the library. The published key it used for an account is remembered with the block it was first read
-at; another is answered `changed` with no key, and `review_key` asks the person (the client's own question:
-the first choice changes nothing). THE BROWSER HOST CANNOT ASK A QUESTION OF ITS OWN YET (`host.ts` `ask`
-declines), so there a changed key stays unadopted until a surface exists; the terminal asks.
+BUILT (398649170b, 31ced159c3 and the commit after): branches 2 and 3, in the directory's own client plugin
+(`key_of(account, app)`, `KeyRoots/client-plugin`), not in the host: the plugin runs in both hosts, its two
+tables are the device's, and it links the library. The app's published row where there is one (plain; or
+extended, sealed to a child), else the first-contact child. The keys it used are remembered (the account's;
+the app's row) with the block each was first read at; another is answered `changed` with NO key.
+
+WHO SHOWS A CHANGED KEY, AND WHAT THE PERSON SEES:
+
+- IN THE BROWSER: the app that asked is told `changed` and can only say so ("their key has changed: open your
+  account's panel"). THE ACCOUNT'S PANEL IN THE DOCK lists "Keys that changed": whose, in which app, the
+  sentence above, both fingerprints, and ONE PRESS, "Use the new key". Not pressing is "do not": the row
+  stays, and nothing is sealed to that account (in that app, for an app's row) from this device. The dock
+  asks the directory's plugin as its view (`changed_keys`, `adopt_key`), which answers that view alone: no
+  app's plugin can list or adopt. `adopt_key` names the fingerprint the person was shown, and adopts only if
+  the chain still holds that key.
+- IN THE TERMINAL: `review_key(account, app)` asks the client's own question (the first choice changes
+  nothing, so `--yes` adopts nothing).
+- THE BROWSER HOST STILL DECLINES EVERY `ask` (`host.ts`): `review_key` called there fails with the host's
+  refusal and adopts nothing. The panel is the browser's surface.
+- NOT WALKED: no test drives the dock's list against a real changed key (it needs a second passkey on one
+  account). The plugin's decisions are unit-tested against the vault's vectors; the list's code is not.
 
 WHAT DISAGREES, AND WHAT THE READER DOES:
 

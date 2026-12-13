@@ -13,7 +13,8 @@
 
 pub use key_roots_client_api as api;
 
-use api::{key_state, state, AccountRead, ApiHandler, Entry, KeyOf, Remembered, RememberedApp};
+use api::{key_state, state, AccountRead, ApiHandler, Changed, Entry, KeyOf, Remembered, RememberedApp};
+use psibase_client_plugin::page::Page;
 use psibase_client_plugin::table::Table;
 use psibase_client_plugin::{host, kind, Error, Result};
 
@@ -155,6 +156,20 @@ pub fn changed_question(account: &str, app: &str, was: &[u8], now: &[u8]) -> hos
     }
 }
 
+/// Whether the request being served came from the directory's OWN VIEW (the dock opens one for the account's
+/// panel): what an app's plugin, or another app's view, is never.
+pub fn is_own_view(sender: &str) -> bool {
+    sender == format!("{}/view", api::SERVICE)
+}
+
+fn own_view() -> Result<()> {
+    if is_own_view(&host::sender()) {
+        Ok(())
+    } else {
+        Err(Error::new("only the account's own panel reviews changed keys"))
+    }
+}
+
 /// The answer from what the chain says and what the two tables hold, and
 /// the rows to remember.
 fn decided(account: &str, app: &str, read: &AccountRead, held: Option<&Remembered>, held_app: Option<&RememberedApp>) -> Result<(KeyOf, Option<Remembered>, Option<RememberedApp>)> {
@@ -206,6 +221,50 @@ impl ApiHandler for KeyRoots {
             }
             _ => Ok(false),
         }
+    }
+
+    async fn changed_keys(&self) -> Result<Vec<Changed>> {
+        own_view()?;
+        let mut found = Vec::new();
+        let accounts = Table::<Remembered>::new().range(Page::first(api::MAX_REVIEWED as u32)).await?;
+        for held in accounts.edges.iter().map(|edge| &edge.node) {
+            // (An account that cannot be read now is left out: nothing is said of it, and nothing changes.)
+            let Ok(read) = account_now(&held.account, api::SERVICE).await else { continue };
+            if let Ok((answer, _)) = api::decide(&held.account, api::SERVICE, &read, Some(held)) {
+                if answer.state == key_state::CHANGED {
+                    found.push(Changed { account: held.account.clone(), app: String::new(), was: api::fingerprint(&held.first_contact), now: api::fingerprint(&read.first_contact) });
+                }
+            }
+        }
+        let apps = Table::<RememberedApp>::new().range(Page::first(api::MAX_REVIEWED as u32)).await?;
+        for held in apps.edges.iter().map(|edge| &edge.node) {
+            // (One whose account's own key changed is said once, above.)
+            if found.iter().any(|said| said.account == held.account && said.app.is_empty()) {
+                continue;
+            }
+            let Ok(read) = account_now(&held.account, &held.app).await else { continue };
+            let account = Table::<Remembered>::new().get(&held.account).await?;
+            if let Ok((answer, _, _)) = decided(&held.account, &held.app, &read, account.as_ref(), Some(held)) {
+                if answer.state == key_state::CHANGED && answer.changed == 2 {
+                    found.push(Changed { account: held.account.clone(), app: held.app.clone(), was: api::fingerprint(&held.key), now: api::fingerprint(&read.key) });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    async fn adopt_key(&self, account: String, app: String, now: String) -> Result<bool> {
+        own_view()?;
+        if app.is_empty() {
+            let Some(held) = Table::<Remembered>::new().get(&account).await? else { return Ok(false) };
+            let read = account_now(&account, api::SERVICE).await?;
+            let Some(row) = api::adopted(&account, &read).filter(|row| row.first_contact != held.first_contact && api::fingerprint(&row.first_contact) == now) else { return Ok(false) };
+            return Table::<Remembered>::new().put_if(&row, Some(&held)).await;
+        }
+        let Some(held) = Table::<RememberedApp>::new().get(&(account.clone(), app.clone())).await? else { return Ok(false) };
+        let read = account_now(&account, &app).await?;
+        let Some(row) = api::adopted_app(&account, &app, &read).filter(|row| (row.kind, &row.key) != (held.kind, &held.key) && api::fingerprint(&row.key) == now) else { return Ok(false) };
+        Table::<RememberedApp>::new().put_if(&row, Some(&held)).await
     }
 
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {

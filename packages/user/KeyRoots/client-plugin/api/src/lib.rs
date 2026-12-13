@@ -219,6 +219,19 @@ pub struct KeyOf {
     pub was: Vec<u8>,
 }
 
+/// A key that changed ([`Api::changed_keys`](api)): whose, in which app
+/// (empty: the account's own published key), and the two fingerprints.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Changed {
+    pub account: String,
+    pub app: String,
+    pub was: String,
+    pub now: String,
+}
+
+/// The most remembered keys of each kind one `changed_keys` looks at.
+pub const MAX_REVIEWED: usize = 64;
+
 /// What the directory said of an account's published key, with the block
 /// it was read at.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -432,5 +445,18 @@ interface! {
         /// changed. A client that cannot ask answers its own refusal, and
         /// nothing is adopted: no plugin can adopt a key by itself.
         fn review_key(account: String, app: String) -> bool;
+
+        /// FOR THE ACCOUNT'S OWN PANEL (the dock, as this directory's
+        /// view) AND NOBODY ELSE: the accounts whose published key is no
+        /// longer the one this device used, each with both fingerprints.
+        /// Reads the chain once for each key remembered (at most
+        /// [`MAX_REVIEWED`]); changes and sends nothing.
+        fn changed_keys() -> Vec<Changed>;
+
+        /// THE PERSON'S PRESS in that panel on one of them: the key the
+        /// chain holds now is the one remembered, IF it is still the one
+        /// whose fingerprint (`now`) they were shown. From the directory's
+        /// own view only: no app's plugin can adopt a key.
+        fn adopt_key(account: String, app: String, now: String) -> bool;
     }
 }
