@@ -68,6 +68,7 @@ const node = () => {
 
 /** One account's dock: its router, what its pages were told, what it woke. */
 const dockOf = (account: string, net: ReturnType<typeof node>, time: ReturnType<typeof clock>, more: { contacts?: string[]; reach?: string[]; apps?: string[]; providers?: Record<string, string>; schema?: SchemaCheck } = {}) => {
+    // (What a page is told is read as the test names it: a message of any shape.)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const told: { page: number; message: any }[] = [];
     const woke: string[] = [];

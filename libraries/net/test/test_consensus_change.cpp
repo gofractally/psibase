@@ -49,6 +49,8 @@
 
 #include "test_util.hpp"
 
+#include "../../psibase/native/tests/HostOfATest.hpp"
+
 using namespace psibase;
 using namespace psibase::net;
 using namespace psibase::test;
@@ -299,11 +301,11 @@ namespace
          Action             action{.sender = transact, .service = transact};
          ActionTrace        actionTrace;
          ActionContext      context{transaction, action, actionTrace};
-         NativeFunctions    host{bc->db,
+         HostOfATest    host{{bc->db,
                               transaction,
                               mode,
                                  {.codeNum = transact, .flags = CodeRow::isPrivileged},
-                              &context};
+                              &context}};
          return refusal(
              [&]
              {

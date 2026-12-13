@@ -9,30 +9,27 @@
 //! the two ROOT PRIVATE KEYS over with the account's signing key, sealed
 //! to the terminal's one-time key.
 //!
-//! Here they are taken in ([`Roots::handed`]), kept in a file of their
-//! own under the passphrase ([`Roots::sealed`], [`Roots::opened`]), and
-//! used ([`Roots::used`]). What is NOT here: any way to give a root, or
-//! an app's private key, out. The file's sealing is the key files' own
-//! (PBKDF2-HMAC-SHA256, AES-256-GCM), with another authenticated name,
-//! so that the methods that give a signing key out (`export`) do not
-//! open it.
+//! Here they are taken in ([`Roots::handed`]) and used ([`Roots::used`]),
+//! and that is all: they are held IN MEMORY ONLY. There is no file of
+//! them and no form of them to store: nothing in this module seals,
+//! writes or reads key roots, under a passphrase or otherwise. When the
+//! vault process ends they are gone, and the terminal is given them
+//! again by the next sign-in through the browser. What is also NOT
+//! here: any way to give a root, or an app's private key, out.
 
-use crate::{cipher, hex, unhex, ITERATIONS};
-use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::Nonce;
+use crate::unhex;
 use psibase_app_keys as keys;
 use psio::{PsszPack, PsszUnpack};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// The most boxes opened, or digests signed, in one request.
 pub const MAX_ITEMS: usize = 256;
-/// What the file says it is.
-pub const KIND: &str = "psibase-key-roots/1";
 
 /// How a refusal starts, for the host to tell the user the right thing.
 pub mod fault {
-    /// The roots are not unlocked in this vault (or it never had them).
-    pub const LOCKED: &str = "the account's key roots are locked here";
+    /// This vault process does not hold the roots: it was not given them
+    /// since it started (they are in memory only).
+    pub const NOT_HELD: &str = "the account's key roots are not held here";
     /// The roots here do not make the key the asker read from the chain:
     /// the account's roots there were made with another passkey.
     pub const OTHER: &str = "the key roots here are not the account's on the network";
@@ -40,9 +37,9 @@ pub mod fault {
     pub const BAD: &str = "not a use of a key";
 }
 
-/// The roots as the sign-in page hands them over, and as they are kept
-/// (the plaintext of the file): JSON.
-#[derive(Serialize, Deserialize)]
+/// The roots as the sign-in page hands them over: JSON. Read once, and
+/// wiped.
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Handed {
     /// The network's chain id: 64 hex digits.
@@ -86,30 +83,13 @@ pub struct Item {
     pub context: Vec<u8>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct RootsFile {
-    kind: String,
-    /// The two PUBLIC roots, 65 + 65 bytes, hex: what the chain holds.
-    public_roots: String,
-    kdf: String,
-    iterations: u32,
-    salt: String,
-    nonce: String,
-    /// [`Handed`], AES-256-GCM under the passphrase's key.
-    ciphertext: String,
-}
-
-/// An account's two root private keys, unlocked. Wiped when dropped
-/// (`keys::Xprv`).
+/// An account's two root private keys, held in memory. Wiped when
+/// dropped (`keys::Xprv`).
 pub struct Roots {
     chain: [u8; 32],
     account: u64,
     enc: keys::Xprv,
     sig: keys::Xprv,
-}
-
-fn aad(name: &str) -> Vec<u8> {
-    [KIND.as_bytes(), b"\n", name.as_bytes()].concat()
 }
 
 fn xprv(text: &str) -> Result<keys::Xprv, String> {
@@ -133,7 +113,7 @@ fn xprv(text: &str) -> Result<keys::Xprv, String> {
 }
 
 impl Roots {
-    /// The roots from the text they were handed over (and are kept) as.
+    /// The roots from the text they were handed over as.
     pub fn handed(text: &str) -> Result<Roots, String> {
         let handed: Handed = serde_json::from_str(text).map_err(|_| "not key roots".to_string())?;
         let chain: [u8; 32] = unhex(&handed.chain)
@@ -162,67 +142,6 @@ impl Roots {
                 .map_err(|e| e.to_string())
         };
         Ok([of(&self.enc)?, of(&self.sig)?].concat())
-    }
-
-    /// The file to keep them in: under `passphrase`, as `name`'s.
-    /// `entropy`: 28 bytes of the host's randomness.
-    pub fn sealed(&self, name: &str, passphrase: &str, entropy: &[u8]) -> Result<Vec<u8>, String> {
-        if entropy.len() < 28 {
-            return Err("the host gave too little randomness".to_string());
-        }
-        let (salt, nonce) = entropy[..28].split_at(16);
-        let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
-        let handed = Handed {
-            chain: hex(&self.chain),
-            account: self.account.to_string(),
-            enc: whole(&self.enc),
-            sig: whole(&self.sig),
-        };
-        let mut plain =
-            serde_json::to_vec(&handed).map_err(|_| "writing the key roots".to_string())?;
-        let sealed = cipher(passphrase, salt, ITERATIONS)?.encrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: &plain,
-                aad: &aad(name),
-            },
-        );
-        plain.fill(0);
-        let file = RootsFile {
-            kind: KIND.to_string(),
-            public_roots: hex(&self.public()?),
-            kdf: "pbkdf2-hmac-sha256/aes-256-gcm".to_string(),
-            iterations: ITERATIONS,
-            salt: hex(salt),
-            nonce: hex(nonce),
-            ciphertext: hex(&sealed.map_err(|_| "encrypting".to_string())?),
-        };
-        serde_json::to_vec_pretty(&file).map_err(|_| "writing the key roots' file".to_string())
-    }
-
-    /// The roots a file holds, with its passphrase, as `name`'s.
-    pub fn opened(name: &str, passphrase: &str, file: &[u8]) -> Result<Roots, String> {
-        let damaged = || "the key roots' file is damaged".to_string();
-        let file: RootsFile = serde_json::from_slice(file)
-            .map_err(|_| format!("the vault has no key roots of `{name}`"))?;
-        let nonce = unhex(&file.nonce)?;
-        if file.kind != KIND || nonce.len() != 12 {
-            return Err(damaged());
-        }
-        let mut plain = cipher(passphrase, &unhex(&file.salt)?, file.iterations)?
-            .decrypt(
-                Nonce::from_slice(&nonce),
-                Payload {
-                    msg: &unhex(&file.ciphertext)?,
-                    aad: &aad(name),
-                },
-            )
-            .map_err(|_| "wrong passphrase".to_string())?;
-        let roots = core::str::from_utf8(&plain)
-            .map_err(|_| damaged())
-            .and_then(Roots::handed);
-        plain.fill(0);
-        roots
     }
 
     /// The account's key in `asked.app`, used: each box's 32-byte secret

@@ -28,6 +28,9 @@ const billed = async () => {
 };
 try {
     await signUp(D, name);
+    // (The person's press: nothing publishes the roots by itself.)
+    await D.page.locator("#me").click();
+    await D.page.locator('#panel-me #me-keys[data-do="publish-keys"]').click({ timeout: 30000 });
     await until("the publication", () => D.log.find((l) => l.includes(`key roots of ${name}: published`)), 60000);
     await until("a token", () => token, 20000);
     await sleep(2500);

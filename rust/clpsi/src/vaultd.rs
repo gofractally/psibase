@@ -15,13 +15,18 @@
 //! typed into clpsi's own question (never a view's) or given in
 //! `$CLPSI_PASSPHRASE`; no plugin and no view is on the way.
 //!
-//! The process owns the key files (`~/.clpsi/keys/<name>.key`, as before;
-//! and `keys/<account>.roots`, the account's key roots, where it was
-//! signed in through the browser: `psibase_vault::roots`) and the
+//! The process owns the key files (`~/.clpsi/keys/<name>.key`) and the
 //! randomness; the module in it owns the private keys once they
 //! are unlocked, and gives out signatures. If the process ends, the keys
 //! are locked: the next one is started locked and the passphrase is asked
 //! for again.
+//!
+//! THE ACCOUNT'S KEY ROOTS (`psibase_vault::roots`), which a sign-in
+//! through the browser hands over, are in the MEMORY of this process and
+//! nowhere else: no file, no passphrase, no keychain entry holds them or
+//! anything made from them. When the process ends they are gone, and
+//! the account's key in an app is answered again only after the next
+//! sign-in through the browser.
 
 use crate::config::{write_private, Home};
 use anyhow::{anyhow, bail, Context, Result};
@@ -43,12 +48,12 @@ pub(crate) struct Ask {
     /// (whether `passphrase` opens the key: a flag, nothing is unlocked);
     /// `put_aside` (answers the file's new name) and `discard` (`text`:
     /// that name; the file is deleted). The account's key roots:
-    /// `import_roots` (`text`: `psibase_vault::roots::Handed`, JSON),
-    /// `has_roots` (a flag), `app_decap` and `app_sign` (`bytes`: a
-    /// packed `psibase_vault::roots::Use`; answers a packed
-    /// `Vec<Vec<u8>>`). `unlock` and `rewrap` take the roots' file with
-    /// the key's; `put_aside` deletes it (the roots are made again from
-    /// the passkey at the next sign-in through the browser).
+    /// `hold_roots` (`text`: `psibase_vault::roots::Handed`, JSON; kept
+    /// in the process's memory only), `has_roots` (a flag), `app_decap`
+    /// and `app_sign` (`bytes`: a packed `psibase_vault::roots::Use`;
+    /// answers a packed `Vec<Vec<u8>>`). `put_aside` forgets them (they
+    /// are made again from the passkey at the next sign-in through the
+    /// browser).
     op: String,
     name: String,
     passphrase: String,
@@ -103,15 +108,34 @@ fn module_path() -> Result<PathBuf> {
 }
 
 /// The module, instantiated: one packed request in, one packed reply out.
-struct Module {
+struct Wasm {
     store: wasmtime::Store<()>,
     memory: wasmtime::Memory,
     alloc: wasmtime::TypedFunc<u32, u32>,
     call: wasmtime::TypedFunc<(u32, u32), u64>,
 }
 
+/// What the vault process asks: `vault.wasm` in its own domain. (A test of
+/// what the process writes runs the same code, `psibase_vault::Vault`, as
+/// it is, with no module file.)
+enum Module {
+    Wasm(Wasm),
+    #[cfg(test)]
+    Native(Box<psibase_vault::Vault>),
+}
+
 impl Module {
-    fn load() -> Result<Module> {
+    fn ask(&mut self, request: &Request) -> Result<Reply> {
+        match self {
+            Module::Wasm(wasm) => wasm.ask(request),
+            #[cfg(test)]
+            Module::Native(vault) => Ok(vault.handle(request)),
+        }
+    }
+}
+
+impl Wasm {
+    fn load() -> Result<Wasm> {
         let path = module_path()?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let engine = wasmtime::Engine::new(&crate::wasm::config())?;
@@ -128,7 +152,7 @@ impl Module {
         }
         let mut store = wasmtime::Store::new(&engine, ());
         let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
-        Ok(Module {
+        Ok(Wasm {
             memory: instance
                 .get_memory(&mut store, "memory")
                 .ok_or_else(|| anyhow!("vault.wasm exports no memory"))?,
@@ -171,18 +195,6 @@ impl Server {
             bail!("a key's name is letters, digits, - and _: {name}");
         }
         Ok(self.home.path(format!("keys/{name}.key")))
-    }
-
-    /// Where the key roots of the account `name` are kept.
-    fn roots_path(&self, name: &str) -> Result<PathBuf> {
-        Ok(self.home.path(format!("keys/{}.roots", key_name(name)?)))
-    }
-
-    fn entropy(len: usize) -> Result<Vec<u8>> {
-        let mut entropy = vec![0u8; len];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy)
-            .map_err(|_| anyhow!("no randomness"))?;
-        Ok(entropy)
     }
 
     fn file(&self, name: &str) -> Result<Vec<u8>> {
@@ -254,37 +266,33 @@ impl Server {
             // that it is no longer a key of the vault under that name.
             "put_aside" => {
                 let aside = set_aside(&self.home, &ask.name)?;
-                // The account's key roots go with its key: forgotten, and
-                // their file deleted (ONE file, `keys/<name>.roots`).
+                // The account's key roots go with its key: forgotten.
                 let _ = self.module.ask(&request(method::ROOTS_FORGET));
-                let _ = std::fs::remove_file(self.roots_path(&ask.name)?);
                 Answer {
                     text: aside,
                     ..Answer::default()
                 }
             }
-            "import_roots" => {
-                let path = self.roots_path(&ask.name)?;
-                let reply = self.module(Request {
-                    passphrase: ask.passphrase.clone(),
-                    text: ask.text.clone(),
-                    entropy: Self::entropy(28)?,
-                    ..request(method::ROOTS_SEAL)
-                })?;
-                write_private(&path, &reply.file)?;
+            // THE ACCOUNT'S KEY ROOTS: handed to the module, which holds
+            // them in its memory. Nothing of them is written anywhere:
+            // the module answers no file for them, and none is made here.
+            "hold_roots" => {
+                key_name(&ask.name)?;
                 Answer {
-                    bytes: reply.bytes,
+                    bytes: self
+                        .module(Request {
+                            text: ask.text.clone(),
+                            ..request(method::ROOTS_HOLD)
+                        })?
+                        .bytes,
                     ..Answer::default()
                 }
             }
             "has_roots" => Answer {
-                flag: self.roots_path(&ask.name)?.is_file(),
+                flag: self.module(request(method::ROOTS_HELD))?.flag,
                 ..Answer::default()
             },
             "app_decap" | "app_sign" => {
-                if !self.roots_path(&ask.name)?.is_file() {
-                    bail!("{NO_ROOTS}");
-                }
                 let method = if ask.op == "app_sign" {
                     method::APP_SIGN
                 } else {
@@ -349,26 +357,6 @@ impl Server {
                     entropy,
                     ..request(method::SEAL)
                 })?;
-                // The account's key roots are under the key's passphrase:
-                // put under the new one with it, by the module (nothing
-                // of them comes out), before either file is written.
-                let roots_path = self.roots_path(&ask.name)?;
-                let roots = match std::fs::read(&roots_path) {
-                    Ok(file) => Some(
-                        self.module(Request {
-                            passphrase: ask.passphrase.clone(),
-                            text: ask.text.clone(),
-                            file,
-                            entropy: Self::entropy(28)?,
-                            ..request(method::ROOTS_REWRAP)
-                        })?
-                        .file,
-                    ),
-                    Err(_) => None,
-                };
-                if let Some(roots) = roots {
-                    write_private(&roots_path, &roots)?;
-                }
                 write_private(&path, &reply.file)?;
                 Answer {
                     text: reply.text,
@@ -382,16 +370,6 @@ impl Server {
                     file,
                     ..request(method::OPEN)
                 })?;
-                // The account's key roots, where this vault has them, are
-                // unlocked with its key. (A roots file that does not open
-                // does not keep the key locked: a use of the roots says so.)
-                if let Ok(file) = std::fs::read(self.roots_path(&ask.name)?) {
-                    let _ = self.module.ask(&Request {
-                        passphrase: ask.passphrase.clone(),
-                        file,
-                        ..request(method::ROOTS_OPEN)
-                    });
-                }
                 Answer {
                     text: reply.text,
                     ..Answer::default()
@@ -444,9 +422,6 @@ impl Server {
         })
     }
 }
-
-/// How the vault process refuses a use of key roots it has no file of.
-pub(crate) const NO_ROOTS: &str = "this terminal's vault has no key roots of the account";
 
 /// A key's name, as a file's: nothing that is a path.
 fn key_name(name: &str) -> Result<&str> {
@@ -509,7 +484,7 @@ pub async fn serve(home: Home) -> Result<()> {
         return Ok(());
     }
     let _ = std::fs::remove_file(&path);
-    let module = Module::load()?;
+    let module = Module::Wasm(Wasm::load()?);
     let listener = tokio::net::UnixListener::bind(&path)
         .with_context(|| format!("binding {}", path.display()))?;
     use std::os::unix::fs::PermissionsExt;
@@ -719,19 +694,19 @@ impl VaultClient {
         })
         .map(|_| ())
     }
-    /// Takes in the key roots of the account `name` (`handed`:
-    /// `psibase_vault::roots::Handed`, JSON), under the passphrase its
-    /// key is under. The two PUBLIC roots (65 + 65 bytes).
-    pub fn import_roots(&self, name: &str, handed: &str, passphrase: &str) -> Result<Vec<u8>> {
+    /// Hands the vault process the key roots of the account `name`
+    /// (`handed`: `psibase_vault::roots::Handed`, JSON), to hold in its
+    /// memory until it ends: nothing of them is written anywhere. The
+    /// two PUBLIC roots (65 + 65 bytes).
+    pub fn hold_roots(&self, name: &str, handed: &str) -> Result<Vec<u8>> {
         Ok(self
             .ask(Ask {
-                passphrase: passphrase.to_string(),
                 text: handed.to_string(),
-                ..Self::named("import_roots", name)
+                ..Self::named("hold_roots", name)
             })?
             .bytes)
     }
-    /// Whether the vault keeps key roots of the account `name`.
+    /// Whether the vault process holds key roots of the account `name`.
     pub fn has_roots(&self, name: &str) -> bool {
         self.ask(Self::named("has_roots", name))
             .is_ok_and(|answer| answer.flag)
@@ -985,6 +960,232 @@ mod tests {
         let _ = std::fs::remove_file(keys("bob.key"));
         let _ = std::fs::remove_file(elsewhere.join("precious"));
         for made in [dir.join("keys"), elsewhere, dir] {
+            let _ = std::fs::remove_dir(made);
+        }
+    }
+
+    /// What must never be on a disk: an account's two root private keys, and its private key in an app.
+    fn root_secrets() -> (String, Vec<Vec<u8>>, psibase_app_keys::Xprv) {
+        use psibase_app_keys as keys;
+        let chain = [0xc4u8; 32];
+        let account = psibase::AccountNumber::from_exact("alice").unwrap().value;
+        let enc = keys::root_private(&[1; 32], &chain, account, keys::KIND_ENC).unwrap();
+        let sig = keys::root_private(&[1; 32], &chain, account, keys::KIND_SIG).unwrap();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let whole = |root: &keys::Xprv| hex(&[root.key, root.chain_code].concat());
+        let handed = format!(
+            r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}"}}"#,
+            hex(&chain),
+            whole(&enc),
+            whole(&sig)
+        );
+        let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        let secrets = vec![
+            enc.key.to_vec(),
+            enc.chain_code.to_vec(),
+            sig.key.to_vec(),
+            sig.chain_code.to_vec(),
+            keys::app_private(&enc, app).unwrap().to_vec(),
+            keys::app_private(&sig, app).unwrap().to_vec(),
+        ];
+        (handed, secrets, enc)
+    }
+
+    /// Every file under `dir`, by its path from there.
+    fn files_under(
+        dir: &std::path::Path,
+        from: &std::path::Path,
+        found: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files_under(&path, from, found);
+            } else {
+                found.insert(
+                    path.strip_prefix(from)
+                        .unwrap()
+                        .to_string_lossy()
+                        .to_string(),
+                    std::fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_accounts_key_roots_are_in_the_vault_processs_memory_and_in_no_file_of_the_home() {
+        use super::{Ask, Module, Server};
+        use crate::config::Home;
+        use psibase_app_keys as keys;
+        use psibase_vault::roots::{fault, Item, Use};
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-roots-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("keys")).unwrap();
+        let (handed, secrets, enc) = root_secrets();
+        let app = psibase::AccountNumber::from_exact("notes-x").unwrap().value;
+        let named = |op: &str| Ask {
+            op: op.to_string(),
+            name: "alice".to_string(),
+            ..Ask::default()
+        };
+        // A box sealed to alice's key in notes-x, by somebody who has her public root.
+        let scope = keys::Scope {
+            chain_id: [0xc4; 32],
+            account: psibase::AccountNumber::from_exact("alice").unwrap().value,
+            app,
+        };
+        let sealed = keys::seal_to(
+            &keys::app_public(&enc.public().unwrap(), app).unwrap(),
+            &scope,
+            b"note/1",
+            b"hello",
+            &[5; 32],
+        )
+        .unwrap();
+        let (eph, _) = keys::split_sealed(&sealed).unwrap();
+        let asked = psio::to_pssz(&Use {
+            app,
+            expected: vec![],
+            items: vec![Item {
+                value: eph.to_vec(),
+                context: b"note/1".to_vec(),
+            }],
+        });
+
+        // The sign-in through the browser, as `signin.rs` does it: the key under its passphrase, then the roots.
+        let mut server = Server {
+            home: Home(dir.clone()),
+            module: Module::Native(Box::default()),
+        };
+        server
+            .handle(Ask {
+                passphrase: "correct horse".into(),
+                ..named("generate")
+            })
+            .unwrap();
+        assert!(!server.handle(named("has_roots")).unwrap().flag);
+        let public = server
+            .handle(Ask {
+                text: handed.clone(),
+                ..named("hold_roots")
+            })
+            .unwrap()
+            .bytes;
+        assert_eq!(public.len(), 130);
+        assert!(server.handle(named("has_roots")).unwrap().flag);
+        // They are used.
+        let said: Vec<Vec<u8>> = psio::from_pssz(
+            &server
+                .handle(Ask {
+                    bytes: asked.clone(),
+                    ..named("app_decap")
+                })
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        assert_eq!(said.len(), 1);
+        // The key under another passphrase, unlocked, exported: none of it writes roots.
+        server
+            .handle(Ask {
+                passphrase: "correct horse".into(),
+                text: "another".into(),
+                ..named("rewrap")
+            })
+            .unwrap();
+        server
+            .handle(Ask {
+                passphrase: "another".into(),
+                ..named("unlock")
+            })
+            .unwrap();
+        server
+            .handle(Ask {
+                passphrase: "another".into(),
+                ..named("export")
+            })
+            .unwrap();
+
+        // THE HOME: one file, the account's signing key; and no file holds a root, a chain code or an
+        // app's private key, as bytes or as hex of either case, nor the text that was handed over.
+        let mut found = std::collections::BTreeMap::new();
+        files_under(&dir, &dir, &mut found);
+        assert_eq!(
+            found.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["keys/alice.key"]
+        );
+        let has = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).any(|w| w == what);
+        for (name, bytes) in &found {
+            assert!(
+                !has(bytes, handed.as_bytes()) && !has(bytes, b"roots"),
+                "{name} names key roots"
+            );
+            for secret in &secrets {
+                let hex = secret
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>();
+                assert!(
+                    !has(bytes, secret)
+                        && !has(bytes, hex.as_bytes())
+                        && !has(bytes, hex.to_uppercase().as_bytes()),
+                    "{name} holds key material of the roots"
+                );
+            }
+        }
+
+        // ANOTHER START of the vault process on the same home: it has the key's file and no roots. The
+        // passphrase unlocks the key and brings no roots back; a use of them is refused as not held.
+        let mut again = Server {
+            home: Home(dir.clone()),
+            module: Module::Native(Box::default()),
+        };
+        again
+            .handle(Ask {
+                passphrase: "another".into(),
+                ..named("unlock")
+            })
+            .unwrap();
+        assert!(!again.handle(named("has_roots")).unwrap().flag);
+        let refused = again
+            .handle(Ask {
+                bytes: asked.clone(),
+                ..named("app_decap")
+            })
+            .err()
+            .map(|error| format!("{error:#}"))
+            .unwrap();
+        assert!(refused.starts_with(fault::NOT_HELD), "{refused}");
+        // There is no operation that reads or writes a file of roots.
+        for gone in ["import_roots", "roots-open", "roots-seal", "roots-rewrap"] {
+            assert!(
+                again
+                    .handle(Ask {
+                        passphrase: "another".into(),
+                        text: handed.clone(),
+                        ..named(gone)
+                    })
+                    .is_err(),
+                "{gone}"
+            );
+        }
+        // Put aside (signing out): the roots held are forgotten with the key.
+        server.handle(named("put_aside")).unwrap();
+        assert!(!server.handle(named("has_roots")).unwrap().flag);
+        assert!(server
+            .handle(Ask {
+                bytes: asked,
+                ..named("app_decap")
+            })
+            .is_err());
+
+        // (The test's own directory, file by file: nothing is removed by a tree.)
+        let mut left = std::collections::BTreeMap::new();
+        files_under(&dir, &dir, &mut left);
+        for name in left.keys() {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        for made in [dir.join("keys"), dir] {
             let _ = std::fs::remove_dir(made);
         }
     }

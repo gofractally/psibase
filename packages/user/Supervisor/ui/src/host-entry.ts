@@ -123,29 +123,22 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
 };
 
 /**
- * THE ACCOUNT'S KEY ROOTS ARE PUBLISHED BY THE PLATFORM (host/publish-roots.ts), from here: the frame of any page of
- * a signed-in account, once the page has had its first moments. Once a frame for an account; where this device
- * already saw the account's row hold its vault's roots, one read of this origin's storage and nothing else (no
- * module, no vault's frame, no request). Nobody is asked and nothing is shown; what fails is tried by the next page.
+ * THE ACCOUNT'S KEY ROOTS (host/publish-roots.ts), for the dock's `key-roots` request and for nothing else: NOTHING
+ * HERE RUNS WHEN A PAGE STARTS, and there is no timer. Without the person's press: one read of the chain's row (or of
+ * what this device remembers). With it: the vault's frame is asked and, where the account has no row, the one
+ * transaction is signed and sent.
  */
-const ROOTS_AFTER_MS = 1500;
-const rootsAsked = new Set<string>();
-const roots = (account: string, token: () => Promise<string | undefined>) => {
-    if (rootsAsked.has(account)) return;
-    rootsAsked.add(account);
-    window.setTimeout(() => {
-        void (async () => {
-            const chain = await chainId;
-            try {
-                if (window.localStorage.getItem(`psibase-key-roots:${chain}:${account}`) === "same") return;
-            } catch {
-                // (Storage that cannot be read: asked as on a new device.)
-            }
-            const [{ ensureRoots }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
-            const outcome = await ensureRoots(account, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
-            console.debug(`client host: key roots of ${account}: ${outcome}`);
-        })().catch((e) => console.debug(`client host: key roots of ${account} not published: ${String((e as Error)?.message ?? e).slice(0, 200)}`));
-    }, ROOTS_AFTER_MS);
+const roots = async (account: string, token: () => Promise<string | undefined>, press: boolean) => {
+    const chain = await chainId;
+    const [{ rootsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
+    try {
+        const state = await rootsAsked(account, press, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
+        if (press) console.debug(`client host: key roots of ${account}: ${state}`);
+        return state;
+    } catch (e) {
+        if (press) console.debug(`client host: key roots of ${account} not published: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+        throw e;
+    }
 };
 
 const host = createClientPluginHost(

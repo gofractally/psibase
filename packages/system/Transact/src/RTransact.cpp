@@ -3071,7 +3071,9 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
    };
 
    check(getSender() == HttpServer::service, "Wrong sender");
-   check(socket.has_value(), "Missing socket");
+   // A request may come with no socket: HttpServer's virtual /graphql
+   // asks a service that way (HttpServer.cpp, `ask`). Only a push that
+   // waits needs one (below); every other route answers in this call.
    auto target = request.path();
    if (target == "/push_transaction")
    {
@@ -3190,6 +3192,9 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
             result.body = psio::to_pssz(reply);
          return result;
       }
+      // From here the reply is sent later, to the request's socket, when
+      // the transaction has got as far as the client asked to wait.
+      check(socket.has_value(), "Missing socket");
       auto client      = TraceClientInfo{*socket, json, static_cast<std::uint8_t>(*level)};
       // A transaction that asked to be tried at or after a block this node
       // has not reached is held until it has, and nothing here looks at it

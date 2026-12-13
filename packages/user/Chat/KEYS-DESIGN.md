@@ -35,11 +35,13 @@ private derivation so their compromise doesn't hurt the root signing keys".
   key, seq), partner, delays, state (`packages/system/AuthSig/include/services/system/AuthSig.hpp:174-200`).
   Accounts' row is the auth service and sequence numbers (`packages/system/Accounts/include/services/system/Accounts.hpp:29-43`).
   No encryption key, no key per app, nothing from the vault.
-- **Sign-up tells the chain exactly those two keys.** The vault's passkey page sends `{ ticket, name, owner, active }`
-  to the sign-up service's finalise address (`packages/user/Vault/ui/src/passkey/page.ts:510-511, 591-607`;
-  `passkey/signup.ts:98-110`); XSignup builds `auth-sig::newAccount(name, owner, active)` in a transaction the
-  SPONSOR signs (`packages/local/XSignup/src/XSignup.cpp:1172-1181, 1207-1237, 1713`). The new account signs
-  nothing at birth except its sign-in (`signup.ts:212-232`, claim `verify-k1`).
+- **Sign-up tells the chain exactly those two keys.** Every new account comes in through an invite. The vault's
+  passkey page, opened from the invite's page, tells that page `{ name, owner, active }`
+  (`packages/user/Vault/ui/src/passkey/page.ts`, `passkey/invite.ts`); the invite's page sends
+  `invite::newAccount(account, owner, active)` with the INVITE'S credential, and Invite calls
+  `auth-sig::newAccount(name, owner, active, partner)` with the inviter as the recovery partner
+  (`packages/user/Invite/src/Invite.cpp`). The new account signs nothing at birth except its sign-in
+  (`passkey/signup.ts` `signedLogin`, claim `verify-k1`).
 - **Those keys are hash-derived (hardened in effect).** `owner = scalar(H(3, root, account, ownerSeq))`,
   `active = scalar(H(4, ownerSecret, account, activeSeq))`, root = `H(1, PRF output)`
   (`packages/user/Vault/ui/src/passkey/account-keys.ts:1-12, 67-109`). No public derivation between them.
@@ -188,7 +190,7 @@ queries  roots(account), rootsOf(accounts <= 64), rootAt(account, version)
 ```
 
 - Why not auth-sig: a system C++ service whose record is "who controls the account"; `newAccount`'s signature is
-  used by XSignup, the CLI and tests; and accounts under another auth service need roots too. Why not Accounts:
+  used by Invite, the CLI and tests; and accounts under another auth service need roots too. Why not Accounts:
   the same. Why not Profiles: a profile is what a person says about themselves and another team's package; a key
   that decides who can read your mail should not sit beside a display name. Why not Chat: the block is general.
 - **Who may set: the account, in a transaction it signs** (`get_sender()`), nobody else, no sponsor path.
@@ -249,15 +251,22 @@ made (`Supervisor/ui/src/host/seal.ts:42-58`); a request has no field for an app
   passkey was used on `/cli-login.html`, sealed with HPKE to a one-time key the terminal made and put in the
   link it printed (`Vault/ui/src/cli-login/{hpke.ts,cli-login-link.ts,page.ts}`), posted only to
   `http://127.0.0.1:*` (the page's `form-action`), and only after the page read the account's present key from
-  the chain. AT REST as the terminal keeps the signing key today: a key file per secret, the secret under
-  AES-256-GCM with a key made from the user's passphrase by PBKDF2-HMAC-SHA256, the file's name authenticated
-  with it (`rust/psibase_vault/src/lib.rs`, header). THE RULE "A CHILD SCALAR NEVER LEAVES THE VAULT" HOLDS IN THE
+  the chain. AT REST: NOWHERE (the owner, 2026-12-13: in memory only, through the web login's hand-off). The
+  terminal's vault process holds the roots in its memory; no file, passphrase or keychain entry holds them, and
+  when the process ends the terminal is handed them again by the next sign-in through the browser
+  (`rust/psibase_vault/src/roots.rs`, `rust/clpsi/src/vaultd.rs`). THE RULE "A CHILD SCALAR NEVER LEAVES THE VAULT" HOLDS IN THE
   TERMINAL TOO: the roots live in the terminal's vault process and nowhere else; a client plugin or a view under
   clpsi gets the same two operations as in a browser (decap, sign), named by the broker for the calling app,
   never a scalar and never a root. So the two host calls are answered in the terminal as well, and Chat's
   terminal view reads and writes sealed messages: it is not "open Chat in a browser".
 
 ### 2.6 Publication: the platform does it, once per account
+
+> **AS LANDED (owner's ruling: nothing signs unasked):** steps 2 and "At sign-up" below are NOT what the tree
+> does. `ensureRoots` runs only on the person's press of "Publish my keys" in the dock's account panel (Home), and
+> nothing publishes at sign-up or at a page's load. The intended form, the action riding in a transaction the
+> person is already sending, comes with the app-keys change (`packages/user/Vault/README.md`, "Who publishes the
+> roots"). The rest of this section is the design as first written.
 
 One function, `ensureRoots(account)`, in the **Supervisor's host frame** (beside `learn`, `host-entry.ts:104-116`),
 because that frame is under the dock AND under an app's page at its own address, so there is one path for both:
@@ -272,9 +281,10 @@ because that frame is under the dock AND under an app's page at its own address,
    made from (3). Replacing roots is never automatic: it is a button on the vault's own page, after the passkey.
 
 - **At sign-up**: the first page a new account lands on (the `ks/arrived` hand-off) has this frame, so the root is
-  on chain seconds after the account exists, paid from the fuel the sponsor gave it. XSignup is not changed: its
-  creation transaction is the sponsor's and cannot speak for the account (`XSignup.cpp:1172-1181`), and a
-  sponsor-set root would let whoever runs sign-up read the account's mail.
+  on chain seconds after the account exists, paid from the fuel the invite gave it. Account creation is not
+  changed: its transaction is the invite credential's and cannot speak for the account
+  (`packages/user/Invite/src/Invite.cpp` `newAccount`), and a root set by whoever made the invite would let them
+  read the account's mail.
 - **Existing accounts**: the first time any device opens the dock (or any app) with the vault unlocked and P in it.
 - How it is authenticated: the transaction's sender is the account and it carries the account's signature; the
   service checks nothing else.

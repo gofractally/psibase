@@ -1458,11 +1458,9 @@ fn test_sign_in(
                     None => None,
                     Some(text) => {
                         let taken = vault.handle(&psibase_vault::Request {
-                            method: psibase_vault::method::ROOTS_SEAL.to_string(),
+                            method: psibase_vault::method::ROOTS_HOLD.to_string(),
                             name: "test".to_string(),
-                            passphrase: "test".to_string(),
                             text,
-                            entropy: handoff::random(28)?,
                             ..Default::default()
                         });
                         match taken.error {

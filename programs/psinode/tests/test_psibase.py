@@ -92,9 +92,11 @@ def make_package_repository(directory, packages):
 
 def make_wasm(name=''):
     '''Returns a wasm module with a function called name. This is used to produce
-    distinct valid wasm modules'''
+    distinct valid wasm modules. It is a service in the forms of
+    doc/consensus/host-api.json: start: (i64) -> (), and
+    called: (i64, i64, i64, i32, i32) -> (), which sets a return value.'''
     encoded = name.encode()
-    return (bytes.fromhex('0061736d01000000010f0360027f7f0060017e0060027e7e0002110103656e760973657452657476616c00000303020102050301000107') +
+    return (bytes.fromhex('0061736d0100000001120360027f7f0060017e0060057e7e7e7f7f0002110103656e760973657452657476616c00000303020102050301000107') +
             bytes([21 + len(encoded)]) +
             bytes.fromhex('0305737461727400010663616c6c65640002') +
             bytes([len(encoded)]) + encoded +

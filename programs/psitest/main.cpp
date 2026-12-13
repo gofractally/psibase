@@ -500,11 +500,6 @@ struct test_chain
       // (gofractally/psibase#2311).
       if (auto trace = std::getenv("PSITEST_TRACE"))
          sys->trace = std::string_view{trace} != "0";
-      // An abort returns to the caller in tests, so that every suite runs
-      // on that path; PSITEST_RETURN_ABORTS=0 for the path a node takes.
-      sys->returnAborts = true;
-      if (auto value = std::getenv("PSITEST_RETURN_ABORTS"))
-         sys->returnAborts = std::string_view{value} != "0";
       static std::atomic<unsigned> nextFileStore{0};
       sys->files = std::make_shared<psibase::FileStore>(
           this->db.directory() / "files" / std::to_string(nextFileStore++));
@@ -1121,6 +1116,24 @@ struct QueryTimes
 struct HttpSocket : psibase::AutoCloseSocket
 {
    HttpSocket() {}
+   // The request's own run of `serve` is running
+   bool inServe = false;
+   // A run of `serve` that failed is answered as the node answers it:
+   // status 500 and the refusal as JSON (doc/consensus/host-api.md,
+   // section 16). Only the request whose own run it was: one that an
+   // earlier run left with a service is closed with the words.
+   void onServeFailed(const std::optional<std::string>& message,
+                      const std::string&                refusal) noexcept override
+   {
+      if (!inServe || !message)
+         return onClose(message);
+      if (!response.empty())
+         return;
+      psibase::HttpReply reply{.status      = psibase::HttpStatus::internalServerError,
+                               .contentType = "application/json"};
+      reply.body.assign(refusal.begin(), refusal.end());
+      sendImpl(psio::to_pssz(reply));
+   }
    void onClose(const std::optional<std::string>& message) noexcept override
    {
       if (!response.empty())
@@ -1941,7 +1954,12 @@ struct callbacks
          {
             if (!trace.error)
             {
-               trace.error = e.what();
+               // Who failed it (TransactionTrace::cause). The context is
+               // still here, so its destructor has not said that the
+               // failure is a service's own abort.
+               if (tc.serviceAbort)
+                  trace.cause = 0;
+               psibase::failTrace(trace, e.what());
             }
             BOOST_LOG_SCOPED_LOGGER_TAG(bc.trxLogger, "Trace", trace);
             PSIBASE_LOG(bc.trxLogger, debug)
@@ -1964,7 +1982,7 @@ struct callbacks
       }
       catch (const std::exception& e)
       {
-         trace.error = e.what();
+         psibase::failTrace(trace, e.what());
       }
 
       if (trace.error && std::getenv("PSIBASE_TESTER_TRACE_ERRORS"))
@@ -2014,9 +2032,11 @@ struct callbacks
       }
       catch (const std::exception& e)
       {
+         // (a failure of the run has its trace written where it failed,
+         // with who failed it: BlockContext::verifyProof, pushTransaction)
          if (!trace.error)
          {
-            trace.error = e.what();
+            psibase::failTrace(trace, e.what());
          }
       }
 
@@ -2104,11 +2124,16 @@ struct callbacks
                 .service = psibase::proxyServiceNum,
                 .rawData = psio::to_pssz(std::tuple(socket->id, req.unpack())),
             };
+            socket->inServe = true;
+            auto ranServe   = psibase::finally([&] { socket->inServe = false; });
             tc.execServe(action, atrace);
          }
          catch (std::exception& e)
          {
-            socket->trace.error = e.what();
+            // (the context is still here: see testerRunAction)
+            if (tc.serviceAbort)
+               socket->trace.cause = 0;
+            psibase::failTrace(socket->trace, e.what());
          }
       }
 
@@ -2164,12 +2189,6 @@ struct callbacks
    psibase::Database& database(std::uint32_t chain_index)
    {
       return assert_chain(chain_index).database();
-   }
-
-   void setResult(psibase::NativeFunctions& n)
-   {
-      state.result_key   = std::move(n.result_key);
-      state.result_value = std::move(n.result_value);
    }
 
    uint32_t setResult(const std::optional<std::span<const char>>& o)
@@ -2414,10 +2433,9 @@ struct callbacks
 
    uint32_t kvGetStorageUsage(std::uint32_t chain_index)
    {
-      auto& n      = native(chain_index);
-      auto  result = n.kvGetStorageUsage();
-      setResult(n);
-      return result;
+      state.result_key.clear();
+      state.result_value = native(chain_index).storageUsage();
+      return state.result_value.size();
    }
 };  // callbacks
 
@@ -2704,8 +2722,15 @@ int main(int argc, char* argv[])
 {
    // Must run before any additional threads are started
    {
-      auto prefix = psibase::installPrefix();
-      ::setenv("PSIBASE_DATADIR", (prefix / "share" / "psibase").c_str(), 1);
+      // Where the packages are ($PSIBASE_DATADIR/packages): beside this
+      // program as installed (<prefix>/share/psibase), unless the caller
+      // says where (a run against another build's package set). The Rust
+      // tester does the same.
+      if (auto given = std::getenv("PSIBASE_DATADIR"); !given || !*given)
+      {
+         auto prefix = psibase::installPrefix();
+         ::setenv("PSIBASE_DATADIR", (prefix / "share" / "psibase").c_str(), 1);
+      }
       // WASI libc resolves relative paths using PWD. Test launchers can
       // change cwd without updating that inherited environment variable.
       ::setenv("PWD", boost::filesystem::current_path().c_str(), 1);

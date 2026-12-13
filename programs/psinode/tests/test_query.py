@@ -61,13 +61,44 @@ class TestQuery(unittest.TestCase):
             reply.raise_for_status()
             self.assertEqual(reply.json(), {"i":1})
 
-        # Check that the abort message is preserved
+        # Check that the abort message is preserved. The run of serve that
+        # aborts is answered by the node with the refusal
+        # (doc/consensus/host-api.md, section 16): who failed it, and the
+        # service's words as bytes and as text, with nothing before them.
         with a.post('/abort', service='as-query', json={"i":2}) as reply:
             self.assertEqual(reply.status_code, 500)
-            self.assertEqual(reply.text, "service 'as-query' aborted with message: test abort")
+            self.assertEqual(reply.headers['Content-Type'], 'application/json')
+            self.assertEqual(reply.json(), {
+                "cause": "service",
+                "error": {"trxId": "", "actionIndex": None, "service": None, "method": None,
+                          "bytes": b"test abort".hex()},
+                "text": "test abort"})
+        # An abort in a later run (the request was left with the service
+        # by its own run of serve, which did not fail) closes the request
+        # with the words
         with a.post('/send_and_abort_async', service='as-query', json={"i":3}) as reply:
             self.assertEqual(reply.status_code, 500)
-            self.assertEqual(reply.text, "service 'as-query' aborted with message: test send and abort async")
+            self.assertEqual(reply.text, "test send and abort async")
+
+        # Both of those answers are the node's own, and a page on another
+        # host of the network that asked can read them: the answer names
+        # that page, with credentials (the rule of a service's answers to
+        # a sibling page). Nobody else is named: a page of elsewhere and a
+        # request with no Origin get no such header, and never "*".
+        sibling = 'http://supervisor.%s' % a.hostname
+        for (path, body, content_type) in (('/abort', {"i":2}, 'application/json'),
+                                           ('/send_and_abort_async', {"i":3}, 'text/html')):
+            with a.post(path, service='as-query', json=body, headers={'Origin': sibling}) as reply:
+                self.assertEqual(reply.status_code, 500)
+                self.assertEqual(reply.headers['Content-Type'], content_type)
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Origin'), sibling)
+                self.assertEqual(reply.headers.get('Access-Control-Allow-Credentials'), 'true')
+                self.assertIn('Origin', reply.headers.get('Vary', ''))
+            for headers in ({'Origin': 'http://supervisor.elsewhere.example'}, {}):
+                with a.post(path, service='as-query', json=body, headers=headers) as reply:
+                    self.assertEqual(reply.status_code, 500)
+                    self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
+                    self.assertNotIn('Access-Control-Allow-Credentials', reply.headers)
 
         # A response takes precedence over abort
         with a.post('/send_and_abort', service='as-query', json={"t":"send-abort"}) as reply:

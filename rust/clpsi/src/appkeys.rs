@@ -43,18 +43,17 @@ pub fn asked_of_the_vault(call: &AppKeyCall) -> Result<Use, String> {
     })
 }
 
-/// Whether the vault said the roots are locked (the one refusal clpsi
-/// answers by unlocking with a passphrase it was given, and asking again).
-pub fn locked(error: &str) -> bool {
-    error.starts_with(fault::LOCKED)
+/// Whether the vault said it does not hold the account's key roots: it
+/// was not given them since its process started (they are in its memory
+/// only, and no passphrase brings them back).
+pub fn not_held(error: &str) -> bool {
+    error.starts_with(fault::NOT_HELD)
 }
 
 /// The vault's refusal as the plugin is told it: one of the contract's kinds.
 pub fn refusal(account: &str, error: &str) -> String {
-    if error.starts_with(crate::vaultd::NO_ROOTS) {
-        failure(kind::VAULT_LOCKED, format!("this terminal was not given the key roots of {account}: sign in to it through the browser (`clpsi`, then Sign in with the browser), which hands them over with the account's key"))
-    } else if locked(error) {
-        failure(kind::VAULT_LOCKED, format!("the key of {account} is locked in this terminal's vault: unlock it with its passphrase (`clpsi key unlock {account}`, or CLPSI_PASSPHRASE)"))
+    if not_held(error) {
+        failure(kind::VAULT_LOCKED, format!("this terminal's vault does not hold the key roots of {account}: they are kept in its memory only, from a sign-in through the browser until the vault stops. Sign in through the browser again (`clpsi`, then Sign in with the browser)"))
     } else if error.starts_with(fault::OTHER) {
         failure(kind::OTHER_PASSKEY, format!("the key roots this terminal was given are not the ones {account} has on the network now: they were made with another passkey, or replaced since. Sign in through the browser again"))
     } else {
@@ -113,11 +112,9 @@ mod tests {
         };
         let mut vault = Vault::new();
         let taken = vault.handle(&Request {
-            method: method::ROOTS_SEAL.into(),
+            method: method::ROOTS_HOLD.into(),
             name: "alice".into(),
-            passphrase: "p".into(),
             text: record.roots_for_the_vault().unwrap(),
-            entropy: vec![7; 28],
             ..Request::default()
         });
         assert_eq!(taken.error, None);
@@ -294,14 +291,11 @@ mod tests {
         let call = handed_out(&mut broker, "notes-x", decap(vec![], vec![item.clone()]));
         let error = served(&mut broker, &mut Vault::new(), call.id).unwrap_err();
         assert!(
-            locked("the account's key roots are locked here: x")
-                && error.contains("clpsi key unlock alice"),
+            not_held("the account's key roots are not held here: x")
+                && error.contains("through the browser")
+                && !error.contains("passphrase"),
             "{error}"
         );
-        assert_eq!(kind_of(error), kind::VAULT_LOCKED);
-        // No roots in this terminal at all (signed in from a key file): said as that, with the way on.
-        let error = refusal("alice", crate::vaultd::NO_ROOTS);
-        assert!(error.contains("through the browser"), "{error}");
         assert_eq!(kind_of(error), kind::VAULT_LOCKED);
         // Roots of another passkey than the chain's.
         let (other, _, _) = a_vault(2);

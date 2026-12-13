@@ -279,9 +279,35 @@ key gives the root's private key, and with it the account's key in every app
 (`key-roots.test.ts`, "WHAT IT COSTS", does the subtraction). So an app is
 given OPERATIONS, never a key:
 
+**Stated property (deliberate).** An account's key in an app is a
+NON-HARDENED child of the published root: three BIP32 steps whose tweaks
+are computed from public things alone (the root's public key and chain
+code, both in the chain's row, and the app's account number). That is what
+lets anybody compute an account's per-app PUBLIC key from the published
+root, and it is chosen for that. Its consequence is exact: an app's private
+key is the root's private key plus those three public tweaks, so one app's
+private key together with the public root IS the root's private key
+(subtract the tweaks), and from it the account's key in every app. THIS
+HOLDS FOR BOTH ROOTS, each for itself: `enc` and `sig` are derived to an
+app by the same path and the same function (`app_path`, `ckd_priv`,
+`ckd_pub` in `rust/psibase_app_keys/src/lib.rs`; `appPrivate` in
+`ui/src/key-roots.ts`), so a leaked sealing key of one app gives the `enc`
+root (everything sealed to the account in any app), and a leaked signing
+key of one app gives the `sig` root (the account's signature in any app).
+One root does not give the other: each comes from P by its own one-way step
+(`root_private`, HMAC under the kind 8 or 9), and nothing leads from a root
+back to P or to the account's signing key on the chain. Therefore:
+
+- a per-app private key never crosses a process boundary: it is made inside
+  the vault (the browser's vault frame, the terminal's `vault.wasm`), used
+  for the one operation and wiped; a plugin, a page, the supervisor and the
+  broker get only the answers of `app-decap` and `app-sign`;
+- nothing exports "one app's key", and nothing may be added that does: an
+  export of one app's key is an export of the root.
+
 | `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
 |---|---|
-| `ks/roots { account }` | the two public roots (what the platform publishes) |
+| `ks/roots { account }` | the two public roots (what is published on the person's press) |
 | `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
 | `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
 | `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
@@ -302,15 +328,27 @@ is an argument. A refusal reaches the plugin as a failure kind:
 refuses the whole call, so a plugin leaves such a box out where it splits it
 (`psibase_app_keys::split_sealed`).
 
-**Who publishes the roots.** The platform, once, asking nobody: the
-`/host.html` frame of any page of a signed-in account
-(`packages/user/Supervisor/ui/src/host/publish-roots.ts`) asks this vault
-for `ks/roots`, reads the account's row, and where there is none makes the
-one transaction `key-roots::set(0, 1, enc, sig)` itself and has it signed
-(`ks/sign`). It can only create the row; other roots on the chain than this
-vault makes (a second passkey) publish nothing. `key-roots` is on the
-denylist of Supervisor's one check, so no page and no plugin can have that
-action signed.
+**Who publishes the roots.** The person, by one press, and nothing else:
+NOTHING SIGNS UNASKED. The dock's account panel (Home) shows the row
+"Publish my keys" while the account has no row in `key-roots`; on the
+person's press the dock asks the `/host.html` frame beside it
+(`packages/user/Supervisor/ui/src/host/publish-roots.ts`, request
+`key-roots`, taken from the dock's own channel and from no other page).
+That frame asks this vault for `ks/roots`, reads the account's row, and
+where there is none makes the one transaction `key-roots::set(0, 1, enc,
+sig)` itself and has it signed (`ks/sign`): one transaction of the
+account's, paid from its fuel. It can only create the row; other roots on
+the chain than this vault makes (a second passkey) publish nothing. No
+page's load, no timer and no app sends it: `key-roots` is on the denylist
+of Supervisor's one check, so no page and no plugin can have that action
+signed. Until the person has pressed, the account has no roots and a
+sender is told so ("has published no key roots").
+
+THE INTENDED FORM is not a transaction of its own: the publication is to
+ride as an extra action in a transaction the person is already sending
+(their first one), held as pending until then and never sent alone. That
+needs a new shape in Supervisor's consent check and comes with the
+app-keys change; the press is what stands until it does.
 
 **NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
 version 1 with the fields it had). What follows, and is said plainly: IN A
@@ -401,42 +439,44 @@ before the passkey is asked for.
 - **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
   AES-128-GCM, as the record always was), sealed to the terminal's one-time
   key, bound to that sign-in's nonce, posted to `127.0.0.1` (or pasted).
-- **At rest**: clpsi's vault process (`rust/clpsi/src/vaultd.rs`) keeps
-  them in `~/.clpsi/keys/<account>.roots`, mode 0600: PBKDF2-HMAC-SHA256
-  (200,000 rounds) and AES-256-GCM under the passphrase the account's key
-  is under, the account's name authenticated. The file names the two
-  PUBLIC roots in the clear.
+- **At rest: nowhere.** clpsi's vault process (`rust/clpsi/src/vaultd.rs`)
+  hands them to `vault.wasm`, which holds them IN ITS MEMORY and has no
+  method that makes a file of them or reads one. No file, no passphrase
+  and no keychain entry holds the roots or anything made from them. When
+  the vault process ends (told to stop, idle for `$CLPSI_VAULT_IDLE`
+  seconds, the machine restarted) they are gone: the account's signing
+  key unlocks again with its passphrase, and the account's key in an app
+  is answered again only after the next sign-in through the browser,
+  which hands the roots over anew.
 - **In use**: only `vault.wasm` (`rust/psibase_vault/src/roots.rs`, no
-  imports) has them unlocked. It answers a box's secret or a signature
-  under ONE app's key; the app is the broker's stamp
+  imports) has them. It answers a box's secret or a signature under ONE
+  app's key; the app is the broker's stamp
   (`psibase_broker::Broker::app_keys`), never a plugin's word. There is no
-  method that gives a root or an app's private key out, and `export` does
-  not open the roots' file.
+  method that gives a root or an app's private key out.
 
-**What the terminal ends up holding**: the account's signing (active) key,
-and the two root private keys with their chain codes: the account's key in
-EVERY app on this network, present and future, for as long as these roots
-are the account's. Not the owner key, not the passkey's secret, not P.
+**What the terminal ends up holding**: on disk, the account's signing
+(active) key under its passphrase, as before, and nothing else. In the
+vault process's memory, while it lives: the two root private keys with
+their chain codes, which are the account's key in EVERY app on this
+network, present and future, for as long as these roots are the account's.
+Not the owner key, not the passkey's secret, not P.
 
-**What a stolen key file gives.** `<account>.roots` alone: the two public
-roots (which the chain publishes anyway) and an offline guess at the
-passphrase, 200,000 PBKDF2 rounds a guess. With the passphrase (or where
-clpsi made and keeps the passphrase itself: with the user's login, which
-holds both): everything ever sealed to the account's key in any app can be
-opened, what will be sealed to it can be, and the account's app signatures
-can be forged. REPLACING THE ACCOUNT'S SIGNING KEY DOES NOT UNDO THIS: the
-roots come from the passkey, not from the signing key, and publishing the
-same passkey's roots again gives the same keys. Taking it back needs roots
-that are NOT these (another passkey for the account, or a root derivation
-with a counter, which the suite does not have) and every peer re-sealing:
-neither is built. The roots' file goes where the account's key goes: where
-signing out takes the key out of the terminal's vault (a key under a
-passphrase clpsi made itself), the roots' file is deleted; where the key
-stays (a passphrase the user gave), the roots stay with it; a change of
-passphrase rewraps both.
+**What a stolen key file gives.** The signing key under an offline guess
+at its passphrase, as before key roots, and NOTHING of the roots: no file
+of the terminal's home is of them. What can read the vault process's
+memory while it holds them (the same user's other processes, a debugger,
+root) has what the browser's vault has while it is open: everything ever
+sealed to the account's key in any app can be opened, what will be sealed
+to it can be, and the account's app signatures can be forged. REPLACING
+THE ACCOUNT'S SIGNING KEY DOES NOT UNDO THAT: the roots come from the
+passkey, not from the signing key, and publishing the same passkey's roots
+again gives the same keys. Taking it back needs roots that are NOT these
+(another passkey for the account, or a root derivation with a counter,
+which the suite does not have) and every peer re-sealing: neither is
+built. Signing out of the terminal forgets the roots it holds.
 
 **Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
-(2), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
+(2), `rust/clpsi/src/vaultd.rs` (the roots are in no file of the home), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
 `KeyNotes/e2e/key-roots-terminal.mjs` (12 steps: the note sealed in the
 browser read in the terminal, and back).
 

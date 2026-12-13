@@ -575,9 +575,10 @@ impl SignIn {
                 return Err(error);
             }
             // The account's key roots, where the page handed them over:
-            // into the vault under the same passphrase, and nowhere else.
+            // into the vault process's memory, and nowhere else (no file,
+            // no passphrase: they are gone when that process ends).
             if let Some(roots) = record.roots_for_the_vault() {
-                vault.import_roots(&record.account, &roots, &passphrase).map_err(|error| anyhow::anyhow!("The account's key was taken in, and its key roots were not ({error:#}). Start the sign-in again."))?;
+                vault.hold_roots(&record.account, &roots).map_err(|error| anyhow::anyhow!("The account's key was taken in, and its key roots were not ({error:#}). Start the sign-in again."))?;
             }
             Ok(wrote)
         });

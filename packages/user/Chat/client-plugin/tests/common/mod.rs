@@ -485,9 +485,7 @@ impl Host {
                 plugin,
                 request,
                 ERROR,
-                psio::to_pssz(&format!(
-                    "chain: service 'chat' aborted with message: {why}"
-                )),
+                psio::to_pssz(&format!("chain: {why}")),
             ),
         }
     }

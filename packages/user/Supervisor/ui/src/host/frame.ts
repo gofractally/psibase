@@ -63,6 +63,7 @@ import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
+import { type RootsState, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -129,10 +130,12 @@ export type Legacy = {
      */
     learn?(account: string, token: () => Promise<string | undefined>): void;
     /**
-     * A page of this frame is `account`'s from now, whatever page it is (under the dock too): the account's key roots
-     * are published if they are not and the vault's frame can say them (./publish-roots.ts). Asks nobody. Optional.
+     * `account`'s key roots in the directory (./publish-roots.ts `rootsAsked`): `press` false, whether they are
+     * published (one read of the chain); `press` true, THE PERSON PRESSED in the dock's panel and they are published
+     * if they are not (one transaction). Called for the dock's `key-roots` request and for nothing else: NO PAGE'S
+     * START CALLS IT. Rejects where the chain could not be read or the transaction was not applied. Optional.
      */
-    roots?(account: string, token: () => Promise<string | undefined>): void;
+    roots?(account: string, token: () => Promise<string | undefined>, press: boolean): Promise<RootsState>;
 };
 
 type Page = {
@@ -423,7 +426,6 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         page.user = as;
         host.attach(page.channel);
         if (as && page.channel.shell === undefined) legacy.learn?.(as, tokenOf(page.origin, as));
-        if (as) legacy.roots?.(as, tokenOf(page.origin, as));
     };
     const couldNotStart = (page: Page) => (e: unknown) =>
         page.channel.send({
@@ -585,6 +587,19 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const ticket = await askTicket(whose.ticket, await tokenOf(page.origin, whose.account)().catch(() => undefined));
             if (page.closed || page.user !== whose.account) return;
             return post(ticket ? { kind: "intro-ticket", id: request.id, ok: true, ticket, socket: whose.socket } : { kind: "intro-ticket", id: request.id, ok: false, code: "unavailable", message: "the node gave no ticket" });
+        }
+        if (request.action === "key-roots") {
+            // THE ACCOUNT'S KEY ROOTS, for the dock's own panel (./publish-roots.ts): whether they are published; and,
+            // with the person's press there, their publication. To the dock's own channel and no other.
+            const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
+            if (!whose.ok) return post({ kind: "key-roots", id: request.id, ok: false, code: whose.code, message: whose.message });
+            if (!legacy.roots) return post({ kind: "key-roots", id: request.id, ok: false, code: "unavailable", message: "this frame does not publish key roots" });
+            const said = await legacy.roots(whose.account, tokenOf(page.origin, whose.account), whose.press).then(
+                (state) => ({ ok: true as const, state }),
+                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+            );
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "key-roots", id: request.id, ...said });
         }
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to

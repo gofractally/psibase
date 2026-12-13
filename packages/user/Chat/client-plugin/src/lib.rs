@@ -235,6 +235,7 @@ fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
         }),
         picture: picture_of(core, row),
     }
+    Ok(PictureRef::of(&picture.bytes, &picture.mime))
 }
 
 /// A group's picture, for a view: the hash of the one its log names, where
