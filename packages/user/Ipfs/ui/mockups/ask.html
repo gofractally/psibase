@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Files asks (mock)</title>
+<!-- A MOCK of Files' PERMISSION DIALOG, the page that will be at https://ipfs.<root>/ask.html.
+     ONLY FOR ANOTHER APP: when app A's page reaches a call of Files' plugin that replaces, deletes or makes
+     public, Home draws a window over the app in front, titled "@files asks · requested by @A", and THIS PAGE
+     is the window's body, in a frame of its own. It is Files granting A leave to act through Files, as a
+     sign-in with another service grants it. Files' own page never comes here: in Files, the page itself
+     confirms (host-files.html, the confirm sheets).
+     So: no title of its own, no navigation, no link out, two buttons (Files' own): Allow / Don't allow.
+     Closing Home's window is "Don't allow". It is to be framed by Home only (its policy, when built).
+     WHAT CAN BE REMEMBERED, and only if the person ticks it (never ticked for them): "@A may replace files
+     in its own folder apps/A". Deleting, making public, and anything outside A's own folder: asked each time.
+       ?show=replace | outside (a file not in the app's folder) | remove | public | long (the longest names)
+       &framed=1   only in the mock: draws the window Home would draw around it, to judge the size
+       &scheme=dark|light   the person's setting (none: Auto) -->
+<link rel="stylesheet" href="mock.css">
+<script src="hooks.js"></script>
+<body>
+<script>
+const params = new URLSearchParams(location.search);
+const q = window.mock.question(window.show || "replace");
+if (params.get("framed")) {
+  // (The mock's stand-in for Home's window. Home's bar names the asker; the dialog does not repeat it.)
+  params.delete("framed");
+  document.body.innerHTML = `<div class="stage"><div class="modal"><div class="bar"><b>@files asks</b><span class="dim">requested by @${q.from}</span><button class="x" aria-label="Close">✕</button></div><iframe src="ask.html?${params}" title="Files' question"></iframe></div></div>`;
+} else {
+  document.body.className = "ask";
+  const a = `<span class="acct">@${q.from}</span>`, at = `<span style="white-space:nowrap">${q.domain}</span>`;
+  const body = {
+    replace: () => [`${a} wants to replace ${q.path} in your files.`, [`The file kept at ${at} (${size(q.size)}) is replaced by a new one (${size(q.newer)}).`, `The file there now is gone for good. This cannot be undone.`]],
+    remove: () => [`${a} wants to delete ${q.path} from your files.`, [`It is no longer kept at ${at} (${size(q.size)}).`, `If it is kept nowhere else, it is gone for good. This cannot be undone.`]],
+    public: () => [`${a} wants to make ${q.path} public.`, [`Anyone can then read it at ${at}, signed in or not (${size(q.size)}).`, `<b class="warn">You pay @${q.host} for every read</b>, by anybody, for as long as it stays public.`]],
+  }[q.kind]();
+  const remember = q.kind === "replace" && q.folder
+    ? `<label class="opt" style="margin-top:14px"><input type="checkbox"><span><b>Don't ask again when @${q.from} replaces a file in its own folder</b><small>Only ${q.folder}, only replacing. You see this and take it back in Files, under Apps.</small></span></label>`
+    : `<p class="dim" style="margin-top:14px">${q.kind === "replace" ? `This file is not in @${q.from}'s own folder: you are asked each time.` : `You are asked each time for this.`}</p>`;
+  document.body.innerHTML = `<main><p class="what">${body[0]}</p><ul class="then">${body[1].map((l) => `<li>${l}</li>`).join("")}</ul>${remember}
+    <div class="acts"><button class="btn">Don't allow</button><button class="btn pri">Allow</button></div></main>`;
+}
+</script>
+</body>
+</html>

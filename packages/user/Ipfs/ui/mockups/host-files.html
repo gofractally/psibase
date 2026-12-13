@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Files at a host (mock)</title>
+<!-- A MOCK: the Files page showing the files an account keeps AT A HOST, as it would sit in Home's frame. Every
+     number, name and file comes from hooks.js (the dummy hooks). ?show= picks the view:
+       (none)   the files at the host          share      who may read a file
+       folder   who may read a folder          hosts      choosing my hosts (one transaction; carries the keys)
+       deposit  paying the host ahead          waiting    the same, with a transfer that waits for the person
+       nocap    a deposit that is not counted  nokeys     before the account's keys are published
+       over     more used than the allowance
+       confirm-replace | confirm-remove | confirm-public   THE PAGE'S OWN CONFIRM: in Files nothing else stands
+                between a press and the plugin's call (the plugin does not ask its own page), so each names
+                the file and what is lost or paid, and the call is made only from its second button
+       remembered   what the person let other apps do without asking, and taking it back
+     ?scheme=dark|light plays the person's setting (none: Auto). -->
+<link rel="stylesheet" href="mock.css">
+<script src="hooks.js"></script>
+<div class="app">
+  <nav class="side" id="side"></nav>
+  <section>
+    <div class="head" id="head"></div>
+    <div id="notes"></div>
+    <div class="tools" id="tools"></div>
+    <div class="list" id="list"></div>
+  </section>
+</div>
+<div id="over"></div>
+<script>
+const m = window.mock, state = window.show, at = m.host.domain;
+const $ = (id) => document.getElementById(id);
+const who = (f) => f.read === 0 ? `<span class="dim">Only you</span>` : f.read === 1 ? `<span class="chip warn">Public</span> <span class="dim">you pay for reads</span>` : f.read === 2 ? `<span class="chip">Anyone signed in</span>` : f.readers.map((r) => `<span class="acct">@${r}</span>`).join(", ");
+const acct = m.account(state), over = state === "over", keys = m.keys(state);
+
+$("side").innerHTML = `
+  <h4>Kept on</h4>
+  <button class="place"><span>◎</span><span><b>The network</b><small>Your files and your site</small></span></button>
+  <h4>Kept at your hosts</h4>
+  <button class="place on"><span>▣</span><span><b>${at}</b><small>Run by @${m.host.account}</small></span></button>
+  <button class="place" data-go="hosts"><span>＋</span><span><b>Choose hosts</b><small>Where your larger files are kept</small></span></button>
+  <h4>Apps</h4>
+  <button class="place" data-go="remembered"><span>◇</span><span><b>What apps may do</b><small>1 thing you are not asked about</small></span></button>`;
+
+$("head").innerHTML = `
+  <h1>${at} <span class="chip ${over ? "warn" : "ok"}">${over ? "Not taking or sending files" : "Reachable"}</span></h1>
+  <div class="use"><span><b>${size(acct.used)}</b> kept here</span>
+    <span>Used and not yet paid: <b>${acct.unpaid} ${m.host.token}</b> of the <b>${acct.allowance}</b> this host lets you run up</span>
+    <span>Paid ahead: <b>${acct.balance} ${m.host.token}</b></span>
+    <button class="link" data-go="deposit">Pay ahead…</button></div>
+  <div class="meter ${over ? "over" : ""}"><i style="width:${over ? 100 : 16}%"></i></div>`;
+
+const notes = [];
+if (keys === "none") notes.push(`<div class="note warn"><div><b>One step before you can keep files at a host.</b>
+  <small>A host takes your files only with your signature, and checks it against keys this account publishes on the network. They are published with your first transaction here: choosing your hosts does it. Until then nothing can be stored at ${at}.</small></div>
+  <button class="btn pri" data-go="hosts">Choose my hosts</button></div>`);
+if (over) notes.push(`<div class="note bad"><div><b>${at} has stopped taking and sending your files.</b>
+  <small>You have used ${acct.unpaid} ${m.host.token} that is not paid yet; this host lets an account run up ${acct.allowance}. Nothing is deleted. Files you made public are refused to their readers too, since you pay for those reads.</small></div>
+  <button class="btn pri" data-go="deposit">Pay ahead</button></div>`);
+if (state === "nocap") notes.push(`<div class="note warn"><div><b>Your deposit of 5.00 ${m.host.token} has arrived, and ${at} does not count it yet.</b>
+  <small>A host can draw from a deposit only up to a monthly limit you set, and you have set none. Until you do, the deposit is yours and untouched, and the host goes by what it lets you run up.</small></div>
+  <button class="btn pri" data-go="deposit">Set a monthly limit</button></div>`);
+$("notes").innerHTML = notes.join("");
+
+$("tools").innerHTML = `<span class="crumbs">${at} <span>/</span> all files</span><span class="sp"></span>
+  <button class="btn" ${keys === "none" || over ? "disabled" : ""}>Upload files</button>`;
+const shared = Object.fromEntries(m.folders().map((f) => [f.path, f]));
+const rows = [];
+let last = "";
+for (const f of m.files()) {
+  const folder = f.path.includes("/") ? f.path.slice(0, f.path.indexOf("/")) : "";
+  if (folder && folder !== last) rows.push(`<div class="row"><span>▸</span><span class="nm"><b>${folder}</b><small>folder${shared[folder] ? " · shared whole: what you put here later is shared the same" : ""}</small></span><span class="sz"></span><span class="who">${shared[folder] ? who(shared[folder]) : ""}</span><span class="acts"><button class="link" data-go="folder">Share…</button></span></div>`);
+  last = folder;
+  rows.push(`<div class="row"><span>${f.sealed ? "🔒" : "▫"}</span><span class="nm">${f.path}<small>${f.sealed ? "Sealed: only you can open it" : "Not sealed: the host's operator could read it"}</small></span><span class="sz">${size(f.size)}</span><span class="who">${who(f)}</span><span class="acts"><button class="link" data-go="share">Share…</button><button class="link" title="Download · Replace · Delete" data-go="confirm-remove">···</button></span></div>`);
+}
+$("list").innerHTML = `<div class="row th"><span></span><span>Name</span><span class="sz">Size</span><span>Who can read</span><span></span></div>` + rows.join("");
+
+// ---- the sheets
+const level = (on, value, title, small) => `<label class="opt ${on ? "on" : ""}"><input type="radio" name="read" ${on ? "checked" : ""} value="${value}"><span><b>${title}</b><small>${small}</small></span></label>`;
+const shareSheet = (folder) => {
+  const name = folder ? "docs" : "photos/harbour.jpg";
+  const sealed = folder;
+  return `<div class="sheet"><h2>Who can read ${folder ? "the folder " : ""}${name}?</h2>
+    <p>${folder ? `All 3 files in it now, and every file you put into it later.` : `2.4 MB, kept at ${at}.`} This is about who the host hands the file to. ${sealed ? "" : "It is not sealed, so whoever is handed it can read it; so could the host's operator."}</p>
+    ${level(false, 0, "Only you", "The host hands it to nobody else.")}
+    ${level(!folder, 3, "People you name", "Each signs in at the host and pays for what they read.")}
+    ${folder ? "" : `<div class="field"><span class="chip">@bob ✕</span><span class="chip">@carol ✕</span><input type="text" placeholder="Add an account"></div>`}
+    ${level(folder, 2, "Anyone signed in at this host", "Anyone with an account who has the link. They pay for what they read.")}
+    ${level(false, 1, "Anyone, with no sign-in (public)", `<b class="warn">You pay @${m.host.account} for every read</b>, by anybody, for as long as it stays public. You are asked once more before this is done.`)}
+    ${sealed ? `<p class="warn">The files in it are sealed. The people you share with are handed them, and cannot open them yet: giving them the key is not built.</p>` : ""}
+    <div class="acts"><button class="btn">Cancel</button><button class="btn pri">Save</button></div></div>`;
+};
+const hostsSheet = () => `<div class="sheet"><h2>Choose your hosts</h2>
+  <p>A host keeps your larger files and hands them to whoever you say. You pay it for what it keeps and what it sends; each lets you run up a little before you pay. You can use up to 16, and change this at any time.</p>
+  ${m.registered().map((h) => `<label class="host"><input type="checkbox" ${h.mine ? "checked" : ""}><span><b>${h.domain}</b><small>Run by @${h.account} · ${h.stars} ★ (${h.reviews}) · keeping ${h.store} ${m.host.token} a GB a month · sending ${h.move} a GB · lets you run up ${h.free}</small></span><button class="link">Reviews</button></label>`).join("")}
+  <div class="sum"><div><span>Saving this is</span><b>one transaction, paid from your fuel</b></div>
+  ${keys === "none" ? `<div><span>It also publishes this account's keys</span><b>once, in the same transaction</b></div>` : ""}</div>
+  ${keys === "none" ? `<p>The keys are what a host checks your signature against. They are public; nothing secret leaves this device.</p>` : ""}
+  <div class="acts"><button class="btn">Cancel</button><button class="btn pri">Save my hosts</button></div></div>`;
+const depositSheet = () => {
+  const waiting = m.waiting(state), nocap = acct.cap === null;
+  return `<div class="sheet"><h2>Pay ${at} ahead</h2>
+    <p>A deposit stays yours until the host has earned it: each month it can draw what you used, never more than your monthly limit. You can take back what is left, after the host's notice time.</p>
+    <div class="field"><b>Deposit</b><input type="text" value="5.00" inputmode="decimal"><span>${m.host.token}</span></div>
+    <div class="field"><b>Monthly limit</b><input type="text" value="${nocap ? "10.00" : acct.cap}" inputmode="decimal"><span>${m.host.token}</span></div>
+    ${nocap ? `<p class="warn">You have set no monthly limit, so the host counts none of your deposit yet. This sets it.</p>` : ""}
+    ${waiting.map((w) => `<div class="note warn" style="margin:12px 0 0"><div><b>${w.amount} ${w.token} from <span class="acct">@${w.from}</span> is waiting for you.</b>
+      <small>It is not in your balance: nothing lands in an account without that account's say. Your balance alone (3.20) does not cover this deposit.</small></div></div>
+      <label class="opt on"><input type="checkbox" checked><span><b>Receive it now, in this same transaction</b><small>Then the deposit is paid from it. Nothing else is signed.</small></span></label>
+      <label class="opt"><input type="checkbox"><span><b>From now on, receive ${w.token} automatically</b><small>Anyone can then add to your balance without your say each time. You can turn this off in the wallet. Off unless you tick it.</small></span></label>`).join("")}
+    <div class="sum">
+      ${waiting.length ? `<div><span>Receive from @${waiting[0].from}</span><b>+ ${waiting[0].amount} ${m.host.token}</b></div>` : ""}
+      ${nocap ? `<div><span>Monthly limit for @${m.host.account}</span><b>10.00 ${m.host.token}</b></div>` : ""}
+      <div><span>Deposit to @${m.host.account}</span><b>5.00 ${m.host.token}</b></div>
+      <div><span>All of it is</span><b>one transaction, paid from your fuel</b></div></div>
+    <div class="acts"><button class="btn">Cancel</button><button class="btn pri">Deposit 5.00 ${m.host.token}</button></div></div>`;
+};
+const confirmSheet = (kind) => {
+  const f = { replace: m.files()[0], remove: m.files()[3], public: m.files()[3] }[kind];
+  const words = {
+    replace: [`Replace ${f.path}?`, `The file kept at ${at} (${size(f.size)}) is replaced by the one you chose (19.1 KB). The file there now is gone for good. This cannot be undone. Whoever you shared it with reads the new one.`, "Replace", "danger"],
+    remove: [`Delete ${f.path}?`, `It is no longer kept at ${at} (${size(f.size)}). If it is kept nowhere else, it is gone for good. This cannot be undone.`, "Delete", "danger"],
+    public: [`Make ${f.path} public?`, `Anyone can then read it at ${at}, signed in or not (${size(f.size)}). <b class="warn">You pay @${m.host.account} for every read</b>, by anybody, for as long as it stays public. You can take this back at any time.`, "Make public", "pri"],
+  }[kind];
+  return `<div class="sheet" role="alertdialog"><h2 style="overflow-wrap:anywhere">${words[0]}</h2><p>${words[1]}</p>
+    <div class="acts"><button class="btn" autofocus>Cancel</button><button class="btn ${words[3]}">${words[2]}</button></div></div>`;
+};
+const rememberedSheet = () => `<div class="sheet"><h2>What apps may do without asking</h2>
+  <p>When another app wants to replace, delete or make public one of your files, you are asked. The one thing you can tell Files to stop asking about is an app replacing files in its own folder. Deleting and making public are asked every time.</p>
+  ${m.remembered().map((r) => `<div class="host"><span>▣</span><span><b><span class="acct">@${r.app}</span> may replace files in ${r.folder}</b><small>Not asked since ${r.since}. Nothing else is allowed by this.</small></span><button class="btn">Ask again</button></div>`).join("")}
+  <div class="acts"><button class="btn pri">Done</button></div></div>`;
+const sheet = { "confirm-replace": () => confirmSheet("replace"), "confirm-remove": () => confirmSheet("remove"), "confirm-public": () => confirmSheet("public"), remembered: rememberedSheet, share: () => shareSheet(false), folder: () => shareSheet(true), hosts: hostsSheet, deposit: depositSheet, waiting: depositSheet }[state];
+if (sheet) $("over").innerHTML = `<div class="back">${sheet()}</div>`;
+document.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-go]")?.dataset.go;
+  if (go) location.search = `?show=${go}${document.documentElement.dataset.scheme ? "&scheme=" + document.documentElement.dataset.scheme : ""}`;
+  else if (e.target.closest(".sheet .btn")) location.search = document.documentElement.dataset.scheme ? "?scheme=" + document.documentElement.dataset.scheme : "";
+});
+</script>
+</html>
