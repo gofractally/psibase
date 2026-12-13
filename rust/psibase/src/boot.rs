@@ -177,11 +177,6 @@ pub fn get_initial_actions<
 
         if install_ui || s.needs_ui() {
             s.store_data(&mut actions, None, compression_level)?;
-            // A site kept in Files: its chunks, file trees, folders and
-            // the `setPath` that names it, from the app's account. The
-            // package depends on the file store's package, so that one's
-            // actions are before these.
-            s.store_site(&mut actions, None)?;
         }
 
         s.link(&installed_packages, &mut actions)?;
@@ -194,6 +189,24 @@ pub fn get_initial_actions<
         }
         for act in actions {
             builder.push(act)?;
+        }
+    }
+
+    // THE SITES KEPT IN FILES, after every package's code is set and every
+    // postinstall has run: the file store, and what it calls when a site
+    // is named (the event of the site, its proof), are in place whatever
+    // the order of the packages was. A site's need for the file store
+    // orders only this step (PackagedService::order_services). Each is
+    // its chunks, file trees, folders and the `setPath` that names it,
+    // from the app's account.
+    for s in &mut service_packages[..] {
+        if (install_ui || s.needs_ui()) && s.has_site() {
+            builder.set_label(format!("Storing the site of {}", s.name()));
+            let mut actions = Vec::new();
+            s.store_site(&mut actions, None)?;
+            for act in actions {
+                builder.push(act)?;
+            }
         }
     }
 
