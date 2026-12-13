@@ -329,6 +329,13 @@ export interface HomeSettings {
      */
     reach?: Record<string, boolean>;
     /**
+     * "MAY RING YOU", app by app, where the account said so: whether the dock rings (its own bar and sound) when
+     * that app's page, not shown, asks it to (ring.ts). No app may until the account says so. Ringing needs the app
+     * to be reached while closed: turning this on turns that on, and turning that off turns this off (`withRing`,
+     * `withReach`).
+     */
+    ring?: Record<string, boolean>;
+    /**
      * "MAY USE THE CAMERA AND MICROPHONE", app by app, where the account said so: whether the dock lets that app's
      * frame ask the browser for them (the frame's `allow`). The browser still asks the person, for the dock's own
      * site. An app that is not named has the default (`MEDIA_DEFAULT`).
@@ -406,6 +413,14 @@ export const REACH_DEFAULT: readonly string[] = [];
 export const MAX_REACH = 64;
 /** Whether `app` may reach the account while its page is closed: the account's word, or the default. */
 export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => settings?.reach?.[app] ?? REACH_DEFAULT.includes(app);
+/** Whether the dock rings for `app`: the account said so, and the app may reach it while closed (without which nothing arrives to ring for). */
+export const mayRing = (settings: Pick<HomeSettings, "reach" | "ring"> | undefined, app: string): boolean => settings?.ring?.[app] === true && mayReachClosed(settings, app);
+/** The person's press on "May ring you": on also lets the app reach the account while closed. */
+export const withRing = (settings: Pick<HomeSettings, "reach" | "ring"> | undefined, app: string, on: boolean): Pick<HomeSettings, "reach" | "ring"> =>
+    on ? { ring: { ...settings?.ring, [app]: true }, reach: { ...settings?.reach, [app]: true } } : { ring: { ...settings?.ring, [app]: false }, reach: { ...settings?.reach } };
+/** The person's press on "May reach you when closed": off also stops the app ringing. */
+export const withReach = (settings: Pick<HomeSettings, "reach" | "ring"> | undefined, app: string, on: boolean): Pick<HomeSettings, "reach" | "ring"> =>
+    on || !settings?.ring?.[app] ? { reach: { ...settings?.reach, [app]: on } } : { reach: { ...settings?.reach, [app]: false }, ring: { ...settings.ring, [app]: false } };
 const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     return Object.fromEntries(
@@ -441,6 +456,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(values.appearance === "dark" || values.appearance === "auto" || values.appearance === "light" ? { appearance: values.appearance } : {}),
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
+    ...(cleanReach(values.ring) ? { ring: cleanReach(values.ring) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanRelays(values.relays) ? { relays: cleanRelays(values.relays) } : {}),
 });

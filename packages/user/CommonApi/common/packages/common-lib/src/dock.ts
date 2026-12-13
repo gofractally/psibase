@@ -341,6 +341,7 @@ interface Known {
     nextWindow: number;
     /** What this page asked of the introducer through the dock, and who hears what arrives (`dock.peer`). */
     peer?: PeerState;
+    ring?: RingState;
     /** Shown to the person or not (`makeVisibility`): made when first asked, by whichever copy of this file is asked. */
     visibility?: Visibility;
 }
@@ -494,6 +495,7 @@ const start = (): Promise<DockHello | null> => {
             if (!said || said.dock !== DOCK_PROTOCOL) return;
             // The introducer's, through the dock: the answer to something this page asked, or a blob for this app.
             if (typeof said.type === "string" && said.type.startsWith("peer-")) return void (state.inDock && peerHeard(peerState(), said));
+            if (said.type === "ring-reply") return void (state.inDock && ringHeard(ringState(), said));
             // A page of another network this page asked for: the dock's word on what became of it, and its messages.
             if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
                 const asked = state.windows.get(said.id);
@@ -780,6 +782,7 @@ export interface PeerState {
     instance?: string;
     instanceWaits?: ((instance: string) => void)[];
 }
+const ringState = (): RingState => (known().ring ??= { waiting: new Map(), nextId: 1 });
 const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextId: 1, handlers: new Set() });
 
 /** How long an answer of the dock's is waited for. */
@@ -819,6 +822,74 @@ export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown
  * The introducer as a page has it. `hello`: what the dock said to this page (null: the page is not in the dock);
  * `post`: to the dock, and to nobody else.
  */
+// ---------------------------------------------------------------------
+// THE DOCK RINGS FOR AN APP (Home ui/src/ring.ts has the rule; the owner, 2026-12-13).
+//
+// A page that is NOT SHOWN (loaded behind for what the dock held for it, or open behind another app) and has a call
+// coming in asks the dock to ring: the dock shows A BAR OF ITS OWN over whatever is in front and plays its own
+// sound, and the person answers there. THE GRANT IS THE PERSON'S, app by app, in the dock's Settings ("May ring
+// you"; off for every app; it also lets the app reach the account while closed). The bar says the app (its account
+// first), that it says `from` is calling, and the kind: NOTHING ELSE of the page's is shown, so say only an account
+// YOUR APP HAS VERIFIED. One ring at a time in the dock, 45 s at most, a few in ten minutes.
+
+/** What became of a ring. "accept": the dock has brought this app to the front; answer the call now. */
+export type RingAnswer = "accept" | "decline" | "timeout" | "stopped" | "not-allowed" | "too-often" | "busy";
+export interface Ring {
+    /** Whether the account lets THIS app ring it. False also outside the dock and where the dock gives no answer. Where it is not, say so plainly and offer `dock.settings()`. */
+    allowed(): Promise<boolean>;
+    /**
+     * Rings: `id` is this page's own word for the ring (letters, digits, `-`, `_`; at most 64), `from` the account
+     * that is calling, as this app verified it. Resolves ONCE, when the person answered, the time was up, this page
+     * stopped it, or the dock would not ring ("not-allowed", "too-often", "busy"). Never rejects.
+     */
+    start(ring: { id: string; from: string; kind: "voice" | "video" }): Promise<RingAnswer>;
+    /** The ring is over for a reason of this page's own (the caller gave up, another device answered): the bar goes, and `start` resolves "stopped". */
+    stop(id: string): void;
+}
+export interface RingState {
+    waiting: Map<number, (value: unknown) => void>;
+    nextId: number;
+}
+const RING_ANSWERS: ReadonlySet<string> = new Set(["accept", "decline", "timeout", "stopped", "not-allowed", "too-often", "busy"]);
+/** How long the dock's word on a ring is waited for: its own time for one (Home `RING_MS`) and a little. */
+export const RING_WAIT_MS = 50_000;
+/** The dock's answer to a ring's question. */
+export const ringHeard = (state: RingState, said: { type?: unknown; id?: unknown; value?: unknown }) => {
+    if (said.type !== "ring-reply" || typeof said.id !== "number") return;
+    const waits = state.waiting.get(said.id);
+    if (!waits) return;
+    state.waiting.delete(said.id);
+    waits(said.value);
+};
+export const ringOf = (deps: { hello(): Promise<DockHello | null>; inDock(): boolean; post(message: object): void; state(): RingState; later?: (run: () => void, ms: number) => unknown }): Ring => {
+    const later = deps.later ?? ((run: () => void, ms: number) => setTimeout(run, ms));
+    const ask = (op: string, more: object, waitMs: number): Promise<unknown> =>
+        deps.hello().then((hello) => {
+            if (!hello?.account || !deps.inDock()) return undefined;
+            return new Promise<unknown>((resolve) => {
+                const state = deps.state();
+                const id = state.nextId++;
+                state.waiting.set(id, resolve);
+                later(() => {
+                    if (state.waiting.delete(id)) resolve(undefined);
+                }, waitMs);
+                deps.post({ type: "ring", op, id, ...more });
+            });
+        });
+    return {
+        allowed: async () => (await ask("allowed", {}, PEER_WAIT_MS)) === true,
+        async start(ring) {
+            const said = await ask("start", { ring: ring.id, from: ring.from, kind: ring.kind }, RING_WAIT_MS);
+            // (No answer at all: a page that is not in the dock, or a dock from before rings. Nothing rang.)
+            if (said === undefined) return deps.inDock() ? "timeout" : "not-allowed";
+            return typeof said === "string" && RING_ANSWERS.has(said) ? (said as RingAnswer) : "not-allowed";
+        },
+        stop(id) {
+            if (deps.inDock()) deps.post({ type: "ring", op: "stop", ring: id });
+        },
+    };
+};
+
 export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message: object): void; state(): PeerState }): Peer => {
     const ready = async () => {
         const hello = await deps.hello();
@@ -1052,6 +1123,8 @@ export const dock = {
      * pass each other a small sealed blob through their docks, with no transaction. Only in the dock.
      */
     peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState() }),
+    /** THE DOCK RINGS FOR THIS APP (see `Ring`): a call coming in while this page is not shown. Only in the dock, and only with the person's grant. */
+    ring: ringOf({ hello: () => start(), inDock: () => known().inDock, post: (message) => post(message), state: () => ringState() }),
     /**
      * NOTHING, since 2026-12-10. It told the dock who this app's own host says is signed in, and the dock asked for
      * one round per app ("Open <App> as <you>") when that was not its account. The dock's account now serves every

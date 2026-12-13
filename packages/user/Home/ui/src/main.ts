@@ -50,13 +50,15 @@ import { type Appearance, type Settings, DOCK_APP, DOCK_SETTINGS_PATH, account, 
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
+import { ringRouter } from "./ring";
+import { maySound, ringAloud } from "./ring-sound";
 import { schemaCheck } from "./peer-schema";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { gatherWith } from "./relay-test";
 import { type HostIce, type TestVerdict, NO_HOST_ICE, RELAYS_DEFAULT, WHAT_IT_MEANS, addRelay, iceOf, kindOf, testVerdict } from "./relays";
-import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate } from "./desk";
+import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate, mayRing, withRing, withReach } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -173,6 +175,7 @@ const forget = (frame: HTMLIFrameElement | undefined) => {
     if (id === undefined) return;
     carry?.gone(id);
     peer.gone(id);
+    rings.gone(id);
     pages.delete(id);
 };
 /** app → what the app last said of itself. */
@@ -1443,6 +1446,7 @@ const mePanel = (): (Node | string)[] => {
             // (The web, the installed app, the desktop app: what each gives and whose word each takes. A document of its own: ways.ts.)
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
             ...reachRows(),
+            ...ringRows(),
             ...mediaRows(),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", id: "me-connections", "data-do": "me-connections" }, el("div", {}, "Connections", el("small", {}, connectionsLine()))),
@@ -1503,6 +1507,84 @@ const reachRows = (): Node[] => {
         }),
     ];
 };
+
+/** "MAY RING YOU", for the same apps: off for every app until the account says so. */
+const ringRows = (): Node[] => {
+    const now = settings?.get();
+    const named = [...new Set([...Object.keys(now?.ring ?? {}), ...Object.keys(now?.reach ?? {}), ...peer.seen()])].filter(inDock).sort();
+    if (!named.length) return [];
+    return [
+        el("div", { class: "rule" }),
+        el("div", { class: "head" }, el("span", {}, "May ring you")),
+        ...named.map((app) => {
+            const on = mayRing(now, app);
+            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "ring", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "Rings here when somebody calls and it is closed. It may also reach you while closed" : "Does not ring while it is closed")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+        }),
+    ];
+};
+
+/**
+ * THE DOCK RINGS (ring.ts): its own bar over whatever is in front, and its own sound. The bar holds what the dock
+ * knows and nothing else: the app, its account first; that the app says an account is calling; with video or not.
+ * After "Stop ... ringing" it says what was done and where to undo it.
+ */
+let ringOff: string | undefined;
+let ringSound: (() => void) | undefined;
+let titleWas: string | undefined;
+const rings = ringRouter<PageId>({
+    // (ONLY THE APP'S OWN FRAME, made by the dock for an app the account HAS: `mayShow`, as for anything put in front
+    // of the person; signed in; this device's supervisor is the account's; and the person gave the grant.)
+    allowed: (app) => !!who && apart === undefined && mayShow(app) && mayRing(settings?.get(), app),
+    tell: (id, message) => {
+        const shown = pages.get(id);
+        shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here));
+    },
+    front: (app) => {
+        closePanel();
+        show(app, undefined, true);
+    },
+    changed: () => drawRing(),
+});
+function drawRing(): void {
+    const bar = $("ring");
+    const now = rings.ringing();
+    if (now) ringOff = undefined;
+    // THE SOUND, where the browser lets this page start one (the person has pressed in it at some time); and the
+    // tab's title, which the tab strip shows whatever is in front.
+    if (now && !ringSound) ringSound = maySound() === false ? () => undefined : ringAloud();
+    if (!now && ringSound) {
+        ringSound();
+        ringSound = undefined;
+    }
+    if (now && titleWas === undefined) {
+        titleWas = document.title;
+        document.title = `@${now.from} is calling`;
+    } else if (!now && titleWas !== undefined) {
+        document.title = titleWas;
+        titleWas = undefined;
+    }
+    bar.hidden = !now && !ringOff;
+    bar.dataset.sound = now ? String(maySound() !== false) : "";
+    if (now) {
+        const name = appOf(now.app)?.name;
+        bar.dataset.app = now.app;
+        bar.replaceChildren(
+            el("span", { class: "grow", id: "ring-said" }, acct(now.app), name ? ` (“${plainName(name)}”): ` : ": ", acct(now.from), now.kind === "video" ? " is calling, with video." : " is calling."),
+            el("button", { class: "press", type: "button", "data-do": "ring-accept" }, "Accept"),
+            el("button", { class: "press quiet", type: "button", "data-do": "ring-decline" }, "Decline"),
+            el("button", { class: "ring-stop", type: "button", "data-do": "ring-off" }, `Stop @${now.app} ringing`),
+        );
+    } else if (ringOff) {
+        bar.dataset.app = ringOff;
+        bar.replaceChildren(
+            el("span", { class: "grow", id: "ring-said" }, acct(ringOff), " may no longer ring you, and the call was not answered. To let it ring again, turn it on in Settings under “May ring you”."),
+            el("button", { class: "press", type: "button", "data-do": "ring-settings" }, "Settings"),
+            el("button", { class: "press quiet", type: "button", "data-do": "ring-ok" }, "OK"),
+        );
+    } else bar.replaceChildren();
+}
+/** A listing's name as plain words: no control or direction characters, no quotes, not long. */
+const plainName = (name: string) => name.replace(/[\p{Cc}\p{Cf}"“”]/gu, "").slice(0, 40);
 
 /**
  * "MAY USE THE CAMERA AND MICROPHONE", for each app that could: those the account decided and those whose page asked
@@ -1642,11 +1724,46 @@ document.addEventListener("click", (event) => {
             const app = t.dataset.app;
             if (!who || !settings || !app || !isApp(app)) return;
             const now = settings.get();
-            settings.set({ reach: { ...now.reach, [app]: !mayReachClosed(now, app) } });
+            // (Off also stops it ringing: without being reached nothing arrives to ring for. desk.ts `withReach`.)
+            settings.set(withReach(now, app, !mayReachClosed(now, app)));
+            if (!mayRing(settings.get(), app)) rings.revoked(app);
             peer.sync();
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="reach"][data-app="${app}"]`)?.focus();
         }
+        case "ring": {
+            // THE ACCOUNT SAYS WHETHER THE DOCK RINGS FOR AN APP (ring.ts): one of its settings. On also lets the
+            // app reach the account while closed (desk.ts `withRing`).
+            const app = t.dataset.app;
+            if (!who || !settings || !app || !isApp(app)) return;
+            const now = settings.get();
+            settings.set(withRing(now, app, !mayRing(now, app)));
+            if (!mayRing(settings.get(), app)) rings.revoked(app);
+            peer.sync();
+            drawPanels();
+            return void document.querySelector<HTMLElement>(`#panel-me [data-do="ring"][data-app="${app}"]`)?.focus();
+        }
+        case "ring-accept":
+            return rings.accept();
+        case "ring-decline":
+            return rings.decline();
+        case "ring-off": {
+            // THE BAR'S OWN PRESS: this app rings no more. The bar then says what was done and where to undo it.
+            const app = rings.ringing()?.app;
+            if (!who || !settings || !app) return;
+            settings.set(withRing(settings.get(), app, false));
+            ringOff = app;
+            rings.revoked(app);
+            drawPanels();
+            return drawRing();
+        }
+        case "ring-ok":
+            ringOff = undefined;
+            return drawRing();
+        case "ring-settings":
+            ringOff = undefined;
+            drawRing();
+            return openPanel("me", "settings");
         case "media": {
             // THE ACCOUNT SAYS WHETHER AN APP'S FRAME MAY ASK FOR THE CAMERA AND MICROPHONE: one of its settings.
             const app = t.dataset.app;
@@ -1758,6 +1875,8 @@ window.addEventListener("message", (event: MessageEvent) => {
     // What the app's page asks of the introducer (peer.ts): THE APP IS THIS FRAME'S, whatever the message says. Not
     // for an approval page, which is on top of another app for one decision.
     if (!page.asked && peer.from(page.id, app, event.data)) return;
+    // What the app's page asks of the dock's ring (ring.ts): the app's own frame only, never an approval page.
+    if (!page.asked && rings.from(page.id, app, event.data)) return;
     const m = event.data as { dock?: unknown; type?: unknown; height?: unknown; path?: unknown; title?: unknown; how?: unknown; app?: unknown; want?: unknown; account?: unknown; href?: unknown } | null;
     if (!m || m.dock !== 1 || typeof m.type !== "string") return;
     // AN APPROVAL PAGE, on top of another app: it is told who is signed in and that the dock carries its calls,
@@ -2163,6 +2282,7 @@ const start = (account_: string | null) => {
     listAsk++;
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) peer.reset();
+    if (who !== account_) rings.reset();
     who = account_;
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
@@ -2306,6 +2426,7 @@ const onDevice = (user: string) => {
     const asked = who;
     // (This device's supervisor is not the dock's account's: the dock holds no connection as it.)
     peer.reset();
+    rings.reset();
     unloadAll();
     draw();
     settling = true;

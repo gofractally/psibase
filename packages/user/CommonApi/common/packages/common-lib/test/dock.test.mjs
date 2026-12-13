@@ -77,7 +77,7 @@ test("only a page of its own may take the tab somewhere without a press: a frame
 
 // ---------------------------------------------------------------------
 // THE PEER INTRODUCER, as a page has it (`dock.peer`, src/dock.ts `peerOf`).
-const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES, ICE_SERVERS_LIVE } = await import("../src/dock.ts");
+const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES, ICE_SERVERS_LIVE, ringOf, ringHeard, RING_WAIT_MS } = await import("../src/dock.ts");
 
 const inDock = { account: "alice", supervisor: true, carries: ["seal", "peer"] };
 /** A page's introducer over a made-up dock: what it posted, and the dock's answers fed back. */
@@ -315,6 +315,66 @@ test("peer: whether this app is reached while closed is the dock's yes and nothi
     said({ type: "peer-reply", id: 3, ok: false, code: "signed-out", message: "nobody is signed in" });
     assert.equal(await third, false);
     assert.equal(await peerPage(null).peer.reachesClosed(), false);
+});
+
+// ---------------------------------------------------------------------
+// THE DOCK RINGS FOR AN APP (`dock.ring`).
+const ringPage = (hello = inDock, framed = true) => {
+    const posted = [];
+    const state = { waiting: new Map(), nextId: 1 };
+    const timers = [];
+    const ring = ringOf({ hello: async () => hello, inDock: () => framed, post: (m) => posted.push(m), state: () => state, later: (run, ms) => timers.push({ run, ms }) });
+    return { ring, posted, timers, said: (m) => ringHeard(state, m), settle: () => new Promise((r) => setTimeout(r, 0)) };
+};
+
+test("ring: the page asks whether it may, and the answer is the dock's yes and nothing else", async () => {
+    const { ring, posted, said, settle } = ringPage();
+    const first = ring.allowed();
+    await settle();
+    assert.deepEqual(posted, [{ type: "ring", op: "allowed", id: 1 }]);
+    said({ type: "ring-reply", id: 1, value: true });
+    assert.equal(await first, true);
+    const second = ring.allowed();
+    await settle();
+    said({ type: "ring-reply", id: 2, value: "yes" });
+    assert.equal(await second, false);
+    // Outside the dock, or with nobody signed in: no, and the dock is asked nothing.
+    const out = ringPage(null, false);
+    assert.equal(await out.ring.allowed(), false);
+    assert.equal(await ringPage({ account: null, supervisor: false }).ring.allowed(), false);
+    assert.deepEqual(out.posted, []);
+});
+
+test("ring: start says the id, the account and the kind, and resolves once with the dock's answer; stop is one message", async () => {
+    const { ring, posted, said, settle, timers } = ringPage();
+    const asked = ring.start({ id: "call-1", from: "alice", kind: "video" });
+    await settle();
+    assert.deepEqual(posted, [{ type: "ring", op: "start", id: 1, ring: "call-1", from: "alice", kind: "video" }]);
+    assert.equal(timers[0].ms, RING_WAIT_MS);
+    ring.stop("call-1");
+    assert.deepEqual(posted[1], { type: "ring", op: "stop", ring: "call-1" });
+    said({ type: "ring-reply", id: 1, value: "stopped" });
+    assert.equal(await asked, "stopped");
+    // An answer for a question that is over is nobody's.
+    said({ type: "ring-reply", id: 1, value: "accept" });
+    for (const [value, is] of [["accept", "accept"], ["decline", "decline"], ["busy", "busy"], ["too-often", "too-often"], ["press here", "not-allowed"], [true, "not-allowed"]]) {
+        const next = ring.start({ id: "call-2", from: "alice", kind: "voice" });
+        await settle();
+        said({ type: "ring-reply", id: posted.at(-1).id, value });
+        assert.equal(await next, is);
+    }
+});
+
+test("ring: a dock that never answers is a ring that nobody answered; outside the dock nothing rings", async () => {
+    const { ring, timers, settle } = ringPage();
+    const asked = ring.start({ id: "call-1", from: "alice", kind: "voice" });
+    await settle();
+    timers[0].run();
+    assert.equal(await asked, "timeout");
+    const out = ringPage(null, false);
+    assert.equal(await out.ring.start({ id: "call-1", from: "alice", kind: "voice" }), "not-allowed");
+    out.ring.stop("call-1");
+    assert.deepEqual(out.posted, []);
 });
 
 // ---------------------------------------------------------------------

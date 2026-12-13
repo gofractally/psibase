@@ -113,7 +113,7 @@ body[data-width="narrow"] #scrim { background: rgba(0, 0, 0, .5); }
 body[data-width="narrow"] #panel-net, body[data-width="narrow"] #panel-me, body[data-width="narrow"] #panel-intro { top: var(--top); left: 0; right: 0; width: auto; max-width: none; max-height: calc(100% - var(--top) - env(safe-area-inset-bottom, 0px)); padding: 8px calc(8px + env(safe-area-inset-right, 0px)) 8px calc(8px + env(safe-area-inset-left, 0px));
     border: 0; border-bottom: 1px solid var(--line); border-radius: 0 0 16px 16px; transform: translateY(-105%); opacity: 1; transition: transform .18s ease-out, visibility 0s .18s; }
 body[data-width="narrow"] #panel-net.open, body[data-width="narrow"] #panel-me.open, body[data-width="narrow"] #panel-intro.open { transform: none; transition: transform .18s ease-out; }
-@media (prefers-reduced-motion: reduce) { .panel, .panel.open, #note, #ask > header, #ask-body, #bar { transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .panel, .panel.open, #note, #ask > header, #ask-body, #bar, #ring { transition: none !important; animation: none !important; } }
 
 /* (One height for every row of both panels on a wide screen, 36: a row with a mark in it was 36 and one of text alone 34. A phone's rows are 44, below.) */
 .item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 7px 9px; border: 0; border-radius: 8px; background: none; color: var(--text); text-align: left; text-decoration: none; min-width: 0; }
@@ -281,6 +281,13 @@ body[data-width="narrow"] #ask { padding: 0 0 12px; }
 #ask.hold #ask-body { cursor: progress; }
 
 /* ---- the dock's own question before a page of another network is opened: under the bar ---- */
+/* ---- the dock rings for an app (ring.ts): its own bar, over whatever is in front, panels too ---- */
+#ring { position: fixed; z-index: 40; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 14px;
+    background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
+#ring[hidden] { display: none; }
+#ring .grow { flex: 1 1 240px; min-width: 0; }
+#ring .press { min-height: 44px; min-width: 88px; }
+#ring .ring-stop { flex-basis: 100%; text-align: left; background: none; border: 0; padding: 4px 0 0; min-height: 32px; font-size: 12.5px; color: var(--soft); text-decoration: underline; cursor: pointer; }
 #bar { position: fixed; z-index: 22; top: var(--top); left: 50%; width: min(620px, 100vw); margin-left: max(-310px, -50vw); display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px;
     background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; box-shadow: var(--shadow); animation: drop .18s ease-out; }
 

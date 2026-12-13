@@ -543,6 +543,19 @@ const ice = await dock.peer.iceServers();   // { stun, turn[{…, from: "host" |
   your page (asking changes nothing). With it on, the dock holds them for a minute, says in its own bar who is trying to reach the account in which app,
   and loads your page in the background; they are handed to your page when it calls `present()`. So: call
   `onMessage` and then `present()` as your page starts, on every page of yours that should take them.
+- **The dock rings for you** (`dock.ring`; Home `ui/src/ring.ts`). A call that comes in while your page is NOT
+  SHOWN (the dock loaded it behind for what it held, or it is open behind another app) is seen by nobody in your
+  page. Ask the dock: `const answer = await dock.ring.start({ id, from, kind: "voice" | "video" })`. With the
+  person's grant ("May ring you" in the dock's Settings: off for every app; turning it on also lets the app reach
+  the account while closed) the dock shows A BAR OF ITS OWN over whatever is in front and plays its own sound. The
+  bar says your app (its account first), that it says `@from` is calling, and the kind, AND NOTHING ELSE OF YOURS:
+  `from` must be an account name, so say only an account YOUR APP VERIFIED. The answer comes once: `"accept"` (the
+  dock has brought your app to the front: answer the call now), `"decline"`, `"timeout"` (45 s at most, whatever
+  you ask), `"stopped"` (you called `dock.ring.stop(id)`: the caller gave up, another device answered),
+  `"not-allowed"` (no grant, or not well made), `"too-often"` (more than 6 in ten minutes), `"busy"` (the dock is
+  ringing for something else). `await dock.ring.allowed()` says whether you have the grant: where you have not, say
+  so plainly and offer `dock.settings()`. The bar carries the person's one press that takes the grant away. With no
+  dock tab open at all nothing rings: that needs the browser's notifications, which are not built.
 - **The camera and microphone** are the same: no app's frame may ask for them until the account turns the app on
   under "May use the camera and microphone" in the dock's Settings, and the grant holds from the next time the
   app's frame is made. Before that `getUserMedia` is refused by the frame's policy
