@@ -1,5 +1,8 @@
 # Chat rooms: design (written before the build; nothing in this file is built unless section 12 says so)
 
+Step 1 (the service and its queries) IS BUILT: sections 2, 3, 4 and 9 below say what the chain does, and where the
+build had to differ from the first draft the difference and its reason are marked **As built**.
+
 Owner's ruling: "groups need the feature set of Telegram chat groups (admins, moderators, ban lists)". This is the
 design for ROOMS. The small sealed groups of DESIGN.md (at most 32 members, a signed operation log inside the
 encryption, one admin whose one extra power is removing people) stay exactly as built. A room is the large kind:
@@ -30,14 +33,15 @@ Limits are constants in `chat-wire::limits`; the numbers here are the proposal.
 ```
 Room      { name: String (slug, 3..32, the key), title: String ≤64, description: String ≤160,
             picture: Vec<u8> (Files content id or empty), accent: u16,
-            owner: AccountNumber, private: bool, announce: bool, slow: u32 (seconds, 0 = off, ≤ 3600), timer: u32, keep, newcomer (sections 13, 14),
+            owner: AccountNumber, private: bool, announce: bool, slow: u32 (seconds, 0 = off, ≤ 3600), timer: u32,
+            keep_kind: u8, keep_n: u32, newcomer_kind: u8, newcomer_n: u32 (sections 13, 14),
             requests: bool, defaults: u32 (member permission bits), epoch: u32 (private: the key's number),
-            created: u32, members: u32 (public rooms; 0 for private), admins: u16, bans: u32, log_next: u64,
-            log_first: u64, keeper: Option<AccountNumber> }
-Admin     { room, account, rights: u32, title: String ≤32, by: AccountNumber, at: u32 }        key (room, account)
+            created: u32, members: u32 (the member rows), admins: u16, bans: u32, log_next: u64,
+            log_first: u64, keeper: Option<AccountNumber>, closed: bool }      second key (owner, name)
+Admin     { room, account, rights: u32, title: String ≤32, by: AccountNumber, at: u32 }        key (room, account); second (account, room)
 Member    { room, account, at: u32 }                 key (room, account); second key (account, room). PUBLIC rooms only
-Ban       { room, account, by, reason: String ≤160, until: Option<u32>, at: u32 }                key (room, account)
-Mute      { room, account, by, until: u32, at: u32 }                                             key (room, account)
+Ban       { room, account, by, reason: String ≤160, until: Option<u32>, at: u32 }                key (room, account); second (room, until, account)
+Mute      { room, account, by, until: u32, at: u32 }                                             key (room, account); second (room, until, account)
 Link      { room, id: Vec<u8> (33: a compressed secp256k1 public key), by, label: String ≤32,
             expires: Option<u32>, limit: Option<u32>, used: u32, revoked: bool, at: u32 }        key (room, id)
 Request   { room, account, link: Vec<u8> (the link used, or empty), at: u32 }  key (room, account); second (account, room)
@@ -45,6 +49,24 @@ LogEntry  { room, seq: u64, at: u32, actor: AccountNumber, kind: u8, subject: Op
             detail: String ≤200 }                                                               key (room, seq)
 Featured  { fewer, older, name }                     as today: the order of the landing page, public rooms only
 ```
+
+**As built** (service tables 5 to 13, in the order above; limits in `chat-wire::limits`, rights in
+`chat-wire::rights`, member permissions in `chat-wire::permissions`):
+- `keep` and `newcomer` are each two plain fields, a kind and a number (`chat-wire::history`: `KEEP_ALL`,
+  `KEEP_DAYS`, `KEEP_COUNT`; `NEWCOMER_NOTHING`, `NEWCOMER_LAST`, `NEWCOMER_ALL_KEPT`; days 1 to 3,650, lines 1 to
+  1,000,000). No row, action or event in this tree carries an enum with a value in it, and a key, an action's
+  argument and a pql answer all have to; two numbers do everywhere.
+- `Room.closed` is new: "marks closed" needed somewhere to be marked. A closed room is no room to every action but
+  `sweepRoom` and to every query, and its row is the last of its rows to be swept.
+- `Room.members` counts member ROWS. Of a private room that is 0, or the rows left from when it was public until
+  they are swept; the queries say 0 for a private room.
+- The second keys are what the actions and queries need and nothing more: a room's bans and mutes in the order
+  they end (so a sweep finds what has ended without walking the list), and an account's ownerships and admin rows
+  (for `myRooms`).
+- There is NO cap on a room's bans (the earlier registry had 1,024): whoever bans pays for the row, and nothing
+  walks the list. A room has at most 64 admins, 32 links in use and 64 link rows.
+- A new room: member defaults text and media, `keep` all, `newcomer` all that is kept, requests off; `epoch` 0 for
+  a public room and 1 for a private one.
 
 Rights of an admin (bits of `rights`):
 
@@ -91,7 +113,7 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 |---|---|---|
 | `createRoom(name, title, description, picture, accent, private, keeper)` | anyone with chat keys | makes the room; the sender is the owner; public: the sender is its first member |
 | `editRoom(name, title, description, picture, accent)` | [INFO] | |
-| `setModes(name, announce, slow, defaults, timer, keep, newcomer)` | [INFO] | |
+| `setModes(name, announce, slow, defaults, timer, keepKind, keepN, newcomerKind, newcomerN)` | [INFO] | all the modes at once |
 | `setRequests(name, on)` | [INVITE] | |
 | `setPrivate(name, private)` | owner | public → private drops the member rows as they are swept (the list stops being kept); private → public starts empty |
 | `setAdmin(name, account, rights, title)` | [ADMINS], rule above | makes or changes an admin; `rights == 0` removes |
@@ -110,13 +132,68 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 | `closeRoom(name)` | owner | marks closed; rows go by `sweepRoom` |
 | `sweepRoom(name, n)` | anyone | removes up to `n` rows that are over: expired bans and mutes, expired and used-up links older than a day, rows of a closed room. Whoever sweeps gets the storage credit |
 
+**As built**, where the table above left something open or the build differs:
+- `keeper` is given at `createRoom` and no action changes it afterwards (the table has none that does). Open
+  decision 14.
+- `setAdmin`: the admin must have chat keys, must not be banned, and of a public room must be a member (the
+  network's own room has no members: any account with chat keys). An admin of a public room who leaves
+  (`leaveRoom`) gives its row up with its membership; that is a `Resigned` entry of the log. In a private room an
+  admin row stands by itself: the chain knows no members there.
+- `handOver`: `to` must not be banned, and of a public room must be a member already. If `to` was an admin its row
+  goes: the owner has none.
+- `ban` also takes the banned account's ADMIN row (that is why only one who could remove the admin may ban it); a
+  `mute` leaves the admin what it is. Nobody bans or mutes itself. A ban or mute of an account already banned or
+  muted REPLACES the row (new reason, new end).
+- `unban` and `unmute` take any row, one that has ended too.
+- `setRequests` and `setPrivate` refuse a call that changes nothing (so the log holds changes only).
+- `setPrivate(false)` is refused while member rows of an earlier public time are left ("sweepRoom first"), so that
+  nobody is a member again by an old row; the room then starts with its owner as the only member.
+  `setPrivate(true)` adds one to `epoch` (the room needs a key from here on).
+- `joinRoom` of a PRIVATE room: with requests on it makes a plain request (approving it writes nothing but the
+  log entry; the key travels sealed); with requests off it is refused: a private room is joined by a link.
+- `joinByLink` in a public room makes a member whether or not requests are on (the link is the approval).
+- `admit` by one WITHOUT the invite right: a private room keeps no member list, so the chain cannot tell a member
+  from anybody else. Where the room's defaults let members add members and the request's link is neither revoked
+  nor expired, any account with chat keys that is not banned can clear the request (in a public room: a member).
+  It gives nobody the key; it can remove a request before the key was sent, and the joiner then asks again. Open
+  decision 15.
+- A link that is "over" for `sweepRoom` is one that is revoked, expired or used up AND was made more than a day
+  ago. `makeLink` reads the room's link rows to count those in use: at most 64 rows, past which it asks for a sweep.
+- `sweepRoom` of an open private room also removes the member rows left from when it was public. Of a closed room
+  it removes one kind after the other (members, admins, bans, mutes, links, requests, the log) and the room's own
+  row last; until then `createRoom` refuses the name.
+- `closeRoom` removes no row itself.
+- The network's own room: section 9.
+- Every "must have chat keys" of the rooms is one function of the service (`can_chat`), because the key directory
+  is about to move (KEYS-DESIGN.md).
+
 Signature check for `joinByLink`: ECDSA over **secp256k1**, the curve of the account key roots (KEYS-DESIGN.md).
 An earlier draft said P-256, for no better reason than that Chat's stand-in message keys (suite 1) are P-256, which
 they are only because browsers' WebCrypto has P-256 and no k1. That reason does not reach a link key: it is made
 and used inside the client plugin (Rust in wasm, never WebCrypto) and checked by the service, so it uses the
-network's curve, and the chain's own signature-verifying service can check it. The cost of the check in resource
-units is to be MEASURED before this is called done. No secret is ever sent in a transaction, so a watcher of the
-transaction pool cannot take a link for itself: the signature names the joiner.
+network's curve, and the chain's own signature-verifying service can check it. No secret is ever sent in a
+transaction, so a watcher of the transaction pool cannot take a link for itself: the signature names the joiner.
+
+**As built.** What is signed is one definition, `chat_wire::link_join_digest(room, account)`: SHA-256 of the pssz of
+`LinkJoin { domain: "chat room link", room, account }`. The signature is 64 bytes, r then s, s in the low half (a
+high-s twin is refused). The CHAIN ID IS NOT IN IT, against the first draft: `joinByLink` is sent by the joiner
+itself, so a signature carried to another chain lets in nobody but the account that asked for it, into a room of
+the same name whose admins listed the same key; and reading the chain's id inside the action costs a read of the
+whole status row.
+
+The service checks it by CALLING `verify-k1::verifySys(digest, claim, signature)`, the chain's own secp256k1
+service (libsecp256k1, already installed on every chain; Producers does the same for a candidate's key), with the
+link's 33 bytes wrapped in the fixed DER head that service takes a key in (`chat_wire::link_key_spki`). Chosen over
+linking a curve into Chat (k256 is in the workspace lock): no curve code in Chat's wasm, one implementation of the
+check on the chain, and the low-s and encoding rules are the chain's. A wrong signature aborts the transaction
+with that service's words, "signature invalid". The package now depends on `VerifyK1`.
+
+MEASURED (chain test `a_link_lets_in_whoever_its_key_signed_for_and_nobody_else`, psitest on the build machine,
+which was busy: the figures are wall-clock nanoseconds from the transaction trace, the only measure the harness
+gives, and moved by a factor of two between runs): `verify-k1::verifySys` 28 to 65 µs; the whole `joinByLink`
+action 75 to 165 µs beside 44 to 85 µs for a plain `joinRoom`; the CPU time the chain billed the transaction
+(`cpu-limit::getCpuTime`) 0.25 to 0.42 ms beside 0.18 to 0.45 ms for the plain join's. So a link join costs about
+one plain join more. It is not a figure in deterministic resource units: the chain bills measured time.
 
 ### The admin log
 Every action above except `joinRoom`, `leaveRoom`, `sweepRoom` and a link join writes one `LogEntry` (actor, kind,
@@ -125,10 +202,26 @@ keeps the last 1024: the action that writes entry 1025 deletes the oldest (and i
 and not history events, because queries are pql and a client must be able to rebuild "who had which right when"
 (section 6) from it without an event index.
 
+**As built.** `kind` is `chat_wire::log::Kind` (Created, Edited, Modes, Requests, Private, AdminSet, AdminRemoved,
+Resigned, HandedOver, Banned, Unbanned, Muted, Unmuted, LinkMade, LinkRevoked, Approved, Denied, Admitted, Closed),
+and each kind's detail has a fixed form, `word=number` fields and then free text, written beside the kind there
+(for example `rights=14 <title>`, `until=<time or 0> epoch=<n> <reason>`, `announce=1 slow=30 defaults=7
+timer=3600 keep=1:7 newcomer=1:50`): that is what the rebuild of section 6 reads. `init` and `createRoom` write
+the first entry (Created). `admit` IS logged (it is an admin's act; the link join it answers is not). The 1,024
+is the real constant, and the test fills it.
+
 ### Storage
 Whoever writes a row pays for it; whoever deletes a row is credited it (unban, unmute, deny, approve, admit, leave,
 revoke-then-sweep, sweep, the log's trim). Nothing is ever "refunded to the payer". Chain tests assert the
 balance changes on both sides for each.
+
+**As built.** This is the chain's own accounting and the service adds nothing to it: a transaction is settled
+with its sender for the net of what its actions stored and freed. WHAT THE CHAIN TESTS OBSERVE is that settlement
+(`TransactionTrace::storage_settled`: the bytes the transaction's actions added and removed, as `transact` gave
+them to the resource service), per transaction, with whose transaction it was. They do NOT observe a token
+balance: on the test chain no fuel is charged, and that a settled net moves the payer's balance is the resource
+service's own tests' to prove. Billed bytes measured for a room named `lobby`: room 242, featured 67, member 133,
+admin 156, ban 160, mute 156, link 212, request 138, a log entry 98 to 263.
 
 ## 4. Queries (pql, the query service)
 
@@ -140,6 +233,26 @@ the one question a client or a relaying node asks before it believes a line.
 
 Live events (as today, `chat-wire::events`): room changed, admin changed, member changed, ban changed, mute
 changed, request changed, link changed. A private room's events carry the room and the kind only.
+
+**As built.**
+- The room argument is `name` everywhere. Every list is a connection of at most 50 rows a page (25 if not said).
+- `rooms` and `searchRooms(prefix)` list PUBLIC rooms that are open (the network's own among them), by name;
+  `searchRooms` matches the beginning of the NAME, not text of the title. Private rooms are looked at and left
+  out, so a page can be short and still have a next one. `room(name)` answers a private room's row too: it is on
+  chain.
+- `standing` has one more field, `banned: bool`: `banned_until` alone could not tell "not banned" from "banned
+  with no end". It is answered for the block it is read at: a ban or mute that has ended is not in it, though
+  `roomBans` and `roomMutes` still list the row until it is swept. `member` is always false in a private room and
+  in the network's own.
+- `myRooms(user)` gives each room once with the user's standing in it, to the user only (as before).
+- `roomLog(name, before, first)`: `before` is a `seq`; the next page is asked with the last `seq` of this one.
+- `isBanned` is gone (it is `standing`).
+- Events (indices 4 to 12): `RoomChanged` (the whole row; or `present` false, the one event of a closing, which
+  is the name alone and is sent for a private room too), `RoomAdmin`, `RoomMember`, `RoomBan`, `RoomMute`,
+  `RoomRequest`, `RoomLink`; for a private room, in place of each, `RoomHint { name, kind }`; and one that the
+  draft did not have, `RoomStanding { name, account }`, sent to that account ALONE whenever what it is to a room
+  changes (public or private), so its own devices ask `standing` and `myRooms` again. It replaces the earlier
+  `RoomMembership`. A room that goes private says so with a hint.
 
 ## 5. Lines (off chain; pssz; in Chat's message schema, see MESSAGE-SCHEMA.md)
 
@@ -223,6 +336,13 @@ row's title is empty and every view shows the network's name and logo from Brand
 at the time of showing, so renaming the network renames its room. Pinned first in every list. Governance is the
 owner's open decision (11.1).
 
+**As built.** `init` (the package's postinstall, sender `chat`) makes it once: public, owner `chat`, title and
+picture EMPTY, and `editRoom` keeps them empty (its description and accent are its own). Everybody is in it and
+no row says so: `joinRoom`, `joinByLink` and `leaveRoom` refuse it, so it has no links and no requests
+(`makeLink`, `setRequests` refuse too), no members on chain and no place in the featured order. It cannot be
+closed, made private or handed over (handing over is refused pending 11.1). Its owner names admins (any account
+with chat keys), and they edit, ban, mute and set its modes like any room's.
+
 ## 10. A small group becoming a room (designed, not ruled, not to be built yet)
 
 The group's admin makes a private room and writes one last operation in the group's signed log,
@@ -246,6 +366,16 @@ name exists. Going back is not offered.
 8. Whether a public room's lines should also be readable by non-members (today: only members relay to members).
 9. Conversion of a small group (section 10).
 
+From the build of step 1:
+
+14. `keeper` cannot be changed after the room is made: which action should, and with which right.
+15. `admit` in a private room by one without the invite right (section 3, As built): the chain cannot know
+    members, so "a member may admit" is "anybody who can chat and is not banned may clear a link request". Keep
+    it, or make `admit` the invite right's alone.
+16. Whether a link join into a public room should wait for approval when requests are on (as built: it does not).
+17. No cap on bans; 64 admins; 32 links in use. Whether any of these should be different.
+18. The chain id is not in the link join's digest (section 3, As built).
+
 ## 12. Build order and what proves each step
 
 1. **Service and queries.** Chain tests, one per edge: an admin without the right refused (each right); a moderator
@@ -255,7 +385,9 @@ name exists. Going back is not offered.
    the epoch; the log's entries and its trim; storage: payer and credited deleter for every row kind.
    NOTE: this changes the `Room`, `Member`, `Ban` rows and adds five tables. On the scratch chain that cannot be
    reset this would need more retired declarations (see the service's tables 5 to 9); the coordinator is to be
-   told before any are added.
+   told before any are added. AS BUILT there are none: tables 5 to 13 were given the new rows outright, so the
+   service must not be installed over a chain that holds rooms of the old shape. What to do with such a chain
+   is not decided here.
 2. **chat-core.** `RoomLine` and its bodies, sign and verify, the judgement of section 6 as one pure function of
    (line, standing at that time, room settings), the state-at-time rebuild from log entries, the link rule. Tests
    table-driven over every body kind and every refusal.
@@ -264,8 +396,25 @@ name exists. Going back is not offered.
    honest sentences of section 6.
 4. **Terminal view.** list rooms, show a room and its log, say a line.
 
-Built so far: the registry of DESIGN.md's stage G (rooms with text names, one admin list, bans, the default room
-row), which step 1 replaces.
+Built so far: STEP 1, on the branch `claude/chat-rooms`: the service (`service/src/lib.rs`), the queries
+(`query-service/src/lib.rs`), the shared limits, rights, log kinds, events and the link join's digest
+(`wire/src/lib.rs`). It replaced the registry of DESIGN.md's stage G. Proved by chain tests only
+(`service/src/rooms_tests.rs`, 26 tests; with the 27 of keys and mail, 53): it has been installed on no chain.
+
+What the tests prove, one edge each: an admin without each right is refused that right's actions and with only
+that right is refused all the others; a moderator names nobody; an admin gives no right it lacks and touches no
+admin with a right it lacks, nor its own row; 64 admins at most; resign, and leaving as an admin; hand-over (the
+old owner a plain member); ban and mute of the owner and of oneself refused, of an admin only by one who could
+remove it; a ban takes the member row, the admin row and a waiting request; a ban or mute that has ended binds
+nobody (the account joins) and anybody sweeps it; links: expired, revoked, used up, a wrong signature, the right
+key's signature for another account or another room, a high-s twin, all refused, a good one accepted and counted;
+32 links in use; requests: a join waits, approve, deny, withdraw; a private room: no member row ever, a link join
+is a link-marked request, admit, a ban bumps the epoch, every event a hint; private and public again; the log's
+entry for every governing action and none for the others, read newest first; the log's trim at 1,024; the
+network's own room and its protections; who pays and who is credited for every kind of row; closing and the name
+free again; every query, `standing` in each state.
+
+Not built: steps 2 to 4. The client plugin, the page and the terminal view know nothing of rooms yet.
 
 ## 13. Self-deleting messages (owner's ruling; rooms, small groups and direct chats alike)
 

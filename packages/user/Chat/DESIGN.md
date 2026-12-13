@@ -8,8 +8,8 @@ transaction it signs. This file is the contract between the crates; the README i
 
 | Part | Crate / dir | Holds |
 |---|---|---|
-| service `chat` | `service/` | key directory, sealed mail with a self-destruct time, live events (push, fallback signalling) |
-| queries `chat+1` | `query-service/` | pql: keys, whether a name is an account (`account`, `accountsOf`: Accounts is asked), own inbox, rooms |
+| service `chat` | `service/` | key directory, sealed mail with a self-destruct time, live events (push, fallback signalling), the rooms registry (ROOMS-DESIGN.md) |
+| queries `chat+1` | `query-service/` | pql: keys, whether a name is an account (`account`, `accountsOf`: Accounts is asked), own inbox, the rooms registry (ROOMS-DESIGN.md section 4) |
 | wire | `wire/` (if present) | limits, rows, events shared by chain and client |
 | core | `core/` (`chat-core`) | ALL crypto, every pssz format, group log, last-writer-wins state, reconciliation, the engine's pure logic. No host, no chain, no clock, no randomness of its own (the caller passes time and random bytes). Native tests |
 | client plugin | `client-plugin/` + `api/` | the app: identity, store (persistent tables, sealed), conversations, transports' logic, chain I/O. Its API is the UI, for the page and the terminal alike |
@@ -438,7 +438,10 @@ group operation signed at a key version this device never saw and the chain no l
    reached; a group has a picture (above, "A group's picture"), chosen in the form and changed or removed by any
    member on the group's sheet (core tests, plugin tests `tests/pictures.rs`, page tests, `e2e/group-picture.mjs`).
 3. Stage C (direct channels over the dock's introducer, typing, receipts, own-device convergence), stage E (calls).
-4. Stage G, public rooms: registry on chain (name, title, description, branding, creator, admins, bans, keeper),
+4. Stage G, rooms. THE REGISTRY ON CHAIN IS NOW THAT OF ROOMS-DESIGN.md (an owner, admins with rights, bans and
+   mutes that end, invite links, requests, private rooms, an admin log; built as its step 1 and proved by chain
+   tests), which replaced the first registry this item described (name, title, description, branding, creator,
+   one admin list, bans, keeper). The rest of this item is as it was:
    landing page "Rooms" with the person's conversations one press away, a room page, lines signed and checked
    against the registry, NOT sealed ("Public: anyone on <network> can read"), mesh among present members (capped),
    history from present members, nothing of a room's lines on chain; the room transport an interface; CLI: list
