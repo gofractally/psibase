@@ -24,10 +24,8 @@ import {
 } from "./admin-fetch";
 
 import {
-    type KeyDevice,
     type PsinodeConfigSelect,
     type PsinodeConfigUpdate,
-    type ServerKey,
     psinodeConfigSchema,
 } from "../configuration/interfaces";
 import { putJson } from "../helpers";
@@ -46,6 +44,7 @@ import {
 } from "./chain-endpoints/package-extraction";
 import { Performance, u64, understood } from "./node-answers";
 import { recursiveFetch } from "./recursive-fetch";
+import { blockSigningClaim } from "./vault-key";
 
 export const Peer = z
     .object({
@@ -337,37 +336,9 @@ class Chain {
         return understood("/native/admin/perf", Performance, await getJson("/native/admin/perf"));
     }
 
-    public async addServerKey({
-        key,
-        device,
-    }: {
-        key?: string;
-        device?: string;
-    }): Promise<ServerKey[]> {
-        // The service names the kind of key. Server keys made here are
-        // P-256: that is what security devices hold and what the browser
-        // can import (see hexDERPublicKeyToCryptoKey).
-        const res = await postJson("/native/admin/keys", {
-            service: verifierForKeyType("secp256r1"),
-            rawData: key,
-            device,
-        });
-        return await res.json();
-    }
-
-    public getKeyDevices(): Promise<KeyDevice[]> {
-        return getJson("/native/admin/keys/devices");
-    }
-
-    public unlockKeyDevice(device: string, pin?: string) {
-        return postJson("/native/admin/keys/unlock", {
-            device,
-            pin,
-        });
-    }
-
-    public getServerKeys(): Promise<ServerKey[]> {
-        return getJson("/native/admin/keys");
+    /** The claim of the block-signing key in the node's vault (src/lib/vault-key.ts). */
+    public vaultBlockSigningKey() {
+        return blockSigningClaim(postJson, verifierForKeyType("secp256r1"));
     }
 
     public async getTransactStats(): Promise<TransactStatsType> {
