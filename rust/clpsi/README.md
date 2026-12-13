@@ -21,6 +21,7 @@ clpsi session tokens --yes          # lines on stdin: `call <method> [json]`, `w
 clpsi open tokens --headless --size 100x30 --keys 'until:PSI 3 dump'
 clpsi key generate|import|export [--pem|--wif]|public|list ;  clpsi whoami ;  clpsi logout
 clpsi settings ;  clpsi settings limits ;  clpsi activity      # Home's Settings and Activity as text, and this terminal's vault (SETTINGS.md)
+                                                                     # full screen: `s` on clpsi's own list of apps, F2 on its sign-in screen
 ```
 
 The first network a home is used with is remembered (`clpsi -a https://<node>` once, then `clpsi`

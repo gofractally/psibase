@@ -498,18 +498,7 @@ fn show_settings(
         .unwrap_or(80);
     let mut hooks: Box<dyn settings::hooks::Hooks> = match &look.mock {
         Some(name) => Box::new(settings::dummy::Dummy::new(mock_scenario(name)?)),
-        None => {
-            let home = Home::locate()?;
-            let now = chrono::Local::now();
-            Box::new(settings::real::Real {
-                kept: Session::load(&home),
-                vault: VaultClient::new(&home),
-                idle_env: std::env::var("CLPSI_VAULT_IDLE").ok(),
-                sign_out: sign_out_here,
-                now: (now.timestamp_millis(), now.offset().local_minus_utc() / 60),
-                home,
-            })
-        }
+        None => Box::new(settings::real::Real::here(&Home::locate()?)),
     };
     let shown = press(hooks.as_mut()).map_err(|fault| anyhow!("{}", fault.words()))?;
     print!(

@@ -222,7 +222,7 @@ pub struct ActivityRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Described {
-    /// The service's words are kept (HTML, which a terminal does not draw).
+    /// The service's words are kept: `ActionRecord::said`.
     Described,
     None,
     Pending,
@@ -236,6 +236,9 @@ pub struct ActionRecord {
     pub args: Option<String>,
     pub args_len: u64,
     pub described: Described,
+    /// The service's words where they are kept: the ONE stored string, as the allow-list
+    /// wrote it (text, lists and tables). `said.rs` reads its text.
+    pub said: Option<String>,
     /// Whose plugin describes it, and which one (the compiled module's content id).
     pub described_by: String,
     pub plugin_plain: String,
@@ -337,28 +340,36 @@ pub struct OutsideLine {
     pub at: i64,
 }
 
+/// What the vault process says of itself: the port's `status`
+/// (`packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 3A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultStatus {
+    /// Whether the vault has a password. Without one it cannot be unlocked.
+    pub has_password: bool,
+    pub locked: bool,
+    /// How long without use until it locks by itself.
+    pub idle_seconds: u64,
+    /// Seconds left before it locks by itself. None: locked, or not known.
+    pub seconds_left: Option<u64>,
+    /// Wrong passwords since it was last unlocked.
+    pub wrong_tries: u32,
+}
+
 /// THIS TERMINAL'S VAULT (terminal-only; the web has no such screen: a
 /// browser's vault is its passkey's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vault {
     /// The signing key's name in the vault; None: nobody is signed in.
     pub key: Option<String>,
-    /// Whether the vault holds that key open (it signs without asking).
-    pub open: bool,
-    /// Whether it holds the account's app keys (in memory, from a sign-in
-    /// through the browser). None: it cannot be told.
-    pub app_keys: Option<bool>,
-    /// How long without use until it locks by itself, in seconds.
-    pub idle_s: u64,
-    /// Where `idle_s` comes from when it is not the person's setting
-    /// (`$CLPSI_VAULT_IDLE`, or "the default"). None: it is the setting.
-    pub idle_from: Option<String>,
-    /// Seconds left before it locks by itself. None: not known, or locked.
-    pub locks_in_s: Option<u64>,
-    /// Whether a locked vault answers nothing but a sign-in from the
-    /// browser (the vault's gate). false: that is not built here yet, and
-    /// the screen does not say it.
+    pub status: VaultStatus,
+    /// Whether this vault has its lock (3A): a password, and a locked
+    /// vault that answers nothing but a sign-in from the browser. false:
+    /// that is not built here yet, and the screen neither says it nor
+    /// offers a password.
     pub gated: bool,
+    /// Where the idle time comes from when it is not the person's setting
+    /// (`$CLPSI_VAULT_IDLE`, or clpsi's own choice). None: it is the setting.
+    pub idle_from: Option<String>,
 }
 
 /// What the screens read and what a press does. A read takes `&self`, a
@@ -422,6 +433,10 @@ pub trait Hooks {
     fn vault(&self) -> Answer<Vault>;
     /// Locks the vault now. What it says it did.
     fn vault_lock(&mut self) -> Answer<String>;
+    /// Unlocks it with its password, which the person typed just now.
+    fn vault_unlock(&mut self, password: &str) -> Answer<()>;
+    /// Sets its password; `old` is empty where it has none yet.
+    fn set_vault_password(&mut self, old: &str, new: &str) -> Answer<()>;
     fn set_vault_idle(&mut self, seconds: u64) -> Answer<()>;
     /// Forgets who is signed in on this terminal, and locks the vault.
     fn sign_out(&mut self) -> Answer<()>;

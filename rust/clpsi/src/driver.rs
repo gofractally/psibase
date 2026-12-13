@@ -1656,6 +1656,11 @@ impl Driver {
         &self.vault
     }
 
+    /// The home this driver was started with. (clpsi's own Settings page reads it: `settings::panel`.)
+    pub fn home(&self) -> &Home {
+        &self.home
+    }
+
     /// The network's root with its port, for a link a browser opens.
     pub fn root_authority(&self) -> String {
         self.node.root_authority()

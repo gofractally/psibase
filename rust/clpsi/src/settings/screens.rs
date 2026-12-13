@@ -56,7 +56,7 @@ pub const SECTIONS: [Section; 7] = [
     Section {
         id: "vault",
         name: "Vault",
-        about: "This terminal's keys: open or locked, how long they stay open, signing out",
+        about: "This terminal's keys: locked or unlocked, how long they stay unlocked, signing out",
     },
 ];
 
@@ -683,14 +683,21 @@ fn span_of(seconds: u64) -> String {
 
 const IDLES: [u64; 4] = [300, 900, 3600, 28800];
 
+/// What stands on the screen while the vault is unlocked: the vault's
+/// own sentence for that state (claude/app-keys, APP-KEYS-DESIGN.md 3A,
+/// "what the lock does not stop", A).
+pub const WHILE_UNLOCKED: &str =
+    "While unlocked, other programs you run can ask this vault to open sealed data.";
+
 /// THE TERMINAL'S OWN SECTION. Nothing in it is in the account's settings
 /// record: it is about this terminal's vault process, and is kept here.
 pub fn vault(hooks: &dyn Hooks) -> Vec<Block> {
     let session = hooks.session();
     let vault = match hooks.vault() {
         Ok(vault) => vault,
-        Err(fault) => return vec![failed(&fault, "Whether this terminal's vault is open, how long it stays open and the way to lock it will stand here.")],
+        Err(fault) => return vec![failed(&fault, "Whether this terminal's vault is locked, how long it stays unlocked and the way to lock it will stand here.")],
     };
+    let status = &vault.status;
     let who = session.account.clone().unwrap_or_default();
     let mut out = vec![head("This terminal")];
     out.push(Block::Facts(vec![
@@ -706,55 +713,87 @@ pub fn vault(hooks: &dyn Hooks) -> Vec<Block> {
         ),
     ]));
     out.push(head("Lock"));
-    if vault.open {
+    if vault.gated && !status.has_password {
         out.push(Block::Row(
-            Row::switch(
-                true,
-                "Open",
-                match vault.locks_in_s {
-                    Some(left) => format!("It signs for you without asking again. It locks by itself in {}, if nothing uses it", span_of(left)),
-                    None => format!("It signs for you without asking again. It locks by itself after {} without use", span_of(vault.idle_s)),
-                },
-            )
-            .end("Lock now", false)
-            .command("clpsi settings vault lock"),
+            Row::switch(false, "Locked, and it has no password yet", "It cannot be unlocked until it has one. The password is yours and typed here: clpsi never stores it, and nobody can bring it back for you")
+                .end("Set a password", false)
+                .command("clpsi settings vault password"),
         ));
-    } else {
-        out.push(Block::Row(Row::switch(
+    } else if status.locked {
+        let row = Row::switch(
             false,
             "Locked",
             format!(
-                "Nothing is signed and nothing sealed to you is read until it is opened again.{}",
+                "Nothing is signed and nothing sealed to you is read until it is unlocked.{}",
                 if vault.gated {
                     " While it is locked it answers one thing only: a sign-in from your browser"
                 } else {
                     " It is opened again when a key is next needed"
                 }
             ),
-        )));
+        );
+        out.push(Block::Row(if vault.gated {
+            row.end("Unlock", false)
+                .command("clpsi settings vault unlock")
+        } else {
+            row
+        }));
+    } else {
+        out.push(Block::Row(
+            Row::switch(
+                true,
+                "Unlocked",
+                match status.seconds_left {
+                    Some(left) => format!("It signs for you without asking again. It locks by itself in {}, if nothing uses it", span_of(left)),
+                    None => format!("It signs for you without asking again. It locks by itself after {} without use", span_of(status.idle_seconds)),
+                },
+            )
+            .end("Lock now", false)
+            .command("clpsi settings vault lock"),
+        ));
+        out.push(Block::Said(WHILE_UNLOCKED.into(), Tone::Warn));
     }
-    out.push(match vault.app_keys {
-        Some(true) => Block::Row(Row::new(Mark::Item, "Your app keys are here", "In the vault's memory only, since you signed in through the browser. They are gone when it locks: sign in through the browser to bring them back")),
-        Some(false) => Block::Row(Row::new(Mark::Item, "Your app keys are not here", "What apps sealed to you cannot be read in this terminal now. Sign in through the browser to bring them: clpsi, then Sign in with the browser")),
-        None => Block::Row(Row::new(Mark::Item, "Your app keys", "Not available yet: a locked vault does not say whether it holds them")),
-    });
-    out.push(head("Stay open for"));
+    if status.wrong_tries > 0 {
+        out.push(Block::Said(
+            format!(
+                "{} wrong {} since it was last unlocked.",
+                status.wrong_tries,
+                if status.wrong_tries == 1 {
+                    "password"
+                } else {
+                    "passwords"
+                }
+            ),
+            Tone::Warn,
+        ));
+    }
+    if vault.gated && status.has_password {
+        out.push(Block::Row(
+            Row::new(
+                Mark::Go,
+                "Change the vault's password",
+                "Asked for here, on clpsi's own question: never on the command line",
+            )
+            .command("clpsi settings vault password"),
+        ));
+    }
+    out.push(head("Stay unlocked for"));
     let mut idles: Vec<u64> = IDLES.to_vec();
-    if !idles.contains(&vault.idle_s) {
-        idles.push(vault.idle_s);
+    if !idles.contains(&status.idle_seconds) {
+        idles.push(status.idle_seconds);
         idles.sort_unstable();
     }
     out.push(Block::Choice {
         label: String::new(),
         options: idles
             .into_iter()
-            .map(|s| (span_of(s), s == vault.idle_s))
+            .map(|s| (span_of(s), s == status.idle_seconds))
             .collect(),
         command: "clpsi settings vault idle <seconds>".into(),
     });
     out.push(said(match &vault.idle_from {
         Some(from) => format!("Counted from the last time a key was used. Now set by {from}, when the vault starts."),
-        None => "Counted from the last time a key was used. Kept on this terminal only: it is not one of your account's settings.".to_string(),
+        None => "Counted from the last time the vault did something for you. It is changed only while the vault is unlocked. Kept on this terminal only: it is not one of your account's settings.".to_string(),
     }));
     out.push(head("Sign out"));
     out.push(Block::Row(
@@ -1084,18 +1123,27 @@ fn action_shown(n: usize, a: &ActionRecord, added: bool) -> Vec<Block> {
         None => out.push(Block::Under(format!("Arguments: {} bytes. The schema gives no readable form, or they were too large to keep.", thousands(a.args_len)))),
     }
     let plugin = short(&a.plugin_plain);
-    out.push(Block::Under(
-        match a.described {
-            Described::Described => format!(
-                "Described by @{}'s plugin ({plugin}) · {}. Its words are a page, which a terminal does not draw: read them in Home, under Activity.",
-                a.described_by,
-                if a.shown_before { "You saw this before approving" } else { "Described after signing" }
-            ),
-            Described::None => format!("@{} does not describe this action.", a.described_by),
-            Described::Pending => format!("@{} has not described this action yet. The plugin that was loaded when you signed ({plugin}) is asked once, when clpsi is idle or when you look.", a.described_by),
-            Described::Gone => format!("Not described: the version of @{}'s plugin that was loaded when you signed ({plugin}) is no longer to be had.", a.described_by),
-        },
-    ));
+    let by = &a.described_by;
+    match a.described {
+        // THE SERVICE'S OWN WORDS, and marked as such: under a line of clpsi's that says whose they are, each
+        // behind a bar. They are the text of the one description that is kept (`said.rs`); where that cannot be
+        // read as text, none of it is shown.
+        Described::Described => {
+            let when = if a.shown_before { "you saw this before approving" } else { "described after signing" };
+            match a.said.as_deref().map(super::said::text) {
+                Some(Ok(lines)) if !lines.is_empty() => {
+                    out.push(Block::Under(format!("Described by @{by} ({plugin}; {when}):")));
+                    out.extend(lines.into_iter().map(Block::Quoted));
+                }
+                Some(Ok(_)) => out.push(Block::Under(format!("Described by @{by} ({plugin}; {when}), with no words."))),
+                Some(Err(why)) => out.push(Block::Under(format!("Described by @{by} ({plugin}; {when}). Its words are not shown here: {why}. Read it in Home, under Activity."))),
+                None => out.push(Block::Under(format!("Described by @{by} ({plugin}; {when}). Read it in Home, under Activity."))),
+            }
+        }
+        Described::None => out.push(Block::Under(format!("@{by} does not describe this action."))),
+        Described::Pending => out.push(Block::Under(format!("@{by} has not described this action yet. The plugin that was loaded when you signed ({plugin}) is asked once, when clpsi is idle or when you look."))),
+        Described::Gone => out.push(Block::Under(format!("Not described: the version of @{by}'s plugin that was loaded when you signed ({plugin}) is no longer to be had."))),
+    }
     out
 }
 

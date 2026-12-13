@@ -44,6 +44,8 @@ use std::sync::Arc;
 
 /// The service the Keychain's items are under.
 #[cfg(target_os = "macos")]
+// (Only `Keep::locate` uses it, which a test build does not have.)
+#[cfg_attr(test, allow(dead_code))]
 pub const SERVICE: &str = "clpsi vault";
 
 /// The one line the sign-in screen says where the passphrase rests in a file.
@@ -355,6 +357,16 @@ pub struct Keep {
 impl Keep {
     /// The store of a home, as this process finds it. Nothing is read or
     /// written by finding it.
+    ///
+    /// NEVER IN A TEST: it may answer the person's Keychain. Built for
+    /// tests it panics; a test gives its store with [`Keep::with`].
+    #[cfg(test)]
+    pub fn locate(_home: &crate::config::Home) -> Keep {
+        panic!("{}", crate::config::NO_HOME_IN_A_TEST)
+    }
+
+    /// (The store of a home, where this is not a test.)
+    #[cfg(not(test))]
     pub fn locate(home: &crate::config::Home) -> Keep {
         let file = FileStore {
             dir: home.path("passphrases"),
@@ -582,6 +594,8 @@ pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
+// (Only `Keep::locate` uses it, which a test build does not have.)
+#[cfg_attr(test, allow(dead_code))]
 fn system_store(home: &crate::config::Home) -> Option<Box<dyn Store>> {
     if !keychain::usable() {
         return None;
@@ -1256,6 +1270,19 @@ mod tests {
     /// Steps: `put`, `get` (the system may ask), `quiet-get` (it may
     /// not: a refusal is printed), `remove`, `cycle`.
     #[cfg(target_os = "macos")]
+    // FAULT CAUGHT: A TEST THAT FORGETS ITS PASSPHRASE STORE reaching the
+    // person's Keychain: `Keep::locate` picks the Keychain where it can
+    // be used, so built for tests it answers nobody (a test gives its
+    // store with `Keep::with`).
+    // Shown failing: with the test build's `locate` answering a file store.
+    #[test]
+    #[should_panic(expected = "a test takes its home explicitly")]
+    fn a_test_that_forgets_its_store_is_stopped() {
+        let _ = Keep::locate(&crate::config::Home(std::path::PathBuf::from(
+            "/nowhere/clpsi-no-such-home",
+        )));
+    }
+
     #[test]
     #[ignore]
     fn keychain_by_hand() {

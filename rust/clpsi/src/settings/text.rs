@@ -127,6 +127,10 @@ pub enum Block {
     Mono(String),
     /// Quiet words under the row before them.
     Under(String),
+    /// ONE LINE OF ANOTHER'S WORDS, kept as it is behind a bar: its spaces are not run
+    /// together (two of them are a table cell's edge: `said.rs`), and where it is too
+    /// long it goes on behind a broken bar, so that a long line is not read as two.
+    Quoted(String),
 }
 
 pub fn said(words: impl Into<String>) -> Block {
@@ -199,6 +203,42 @@ pub fn words(text: &str, width: usize, tone: Tone) -> Vec<Line> {
         .into_iter()
         .map(|line| vec![span(line, tone)])
         .collect()
+}
+
+/// A line cut into parts no wider than `width`, with every character of it kept: it is
+/// cut before a run of spaces where there is one (the run then begins the next part,
+/// so that two spaces are still seen as two), else where it must be.
+pub fn cut(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out = Vec::new();
+    let mut rest: Vec<char> = text.chars().collect();
+    loop {
+        let mut used = 0;
+        let mut fits = 0;
+        for c in &rest {
+            used += c.width().unwrap_or(0);
+            if used > width {
+                break;
+            }
+            fits += 1;
+        }
+        if fits == rest.len() {
+            out.push(rest.into_iter().collect());
+            return out;
+        }
+        // (The last run of spaces that starts after something that is no space.)
+        let lead = rest.iter().take_while(|c| **c == ' ').count();
+        let mut at = fits.max(1);
+        if let Some(space) = (lead + 1..=fits).rev().find(|i| rest[*i] == ' ') {
+            at = space;
+            while at > lead + 1 && rest[at - 1] == ' ' {
+                at -= 1;
+            }
+        }
+        let tail = rest.split_off(at);
+        out.push(rest.into_iter().collect());
+        rest = tail;
+    }
 }
 
 fn wrapped(text: &str, indent: usize, width: usize, tone: Tone) -> Vec<Line> {
@@ -422,6 +462,21 @@ pub fn lay(blocks: &[Block], width: usize) -> Vec<Line> {
             }
             Block::Mono(text) => out.extend(wrapped(text, 4, width, Tone::Plain)),
             Block::Under(text) => out.extend(wrapped(text, 4, width, Tone::Dim)),
+            Block::Quoted(text) => {
+                for (n, part) in cut(text, width.saturating_sub(6)).into_iter().enumerate() {
+                    out.push(vec![
+                        span(
+                            if n == 0 {
+                                "    \u{2502} "
+                            } else {
+                                "    \u{254e} "
+                            },
+                            Tone::Dim,
+                        ),
+                        span(part, Tone::Plain),
+                    ]);
+                }
+            }
         }
     }
     out
@@ -477,7 +532,7 @@ fn code(tone: Tone) -> &'static str {
 
 /// What a view or a network said is shown as text: a control character in
 /// it (an escape above all) is never written to the terminal.
-fn safe(text: &str) -> String {
+pub fn safe(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { '\u{fffd}' } else { c })
         .collect()
@@ -557,6 +612,7 @@ mod tests {
             },
             Block::Mono("{}".into()),
             Block::Under("under".into()),
+            Block::Quoted("another's  words".into()),
         ]
     }
 

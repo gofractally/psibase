@@ -844,6 +844,7 @@ dependencies = [
  "clap",
  "crossterm",
  "futures-util",
+ "html5ever",
  "p256",
  "psibase",
  "psibase-rust-workspace-hack",

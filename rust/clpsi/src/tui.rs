@@ -169,6 +169,11 @@ pub struct App {
     home: Option<String>,
     /// The client's own sign-in screen, while it is shown.
     signin: Option<crate::signin::SignIn>,
+    /// The client's own Settings page, while it is shown: over whatever
+    /// else is ([`crate::settings::panel`]). Opened with `s` from clpsi's
+    /// own list of apps and with F2 from its sign-in screen: from the
+    /// client's own pages only, so that no key is taken from a view.
+    settings: Option<crate::settings::panel::Panel<crate::settings::real::Here>>,
     /// The app the user came home from: the home key, pressed at home,
     /// goes back to it.
     back: Option<String>,
@@ -229,6 +234,7 @@ impl App {
             typed: String::new(),
             home,
             signin: None,
+            settings: None,
             back: None,
             esc_idle: 0,
             key_replaced_shown: false,
@@ -771,7 +777,35 @@ impl App {
             return;
         }
         let Some(question) = driver.question(self.seat) else {
-            // The client's own sign-in screen takes every key while shown.
+            // The client's own Settings page takes every key while shown
+            // (the home key leaves it).
+            if let Some(settings) = self.settings.as_mut() {
+                use crate::settings::panel::Step;
+                let home_key = key.code == "F1" || (key.ctrl && key.code.eq_ignore_ascii_case("g"));
+                match if home_key {
+                    Step::Leave
+                } else {
+                    settings.key(&key)
+                } {
+                    Step::Stay => {}
+                    Step::Leave => self.settings = None,
+                    // (As `o` on clpsi's own list: this terminal's way of signing out.)
+                    Step::SignOut => {
+                        self.settings = None;
+                        if !driver.user.is_empty() {
+                            driver.terminal(self.seat).switch = Some(None);
+                            driver.terminal(self.seat).quit = true;
+                        }
+                    }
+                }
+                return;
+            }
+            // The client's own sign-in screen takes every key while shown
+            // (but F2: the client's Settings).
+            if self.signin.is_some() && key.code == "F2" {
+                self.open_settings(driver);
+                return;
+            }
             if let Some(signin) = self.signin.as_mut() {
                 if let crate::signin::Step::Leave = signin.key(&key, driver.vault()) {
                     self.signin = None;
@@ -873,12 +907,20 @@ impl App {
         }
     }
 
-    /// The home screen's keys: an app by its row or its number; `u`: the
+    /// Brings up the client's own Settings page, for the driver's home.
+    fn open_settings(&mut self, driver: &Driver) {
+        let colour = std::env::var_os("NO_COLOR").is_none_or(|no| no.is_empty());
+        let hooks = crate::settings::real::Real::here(driver.home());
+        self.settings = Some(crate::settings::panel::Panel::new(hooks, colour));
+    }
+
+    /// The home screen's keys: `s`: Settings; an app by its row or its number; `u`: the
     /// next account of the vault; `o`: sign out; `q`: leave.
     fn home_key(&mut self, driver: &mut Driver, key: &Key) {
         let count = self.available.len();
         match key.code.as_str() {
             "q" => driver.terminal(self.seat).quit = true,
+            "s" => self.open_settings(driver),
             "Up" | "k" => self.home_selected = self.home_selected.saturating_sub(1),
             "Down" | "j" => {
                 self.home_selected = (self.home_selected + 1).min(count.saturating_sub(1))
@@ -962,6 +1004,10 @@ impl App {
         if x < vx || y < vy || x >= vx + cols || y >= vy + rows {
             return;
         }
+        // The client's own Settings page is the keyboard's.
+        if self.settings.is_some() {
+            return;
+        }
         // The client's own sign-in screen declares its rows as a view does.
         if let Some(signin) = self.signin.as_ref() {
             if kind == "down" {
@@ -1033,10 +1079,13 @@ impl App {
         let app = self.bar_name();
         let (home, _, account) = screen::bar_regions(&app, &driver.user, &self.network);
         if home.contains(&x) {
+            if self.settings.take().is_some() {
+                return;
+            }
             if self.signin.take().is_none() && !self.direct {
                 self.toggle_home(driver);
             }
-        } else if account.contains(&x) && self.signin.is_none() {
+        } else if account.contains(&x) && self.signin.is_none() && self.settings.is_none() {
             driver.terminal(self.seat).sign_in_request = Some(String::new());
             self.settle(driver);
         }
@@ -1045,6 +1094,7 @@ impl App {
     /// What the bar calls what is in front.
     fn bar_name(&self) -> String {
         match (&self.signin, &self.front) {
+            _ if self.settings.is_some() => "settings".to_string(),
             (Some(_), _) => "sign in".to_string(),
             (None, Some(service)) => service.clone(),
             (None, None) => "home".to_string(),
@@ -1157,6 +1207,13 @@ impl App {
                 home = picker.frame(cols, rows);
                 ("your files", Some(&home), picker.hint())
             }
+            // The client's Settings page, in the view's region.
+            _ if self.settings.is_some() => {
+                let settings = self.settings.as_ref().unwrap();
+                let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
+                home = settings.frame(cols, rows);
+                ("settings", Some(&home), settings.hint())
+            }
             (Some(signin), _) => {
                 let (_, _, cols, rows) = screen::view_region(self.size.0, self.size.1);
                 home = signin.frame(cols, rows);
@@ -1175,15 +1232,17 @@ impl App {
                 ),
                 None => {
                     home = self.home(driver);
-                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   u switch account   o sign out   q quit")
+                    ("home", Some(&home), "↑↓ and Enter, or a number: open an app   s settings   u switch account   o sign out   q quit")
                 }
             },
         };
         // The way out is always said, and is always the client's.
         let leave = if self.presenting.is_some() {
             "F1 back, undecided".to_string()
+        } else if self.settings.is_some() {
+            "F1 leaves Settings  Ctrl-C leaves".to_string()
         } else if self.signin.is_some() {
-            "Esc back  Ctrl-C leaves".to_string()
+            "Esc back  F2 settings  Ctrl-C leaves".to_string()
         } else if self.direct {
             "Ctrl-C leaves".to_string()
         } else if self.at_home() {
@@ -1706,5 +1765,84 @@ mod tests {
         let kept: Option<host::Picked> = answer_of(&plugin, 22);
         assert_eq!(kept.unwrap().name, "report.pdf");
         assert!(dir.join("site/.report.pdf.part").exists());
+    }
+
+    /// A view that counts the keys it is sent.
+    fn keys_heard(view: &Fake) -> usize {
+        view.got().len()
+    }
+
+    // FAULT CAUGHT: THE SETTINGS PAGE NOT THE CLIENT'S OWN. A key typed on
+    // it reaching the app behind it (the view then acts on "Enter" meant
+    // for a row of Settings); the page opening from inside an app, where
+    // `s` and F2 are the app's keys; the page with no way out, or its way
+    // out leaving clpsi; and the sign-in screen swallowing F2 so that the
+    // page cannot be reached from it.
+    // Shown failing: with the page's keys also sent on to the view in front.
+    #[test]
+    fn the_settings_page_is_clpsis_own_and_opens_only_from_clpsis_own_pages() {
+        let (mut driver, _plugin, _home) = a_driver("tui-settings", true);
+        driver.attach(1, None, None, crate::keep::Kept::Nothing, 0);
+        let mut app = App::new(
+            &mut driver,
+            1,
+            false,
+            vec!["shop".to_string()],
+            "psibase.test",
+            (100, 30),
+        );
+        let view = Fake::default();
+        driver.open_view(1, "shop", Box::new(view.clone()));
+        app.settle(&mut driver);
+        let shows = |app: &App, driver: &Driver| app.grid(driver).to_text();
+
+        // In an app, `s` and F2 are the app's: no Settings page.
+        app.front = Some("shop".to_string());
+        let heard = keys_heard(&view);
+        press(&mut app, &mut driver, &["s", "F2"]);
+        assert!(app.settings.is_none());
+        assert_eq!(keys_heard(&view), heard + 2);
+
+        // From clpsi's own list: `s`. The list says so.
+        app.front = None;
+        assert!(
+            shows(&app, &driver).contains("s settings"),
+            "{}",
+            shows(&app, &driver)
+        );
+        press(&mut app, &mut driver, &["s"]);
+        let text = shows(&app, &driver);
+        assert!(
+            app.settings.is_some() && text.contains("Settings") && !text.contains("Your apps"),
+            "{text}"
+        );
+        // Its keys are its own, with an app open behind it.
+        app.front = Some("shop".to_string());
+        let heard = keys_heard(&view);
+        press(&mut app, &mut driver, &["Down", "Enter", "x", "Esc"]);
+        assert_eq!(
+            keys_heard(&view),
+            heard,
+            "a key of the Settings page reached the app behind it"
+        );
+        app.front = None;
+        // The home key leaves it, and clpsi goes on.
+        press(&mut app, &mut driver, &["s", "F1"]);
+        assert!(app.settings.is_none() && !driver.term(1).quit);
+        // Esc, from its list of sections, too.
+        press(&mut app, &mut driver, &["s", "Esc"]);
+        assert!(app.settings.is_none() && shows(&app, &driver).contains("Your apps"));
+
+        // From the sign-in screen: F2; and leaving it is back at the sign-in screen.
+        app.show_sign_in(&driver);
+        assert!(
+            shows(&app, &driver).contains("F2 settings"),
+            "{}",
+            shows(&app, &driver)
+        );
+        press(&mut app, &mut driver, &["F2"]);
+        assert!(app.settings.is_some() && app.signin.is_some());
+        press(&mut app, &mut driver, &["Esc"]);
+        assert!(app.settings.is_none() && app.signin.is_some());
     }
 }

@@ -74,7 +74,19 @@ pub struct Dummy {
     as_web: bool,
     /// The minutes east of UTC that times are shown in.
     pub offset: i32,
+    /// The made-up vault's made-up password.
+    password: String,
 }
+
+/// The password of the dummy's vault, where it has one.
+pub const PASSWORD: &str = "correct horse";
+
+const DESCRIBED: [Described; 4] = [
+    Described::Described,
+    Described::None,
+    Described::Pending,
+    Described::Gone,
+];
 
 fn limit(budget: &str, per: u64, rate: Option<u32>, ask: bool) -> Limit {
     Limit {
@@ -238,16 +250,20 @@ impl Dummy {
             outside: vec![],
             vault: Vault {
                 key: Some("alice".into()),
-                open: false,
-                app_keys: None,
-                idle_s: 900,
-                idle_from: None,
-                locks_in_s: None,
+                status: VaultStatus {
+                    has_password: false,
+                    locked: true,
+                    idle_seconds: 900,
+                    seconds_left: None,
+                    wrong_tries: 0,
+                },
                 gated: true,
+                idle_from: None,
             },
             signed_in: true,
             as_web: false,
             offset: 0,
+            password: PASSWORD.into(),
         };
         match scenario {
             Scenario::Empty => empty,
@@ -454,12 +470,15 @@ impl Dummy {
                     ],
                     vault: Vault {
                         key: Some("alice".into()),
-                        open: true,
-                        app_keys: Some(true),
-                        idle_s: 900,
-                        idle_from: None,
-                        locks_in_s: Some(540),
+                        status: VaultStatus {
+                            has_password: true,
+                            locked: false,
+                            idle_seconds: 900,
+                            seconds_left: Some(540),
+                            wrong_tries: 0,
+                        },
                         gated: true,
+                        idle_from: None,
                     },
                     ..empty
                 }
@@ -666,7 +685,12 @@ impl Dummy {
                             at: NOW - (n as i64 * 11 + 1) * 24 * H,
                         })
                         .collect(),
-                    vault: Vault { key: Some("alice-from-the-browser-2026-12-01".into()), open: true, app_keys: Some(false), idle_s: 45, idle_from: Some("$CLPSI_VAULT_IDLE".into()), locks_in_s: Some(12), gated: true },
+                    vault: Vault {
+                key: Some("alice-from-the-browser-2026-12-01".into()),
+                status: VaultStatus { has_password: true, locked: true, idle_seconds: 2700, seconds_left: None, wrong_tries: 3 },
+                gated: true,
+                idle_from: None,
+            },
                     ..empty
                 }
             }
@@ -683,7 +707,14 @@ impl Dummy {
     }
 
     fn record(&self, row: &ActivityRow) -> ActivityEntry {
-        let of = |a: &ActionName, n: usize| ActionRecord {
+        // (A transfer and a key are always described, so that the words of one and the refusal of the other are
+        // on a screen; the rest take the four states in turn.)
+        let described = |a: &ActionName, n: usize| match (a.service.as_str(), a.method.as_str()) {
+            ("tokens", "credit") | ("keys", "publish") => Described::Described,
+            _ => DESCRIBED[(n + row.actions.len()) % 4],
+        };
+        let of = |a: &ActionName, n: usize| {
+            ActionRecord {
             name: a.clone(),
             args: match (a.service.as_str(), a.method.as_str()) {
                 ("tokens", "credit") => {
@@ -695,15 +726,20 @@ impl Dummy {
                 _ => Some(r#"{"id":7}"#.into()),
             },
             args_len: 2210,
-            described: [
-                Described::Described,
-                Described::None,
-                Described::Pending,
-                Described::Gone,
-            ][(n + row.actions.len()) % 4],
+            described: described(a, n),
+            said: (described(a, n) == Described::Described).then(|| {
+                match (a.service.as_str(), a.method.as_str()) {
+                    ("tokens", "credit") => r#"<p>Send <span class="amount">2.0000 PSI</span> to <span class="account">bob</span></p><table class="table"><tbody><tr><td>Memo</td><td><span class="memo">lunch</span></td></tr><tr><td>From</td><td><span class="account">alice</span></td></tr></tbody></table><div class="warn">A transfer cannot be taken back.</div>"#.to_string(),
+                    ("chat", "post") => r#"<p>Post a sealed message to room <b>42</b>.</p><ul><li>Only the room's members can read it.</li><li>42 bytes.</li></ul>"#.to_string(),
+                    // (One that is not the allow-list's writing: it is not shown, and that is said.)
+                    ("keys", _) => r#"<p>Publish a key. <a href="https://example.com">More</a></p>"#.to_string(),
+                    _ => format!("<p>Do <code>{}</code> for <span class=\"account\">{}</span>.</p>", a.method, a.sender),
+                }
+            }),
             described_by: a.service.clone(),
             plugin_plain: "bafkreih4x2mplugin0content0id0of0the0compiled0module7q2a".into(),
             shown_before: row.let_through == LetThrough::Sheet,
+        }
         };
         ActivityEntry {
             head: row.clone(),
@@ -1007,17 +1043,43 @@ impl Hooks for Dummy {
         Ok(self.vault.clone())
     }
     fn vault_lock(&mut self) -> Answer<String> {
-        self.vault = Vault {
-            open: false,
-            app_keys: None,
-            locks_in_s: None,
-            ..self.vault.clone()
+        let was_locked = self.vault.status.locked;
+        self.vault.status.locked = true;
+        self.vault.status.seconds_left = None;
+        Ok(if was_locked {
+            "It was locked already."
+        } else {
+            "Locked."
+        }
+        .into())
+    }
+    fn vault_unlock(&mut self, password: &str) -> Answer<()> {
+        let status = &mut self.vault.status;
+        if password != self.password {
+            status.wrong_tries += 1;
+            return Err(Fault::Said("That is not the vault's password.".into()));
+        }
+        *status = VaultStatus {
+            locked: false,
+            seconds_left: Some(status.idle_seconds),
+            wrong_tries: 0,
+            ..status.clone()
         };
-        Ok("Locked.".into())
+        Ok(())
+    }
+    fn set_vault_password(&mut self, old: &str, new: &str) -> Answer<()> {
+        if self.vault.status.has_password && old != self.password {
+            return Err(Fault::Said("That is not the vault's password.".into()));
+        }
+        self.password = new.to_string();
+        self.vault.status.has_password = true;
+        Ok(())
     }
     fn set_vault_idle(&mut self, seconds: u64) -> Answer<()> {
-        self.vault.idle_s = seconds;
-        self.vault.idle_from = None;
+        if self.vault.status.locked {
+            return Err(Fault::Said("Unlock the vault first: how long it stays unlocked is changed only while it is unlocked.".into()));
+        }
+        self.vault.status.idle_seconds = seconds;
         Ok(())
     }
     fn sign_out(&mut self) -> Answer<()> {

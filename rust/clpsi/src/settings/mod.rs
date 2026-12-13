@@ -22,7 +22,9 @@
 
 pub mod dummy;
 pub mod hooks;
+pub mod panel;
 pub mod real;
+pub mod said;
 pub mod screens;
 pub mod spend;
 pub mod text;
@@ -167,6 +169,79 @@ pub fn draw(hooks: &dyn Hooks, place: &Place, width: usize) -> Vec<Line> {
 
 // ------------------------------------------------------------- the presses
 
+/// The commands a place shows, each with the block it stands under: a row's press, a
+/// choice's, and a note that is a command ("$ clpsi …").
+pub fn commands(blocks: &[text::Block]) -> Vec<(usize, String)> {
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(n, block)| match block {
+            text::Block::Row(row) => Some((n, row.command.clone())),
+            text::Block::Choice { command, .. } => Some((n, command.clone())),
+            text::Block::Said(words, _) => words
+                .strip_prefix("$ ")
+                .map(|command| (n, command.to_string())),
+            _ => None,
+        })
+        .filter(|(_, command)| !command.is_empty())
+        .collect()
+}
+
+/// A command as a screen shows it and a person types it, `clpsi settings …` or
+/// `clpsi activity …`, run against the hooks. (The full-screen Settings presses a
+/// row by running the line under it; `clpsi` itself parses its arguments with clap.)
+pub fn run_line(
+    hooks: &mut dyn Hooks,
+    line: &str,
+    secret: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Answer<Shown> {
+    let not_one = || Fault::Said(format!("Not a command of Settings: {line}"));
+    let mut words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() < 2 || words.remove(0) != "clpsi" {
+        return Err(not_one());
+    }
+    let mut flag = |name: &str, takes: bool| -> Answer<Option<String>> {
+        let Some(at) = words.iter().position(|word| *word == name) else {
+            return Ok(None);
+        };
+        words.remove(at);
+        if !takes {
+            return Ok(Some(String::new()));
+        }
+        if at >= words.len() {
+            return Err(Fault::Said(format!("{name} takes something after it.")));
+        }
+        Ok(Some(words.remove(at).to_string()))
+    };
+    let (yes, via) = (flag("--yes", false)?.is_some(), flag("--via", true)?);
+    let (app, state, search) = (
+        flag("--app", true)?,
+        flag("--state", true)?,
+        flag("--search", true)?,
+    );
+    match words.remove(0) {
+        "settings" => settings(
+            hooks,
+            &words,
+            &mut With {
+                yes,
+                via: via.as_deref(),
+                secret,
+            },
+        ),
+        "activity" => activity(
+            hooks,
+            &words,
+            Filter {
+                app,
+                only: only_of(state.as_deref())?,
+                search: search.unwrap_or_default(),
+            },
+        ),
+        _ => Err(not_one()),
+    }
+}
+
 /// What a press left to show: where, and what it says it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -217,7 +292,10 @@ fn typed_limit(budget: &str, period: &str, rate: Option<&str>) -> Answer<Limit> 
     }
 }
 
-/// The shortest and the longest the vault may stay open without use.
+/// What is not there while the vault has no lock of its own (`real.rs Today`).
+const NO_LOCK: &str = "a vault password. This terminal's vault has no lock of its own yet";
+
+/// The shortest and the longest the vault may stay unlocked without use.
 pub const IDLE_LEAST: u64 = 30;
 pub const IDLE_MOST: u64 = 86400;
 
@@ -354,6 +432,39 @@ pub fn settings(hooks: &mut dyn Hooks, words: &[&str], with: &mut With) -> Answe
         ("connections", _) => return Err(usage(id, "remove-host <app> <host> [--via <app>], relay-only on|off, first host|own, server <address> on|off|test|remove, or: add <address> [username]")),
 
         ("vault", ["lock"]) => said = Some(hooks.vault_lock()?),
+        ("vault", ["unlock"]) => {
+            // (Everything that would refuse is looked at BEFORE the question: nobody types a password that goes nowhere.)
+            let vault = hooks.vault()?;
+            if !vault.gated {
+                return Err(Fault::not_yet(NO_LOCK));
+            }
+            if !vault.status.has_password {
+                return Err(Fault::Said("The vault has no password yet. Set one: clpsi settings vault password".into()));
+            }
+            if !vault.status.locked {
+                return Err(Fault::Said("It is unlocked already.".into()));
+            }
+            let password = (with.secret)("Vault password: ").map_err(Fault::Said)?;
+            hooks.vault_unlock(&password)?;
+            said = Some("Unlocked.".to_string());
+        }
+        ("vault", ["password"]) => {
+            let vault = hooks.vault()?;
+            if !vault.gated {
+                return Err(Fault::not_yet(NO_LOCK));
+            }
+            let old = if vault.status.has_password { (with.secret)("The vault's password now: ").map_err(Fault::Said)? } else { String::new() };
+            let new = (with.secret)("New vault password: ").map_err(Fault::Said)?;
+            let again = (with.secret)("New vault password, again: ").map_err(Fault::Said)?;
+            if new.is_empty() {
+                return Err(Fault::Said("A vault password cannot be empty. Nothing was changed.".into()));
+            }
+            if new != again {
+                return Err(Fault::Said("The two were not the same. Nothing was changed.".into()));
+            }
+            hooks.set_vault_password(&old, &new)?;
+            said = Some("The vault has its new password. clpsi does not store it, and nobody can bring it back for you.".to_string());
+        }
         ("vault", ["idle", seconds]) => match seconds.parse::<u64>() {
             Ok(seconds) if (IDLE_LEAST..=IDLE_MOST).contains(&seconds) => hooks.set_vault_idle(seconds)?,
             _ => return Err(Fault::Said(format!("Type a whole number of seconds, from {IDLE_LEAST} to {IDLE_MOST} (a day)."))),
@@ -362,7 +473,7 @@ pub fn settings(hooks: &mut dyn Hooks, words: &[&str], with: &mut With) -> Answe
             hooks.sign_out()?;
             return Ok(Shown { place: Place::Overview, said: Some("Signed out of this terminal. The vault is locked.".into()) });
         }
-        _ => return Err(usage(id, "lock, idle <seconds>, or: sign-out")),
+        _ => return Err(usage(id, "lock, unlock, password, idle <seconds>, or: sign-out")),
     }
     Ok(Shown {
         place: Place::Section(id, asking),

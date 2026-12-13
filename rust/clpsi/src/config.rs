@@ -15,10 +15,28 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// What a test is told when it reaches for the person's own home or their
+/// Keychain ([`Home::locate`], `keep::Keep::locate`).
+#[cfg(test)]
+pub const NO_HOME_IN_A_TEST: &str = "a test reached for the person's own clpsi home or Keychain: a test takes its home explicitly, Home(<a scratch directory>), and its passphrase store with Keep::with";
+
 #[derive(Debug, Clone)]
 pub struct Home(pub PathBuf);
 
 impl Home {
+    /// The person's own home: `$CLPSI_HOME`, or `~/.clpsi`.
+    ///
+    /// NEVER IN A TEST. A test takes its home explicitly, `Home(<a scratch
+    /// directory>)`: built for tests, this panics instead of answering,
+    /// so that a test (or code a test reaches) that forgot its home fails
+    /// loudly and can never read or write the person's real one. The
+    /// environment is no way round it: `$CLPSI_HOME` is not looked at.
+    #[cfg(test)]
+    pub fn locate() -> Result<Home> {
+        panic!("{}", NO_HOME_IN_A_TEST)
+    }
+
+    #[cfg(not(test))]
     pub fn locate() -> Result<Home> {
         let dir = match std::env::var_os("CLPSI_HOME") {
             Some(dir) => PathBuf::from(dir),
@@ -101,5 +119,21 @@ impl Session {
             &home.path("session.json"),
             &serde_json::to_vec_pretty(self)?,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FAULT CAUGHT: A TEST THAT FORGETS ITS HOME reading or writing the
+    // person's own (`~/.clpsi`, or whatever `$CLPSI_HOME` names where the
+    // suite happens to be run): built for tests, `Home::locate` answers
+    // nobody. This is the test that forgets; it must be stopped, loudly.
+    // Shown failing: with the test build's `locate` answering a directory.
+    #[test]
+    #[should_panic(expected = "a test takes its home explicitly")]
+    fn a_test_that_forgets_its_home_is_stopped() {
+        let _ = Home::locate();
     }
 }

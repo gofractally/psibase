@@ -11,12 +11,12 @@
 //!                                             list clpsi itself keeps and enforces. (On the web this one
 //!                                             is a stub: Home cannot read the supervisor's list. Here the
 //!                                             terminal client IS that supervisor.)
-//! vault, vault_lock, sign_out         real    the vault process (`vaultd.rs`) through [`VaultPort`], and
-//!                                             what `clpsi logout` does. TO BE REPLACED by the functions
-//!                                             of the vault's gate (claude/app-keys): only the port's four
-//!                                             methods change.
-//! set_vault_idle                      not yet the idle time is `$CLPSI_VAULT_IDLE`, read by the vault
-//!                                             process when it starts; nothing keeps a chosen one.
+//! vault, vault_lock, sign_out         real    the vault process (`vaultd.rs`) through [`VaultPort`], which
+//!                                             has the five functions of the vault's lock (claude/app-keys,
+//!                                             APP-KEYS-DESIGN.md 3A item 9). Until the lock lands the port
+//!                                             is answered by [`Today`], a stand-in over today's process.
+//! vault_unlock, set_vault_password,   not yet the lock: [`Today`] refuses all three. (The idle time today
+//!   set_vault_idle                            is `$CLPSI_VAULT_IDLE`, read when the vault starts.)
 //! appearance, kept, favourites,       not yet THE ACCOUNT'S SETTINGS RECORD, `@<user>/apps/home/preferences`
 //!   grants, spends, spend_all,                in the account's files: real on the web (Home `real.ts`).
 //!   spend_default, activity_keeping,          A terminal cannot open it: it is sealed under Home's
@@ -38,31 +38,90 @@ use super::hooks::*;
 use crate::config::{Home, Session as Kept};
 use crate::outside;
 
-/// What the vault screen asks of the vault process. `VaultClient` answers
-/// it today; the gate's functions answer it when they land.
+/// WHAT THE VAULT SCREEN ASKS OF THE VAULT PROCESS: the five functions
+/// of `packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 3A, item 9
+/// ("for a settings view"), under its names. The vault's lock is being
+/// built on claude/app-keys; when it lands, `VaultClient` answers this
+/// trait itself, [`Today`] goes, and [`Real::here`] says `gated: true`.
+/// Nothing else of the screen changes.
 pub trait VaultPort {
-    /// Whether a vault process runs. Asking starts none.
-    fn runs(&self) -> bool;
-    /// Whether it holds this key open. Asked only where one runs.
-    fn holds_open(&self, key: &str) -> bool;
-    /// Whether it holds the app keys of this account. Asked only where one runs.
-    fn holds_app_keys(&self, account: &str) -> bool;
-    /// Locks every key. false: no vault process ran.
-    fn lock(&self) -> bool;
+    fn status(&self) -> Answer<VaultStatus>;
+    fn lock_now(&self) -> Answer<()>;
+    fn unlock_vault(&self, password: &str) -> Answer<()>;
+    /// `old` is empty where the vault has no password yet.
+    fn set_password(&self, old: &str, new: &str) -> Answer<()>;
+    fn set_idle(&self, seconds: u64) -> Answer<()>;
 }
 
-impl VaultPort for crate::vaultd::VaultClient {
+/// What [`Today`] asks of the vault process as it is on this base.
+pub trait Process {
+    /// Whether a vault process runs. Asking starts none.
+    fn runs(&self) -> bool;
+    /// Whether it holds this key open. A connect: asked only where one runs.
+    fn holds_open(&self, key: &str) -> bool;
+    /// Ends it: every key is locked. false: none ran.
+    fn stop(&self) -> bool;
+}
+
+impl Process for crate::vaultd::VaultClient {
     fn runs(&self) -> bool {
         self.is_running()
     }
     fn holds_open(&self, key: &str) -> bool {
         self.is_unlocked(key)
     }
-    fn holds_app_keys(&self, account: &str) -> bool {
-        self.has_roots(account)
+    fn stop(&self) -> bool {
+        crate::vaultd::VaultClient::stop(self)
     }
-    fn lock(&self) -> bool {
-        self.stop()
+}
+
+/// THE PORT AS THE VAULT ON THIS BASE CAN ANSWER IT: no password, "locked"
+/// meaning the process does not run or does not hold the signing key
+/// open, the idle time from `$CLPSI_VAULT_IDLE`. A STAND-IN for the
+/// gate's functions, in the one place they will take.
+pub struct Today<P: Process> {
+    pub process: P,
+    /// The signing key of who is signed in.
+    pub key: Option<String>,
+    /// `$CLPSI_VAULT_IDLE`, as this shell has it.
+    pub idle_env: Option<String>,
+}
+
+impl<P: Process> Today<P> {
+    fn idle_of_env(&self) -> Option<u64> {
+        self.idle_env.as_deref().and_then(|s| s.parse().ok())
+    }
+}
+
+impl<P: Process> VaultPort for Today<P> {
+    fn status(&self) -> Answer<VaultStatus> {
+        // (A STOPPED VAULT IS ASKED NOTHING: asking connects, and a connect starts one.)
+        let open = self.process.runs()
+            && self
+                .key
+                .as_deref()
+                .is_some_and(|key| self.process.holds_open(key));
+        Ok(VaultStatus {
+            has_password: false,
+            locked: !open,
+            // (What the vault itself does with a value that is no number: 900. `vaultd.rs`.)
+            idle_seconds: self.idle_of_env().unwrap_or(900),
+            seconds_left: None,
+            wrong_tries: 0,
+        })
+    }
+    fn lock_now(&self) -> Answer<()> {
+        self.process.stop();
+        Ok(())
+    }
+    fn unlock_vault(&self, _password: &str) -> Answer<()> {
+        not_yet(super::NO_LOCK)
+    }
+    fn set_password(&self, _old: &str, _new: &str) -> Answer<()> {
+        not_yet(super::NO_LOCK)
+    }
+    fn set_idle(&self, _seconds: u64) -> Answer<()> {
+        not_yet("choosing this here. How long the vault stays open is $CLPSI_VAULT_IDLE (seconds), read when the vault starts")
     }
 }
 
@@ -70,14 +129,48 @@ pub struct Real<V: VaultPort> {
     pub home: Home,
     pub kept: Kept,
     pub vault: V,
-    /// `$CLPSI_VAULT_IDLE`, as this shell has it.
-    pub idle_env: Option<String>,
+    /// Whether `vault` is the vault with its lock (3A). false: [`Today`].
+    pub gated: bool,
+    /// Where the idle time comes from, where it is not the person's setting.
+    pub idle_from: Option<String>,
     /// Signs this terminal out, as `clpsi logout` does.
     pub sign_out: fn(&Home) -> anyhow::Result<()>,
     pub now: (i64, i32),
 }
 
-const RECORD: &str = "your account's settings in a terminal. They are one sealed file in your files, and the key that opens it comes from your passkey: a terminal is not handed it. Change them in Home, in a browser";
+/// This terminal's hooks, as they are today.
+pub type Here = Real<Today<crate::vaultd::VaultClient>>;
+
+impl Here {
+    /// This terminal's hooks, for a home.
+    pub fn here(home: &Home) -> Self {
+        let kept = Kept::load(home);
+        let idle_env = std::env::var("CLPSI_VAULT_IDLE").ok();
+        let from_env = idle_env
+            .as_deref()
+            .is_some_and(|s| s.parse::<u64>().is_ok());
+        let now = chrono::Local::now();
+        Real {
+            vault: Today {
+                process: crate::vaultd::VaultClient::new(home),
+                key: kept.key.clone(),
+                idle_env,
+            },
+            gated: false,
+            idle_from: Some(if from_env {
+                "$CLPSI_VAULT_IDLE".into()
+            } else {
+                "clpsi's own choice (15 min)".into()
+            }),
+            sign_out: crate::sign_out_here,
+            now: (now.timestamp_millis(), now.offset().local_minus_utc() / 60),
+            kept,
+            home: home.clone(),
+        }
+    }
+}
+
+const RECORD: &str = "your account's settings here. This terminal has not been given the key to your settings: change them in Home, in a browser";
 const LOG: &str = "the list of what this terminal signed";
 
 fn record<T>() -> Answer<T> {
@@ -239,55 +332,35 @@ impl<V: VaultPort> Hooks for Real<V> {
     }
 
     fn vault(&self) -> Answer<Vault> {
-        let runs = self.vault.runs();
-        let key = self.kept.key.clone();
-        let open = runs && key.as_deref().is_some_and(|key| self.vault.holds_open(key));
         Ok(Vault {
-            open,
-            // (A vault that does not run holds nothing: its memory is where they were.)
-            app_keys: Some(
-                runs && self
-                    .kept
-                    .user
-                    .as_deref()
-                    .is_some_and(|account| self.vault.holds_app_keys(account)),
-            ),
-            key,
-            idle_s: self
-                .idle_env
-                .as_deref()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(900),
-            idle_from: Some(
-                if self
-                    .idle_env
-                    .as_deref()
-                    .is_some_and(|s| s.parse::<u64>().is_ok())
-                {
-                    "$CLPSI_VAULT_IDLE".into()
-                } else {
-                    "clpsi's own choice (15 min)".into()
-                },
-            ),
-            locks_in_s: None,
-            // (The vault's gate is being built on another branch: until it lands a locked vault is not said to be shut.)
-            gated: false,
+            key: self.kept.key.clone(),
+            status: self.vault.status()?,
+            gated: self.gated,
+            idle_from: self.idle_from.clone(),
         })
     }
     fn vault_lock(&mut self) -> Answer<String> {
-        Ok(if self.vault.lock() {
-            "Locked: the vault process ended, and nothing of your keys is in memory.".into()
+        let was_locked = self.vault.status()?.locked;
+        self.vault.lock_now()?;
+        Ok(if was_locked {
+            "It was locked already.".into()
         } else {
-            "It was locked already: no vault process runs.".into()
+            "Locked.".into()
         })
     }
-    fn set_vault_idle(&mut self, _seconds: u64) -> Answer<()> {
-        not_yet("choosing this here. How long the vault stays open is $CLPSI_VAULT_IDLE (seconds), read when the vault starts")
+    fn vault_unlock(&mut self, password: &str) -> Answer<()> {
+        self.vault.unlock_vault(password)
+    }
+    fn set_vault_password(&mut self, old: &str, new: &str) -> Answer<()> {
+        self.vault.set_password(old, new)
+    }
+    fn set_vault_idle(&mut self, seconds: u64) -> Answer<()> {
+        self.vault.set_idle(seconds)
     }
     fn sign_out(&mut self) -> Answer<()> {
         (self.sign_out)(&self.home).map_err(|e| Fault::Said(format!("{e:#}")))?;
         // (Signing out may have asked the vault about the key it forgets: locked after, not before.)
-        self.vault.lock();
+        self.vault.lock_now()?;
         self.kept = Kept::load(&self.home);
         Ok(())
     }
@@ -296,16 +369,16 @@ impl<V: VaultPort> Hooks for Real<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
+    /// The vault process as it is on this base, played.
     #[derive(Default)]
-    struct Port {
+    struct Played {
         runs: Cell<bool>,
         open: bool,
-        app_keys: bool,
         asked_while_stopped: Cell<bool>,
     }
-    impl VaultPort for &Port {
+    impl Process for &Played {
         fn runs(&self) -> bool {
             self.runs.get()
         }
@@ -315,14 +388,47 @@ mod tests {
             }
             self.open
         }
-        fn holds_app_keys(&self, _account: &str) -> bool {
-            if !self.runs.get() {
-                self.asked_while_stopped.set(true);
-            }
-            self.app_keys
-        }
-        fn lock(&self) -> bool {
+        fn stop(&self) -> bool {
             self.runs.replace(false)
+        }
+    }
+    fn today<'a>(played: &'a Played, idle_env: Option<&str>) -> Today<&'a Played> {
+        Today {
+            process: played,
+            key: Some("alice".into()),
+            idle_env: idle_env.map(str::to_string),
+        }
+    }
+
+    /// The vault with its lock (3A), played: what the gate's functions will answer.
+    struct Gate {
+        status: RefCell<VaultStatus>,
+        calls: RefCell<Vec<String>>,
+    }
+    impl VaultPort for &Gate {
+        fn status(&self) -> Answer<VaultStatus> {
+            Ok(self.status.borrow().clone())
+        }
+        fn lock_now(&self) -> Answer<()> {
+            self.calls.borrow_mut().push("lock_now".into());
+            self.status.borrow_mut().locked = true;
+            Ok(())
+        }
+        fn unlock_vault(&self, password: &str) -> Answer<()> {
+            self.calls
+                .borrow_mut()
+                .push(format!("unlock_vault {password}"));
+            Ok(())
+        }
+        fn set_password(&self, old: &str, new: &str) -> Answer<()> {
+            self.calls
+                .borrow_mut()
+                .push(format!("set_password {old:?} {new:?}"));
+            Ok(())
+        }
+        fn set_idle(&self, seconds: u64) -> Answer<()> {
+            self.calls.borrow_mut().push(format!("set_idle {seconds}"));
+            Ok(())
         }
     }
 
@@ -330,7 +436,7 @@ mod tests {
         // (Not made here: only the test that writes a list makes it.)
         Home(std::env::temp_dir().join(format!("clpsi-settings-{name}-{}", std::process::id())))
     }
-    fn real<'a>(home: &Home, port: &'a Port) -> Real<&'a Port> {
+    fn real<V: VaultPort>(home: &Home, vault: V) -> Real<V> {
         Real {
             home: home.clone(),
             kept: Kept {
@@ -340,90 +446,121 @@ mod tests {
                 key: Some("alice".into()),
                 ..Kept::default()
             },
-            vault: port,
-            idle_env: None,
+            vault,
+            gated: false,
+            idle_from: None,
             sign_out: |_| Ok(()),
             now: (1_000, 0),
         }
     }
 
     // FAULT CAUGHT: LOOKING AT THE VAULT SCREEN STARTS A VAULT PROCESS.
-    // `VaultClient::is_unlocked` and `has_roots` connect, and a connect to
-    // a vault that does not run starts one: a screen that only reports
-    // would leave a process behind each time. The hook must ask the
-    // process nothing unless one runs. Shown failing: with `runs &&`
-    // dropped from `open` in `vault()`.
+    // `VaultClient::is_unlocked` connects, and a connect to a vault that
+    // does not run starts one: a screen that only reports would leave a
+    // process behind each time. A stopped vault is asked nothing, and
+    // what it "would say" is not reported: it is locked.
+    // Shown failing: with `self.process.runs() &&` dropped in `Today::status`.
     #[test]
     fn the_vault_screen_asks_a_stopped_vault_nothing() {
-        let home = scratch("stopped");
-        let port = Port {
+        let played = Played {
             open: true,
-            app_keys: true,
-            ..Port::default()
+            ..Played::default()
         };
-        let vault = real(&home, &port).vault().unwrap();
+        let status = today(&played, None).status().unwrap();
         assert!(
-            !port.asked_while_stopped.get(),
+            !played.asked_while_stopped.get(),
             "a stopped vault was asked, which starts it"
         );
-        // (And what a stopped vault "would say" is not reported: it holds nothing.)
-        assert_eq!((vault.open, vault.app_keys), (false, Some(false)));
-        port.runs.set(true);
-        let vault = real(&home, &port).vault().unwrap();
-        assert_eq!((vault.open, vault.app_keys), (true, Some(true)));
+        assert!(status.locked);
+        played.runs.set(true);
+        assert!(!today(&played, None).status().unwrap().locked);
     }
 
-    // FAULT CAUGHT: "Lock now" saying it locked where nothing ran, or the
-    // screen after it still saying Open (the state read before the lock).
+    // FAULT CAUGHT: "Lock now" saying it locked where it was locked
+    // already, or the screen after it still saying unlocked.
+    // Shown failing: with `if was_locked` made `if !was_locked`.
     #[test]
-    fn lock_ends_the_vault_and_says_which_it_was() {
-        let home = scratch("lock");
-        let port = Port {
+    fn lock_locks_and_says_which_it_was() {
+        let played = Played {
             open: true,
-            ..Port::default()
+            ..Played::default()
         };
-        port.runs.set(true);
-        let mut hooks = real(&home, &port);
-        assert!(hooks.vault_lock().unwrap().starts_with("Locked"));
-        assert!(!hooks.vault().unwrap().open);
-        assert!(hooks
-            .vault_lock()
-            .unwrap()
-            .starts_with("It was locked already"));
+        played.runs.set(true);
+        let mut hooks = real(&scratch("lock"), today(&played, None));
+        assert_eq!(hooks.vault_lock().unwrap(), "Locked.");
+        assert!(hooks.vault().unwrap().status.locked);
+        assert_eq!(hooks.vault_lock().unwrap(), "It was locked already.");
     }
 
-    // FAULT CAUGHT: the idle time shown as the person's setting when it is
-    // the environment's or the default; a value that is not a number shown
-    // as if the vault would take it (the vault falls to 900: `vaultd.rs`).
+    // FAULT CAUGHT: TODAY'S STAND-IN PRETENDING TO BE THE LOCK: a password
+    // "set" or an unlock "done" that went nowhere, a password said to
+    // exist, or a value of $CLPSI_VAULT_IDLE that is no number shown as if
+    // the vault would take it (it falls to 900: `vaultd.rs`).
+    // Shown failing: with `Today::unlock_vault` answering `Ok(())`.
     #[test]
-    fn the_idle_time_is_said_with_where_it_comes_from() {
-        let home = scratch("idle");
-        let port = Port::default();
-        let mut hooks = real(&home, &port);
-        let vault = hooks.vault().unwrap();
+    fn todays_vault_has_no_password_and_says_so() {
+        let played = Played::default();
+        let port = today(&played, Some("120"));
+        let status = port.status().unwrap();
         assert_eq!(
             (
-                vault.idle_s,
-                vault.idle_from.unwrap().contains("own choice")
+                status.has_password,
+                status.idle_seconds,
+                status.seconds_left,
+                status.wrong_tries
             ),
-            (900, true)
+            (false, 120, None, 0)
         );
-        hooks.idle_env = Some("120".into());
-        let vault = hooks.vault().unwrap();
         assert_eq!(
-            (vault.idle_s, vault.idle_from.as_deref()),
-            (120, Some("$CLPSI_VAULT_IDLE"))
+            today(&played, Some("soon")).status().unwrap().idle_seconds,
+            900
         );
-        hooks.idle_env = Some("soon".into());
+        assert_eq!(today(&played, None).status().unwrap().idle_seconds, 900);
+        for refused in [
+            port.unlock_vault("x").err(),
+            port.set_password("", "x").err(),
+            port.set_idle(60).err(),
+        ] {
+            assert!(refused.is_some_and(|fault| fault.is_not_yet()));
+        }
+    }
+
+    // FAULT CAUGHT: THE HOOKS NOT REACHING THE GATE'S FUNCTIONS, or
+    // reaching the wrong one, when they land: the old and the new
+    // password crossed, the status rewritten on the way, a sign-out that
+    // leaves the vault unlocked. Against a played port of 3A's shape.
+    // Shown failing: with `set_password(new, old)` in `set_vault_password`.
+    #[test]
+    fn the_hooks_are_the_ports_five_functions() {
+        let gate = Gate {
+            status: RefCell::new(VaultStatus {
+                has_password: true,
+                locked: false,
+                idle_seconds: 300,
+                seconds_left: Some(71),
+                wrong_tries: 2,
+            }),
+            calls: RefCell::new(Vec::new()),
+        };
+        let mut hooks = real(&scratch("gate"), &gate);
+        hooks.gated = true;
         let vault = hooks.vault().unwrap();
+        assert_eq!(vault.status, gate.status.borrow().clone());
+        assert!(vault.gated && vault.idle_from.is_none());
+        hooks.vault_unlock("pw").unwrap();
+        hooks.set_vault_password("old one", "new one").unwrap();
+        hooks.set_vault_idle(600).unwrap();
+        hooks.sign_out().unwrap();
         assert_eq!(
-            (
-                vault.idle_s,
-                vault.idle_from.unwrap().contains("own choice")
-            ),
-            (900, true)
+            *gate.calls.borrow(),
+            [
+                "unlock_vault pw",
+                "set_password \"old one\" \"new one\"",
+                "set_idle 600",
+                "lock_now"
+            ]
         );
-        assert!(hooks.set_vault_idle(60).unwrap_err().is_not_yet());
+        assert!(hooks.vault().unwrap().status.locked);
     }
 
     // FAULT CAUGHT: the screen's list being another list than the one
@@ -434,8 +571,8 @@ mod tests {
     #[test]
     fn the_outside_list_is_the_one_clpsi_enforces() {
         let home = scratch("outside");
-        let port = Port::default();
-        let mut hooks = real(&home, &port);
+        let played = Played::default();
+        let mut hooks = real(&home, today(&played, None));
         let enforced = outside::List::of(&home, "AB12", "alice");
         enforced
             .set("psitube", "psitube", "nordhost.example", true, 5)
@@ -484,8 +621,8 @@ mod tests {
     #[test]
     fn what_a_terminal_cannot_reach_is_refused_never_made_up() {
         let home = scratch("stubs");
-        let port = Port::default();
-        let mut hooks = real(&home, &port);
+        let played = Played::default();
+        let mut hooks = real(&home, today(&played, None));
         let reads: Vec<(&str, Option<Fault>)> = vec![
             ("appearance", hooks.appearance().err()),
             ("kept", hooks.kept().err()),

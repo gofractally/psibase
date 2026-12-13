@@ -37,6 +37,10 @@ p256 = { version = "0.13", features = ["ecdh", "pkcs8", "pem"] }
 rpassword = "7.2"
 sha2 = "0.10"
 chrono = "0.4"
+# A service's description of its action is the allow-list's output (a few tags): its
+# text is read with an established tokenizer, never by hand (src/settings/said.rs).
+# Not a new crate of this workspace: mdbook brings the same one.
+html5ever = "0.35"
 psibase-rust-workspace-hack.workspace = true
 
 # The passphrase clpsi makes for a key from the browser rests in the user's
