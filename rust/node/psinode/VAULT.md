@@ -272,10 +272,16 @@ then the listeners open. A chain is never left with a producer on
   history. A node makes or unlocks its vault from it at start. So that
   nobody does this by accident: the node refuses to start with it if any
   listener is on an address beyond this machine (anything but a UNIX
-  socket, 127.0.0.0/8 or ::1); it logs a warning at every start; and the
+  socket, 127.0.0.0/8 or ::1), and if any of its hosts is a name others
+  resolve (a name with a dot that is not under `.localhost`: a node
+  behind a reverse proxy listens here alone and is reached by everybody);
+  it logs a warning at every start; and the
   vault's state says `development: true` for as long as that unlock
   lasts, which the admin page shows as "development vault secret in use".
-  A value that does not unlock the vault that is there stops the node. A
+  A value that does not unlock the vault that is there stops the node.
+  These checks catch the usual mistakes; they do not make the variable
+  safe (a proxy can give a node any name), which is why it is not to be
+  set on a node that is not a developer's own. A
   node that others reach is unlocked by an admin's passkey and by nothing
   else.
 - psitest answers the vault call with a fixed test master, so chain tests

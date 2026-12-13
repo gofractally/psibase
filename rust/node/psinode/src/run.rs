@@ -366,6 +366,18 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
             Address::V4(a) => a[0] == 127,
             Address::V6(a, _) => *a == std::net::Ipv6Addr::LOCALHOST.octets(),
         };
+        // A node behind a reverse proxy listens on this machine alone
+        // and is reached by everybody: its host name says so. A name with
+        // a dot that is not under `localhost` is a name others resolve.
+        let hosts = psinode_options::options::AdminOptions::of(&options.service)?.hosts;
+        if let Some(public) = hosts.iter().find(|host| {
+            let host = host.trim_end_matches('.').to_ascii_lowercase();
+            host.contains('.') && host != "localhost" && !host.ends_with(".localhost")
+        }) {
+            return Err(format!(
+                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node whose host is {public} (only localhost, a name under .localhost, or a name without a dot). Unlock the vault with the admin passkey"
+            ));
+        }
         if let Some(open) = options.listen.iter().find(|spec| match spec {
             ListenSpec::Http(address, _) | ListenSpec::Https(address, _) => !local_only(address),
             ListenSpec::Local(_) => false,
