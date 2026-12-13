@@ -40,6 +40,8 @@ interface! {
         fn notes(page: Page) -> Connection<Note>;
         fn bump(id: u32) -> u64;
         fn watch(query: String) -> u32;
+        /// Has the user's key in this app used: the secrets' or the signatures' sizes.
+        fn keys(sign: bool) -> Vec<u32>;
     }
 }
 
@@ -71,6 +73,13 @@ impl ApiHandler for Plugin {
                 return Ok(new.count);
             }
         }
+    }
+    async fn keys(&self, sign: bool) -> Result<Vec<u32>> {
+        let answers = match sign {
+            true => broker::app_sign(vec![], vec![broker::SignItem { digest: vec![9; 32], context: b"signed/1".to_vec() }]).await?,
+            false => broker::app_decap(vec![3; 33], vec![broker::DecapItem { eph: vec![2; 33], context: b"note/1".to_vec() }; 2]).await?,
+        };
+        Ok(answers.iter().map(|answer| answer.len() as u32).collect())
     }
     async fn watch(&self, query: String) -> Result<u32> {
         let mut updates = broker::subscribe(query);
@@ -312,7 +321,7 @@ fn the_schema_lists_methods_and_tables_and_drives_json() {
     let interface = &schema.interfaces[0];
     assert_eq!(interface.name, "test");
     let names: Vec<&str> = interface.funcs.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["relay", "fail", "note", "notes", "bump", "watch"]);
+    assert_eq!(names, ["relay", "fail", "note", "notes", "bump", "watch", "keys"]);
     assert!(schema.get("table.Note").is_some());
     // A generic tool packs arguments from JSON by the schema alone.
     let args = schema.get("test.note").unwrap();
@@ -354,4 +363,78 @@ fn a_member_added_to_a_frame_is_a_trailing_optional_old_and_new_read_each_other(
     // And one with no regions is the same bytes as before the member existed.
     let plain = Frame { hits: None, ..now };
     assert_eq!(psio::to_pssz(&plain), psio::to_pssz(&FrameBefore { cols: 80, rows: 24, runs: plain.runs.clone(), cursor: None }));
+}
+
+/// The user's key in the plugin's app (`host::app_decap`, `host::app_sign`):
+/// what the module sends, to whom, and what it makes of the answers. (Who
+/// the app is, the bounds, and that it is handed out once are the
+/// broker's: `psibase_broker`, "the user's key in an app".)
+#[test]
+fn a_keys_use_is_asked_of_the_host_and_of_nobody_else_and_names_no_app_and_no_account() {
+    use pcp::host::api::args;
+    start();
+    ask("test/view", 1, "keys", psio::to_pssz(&(false,)));
+    let call = one(host::sent());
+    assert_eq!((call.to.as_str(), call.method.as_str()), (HOST, "app_decap"));
+    // The whole of what is sent: the expected key and the items. No member is an app or an account.
+    let sent: args::app_decap = psio::from_pssz(&call.body).unwrap();
+    assert_eq!((sent.expected.len(), sent.items.len()), (33, 2));
+    assert_eq!(psio::to_pssz(&(sent.expected.clone(), sent.items.clone())), call.body, "and nothing beside them");
+    assert_eq!((sent.items[0].eph.len(), sent.items[0].context.as_slice()), (33, &b"note/1"[..]));
+    // The host's answer is one secret an item.
+    host::reply(__dispatcher, call.request, OK, psio::to_pssz(&vec![vec![7u8; 32], vec![8u8; 32]]));
+    let reply = one(host::sent());
+    assert_eq!((reply.method.as_str(), psio::from_pssz::<Vec<u32>>(&reply.body).unwrap()), (OK, vec![32, 32]));
+
+    ask("test/view", 2, "keys", psio::to_pssz(&(true,)));
+    let call = one(host::sent());
+    assert_eq!((call.to.as_str(), call.method.as_str()), (HOST, "app_sign"));
+    let sent: args::app_sign = psio::from_pssz(&call.body).unwrap();
+    assert_eq!((sent.expected.len(), sent.items[0].digest.len(), sent.items[0].context.as_slice()), (0, 32, &b"signed/1"[..]));
+    host::reply(__dispatcher, call.request, OK, psio::to_pssz(&vec![vec![1u8; 64]]));
+    assert_eq!(psio::from_pssz::<Vec<u32>>(&one(host::sent()).body).unwrap(), vec![64]);
+}
+
+#[test]
+fn a_keys_use_that_a_host_refuses_is_a_failure_of_a_kind_and_a_host_without_a_vault_is_recognised() {
+    start();
+    for (request, said, kind, unknown) in [
+        (1u64, "vault-locked: your vault is locked on this device: open it with your passkey", pcp::kind::VAULT_LOCKED, false),
+        (2, "vault-apart: this browser keeps your vault apart from this page", pcp::kind::VAULT_APART, false),
+        (3, "other-passkey: this device's passkey is not the one your account's key roots were made with", pcp::kind::OTHER_PASSKEY, false),
+        (4, "host: app_decap: at most 256 items at a time", pcp::kind::HOST, false),
+        (5, "no such method: app_decap", pcp::kind::PLUGIN, true),
+    ] {
+        ask("test/view", request, "keys", psio::to_pssz(&(false,)));
+        let call = one(host::sent());
+        host::reply(__dispatcher, call.request, ERROR, psio::to_pssz(&said.to_string()));
+        let reply = one(host::sent());
+        assert_eq!(reply.method, ERROR);
+        let error = pcp::Error::new(psio::from_pssz::<String>(&reply.body).unwrap());
+        assert_eq!((error.kind(), error.is_unknown_method()), (kind, unknown), "{said}");
+    }
+    for kind in [pcp::kind::VAULT_LOCKED, pcp::kind::VAULT_APART, pcp::kind::OTHER_PASSKEY] {
+        assert!(pcp::kind::ALL.contains(&kind));
+    }
+}
+
+#[test]
+fn the_bounds_of_a_keys_use_are_one_function_every_host_holds_a_request_to() {
+    use pcp::host::{app_request_fault, MAX_APP_CONTEXT, MAX_APP_ITEMS};
+    let (eph, digest, context) = (vec![2u8; 33], vec![9u8; 32], b"note/1".to_vec());
+    let fault = |sign: bool, expected: &[u8], items: &[(Vec<u8>, Vec<u8>)]| app_request_fault(sign, expected, items.iter().map(|(v, c)| (&v[..], &c[..])));
+    let item = (eph.clone(), context.clone());
+    assert_eq!(fault(false, &[], &[item.clone()]), None);
+    assert_eq!(fault(false, &[3; 33], &vec![(eph.clone(), vec![7; MAX_APP_CONTEXT]); MAX_APP_ITEMS]), None, "the bounds themselves are taken");
+    assert_eq!(fault(true, &[], &[(digest.clone(), context.clone())]), None);
+    assert!(fault(false, &[], &[]).unwrap().contains("no items"));
+    assert!(fault(false, &[], &vec![item.clone(); MAX_APP_ITEMS + 1]).unwrap().contains("at most 256"));
+    assert!(fault(false, &[], &[(eph.clone(), vec![])]).unwrap().contains("1 to 256 bytes"), "an empty context");
+    assert!(fault(false, &[], &[(eph.clone(), vec![7; MAX_APP_CONTEXT + 1])]).unwrap().contains("1 to 256 bytes"), "an oversized one");
+    // One bad item among good ones is the whole request's fault.
+    assert!(fault(false, &[], &[item.clone(), (vec![2; 32], context.clone()), item.clone()]).unwrap().contains("33 bytes"));
+    // A digest is not taken for a one-time key, nor the other way.
+    assert!(fault(false, &[], &[(digest.clone(), context.clone())]).is_some());
+    assert!(fault(true, &[], &[item.clone()]).unwrap().contains("32 bytes"));
+    assert!(fault(false, &[3; 32], &[item]).unwrap().contains("expected key"));
 }

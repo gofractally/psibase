@@ -1,0 +1,1810 @@
+//! The engine: what the plugin holds in memory while it is unlocked, the
+//! receive pipeline, the send pipeline, and the work it owes the chain.
+//!
+//! MEMORY IS THE TRUTH for what is small and needed at once (the pinned
+//! keys, the conversations' heads, the groups, the state map, the outbox):
+//! it is read whole from the sealed tables at `unlock` and every change is
+//! written through. Messages, attachments and envelopes are only in their
+//! tables and are read when asked for.
+//!
+//! ONE THING AT A TIME. Tasks interleave at every `await`, so everything
+//! that changes the store runs under [`lock`]: a view's command and the
+//! handling of one incoming envelope never mix. The lock is not held while
+//! a transaction is signed, during a pause, or while another app's plugin
+//! is asked.
+
+use crate::answers::{self, KeyRow, Known};
+use crate::carrier::{self, Carried, Route};
+use crate::rand;
+use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PinRow, Reacted, StateRow, CHUNK};
+use chat_client_api::{self as api, events};
+use chat_core::group::{self, Applied, Group, GroupError};
+use chat_core::keys::{valid_key, Key};
+use chat_core::receive::{receive, Lookup, Membership, Received, Reject};
+use chat_core::seal::{self, OpenError};
+use chat_core::state::StateMap;
+use chat_core::wire::{self, Account, Body, GroupOps, Message, Sealed, SignedOp, What};
+use chat_core::{conv, Id, Identity, PinnedKey};
+use chat_wire::limits::MAX_ACK;
+use psibase::AccountNumber;
+use psibase_client_plugin::{self as pcp, host, kind, Error, Notify, Result};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+/// Envelopes kept for a group this device does not know yet, at most.
+pub const MAX_HELD: usize = 64;
+/// How long work waits for more of its kind before `sync` makes a transaction of it.
+pub const DEBOUNCE_MS: u64 = 1_000;
+/// AN ACKNOWLEDGEMENT IS NOT PUSHED IN THE MOMENT ITS MAIL ARRIVED. A node tells of a mail (the live event)
+/// a moment before a transaction pushed to it is tried on a state that has the mail: an `ack` pushed within
+/// that moment is refused, "no such mail", and everything in its transaction with it (measured on a node of
+/// one-second blocks: pushed 140 ms after the event, refused). So acknowledgements younger than this are
+/// left out of a transaction; `sync` and `mark_read`, which nobody waits for, wait until they are not.
+pub const ACK_SETTLE_MS: u64 = 1_000;
+/// How often in a row a view is asked to `sync` again after the chain refused an acknowledgement of mails that are still there.
+const ACK_TRIES: u8 = 3;
+/// The most `send` actions of one transaction, and the most bytes of their bodies.
+const MAX_SENDS: usize = 16;
+const MAX_TX_BYTES: usize = 96 * 1024;
+/// The most pages of an inbox one catch-up reads (50 mails each).
+const MAX_INBOX_PAGES: usize = 400;
+/// The characters of a line's preview.
+const PREVIEW: usize = 120;
+
+// ------------------------------------------------------------------ memory
+
+#[derive(Default)]
+pub struct Core {
+    pub user: String,
+    pub me: Account,
+    pub identity: Option<Rc<Identity>>,
+    /// Raised at every `unlock`: a task of an earlier one stops.
+    pub epoch: u64,
+    /// The chain's key row for the user: version, enc, sign.
+    pub chain_row: Option<(u32, Vec<u8>, Vec<u8>)>,
+    pub device: Id,
+    /// Every key row ever pinned, by account, ascending by version.
+    pub pins: BTreeMap<Account, Vec<PinnedKey>>,
+    pub groups: BTreeMap<Id, Group>,
+    pub convs: BTreeMap<Id, ConvRow>,
+    pub state: Option<StateMap>,
+    pub held: VecDeque<HeldRow>,
+    pub outbox: BTreeMap<Id, OutRow>,
+    /// Outbox rows a transaction in flight carries.
+    flying: BTreeSet<Id>,
+    /// Mails to acknowledge.
+    pub acks: Vec<u64>,
+    /// When the newest of them was noted (ms): see [`ACK_SETTLE_MS`].
+    acks_at: u64,
+    pub due: Vec<DueRow>,
+    /// When the oldest pending work was noted (ms); 0: none is pending.
+    pending_since: u64,
+    syncing: bool,
+    /// Operations of the user's own that lost a fork and were issued again.
+    reissued: BTreeSet<[u8; 32]>,
+    /// The subscription to the service's events was started.
+    pub started: bool,
+    /// What Profiles said of an account, and when.
+    pub names: BTreeMap<String, (String, String, u64)>,
+    pub profiles_refused_at: u64,
+    /// How often in a row the chain refused an acknowledgement of mails that are all still in the inbox,
+    /// and that this happened in the flush that is running (it stops: the same work is not taken again at once).
+    ack_tries: u8,
+    stalled: bool,
+    /// Transactions this instance made that were applied.
+    pub transactions: u32,
+}
+
+thread_local! {
+    static CORE: RefCell<Core> = RefCell::new(Core::default());
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    static WAITING: RefCell<VecDeque<Waker>> = const { RefCell::new(VecDeque::new()) };
+}
+
+pub fn with<R>(f: impl FnOnce(&mut Core) -> R) -> R {
+    CORE.with(|core| f(&mut core.borrow_mut()))
+}
+
+impl Core {
+    pub fn my_keys(&self) -> Option<(Key, Key)> {
+        self.identity.as_ref().map(|identity| (identity.public().enc, identity.public().sign))
+    }
+    /// The chain's row holds exactly this seed's keys.
+    pub fn published(&self) -> bool {
+        match (&self.chain_row, self.my_keys()) {
+            (Some((_, enc, sign)), Some((my_enc, my_sign))) => enc[..] == my_enc[..] && sign[..] == my_sign[..],
+            _ => false,
+        }
+    }
+    pub fn mismatch(&self) -> bool {
+        self.identity.is_some() && self.chain_row.is_some() && !self.published()
+    }
+    pub fn my_version(&self) -> u32 {
+        if self.published() {
+            self.chain_row.as_ref().map_or(0, |row| row.0)
+        } else {
+            0
+        }
+    }
+    pub fn pin(&self, account: Account) -> Option<PinnedKey> {
+        self.pins.get(&account).and_then(|all| all.last().copied())
+    }
+    pub fn pin_at(&self, account: Account, version: u32) -> Option<PinnedKey> {
+        self.pins.get(&account).and_then(|all| all.iter().find(|pin| pin.version == version).copied())
+    }
+    pub fn pending(&self) -> u32 {
+        (self.acks.len() + self.due.len() + self.outbox.values().filter(|out| out.state == code::SENDING).count()) as u32
+    }
+    /// Whether a first message from `peer` is shown as a conversation and
+    /// not as a request: the user opened or accepted the conversation of
+    /// the two, or is in a group with it that is not itself a request.
+    pub fn known(&self, peer: Account) -> bool {
+        let dm = conv::dm(self.me, peer);
+        if self.convs.get(&dm).is_some_and(|row| !row.request) || self.flag(&state_key("accept", &dm)) {
+            return true;
+        }
+        self.convs.values().any(|row| row.group && !row.request && !row.left && self.groups.get(&row.id).is_some_and(|group| group.is_member(peer)))
+    }
+    pub fn flag(&self, key: &str) -> bool {
+        self.state.as_ref().is_some_and(|state| state.get(key).is_some())
+    }
+    fn note_pending(&mut self) {
+        if self.pending_since == 0 {
+            self.pending_since = pcp::now_ms().max(1);
+        }
+    }
+}
+
+/// The key of a state entry about a conversation.
+pub fn state_key(what: &str, conv: &Id) -> String {
+    format!("{what}/{}", hex(conv))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    psio::hex::to_hex_lower(bytes)
+}
+
+pub fn id_of(text: &str) -> Result<Id> {
+    psio::hex::from_hex(text).ok().and_then(|bytes| <Id>::try_from(bytes).ok()).ok_or_else(|| Error::new("an id is 32 hex digits"))
+}
+
+pub fn name(account: Account) -> String {
+    AccountNumber::new(account).to_string()
+}
+
+pub fn account(name: &str) -> Result<Account> {
+    AccountNumber::from_exact(name).map(|account| account.value).map_err(|_| Error::new(format!("{name} is not an account")))
+}
+
+pub fn identity() -> Result<Rc<Identity>> {
+    with(|core| core.identity.clone()).ok_or_else(|| Error::new("locked: the chat seed has not been opened on this device yet"))
+}
+
+fn emit() -> events::api::Proxy<Notify> {
+    events::api::Proxy(Notify::views())
+}
+
+pub fn changed(conv: &Id) {
+    emit().changed(hex(conv));
+}
+
+pub fn status_changed() {
+    emit().status();
+}
+
+fn want_sync() {
+    with(|core| core.note_pending());
+    emit().sync_wanted();
+}
+
+pub fn preview(text: &str) -> String {
+    text.chars().take(PREVIEW).collect()
+}
+
+// -------------------------------------------------------------------- lock
+
+/// Held by the one task that changes the store.
+pub struct Guard(());
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = BUSY.try_with(|busy| busy.set(false));
+        if let Ok(Some(waker)) = WAITING.try_with(|waiting| waiting.borrow_mut().pop_front()) {
+            waker.wake();
+        }
+    }
+}
+
+struct Acquire;
+
+impl Future for Acquire {
+    type Output = Guard;
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Guard> {
+        if BUSY.with(|busy| busy.replace(true)) {
+            WAITING.with(|waiting| waiting.borrow_mut().push_back(context.waker().clone()));
+            Poll::Pending
+        } else {
+            Poll::Ready(Guard(()))
+        }
+    }
+}
+
+pub async fn lock() -> Guard {
+    Acquire.await
+}
+
+// ------------------------------------------------------------------- chain
+
+async fn ask(text: String) -> Result<Vec<u8>> {
+    host::query(text).await.map(String::into_bytes)
+}
+
+/// The chain's key rows of these accounts, in the order asked.
+pub async fn chain_keys(accounts: &[Account]) -> Result<Vec<Option<KeyRow>>> {
+    let mut rows = Vec::with_capacity(accounts.len());
+    for some in accounts.chunks(answers::MAX_KEYS) {
+        let names: Vec<String> = some.iter().map(|account| name(*account)).collect();
+        rows.extend(answers::read_keys(&ask(answers::keys_of(&names)).await?)?);
+    }
+    if rows.len() != accounts.len() {
+        return Err(Error::new("the chat service's answer: not the keys that were asked for"));
+    }
+    Ok(rows)
+}
+
+// -------------------------------------------------------------------- pins
+
+/// What became of a key row that was offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pinned {
+    /// Pinned: the account's first.
+    First,
+    /// What is pinned already.
+    Same,
+    /// A later version: pinned, and its conversations say so.
+    Raised,
+    /// A lower version than the pinned one, other keys for a pinned
+    /// version, or no keys at all: not taken.
+    Refused,
+}
+
+/// Takes a row of the key directory for an account: pins it on first use,
+/// follows a later version (the account's conversations are then
+/// `safety_changed`), and REFUSES a lower one. Under the lock.
+pub async fn take_key(identity: &Identity, account: Account, version: u32, enc: &[u8], sign: &[u8]) -> Result<Pinned> {
+    let (Ok(enc), Ok(sign)) = (Key::try_from(enc), Key::try_from(sign)) else { return Ok(Pinned::Refused) };
+    if version == 0 || !valid_key(&enc) || !valid_key(&sign) {
+        return Ok(Pinned::Refused);
+    }
+    let pin = PinnedKey { account, version, enc, sign };
+    let outcome = with(|core| {
+        let all = core.pins.entry(account).or_default();
+        if let Some(held) = all.iter().find(|held| held.version == version) {
+            return if *held == pin { Pinned::Same } else { Pinned::Refused };
+        }
+        match all.last() {
+            None => {
+                all.push(pin);
+                Pinned::First
+            }
+            Some(newest) if version > newest.version => {
+                all.push(pin);
+                Pinned::Raised
+            }
+            Some(_) => Pinned::Refused,
+        }
+    });
+    match outcome {
+        Pinned::First | Pinned::Raised => {
+            let row = PinRow { account, version, enc, sign };
+            store::put::<store::Pin>(identity, &store::key_pin(account, version), &store::pack(&row)).await?;
+            if outcome == Pinned::Raised && account != with(|core| core.me) {
+                safety_changed(identity, account).await?;
+            }
+        }
+        Pinned::Refused => pcp::log(&format!("chat: a key row of {} at version {version} was refused (a lower version, or other keys for a pinned one)", name(account))),
+        Pinned::Same => {}
+    }
+    Ok(outcome)
+}
+
+async fn take_row(identity: &Identity, account: Account, row: &KeyRow) -> Result<Pinned> {
+    take_key(identity, account, row.version, &row.enc_key, &row.sign_key).await
+}
+
+/// Every conversation with `account` says its safety info changed, until
+/// the user acknowledges it.
+async fn safety_changed(identity: &Identity, account: Account) -> Result<()> {
+    let convs: Vec<Id> = with(|core| {
+        core.convs
+            .values()
+            .filter(|row| if row.group { core.groups.get(&row.id).is_some_and(|group| group.is_member(account)) } else { row.peer == account })
+            .map(|row| row.id)
+            .collect()
+    });
+    for id in convs {
+        with(|core| core.convs.get_mut(&id).map(|row| row.safety = true));
+        let line = Msg { id: rand::bytes::<16>()?, from: account, sent_ms: pcp::now_ms(), kind: code::SAFETY, text: name(account), state: code::SENT, ..Msg::default() };
+        append(identity, &id, line, &[], false).await?;
+        changed(&id);
+    }
+    Ok(())
+}
+
+/// Pins the keys of accounts that have none pinned, from the chain.
+/// Answers those that still have none: accounts with no chat key (yet).
+pub async fn pin_missing(identity: &Identity, accounts: &[Account]) -> Result<Vec<Account>> {
+    let mut missing: Vec<Account> = with(|core| accounts.iter().copied().filter(|account| core.pin(*account).is_none()).collect());
+    missing.sort_unstable();
+    missing.dedup();
+    if missing.is_empty() {
+        return Ok(missing);
+    }
+    let rows = chain_keys(&missing).await?;
+    for (account, row) in missing.iter().zip(&rows) {
+        if let Some(row) = row {
+            take_row(identity, *account, row).await?;
+        }
+    }
+    Ok(with(|core| missing.into_iter().filter(|account| core.pin(*account).is_none()).collect()))
+}
+
+/// For a group's members: every one must have a chat key now. (A message
+/// to one account that has none is HELD, [`send_body`]; a group's log and
+/// what is said in it are not: a member who can open nothing would be
+/// counted as one, so it is added after it has opened Chat.)
+pub async fn ensure_pins(identity: &Identity, accounts: &[Account]) -> Result<()> {
+    match pin_missing(identity, accounts).await?.first() {
+        Some(account) => Err(Error::new(format!("{} has no chat key yet: an account can be added to a group after it has opened Chat", name(*account)))),
+        None => Ok(()),
+    }
+}
+
+/// What the chain says of these names: whether each is an account, and its key row.
+pub async fn chain_accounts(accounts: &[Account]) -> Result<Vec<Known>> {
+    let mut rows = Vec::with_capacity(accounts.len());
+    for some in accounts.chunks(answers::MAX_KEYS) {
+        let names: Vec<String> = some.iter().map(|account| name(*account)).collect();
+        rows.extend(answers::read_accounts(&ask(answers::accounts_of(&names)).await?)?);
+    }
+    if rows.len() != accounts.len() {
+        return Err(Error::new("the chat service's answer: not the accounts that were asked for"));
+    }
+    Ok(rows)
+}
+
+/// For `open_dm`: `account` must be an account of the network. Its keys
+/// are pinned now if it has any; it need not have. Under the lock.
+pub async fn must_exist(identity: &Identity, account: Account) -> Result<()> {
+    if with(|core| core.pin(account).is_some()) {
+        return Ok(());
+    }
+    let known = chain_accounts(&[account]).await?.remove(0);
+    if !known.exists {
+        return Err(Error::new(format!("there is no account named {}", name(account))));
+    }
+    if let Some(row) = known.keys {
+        take_row(identity, account, &row).await?;
+    }
+    Ok(())
+}
+
+// ----------------------------------------------------------- conversations
+
+pub async fn save_conv(identity: &Identity, id: &Id) -> Result<()> {
+    match with(|core| core.convs.get(id).cloned()) {
+        Some(row) => store::put::<store::Conv>(identity, id, &store::pack(&row)).await,
+        None => store::erase::<store::Conv>(identity, id).await,
+    }
+}
+
+pub async fn read_chunk(identity: &Identity, conv: &Id, n: u32) -> Result<ChunkRow> {
+    match store::get::<store::Chunk>(identity, &store::key_chunk(conv, n)).await? {
+        Some(plain) => store::unpack(&plain),
+        None => Ok(ChunkRow::default()),
+    }
+}
+
+async fn write_chunk(identity: &Identity, conv: &Id, n: u32, chunk: &ChunkRow) -> Result<()> {
+    store::put::<store::Chunk>(identity, &store::key_chunk(conv, n), &store::pack(chunk)).await
+}
+
+/// A message's number in its conversation.
+pub async fn loc(identity: &Identity, conv: &Id, id: &Id) -> Result<Option<u32>> {
+    Ok(store::get::<store::Loc>(identity, &store::key_loc(conv, id)).await?.and_then(|plain| plain.try_into().ok()).map(u32::from_le_bytes))
+}
+
+pub async fn find(identity: &Identity, conv: &Id, id: &Id) -> Result<Option<Msg>> {
+    let Some(seq) = loc(identity, conv, id).await? else { return Ok(None) };
+    Ok(read_chunk(identity, conv, seq / CHUNK).await?.messages.into_iter().nth((seq % CHUNK) as usize).filter(|msg| msg.id == *id))
+}
+
+/// Changes a stored message. False: it is not here, or `change` left it as it was.
+pub async fn update(identity: &Identity, conv: &Id, id: &Id, change: impl FnOnce(&mut Msg) -> bool) -> Result<bool> {
+    let Some(seq) = loc(identity, conv, id).await? else { return Ok(false) };
+    let mut chunk = read_chunk(identity, conv, seq / CHUNK).await?;
+    let Some(msg) = chunk.messages.get_mut((seq % CHUNK) as usize).filter(|msg| msg.id == *id) else { return Ok(false) };
+    if !change(msg) {
+        return Ok(false);
+    }
+    write_chunk(identity, conv, seq / CHUNK, &chunk).await?;
+    Ok(true)
+}
+
+/// Appends a line to a conversation that exists. `unread`: it counts as one.
+async fn append(identity: &Identity, conv: &Id, msg: Msg, attachments: &[Vec<u8>], unread: bool) -> Result<()> {
+    let seq = with(|core| core.convs.get(conv).map(|row| row.count)).ok_or_else(|| Error::new("no such conversation"))?;
+    let n = seq / CHUNK;
+    let mut chunk = if seq % CHUNK == 0 { ChunkRow::default() } else { read_chunk(identity, conv, n).await? };
+    for (index, bytes) in attachments.iter().enumerate() {
+        store::put::<store::Attach>(identity, &store::key_attach(conv, &msg.id, index as u32), bytes).await?;
+    }
+    store::put::<store::Loc>(identity, &store::key_loc(conv, &msg.id), &seq.to_le_bytes()).await?;
+    with(|core| {
+        if let Some(row) = core.convs.get_mut(conv) {
+            row.count = seq + 1;
+            row.last_at_ms = row.last_at_ms.max(msg.sent_ms);
+            match msg.kind {
+                code::TEXT => {
+                    row.last_text = if msg.text.is_empty() && !msg.attachments.is_empty() { "Attachment".to_string() } else { preview(&msg.text) };
+                    row.last_from = msg.from;
+                }
+                code::MISSED => {
+                    row.last_text = "Missed call".to_string();
+                    row.last_from = msg.from;
+                }
+                _ => {}
+            }
+            if unread {
+                row.unread += 1;
+            }
+        }
+    });
+    chunk.messages.push(msg);
+    write_chunk(identity, conv, n, &chunk).await?;
+    save_conv(identity, conv).await
+}
+
+/// The conversation of the user and `peer`, made if there is none. Whether it is a request.
+pub async fn ensure_dm(identity: &Identity, peer: Account, by_me: bool) -> Result<bool> {
+    let (id, request, made) = with(|core| {
+        let id = conv::dm(core.me, peer);
+        if let Some(row) = core.convs.get(&id) {
+            return (id, row.request, false);
+        }
+        let request = !by_me && !core.known(peer);
+        core.convs.insert(id, ConvRow { id, peer, title: name(peer), request, ..ConvRow::default() });
+        (id, request, true)
+    });
+    if made {
+        save_conv(identity, &id).await?;
+    }
+    Ok(request)
+}
+
+// ------------------------------------------------------------------- state
+
+/// Sets (or, with none, deletes) an entry of the state map and keeps it.
+pub async fn set_state(identity: &Identity, key: &str, value: Option<&[u8]>) -> Result<()> {
+    let entry = with(|core| {
+        let state = core.state.as_mut()?;
+        match value {
+            Some(value) => state.set(key, value),
+            None => state.delete(key),
+        }
+    })
+    .ok_or_else(|| Error::new("that does not fit the state kept on this device"))?;
+    store::put::<store::State>(identity, key.as_bytes(), &store::pack(&StateRow { entry })).await
+}
+
+pub async fn save_due(identity: &Identity) -> Result<()> {
+    let rows = with(|core| DueRows { rows: core.due.clone() });
+    store::put::<store::Meta>(identity, store::META_DUE, &store::pack(&rows)).await
+}
+
+/// Notes receipts owed to `to` for messages of `conv`.
+pub async fn owe(identity: &Identity, conv: &Id, to: Account, delivered: &[Id], read: &[Id]) -> Result<()> {
+    if delivered.is_empty() && read.is_empty() {
+        return Ok(());
+    }
+    with(|core| {
+        let at = match core.due.iter().position(|row| row.conv == *conv && row.to == to) {
+            Some(at) => at,
+            None => {
+                core.due.push(DueRow { conv: *conv, to, ..DueRow::default() });
+                core.due.len() - 1
+            }
+        };
+        let row = &mut core.due[at];
+        for id in delivered {
+            if !row.delivered.contains(id) && row.delivered.len() < wire::MAX_RECEIPT_IDS {
+                row.delivered.push(*id);
+            }
+        }
+        for id in read {
+            if !row.read.contains(id) && row.read.len() < wire::MAX_RECEIPT_IDS {
+                row.read.push(*id);
+            }
+        }
+    });
+    save_due(identity).await
+}
+
+// --------------------------------------------------------------- receiving
+
+/// What the receive rules ask of the store.
+struct Look<'a> {
+    core: &'a Core,
+    /// The key version the envelope says its sender signed with.
+    from: Account,
+    from_version: u32,
+}
+
+impl Lookup for Look<'_> {
+    fn pin(&self, account: Account) -> Option<PinnedKey> {
+        // An envelope sealed before its sender's keys changed is checked
+        // under the version it names, where that version was pinned here.
+        if account == self.from {
+            if let Some(pin) = self.core.pin_at(account, self.from_version) {
+                return Some(pin);
+            }
+        }
+        self.core.pin(account)
+    }
+    fn sign_key(&self, account: Account, version: u32) -> Option<Key> {
+        self.core.pin_at(account, version).map(|pin| pin.sign)
+    }
+    fn membership(&self, conv: &Id, account: Account) -> Membership {
+        match self.core.groups.get(conv) {
+            Some(group) => Membership::Group(group.is_member(account)),
+            None if self.core.convs.contains_key(conv) => Membership::Dm,
+            None => Membership::Unknown,
+        }
+    }
+    /// (The replay set is a table: it is asked after the rules, in [`place`].)
+    fn seen(&self, _from: Account, _id: &Id) -> bool {
+        false
+    }
+}
+
+/// What became of an envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    Stored,
+    /// Not kept, and why.
+    Dropped(&'static str),
+    /// Kept aside until the group's operations arrive.
+    Held,
+}
+
+/// One mail of the chain's mailbox: placed, and then acknowledged (so that
+/// the chain's row goes) whatever became of it. Only a failure of the
+/// device's store or of the node leaves it in the mailbox, for another try.
+pub async fn process(mail: Option<u64>, bytes: &[u8]) {
+    let Ok(identity) = identity() else { return };
+    let guard = lock().await;
+    let placed = place(&identity, bytes, wire::MAX_MAILBOX).await;
+    match placed {
+        Ok(placed) => {
+            if let Placed::Dropped(why) = placed {
+                pcp::log(&format!("chat: an envelope was dropped: {why}"));
+            }
+            if let Some(id) = mail {
+                with(|core| {
+                    if !core.acks.contains(&id) {
+                        core.acks.push(id);
+                        core.acks_at = pcp::now_ms().max(1);
+                    }
+                });
+                want_sync();
+            }
+        }
+        Err(error) => pcp::log(&format!("chat: an envelope could not be placed: {error}")),
+    }
+    drop(guard);
+}
+
+fn version_of_my_slot(core: &Core, sealed: &Sealed) -> u32 {
+    // The keys are the seed's whatever number the chain's row has: the
+    // slot is opened as the version it was wrapped for.
+    sealed.slots.iter().find(|slot| slot.to == core.me).map_or(core.my_version(), |slot| slot.version)
+}
+
+fn rules(identity: &Identity, sealed: &Sealed) -> Received {
+    with(|core| {
+        let look = Look { core, from: sealed.from, from_version: sealed.from_version };
+        receive(identity, core.me, version_of_my_slot(core, sealed), sealed, &look)
+    })
+}
+
+/// Runs the receive rules on one packed envelope from any carrier (`max`:
+/// the carrier's limit) and applies what they accept. Under the lock.
+pub async fn place(identity: &Identity, bytes: &[u8], max: usize) -> Result<Placed> {
+    let Ok(sealed) = seal::unpack(bytes, max) else { return Ok(Placed::Dropped("not an envelope")) };
+    let from = sealed.from;
+    let me = with(|core| core.me);
+    if with(|core| core.pin(from).is_none()) {
+        // First use: the chain's row is pinned.
+        match chain_keys(&[from]).await?.remove(0) {
+            Some(row) => {
+                take_row(identity, from, &row).await?;
+            }
+            None => return Ok(Placed::Dropped("its sender has no chat key")),
+        }
+    }
+    let mut again = true;
+    let message = loop {
+        match rules(identity, &sealed) {
+            Received::Accepted(message) => break message,
+            Received::Duplicate => return Ok(Placed::Dropped("a copy")),
+            Received::Rejected(Reject::Open(OpenError::WrongKeyVersion)) if again => {
+                // Not the version pinned: the sender's row is read again.
+                again = false;
+                if let Some(row) = chain_keys(&[from]).await?.remove(0) {
+                    take_row(identity, from, &row).await?;
+                }
+            }
+            Received::Rejected(Reject::NotMember | Reject::UnknownConversation) if again => {
+                // It may bring a group's log whose authors have no key
+                // pinned here yet: theirs are pinned, and it is tried again.
+                again = false;
+                let sender = with(|core| Look { core, from, from_version: sealed.from_version }.pin(from));
+                let opened = sender.and_then(|sender| with(|core| seal::open(identity, me, version_of_my_slot(core, &sealed), &sealed, &sender).ok()));
+                if let Some(Message { body: Body::Group(ops), .. }) = opened {
+                    pin_authors(identity, &ops.ops).await?;
+                }
+            }
+            Received::Rejected(Reject::NotMember | Reject::UnknownConversation) => {
+                hold(identity, bytes).await?;
+                return Ok(Placed::Held);
+            }
+            Received::Rejected(reject) => {
+                return Ok(Placed::Dropped(match reject {
+                    Reject::Open(OpenError::BadSignature) => "its signature does not verify under the sender's pinned key",
+                    Reject::Open(OpenError::WrongKeyVersion) => "it names a key version of its sender that is not pinned",
+                    Reject::Open(OpenError::NotForMe) | Reject::Open(OpenError::WrongSlotVersion) => "it has no slot for this account",
+                    Reject::Open(_) => "it does not open",
+                    Reject::WrongConversation => "it is not of the conversation with its sender",
+                    _ => "it is not something its sender may send here",
+                }))
+            }
+        }
+    };
+
+    let env = store::key_env(from, &message.id);
+    if store::get::<store::Env>(identity, &env).await?.is_some() {
+        return Ok(Placed::Dropped("a copy"));
+    }
+    let conv = message.conv;
+    if with(|core| core.flag(&state_key("block", &conv))) {
+        store::put::<store::Env>(identity, &env, &[]).await?;
+        return Ok(Placed::Dropped("its conversation was declined"));
+    }
+    // The other account of a conversation of two.
+    let peer = if from == me { sealed.slots.iter().map(|slot| slot.to).find(|to| conv::dm(me, *to) == conv) } else { Some(from) };
+    let is_group = with(|core| core.groups.contains_key(&conv));
+    let keep = match &message.body {
+        Body::Text(text) => {
+            if !is_group {
+                let Some(peer) = peer else { return Ok(Placed::Dropped("it is of no conversation here")) };
+                ensure_dm(identity, peer, from == me).await?;
+            }
+            incoming_text(identity, from, &message, text).await?;
+            true
+        }
+        Body::Missed(missed) => {
+            if !is_group {
+                let Some(peer) = peer else { return Ok(Placed::Dropped("it is of no conversation here")) };
+                ensure_dm(identity, peer, from == me).await?;
+            }
+            let note = if missed.video { "video" } else { "voice" }.to_string();
+            let line = Msg { id: message.id, from, sent_ms: message.sent_ms, kind: code::MISSED, state: code::SENT, note, ..Msg::default() };
+            append(identity, &conv, line, &[], from != me).await?;
+            changed(&conv);
+            true
+        }
+        Body::React(react) => {
+            if react.emoji.is_empty() {
+                return Ok(Placed::Dropped("a reaction with no emoji"));
+            }
+            if update(identity, &conv, &react.target, |msg| react_in(msg, from, &react.emoji, react.on)).await? {
+                changed(&conv);
+            }
+            false
+        }
+        Body::Receipt(receipt) => {
+            let mut any = false;
+            for (ids, read) in [(&receipt.delivered, false), (&receipt.read, true)] {
+                for id in ids {
+                    any |= update(identity, &conv, id, |msg| receipt_in(msg, me, from, read)).await?;
+                }
+            }
+            if any {
+                changed(&conv);
+            }
+            false
+        }
+        Body::Group(ops) => {
+            let done = apply_ops(identity, &conv, from, &ops.ops).await?;
+            if done.gap {
+                // Operations before these are missing here.
+                hold(identity, bytes).await?;
+                return Ok(Placed::Held);
+            }
+            store::put::<store::Env>(identity, &env, bytes).await?;
+            if !done.redo.is_empty() {
+                reissue(identity, &conv, done.redo).await?;
+            }
+            if done.any {
+                retry_held(identity).await?;
+            }
+            return Ok(Placed::Stored);
+        }
+        // Introductions and own-device state come with the direct carrier.
+        Body::Intro(_) | Body::Own(_) => false,
+    };
+    store::put::<store::Env>(identity, &env, if keep { bytes } else { &[] }).await?;
+    Ok(Placed::Stored)
+}
+
+async fn incoming_text(identity: &Identity, from: Account, message: &Message, text: &wire::Text) -> Result<()> {
+    let conv = message.conv;
+    if loc(identity, &conv, &message.id).await?.is_some() {
+        return Ok(());
+    }
+    let me = with(|core| core.me);
+    let reply_preview = match &text.reply_to {
+        Some(target) => find(identity, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| preview(&msg.text)),
+        None => None,
+    };
+    let line = Msg {
+        id: message.id,
+        from,
+        sent_ms: message.sent_ms,
+        kind: code::TEXT,
+        text: text.text.clone(),
+        reply_to: text.reply_to,
+        reply_preview,
+        attachments: text.attachments.iter().map(|a| AttMeta { name: a.name.clone(), mime: a.mime.clone(), size: a.bytes.len() as u32 }).collect(),
+        // (A note to myself that another device of mine wrote: there is nobody else to read it.)
+        state: if conv == conv::dm(me, me) { code::READ } else { code::SENT },
+        ..Msg::default()
+    };
+    let bytes: Vec<Vec<u8>> = text.attachments.iter().map(|a| a.bytes.clone()).collect();
+    append(identity, &conv, line, &bytes, from != me).await?;
+    // A receipt is never sent for a conversation that is still a request.
+    if from != me && !with(|core| core.convs.get(&conv).is_none_or(|row| row.request)) {
+        owe(identity, &conv, from, &[message.id], &[]).await?;
+    }
+    changed(&conv);
+    Ok(())
+}
+
+pub fn react_in(msg: &mut Msg, by: Account, emoji: &str, on: bool) -> bool {
+    if msg.deleted {
+        return false;
+    }
+    let at = msg.reactions.iter().position(|reacted| reacted.emoji == emoji);
+    match (at, on) {
+        (Some(at), true) if msg.reactions[at].by.contains(&by) => false,
+        (Some(at), true) => {
+            msg.reactions[at].by.push(by);
+            true
+        }
+        (None, true) if msg.reactions.len() < 64 => {
+            msg.reactions.push(Reacted { emoji: emoji.to_string(), by: vec![by] });
+            true
+        }
+        (Some(at), false) if msg.reactions[at].by.contains(&by) => {
+            msg.reactions[at].by.retain(|account| *account != by);
+            if msg.reactions[at].by.is_empty() {
+                msg.reactions.remove(at);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A receipt from `from` for a message of the user's own.
+fn receipt_in(msg: &mut Msg, me: Account, from: Account, read: bool) -> bool {
+    if msg.from != me || !msg.to.contains(&from) {
+        return false;
+    }
+    let mut any = false;
+    if !msg.delivered.contains(&from) {
+        msg.delivered.push(from);
+        any = true;
+    }
+    if read && !msg.read.contains(&from) {
+        msg.read.push(from);
+        any = true;
+    }
+    // Delivered, or read, when every account it went to said so.
+    let state = if msg.to.iter().all(|to| msg.read.contains(to)) {
+        code::READ
+    } else if msg.to.iter().all(|to| msg.delivered.contains(to)) {
+        code::DELIVERED
+    } else {
+        msg.state
+    };
+    if state > msg.state && msg.state != code::FAILED || msg.state == code::FAILED && state != code::FAILED {
+        msg.state = state;
+        msg.note.clear();
+        any = true;
+    }
+    any
+}
+
+// ------------------------------------------------------------------ groups
+
+fn accounts_of(ops: &[SignedOp]) -> Vec<Account> {
+    let mut all = Vec::new();
+    for op in ops {
+        all.push(op.by);
+        match &op.op.what {
+            What::Create(create) => all.extend_from_slice(&create.members),
+            What::Add(members) | What::Remove(members) => all.extend_from_slice(&members.members),
+            _ => {}
+        }
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// Pins, from the chain, the keys of the accounts a log names that have
+/// none pinned here. One with no chat key is passed over.
+async fn pin_authors(identity: &Identity, ops: &[SignedOp]) -> Result<()> {
+    let missing: Vec<Account> = with(|core| accounts_of(ops).into_iter().filter(|account| core.pin(*account).is_none()).collect());
+    let rows = chain_keys(&missing).await?;
+    for (account, row) in missing.iter().zip(&rows) {
+        if let Some(row) = row {
+            take_row(identity, *account, row).await?;
+        }
+    }
+    Ok(())
+}
+
+fn op_line(op: &SignedOp) -> (&'static str, String) {
+    let names = |accounts: &[Account]| accounts.iter().map(|account| name(*account)).collect::<Vec<_>>().join(" ");
+    match &op.op.what {
+        What::Create(create) => (api::group_note::CREATED, create.name.clone()),
+        What::Add(members) => (api::group_note::ADDED, names(&members.members)),
+        What::Remove(members) => (api::group_note::REMOVED, names(&members.members)),
+        What::Leave => (api::group_note::LEFT, String::new()),
+        What::Rename(rename) => (api::group_note::RENAMED, rename.name.clone()),
+    }
+}
+
+#[derive(Default)]
+struct OpsDone {
+    /// Something was applied.
+    any: bool,
+    /// An operation was beyond the next: those before it are missing.
+    gap: bool,
+    /// What operations of the user's own, dropped by a fork, did.
+    redo: Vec<What>,
+}
+
+/// Applies membership operations that `from` brought, each through
+/// `Group::apply` (which checks its place, its author's membership and
+/// its signature under the author's pinned key at that version), keeps
+/// what changed and writes a line for each. Under the lock.
+async fn apply_ops(identity: &Identity, conv: &Id, from: Account, ops: &[SignedOp]) -> Result<OpsDone> {
+    pin_authors(identity, ops).await?;
+    let me = with(|core| core.me);
+    let mut group = with(|core| core.groups.get(conv).cloned()).unwrap_or_else(|| Group::new(*conv));
+    let old_len = group.log().len();
+    let mut done = OpsDone::default();
+    let mut first: Option<usize> = None;
+    let mut lines = Vec::new();
+    for op in ops {
+        let applied = with(|core| group.apply(op, |account, version| core.pin_at(account, version).map(|pin| pin.sign)));
+        match applied {
+            Ok(Applied::New { .. }) => {
+                first = Some(first.map_or(op.op.seq as usize, |at| at.min(op.op.seq as usize)));
+                lines.push(op.clone());
+            }
+            Ok(Applied::Replaced { dropped, .. }) => {
+                first = Some(first.map_or(op.op.seq as usize, |at| at.min(op.op.seq as usize)));
+                lines.push(op.clone());
+                done.redo.extend(dropped.into_iter().filter(|dropped| dropped.by == me).map(|dropped| dropped.op.what));
+            }
+            Ok(Applied::Duplicate) => {}
+            Err(GroupError::Gap) => {
+                done.gap = true;
+                break;
+            }
+            Err(error) => pcp::log(&format!("chat: a group operation was not applied: {error:?}")),
+        }
+    }
+    let Some(first) = first else { return Ok(done) };
+    // A group the user was never put in is nobody's business here.
+    let had = with(|core| core.convs.contains_key(conv));
+    if !had && !group.is_member(me) {
+        return Ok(OpsDone::default());
+    }
+    done.any = true;
+    let log = group.log();
+    for (seq, op) in log.iter().enumerate().skip(first) {
+        let row = OpRow { conv: *conv, seq: seq as u32, op: op.clone() };
+        store::put::<store::Ops>(identity, &store::key_ops(conv, seq as u32), &store::pack(&row)).await?;
+    }
+    for seq in log.len()..old_len {
+        store::erase::<store::Ops>(identity, &store::key_ops(conv, seq as u32)).await?;
+    }
+    with(|core| {
+        let request = !had && from != me && !core.known(from);
+        let row = core.convs.entry(*conv).or_insert_with(|| ConvRow { id: *conv, group: true, request, ..ConvRow::default() });
+        row.title = group.name().to_string();
+        row.left = !group.is_member(me);
+        row.ops = group.log().len() as u32;
+        core.groups.insert(*conv, group);
+    });
+    save_conv(identity, conv).await?;
+    for op in &lines {
+        let (note, text) = op_line(op);
+        let mut id = [0u8; 16];
+        id.copy_from_slice(&group::op_hash(op)[..16]);
+        if loc(identity, conv, &id).await?.is_none() {
+            let line = Msg { id, from: op.by, sent_ms: op.op.at_ms, kind: code::GROUP, text, state: code::SENT, note: note.to_string(), ..Msg::default() };
+            append(identity, conv, line, &[], false).await?;
+        }
+    }
+    changed(conv);
+    Ok(done)
+}
+
+/// Why an operation cannot be made, for the user.
+fn refusal(error: GroupError) -> &'static str {
+    match error {
+        GroupError::NotMember => "you are not a member of this group",
+        GroupError::NotAdmin => "only the group's admin removes members",
+        GroupError::Full => "a group has at most 32 members",
+        GroupError::Invalid => "that cannot be done: a member is named twice, is one already or is none, or the name is too long",
+        _ => "that cannot be done to this group now",
+    }
+}
+
+/// Authors one operation of a group as the user, applies it here as every
+/// receiver does, and sends it: to the members before and after, and the
+/// whole log to the members it adds. Under the lock.
+pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
+    let (me, version, group) = with(|core| (core.me, core.my_version(), core.groups.get(conv).cloned()));
+    let group = group.unwrap_or_else(|| Group::new(*conv));
+    if version == 0 {
+        return Err(Error::new("publish your chat keys first"));
+    }
+    let before = group.members().to_vec();
+    let op = group.make_op(identity, me, version, pcp::now_ms(), what);
+    // The same check every receiver makes, before anything is kept.
+    let key = identity.public().sign;
+    let mut after = group.clone();
+    match after.apply(&op, |account, at| (account == me && at == version).then_some(key)) {
+        Ok(Applied::New { .. }) => {}
+        Ok(_) => return Err(Error::new(refusal(GroupError::Invalid))),
+        Err(error) => return Err(Error::new(refusal(error))),
+    }
+    let added: Vec<Account> = after.members().iter().copied().filter(|account| *account != me && !before.contains(account)).collect();
+    let others: Vec<Account> = before.iter().copied().filter(|account| *account != me).collect();
+    // Nobody is added, and nothing is sent, unless every recipient has a chat key.
+    ensure_pins(identity, &[&added[..], &others[..]].concat()).await?;
+    apply_ops(identity, conv, me, std::slice::from_ref(&op)).await?;
+    // (A group of the user alone: the operation is kept here and there is nobody to send it to.)
+    if !others.is_empty() {
+        send_body(identity, conv, Body::Group(GroupOps { ops: vec![op] }), others, false).await?;
+    }
+    if !added.is_empty() {
+        for part in after.log().chunks(wire::MAX_OPS) {
+            send_body(identity, conv, Body::Group(GroupOps { ops: part.to_vec() }), added.clone(), false).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Operations of the user's own that a fork dropped are issued again, once.
+async fn reissue(identity: &Identity, conv: &Id, redo: Vec<What>) -> Result<()> {
+    for what in redo {
+        let mark = chat_core::keys::digest(conv, &psio::to_pssz(&what));
+        if !with(|core| core.reissued.insert(mark)) {
+            continue;
+        }
+        if let Err(error) = author(identity, conv, what).await {
+            pcp::log(&format!("chat: an operation that lost a fork was not issued again: {error}"));
+        }
+    }
+    Ok(())
+}
+
+// -------------------------------------------------------------------- held
+
+async fn hold(identity: &Identity, bytes: &[u8]) -> Result<()> {
+    let evicted = with(|core| {
+        if core.held.iter().any(|held| held.bytes == bytes) {
+            return None;
+        }
+        core.held.push_back(HeldRow { at_ms: pcp::now_ms(), bytes: bytes.to_vec() });
+        Some(if core.held.len() > MAX_HELD { core.held.pop_front() } else { None })
+    });
+    let Some(evicted) = evicted else { return Ok(()) };
+    if let Some(evicted) = evicted {
+        store::erase::<store::Held>(identity, &store::key_held(&evicted.bytes)).await?;
+    }
+    let row = HeldRow { at_ms: pcp::now_ms(), bytes: bytes.to_vec() };
+    store::put::<store::Held>(identity, &store::key_held(bytes), &store::pack(&row)).await
+}
+
+/// A group's operations arrived: what was held is tried again, each once.
+fn retry_held<'a>(identity: &'a Identity) -> Pin<Box<dyn Future<Output = Result<()>> + 'a>> {
+    Box::pin(async move {
+        let held: Vec<HeldRow> = with(|core| core.held.drain(..).collect());
+        for row in held {
+            store::erase::<store::Held>(identity, &store::key_held(&row.bytes)).await?;
+            // (One that still has no place is held again by `place`.)
+            if let Err(error) = place(identity, &row.bytes, wire::MAX_SEALED).await {
+                pcp::log(&format!("chat: a held envelope could not be placed: {error}"));
+            }
+        }
+        Ok(())
+    })
+}
+
+// ----------------------------------------------------------------- sending
+
+/// `message`, sealed to the pinned keys of `to` and to the user's own
+/// (the slot of its other devices), packed.
+fn seal_packed(identity: &Identity, to: &[Account], message: &Message) -> Result<Vec<u8>> {
+    let (me, version) = with(|core| (core.me, core.my_version()));
+    let too_large = || Error::new("that is too large to send: a message and its attachments are at most 256 KiB");
+    let mut recipients: Vec<PinnedKey> = with(|core| to.iter().filter(|account| **account != me).filter_map(|account| core.pin(*account)).collect());
+    recipients.push(identity.pinned(me, version));
+    let sealed = seal::seal(identity, me, version, &recipients, message, &rand::bytes::<64>()?).map_err(|error| match error {
+        seal::SealError::TooLarge => too_large(),
+        seal::SealError::BadKey(account) => Error::new(format!("the chat key of {} is not a key", name(account))),
+        _ => Error::new("that cannot be sealed for these recipients"),
+    })?;
+    wire::pack(&sealed).map_err(|_| too_large())
+}
+
+/// Why a held message waits, for the user.
+pub fn held_note(keyless: &[Account]) -> String {
+    let names: Vec<String> = keyless.iter().map(|account| name(*account)).collect();
+    format!("{} has not opened Chat yet. This waits on this device and is sent the first time they open Chat.", names.join(", "))
+}
+
+/// Makes `body` a message of `conv` to `to` (the OTHER accounts of the
+/// conversation) and says what became of it: its id, its line's state and
+/// a note. Under the lock. One of three things:
+///
+/// - NOBODY TO SEND IT TO (`to` is empty: a group whose only member is the
+///   user, or the conversation with oneself): it is sealed to the user's
+///   own key and kept in the envelope table, as every message is, and that
+///   is all. No outbox row, NO TRANSACTION, no fuel. `code::SENT`.
+/// - A RECIPIENT HAS NO CHAT KEY YET (it never opened Chat): nothing can be
+///   sealed to it. The message itself is kept in the outbox (`code::HELD`;
+///   the row is sealed at rest) and [`release_held`] seals and sends it
+///   when the key appears. The line is `code::WAITING`.
+/// - Otherwise it is sealed to `to` and the user's own slot and kept in
+///   the outbox and the envelope table: `code::SENDING`, which
+///   `engine::flush` then carries, or `WAITING` where no carrier takes it.
+pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Account>, shown: bool) -> Result<(Id, u8, String)> {
+    let (me, version) = with(|core| (core.me, core.my_version()));
+    if version == 0 {
+        return Err(Error::new("publish your chat keys first"));
+    }
+    let message = Message { id: rand::bytes::<16>()?, conv: *conv, sent_ms: pcp::now_ms(), body };
+    if to.is_empty() {
+        let bytes = seal_packed(identity, &[], &message)?;
+        store::put::<store::Env>(identity, &store::key_env(me, &message.id), &bytes).await?;
+        return Ok((message.id, code::SENT, String::new()));
+    }
+    let keyless = pin_missing(identity, &to).await?;
+    if !keyless.is_empty() {
+        let bytes = wire::pack(&message).map_err(|_| Error::new("that is too large to send: a message and its attachments are at most 256 KiB"))?;
+        let out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::HELD, shown, at_ms: message.sent_ms };
+        store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
+        let id = out.id;
+        with(|core| core.outbox.insert(id, out));
+        return Ok((id, code::WAITING, held_note(&keyless)));
+    }
+    let bytes = seal_packed(identity, &to, &message)?;
+    let mut out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::SENDING, shown, at_ms: message.sent_ms };
+    let note = match carrier::route(&out) {
+        Route::Mailbox => String::new(),
+        Route::Wait(why) => {
+            out.state = code::WAITING;
+            why
+        }
+    };
+    store::put::<store::Env>(identity, &store::key_env(me, &out.id), &out.bytes).await?;
+    store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
+    let (id, state) = (out.id, out.state);
+    with(|core| core.outbox.insert(id, out));
+    Ok((id, state, note))
+}
+
+// ------------------------------------------- held for a key that is not there
+
+/// Whether a message is held for `account`'s first chat key.
+fn held_for(core: &Core, account: Account) -> bool {
+    core.outbox.values().any(|out| out.state == code::HELD && out.to.contains(&account))
+}
+
+/// A held message that will not go: its line says why, and `retry` holds it again.
+async fn fail_held(identity: &Identity, out: OutRow, why: String) -> Result<()> {
+    let failed = OutRow { state: code::HELD_FAILED, ..out };
+    store::put::<store::Outbox>(identity, &failed.id, &store::pack(&failed)).await?;
+    let (id, conv, shown) = (failed.id, failed.conv, failed.shown);
+    with(|core| core.outbox.insert(id, failed));
+    if shown
+        && update(identity, &conv, &id, |msg| {
+            msg.state = code::FAILED;
+            msg.note = why;
+            true
+        })
+        .await?
+    {
+        changed(&conv);
+    }
+    Ok(())
+}
+
+/// THE MESSAGES HELD FOR A CHAT KEY: the chain is asked for the keys of
+/// their recipients; those whose recipients all have one now are sealed
+/// (with the id and the time they were written with) and become
+/// `SENDING`; one that has waited [`api::HELD_MS`] fails. Whether any is
+/// ready to send. Under the lock. It makes no transaction: the caller
+/// flushes (a page's call) or asks a view to `sync`.
+///
+/// Called at start and whenever the events may have been missed
+/// (`catch_up`), by `sync`, when the chain says an account's keys changed
+/// (`KeysChanged`), and when the conversation is opened.
+pub async fn release_held(identity: &Identity) -> Result<bool> {
+    let held: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::HELD).cloned().collect());
+    if held.is_empty() || with(|core| core.my_version()) == 0 {
+        return Ok(false);
+    }
+    let me = with(|core| core.me);
+    let all: Vec<Account> = held.iter().flat_map(|out| out.to.iter().copied()).collect();
+    let keyless = pin_missing(identity, &all).await?;
+    let now = pcp::now_ms();
+    let mut ready = false;
+    for out in held {
+        let waits: Vec<Account> = out.to.iter().copied().filter(|account| keyless.contains(account)).collect();
+        if !waits.is_empty() {
+            if now.saturating_sub(out.at_ms) >= api::HELD_MS {
+                let names: Vec<String> = waits.iter().map(|account| name(*account)).collect();
+                fail_held(identity, out, format!("{} did not open Chat in 30 days, so this was never sent", names.join(", "))).await?;
+            }
+            continue;
+        }
+        let sealed = wire::unpack::<Message>(&out.bytes).map_err(|_| Error::new("the message kept on this device is not what was written")).and_then(|message| seal_packed(identity, &out.to, &message));
+        let bytes = match sealed {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                fail_held(identity, out, error.text().to_string()).await?;
+                continue;
+            }
+        };
+        let mut row = OutRow { bytes, state: code::SENDING, ..out };
+        let note = match carrier::route(&row) {
+            Route::Mailbox => String::new(),
+            Route::Wait(why) => {
+                row.state = code::WAITING;
+                why
+            }
+        };
+        store::put::<store::Env>(identity, &store::key_env(me, &row.id), &row.bytes).await?;
+        store::put::<store::Outbox>(identity, &row.id, &store::pack(&row)).await?;
+        let (id, conv, state, shown) = (row.id, row.conv, row.state, row.shown);
+        with(|core| core.outbox.insert(id, row));
+        ready |= state == code::SENDING;
+        if shown
+            && update(identity, &conv, &id, |msg| {
+                msg.state = state;
+                msg.note = note;
+                true
+            })
+            .await?
+        {
+            changed(&conv);
+        }
+    }
+    Ok(ready)
+}
+
+/// [`release_held`], from anything that is not itself about to flush:
+/// what became ready is said to a view (`sync_wanted`).
+pub async fn recheck_held() -> Result<()> {
+    let Ok(identity) = identity() else { return Ok(()) };
+    if !with(|core| core.outbox.values().any(|out| out.state == code::HELD)) {
+        return Ok(());
+    }
+    let ready = {
+        let _guard = lock().await;
+        release_held(&identity).await?
+    };
+    if ready {
+        status_changed();
+        want_sync();
+    }
+    Ok(())
+}
+
+/// Whether something of `conv` is held for a chat key.
+pub fn holds(conv: &Id) -> bool {
+    with(|core| core.outbox.values().any(|out| out.conv == *conv && out.state == code::HELD))
+}
+
+/// A line of the user's own, appended as it is sent. Under the lock.
+pub async fn append_own(identity: &Identity, conv: &Id, line: Msg, attachments: &[Vec<u8>]) -> Result<()> {
+    append(identity, conv, line, attachments, false).await
+}
+
+/// What became of a message a carrier took: its state moves, and it
+/// leaves the outbox (or stays there as `failed`, for `retry`).
+pub async fn carried(id: Id, how: Carried) -> Result<()> {
+    let Ok(identity) = identity() else { return Ok(()) };
+    let _guard = lock().await;
+    let Some(out) = with(|core| {
+        core.flying.remove(&id);
+        core.outbox.get(&id).cloned()
+    }) else {
+        return Ok(());
+    };
+    let me = with(|core| core.me);
+    let moved = match how {
+        Carried::Sent => {
+            with(|core| core.outbox.remove(&id));
+            store::erase::<store::Outbox>(&identity, &id).await?;
+            out.shown
+                && update(&identity, &out.conv, &id, |msg| {
+                    let rises = msg.state == code::SENDING || msg.state == code::WAITING || msg.state == code::FAILED;
+                    if rises {
+                        msg.state = code::SENT;
+                        msg.note.clear();
+                    }
+                    rises
+                })
+                .await?
+        }
+        Carried::Delivered(account) => {
+            with(|core| core.outbox.remove(&id));
+            store::erase::<store::Outbox>(&identity, &id).await?;
+            out.shown && update(&identity, &out.conv, &id, |msg| receipt_in(msg, me, account, false)).await?
+        }
+        Carried::Failed(why) => {
+            let failed = OutRow { state: code::FAILED, ..out.clone() };
+            store::put::<store::Outbox>(&identity, &id, &store::pack(&failed)).await?;
+            with(|core| core.outbox.insert(id, failed));
+            out.shown
+                && update(&identity, &out.conv, &id, |msg| {
+                    msg.state = code::FAILED;
+                    msg.note = why;
+                    true
+                })
+                .await?
+        }
+    };
+    if moved {
+        changed(&out.conv);
+    }
+    Ok(())
+}
+
+/// Offers what waits for a carrier again (a direct channel opened). Today
+/// the answer is the same: only the mailbox exists.
+pub async fn offer_waiting() -> Result<()> {
+    let Ok(identity) = identity() else { return Ok(()) };
+    let _guard = lock().await;
+    let waiting: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::WAITING).cloned().collect());
+    for mut out in waiting {
+        if carrier::route(&out) == Route::Mailbox {
+            out.state = code::SENDING;
+            store::put::<store::Outbox>(&identity, &out.id, &store::pack(&out)).await?;
+            with(|core| core.outbox.insert(out.id, out));
+        }
+    }
+    Ok(())
+}
+
+// -------------------------------------------------- the work owed the chain
+
+enum Item {
+    Ack(Vec<u64>),
+    Receipt(DueRow, Vec<u8>),
+    Message(Id),
+}
+
+fn actions(item: &Item) -> Vec<(&'static str, Vec<u8>)> {
+    match item {
+        Item::Ack(ids) => vec![("ack", carrier::ack_args(ids))],
+        Item::Receipt(due, body) => vec![("send", carrier::send_args(&[due.to], body))],
+        Item::Message(id) => with(|core| core.outbox.get(id).map(carrier::mailbox)).unwrap_or_default(),
+    }
+}
+
+/// For how long the acknowledgements still wait ([`ACK_SETTLE_MS`]); 0: they can go.
+fn acks_settle_in(core: &Core) -> u64 {
+    if core.acks.is_empty() {
+        return 0;
+    }
+    ACK_SETTLE_MS.saturating_sub(pcp::now_ms().saturating_sub(core.acks_at))
+}
+
+/// Waits until the acknowledgements that are owed can go with the next transaction.
+pub async fn settle() {
+    let wait = with(|core| acks_settle_in(core));
+    if wait != 0 {
+        let _ = host::sleep(wait as u32).await;
+    }
+}
+
+/// The next batch of work, taken out of what is pending.
+async fn take_work(identity: &Identity) -> Result<Vec<Item>> {
+    let _guard = lock().await;
+    let mut items = Vec::new();
+    let acks: Vec<u64> = with(|core| {
+        if acks_settle_in(core) != 0 {
+            return Vec::new();
+        }
+        let n = core.acks.len().min(MAX_ACK);
+        core.acks.drain(..n).collect()
+    });
+    if !acks.is_empty() {
+        items.push(Item::Ack(acks));
+    }
+    let (me, version) = with(|core| (core.me, core.my_version()));
+    let mut sends = 0;
+    let mut bytes = 0;
+    if version != 0 {
+        // A receipt for each account that is owed some, sealed now.
+        let due: Vec<DueRow> = with(|core| {
+            let n = core.due.len().min(MAX_SENDS / 2);
+            core.due.drain(..n).collect()
+        });
+        if !due.is_empty() {
+            save_due(identity).await?;
+        }
+        for row in due {
+            let allowed = with(|core| core.convs.get(&row.conv).is_some_and(|conv| !conv.request));
+            let Some(pin) = with(|core| core.pin(row.to)).filter(|_| allowed) else { continue };
+            let body = Body::Receipt(wire::Receipt { delivered: row.delivered.clone(), read: row.read.clone() });
+            let message = Message { id: rand::bytes::<16>()?, conv: row.conv, sent_ms: pcp::now_ms(), body };
+            let Ok(sealed) = seal::seal(identity, me, version, &[pin, identity.pinned(me, version)], &message, &rand::bytes::<64>()?) else { continue };
+            let Ok(packed) = wire::pack(&sealed) else { continue };
+            sends += 1;
+            bytes += packed.len();
+            items.push(Item::Receipt(row, packed));
+        }
+        // In the order they were written (several can wait at once: what was held for a chat key).
+        let ready: Vec<(Id, usize, usize)> = with(|core| {
+            let mut ready: Vec<&OutRow> = core.outbox.values().filter(|out| out.state == code::SENDING && !core.flying.contains(&out.id)).collect();
+            ready.sort_by_key(|out| out.at_ms);
+            ready.into_iter().map(|out| (out.id, carrier::mailbox(out).len(), out.bytes.len())).collect()
+        });
+        for (id, count, size) in ready {
+            if sends > 0 && (sends + count > MAX_SENDS || bytes + size * count > MAX_TX_BYTES) {
+                break;
+            }
+            sends += count;
+            bytes += size * count;
+            with(|core| core.flying.insert(id));
+            items.push(Item::Message(id));
+        }
+    }
+    Ok(items)
+}
+
+async fn submit(items: &[Item]) -> Result<()> {
+    let mut transaction = host::transaction();
+    for item in items {
+        for (method, data) in actions(item) {
+            transaction.add(method, data);
+        }
+    }
+    transaction.submit().await?;
+    with(|core| core.transactions += 1);
+    Ok(())
+}
+
+/// The mails of `ids` the inbox still has: one that expired, or that
+/// another device acknowledged, would fail every acknowledgement it is in.
+async fn still_there(ids: &[u64]) -> Result<Vec<u64>> {
+    let user = with(|core| core.user.clone());
+    let mut there = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_INBOX_PAGES {
+        let page = answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), false)).await?)?;
+        there.extend(page.mails.iter().map(|mail| mail.id).filter(|id| ids.contains(id)));
+        if !page.more || page.end.is_none() {
+            break;
+        }
+        after = page.end;
+    }
+    Ok(there)
+}
+
+/// One item by itself was refused by the chain.
+async fn refused(identity: &Identity, item: Item, why: &Error) -> Result<u32> {
+    match item {
+        Item::Ack(ids) => {
+            let there = still_there(&ids).await?;
+            if there.is_empty() {
+                return Ok(0);
+            }
+            if there.len() < ids.len() && submit(&[Item::Ack(there.clone())]).await.is_ok() {
+                with(|core| core.ack_tries = 0);
+                return Ok(1);
+            }
+            // REFUSED, AND THE MAILS ARE STILL IN THE INBOX (seen on a node: an acknowledgement pushed
+            // in the moment its mails arrived came back not applied). The chain's rows are not
+            // forgotten: the acknowledgement stays owed, this flush stops, and a view is asked to
+            // `sync` again a few times; after that it goes with whatever is done next.
+            pcp::log(&format!("chat: the chain refused an acknowledgement of {} mail(s) that are still in the inbox ({}): it stays owed", there.len(), why.text()));
+            let again = with(|core| {
+                core.acks.splice(0..0, there);
+                core.acks_at = pcp::now_ms().max(1);
+                core.stalled = true;
+                core.ack_tries = core.ack_tries.saturating_add(1);
+                core.pending_since = pcp::now_ms().max(1);
+                core.ack_tries <= ACK_TRIES
+            });
+            if again {
+                emit().sync_wanted();
+            }
+        }
+        // A receipt is not owed twice.
+        Item::Receipt(..) => {}
+        Item::Message(id) => carried(id, Carried::Failed(why.text().to_string())).await?,
+    }
+    let _ = identity;
+    Ok(0)
+}
+
+/// Makes transactions of the work that is pending until none is left:
+/// one for everything where the chain takes it (`ack` of up to 64 mails,
+/// a `send` for each receipt and each message). Called while serving a
+/// view's request only: a host signs nothing a plugin starts by itself.
+/// How many transactions were applied.
+pub async fn flush() -> Result<u32> {
+    let Ok(identity) = identity() else { return Ok(0) };
+    let mut made = 0;
+    for _ in 0..64 {
+        let items = take_work(&identity).await?;
+        if items.is_empty() {
+            break;
+        }
+        match submit(&items).await {
+            Ok(()) => {
+                made += 1;
+                if items.iter().any(|item| matches!(item, Item::Ack(_))) {
+                    with(|core| core.ack_tries = 0);
+                }
+                for item in items {
+                    if let Item::Message(id) = item {
+                        carried(id, Carried::Sent).await?;
+                    }
+                }
+            }
+            Err(error) if error.kind() == kind::CHAIN => {
+                // The chain refused the whole: each part is tried by itself, so that one bad part fails alone.
+                let alone = items.len() == 1;
+                for item in items {
+                    if alone {
+                        made += refused(&identity, item, &error).await?;
+                        continue;
+                    }
+                    match submit(std::slice::from_ref(&item)).await {
+                        Ok(()) => {
+                            made += 1;
+                            if let Item::Message(id) = item {
+                                carried(id, Carried::Sent).await?;
+                            }
+                        }
+                        Err(error) if error.kind() == kind::CHAIN => made += refused(&identity, item, &error).await?,
+                        Err(error) => put_back(&identity, vec![item], &error).await?,
+                    }
+                }
+            }
+            Err(error) => {
+                // Not the chain's no (no reply, no fuel, no key): the work stays owed.
+                put_back(&identity, items, &error).await?;
+                with(|core| core.pending_since = 0);
+                status_changed();
+                return Err(error);
+            }
+        }
+        if with(|core| std::mem::take(&mut core.stalled)) {
+            break;
+        }
+    }
+    with(|core| core.pending_since = if core.pending() == 0 { 0 } else { core.pending_since });
+    if made > 0 {
+        status_changed();
+    }
+    Ok(made)
+}
+
+async fn put_back(identity: &Identity, items: Vec<Item>, why: &Error) -> Result<()> {
+    for item in items {
+        match item {
+            Item::Ack(ids) => with(|core| core.acks.extend(ids)),
+            Item::Receipt(due, _) => owe(identity, &due.conv, due.to, &due.delivered, &due.read).await?,
+            Item::Message(id) => carried(id, Carried::Failed(why.text().to_string())).await?,
+        }
+    }
+    Ok(())
+}
+
+/// `sync`: what a view calls when it hears `sync_wanted`. Work that just
+/// arrived waits a moment for more of its kind, so that several mails cost
+/// one transaction.
+pub async fn sync() -> Result<u32> {
+    if with(|core| std::mem::replace(&mut core.syncing, true)) {
+        return Ok(0);
+    }
+    let result = async {
+        // What is held for a chat key is looked at again: a key that appeared while nothing was heard.
+        if let Ok(identity) = identity() {
+            if with(|core| core.outbox.values().any(|out| out.state == code::HELD)) {
+                let _guard = lock().await;
+                release_held(&identity).await?;
+            }
+        }
+        let (pending, since) = with(|core| (core.pending(), core.pending_since));
+        if pending == 0 {
+            return Ok(0);
+        }
+        let waited = pcp::now_ms().saturating_sub(since);
+        if since != 0 && waited < DEBOUNCE_MS {
+            let _ = host::sleep((DEBOUNCE_MS - waited) as u32).await;
+        }
+        settle().await;
+        flush().await
+    }
+    .await;
+    with(|core| core.syncing = false);
+    result
+}
+
+// ------------------------------------------------------------ unlock, load
+
+fn chain_id() -> Vec<u8> {
+    let text = host::chain();
+    psio::hex::from_hex(&text).unwrap_or_else(|_| text.into_bytes())
+}
+
+/// Reads the chain's key row of the user into memory, and pins it where
+/// it is this seed's.
+pub async fn read_own_row(identity: &Identity) -> Result<()> {
+    let me = with(|core| core.me);
+    let row = chain_keys(&[me]).await?.remove(0);
+    with(|core| core.chain_row = row.as_ref().map(|row| (row.version, row.enc_key.clone(), row.sign_key.clone())));
+    if let (Some(row), true) = (row, with(|core| core.published())) {
+        // The user's own key at this version: what verifies its own group operations.
+        let mine = PinnedKey { account: me, version: row.version, enc: identity.public().enc, sign: identity.public().sign };
+        let new = with(|core| {
+            let all = core.pins.entry(me).or_default();
+            let new = !all.iter().any(|pin| pin.version == mine.version);
+            if new {
+                all.push(mine);
+                all.sort_by_key(|pin| pin.version);
+            }
+            new
+        });
+        if new {
+            let pin = PinRow { account: me, version: mine.version, enc: mine.enc, sign: mine.sign };
+            store::put::<store::Pin>(identity, &store::key_pin(me, mine.version), &store::pack(&pin)).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes the seed: derives the identity, opens this device's store with
+/// it and reads the chain's key row. Then the inbox is read ([`catch_up`]).
+pub async fn unlock(seed: [u8; 32]) -> Result<()> {
+    let user = host::user();
+    let me = account(&user)?;
+    let identity = Rc::new(Identity::from_seed(&seed, &chain_id()));
+    let _guard = lock().await;
+
+    let devices = pcp::Table::<store::Device>::new();
+    let device: Id = match devices.get(&user).await?.and_then(|row| Id::try_from(row.id).ok()) {
+        Some(id) => id,
+        None => {
+            let id = rand::bytes::<16>()?;
+            devices.put(&store::Device { user: user.clone(), id: id.to_vec() }).await?;
+            id
+        }
+    };
+
+    // The small tables, whole: what opens under this seed's store key.
+    let mut pins: BTreeMap<Account, Vec<PinnedKey>> = BTreeMap::new();
+    for plain in store::scan::<store::Pin>(&identity).await? {
+        let row: PinRow = store::unpack(&plain)?;
+        pins.entry(row.account).or_default().push(PinnedKey { account: row.account, version: row.version, enc: row.enc, sign: row.sign });
+    }
+    for all in pins.values_mut() {
+        all.sort_by_key(|pin| pin.version);
+    }
+    let mut logs: BTreeMap<Id, Vec<OpRow>> = BTreeMap::new();
+    for plain in store::scan::<store::Ops>(&identity).await? {
+        let row: OpRow = store::unpack(&plain)?;
+        logs.entry(row.conv).or_default().push(row);
+    }
+    let mut groups = BTreeMap::new();
+    for (id, mut log) in logs {
+        log.sort_by_key(|row| row.seq);
+        let mut group = Group::new(id);
+        for row in &log {
+            let key = |account: Account, version: u32| pins.get(&account).and_then(|all| all.iter().find(|pin| pin.version == version)).map(|pin| pin.sign);
+            if group.apply(&row.op, key).is_err() {
+                pcp::log("chat: a kept group operation does not apply any more; the log ends before it");
+                break;
+            }
+        }
+        groups.insert(id, group);
+    }
+    let mut convs = BTreeMap::new();
+    for plain in store::scan::<store::Conv>(&identity).await? {
+        let row: ConvRow = store::unpack(&plain)?;
+        convs.insert(row.id, row);
+    }
+    let mut state = StateMap::new(device);
+    for plain in store::scan::<store::State>(&identity).await? {
+        state.merge(&[store::unpack::<StateRow>(&plain)?.entry]);
+    }
+    let mut held: Vec<HeldRow> = Vec::new();
+    for plain in store::scan::<store::Held>(&identity).await? {
+        held.push(store::unpack(&plain)?);
+    }
+    held.sort_by_key(|row| row.at_ms);
+    let mut outbox = BTreeMap::new();
+    for plain in store::scan::<store::Outbox>(&identity).await? {
+        let row: OutRow = store::unpack(&plain)?;
+        outbox.insert(row.id, row);
+    }
+    let due = match store::get::<store::Meta>(&identity, store::META_DUE).await? {
+        Some(plain) => store::unpack::<DueRows>(&plain)?.rows,
+        None => Vec::new(),
+    };
+
+    with(|core| {
+        let (epoch, started) = (core.epoch + 1, core.started);
+        *core = Core { user, me, identity: Some(identity.clone()), epoch, started, device, pins, groups, convs, state: Some(state), held: held.into(), outbox, due, ..Core::default() };
+        if core.pending() != 0 {
+            core.note_pending();
+        }
+    });
+    read_own_row(&identity).await
+}
+
+/// At start, and whenever the events may have been missed: the pinned keys
+/// are compared with the chain's rows, and the inbox is read to its end, a
+/// page at a time (following `hasNextPage`, not the number of rows).
+pub async fn catch_up() -> Result<()> {
+    let Ok(identity) = identity() else { return Ok(()) };
+    let (epoch, user, me) = with(|core| (core.epoch, core.user.clone(), core.me));
+    let current = || with(|core| core.epoch == epoch && core.identity.is_some());
+    {
+        let _guard = lock().await;
+        let pinned: Vec<Account> = with(|core| core.pins.keys().copied().filter(|account| *account != me).collect());
+        let rows = chain_keys(&pinned).await?;
+        for (account, row) in pinned.iter().zip(&rows) {
+            if let Some(row) = row {
+                take_row(&identity, *account, row).await?;
+            }
+        }
+        // And what is held for an account's first key: it may have opened Chat meanwhile.
+        release_held(&identity).await?;
+    }
+    let mut after: Option<String> = None;
+    for _ in 0..MAX_INBOX_PAGES {
+        if !current() {
+            return Ok(());
+        }
+        let page = answers::read_inbox(&ask(answers::inbox(&user, after.as_deref(), true)).await?)?;
+        for mail in &page.mails {
+            if !current() {
+                return Ok(());
+            }
+            process(Some(mail.id), &mail.body).await;
+        }
+        if !page.more || page.end.is_none() {
+            break;
+        }
+        after = page.end;
+    }
+    if with(|core| core.pending()) != 0 {
+        want_sync();
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------- the live events
+
+/// One of the service's live events, as a subscriber is sent it.
+pub async fn on_event(body: &[u8]) -> Result<()> {
+    use chat_wire::events::Event;
+    let Some((service, index, data)) = event_wire::unpack_body(body) else { return Ok(()) };
+    if service != account(api::SERVICE)? {
+        return Ok(());
+    }
+    let Ok(identity) = identity() else { return Ok(()) };
+    let (me, user) = with(|core| (core.me, core.user.clone()));
+    match Event::unpack(index, data) {
+        Some(Event::KeysChanged(keys)) if keys.account == me => {
+            let _guard = lock().await;
+            read_own_row(&identity).await?;
+            status_changed();
+        }
+        Some(Event::KeysChanged(keys)) => {
+            // Only of an account whose keys are pinned here (the others are pinned when first used), or
+            // that a message is held for: ITS FIRST KEY IS WHAT THE MESSAGE WAITED FOR, and it goes now.
+            let (pinned, held) = with(|core| (core.pin(keys.account).is_some(), held_for(core, keys.account)));
+            if pinned || held {
+                let ready = {
+                    let _guard = lock().await;
+                    take_key(&identity, keys.account, keys.version, &keys.enc_key, &keys.sign_key).await?;
+                    held && release_held(&identity).await?
+                };
+                if ready {
+                    status_changed();
+                    want_sync();
+                }
+            }
+        }
+        Some(Event::Mail(mail)) => {
+            // Small: whole in the event. Larger: fetched by its id.
+            let body = if mail.body.is_empty() && mail.size != 0 {
+                match answers::read_mail(&ask(answers::mail(&user, mail.id)).await?)? {
+                    Some(row) => row.body,
+                    // Gone already (acknowledged elsewhere, or expired).
+                    None => return Ok(()),
+                }
+            } else {
+                mail.body
+            };
+            process(Some(mail.id), &body).await;
+        }
+        Some(Event::Acked(acked)) if acked.account == me => {
+            // Another device of the account acknowledged them.
+            with(|core| core.acks.retain(|id| !acked.ids.contains(id)));
+        }
+        // Signals carry introductions: with the direct carrier.
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Follows the service's events for as long as the instance lives.
+pub async fn follow() -> Result<()> {
+    let mut first = true;
+    loop {
+        let mut heard = false;
+        let mut updates = host::subscribe(answers::PULSE);
+        while let Some(update) = updates.next().await {
+            let Ok(update) = update else { break };
+            if !heard && !first {
+                // Events may have passed while nothing was subscribed.
+                pcp::spawn(catch_up());
+            }
+            heard = true;
+            for body in &update.events {
+                if let Err(error) = on_event(body).await {
+                    pcp::log(&format!("chat: an event was not applied: {error}"));
+                }
+            }
+        }
+        first = false;
+        if !heard {
+            let _ = host::sleep(2_000).await;
+        }
+    }
+}

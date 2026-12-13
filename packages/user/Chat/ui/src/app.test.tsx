@@ -1,0 +1,1302 @@
+// @vitest-environment happy-dom
+//
+// The page itself over the plugin mocked at its API (test/fake-plugin.ts),
+// a vault and a file in memory, and an rtc module that only writes down
+// what was pressed: what each screen draws from the plugin's answers, what
+// a press becomes as a call of the plugin, and that the page reads again
+// when the plugin says something changed.
+import { act } from "react";
+import { type Root, createRoot } from "react-dom/client";
+import { createMemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { DRAFT_MS } from "@/components/composer";
+import { REACTIONS } from "@/components/message";
+import { THREAD_MAX, THREAD_PAGE } from "@/hooks/use-chat";
+import { type Vault, vaultSeedStore } from "@/identity";
+import { ATTACHMENT_CAP } from "@/lib/attachments";
+import type { CallLine, Hex } from "@/plugin";
+import type { CallMedia, Rtc } from "@/rtc/types";
+import { DAY, FakePlugin, NOON, hex16 } from "@/test/fake-plugin";
+
+import { App, type Router, routes } from "./app";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+// ------------------------------------------------------------ what stands in
+
+/** The vault: "sealing" puts one byte in front. Locked: it answers as the supervisor does (`code: "locked"`). */
+class FakeVault implements Vault {
+    locked = false;
+    sealed = 0;
+    opened = 0;
+    private check() {
+        if (this.locked) throw Object.assign(new Error("the vault is locked in this browser"), { code: "locked" });
+    }
+    async seal(_name: string, bytes: Uint8Array) {
+        this.check();
+        this.sealed++;
+        return new Uint8Array([0x5e, ...bytes]);
+    }
+    async unseal(_name: string, sealed: Uint8Array) {
+        this.check();
+        this.opened++;
+        return sealed.slice(1);
+    }
+}
+
+/** The carriers' module: the plugin is told what the buttons mean, and everything pressed is written down. */
+const fakeRtc = (plugin: FakePlugin) => {
+    const pressed: string[] = [];
+    const media = new Map<Hex, CallMedia>();
+    const listeners = new Set<() => void>();
+    const of = (call: Hex) => media.get(call) ?? { muted: false, camera: false, route: null };
+    const set = (call: Hex, patch: Partial<CallMedia>) => {
+        media.set(call, { ...of(call), ...patch });
+        listeners.forEach((l) => l());
+    };
+    const rtc: Rtc = {
+        start: () => () => undefined,
+        startCall: (conv, video) => (pressed.push(`start ${video ? "video" : "audio"}`), plugin.call("call_start", { conv, video })),
+        accept: async (call) => void pressed.push(`accept ${call}`),
+        decline: async (call) => void pressed.push(`decline ${call}`),
+        hangup: async (call) => void pressed.push(`hangup ${call}`),
+        setMuted: (call, muted) => (pressed.push(`muted ${muted}`), set(call, { muted })),
+        setCamera: (call, camera) => (pressed.push(`camera ${camera}`), set(call, { camera })),
+        media: of,
+        subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
+        attach: (call) => (pressed.push(`attach ${call}`), () => undefined),
+    };
+    return { rtc, pressed, set };
+};
+
+let root: Root;
+let router: Router;
+let narrow = false;
+
+const settle = async (rounds = 20) => {
+    for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+};
+const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+
+type Shown = { vault: FakeVault; pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; signIn: ReturnType<typeof vi.fn> };
+const show = async (plugin: FakePlugin, path = "/", more: { vault?: FakeVault; ownTab?: boolean } = {}): Promise<Shown> => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    router = createMemoryRouter(routes, { initialEntries: [path] });
+    const vault = more.vault ?? new FakeVault();
+    const { rtc, pressed, set } = fakeRtc(plugin);
+    const signIn = vi.fn();
+    const stores = new Map<string, ReturnType<typeof vaultSeedStore>>();
+    const seeds = (user: string) => stores.get(user) ?? stores.set(user, vaultSeedStore(plugin, vault, user)).get(user)!;
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} seeds={seeds} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} />));
+    await settle();
+    return { vault, pressed, setMedia: set, signIn };
+};
+
+const text = (within: Element | null = document.body) => (within?.textContent ?? "").replace(/\s+/g, " ").trim();
+const find = <T extends HTMLElement = HTMLElement>(id: string, within: ParentNode = document) => within.querySelector<T>(`[data-testid="${id}"]`);
+const all = <T extends HTMLElement = HTMLElement>(id: string, within: ParentNode = document) => Array.from(within.querySelectorAll<T>(`[data-testid="${id}"]`));
+const press = async (el: Element | null | undefined) => {
+    expect(el).toBeTruthy();
+    await act(async () => { (el as HTMLElement).click(); });
+    await settle();
+};
+const button = (label: string, within: ParentNode = document) => Array.from(within.querySelectorAll("button")).find((b) => b.textContent?.trim() === label);
+const labelled = (label: string, within: ParentNode = document) => within.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+const type = async (input: HTMLInputElement | HTMLTextAreaElement | null, value: string) => {
+    expect(input).toBeTruthy();
+    await act(async () => {
+        const proto = input instanceof window.HTMLTextAreaElement ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(input, value);
+        input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await settle();
+};
+const key = async (el: Element | null, init: KeyboardEventInit) => {
+    await act(async () => { el!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
+    await settle();
+};
+const choose = async (...files: File[]) => {
+    const input = find<HTMLInputElement>("file-input")!;
+    Object.defineProperty(input, "files", { value: files, configurable: true });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await settle();
+};
+const go = async (path: string) => {
+    await act(async () => { await router.navigate(path); });
+    await settle();
+};
+const say = async <T,>(run: () => T) => {
+    await act(async () => { run(); });
+    await settle();
+};
+const rowsOf = () => all("conv-row").map((row) => row.dataset.conv);
+const row = (n: number) => document.querySelector<HTMLElement>(`[data-testid="conv-row"][data-conv="${hex16(n)}"]`);
+const bubbles = () => all("message");
+const bubble = (id: Hex) => document.querySelector<HTMLElement>(`[data-testid="message"][data-mid="${id}"]`);
+const composer = () => find<HTMLTextAreaElement>("composer-text");
+const accountsIn = (within: Element | null) => Array.from(within?.querySelectorAll<HTMLElement>("[data-account]") ?? [], (el) => el.dataset.account);
+
+/** alice, with her keys, who knows bob ("Bobby"), carol and dave (who never opened Chat); erin is an account she does not know. */
+const alice = () =>
+    new FakePlugin("alice")
+        .ready()
+        .contact("bob", "Bobby", "Robert Stone", true, "/avatar/bob")
+        .contact("carol", "", "Carol Jones")
+        .contact("dave", "", "", false)
+        .account("erin", "Erin Vale")
+        .account("frank", "", false);
+
+/** bob (a day ago and today), a group, and carol with nothing new. */
+const talking = () => {
+    const plugin = alice().dm(1, "bob").dm(2, "carol").group(3, "Garden", ["alice", "bob", "carol"]);
+    plugin.say(2, "carol", "see you then", NOON - 3 * DAY);
+    plugin.say(3, "carol", "who brings the spade?", NOON - 2 * DAY);
+    plugin.say(1, "bob", "are you there?", NOON - DAY);
+    plugin.say(1, "alice", "yes", NOON - DAY + 60_000, { state: "read" });
+    plugin.say(1, "bob", "lunch?", NOON - 5000);
+    plugin.say(1, "bob", "at one", NOON - 4000);
+    plugin.convs[1].read_to = NOON;
+    return plugin;
+};
+
+const made: string[] = [];
+const revoked: string[] = [];
+
+beforeEach(() => {
+    document.body.innerHTML = "";
+    narrow = false;
+    made.length = revoked.length = 0;
+    vi.useFakeTimers({ toFake: ["Date"], now: NOON });
+    window.matchMedia = ((query: string) => ({ matches: narrow, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as unknown as typeof window.matchMedia;
+    URL.createObjectURL = (blob: Blob) => (made.push(`blob:test/${made.length}.${blob.type}.${blob.size}`), made.at(-1)!);
+    URL.revokeObjectURL = (url: string) => void revoked.push(url);
+});
+afterEach(async () => {
+    await act(async () => root?.unmount());
+    vi.useRealTimers();
+});
+
+// ------------------------------------------------------------------ the list
+
+describe("the list", () => {
+    it("draws the plugin's lines, the newest first, with what is unread", async () => {
+        const plugin = talking();
+        plugin.online.add("bob");
+        plugin.convs[1].waiting = true;
+        await show(plugin);
+        expect(rowsOf()).toEqual([hex16(1), hex16(3), hex16(2)]);
+        expect(plugin.made("conversations")[0]).toEqual({ page: { first: 50, after: null, last: null, before: null } });
+        expect(text(find("unread", row(1)!))).toBe("3");
+        expect(text(find("unread", row(3)!))).toBe("1");
+        expect(find("unread", row(2)!)).toBeNull();
+        expect(text(row(1))).toContain("Bobby");
+        expect(text(row(1))).toContain("at one");
+        // The picture Profiles has for bob, asked for through this page's own host; the dot of somebody online.
+        expect(find<HTMLImageElement>("picture", row(1)!)!.getAttribute("src")).toBe("/proxy/profiles/avatar/bob");
+        expect(find("online", row(1)!)).toBeTruthy();
+        expect(find("online", row(2)!)).toBeNull();
+        expect(find("waiting", row(2)!)).toBeTruthy();
+        expect(find("waiting", row(1)!)).toBeNull();
+        // A group's last line says who wrote it, as an account.
+        expect(accountsIn(row(3))).toEqual(["carol"]);
+    });
+
+    it("is read again when the plugin says a conversation changed", async () => {
+        const plugin = talking();
+        await show(plugin);
+        await say(() => {
+            plugin.say(2, "carol", "new plan", NOON + 1000);
+            plugin.emit("changed", { conv: hex16(2) });
+        });
+        expect(rowsOf()).toEqual([hex16(2), hex16(1), hex16(3)]);
+        expect(text(find("unread", row(2)!))).toBe("1");
+    });
+
+    it("says so when there is nothing yet", async () => {
+        await show(alice());
+        expect(text(find("list-empty"))).toContain("No conversations yet");
+        expect(find("nothing")).toBeTruthy();
+    });
+});
+
+// ----------------------------------------------------------- a conversation
+
+describe("a conversation", () => {
+    it("marks it read when opened and draws the bubbles under their days, each with how far it got", async () => {
+        const plugin = talking();
+        const states = ["sending", "waiting", "sent", "delivered", "read", "failed"] as const;
+        states.forEach((state, i) => plugin.say(1, "alice", `mine ${state}`, NOON - 3000 + i, { state, note: state === "failed" ? "bob has no chat key" : "" }));
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(plugin.made("mark_read")).toContainEqual({ conv: hex16(1) });
+        expect(plugin.made("messages")[0]).toEqual({ conv: hex16(1), page: { first: null, after: null, last: THREAD_PAGE, before: null } });
+        // Read: the list beside it has no count for bob any more.
+        expect(find("unread", row(1)!)).toBeNull();
+        expect(all("day").map((d) => text(d))).toEqual(["Yesterday", "Today"]);
+        expect(bubbles().map((b) => text(b.querySelector(".text")))).toEqual(["are you there?", "yes", "lunch?", "at one", ...states.map((s) => `mine ${s}`)]);
+        const mine = bubbles().filter((b) => b.classList.contains("mine"));
+        expect(mine.map((b) => b.dataset.state)).toEqual(["read", ...states]);
+        expect(mine.slice(1).map((b) => text(find("state", b)))).toEqual(["Sending", "Waiting", "Sent", "Delivered", "Read", "Not sent: bob has no chat key"]);
+        // Somebody else's bubble says no state.
+        expect(find("state", bubbles()[0])).toBeNull();
+        expect(text(find("conv-title"))).toBe("Bobby");
+        expect(accountsIn(document.querySelector(".conv-head"))).toEqual(["bob"]);
+    });
+
+    it("sends what was written, and the bubble goes from sending to sent when the plugin says it changed", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await type(composer(), "on my way");
+        await press(find("send"));
+        expect(plugin.made("send_text")).toEqual([{ conv: hex16(1), text: "on my way", reply_to: null, attachments: [] }]);
+        expect(composer()!.value).toBe("");
+        const sent = plugin.conv(hex16(1)).messages.at(-1)!;
+        expect(bubble(sent.id)!.dataset.state).toBe("sending");
+        expect(text(find("state", bubble(sent.id)!))).toBe("Sending");
+        await say(() => {
+            sent.state = "sent";
+            plugin.emit("changed", { conv: hex16(1) });
+        });
+        expect(bubble(sent.id)!.dataset.state).toBe("sent");
+        await say(() => {
+            sent.state = "delivered";
+            plugin.emit("changed", { conv: hex16(1) });
+        });
+        expect(text(find("state", bubble(sent.id)!))).toBe("Delivered");
+    });
+
+    it("sends with Enter and makes a line with Shift+Enter on a wide frame; on a phone Enter makes a line", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await type(composer(), "one");
+        await key(composer(), { key: "Enter", shiftKey: true });
+        expect(plugin.made("send_text")).toEqual([]);
+        await key(composer(), { key: "Enter" });
+        expect(plugin.made("send_text").map((s) => s.text)).toEqual(["one"]);
+        await act(async () => root.unmount());
+        narrow = true;
+        await show(plugin, `/c/${hex16(1)}`);
+        await type(composer(), "two");
+        await key(composer(), { key: "Enter" });
+        expect(plugin.made("send_text").map((s) => s.text)).toEqual(["one"]);
+        await press(find("send"));
+        expect(plugin.made("send_text").map((s) => s.text)).toEqual(["one", "two"]);
+    });
+
+    it("keeps what was written when the plugin refuses, and says why", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const call = plugin.call.bind(plugin);
+        plugin.call = ((method: string, args: never) => (method === "send_text" ? Promise.reject(new Error("bob has no chat key.")) : call(method as "status", args))) as typeof plugin.call;
+        await type(composer(), "hello?");
+        await press(find("send"));
+        expect(text(find("composer-error"))).toBe("bob has no chat key.");
+        expect(composer()!.value).toBe("hello?");
+    });
+
+    it("replies: the bar above the text, `reply_to` in the call, and the quote in the bubble that jumps to what it answers", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const lunch = plugin.conv(hex16(1)).messages.find((m) => m.text === "lunch?")!;
+        await press(find("message-more", bubble(lunch.id)!));
+        await press(button("Reply", bubble(lunch.id)!));
+        expect(text(find("reply-bar"))).toContain("lunch?");
+        await type(composer(), "yes please");
+        await press(find("send"));
+        expect(plugin.made("send_text")[0]).toEqual({ conv: hex16(1), text: "yes please", reply_to: lunch.id, attachments: [] });
+        expect(find("reply-bar")).toBeNull();
+        const answer = plugin.conv(hex16(1)).messages.at(-1)!;
+        const quote = find("reply-quote", bubble(answer.id)!)!;
+        expect(text(quote)).toBe("lunch?");
+        const seen = vi.fn();
+        bubble(lunch.id)!.scrollIntoView = seen;
+        await press(quote);
+        expect(seen).toHaveBeenCalled();
+        expect(bubble(lunch.id)!.classList.contains("found")).toBe(true);
+    });
+
+    it("a reply can be dropped before it is sent", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const lunch = plugin.conv(hex16(1)).messages.find((m) => m.text === "lunch?")!;
+        await press(find("message-more", bubble(lunch.id)!));
+        await press(button("Reply", bubble(lunch.id)!));
+        await press(labelled("Do not reply"));
+        await type(composer(), "hm");
+        await press(find("send"));
+        expect(plugin.made("send_text")[0].reply_to).toBeNull();
+    });
+
+    it("adds and removes a reaction, counts them and says who", async () => {
+        const plugin = talking();
+        const lunch = plugin.conv(hex16(1)).messages.find((m) => m.text === "lunch?")!;
+        lunch.reactions = [{ emoji: REACTIONS[0], by: ["bob"] }];
+        await show(plugin, `/c/${hex16(1)}`);
+        const chip = () => all("reaction", bubble(lunch.id)!);
+        expect(chip().map((c) => text(c))).toEqual([`${REACTIONS[0]} 1`]);
+        expect(chip()[0].getAttribute("aria-pressed")).toBe("false");
+        // Mine on top of bob's, by the chip itself.
+        await press(chip()[0]);
+        expect(plugin.made("react")).toEqual([{ conv: hex16(1), target: lunch.id, emoji: REACTIONS[0], on: true }]);
+        expect(text(chip()[0])).toBe(`${REACTIONS[0]} 2`);
+        expect(chip()[0].getAttribute("aria-pressed")).toBe("true");
+        // Another one, from the fixed set.
+        await press(find("message-more", bubble(lunch.id)!));
+        expect(Array.from(find("message-actions")!.querySelectorAll(".emoji"), (e) => e.textContent)).toEqual(REACTIONS);
+        await press(labelled(`React ${REACTIONS[1]}`));
+        expect(plugin.made("react")[1]).toEqual({ conv: hex16(1), target: lunch.id, emoji: REACTIONS[1], on: true });
+        expect(chip().map((c) => text(c))).toEqual([`${REACTIONS[0]} 2`, `${REACTIONS[1]} 1`]);
+        // Who: accounts, as accounts.
+        await press(find("reactions-who", bubble(lunch.id)!));
+        expect(accountsIn(find("reactions-by", bubble(lunch.id)!))).toEqual(["bob", "alice", "alice"]);
+        // Mine off again.
+        await press(chip()[0]);
+        expect(plugin.made("react")[2]).toEqual({ conv: hex16(1), target: lunch.id, emoji: REACTIONS[0], on: false });
+        expect(chip().map((c) => text(c))).toEqual([`${REACTIONS[0]} 1`, `${REACTIONS[1]} 1`]);
+    });
+
+    it("deletes a message for me, after asking once more", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        const lunch = plugin.conv(hex16(1)).messages.find((m) => m.text === "lunch?")!;
+        await press(find("message-more", bubble(lunch.id)!));
+        await press(button("Delete for me", bubble(lunch.id)!));
+        expect(plugin.made("delete_for_me")).toEqual([]);
+        await press(button("Delete it on my devices", bubble(lunch.id)!));
+        expect(plugin.made("delete_for_me")).toEqual([{ conv: hex16(1), id: lunch.id }]);
+        expect(bubble(lunch.id)).toBeNull();
+        expect(bubbles().map((b) => text(b.querySelector(".text")))).not.toContain("lunch?");
+    });
+
+    it("gives the draft to the plugin a moment after the last key, and has it back when the conversation is opened again", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await type(composer(), "I will be la");
+        await type(composer(), "I will be late");
+        expect(plugin.made("set_draft")).toEqual([]);
+        await wait(DRAFT_MS + 60);
+        expect(plugin.made("set_draft")).toEqual([{ conv: hex16(1), text: "I will be late" }]);
+        // Left before the moment passed: given at once.
+        await type(composer(), "I will be late, sorry");
+        await go(`/c/${hex16(2)}`);
+        expect(plugin.made("set_draft").at(-1)).toEqual({ conv: hex16(1), text: "I will be late, sorry" });
+        expect(composer()!.value).toBe("");
+        await go(`/c/${hex16(1)}`);
+        expect(composer()!.value).toBe("I will be late, sorry");
+        // A reload: the page has nothing of its own, the plugin has the draft.
+        await act(async () => root.unmount());
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(composer()!.value).toBe("I will be late, sorry");
+    });
+
+    it("tells the other side that somebody types, and that they stopped when it is sent", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await type(composer(), "h");
+        await type(composer(), "hi");
+        expect(plugin.made("typing")).toEqual([{ conv: hex16(1), on: true }]);
+        await press(find("send"));
+        expect(plugin.made("typing")).toEqual([{ conv: hex16(1), on: true }, { conv: hex16(1), on: false }]);
+    });
+
+    it("shows who is typing from the plugin's event, for this conversation only", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}`);
+        expect(find("typing")).toBeNull();
+        await say(() => plugin.emit("typing", { conv: hex16(1), account: "bob", on: true }));
+        expect(find("typing")).toBeNull();
+        await say(() => plugin.emit("typing", { conv: hex16(3), account: "carol", on: true }));
+        expect(text(find("typing"))).toBe("@carol is typing…");
+        expect(accountsIn(find("typing"))).toEqual(["carol"]);
+        await say(() => plugin.emit("typing", { conv: hex16(3), account: "bob", on: true }));
+        expect(text(find("typing"))).toBe("@carol, @bob are typing…");
+        await say(() => {
+            plugin.emit("typing", { conv: hex16(3), account: "carol", on: false });
+            plugin.emit("typing", { conv: hex16(3), account: "bob", on: false });
+        });
+        expect(find("typing")).toBeNull();
+    });
+
+    it("draws the conversation's own lines: a group's changes, a missed call, changed safety info", async () => {
+        const plugin = alice().group(3, "Garden", ["alice", "bob", "carol"], "bob");
+        plugin.say(3, "bob", "Garden", NOON - 9000, { kind: "group", note: "created" });
+        plugin.say(3, "bob", "carol erin", NOON - 8000, { kind: "group", note: "added" });
+        plugin.say(3, "bob", "erin", NOON - 7000, { kind: "group", note: "removed" });
+        plugin.say(3, "carol", "", NOON - 6000, { kind: "group", note: "left" });
+        plugin.say(3, "alice", "Allotment", NOON - 5000, { kind: "group", note: "renamed" });
+        plugin.say(3, "bob", "", NOON - 4000, { kind: "missed", note: "video" });
+        plugin.say(3, "alice", "", NOON - 3000, { kind: "missed", note: "" });
+        plugin.say(3, "carol", "", NOON - 2000, { kind: "safety" });
+        await show(plugin, `/c/${hex16(3)}`);
+        const lines = all("system-line");
+        expect(lines.map((l) => text(l).replace(/ \d\d:\d\d$/, ""))).toEqual([
+            "@bob created the group “Garden”",
+            "@bob added @carol and @erin",
+            "@bob removed @erin",
+            "@carol left the group",
+            "You named the group “Allotment”",
+            "Missed video call from @bob",
+            "No answer to your call",
+            "The safety info of @carol changed",
+        ]);
+        expect(accountsIn(lines[1])).toEqual(["bob", "carol", "erin"]);
+        expect(bubbles()).toEqual([]);
+    });
+
+    it("says in a group who wrote each message, as an account; and never makes an account of what somebody wrote", async () => {
+        const plugin = talking();
+        plugin.say(3, "bob", "ask @carol or @root", NOON - 1000);
+        await show(plugin, `/c/${hex16(3)}`);
+        const [first, second] = bubbles();
+        expect(accountsIn(first)).toEqual(["carol"]);
+        expect(accountsIn(second)).toEqual(["bob"]);
+        expect(second.querySelector(".text")!.querySelector("[data-account]")).toBeNull();
+        expect(text(second.querySelector(".text"))).toBe("ask @carol or @root");
+        expect(text(document.querySelector(".conv-head"))).toContain("3 members");
+    });
+
+    it("shows that safety info changed until it is acknowledged", async () => {
+        const plugin = talking();
+        plugin.convs[0].safety_changed = true;
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(text(find("safety-banner"))).toContain("Safety info changed for @bob");
+        expect(labelled("Safety info changed", row(1)!)).toBeTruthy();
+        await press(button("Acknowledge"));
+        expect(plugin.made("acknowledge_safety")).toEqual([{ conv: hex16(1) }]);
+        expect(find("safety-banner")).toBeNull();
+    });
+
+    it("reads earlier messages a page at a time with the plugin's cursors, and never draws more than the bound", async () => {
+        const plugin = alice().dm(1, "bob");
+        for (let i = 0; i < 300; i++) plugin.say(1, i % 2 ? "bob" : "alice", `line ${i}`, NOON - (300 - i) * 1000);
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(bubbles()).toHaveLength(THREAD_PAGE);
+        expect(text(bubbles().at(-1)!.querySelector(".text"))).toBe("line 299");
+        expect(find("latest")).toBeNull();
+        await press(find("earlier"));
+        expect(plugin.made("messages").at(-1)).toEqual({ conv: hex16(1), page: { first: null, after: null, last: THREAD_PAGE, before: "260" } });
+        expect(bubbles()).toHaveLength(2 * THREAD_PAGE);
+        expect(text(bubbles()[0].querySelector(".text"))).toBe("line 220");
+        for (let i = 0; i < 4; i++) await press(find("earlier"));
+        // 240 read: the 40 newest are not drawn any more, and there is a way back to them.
+        expect(bubbles()).toHaveLength(THREAD_MAX);
+        expect(text(bubbles()[0].querySelector(".text"))).toBe("line 60");
+        expect(text(bubbles().at(-1)!.querySelector(".text"))).toBe("line 259");
+        // A change while the window is moved up: the same rows are read again.
+        await say(() => plugin.emit("changed", { conv: hex16(1) }));
+        expect(bubbles()).toHaveLength(THREAD_MAX);
+        expect(text(bubbles()[0].querySelector(".text"))).toBe("line 60");
+        await press(find("latest"));
+        expect(bubbles()).toHaveLength(THREAD_PAGE);
+        expect(text(bubbles().at(-1)!.querySelector(".text"))).toBe("line 299");
+        for (const asked of plugin.made("messages")) expect((asked.page as { last: number }).last).toBeLessThanOrEqual(100);
+    });
+
+    it("offers to try a message again that was not sent", async () => {
+        const plugin = talking();
+        const failed = plugin.say(1, "alice", "did this go?", NOON - 100, { state: "failed", note: "not enough fuel" });
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(all("retry")).toHaveLength(1);
+        await press(find("retry", bubble(failed.id)!));
+        expect(plugin.made("retry")).toEqual([{ conv: hex16(1), id: failed.id }]);
+        expect(bubble(failed.id)!.dataset.state).toBe("sending");
+        expect(find("retry")).toBeNull();
+    });
+
+    it("has no composer and no call in a group the account left", async () => {
+        const plugin = talking();
+        plugin.convs[2].left = true;
+        await show(plugin, `/c/${hex16(3)}`);
+        expect(text(find("left-bar"))).toContain("You are no longer in this group.");
+        expect(find("composer")).toBeNull();
+        expect(find("call-audio")).toBeNull();
+        expect(bubbles()).toHaveLength(1);
+        await press(find("open-info"));
+        expect(find("members-add")).toBeNull();
+        expect(find("group-leave")).toBeNull();
+        expect(all("member-remove")).toEqual([]);
+    });
+
+    it("does the plugin's waiting work when the plugin asks, and once at the start if some waits", async () => {
+        const plugin = talking();
+        plugin.pending = 2;
+        await show(plugin);
+        expect(plugin.made("sync")).toHaveLength(1);
+        await say(() => plugin.emit("sync_wanted", {}));
+        expect(plugin.made("sync")).toHaveLength(2);
+        await act(async () => root.unmount());
+        const quiet = talking();
+        await show(quiet);
+        expect(quiet.made("sync")).toEqual([]);
+    });
+
+    it("says so for an address that names no conversation", async () => {
+        const plugin = talking();
+        await show(plugin, "/c/nonsense");
+        expect(text(find("conversation-missing"))).toContain("There is no such conversation.");
+        await go(`/c/${hex16(77)}`);
+        expect(text(find("conversation-missing"))).toContain("There is no such conversation.");
+    });
+});
+
+// ------------------------------------------------------------- attachments
+
+describe("attachments", () => {
+    const file = (name: string, size: number, mime: string) => new File([new Uint8Array(size).fill(7)], name, { type: mime });
+
+    it("says the caps, and refuses a file over them with a sentence", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        expect(text(find("caps"))).toContain("up to 250 KB a message");
+        await choose(file("holiday.mov", ATTACHMENT_CAP + 1, "video/quicktime"));
+        expect(text(find("composer-error"))).toBe('"holiday.mov" is too large to send: a message can carry at most 250 KB of pictures and files. Larger files are not supported yet.');
+        expect(find("picked")).toBeNull();
+        expect(find<HTMLButtonElement>("send")!.disabled).toBe(true);
+        // Two that fit one by one and not together.
+        await choose(file("a.bin", 200 * 1024, "application/octet-stream"), file("b.bin", 100 * 1024, "application/octet-stream"));
+        expect(text(find("composer-error"))).toBe('"b.bin" does not fit: together the attachments of one message can be at most 250 KB.');
+        expect(text(find("picked"))).toContain("a.bin");
+        expect(text(find("picked"))).not.toContain("b.bin");
+        expect(text(find("picked"))).toContain("delivered when they are online");
+        expect(plugin.made("send_text")).toEqual([]);
+    });
+
+    it("takes at most eight attachments for one message", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await choose(...Array.from({ length: 9 }, (_, i) => file(`p${i}.png`, 10, "image/png")));
+        expect(text(find("composer-error"))).toBe('"p8.png" was left out: a message can carry at most 8 attachments.');
+        expect(find("picked")!.querySelectorAll("button")).toHaveLength(8);
+    });
+
+    it("sends what fits as bytes in hex, and draws a picture from the plugin's bytes through an address that is given back", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(1)}`);
+        await choose(new File([new Uint8Array([1, 2, 255])], "dot.png", { type: "image/png" }), new File([new Uint8Array([9, 8])], "notes.txt", { type: "text/plain" }));
+        expect(text(find("picked"))).toContain("dot.png");
+        await press(find("send"));
+        expect(plugin.made("send_text")).toEqual([
+            { conv: hex16(1), text: "", reply_to: null, attachments: [{ name: "dot.png", mime: "image/png", bytes: "0102ff" }, { name: "notes.txt", mime: "text/plain", bytes: "0908" }] },
+        ]);
+        expect(find("picked")).toBeNull();
+        const sent = plugin.conv(hex16(1)).messages.at(-1)!;
+        expect(plugin.made("attachment")).toEqual([{ conv: hex16(1), id: sent.id, index: 0 }]);
+        const picture = find<HTMLImageElement>("attachment-picture", bubble(sent.id)!)!;
+        expect(picture.getAttribute("src")).toBe("blob:test/0.image/png.3");
+        expect(text(find("attachment-file", bubble(sent.id)!))).toContain("notes.txt");
+        expect(text(find("attachment-file", bubble(sent.id)!))).toContain("2 B");
+        // Saved when asked: the file's bytes, then.
+        await press(labelled("Save notes.txt"));
+        expect(plugin.made("attachment")[1]).toEqual({ conv: hex16(1), id: sent.id, index: 1 });
+        // The picture's address is given back when the conversation goes.
+        expect(revoked).toEqual([]);
+        await go("/");
+        expect(revoked).toEqual(["blob:test/0.image/png.3"]);
+    });
+});
+
+// ---------------------------------------------------------------- requests
+
+describe("a request", () => {
+    const asked = () => {
+        const plugin = talking().dm(9, "erin", { request: true });
+        plugin.say(9, "erin", "hello, I found your account", NOON - 500, { attachments: [{ index: 0, name: "me.png", mime: "image/png", size: 3 }], bytes: ["010203"] });
+        return plugin;
+    };
+
+    it("is listed apart, with the sender and the text only, and is not counted or marked read", async () => {
+        const plugin = asked();
+        await show(plugin);
+        expect(rowsOf()).not.toContain(hex16(9));
+        const request = find("request-row")!;
+        expect(text(request)).toContain("Erin Vale");
+        expect(accountsIn(request)).toEqual(["erin"]);
+        expect(text(request)).toContain("hello, I found your account");
+        expect(text(request)).not.toContain("me.png");
+        await press(request.querySelector("a"));
+        // Opened: the text, no attachment, no composer, nothing asked of the plugin for the bytes, not marked read.
+        expect(bubbles().map((b) => text(b.querySelector(".text")))).toEqual(["hello, I found your account"]);
+        expect(find("attachment-picture")).toBeNull();
+        expect(find("composer")).toBeNull();
+        expect(find("message-more")).toBeNull();
+        expect(find("call-audio")).toBeNull();
+        expect(plugin.made("attachment")).toEqual([]);
+        expect(plugin.made("mark_read")).toEqual([]);
+        expect(text(find("request-bar"))).toContain("@erin is not in your contacts");
+    });
+
+    it("draws no attachment of a request even if the plugin's line names one", async () => {
+        const plugin = asked();
+        const call = plugin.call.bind(plugin);
+        // A plugin that tells of the attachment anyway.
+        plugin.call = (async (method: string, args: never) => {
+            const answer = await call(method as "status", args);
+            if (method === "messages") (answer as unknown as { edges: { node: { attachments: unknown[] } }[] }).edges[0].node.attachments = [{ index: 0, name: "me.png", mime: "image/png", size: 3 }];
+            return answer;
+        }) as typeof plugin.call;
+        await show(plugin, `/c/${hex16(9)}`);
+        expect(bubbles()).toHaveLength(1);
+        expect(find("attachment-picture")).toBeNull();
+        expect(plugin.made("attachment")).toEqual([]);
+    });
+
+    it("moves to the list when accepted, and its attachment is then shown", async () => {
+        const plugin = asked();
+        await show(plugin);
+        await press(button("Accept", find("request-row")!));
+        expect(plugin.made("accept_request")).toEqual([{ conv: hex16(9) }]);
+        expect(find("requests")).toBeNull();
+        expect(rowsOf()[0]).toBe(hex16(9));
+        // And it is open: with the picture and the composer.
+        expect(find("conversation")!.dataset.conv).toBe(hex16(9));
+        expect(find("attachment-picture")).toBeTruthy();
+        expect(plugin.made("attachment")).toEqual([{ conv: hex16(9), id: plugin.conv(hex16(9)).messages[0].id, index: 0 }]);
+        expect(find("composer")).toBeTruthy();
+        expect(plugin.made("mark_read")).toContainEqual({ conv: hex16(9) });
+    });
+
+    it("is gone when deleted", async () => {
+        const plugin = asked();
+        await show(plugin);
+        await press(button("Delete", find("request-row")!));
+        expect(plugin.made("decline_request")).toEqual([{ conv: hex16(9) }]);
+        expect(find("requests")).toBeNull();
+        expect(rowsOf()).not.toContain(hex16(9));
+    });
+});
+
+// ------------------------------------------------------------ new message
+
+describe("a new message", () => {
+    const people = () => all("person").map((p) => p.dataset.person);
+    const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
+
+    it("offers the account itself first, then the people it knows with their names; one who never opened Chat can be written to", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        expect(plugin.made("people")).toContainEqual({ filter: "" });
+        expect(people()).toEqual(["alice", "bob", "carol", "dave"]);
+        expect(text(person("alice"))).toBe("Notes to self@aliceFor you alone, kept on this device");
+        expect(text(person("bob"))).toBe("Bobby@bob");
+        expect(text(person("carol"))).toBe("Carol Jones@carol");
+        expect(person("dave")!.disabled).toBe(false);
+        expect(text(person("dave"))).toBe("@davehas not opened Chat yet");
+        expect(all("person").map((p) => p.dataset.state)).toEqual(["me", "ready", "ready", "no-key"]);
+        expect(accountsIn(find("people"))).toEqual(["alice", "bob", "carol", "dave", "dave"]);
+    });
+
+    it("says in plain words which of three things a typed name is", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        const filter = () => find<HTMLInputElement>("people-filter");
+        // 1. No such account.
+        await type(filter(), "zed");
+        expect(people()).toEqual([]);
+        expect(text(find("person-gone"))).toBe("No such account: nobody on this network has the account name “zed”. Check the spelling; an account name is typed exactly.");
+        expect(find("people-none")).toBeNull();
+        expect(find("person-waits")).toBeNull();
+        // 2. An account that exists and never opened Chat: what is true today, and what will happen.
+        await type(filter(), "frank");
+        expect(people()).toEqual(["frank"]);
+        expect(find("person-gone")).toBeNull();
+        expect(text(find("person-waits"))).toBe(
+            "@frank has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.",
+        );
+        expect(person("frank")!.disabled).toBe(false);
+        expect(text()).not.toContain("not an account");
+        // 3. Ready: the account, and nothing said about it.
+        await type(filter(), "erin");
+        expect(people()).toEqual(["erin"]);
+        expect(text(person("erin"))).toBe("Erin Vale@erin");
+        expect(find("person-waits")).toBeNull();
+        expect(find("person-gone")).toBeNull();
+        // What cannot be an account name at all.
+        await type(filter(), "No Such!");
+        expect(people()).toEqual([]);
+        expect(text(find("people-none"))).toBe('Nobody in your contacts matches "No Such!", and "No Such!" cannot be an account name.');
+    });
+
+    it("writes to an account that never opened Chat: the message waits, and goes when they open it", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        await type(find<HTMLInputElement>("people-filter"), "frank");
+        await press(person("frank"));
+        expect(plugin.made("open_dm")).toEqual([{ account: "frank" }]);
+        const conv = find("conversation")!.dataset.conv!;
+        await type(composer(), "welcome, frank");
+        await press(find("send"));
+        const sent = bubbles().at(-1)!;
+        expect(sent.dataset.state).toBe("waiting");
+        expect(text(find("state", sent))).toBe("Waiting: frank has not opened Chat yet. This waits on this device and is sent the first time they open Chat.");
+        expect(find("retry", sent)).toBeNull();
+        expect(find("waiting", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)).toBeTruthy();
+        await say(() => plugin.opens("frank"));
+        expect(bubbles().at(-1)!.dataset.state).toBe("sent");
+        expect(find("waiting", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)).toBeNull();
+    });
+
+    it("opens Notes to self from the account's own line: read at once, nobody to call", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        await press(person("alice"));
+        expect(plugin.made("open_dm")).toEqual([{ account: "alice" }]);
+        expect(text(find("conv-title"))).toBe("Notes to self");
+        expect(accountsIn(document.querySelector(".conv-who"))).toEqual(["alice"]);
+        expect(text(find("notes-bar"))).toBe("Notes to self: only you read these. They are kept on this device and sent to nobody.");
+        expect(find("call-audio")).toBeNull();
+        await type(composer(), "dentist on friday");
+        await press(find("send"));
+        expect(bubbles().at(-1)!.dataset.state).toBe("read");
+        const conv = find("conversation")!.dataset.conv!;
+        expect(text(document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"] .row-title`))).toBe("Notes to self");
+        // Typed by name too.
+        await go("/new");
+        await type(find<HTMLInputElement>("people-filter"), "alice");
+        expect(people()).toEqual(["alice"]);
+        expect(find("person-gone")).toBeNull();
+    });
+
+    it("narrows by what is typed, and opens the conversation with the one pressed", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        await type(find<HTMLInputElement>("people-filter"), "car");
+        expect(plugin.made("people").at(-1)).toEqual({ filter: "car" });
+        expect(people()).toEqual(["carol"]);
+        await press(person("carol"));
+        expect(plugin.made("open_dm")).toEqual([{ account: "carol" }]);
+        expect(find("conversation")!.dataset.conv).toBe(hex16(2));
+    });
+
+    it("finds an account by its exact name, and starts a conversation that was not there", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        await type(find<HTMLInputElement>("people-filter"), "eri");
+        expect(people()).toEqual([]);
+        expect(text(find("person-gone"))).toContain("No such account");
+        await type(find<HTMLInputElement>("people-filter"), "erin");
+        expect(people()).toEqual(["erin"]);
+        expect(text(person("erin"))).toBe("Erin Vale@erin");
+        await press(person("erin"));
+        expect(plugin.made("open_dm")).toEqual([{ account: "erin" }]);
+        const conv = find("conversation")!.dataset.conv!;
+        expect(plugin.conv(conv).members).toEqual(["alice", "erin"]);
+    });
+});
+
+// ------------------------------------------------------------------ groups
+
+describe("a group", () => {
+    const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
+    const members = () => all("member").map((m) => m.dataset.member);
+
+    const formMembers = () => all("group-member").map((m) => m.dataset.member);
+
+    it("starts with its maker in it, takes people by “+”, and opens on its sheet", async () => {
+        const plugin = talking();
+        await show(plugin, "/new-group");
+        // The maker is there already, as "You", and cannot be taken out. No count, no rule, no "only me".
+        expect(formMembers()).toEqual(["alice"]);
+        expect(text(find("group-member"))).toBe("You@alice");
+        expect(find("group-member-remove")).toBeNull();
+        expect(find("group-count")).toBeNull();
+        expect(find("group-alone")).toBeNull();
+        expect(find("group-full")).toBeNull();
+        expect(text(find("new-group"))).not.toMatch(/32|only me|2 to/i);
+        expect(text(find("group-create"))).toBe("Create");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
+        // The picker comes with "+".
+        expect(find("people-filter")).toBeNull();
+        expect(text(find("group-add"))).toBe("Add people");
+        await press(find("group-add"));
+        expect(find("people-filter")).toBeTruthy();
+        await type(find<HTMLInputElement>("group-name"), "Book club");
+        await press(person("bob"));
+        await press(person("carol"));
+        // Nobody is put in a group before they have opened Chat, and the account itself is in it already.
+        expect(person("dave")!.disabled).toBe(true);
+        expect(text(person("dave"))).toBe("@davehas not opened Chat yet: can be added after they open Chat");
+        expect(find("person-waits")).toBeNull();
+        expect(person("alice")).toBeNull();
+        expect(formMembers()).toEqual(["alice", "bob", "carol"]);
+        expect(text(document.querySelector('[data-testid="group-member"][data-member="bob"]'))).toBe("Bobby@bob");
+        // Taken out again: by its row's own button, or by its tick.
+        await press(labelled("Remove @carol"));
+        expect(formMembers()).toEqual(["alice", "bob"]);
+        await press(person("carol"));
+        await press(person("bob"));
+        expect(formMembers()).toEqual(["alice", "carol"]);
+        await press(person("bob"));
+        await press(find("group-create"));
+        expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["carol", "bob"] }]);
+        expect(find("info")).toBeTruthy();
+        expect(members()).toEqual(["alice", "carol", "bob"]);
+        expect(text(document.querySelector('[data-member="alice"]'))).toContain("you · admin");
+        expect(find<HTMLInputElement>("group-name")!.value).toBe("Book club");
+    });
+
+    it("can be created as soon as it has a name: one member is a group, and people are added later", async () => {
+        const plugin = talking();
+        await show(plugin, "/new-group");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
+        await type(find<HTMLInputElement>("group-name"), "   ");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
+        await type(find<HTMLInputElement>("group-name"), "Shopping");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(false);
+        expect(text(find("group-create"))).toBe("Create");
+        await press(find("group-create"));
+        expect(plugin.made("create_group")).toEqual([{ name: "Shopping", members: [] }]);
+        // Its sheet: one member, and the way to add people.
+        expect(members()).toEqual(["alice"]);
+        expect(text(find("group-alone"))).toBe("Only you are in this group. What you write here is kept on this device and sent to nobody.");
+        expect(text(find("members-add"))).toBe("Add people");
+        // The conversation says so too, and what is written there is simply sent: there is nobody to deliver it to.
+        await press(find("info-back"));
+        expect(text(find("alone-bar"))).toContain("Only you are in this group. What you write is kept on this device; people you add later see what is written after they join.");
+        expect(find("call-audio")).toBeNull();
+        await type(composer(), "milk");
+        await press(find("send"));
+        expect(bubbles().at(-1)!.dataset.state).toBe("sent");
+        // Add people: from the conversation's own line, with what the added will and will not see.
+        await press(find("alone-add"));
+        await press(find("members-add"));
+        expect(text(find("members-add-note"))).toBe("31 more can join (32 at most). People you add see what is written after they join, not what was written before.");
+        expect(person("dave")!.disabled).toBe(true);
+        await press(person("bob"));
+        await press(find("members-add-done"));
+        expect(plugin.made("add_members")).toEqual([{ conv: plugin.convs.at(-1)!.conv, members: ["bob"] }]);
+        expect(members()).toEqual(["alice", "bob"]);
+        expect(find("group-alone")).toBeNull();
+        await press(find("info-back"));
+        expect(find("alone-bar")).toBeNull();
+    });
+
+    it("says its cap (32, its maker among them) only when it is reached, and then takes nobody more", async () => {
+        const plugin = alice();
+        for (let i = 0; i < 40; i++) plugin.contact(`friend${String(i).padStart(2, "0")}`);
+        await show(plugin, "/new-group");
+        await press(find("group-add"));
+        for (let i = 0; i < 30; i++) await press(person(`friend${String(i).padStart(2, "0")}`), );
+        expect(find("group-full")).toBeNull();
+        expect(text(find("new-group"))).not.toContain("at most");
+        await press(person("friend30"));
+        expect(formMembers()).toHaveLength(32);
+        expect(text(find("group-full"))).toBe("A group has at most 32 members, you included.");
+        expect(find("group-add")).toBeNull();
+        expect(find("people-filter")).toBeNull();
+        // One taken out: there is room again.
+        await press(labelled("Remove @friend00"));
+        expect(find("group-full")).toBeNull();
+        expect(find("group-add")).toBeTruthy();
+    });
+
+    it("lets the admin add, remove and rename", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}`);
+        await press(find("open-info"));
+        expect(members()).toEqual(["alice", "bob", "carol"]);
+        expect(all("member-remove")).toHaveLength(2);
+        expect(find("member-remove", document.querySelector('[data-member="alice"]')!)).toBeNull();
+        await press(find("member-remove", document.querySelector('[data-member="carol"]')!));
+        expect(plugin.made("remove_members")).toEqual([{ conv: hex16(3), members: ["carol"] }]);
+        expect(members()).toEqual(["alice", "bob"]);
+        // Add: the people who are not members.
+        await press(find("members-add"));
+        expect(all("person").map((p) => p.dataset.person)).toEqual(["carol", "dave"]);
+        await press(person("carol"));
+        await press(find("members-add-done"));
+        expect(plugin.made("add_members")).toEqual([{ conv: hex16(3), members: ["carol"] }]);
+        expect(members()).toEqual(["alice", "bob", "carol"]);
+        // Rename.
+        expect(find("group-rename")).toBeNull();
+        await type(find<HTMLInputElement>("group-name"), "Allotment");
+        await press(find("group-rename"));
+        expect(plugin.made("rename_group")).toEqual([{ conv: hex16(3), name: "Allotment" }]);
+        expect(text(row(3))).toContain("Allotment");
+        // Back in the conversation: what was done is said there.
+        await press(find("info-back"));
+        expect(all("system-line").map((l) => text(l).replace(/ \d\d:\d\d$/, ""))).toEqual(["You removed @carol", "You added @carol", "You named the group “Allotment”"]);
+    });
+
+    it("shows somebody who is not the admin no way to remove a member, but lets them add and leave", async () => {
+        const plugin = alice().contact("erin2").group(3, "Garden", ["bob", "alice", "carol"], "bob");
+        plugin.say(3, "bob", "welcome", NOON - 1000);
+        await show(plugin, `/c/${hex16(3)}/info`);
+        expect(members()).toEqual(["bob", "alice", "carol"]);
+        expect(all("member-remove")).toEqual([]);
+        expect(text(document.querySelector('[data-member="bob"]'))).toContain("admin");
+        expect(find("members-add")).toBeTruthy();
+        await press(find("group-leave"));
+        expect(plugin.made("leave_group")).toEqual([]);
+        await press(find("group-leave-sure"));
+        expect(plugin.made("leave_group")).toEqual([{ conv: hex16(3) }]);
+        // Out: the list, without it.
+        expect(find("info")).toBeNull();
+        expect(rowsOf()).toEqual([]);
+    });
+
+    it("says the plugin's own words when it refuses", async () => {
+        const plugin = talking();
+        await show(plugin, `/c/${hex16(3)}/info`);
+        plugin.convs[2].admin = "bob";
+        await press(all("member-remove")[0]);
+        expect(text(find("info-error"))).toBe("Only the group's admin can remove a member.");
+    });
+});
+
+// ------------------------------------------------------------------- calls
+
+describe("a call", () => {
+    const ring = (more: Partial<CallLine> = {}): CallLine => ({ call: hex16(0xc1), conv: hex16(1), from: "bob", video: true, state: "ringing-in", reason: "", verified: false, peers: [{ account: "bob", cid: "c1", verified: false }], ...more });
+
+    it("is started by the buttons of the conversation, through the carriers' module", async () => {
+        const plugin = talking();
+        const { pressed } = await show(plugin, `/c/${hex16(1)}`);
+        await press(find("call-audio"));
+        expect(pressed).toContain("start audio");
+        expect(plugin.made("call_start")).toEqual([{ conv: hex16(1), video: false }]);
+        expect(find("call")!.dataset.state).toBe("ringing-out");
+        expect(text(find("call"))).toContain("Calling…");
+        await press(find("call-video"));
+        expect(plugin.made("call_start")[1]).toEqual({ conv: hex16(1), video: true });
+        expect(all("call")).toHaveLength(2);
+    });
+
+    it("says the plugin's words when a call cannot be started, and goes on when typing cannot be told", async () => {
+        const plugin = talking();
+        plugin.built = false;
+        await show(plugin, `/c/${hex16(1)}`);
+        await press(find("call-video"));
+        expect(text(find("conversation-error"))).toBe("The call could not be started: not built yet");
+        expect(find("call")).toBeNull();
+        await type(composer(), "still works");
+        await press(find("send"));
+        expect(plugin.made("send_text").map((s) => s.text)).toEqual(["still works"]);
+        expect(find("composer-error")).toBeNull();
+    });
+
+    it("rings with Accept and Decline, then shows Mute, Camera and Hang up, pressed on the module", async () => {
+        const plugin = talking();
+        const { pressed } = await show(plugin);
+        await say(() => plugin.emit("call", ring()));
+        const bar = () => find("call")!;
+        expect(text(bar())).toContain("Incoming video call");
+        expect(accountsIn(bar())).toEqual(["bob"]);
+        expect(pressed).toContain(`attach ${hex16(0xc1)}`);
+        expect(button("Hang up", bar())).toBeUndefined();
+        await press(button("Accept", bar()));
+        expect(pressed).toContain(`accept ${hex16(0xc1)}`);
+        await say(() => plugin.emit("call", ring({ state: "active" })));
+        expect(all("call")).toHaveLength(1);
+        expect(button("Accept", bar())).toBeUndefined();
+        await press(button("Mute", bar()));
+        expect(pressed).toContain("muted true");
+        expect(button("Unmute", bar())).toBeTruthy();
+        await press(button("Camera on", bar()));
+        expect(pressed).toContain("camera true");
+        expect(button("Camera off", bar())).toBeTruthy();
+        await press(button("Hang up", bar()));
+        expect(pressed).toContain(`hangup ${hex16(0xc1)}`);
+        await say(() => plugin.emit("call", ring({ state: "ended", reason: "you hung up" })));
+        expect(text(bar())).toContain("Call ended");
+        expect(text(bar())).toContain("you hung up");
+        await press(labelled("Dismiss", bar()));
+        expect(find("call")).toBeNull();
+    });
+
+    it("declines a call that rings, and a voice call has no camera button", async () => {
+        const plugin = talking();
+        const { pressed } = await show(plugin);
+        await say(() => plugin.emit("call", ring({ video: false })));
+        expect(text(find("call"))).toContain("Incoming call");
+        await press(button("Decline", find("call")!));
+        expect(pressed).toContain(`decline ${hex16(0xc1)}`);
+        await say(() => plugin.emit("call", ring({ video: false, state: "active" })));
+        expect(button("Camera on", find("call")!)).toBeUndefined();
+        expect(button("Mute", find("call")!)).toBeTruthy();
+    });
+
+    it("says verified only from the plugin's flag, and direct or relayed only from the module", async () => {
+        const plugin = talking();
+        const { setMedia } = await show(plugin);
+        await say(() => plugin.emit("call", ring({ state: "active" })));
+        expect(find("call-verified")).toBeNull();
+        expect(find("call-route")).toBeNull();
+        // The module knowing the route says nothing about who is at the other end.
+        await say(() => setMedia(hex16(0xc1), { route: "direct" }));
+        expect(text(find("call-route"))).toBe("direct");
+        expect(find("call-verified")).toBeNull();
+        await say(() => plugin.emit("call", ring({ state: "active", verified: true })));
+        expect(text(find("call-verified"))).toBe("verified");
+        await say(() => setMedia(hex16(0xc1), { route: "relayed" }));
+        expect(text(find("call-route"))).toBe("relayed");
+        await say(() => plugin.emit("call", ring({ state: "active", verified: false })));
+        expect(find("call-verified")).toBeNull();
+    });
+});
+
+// ------------------------------------------------------------- the layout
+
+describe("the layout", () => {
+    it("on a wide frame has the list beside what is open, and the ways to a new message and group at the list's top", async () => {
+        await show(talking(), `/c/${hex16(1)}`);
+        expect(find("shell")!.dataset.narrow).toBe("0");
+        expect(find("pane-list")).toBeTruthy();
+        expect(find("pane-main")).toBeTruthy();
+        expect(find("tabs")).toBeNull();
+        expect(find("back")).toBeNull();
+        expect(row(1)!.getAttribute("aria-current")).toBe("page");
+        await press(find("nav-new"));
+        expect(find("new-message")).toBeTruthy();
+        expect(find("pane-list")).toBeTruthy();
+        await press(find("nav-new-group"));
+        expect(find("new-group")).toBeTruthy();
+    });
+
+    it("on a phone shows one pane at a time, with the navigation at the bottom and a way back in the conversation", async () => {
+        narrow = true;
+        await show(talking());
+        expect(find("shell")!.dataset.narrow).toBe("1");
+        expect(find("pane-list")).toBeTruthy();
+        expect(find("pane-main")).toBeNull();
+        expect(text(find("tabs"))).toBe("Chats (4)New messageNew group");
+        await press(row(1));
+        expect(find("pane-list")).toBeNull();
+        expect(find("conversation")).toBeTruthy();
+        // The composer has the bottom there, not the bar.
+        expect(find("tabs")).toBeNull();
+        await press(find("back"));
+        expect(find("pane-list")).toBeTruthy();
+        expect(find("conversation")).toBeNull();
+        await press(find("nav-new", find("tabs")!));
+        expect(find("new-message")).toBeTruthy();
+        expect(find("pane-list")).toBeNull();
+        expect(find("tabs")).toBeTruthy();
+    });
+
+    it("draws no bar of its own in the dock, and one line on a page of its own", async () => {
+        await show(talking());
+        expect(find("own-header")).toBeNull();
+        await act(async () => root.unmount());
+        await show(talking(), "/", { ownTab: true });
+        expect(accountsIn(find("own-header"))).toEqual(["alice"]);
+    });
+
+    it("shows every account's name through the one component", async () => {
+        const plugin = talking();
+        plugin.dm(4, "erin", { title: "erin" });
+        plugin.say(4, "erin", "hi", NOON - 100);
+        await show(plugin, `/c/${hex16(3)}/info`);
+        // Each name in the account's style is the component's: the mark, the name, and what it is said of.
+        const drawn = Array.from(document.querySelectorAll<HTMLElement>("[data-account]"));
+        expect(drawn.map((el) => el.dataset.account).sort()).toEqual(["alice", "bob", "carol", "carol", "erin"]);
+        for (const el of drawn) {
+            expect(el.textContent).toBe(`@${el.dataset.account}`);
+            expect(el.classList.contains("account")).toBe(true);
+        }
+        // A conversation whose title is the account itself is drawn as the account; a nickname is ordinary words.
+        expect(accountsIn(row(4)!.querySelector(".row-title"))).toEqual(["erin"]);
+        expect(accountsIn(row(1)!.querySelector(".row-title"))).toEqual([]);
+        expect(text(row(1)!.querySelector(".row-title"))).toBe("Bobby");
+        // Nowhere is a name of the network's accounts drawn bare with the mark.
+        for (const el of drawn) el.remove();
+        expect(text()).not.toMatch(/@(alice|bob|carol|erin)\b/);
+    });
+});
+
+// ---------------------------------------------------------- the chat key
+
+describe("the account's chat key", () => {
+    it("is made, saved sealed to the account's file, handed to the plugin and published, the first time", async () => {
+        const plugin = new FakePlugin("alice").contact("bob");
+        const { vault } = await show(plugin);
+        const unlocked = plugin.made("unlock");
+        expect(unlocked).toHaveLength(1);
+        const seed = unlocked[0].seed as string;
+        expect(seed).toMatch(/^[0-9a-f]{64}$/);
+        expect(seed).not.toBe("00".repeat(32));
+        // The file: what the vault sealed, of a document that holds the seed. Written BEFORE the plugin was given it.
+        expect(vault.sealed).toBe(1);
+        expect(plugin.file!.startsWith("5e")).toBe(true);
+        const document_ = JSON.parse(new TextDecoder().decode(Uint8Array.from(plugin.file!.slice(2).match(/../g)!, (h) => parseInt(h, 16))));
+        expect(document_.values).toEqual({ seed });
+        const order = plugin.calls.map((c) => c.method).filter((m) => ["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"].includes(m));
+        expect(order).toEqual(["settings_read", "make_seed_needed", "settings_write", "unlock", "publish_keys"]);
+        expect(plugin.chainSeed).toBe(seed);
+        expect(find("list")).toBeTruthy();
+        // Nothing of it is kept in the browser's own stores.
+        expect(JSON.stringify({ ...localStorage })).not.toContain(seed);
+        expect(localStorage.length).toBe(0);
+        expect(sessionStorage.length).toBe(0);
+    });
+
+    it("is opened from the file on another device, and nothing is published again", async () => {
+        const first = new FakePlugin("alice");
+        await show(first);
+        const seed = first.made("unlock")[0].seed as string;
+        await act(async () => root.unmount());
+        // Another device: the same file and chain, a plugin that has no seed yet.
+        const second = new FakePlugin("alice");
+        second.file = first.file;
+        second.chainSeed = first.chainSeed;
+        second.keyVersion = first.keyVersion;
+        const { vault } = await show(second);
+        expect(second.made("unlock")).toEqual([{ seed }]);
+        expect(second.made("publish_keys")).toEqual([]);
+        expect(second.made("settings_write")).toEqual([]);
+        expect(vault.opened).toBe(1);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("asks nothing of the vault when the plugin already has the key (a reload)", async () => {
+        const plugin = alice();
+        const { vault } = await show(plugin);
+        expect(plugin.made("unlock")).toEqual([]);
+        expect(plugin.made("settings_read")).toEqual([]);
+        expect(vault.opened + vault.sealed).toBe(0);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("says so when the vault is locked, makes no key, and goes on when it is unlocked", async () => {
+        const first = new FakePlugin("alice");
+        await show(first);
+        await act(async () => root.unmount());
+        const plugin = new FakePlugin("alice");
+        plugin.file = first.file;
+        plugin.chainSeed = first.chainSeed;
+        plugin.keyVersion = 1;
+        const vault = new FakeVault();
+        vault.locked = true;
+        await show(plugin, "/", { vault });
+        expect(text(find("gate-locked"))).toContain("Unlock your vault to read your messages");
+        expect(accountsIn(find("gate-locked"))).toEqual(["alice"]);
+        expect(plugin.made("unlock")).toEqual([]);
+        expect(plugin.made("settings_write")).toEqual([]);
+        expect(find("list")).toBeNull();
+        vault.locked = false;
+        await press(button("Try again"));
+        expect(plugin.made("unlock")).toHaveLength(1);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("in the dock, where Files' question was put off, says what Files asks and asks again on the one press", async () => {
+        // (In the dock the dock shows Files' question over this page and the call waits; "Not now" ends it with the
+        // refusal and no hop: there is no page to go to.)
+        const plugin = new FakePlugin("alice");
+        const call = plugin.call.bind(plugin);
+        let allowed = false;
+        let asked = 0;
+        plugin.call = ((method: string, args: never) =>
+            method === "settings_write" && !allowed
+                ? (++asked, Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files")))
+                : call(method as "status", args)) as typeof plugin.call;
+        await show(plugin);
+        expect(text(find("gate-grant"))).toContain("whether chat may keep files for you is yours to decide, in Files");
+        expect(text(find("gate-grant"))).not.toContain("needs-user");
+        expect(Array.from(find("gate-grant")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Ask me again"]);
+        expect(plugin.made("unlock")).toEqual([]);
+        // Nothing but the person's press asks again: a `status` event of the plugin's would put Files' question
+        // back over the page the moment they said "Not now" (seen on the scratch chain).
+        expect(asked).toBe(1);
+        await act(async () => plugin.emit("status", {}));
+        await settle();
+        expect(asked).toBe(1);
+        expect(find("gate-grant")).toBeTruthy();
+        allowed = true;
+        await press(button("Ask me again"));
+        expect(plugin.made("unlock")).toHaveLength(1);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("makes no key when the vault is locked and there is no file yet: a key that cannot be saved is not used", async () => {
+        const plugin = new FakePlugin("alice");
+        const vault = new FakeVault();
+        vault.locked = true;
+        await show(plugin, "/", { vault });
+        expect(find("gate-locked")).toBeTruthy();
+        expect(plugin.made("unlock")).toEqual([]);
+        expect(plugin.made("publish_keys")).toEqual([]);
+        expect(plugin.file).toBeNull();
+    });
+
+    it("says so when the chain has another key than this device's, and publishes only on the one press", async () => {
+        // This device's file holds one seed; the chain has the keys of another.
+        const first = new FakePlugin("alice");
+        await show(first);
+        await act(async () => root.unmount());
+        const plugin = new FakePlugin("alice");
+        plugin.file = first.file;
+        plugin.chainSeed = "ee".repeat(32);
+        plugin.keyVersion = 4;
+        await show(plugin);
+        expect(text(find("gate-mismatch"))).toContain("This device's chat key is not the one published for your account");
+        expect(plugin.made("publish_keys")).toEqual([]);
+        // The file was read again, once, before saying so.
+        expect(plugin.made("settings_read")).toHaveLength(2);
+        expect(find("list")).toBeNull();
+        const only = Array.from(find("gate-mismatch")!.querySelectorAll("button"));
+        expect(only).toHaveLength(1);
+        expect(text(only[0])).toBe("Publish this device's key as @alice");
+        await press(only[0]);
+        expect(plugin.made("publish_keys")).toEqual([{}]);
+        expect(plugin.chainSeed).toBe(first.chainSeed);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("makes no key when the chain has one and the files have none, until the one press", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.chainSeed = "ee".repeat(32);
+        plugin.keyVersion = 2;
+        const { vault } = await show(plugin);
+        expect(text(find("gate-lost"))).toContain("Your account's chat key is not in your files");
+        expect(plugin.made("unlock")).toEqual([]);
+        expect(plugin.made("settings_write")).toEqual([]);
+        expect(vault.sealed).toBe(0);
+        const only = Array.from(find("gate-lost")!.querySelectorAll("button"));
+        expect(only).toHaveLength(1);
+        expect(text(only[0])).toBe("Make a new key and publish it as @alice");
+        await press(only[0]);
+        expect(plugin.made("settings_write")).toHaveLength(1);
+        expect(plugin.made("unlock")).toHaveLength(1);
+        expect(plugin.made("publish_keys")).toEqual([{}]);
+        expect(plugin.chainSeed).toBe(plugin.made("unlock")[0].seed);
+        expect(plugin.keyVersion).toBe(3);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("takes the seed that won when another device's key landed first", async () => {
+        // The plugin holds a seed this device made; meanwhile another device wrote the file and published.
+        const plugin = new FakePlugin("alice");
+        plugin.seed = "aa".repeat(32);
+        const other = new FakePlugin("alice");
+        await show(other);
+        await act(async () => root.unmount());
+        plugin.file = other.file;
+        plugin.chainSeed = other.chainSeed;
+        plugin.keyVersion = 1;
+        await show(plugin);
+        expect(plugin.made("unlock")).toEqual([{ seed: other.chainSeed }]);
+        expect(plugin.made("publish_keys")).toEqual([]);
+        expect(find("list")).toBeTruthy();
+    });
+
+    it("asks to sign in when nobody is, with the way there only on a page of its own", async () => {
+        const plugin = new FakePlugin("");
+        await show(plugin);
+        expect(text(find("gate-signed-out"))).toContain("Sign in to use Chat");
+        expect(button("Sign in")).toBeUndefined();
+        expect(plugin.calls).toEqual([]);
+        await act(async () => root.unmount());
+        const { signIn } = await show(plugin, "/", { ownTab: true });
+        await press(button("Sign in"));
+        expect(signIn).toHaveBeenCalledTimes(1);
+    });
+
+    it("waits while the plugin is starting", async () => {
+        const plugin = new FakePlugin("alice", "starting");
+        await show(plugin);
+        expect(find("gate-starting")).toBeTruthy();
+        expect(plugin.calls).toEqual([]);
+    });
+});

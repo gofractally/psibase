@@ -1,0 +1,14 @@
+[package]
+name = "chat-wire"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "Chat's bounds and live events, with no dependency on the chain: what the service emits and a client reads"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+event-wire = { path = "../../EventWire", version = "0.29.0" }

@@ -15,6 +15,8 @@ psibase.workspace = true
 psibase_client_plugin = { path = "../psibase_client_plugin" }
 psibase_broker = { path = "../psibase_broker" }
 psibase_vault = { path = "../psibase_vault" }
+# What a sender computes for a key in an app: the tests seal to it.
+psibase_app_keys = { path = "../psibase_app_keys" }
 psio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

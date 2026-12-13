@@ -89,6 +89,65 @@ table!(Mirror as "Profile", transient, String, |row| row.account.clone());
 
 const FRESH_MS: u64 = 60_000;
 
+/// An account's preferred provider as last read from the node (empty: it
+/// names none), and when (ms): held as a profile is, and the user's own
+/// for no longer than "you have no profile" is (it fills the user's form).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ProviderMirror {
+    pub account: String,
+    pub origin: String,
+    pub read_at: u64,
+    pub block: Option<pcp::stamp::Stamp>,
+}
+table!(ProviderMirror as "Provider", transient, String, |row| row.account.clone());
+
+/// The account's preferred provider, from the mirror or from the node.
+async fn read_provider(account: &str) -> Result<String> {
+    let name = AccountNumber::from_exact(account).map_err(|_| Error::new(format!("{account} is not an account")))?.to_string();
+    let now = pcp::now_ms();
+    let table = Table::<ProviderMirror>::new();
+    if let Some(held) = table.get(&name).await? {
+        let fresh = if held.origin.is_empty() && held.account == host::user() { NONE_OF_MINE_FRESH_MS } else { FRESH_MS };
+        if now.saturating_sub(held.read_at) < fresh {
+            return Ok(held.origin);
+        }
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        provider: String,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        data: Option<Data>,
+        errors: Option<serde_json::Value>,
+    }
+    let asked = format!(r#"query {{ provider(account: "{name}") }}"#);
+    let read = match host::read(asked.clone()).await {
+        Ok(read) => read,
+        Err(_) => pcp::stamp::Stamped { body: host::query(asked).await?.into_bytes(), block: None },
+    };
+    let text = String::from_utf8(read.body).map_err(|_| Error::new("the profiles service's answer is not text"))?;
+    let answer: Answer = serde_json::from_str(&text).map_err(|e| Error::new(format!("the profiles service's answer: {e}")))?;
+    let Some(data) = answer.data else {
+        return Err(Error::new(format!("the profiles service refused the query: {}", answer.errors.unwrap_or_default())));
+    };
+    // (An answer of an earlier block than what is held is dropped, as a profile's is.)
+    if let Some(held) = table.get(&name).await? {
+        if pcp::stamp::order(held.block.as_ref(), read.block.as_ref()) == pcp::stamp::Order::Older {
+            return Ok(held.origin);
+        }
+    }
+    table.put(&ProviderMirror { account: name, origin: data.provider.clone(), read_at: now, block: read.block }).await?;
+    Ok(data.provider)
+}
+
+/// Whether `origin` has the form the service takes (its `valid_provider`
+/// is the judge; this says the plain mistakes before a transaction is made).
+fn provider_form(origin: &str) -> bool {
+    let rest = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
+    origin.len() <= 128 && rest.is_some_and(|rest| !rest.is_empty() && !rest.bytes().any(|c| matches!(c, b'/' | b'?' | b'#' | b'@' | b' ') || c.is_ascii_uppercase()))
+}
+
 /// For how long an answer that says the SIGNED-IN USER has NO profile is
 /// held: about two blocks, enough for the calls of one page as it opens
 /// (the card and the form ask the same thing), and no more.
@@ -559,6 +618,35 @@ impl ApiHandler for Profiles {
         Ok(applied.id)
     }
 
+    async fn provider(&self, account: String) -> Result<String> {
+        let sender = host::sender();
+        if own_view() {
+            return read_provider(&account).await;
+        }
+        if envelope::is_view(&sender) || sender == envelope::HOST {
+            return Err(Error::new("a provider is asked for by an app's plugin"));
+        }
+        signed_in()?;
+        allowed(&sender, &host::origin(), &account).await?;
+        read_provider(&account).await
+    }
+
+    async fn set_provider(&self, origin: String) -> Result<String> {
+        own_view_only()?;
+        let user = signed_in()?;
+        if !origin.is_empty() && !provider_form(&origin) {
+            return Err(Error::new("a provider is a node's address: https://, its host, nothing after (https://node.example)"));
+        }
+        let mut transaction = host::transaction();
+        // The service's `setProvider(origin)`.
+        transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
+        let applied = transaction.submit().await?;
+        // Held as of the block it was applied in, as the profile is.
+        Table::<ProviderMirror>::new().put(&ProviderMirror { account: user, origin, read_at: pcp::now_ms(), block: applied.block.clone() }).await?;
+        emit().profile_changed();
+        Ok(applied.id)
+    }
+
     async fn permissions(&self, page: Page) -> Result<Connection<Granted>> {
         own_view_only()?;
         Ok(Table::<Permission>::new().range(page).await?.map(|row| Granted { app: row.app, what: row.what, since: row.since }))
@@ -654,7 +742,7 @@ impl ApiHandler for Profiles {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Permission, Asked, Mirror, Declined, Raised],
+    tables: [Permission, Asked, Mirror, ProviderMirror, Declined, Raised],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Profiles, &m.method, &m.body).await
     },

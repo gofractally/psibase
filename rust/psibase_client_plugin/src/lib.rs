@@ -149,10 +149,23 @@ pub mod kind {
     /// ([`crate::host::outside`]). The text names the app, the plugin and
     /// the host: the user adds it in the client's own screen, or not.
     pub const NOT_ALLOWED: &str = "not-allowed";
+    /// The user's key in this app could not be used
+    /// ([`crate::host::app_decap`]) because their vault is not open on
+    /// this device now. It opens with their passkey, in the client's own
+    /// screen; then the same request succeeds.
+    pub const VAULT_LOCKED: &str = "vault-locked";
+    /// The user's key in this app cannot be used under this page: the
+    /// browser keeps the vault's storage apart here and nothing that could
+    /// use the key is carried into it.
+    pub const VAULT_APART: &str = "vault-apart";
+    /// This device's passkey is not the one the account's published key
+    /// roots were made with: what was sealed to the account's key cannot
+    /// be opened here.
+    pub const OTHER_PASSKEY: &str = "other-passkey";
 
     pub const ALL: &[&str] = &[
         DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, KEY_REPLACED, OUT_OF_FUEL,
-        UNVOUCH_FAILED, NOT_ALLOWED,
+        UNVOUCH_FAILED, NOT_ALLOWED, VAULT_LOCKED, VAULT_APART, OTHER_PASSKEY,
     ];
 }
 

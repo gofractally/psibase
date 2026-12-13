@@ -1,0 +1,16 @@
+[package]
+name = "key-roots-client-api"
+description = "The interface of the key roots directory's client plugin, and what an app does with a directory entry: the peer's key in the app, a note sealed to it, a signature checked"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
+psibase_app_keys = { path = "../../../../../rust/psibase_app_keys" }
+psibase_names = { path = "../../../../../rust/psibase_names" }
+
+[dev-dependencies]
+serde_json.workspace = true

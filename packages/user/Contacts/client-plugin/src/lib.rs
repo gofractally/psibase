@@ -654,6 +654,11 @@ impl ApiHandler for Contacts {
         resolve_text(&text).await
     }
 
+    async fn resolve_allowed(&self) -> Result<bool> {
+        let app = other_app()?;
+        Ok(Table::<Permission>::new().get(&app).await?.is_some())
+    }
+
     async fn suggest(&self, account: String, nickname: String, back: String) -> Result<bool> {
         let app = other_app()?;
         let Some(name) = account_name(&account) else {

@@ -434,7 +434,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay ServerId
         UiEmitter VerifyMirror Nest Calls GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -2093,6 +2093,22 @@ psibase_package(
     DEPENDS wasm
 )
 
+# The peer introducer. NOT one of XDefault's: a node offers it when its operator installs it
+# (`psibase install --local XIntro`).
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/XIntro.psi
+    NAME XIntro
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Introduces two online accounts of one app to each other: passes a small sealed blob between their live connections and keeps nothing"
+    LOCAL
+    SERVICE x-intro
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XIntro.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XIntro-schema.json
+        FLAGS isPrivileged
+        SERVER x-intro
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${SERVICE_DIR}/XTimer.psi
     NAME XTimer
@@ -2220,7 +2236,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
-    XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -2317,6 +2333,7 @@ install(
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi
           ${SERVICE_DIR}/XEvents.psi
+          ${SERVICE_DIR}/XIntro.psi
           ${SERVICE_DIR}/XIndex.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XIpfs.psi

@@ -87,6 +87,10 @@ export type Methods = {
     revoke: { args: { app: string }; result: null };
     /** One request of another app that waits for the user, by its id; null: none waits under it. */
     pending_request: { args: { id: string }; result: Asking | null };
+    /** The user's answer to an app that wants to look up names (`what: "resolve"`): allowed from now on, or not now. */
+    answer_request: { args: { id: string; allow: boolean }; result: null };
+    /** The user's answer to an app's `pick` (`what: "pick"`): the account of the contact chosen; "": nobody. */
+    choose: { args: { id: string; account: string }; result: null };
     /** The user's answer to an app's suggestion of a contact (`what: "add"`). */
     answer_suggestion: { args: { id: string; add: boolean; nickname: string }; result: Outcome };
 };

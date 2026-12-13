@@ -29,6 +29,7 @@ target_mapped_include_directories(services_local INTERFACE
     XBasic/include
     XDb/include
     XEvents/include
+    XIntro/include
     XIndex/include
     XHttp/include
     XIpfs/include
@@ -49,6 +50,7 @@ if(DEFINED IS_WASM)
     add_subdirectory(XBasic)
     add_subdirectory(XDb)
     add_subdirectory(XEvents)
+    add_subdirectory(XIntro)
     add_subdirectory(XIndex)
     add_subdirectory(XHttp)
     add_subdirectory(XIpfs)

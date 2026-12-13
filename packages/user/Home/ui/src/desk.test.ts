@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, cleanSettings, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY } from "./desk";
+import { HOME_SETTINGS, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -348,6 +348,19 @@ describe("the account's settings", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
         expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
+        // "May reach me when closed": the account's word app by app; `chat` is on until it says otherwise, every other app off.
+        expect(cleanSettings({ reach: { chat: false, mailapp: true, "Not An App": true, forum: "yes" } })).toEqual({ reach: { chat: false, mailapp: true } });
+        expect(cleanSettings({ reach: ["chat"] })).toEqual({});
+        expect(mayReachClosed(undefined, "chat")).toBe(true);
+        expect(mayReachClosed({}, "mailapp")).toBe(false);
+        expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "chat")).toBe(false);
+        expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "mailapp")).toBe(true);
+        // "May use the camera and microphone": `chat` until the account says otherwise, no other app; it is the frame's `allow`.
+        expect(cleanSettings({ media: { chat: false, mailapp: true, "Not An App": true } })).toEqual({ media: { chat: false, mailapp: true } });
+        expect(frameAllow(undefined, "chat")).toBe("clipboard-write; camera; microphone");
+        expect(frameAllow(undefined, "forum")).toBe("clipboard-write");
+        expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
+        expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);
         expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
     });
 });

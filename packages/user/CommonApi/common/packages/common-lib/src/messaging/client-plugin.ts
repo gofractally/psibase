@@ -47,7 +47,7 @@ export const CLIENT_HOST_PAGE = "/host.html" as const;
  * answers for it: "unavailable"), so a newer page works with an older
  * frame and the other way round.
  */
-export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences"] as const;
+export const CLIENT_HOST_ANSWERS = ["session", "network-name", "accounts", "sign-out", "switch-intent", "seal", "user-preferences", "intro-ticket"] as const;
 export type ClientHostAnswer = (typeof CLIENT_HOST_ANSWERS)[number];
 
 export const isClientHostReady = (
@@ -139,6 +139,13 @@ export type ClientPluginRequest = {
     | { action: "unseal"; id: number; name: string; data: string; as: string }
     /** The user's preferences as their account keeps them (the dock's file), for a page at its own address on a device where the dock never said them. */
     | { action: "user-preferences"; id: number }
+    /**
+     * THE DOCK'S, and no other page's: a ticket for ONE connection of the account `as` to a provider's introducer
+     * (the node-local service `x-intro`; `provider`: that node's origin, absent: this network's own). The frame asks
+     * the introducer for it with the account's login token, which stays here; the ticket opens one socket, within
+     * half a minute, and is good for nothing else. Refused for every origin but the dock's.
+     */
+    | { action: "intro-ticket"; id: number; as: string; provider?: string }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -183,6 +190,9 @@ export type ClientPluginPayload =
     /** The answer to `seal` and `unseal`: the bytes (hex), or why not (`ClientPluginErrorCode`: "locked", "another-account", "refused", "unavailable"). No key, ever. */
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
+    /** The answer to `intro-ticket`: the ticket and where its socket is opened (`ws(s)://…/socket`), or why not. Never the token. */
+    | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
+    | { kind: "intro-ticket"; id: number; ok: false; code: ClientPluginErrorCode; message: string }
     /** The answer to `user-preferences`: what the account keeps (unknown keys left out by the reader), or that it cannot be said now. */
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
     | { kind: "user-preferences"; id: number; ok: false }
@@ -215,6 +225,7 @@ export const isClientPluginRequest = (data: any): data is ClientPluginRequest =>
             data.action === "sign-out") &&
             typeof data.id === "number") ||
         ((data.action === "seal" || data.action === "unseal") && typeof data.id === "number" && typeof data.name === "string" && typeof data.data === "string" && typeof data.as === "string") ||
+        (data.action === "intro-ticket" && typeof data.id === "number" && typeof data.as === "string" && (data.provider === undefined || typeof data.provider === "string")) ||
         (data.action === "switch-intent" && typeof data.id === "number" && typeof data.account === "string" && typeof data.n === "string") ||
         (data.action === "undecided" && typeof data.app === "string" && typeof data.request === "string") ||
         (data.action === "proceed" && typeof data.hop === "string" && data.hop.length <= 64) ||

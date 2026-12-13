@@ -1,0 +1,395 @@
+//! The interface of Chat's client plugin (`chat`'s `/client/client-plugin.wasm`).
+//!
+//! The plugin is the app: the account's chat identity, the pinned keys of
+//! everybody it talks to, the sealed store on the device, the
+//! conversations, and what travels over the chain's mailbox. A view draws
+//! what these calls return and sends what the user does; it owns only what
+//! its host alone has (the vault's seal and open of the seed, a browser's
+//! RTCPeerConnection, file pickers).
+//!
+//! HOW VALUES ARE WRITTEN. An account is its name (`alice`). A conversation,
+//! a message, a call and a device are 16 bytes written as 32 lowercase hex
+//! digits (a `String` here, so that a view compares and keys by them as they
+//! are). Other bytes (`Vec<u8>`: the seed, an attachment) are hex text in
+//! JSON, as psio writes them. Times are milliseconds since 1970. Every list
+//! that can grow is a connection.
+//!
+//! WHO SUBMITS TRANSACTIONS. A host signs a transaction only when a call of
+//! a page is at the root of it: a plugin acting on an event cannot submit.
+//! So everything the plugin owes the chain after it RECEIVED something (the
+//! acknowledgement that deletes the mail, the delivery receipts) is kept as
+//! pending work, the event `sync_wanted` says so, and a view answers it by
+//! calling [`Api::sync`]: one transaction for the whole batch. Every other
+//! command of a view (`send_text`, `mark_read`, ...) carries the pending
+//! work in its own transaction too.
+
+use psibase_client_plugin::{interface, Connection, Page};
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+pub const SERVICE: &str = "chat";
+
+/// The file of the account's Files folder for this app that holds the
+/// chat seed, sealed by the vault (`settings_read`, `settings_write`).
+pub const SEED_FILE: &str = "identity";
+/// The most bytes of that file.
+pub const MAX_SEED_FILE: usize = 4096;
+/// A chat seed.
+pub const SEED_LEN: usize = 32;
+/// The most characters of `people`'s filter.
+pub const MAX_FILTER: usize = 64;
+/// The most people one `people` answers.
+pub const MAX_PEOPLE: usize = 50;
+/// The most conversations kept on a device.
+pub const MAX_CONVERSATIONS: usize = 4096;
+/// The title of the conversation of the account with itself (`open_dm` of one's own account).
+pub const NOTES_TITLE: &str = "Notes to self";
+/// For how long a message to an account that has no chat key yet is held on
+/// the device (`state::WAITING`) before it fails: 30 days, as the mailbox keeps a mail.
+pub const HELD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+/// What every method of the carriers and of calls answers today.
+pub const NOT_BUILT: &str = "not built yet";
+
+/// `MessageLine::kind`
+pub mod kind {
+    pub const TEXT: &str = "text";
+    /// A call that was not answered. `note`: `video` or `voice`.
+    pub const MISSED: &str = "missed";
+    /// A membership operation. `note`: one of [`super::group_note`];
+    /// `from` did it; `text` is what it was done to (the group's name, or
+    /// the accounts, separated by spaces).
+    pub const GROUP: &str = "group";
+    /// The keys of `from` changed. `text` is the account.
+    pub const SAFETY: &str = "safety";
+}
+
+/// `MessageLine::note` of a `kind::GROUP` line.
+pub mod group_note {
+    pub const CREATED: &str = "created";
+    pub const ADDED: &str = "added";
+    pub const REMOVED: &str = "removed";
+    pub const LEFT: &str = "left";
+    pub const RENAMED: &str = "renamed";
+}
+
+/// `MessageLine::state`, of a message of the user's own. A message of
+/// somebody else is always `sent`.
+pub mod state {
+    /// Stored here; its transaction is on its way.
+    pub const SENDING: &str = "sending";
+    /// Kept on this device and not sent yet; `note` says why. Either its
+    /// recipient HAS NO CHAT KEY YET (it never opened Chat): the message is
+    /// sealed and sent when the key appears, and fails after 30 days
+    /// ([`super::HELD_MS`]). Or it is too large for the mailbox: it goes
+    /// when a direct channel exists.
+    pub const WAITING: &str = "waiting";
+    /// The chain has it (the transaction was applied). Also a message
+    /// that has NOBODY TO GO TO (a group whose only member is the user):
+    /// it is kept here, sealed to the user's own key, with no transaction.
+    pub const SENT: &str = "sent";
+    /// Every recipient's device has stored it.
+    pub const DELIVERED: &str = "delivered";
+    /// Every recipient has read it. A note to oneself is `read` at once.
+    pub const READ: &str = "read";
+    /// The transaction was refused: `note` is why, in the host's words. See `retry`.
+    pub const FAILED: &str = "failed";
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Status {
+    /// Who is signed in; empty: nobody.
+    pub user: String,
+    /// The plugin has the account's chat seed (`unlock`).
+    pub unlocked: bool,
+    /// The chain's key row for the account holds exactly the keys of that seed.
+    pub published: bool,
+    /// The chain has a key row for the account with OTHER keys than this
+    /// seed's (another seed was published). Nothing is published over it
+    /// except by `publish_keys`, which the user asks for.
+    pub mismatch: bool,
+    /// The version of the chain's key row for the account; 0: it has none.
+    pub key_version: u32,
+    /// This device's id; empty before the first `unlock`.
+    pub device: String,
+    /// `provider`, `chain` or `none`: how introductions travel. `none` today.
+    pub introducer: String,
+    /// Work that waits for a transaction (mails to acknowledge, receipts
+    /// and messages to send): not 0 means `sync` has something to do.
+    pub pending: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ConvLine {
+    pub conv: String,
+    pub group: bool,
+    /// The other account of a conversation of two; none for a group. THE
+    /// USER'S OWN ACCOUNT: the conversation with oneself, "Notes to self".
+    pub peer: Option<String>,
+    /// A group's name; for a conversation of two, the other account's
+    /// name; for the conversation with oneself, [`NOTES_TITLE`].
+    pub title: String,
+    pub last_text: String,
+    pub last_at_ms: u64,
+    pub last_from: Option<String>,
+    pub unread: u32,
+    /// From somebody the user has not accepted: shown under Requests.
+    pub request: bool,
+    pub safety_changed: bool,
+    /// Always false today (presence comes with the direct carrier).
+    pub online: bool,
+    /// A message of the user's is `waiting`: for its recipient's first
+    /// chat key, or for a direct channel.
+    pub waiting: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Member {
+    pub account: String,
+    /// What the account says of itself in Profiles; empty: not known.
+    pub name: String,
+    /// The user's own name for it in Contacts; empty: not known.
+    pub nickname: String,
+    /// A path of the Profiles app's site; empty: none.
+    pub avatar: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct ConvInfo {
+    pub conv: String,
+    pub group: bool,
+    pub title: String,
+    /// A group's admin; none for a conversation of two.
+    pub admin: Option<String>,
+    pub members: Vec<Member>,
+    pub request: bool,
+    pub safety_changed: bool,
+    pub draft: String,
+    /// A group the user is no longer a member of: nothing can be sent.
+    pub left: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AttachmentLine {
+    pub index: u32,
+    pub name: String,
+    pub mime: String,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct MessageLine {
+    pub id: String,
+    pub from: String,
+    pub mine: bool,
+    pub sent_ms: u64,
+    /// One of [`kind`].
+    pub kind: String,
+    pub text: String,
+    pub reply_to: Option<String>,
+    /// The beginning of the message replied to, where it is on this device.
+    pub reply_preview: Option<String>,
+    pub reactions: Vec<Reaction>,
+    /// Empty in a conversation that is still a request.
+    pub attachments: Vec<AttachmentLine>,
+    /// One of [`state`].
+    pub state: String,
+    pub note: String,
+}
+
+/// `Person::state`: what the chain says of the account.
+pub mod person {
+    /// It has chat keys: a message is sealed to it and sent at once.
+    pub const READY: &str = "ready";
+    /// The account EXISTS and has set no chat key (it never opened Chat;
+    /// a service's account never will). A conversation with it can be
+    /// opened and written in: the messages wait on this device
+    /// (`state::WAITING`) and are sent the first time it opens Chat. It
+    /// cannot be put in a group before that.
+    pub const NO_KEY: &str = "no-key";
+    /// The network has no account of this name. Only the name that was
+    /// typed is ever answered so; nothing can be done with it.
+    pub const NO_ACCOUNT: &str = "no-account";
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Person {
+    pub account: String,
+    pub nickname: String,
+    pub name: String,
+    pub avatar: String,
+    /// One of [`person`].
+    pub state: String,
+    /// The user's own account: the conversation with it is "Notes to self".
+    pub me: bool,
+}
+
+/// An attachment of a message being sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct OutAttachment {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Presence {
+    pub account: String,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallPeer {
+    pub account: String,
+    pub cid: String,
+    pub verified: bool,
+}
+
+interface! {
+    pub trait Api = "chat" {
+        fn login(user: String, service: String, chain: String);
+        /// What the app says of itself on the user's landing page.
+        fn card() -> psibase_client_plugin::card::Card;
+
+        // ---- identity ----
+        fn status() -> Status;
+        /// Whether the account has no chat keys on the chain: a view that
+        /// finds no seed file then makes a seed. (With a key row and no
+        /// seed file, the seed is on another device or lost.)
+        fn make_seed_needed() -> bool;
+        /// The account's 32-byte chat seed, which the view opened with the
+        /// vault. Derives the keys, opens the store of this device, reads
+        /// the chain's key row and starts reading the inbox. The seed is
+        /// kept in memory only.
+        fn unlock(seed: Vec<u8>) -> Status;
+        /// Sets the chain's key row to this seed's keys: one transaction
+        /// (`setKeys`). Where the row holds other keys (`mismatch`) this
+        /// is the user's "use this device's key", and the version rises.
+        fn publish_keys() -> Status;
+        /// The seed's file (`apps/chat/identity` of the account's files,
+        /// the vault's sealed bytes), through the Files app's plugin.
+        /// None: there is none.
+        fn settings_read() -> Option<Vec<u8>>;
+        /// One transaction; Files asks the user once whether Chat may keep
+        /// files for the account.
+        fn settings_write(bytes: Vec<u8>);
+        /// Does the work that waits for a transaction (`Status::pending`),
+        /// in one: a view calls it when it hears `sync_wanted`. How many
+        /// transactions it made (0: there was nothing to do).
+        fn sync() -> u32;
+
+        // ---- conversations and messages ----
+        /// Newest first.
+        fn conversations(page: Page) -> Connection<ConvLine>;
+        fn conversation(conv: String) -> ConvInfo;
+        /// Oldest first: `last: n` is the newest page, and `before` its
+        /// start cursor the page above it.
+        fn messages(conv: String, page: Page) -> Connection<MessageLine>;
+        /// Refused for a conversation that is still a request.
+        fn attachment(conv: String, id: String, index: u32) -> Vec<u8>;
+        /// The message's id. It is stored at once (`sending`); the call
+        /// returns when its transaction was applied or refused (the
+        /// line's `state` says which).
+        fn send_text(conv: String, text: String, reply_to: Option<String>, attachments: Vec<OutAttachment>) -> String;
+        fn react(conv: String, target: String, emoji: String, on: bool);
+        fn delete_for_me(conv: String, id: String);
+        fn mark_read(conv: String);
+        fn set_draft(conv: String, text: String);
+        /// Tries a `failed` message again (one that waited 30 days for a
+        /// chat key waits again).
+        fn retry(conv: String, id: String);
+        /// The conversation with an account, made if there is none. ANY
+        /// ACCOUNT THAT EXISTS: one with no chat key yet can be written
+        /// to, and what is written waits (`state::WAITING`). The user's
+        /// own account: "Notes to self". Refused for a name that is no
+        /// account.
+        fn open_dm(account: String) -> String;
+        /// `members`: the OTHERS, none to 31 of them. With none the group
+        /// is its creator alone (no transaction: there is nobody to tell)
+        /// and people are added later (`add_members`). Every member named
+        /// must have a chat key.
+        fn create_group(name: String, members: Vec<String>) -> String;
+        /// The added get the group's whole log, and what is written from
+        /// then on: nothing that was written before they joined. Each
+        /// must have a chat key (an account that has not opened Chat yet
+        /// is added after it has).
+        fn add_members(conv: String, members: Vec<String>);
+        fn remove_members(conv: String, members: Vec<String>);
+        fn rename_group(conv: String, name: String);
+        fn leave_group(conv: String);
+        fn accept_request(conv: String);
+        /// Deletes the conversation here; what comes for it later is
+        /// dropped, until the user opens a conversation with that account.
+        fn decline_request(conv: String);
+        fn acknowledge_safety(conv: String);
+        /// Who can be written to, at most 50, the user's own account first
+        /// (`me`, where `filter` is empty or is part of its name or of
+        /// "notes to self"): the accounts the user talks to whose name
+        /// contains `filter`; THE ACCOUNT OF EXACTLY THAT NAME, whatever
+        /// it is (`state`: ready, no chat key yet, or no such account:
+        /// Chat's own service says, asking Accounts; Contacts is not
+        /// needed); and, ONLY WHERE THE USER HAS LET CHAT LOOK NAMES UP IN
+        /// CONTACTS (`contacts_lookup`), the account `filter` stands for
+        /// there. It never raises a question of Contacts: a view calls it
+        /// as the user types.
+        fn people(filter: String) -> Vec<Person>;
+        /// Whether Contacts lets Chat look names up, so that `people`
+        /// finds a contact by the user's nickname for it. Asked of
+        /// Contacts (`resolve_allowed`), which asks the user nothing.
+        fn contacts_lookup() -> bool;
+        /// The user's own press, "Search my contacts": `people(filter)`
+        /// with what `filter` stands for in Contacts, asked of Contacts
+        /// whatever it said before. Where the user has not decided yet,
+        /// CONTACTS ASKS THEM, in its own view, and this call waits for
+        /// the answer; it fails with Contacts' refusal (the kinds
+        /// `declined`, or `needs-user` where the question was put off).
+        fn people_in_contacts(filter: String) -> Vec<Person>;
+
+        // ---- declared, not built: every one answers `NOT_BUILT` ----
+        fn typing(conv: String, on: bool);
+        fn rtc_local(cid: String, sdp: String);
+        fn rtc_open(cid: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+        fn rtc_frame(cid: String, bytes: Vec<u8>);
+        fn rtc_closed(cid: String);
+        fn rtc_failed(cid: String);
+        fn intro_state(up: bool);
+        fn intro_frame(bytes: Vec<u8>);
+        fn presence(accounts: Vec<Presence>);
+        fn call_start(conv: String, video: bool) -> String;
+        fn call_accept(call: String);
+        fn call_decline(call: String);
+        fn call_hangup(call: String);
+        fn call_sdp(call: String, cid: String, kind: String, sdp: String, fp_local: Vec<u8>, fp_remote: Vec<u8>);
+    }
+}
+
+pub mod events {
+    use super::*;
+    interface! {
+        pub trait Api = "chat.events" {
+            /// Read that conversation's line and its thread again. An
+            /// empty `conv`: the list of conversations.
+            fn changed(conv: String);
+            /// What `status()` answers changed.
+            fn status();
+            /// Work waits for a transaction: call `sync()`.
+            fn sync_wanted();
+
+            // ---- declared for the carriers and calls; not emitted yet ----
+            fn typing(conv: String, account: String, on: bool);
+            fn rtc_offer(cid: String, account: String, device: String);
+            fn rtc_answer(cid: String, account: String, device: String, sdp: String);
+            fn rtc_accept(cid: String, sdp: String);
+            fn rtc_send(cid: String, bytes: Vec<u8>);
+            fn rtc_close(cid: String);
+            fn intro_send(to: Vec<String>, provider: String, bytes: Vec<u8>);
+            fn call(call: String, conv: String, from: String, video: bool, state: String, reason: String, verified: bool, peers: Vec<CallPeer>);
+            fn call_sdp(call: String, cid: String, kind: String, sdp: String);
+        }
+    }
+}
