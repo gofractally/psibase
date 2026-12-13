@@ -749,10 +749,32 @@ namespace psibase
       if (auto files = provides_service.find(AccountNumber{"ipfs"}); files != provides_service.end())
       {
          const std::string& files_package = files->second->meta.name;
+         // WHICH packages: only those the file store's package itself
+         // needs (reachable from its dependencies). Every other package
+         // keeps the edge, site or not: whether its service calls the
+         // file store at run time cannot be read from a package.
+         std::unordered_map<std::string_view, const std::vector<PackageRef>*> depends;
+         for (PackagedService& package : packages)
+            depends.insert({package.meta.name, &package.meta.depends});
+         std::unordered_set<std::string_view> needed_by_files;
+         std::vector<std::string_view>        todo;
+         for (const PackageRef& dep : files->second->meta.depends)
+            todo.push_back(dep.name);
+         while (!todo.empty())
+         {
+            auto name = todo.back();
+            todo.pop_back();
+            if (!needed_by_files.insert(name).second)
+               continue;
+            if (auto pos = depends.find(name); pos != depends.end())
+               for (const PackageRef& dep : *pos->second)
+                  todo.push_back(dep.name);
+         }
          for (PackagedService& package : packages)
          {
             auto pos = service_deps.find(package.meta.name);
-            if (pos == service_deps.end() || !package.hasSite())
+            if (pos == service_deps.end() || !package.hasSite() ||
+                !needed_by_files.contains(package.meta.name))
                continue;
             auto required = RequiredAccounts{package, packages}.services;
             if (std::ranges::find(required, AccountNumber{"ipfs"}) != required.end())
