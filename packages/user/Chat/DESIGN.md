@@ -464,7 +464,7 @@ ladder; the format is in MESSAGE-SCHEMA.md §5 and `core/src/pad.rs`.
   Chat's own and shorter than ChainMail's, whose paragraph gives ChainMail's measured numbers and speaks of
   compression and attached files. The terminal view does not show the setting yet.
 - **What it costs** (measured on the scratch chain, `e2e/sizes.mjs`): fuel is a straight line in the stored
-  bytes, about 0.063 PSI + 0.0225 PSI per 100 bytes; a short text is 398 bytes stored with no zeros and 588
+  bytes, about 0.063 PSI + 0.0225 PSI per 100 bytes; a text of one character is 402 bytes stored with no zeros (0.1536 PSI) and 588 (0.1955 PSI)
   filled up.
 
 ## Local store and own-device state

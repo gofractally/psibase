@@ -1,6 +1,7 @@
 // sizes.mjs: WHAT A MESSAGE BY THE MAILBOX COSTS, BY ITS LENGTH. A measurement, not a test: it prints a table.
 //
 //   /opt/homebrew/opt/node@22/bin/node packages/user/Chat/e2e/sizes.mjs
+//   HIDE=off ... : both first turn "Hide message length" OFF in Chat's Settings (the default is on)
 //
 // Two new accounts in a headless Chromium through the Home dock, against the scratch chain. The recipient's Chat
 // is CLOSED, so every message is one transaction (chat.send). For texts of 1 to 4000 characters of plain prose:
@@ -483,7 +484,8 @@ const weighs = (d) => {
  * of its own, it ends where the next thing begins). `body` is THE BYTES THE SERVICE STORES (its row's `size` is
  * `body.len()`): a frame that names the carrier ("chat", "mail") around chat-core's `Sealed`. Inside `Sealed`:
  * 97 fixed bytes (suite, from, version, nonce, signature, two offsets), 93 bytes for each key it is sealed to, and
- * the ciphertext, which is THE PACKED MESSAGE (the plaintext a pad would be applied to) and the AEAD's 16-byte tag.
+ * the ciphertext, which is THE FRAME (schema version 4: a 4-byte count, the packed message, and zeros up to a
+ * bucket's length where the sender hides the length) and the AEAD's 16-byte tag. `plain` here is the frame's length.
  */
 const sendArgs = (hex) => {
     const b = Buffer.from(hex, "hex");
@@ -535,8 +537,20 @@ const table = (head, rows) => {
     return all.map((r) => r.map((c, i) => (i === 0 ? c.padEnd(wide[i]) : c.padStart(wide[i]))).join("  ")).join("\n");
 };
 
+const HIDE = (process.env.HIDE ?? "on") !== "off";
+/** Chat's own Settings, through the screen: the switch "Hide message length" is put as `on`; what the screen then says. */
+const hideLength = async (d, on) => {
+    await F(d).locator('[data-testid="nav-settings"]').first().click();
+    const toggle = F(d).locator('[data-testid="hide-length"]');
+    await wait(d, "the switch", async () => (await toggle.isEnabled().catch(() => false)) || undefined, 20000);
+    if (((await toggle.getAttribute("aria-checked")) === "true") !== on) await toggle.click();
+    await wait(d, "the switch as set", async () => ((await toggle.getAttribute("aria-checked")) === String(on) && (await toggle.isEnabled())) || undefined, 30000);
+    const said = { label: flat(await F(d).locator("#hide-length-label").innerText()), does: flat(await F(d).locator('[data-testid="hide-length-said"]').innerText()), note: flat(await F(d).locator('[data-testid="settings-note"]').innerText().catch(() => "")) };
+    await F(d).locator('[data-testid="settings-back"]').click();
+    return said;
+};
 const [alice, bob] = [process.argv[2] ?? testName("sizeal"), process.argv[3] ?? testName("sizebo")];
-console.log(`accounts: ${alice}, ${bob}   chain: ${originOf("home")}`);
+console.log(`accounts: ${alice}, ${bob}   chain: ${originOf("home")}   Hide message length: ${HIDE ? "ON (the default)" : "OFF"}`);
 const browser = await launch({ fakeMedia: true, args: (process.env.CHROME_ARGS ?? "").split(" ").filter(Boolean) });
 const A = await device(browser, { label: "alice" });
 const B = await device(browser, { label: "bob" });
@@ -564,12 +578,20 @@ try {
             const f = await openChat(d);
             await until("the empty list", () => f.locator('[data-testid="list-empty"]').isVisible(), 30000);
         });
-    await step(`0: the two add each other in Contacts; ${bob}'s Chat is CLOSED from here on, so every message goes by the mailbox`, async () => {
+    await step(`0: the two add each other in Contacts${HIDE ? "" : `, each turns "Hide message length" OFF in Chat's Settings`}; ${bob}'s Chat is CLOSED from here on, so every message goes by the mailbox`, async () => {
         await addContact(A, bob);
         await addContact(B, alice);
-        await closeChat(B);
-        await openChat(A);
+        let said = null;
+        for (const d of [B, A]) {
+            await openChat(d);
+            const done = await meter([d]);
+            said = await hideLength(d, HIDE);
+            const m = await done();
+            hold(m.rows[0].transactions === 0, `the setting cost a transaction: ${costWords(m)}`);
+            if (d === B) await closeChat(B);
+        }
         conv = await newMessageTo(A, bob);
+        return `the screen: "${said.label}": "${said.does}"${said.note ? `; and: "${said.note}"` : ""}; setting it was no transaction`;
     });
     await step(`1: the FIRST message (it carries what a first contact carries)`, async () => {
         const r = await weigh(A, "first message, 9 characters", async () => {
@@ -622,24 +644,24 @@ try {
         const line = fit(texts2.map((r) => [r.bodies[0], r.fuel]));
         const per100 = line.slope * 100;
         const s0 = texts2[0].sends[0];
-        console.log(`\nSTORED SIZE: the length of the \`body\` argument of chat.send, read from the pushed transaction's trace (the service's row holds exactly these bytes and its \`size\` is their count; the query service was not asked). "posted" is the whole signed transaction as posted. "plain" is the packed message inside (the ciphertext less its 16-byte tag).`);
-        console.log(`a stored mail of two people = plain + ${s0.body - s0.plain} bytes (carrier frame, Sealed's 97 fixed bytes, ${s0.slots} slots of 93, the tag); plain = the text + ${[...new Set(texts2.map((r) => r.sends[0].plain - r.chars))].join(" or ")} bytes (the message's ids, time and framing)`);
+        console.log(`\nSTORED SIZE: the length of the \`body\` argument of chat.send, read from the pushed transaction's trace (the service's row holds exactly these bytes and its \`size\` is their count; the query service was not asked). "posted" is the whole signed transaction as posted. "inside" is the frame that is sealed (the ciphertext less its 16-byte tag): a 4-byte count, the packed message, and with the length hidden zeros up to its bucket.`);
+        console.log(`a stored mail of two people = inside + ${s0.body - s0.plain} bytes (carrier frame, Sealed's 97 fixed bytes, ${s0.slots} slots of 93, the tag)${HIDE ? "" : `; inside = the text + ${[...new Set(texts2.map((r) => r.sends[0].plain - r.chars))].join(" or ")} bytes (the count, the message's ids, time and framing)`}`);
         console.log(`\nTHE LINE (fuel against stored bytes, ${texts2.length} texts): fuel = ${line.fixed.toFixed(4)} PSI + ${per100.toFixed(4)} PSI per 100 stored bytes (the worst a row is off the line: ${line.worst.toFixed(4)} PSI)`);
         const padded = (s) => {
-            const to = bucket(4 + s.plain);
+            const to = bucket(s.plain);
             return { to, extra: to - s.plain, fuel: (to - s.plain) * line.slope };
         };
         console.log(
             "\n" +
                 table(
-                    ["what", "chars", "tx", "posted B", "stored B", "fuel PSI", "plain B", "padded to", "+bytes", "+fuel PSI", "+%"],
+                    ["what", "chars", "tx", "posted B", "stored B", "fuel PSI", "inside B", "its bucket", "+bytes", "+fuel PSI", "+%"],
                     [...rows, { ...receipt, chars: "" }, { ...reaction, chars: "" }].map((r) => {
                         const p = r.sends.length === 1 && r.sends[0].whole ? padded(r.sends[0]) : null;
                         return [r.what, r.chars, r.transactions, r.posted, r.bodies.join("+") || "-", r.fuel === null ? "?" : r.fuel.toFixed(4), ...(p ? [r.sends[0].plain, p.to, p.extra, p.fuel.toFixed(4), r.fuel ? `${((100 * p.fuel) / r.fuel).toFixed(0)}%` : ""] : ["", "", "", "", ""])];
                     }),
                 ),
         );
-        console.log(`\nPADDED, BY ARITHMETIC ONLY (nothing padded was sent): frame = 4 + plain, raised to the ladder (a multiple of 256 up to 4096; above, of 1/16 of the power of two at or below it); +bytes = frame - plain; +fuel = +bytes x ${line.slope.toFixed(6)} PSI (the line's slope).`);
+        console.log(`\n"its bucket": the ladder's length for that frame (a multiple of 256 up to 4096; above, of 1/16 of the power of two at or below it); +bytes = bucket - inside; +fuel = +bytes x ${line.slope.toFixed(6)} PSI (the line's slope). ${HIDE ? "With the length HIDDEN every +bytes is 0: the frames ARE their buckets, measured." : "With the length SHOWN this is, by arithmetic, what hiding it would add."}`);
     }
     for (const d of [A, B]) if (d.notApplied.length) note(`${d.label}: transactions that were not applied: ${d.notApplied.join(" | ")}`);
 } catch (e) {
