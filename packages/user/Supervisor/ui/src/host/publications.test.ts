@@ -1,0 +1,353 @@
+// @vitest-environment node
+// PENDING PUBLICATIONS (publications.ts) as the host runs them (host.ts `submit`, `app_publish`): what is added to
+// a transaction the user makes, that THE REAL CHECK (consent.ts) passes it, and every case where nothing is added
+// and the user's transaction goes exactly as it was.
+import { describe, expect, it } from "vitest";
+
+import type { AppKeyRequest, AppKeySaid } from "./app-keys";
+import type { HostCall } from "./broker";
+import { type Channel, ClientHost, type HostDeps, type SubmitRequest } from "./host";
+import { MARK_FOR_MS, MAX_ACTIONS, NO_VAULT, OTHER_KIND, OTHER_PASSKEY, PENDING, PUBLISHED, UNREAD_FOR_MS, rowsOf, rowsQuery } from "./publications";
+import { KEY_EXTENDED, KEY_PLAIN, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
+import { memoryVouches } from "./vouches";
+
+const turns = () => new Promise((r) => setTimeout(r, 5));
+const hexOf = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const bytesOf = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+/** A vault's keys (made up; the checks compare bytes): each depends on the passkey, and an app's on the app. */
+const firstOf = (passkey: string) => "03" + hexOf(new TextEncoder().encode(`first ${passkey}`.padEnd(64, ".")));
+const plainOf = (passkey: string, app: string) => "02" + hexOf(new TextEncoder().encode(`p ${passkey} ${app}`.padEnd(32, ".")));
+const extendedOf = (passkey: string, app: string) => "03" + hexOf(new TextEncoder().encode(`x ${passkey} ${app}`.padEnd(64, ".")));
+
+type Row = { kind: number; key: string };
+const made = (options: { vault?: "none" | string; passkey?: string } = {}) => {
+    const passkey = options.passkey ?? "this";
+    /** The directory's rows for alice: the chain. */
+    const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100 };
+    const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true };
+    const submitted: SubmitRequest[] = [];
+    const answers: { id: number; method: string; json: string }[] = [];
+    const queries: { query: string; atLeast: number }[] = [];
+    const vaultAsked: { op: string; page?: Channel }[] = [];
+    const logged: string[] = [];
+    const rows = new Map<string, string>();
+    const host = new ClientHost({
+        user: "alice",
+        chain: "c0ffee",
+        vouches: memoryVouches(),
+        tables: {
+            get: async (app: string, table: string, key: string) => rows.get(`${app}/${table}/${key}`) ?? null,
+            apply: async (app: string, writes: { table: string; key: string; value: string | null }[]) => {
+                for (const w of writes) w.value === null ? rows.delete(`${app}/${w.table}/${w.key}`) : rows.set(`${app}/${w.table}/${w.key}`, w.value);
+                return true;
+            },
+        },
+        ...(options.vault === "none"
+            ? {}
+            : {
+                  appKeys: async (request: AppKeyRequest, page?: Channel): Promise<AppKeySaid> => {
+                      vaultAsked.push({ op: request.op, ...(page ? { page } : {}) });
+                      if (world.vault) return { ok: false, code: world.vault };
+                      if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: firstOf(passkey) } };
+                      if (request.op === "ks/app-pub") return { ok: true, value: { key: plainOf(passkey, request.app) } };
+                      if (request.op === "ks/app-xpub") return { ok: true, value: { key: extendedOf(passkey, request.app) } };
+                      return { ok: false, code: "invalid-input" };
+                  },
+              }),
+        // The node: the transaction's publish actions do what the service does (create-only: nothing over a row).
+        submit: async (request: SubmitRequest) => {
+            submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
+            if (world.submitFails) throw new Error(world.submitFails);
+            chain.block += 1;
+            if (world.applies)
+                for (const a of request.actions) {
+                    if (a.service !== "key-roots") continue;
+                    // (suite u8 at 4, the key after the 9-byte head; app u64 at 4, kind at 12, the key after 17.)
+                    if (a.method === "publishAccount" && chain.firstContact === "") chain.firstContact = hexOf(a.data.slice(9));
+                    if (a.method === "publishAppKey") {
+                        const app = [...["shop", "chat", "notes"]].find((name) => hexOf(packPublishAppKey(accountNumber(name)!, KEY_PLAIN, new Uint8Array(0))).slice(8, 24) === hexOf(a.data.slice(4, 12)))!;
+                        if (!chain.keys.has(app)) chain.keys.set(app, { kind: a.data[12], key: hexOf(a.data.slice(17)) });
+                    }
+                }
+            return { id: "tx", block: chain.block };
+        },
+        query: async (service: string, _type: string, body: Uint8Array, atLeast?: number) => {
+            const query = new TextDecoder().decode(body);
+            queries.push({ query, atLeast: atLeast ?? 0 });
+            if (service !== "key-roots" || !chain.answers) throw new Error("refused: the node refused the query (400)");
+            const app = /app: "([^"]+)"/.exec(query)![1];
+            const row = chain.keys.get(app);
+            return new TextEncoder().encode(JSON.stringify({ data: { keysOf: [{ account: "alice", state: row ? "key" : chain.firstContact ? "first-contact" : "no-account", kind: row?.kind ?? 0, key: row?.key ?? "", firstContact: chain.firstContact }] } }));
+        },
+        now: () => world.now,
+        // (The node's head: at the block of the last transaction, so a write is not held for its floor.)
+        headStamp: async () => chain.block,
+        setTimeout: () => undefined,
+        clearTimeout: () => undefined,
+        log: (line: string) => void logged.push(line),
+    } as unknown as HostDeps);
+    const inner = host as unknown as { open: Map<number, { channel: Channel; id: number }>; hostCall(call: HostCall): void; answer(id: number, method: string, json: string): void };
+    inner.answer = (id, method, json) => void answers.push({ id, method, json });
+    let last = 100;
+    let roots = 0;
+    const pages = new Map<string, Channel>();
+    /** A page of `app` (its one channel here), with a call open at a root of its own. */
+    const page = (app: string, change: Partial<Channel> = {}) => {
+        const name = `${app} ${JSON.stringify(change)}`;
+        if (!pages.has(name)) pages.set(name, { app, send: () => undefined, ...change });
+        return pages.get(name)!;
+    };
+    const answerOf = async (id: number) => {
+        await turns();
+        const answer = answers.find((a) => a.id === id);
+        return answer && { method: answer.method, value: JSON.parse(answer.json) };
+    };
+    /** `app`'s plugin submits `count` actions of its own from `app`'s page; answers what left for the key store (or the refusal). */
+    const submit = async (app: string, count = 1, extra: Partial<HostCall> = {}, change: Partial<Channel> = {}) => {
+        const channel = page(app, change);
+        const root = ++roots;
+        inner.open.set(root, { channel, id: 1 });
+        const id = ++last;
+        const before = submitted.length;
+        const actions = Array.from({ length: count }, (_, i) => ({ service: app, method: "act", data: hexOf(Uint8Array.of(1, 2, i)) }));
+        inner.hostCall({ id, from: app, app, origin: app, root, notification: false, confirm: false, method: "submit", json: JSON.stringify({ actions }), ...extra } as HostCall);
+        const answer = await answerOf(id);
+        const sent = submitted[before];
+        return { answer, sent, methods: sent?.actions.map((a) => `${a.service}.${a.method}`) ?? [], suffix: sent?.actions.slice(count) ?? [], channel };
+    };
+    /** `app`'s plugin calls `app_publish(kind)`. */
+    const publish = async (app: string, kind: number, origin = app) => {
+        const id = ++last;
+        inner.hostCall({ id, from: app, app, origin, root: 0, notification: false, confirm: false, method: "app_publish", json: JSON.stringify({ kind }) } as HostCall);
+        return (await answerOf(id))?.value;
+    };
+    return { chain, world, submitted, queries, vaultAsked, logged, rows, submit, publish, passkey };
+};
+const accountAction = (passkey = "this") => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(firstOf(passkey))) });
+const keyAction = (app: string, kind: 1 | 2 = KEY_PLAIN, passkey = "this") => ({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, kind, bytesOf(kind === KEY_PLAIN ? plainOf(passkey, app) : extendedOf(passkey, app))) });
+
+describe("the account's row rides the account's next transaction of any kind", () => {
+    it("an ordinary transaction carries `publishAccount` last, passes the check, and the row is there; the next carries nothing and asks nothing", async () => {
+        const h = made();
+        const first = await h.submit("shop", 2);
+        expect(first.answer?.method).toBe("ok");
+        expect(first.methods).toEqual(["shop.act", "shop.act", "key-roots.publishAccount"]);
+        expect(first.suffix).toEqual([accountAction()]);
+        expect(h.chain.firstContact).toBe(firstOf("this"));
+        // The vault was asked through THE PAGE'S frame (the appender's read, the check's, and the read after).
+        expect(h.vaultAsked.every((a) => a.page === first.channel)).toBe(true);
+        // After it applied the row was read ONCE, at the receipt's block or later, and marked by what it holds.
+        expect(h.queries.map((q) => q.atLeast)).toEqual([0, 101]);
+        const [queries, asked] = [h.queries.length, h.vaultAsked.length];
+        const second = await h.submit("shop");
+        expect(second.methods).toEqual(["shop.act"]);
+        const other = await h.submit("chat");
+        expect(other.methods).toEqual(["chat.act"]);
+        // A page with nothing pending loads no vault and reads no row.
+        expect([h.queries.length, h.vaultAsked.length]).toEqual([queries, asked]);
+    });
+    it("a row that is already there is not published over: nothing is added, and it is remembered", async () => {
+        const h = made();
+        h.chain.firstContact = firstOf("this");
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        const queries = h.queries.length;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.queries.length).toBe(queries);
+    });
+    it("what a device learnt is believed for a day, and then the row is read again", async () => {
+        const h = made();
+        await h.submit("shop");
+        const queries = h.queries.length;
+        h.world.now += MARK_FOR_MS - 1;
+        await h.submit("shop");
+        expect(h.queries.length).toBe(queries);
+        h.world.now += 2;
+        // (Removed nowhere: the read finds it, and nothing is added.)
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.queries.length).toBe(queries + 1);
+    });
+});
+
+describe("an app's row rides the next transaction of THAT APP'S page, once its own plugin asked (`app_publish`)", () => {
+    it("queued, it is `pending`; the app's next transaction carries the account's key and then the app's; afterwards it is `published`", async () => {
+        const h = made();
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        // Asking sends nothing.
+        expect(h.submitted).toEqual([]);
+        // Another app's transaction does not carry shop's row (it carries the account's, which is anybody's to carry).
+        expect((await h.submit("chat")).suffix).toEqual([accountAction()]);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        const sent = await h.submit("shop");
+        expect(sent.answer?.method).toBe("ok");
+        expect(sent.suffix).toEqual([keyAction("shop")]);
+        expect(h.chain.keys.get("shop")).toEqual({ kind: KEY_PLAIN, key: plainOf("this", "shop") });
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+    });
+    it("both rows in one transaction, the account's first: exactly the shape the check takes; an extended key where the app asked for one", async () => {
+        const h = made();
+        expect(await h.publish("shop", KEY_EXTENDED)).toBe(PENDING);
+        const sent = await h.submit("shop");
+        expect(sent.answer?.method).toBe("ok");
+        expect(sent.suffix).toEqual([accountAction(), keyAction("shop", KEY_EXTENDED)]);
+        expect(h.chain.keys.get("shop")).toEqual({ kind: KEY_EXTENDED, key: extendedOf("this", "shop") });
+    });
+    it("THE KIND IS THE FIRST ONE PUBLISHED: a later call with the other kind is answered `other-kind`, queues nothing and changes nothing", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        await h.submit("shop");
+        expect(await h.publish("shop", KEY_EXTENDED)).toBe(OTHER_KIND);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.chain.keys.get("shop")).toEqual({ kind: KEY_PLAIN, key: plainOf("this", "shop") });
+        // Also on a device that has learnt nothing yet (the row is read): the same answer, nothing queued.
+        const fresh = made();
+        fresh.chain.firstContact = firstOf("this");
+        fresh.chain.keys.set("shop", { kind: KEY_PLAIN, key: plainOf("this", "shop") });
+        expect(await fresh.publish("shop", KEY_EXTENDED)).toBe(OTHER_KIND);
+        expect((await fresh.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(await fresh.publish("shop", KEY_PLAIN)).toBe(PUBLISHED);
+        // While it is only QUEUED the app's last word stands (nothing is published yet).
+        const queued = made();
+        await queued.publish("shop", KEY_PLAIN);
+        await queued.publish("shop", KEY_EXTENDED);
+        expect((await queued.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop", KEY_EXTENDED)]);
+    });
+    it("what is no kind is refused, and a host with no vault answers `no-vault` and queues nothing", async () => {
+        const h = made();
+        expect(String(await h.publish("shop", 3))).toMatch(/a published key is plain \(1\) or extended \(2\)/);
+        const bare = made({ vault: "none" });
+        expect(await bare.publish("shop", KEY_PLAIN)).toBe(NO_VAULT);
+        expect((await bare.submit("shop")).methods).toEqual(["shop.act"]);
+        const locked = made({ vault: "locked" });
+        expect(await locked.publish("shop", KEY_PLAIN)).toBe(NO_VAULT);
+    });
+});
+
+describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was", () => {
+    it("THE VAULT DID NOT SAY THE KEYS, whatever the reason (kept apart by the browser, locked, not reached): no suffix, and the transaction succeeds", async () => {
+        for (const code of ["not-here", "locked", "unavailable"]) {
+            const h = made({ vault: code });
+            const sent = await h.submit("shop", 2);
+            expect(sent.answer?.method).toBe("ok");
+            expect(sent.methods).toEqual(["shop.act", "shop.act"]);
+            // Nothing is remembered of it: the next transaction asks again, and with a vault that answers it rides.
+            h.world.vault = undefined;
+            expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+        }
+        const bare = made({ vault: "none" });
+        const sent = await bare.submit("shop");
+        expect([sent.answer?.method, sent.methods]).toEqual(["ok", ["shop.act"]]);
+        expect(bare.queries).toEqual([]);
+    });
+    it("AN OLDER DIRECTORY, or a node that does not answer: no suffix, the transaction succeeds, and the directory is left alone for a while", async () => {
+        const h = made();
+        h.chain.answers = false;
+        await h.publish("shop", KEY_PLAIN);
+        const sent = await h.submit("shop");
+        expect([sent.answer?.method, sent.methods]).toEqual(["ok", ["shop.act"]]);
+        const queries = h.queries.length;
+        await h.submit("shop");
+        expect(h.queries.length).toBe(queries);
+        // Later it answers: what was pending rides.
+        h.chain.answers = true;
+        h.world.now += UNREAD_FOR_MS + 1;
+        expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("from the terminal page, for a transaction to be confirmed, and for key-roots' own page: nothing, and no vault is asked", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        const asked = h.vaultAsked.length;
+        expect((await h.submit("shop", 1, {}, { shell: "cli" })).methods).toEqual(["shop.act"]);
+        expect((await h.submit("shop", 1, {}, { shell: "home", terminal: true })).methods).toEqual(["shop.act"]);
+        // (To be confirmed: refused by the check as ever, and nothing was added to it first.)
+        const confirm = await h.submit("shop", 1, { confirm: true });
+        expect(confirm.answer?.method).toBe("error");
+        expect(confirm.sent).toBeUndefined();
+        expect((await h.submit("key-roots")).methods).toEqual(["key-roots.act"]);
+        expect(await h.publish("key-roots", KEY_PLAIN)).toBe(NO_VAULT);
+        expect(h.vaultAsked.length).toBe(asked);
+        // In the dock it is the app's page's.
+        expect((await h.submit("shop", 1, {}, { shell: "home" })).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("AT THE MOST ACTIONS a transaction has: nothing past it; with room for one, the app's row (the account's waits)", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        const full = await h.submit("shop", MAX_ACTIONS);
+        expect([full.answer?.method, full.sent.actions.length]).toEqual(["ok", MAX_ACTIONS]);
+        const one = await h.submit("shop", MAX_ACTIONS - 1);
+        expect(one.sent.actions.length).toBe(MAX_ACTIONS);
+        expect(one.suffix).toEqual([keyAction("shop")]);
+        expect((await h.submit("shop")).suffix).toEqual([accountAction()]);
+    });
+});
+
+describe("the row holds ANOTHER KEY than this device's passkey makes", () => {
+    it("nothing is added and nothing retried; the plugin is told `other-passkey`; it is noted once and believed for a day", async () => {
+        const h = made();
+        h.chain.firstContact = firstOf("another");
+        h.chain.keys.set("shop", { kind: KEY_PLAIN, key: plainOf("another", "shop") });
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(OTHER_PASSKEY);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.logged.filter((line) => /does not make/.test(line))).toEqual([
+            "key-roots holds a key for the account that this device's passkey does not make",
+            "key-roots holds a key for shop that this device's passkey does not make",
+        ]);
+        const queries = h.queries.length;
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(OTHER_PASSKEY);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.queries.length).toBe(queries);
+        expect(h.logged.filter((line) => /does not make/.test(line)).length).toBe(2);
+    });
+    it("THE RACE: another device's key landed first, so the action did nothing; the transaction succeeded, and the read after it finds the other key", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        h.world.applies = false;
+        const sent = await h.submit("shop");
+        expect(sent.suffix).toEqual([accountAction(), keyAction("shop")]);
+        // (What the other device wrote, in the same block.)
+        h.chain.firstContact = firstOf("another");
+        h.chain.keys.set("shop", { kind: KEY_PLAIN, key: plainOf("another", "shop") });
+        h.world.now += UNREAD_FOR_MS + 1;
+        expect(sent.answer?.method).toBe("ok");
+        // The read after the receipt ran with the rows as they were then (none): still pending, and the next transaction's read finds them.
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(OTHER_PASSKEY);
+    });
+});
+
+describe("the transaction that carried a publication FAILS", () => {
+    it("for whatever reason: it stays pending, the retry goes WITHOUT it, and it is not added again for a day", async () => {
+        const h = made();
+        await h.publish("shop", KEY_PLAIN);
+        h.world.submitFails = "chain: out of fuel";
+        const failed = await h.submit("shop");
+        expect(failed.answer).toMatchObject({ method: "error" });
+        expect(failed.suffix).toEqual([accountAction(), keyAction("shop")]);
+        h.world.submitFails = undefined;
+        const retry = await h.submit("shop");
+        expect([retry.answer?.method, retry.methods]).toEqual(["ok", ["shop.act"]]);
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        // Another app's transaction does not carry the account's row either, for that day.
+        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
+        h.world.now += MARK_FOR_MS + 1;
+        expect(await h.publish("shop", KEY_PLAIN)).toBe(PENDING);
+        expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("ONE transaction is sent for one request: nothing is sent a second time by the host", async () => {
+        const h = made();
+        h.world.submitFails = "chain: refused";
+        await h.submit("shop");
+        expect(h.submitted.length).toBe(1);
+    });
+});
+
+describe("the directory's answer", () => {
+    it("is one entry for the account asked, with hex keys or none; anything else is no answer", () => {
+        expect(rowsQuery("alice", "shop")).toBe('query { keysOf(accounts: ["alice"], app: "shop") { account state kind key firstContact } }');
+        const entry = { account: "alice", state: "key", kind: 1, key: "02AB", firstContact: "03cd" };
+        expect(rowsOf(JSON.stringify({ data: { keysOf: [entry] } }), "alice")).toEqual({ firstContact: "03cd", kind: 1, key: "02ab" });
+        for (const bad of [{ data: { keysOf: [] } }, { data: { keysOf: [entry, entry] } }, { data: { keysOf: [{ ...entry, account: "bob" }] } }, { data: { keysOf: [{ ...entry, key: "zz" }] } }, { data: { keysOf: [{ ...entry, kind: "1" }] } }, { errors: [{ message: "unknown field" }] }])
+            expect(rowsOf(JSON.stringify(bad), "alice")).toBeUndefined();
+        expect(rowsOf("not json", "alice")).toBeUndefined();
+    });
+});

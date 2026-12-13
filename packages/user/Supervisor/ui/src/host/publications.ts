@@ -1,0 +1,263 @@
+// PENDING PUBLICATIONS (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6A): the user's keys, published by THE
+// HOST at the end of a transaction the user is making anyway, and never by a transaction of its own.
+//
+// WHAT IS PENDING, in memory only (each entry is made again from the vault, so nothing is lost with it):
+//   - THE ACCOUNT'S ROW (its first-contact key), for as long as this device does not know it is there: it rides
+//     the account's next transaction from any app's page;
+//   - AN APP'S ROW (the user's ONE key in that app, of the kind the app chose), from when the app's own plugin
+//     asks (`app_publish`; the broker decided that the chain of calls is the app's own): it rides the next
+//     transaction THAT APP'S page makes.
+//
+// WHAT THE HOST ADDS (`suffix`) is what ./consent.ts lets end a transaction, byte for byte: `publishAccount` and
+// then `publishAppKey` for the page's app, packed by ./transaction.ts from the keys the user's own vault says.
+// Before adding, the rows are read and the vault is asked; a row that is there is never published over (the
+// service would do nothing, and the user would pay for it), and a row with ANOTHER key than this vault makes is
+// remembered and told, never retried.
+//
+// WHAT THIS DEVICE REMEMBERS (the host's tables for the user, under the directory's name), each for a day and then
+// read again: `same` (the row holds this vault's key, of a kind), `other` (it holds a key this vault does not
+// make), `failed` (a transaction that carried the publication failed: it is not added again for a day, so that a
+// publication costs a person one failed transaction at the very worst, and their retry goes without it).
+//
+// AN OLDER DIRECTORY (one without the create-only actions) does not answer `keysOf` either: they are one package.
+// The read fails, nothing is added, and it is not read again for a while. There is no other behaviour for it.
+import type { AppKeyRequest, AppKeySaid, OwnKeys } from "./app-keys";
+import { ownKeysOf } from "./app-keys";
+import { KEY_EXTENDED, KEY_PLAIN, KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY, accountNumber, packPublishAccount, packPublishAppKey } from "./transaction";
+
+/** What `app_publish` answers (rust/psibase_client_plugin/src/host.rs `published`). */
+export const PUBLISHED = 0;
+export const PENDING = 1;
+export const OTHER_PASSKEY = 2;
+export const OTHER_KIND = 3;
+export const NO_VAULT = 4;
+export type PublishAnswer = typeof PUBLISHED | typeof PENDING | typeof OTHER_PASSKEY | typeof OTHER_KIND | typeof NO_VAULT;
+export type PublishKind = typeof KEY_PLAIN | typeof KEY_EXTENDED;
+
+/** The most actions a transaction has (rust/psibase_broker/src/broker.rs `MAX_ACTIONS`): nothing is added past it. */
+export const MAX_ACTIONS = 64;
+/** How long what this device learnt is believed before the chain is read again. */
+export const MARK_FOR_MS = 24 * 60 * 60 * 1000;
+/** How long the directory is left alone after it could not be read (an older service, a node that did not answer). */
+export const UNREAD_FOR_MS = 60 * 1000;
+/** The host's table for the marks (under the app `key-roots`), and the key of the account's own row in it. */
+export const MARKS_TABLE = "published";
+export const ACCOUNT_MARK = "";
+
+const hex = (text: string) => Array.from(new TextEncoder().encode(text), (b) => b.toString(16).padStart(2, "0")).join("");
+const unhex = (h: string) => new TextDecoder().decode(Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16)));
+const bytes = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
+/** The key of an app's mark in the table (hex, as every key of the host's tables is); `ACCOUNT_MARK`: the account's row. */
+export const markKey = (app: string) => hex(`row:${app}`);
+
+type Mark = { what: "same"; kind: number; at: number } | { what: "other"; at: number } | { what: "failed"; at: number };
+const markText = (mark: Mark) => hex(mark.what === "same" ? `same:${mark.kind}:${mark.at}` : `${mark.what}:${mark.at}`);
+const markOf = (kept: string | null, now: number): Mark | undefined => {
+    if (!kept) return undefined;
+    const m = /^(?:same:([012])|(other|failed)):(\d{1,16})$/.exec(unhex(kept));
+    if (!m) return undefined;
+    const at = Number(m[3]);
+    // (A mark of the future is no mark: a clock that went back does not make one last.)
+    if (!(now - at < MARK_FOR_MS) || at > now) return undefined;
+    return m[1] !== undefined ? { what: "same", kind: Number(m[1]), at } : { what: m[2] as "other" | "failed", at };
+};
+
+/** The rows as the directory says them for the user and one app: "" where there is none. */
+export type RowsRead = { firstContact: string; kind: number; key: string };
+/** The directory's query for them (`keysOf`: one account, one app). */
+export const rowsQuery = (user: string, app: string) => `query { keysOf(accounts: [${JSON.stringify(user)}], app: ${JSON.stringify(app)}) { account state kind key firstContact } }`;
+const KEY_HEX = /^(?:[0-9a-f]{2})*$/;
+/** The rows from the query's answer; undefined: not an answer to it. */
+export const rowsOf = (answer: string, user: string): RowsRead | undefined => {
+    try {
+        const entries = (JSON.parse(answer) as { data?: { keysOf?: unknown } }).data?.keysOf;
+        const entry = Array.isArray(entries) && entries.length === 1 ? (entries[0] as Record<string, unknown>) : undefined;
+        if (!entry || entry.account !== user || typeof entry.key !== "string" || typeof entry.firstContact !== "string" || typeof entry.kind !== "number") return undefined;
+        const [key, firstContact] = [entry.key.toLowerCase(), entry.firstContact.toLowerCase()];
+        if (!KEY_HEX.test(key) || !KEY_HEX.test(firstContact)) return undefined;
+        return { firstContact, kind: entry.kind, key };
+    } catch {
+        return undefined;
+    }
+};
+
+export type PublicationDeps<Page> = {
+    user: string;
+    /** The vault's frame (./app-keys.ts): through the frame that has `page`, where one is named. None: this host has no vault. */
+    appKeys?(request: AppKeyRequest, page?: Page): Promise<AppKeySaid>;
+    /** One GraphQL query of a service as the user, at the host's floor or `atLeast`; rejects where it is not answered. */
+    query(service: string, text: string, atLeast?: number): Promise<string>;
+    /** The host's tables (./tables.ts): only `key-roots`' `MARKS_TABLE` is touched. */
+    tables: { get(app: string, table: string, key: string): Promise<string | null>; apply(app: string, writes: { table: string; key: string; value: string | null; check: boolean; expect: string | null }[]): Promise<unknown> };
+    now(): number;
+    /** The directory holds a key for the user (in `app`; "": the account's own) that this device's passkey does not make. */
+    other?(app: string): void;
+    log?(line: string): void;
+};
+
+type Action = { service: string; method: string; data: Uint8Array };
+/** What was added to one transaction: the actions, and which rows they are for. */
+export type Suffix = { actions: Action[]; account: boolean; app?: string };
+const NOTHING: Suffix = { actions: [], account: false };
+
+export class Publications<Page = unknown> {
+    /** An app's row that is to ride that app's next transaction, and of which kind. */
+    private readonly pending = new Map<string, PublishKind>();
+    /** Until when the directory is not read again (it could not be). */
+    private unreadUntil = 0;
+
+    constructor(private readonly deps: PublicationDeps<Page>) {}
+
+    private async mark(app: string): Promise<Mark | undefined> {
+        try {
+            return markOf(await this.deps.tables.get(KEY_ROOTS_APP, MARKS_TABLE, markKey(app)), this.deps.now());
+        } catch {
+            return undefined;
+        }
+    }
+    private async setMark(app: string, mark: Mark | undefined): Promise<void> {
+        try {
+            await this.deps.tables.apply(KEY_ROOTS_APP, [{ table: MARKS_TABLE, key: markKey(app), value: mark ? markText(mark) : null, check: false, expect: null }]);
+        } catch {
+            // (Not kept: the next transaction reads the row again.)
+        }
+    }
+
+    private async rows(app: string, atLeast?: number): Promise<RowsRead | undefined> {
+        if (this.deps.now() < this.unreadUntil) return undefined;
+        try {
+            const read = rowsOf(await this.deps.query(KEY_ROOTS_APP, rowsQuery(this.deps.user, app), atLeast), this.deps.user);
+            if (read) return read;
+        } catch {
+            // (Below.)
+        }
+        this.unreadUntil = this.deps.now() + UNREAD_FOR_MS;
+        return undefined;
+    }
+
+    /**
+     * THE VAULT'S OWN ANSWER, IN THIS BROWSER, NOW, or nothing: whatever the reason it did not say (locked, kept
+     * apart by the browser, not on this device, not reached), NOTHING IS ADDED and the user's transaction goes as
+     * it was. A suffix is only ever added with keys this read gave, so the checks that follow can find them too.
+     */
+    private async own(app: string, page?: Page): Promise<OwnKeys | undefined> {
+        const door = this.deps.appKeys;
+        if (!door) return undefined;
+        const own = await ownKeysOf((request) => door(request, page), app);
+        return own.unsaid === undefined ? own : undefined;
+    }
+
+    /**
+     * What the rows are to this vault, written to the device's marks: the account's row, and (where `kind` says the
+     * app asked for one) the app's. Answers what is still to be published. A row with another key is told once.
+     */
+    private async settle(app: string, kind: PublishKind | undefined, rows: RowsRead, own: OwnKeys): Promise<{ account: boolean; key: "absent" | "same" | "other-kind" | "other" | "unasked" }> {
+        const at = this.deps.now();
+        let account = false;
+        if (rows.firstContact === "") account = own.firstContact !== undefined;
+        else if (rows.firstContact === own.firstContact) await this.setMark(ACCOUNT_MARK, { what: "same", kind: 0, at });
+        else if ((await this.mark(ACCOUNT_MARK))?.what !== "other") {
+            await this.setMark(ACCOUNT_MARK, { what: "other", at });
+            this.deps.other?.("");
+        }
+        if (kind === undefined) return { account, key: "unasked" };
+        if (rows.key === "") return { account, key: "absent" };
+        const [mine, theOther] = kind === KEY_PLAIN ? [own.plain, own.extended] : [own.extended, own.plain];
+        if (rows.kind === kind && rows.key === mine) {
+            await this.setMark(app, { what: "same", kind, at });
+            this.pending.delete(app);
+            return { account, key: "same" };
+        }
+        if (rows.kind !== kind && (rows.kind === KEY_PLAIN || rows.kind === KEY_EXTENDED) && rows.key === theOther) {
+            await this.setMark(app, { what: "same", kind: rows.kind, at });
+            this.pending.delete(app);
+            return { account, key: "other-kind" };
+        }
+        if ((await this.mark(app))?.what !== "other") {
+            await this.setMark(app, { what: "other", at });
+            this.deps.other?.(app);
+        }
+        this.pending.delete(app);
+        return { account, key: "other" };
+    }
+
+    /**
+     * `app_publish(kind)` of `app`'s own plugin: queues the app's row and answers what is true NOW. Never sends.
+     * (The broker decided who may ask and that `kind` is one of the two.)
+     */
+    async asked(app: string, kind: PublishKind): Promise<PublishAnswer> {
+        if (!this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NO_VAULT;
+        const mark = await this.mark(app);
+        if (mark?.what === "same") return mark.kind === kind ? PUBLISHED : OTHER_KIND;
+        if (mark?.what === "other") return OTHER_PASSKEY;
+        // (After a failed transaction it stays queued; it is not added again while the mark lasts.)
+        if (mark?.what === "failed") return this.pending.set(app, kind), PENDING;
+        const own = await this.own(app);
+        if (!own) return NO_VAULT;
+        const rows = await this.rows(app);
+        // The directory could not be read: queued, and read again when the transaction comes.
+        if (!rows) return this.pending.set(app, kind), PENDING;
+        const { key } = await this.settle(app, kind, rows, own);
+        if (key === "same") return PUBLISHED;
+        if (key === "other-kind") return OTHER_KIND;
+        if (key === "other") return OTHER_PASSKEY;
+        return this.pending.set(app, kind), PENDING;
+    }
+
+    /**
+     * What to add to a transaction of `app`'s page that has `count` actions: nothing, or `publishAccount` and/or
+     * `publishAppKey`. NEVER REJECTS, and whatever cannot be learned adds nothing: the user's transaction goes as
+     * it was. `allowed`: false where a publication is refused (the terminal page; a transaction to be confirmed).
+     */
+    async suffix(app: string, count: number, allowed: boolean, page?: Page): Promise<Suffix> {
+        try {
+            if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
+            const kind = this.pending.get(app);
+            const [accountMark, appMark] = await Promise.all([this.mark(ACCOUNT_MARK), kind === undefined ? undefined : this.mark(app)]);
+            const wantKey = kind !== undefined && !appMark;
+            if (accountMark && !wantKey) return NOTHING;
+            if (count + 1 > MAX_ACTIONS) return NOTHING;
+            const rows = await this.rows(app);
+            if (!rows) return NOTHING;
+            const own = await this.own(app, page);
+            if (!own) return NOTHING;
+            const found = await this.settle(app, wantKey ? kind : undefined, rows, own);
+            const actions: Action[] = [];
+            // (A row this device believes it knows is not written for: `same`, `other`, `failed`.)
+            const account = found.account && !accountMark;
+            if (account) actions.push({ service: KEY_ROOTS_APP, method: PUBLISH_ACCOUNT, data: packPublishAccount(bytes(own.firstContact!)) });
+            const mine = kind === KEY_PLAIN ? own.plain : own.extended;
+            const key = found.key === "absent" && mine !== undefined;
+            if (key) actions.push({ service: KEY_ROOTS_APP, method: PUBLISH_APP_KEY, data: packPublishAppKey(accountNumber(app)!, kind!, bytes(mine!)) });
+            // What does not fit is left for the next transaction: the app's row first (it is what the app asked for).
+            while (count + actions.length > MAX_ACTIONS) actions.shift();
+            const kept = (method: string) => actions.some((a) => a.method === method);
+            return actions.length === 0 ? NOTHING : { actions, account: kept(PUBLISH_ACCOUNT), ...(kept(PUBLISH_APP_KEY) ? { app } : {}) };
+        } catch (e) {
+            this.deps.log?.(`publication: nothing added (${String((e as Error)?.message ?? e)})`);
+            return NOTHING;
+        }
+    }
+
+    /**
+     * The transaction that carried `added` APPLIED, in `block`: the rows are read ONCE, at that block or later, and
+     * each is marked by what it HOLDS (the action may have done nothing: another device was first).
+     */
+    async applied(added: Suffix, app: string, block: number, page?: Page): Promise<void> {
+        if (added.actions.length === 0) return;
+        try {
+            const rows = await this.rows(app, block);
+            const own = rows && (await this.own(app, page));
+            if (rows && own) await this.settle(app, added.app !== undefined ? this.pending.get(app) : undefined, rows, own);
+        } catch (e) {
+            this.deps.log?.(`publication: not read after it applied (${String((e as Error)?.message ?? e)})`);
+        }
+    }
+
+    /** The transaction that carried `added` FAILED, for whatever reason: what it carried is not added again for a day. It stays pending. */
+    async failed(added: Suffix): Promise<void> {
+        const at = this.deps.now();
+        if (added.account) await this.setMark(ACCOUNT_MARK, { what: "failed", at });
+        if (added.app !== undefined) await this.setMark(added.app, { what: "failed", at });
+    }
+}

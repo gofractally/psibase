@@ -306,6 +306,17 @@ publications. It is in memory only: nothing is lost with it, because each entry 
   key of that kind), `pending`, `other-passkey` (the row holds another key), `other-kind` (the row holds this
   vault's key of the other kind: the person removes the row in Home's panel first), `no-vault`. A plugin calls it every time
   it starts: that is the whole queue's persistence.
+- WHO PICKS THE KIND: THE APP, BY THE ARGUMENT OF `app_publish(kind)`, and that explicit argument is the whole
+  declaration (the coordinator's choice, 2026-12-13). It is never inferred from which vault operation the app
+  happened to call first (`app_pub` or `app_xpub`). Why not a key in the app's package manifest:
+  - the row is create-only, so THE FIRST KIND PUBLISHED STANDS; a later call with the other kind is answered
+    `other-kind`, queues nothing and changes nothing (tested), until the person removes the row;
+  - the app chooses for ITS OWN keys in ITS OWN app. Its plugin can already have the vault open whatever is
+    sealed to them, so a manifest takes no power from it; what an extended row weakens (an extended public key
+    and one leaked child's private key give the parent's) is that app's keys only;
+  - a manifest would add a read that can fail on the path to every first publication (the packages service: app
+    to package to kind), and work in `cargo-psibase` and the packages service.
+  While a row is only QUEUED, the app's last call decides its kind.
 - What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`
   and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
   on another device is found again within a day (until then `app_publish` may answer `published` of a row that
@@ -352,9 +363,10 @@ form as the fuel prefix:
   device store says `same`, `other` or `failed`.
 - THE INSTALLED SERVICE MUST HAVE THE CREATE-ONLY ACTIONS FIRST. Today's `key-roots` has only `set`, which
   aborts on an existing row. The actions and their no-op tests land, and are installed, before any host code
-  appends (section 11). A host learns it by reading the service's published schema once in its life: the two
-  actions there, it appends; not there or not readable, it does not. There is no other behaviour for an older
-  service.
+  appends (section 11). A HOST LEARNS IT FROM THE READ IT MAKES ANYWAY: the actions and the query `keysOf` are
+  one package, so a directory that does not answer `keysOf` is an older one. The read fails, nothing is appended,
+  and the directory is left alone for a minute (`UNREAD_FOR_MS`). No schema is read. There is no other behaviour
+  for an older service.
 - THE SUFFIX'S PINNED SHAPE: at most 1 `publishAccount` and then at most 1 `publishAppKey`, in that order.
   THE CHECK DOES NOT PARSE THEM. It BUILDS the one or two actions it expects and requires THE WHOLE PACKED BYTES
   of each to be equal (sender, service, method, arguments), so the check and the service cannot read an action
@@ -377,6 +389,21 @@ form as the fuel prefix:
   mid-ask). The third check runs EVERY round of `hostSubmit` under the transaction lock
   (`supervisor.ts:1480-1509`), where the vault cannot be waited for: `hostSubmit` asks the vault ONCE, before
   the first round and outside the lock, and every round's check compares with that one answer.
+- WHAT THE VAULT IS ASKED, AND WHEN. Each check asks it LAST, only for a transaction that every other rule of
+  its branch has passed, and asks three things (`ks/account-keys`, `ks/app-pub`, `ks/app-xpub`). Three checks
+  and the appender's own read (before, and once after the receipt): about fifteen vault messages for a
+  transaction that carries a suffix. THAT HAPPENS ONCE AN APP AND AN ACCOUNT ON A DEVICE (and once for the
+  account's row): afterwards the device's mark says `same` and no transaction asks the vault or reads a row for
+  a day.
+- A VAULT THAT CANNOT SAY THE KEYS NEVER COSTS THE PERSON THEIR TRANSACTION. The appender appends ONLY after
+  its OWN read of the vault, in this browser, now, gave the keys; for any other answer (`locked`; `not-here`,
+  which is what a browser that keeps the vault's storage apart from the page answers, Safari; `unavailable`)
+  NOTHING is appended and the transaction goes out as it was (tested for each). The checks pass the vault's code
+  through: only `locked` answers `vault-locked` ("open it with your passkey"); every other code is a plain
+  `publication:` refusal, since unlocking cures none. A refusal of the supervisor's round is SHOWN, not retried;
+  with the rule above it can only arise where the vault was locked or lost between the host's read and the
+  signing. REAL SAFARI IS UNDETERMINED: this is read from the code and tested with a vault that answers
+  `not-here`; no Safari has run it.
 - `DENIED` is unchanged. The suffix is not "an action of key-roots allowed"; it is a shape, as fuel is.
 
 ### What happens to the person's transaction
@@ -941,3 +968,13 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   the frame that has the page; `frame.ts` `stores`; `supervisor.ts` `ownKeysOfSubmit`, once before the rounds).
   The two actions are packed in `host/transaction.ts` and their bytes are pinned in both languages
   (`consent.test.ts`, `service/src/app_key_tests.rs` `the_publish_actions_arguments_are_these_bytes`).
+- `app_publish(kind)`: the runtime's call and `published` answers (`rust/psibase_client_plugin/src/host.rs`), the
+  broker's rule (a plugin, signed in, one of the two kinds, a chain of calls that is the app's own:
+  `rust/psibase_broker/src/broker.rs` `app_publish_call`), the terminal's answer `no-vault`.
+- THE HOST APPENDS (6A): `host/publications.ts` (the pending list, the device's marks in the host's tables under
+  `key-roots` / `published`, the read before and the read after) and its two places in `host/host.ts` (`submit`,
+  `app_publish`). Home's Remove forgets the mark (`publish-roots.ts` `forget`). Tests: `publications.test.ts`
+  (through the real check), `host-submit.test.ts` (the supervisor's side with a suffix, signed and refused).
+  NOT BUILT of 6A: the dock's notice and Home's panel sentence for a row that holds ANOTHER passkey's key (the
+  host marks it, logs it once, and answers the plugin `other-passkey`; no page shows it yet); the appended
+  action is not yet counted by an app's fuel budget (the peer's).

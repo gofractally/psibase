@@ -429,6 +429,12 @@ const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.e
 const KEY_HEX = /^(?:[0-9a-f]{2})+$/;
 const keyBytes = (hex: string | undefined, length: number): Uint8Array | undefined =>
     typeof hex === "string" && hex.length === length * 2 && KEY_HEX.test(hex) ? Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16)) : undefined;
+/**
+ * The same question of a transaction as it is handed on, by NAMES (./supervisor.ts, before its rounds): answered by
+ * the one walk below, so that who asks the vault and who checks never read a suffix differently.
+ */
+export const publicationSuffixOf = (actions: readonly { service: string; method: string }[], page: string): number =>
+    publicationSuffix(actions.map((a) => ({ service: accountNumber(a.service), method: methodNumber(a.method) })) as unknown as PackedAction[], page);
 /** How many actions at the end of `actions` are a publication's, for a page of `page`. From the bytes alone. */
 export const publicationSuffix = (actions: PackedAction[], page: string): number => {
     if (page === KEY_ROOTS_APP) return 0;
@@ -440,7 +446,10 @@ export const publicationSuffix = (actions: PackedAction[], page: string): number
 /** The pinned shape of a publication suffix; a sentence if it does not conform. `own`: the vault's answer. */
 const publicationShape = (suffix: PackedAction[], page: string, own: OwnKeys | undefined): string | undefined => {
     if (suffix.length > 2) return "a publication is at most the account's first-contact key and one key of the page's app";
-    if (!own) return "vault-locked: your vault could not say your keys: open it with your passkey";
+    // ONLY A LOCKED VAULT is cured by opening it. A vault this page cannot reach (kept apart by the browser, not on
+    // this device, not answering) is a plain refusal: nobody is sent to unlock what unlocking does not help.
+    if (own?.unsaid === "locked") return "vault-locked: your vault is locked on this device: open it with your passkey";
+    if (!own || own.unsaid !== undefined) return "your vault could not say your keys on this device";
     const app = accountNumber(page);
     if (app === undefined) return "the page that asked is not an app's";
     const account = suffix.filter((a) => a.method === methodNumber(PUBLISH_ACCOUNT));
@@ -577,13 +586,21 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         }
         // THE PUBLICATION SUFFIX: not from the terminal page (its rule stays the named app's own actions and the fuel
         // prefix); otherwise the pinned shape, with the keys the user's own vault says now.
+        // THE VAULT IS ASKED LAST: only for a transaction every other rule of its branch has passed (`signed`).
         if (suffix.length > 0) {
             if (shell !== undefined && !dock) return no("a publication is not sent from the terminal page");
             if (!stores.ownKeys) return no("publication: the vault cannot be asked here which keys are the user's");
             // (More than the two that can be there: refused before the vault is asked.)
-            const wrong = publicationShape(suffix, page, suffix.length > 2 ? {} : await stores.ownKeys(user, page));
-            if (wrong) return no(/^vault-locked: /.test(wrong) ? wrong : `publication: ${wrong}`);
+            if (suffix.length > 2) return no(`publication: ${publicationShape(suffix, page, {})}`);
         }
+        /** The branch's own rules passed: what is left is the suffix's shape, with the vault's answer. */
+        const signed = async (checked: Checked): Promise<CheckResult> => {
+            if (suffix.length > 0) {
+                const wrong = publicationShape(suffix, page, await stores.ownKeys!(user, page));
+                if (wrong) return no(/^vault-locked: /.test(wrong) ? wrong : `publication: ${wrong}`);
+            }
+            return { ok: true, checked };
+        };
         /** Whose session says that `app` is the user's here: the app's own; in the dock, the dock's one session. */
         const sessionOf = (app: string) => (dock ? session : app);
 
@@ -635,14 +652,14 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
             }
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
-            return { ok: true, checked: { branch: "joined", actions, evidence: pieces } };
+            return signed({ branch: "joined", actions, evidence: pieces });
         }
 
         if (under === undefined) {
             if (rest.some((a) => a.service !== number(page))) return no(`an action of another service is not signed for a page of ${page} unasked`);
             const pieces = await checkedEvidence();
             if (typeof pieces === "string") return no(pieces);
-            return { ok: true, checked: { branch: "own", actions, evidence: pieces } };
+            return signed({ branch: "own", actions, evidence: pieces });
         }
 
         // No evidence under a standing permission: it is the app's own transaction's alone.
@@ -657,8 +674,8 @@ export const checkHostTransaction = async (packed: Uint8Array, claims: Claims, s
         // themselves, for this app's own folder, is all there is, and a device that never opened Files writes too.)
         const folder = under === FILES_APP && appFolderShape(rest, page) === undefined;
         const entered = (await stores.enteredAs(sessionOf(under))) === user;
-        if (entered && (await stores.vouched(claims.chain, user, under, page))) return { ok: true, checked: { branch: "standing", actions, evidence: [] } };
-        if (folder) return { ok: true, checked: { branch: "app-folder", actions, evidence: [] } };
+        if (entered && (await stores.vouched(claims.chain, user, under, page))) return signed({ branch: "standing", actions, evidence: [] });
+        if (folder) return signed({ branch: "app-folder", actions, evidence: [] });
         if (!entered) return no(`not-signed-in: ${under}, which keeps the permission, is not entered as ${user} in this browser`);
         return no(`${under} holds no standing permission the host saw ${user} give ${page}`);
     } catch (e) {

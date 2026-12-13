@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, checkHostTransaction, checkSubmit, denied, publicationSuffix, readAutoFill, sameActions, wholeUnits } from "./consent";
+import { type AutoFill, type AutoFillRead, type Claims, type ConsentStores, FUEL_MEMO, type OwnKeys, checkHostTransaction, checkSubmit, denied, publicationSuffix, publicationSuffixOf, readAutoFill, sameActions, wholeUnits } from "./consent";
 import { fromHex } from "./host";
 import fixture from "./transaction.fixture.json";
 import { AUTO_FILL_KEY, AUTO_FILL_TABLE, KEY_EXTENDED, KEY_PLAIN, NO_ARGUMENTS, type Transfer, accountNumber, autoFillRowOf, actionsOf, packPublishAccount, packPublishAppKey, packSetAppPath, packTransaction, packTransfer, setAppPathOf } from "./transaction";
@@ -474,6 +474,26 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(sameActions(packed(own), result.checked)).toBe(false);
         expect(sameActions(packed([...own, pubAccount(), pubKey("shop", KEY_EXTENDED)]), result.checked)).toBe(false);
     });
+    it("THE VAULT IS ASKED LAST: a transaction its branch refuses anyway asks it nothing", async () => {
+        const refusedFirst: [Act[], Partial<Claims>][] = [
+            [[...own, act("tokens", "transfer"), pubKey()], {}],
+            [[act("tokens", "transfer"), pubKey()], { under: "tokens", opener: "tokens" }],
+            [[act("shop", "order"), act("symbol", "buy"), pubKey()], { joined: [{ service: "tokens", how: "once" }] }],
+            [[...own, pubKey()], { shell: "cli" }],
+            [[...own, pubKey()], { confirm: true }],
+        ];
+        for (const [actions, change] of refusedFirst) {
+            const { stores, asked } = await world();
+            expect((await checkHostTransaction(packed(actions), claims(actions, change), stores)).ok).toBe(false);
+            expect(asked.filter((a) => a.startsWith("ownKeys"))).toEqual([]);
+        }
+    });
+    it("the walk by NAMES (the supervisor's, before its rounds) is the walk by numbers", () => {
+        const lists: Act[][] = [own, [...own, pubKey()], [...own, pubAccount(), pubKey()], [pubKey(), ...own], [...own, act("key-roots", "removeAppKey")], [act("shop", "publishAppKey")], [pubAccount()]];
+        for (const list of lists) for (const page of ["shop", "key-roots"]) expect(publicationSuffixOf(list, page)).toBe(publicationSuffix(actionsOf(packed(list)), page));
+        expect(publicationSuffixOf([...own, pubAccount(), pubKey()], "shop")).toBe(2);
+        expect(publicationSuffixOf([...own, { service: "Key-Roots", method: "publishAppKey" }], "shop")).toBe(0);
+    });
     it("the vault is asked once, for the user and the page's app, and only when there is a suffix", async () => {
         const first = await world();
         expect((await checkHostTransaction(packed(own), claims(own), first.stores)).ok).toBe(true);
@@ -596,8 +616,15 @@ describe("THE PUBLICATION SUFFIX: the user's keys, published by the host at the 
         expect(await check(alone, { ...at, shell: "home" }, { entered: { home: "alice" } })).toMatch(/an action of key-roots is sent from its own page only, not from the dock/);
     });
     it("refused: THE VAULT COULD NOT SAY (locked, not here), and a place that has no vault to ask; never signed on the sender's word", async () => {
-        expect(await check([...own, pubKey()], {}, { ownKeys: () => undefined })).toMatch(/^vault-locked: your vault could not say your keys/);
-        expect(await check([...own, pubAccount()], {}, { ownKeys: () => undefined })).toMatch(/^vault-locked: /);
+        // ONLY A LOCKED VAULT sends the person to open it.
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => ({ unsaid: "locked" }) })).toMatch(/^vault-locked: your vault is locked on this device: open it with your passkey/);
+        expect(await check([...own, pubAccount()], {}, { ownKeys: () => ({ unsaid: "locked" }) })).toMatch(/^vault-locked: /);
+        // A vault the browser keeps apart, one that is not here, one that did not answer: a plain refusal (unlocking cures none).
+        for (const unsaid of ["not-here", "unavailable", "expected-public-key-mismatch"])
+            expect(await check([...own, pubAccount(), pubKey()], {}, { ownKeys: () => ({ unsaid }) })).toBe("publication: your vault could not say your keys on this device");
+        expect(await check([...own, pubKey()], {}, { ownKeys: () => undefined })).toBe("publication: your vault could not say your keys on this device");
+        // Keys said beside a refusal are not used.
+        expect(await check([...own, pubKey()], {}, { ownKeys: (u, a) => ({ ...vaultKeys(u, a), unsaid: "not-here" }) })).toMatch(/^publication: your vault could not say/);
         expect(await check([...own, pubKey()], {}, { ownKeys: "none" })).toBe("publication: the vault cannot be asked here which keys are the user's");
         // The same transaction without the suffix needs no vault.
         expect(await check(own, {}, { ownKeys: "none" })).toBe("own");

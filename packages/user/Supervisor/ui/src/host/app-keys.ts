@@ -156,26 +156,33 @@ export const appKeyAnswer = (request: PluginKeyRequest, said: AppKeySaid): strin
  * publication suffix): the account's first-contact key (65 bytes), and its plain (33) and extended (65) keys in
  * `app` under the label the published key is made with. A member the vault did not say is absent.
  */
-export type OwnKeys = { firstContact?: string; plain?: string; extended?: string };
+export type OwnKeys = {
+    firstContact?: string;
+    plain?: string;
+    extended?: string;
+    /** THE VAULT DID NOT SAY THEM, and its own word for why (`locked`, `not-here`, `unavailable`, ...): then no key is here. */
+    unsaid?: string;
+};
 /** The label an app's ONE published key is made under (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 6). */
 export const PUBLISHED_LABEL = "enc";
 /**
- * Asks the vault's frame (through `ask`, which says whose vault) for those three. undefined: the vault could not
- * say (locked, not on this device, kept apart, not reached): whoever checks with this refuses, and the person is
- * sent to open the vault. Never rejects.
+ * Asks the vault's frame (through `ask`, which says whose vault) for those three. Where the vault did not say all
+ * three, NO KEY is answered and `unsaid` is its code for why (`locked`: open it; `not-here`: this browser keeps it
+ * apart, or it is not on this device; `unavailable`: not reached). Whoever checks with that refuses; whoever would
+ * ADD a publication adds none (./publications.ts). Never rejects.
  */
-export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeySaid>, app: string): Promise<OwnKeys | undefined> => {
-    if (!LABEL.test(PUBLISHED_LABEL)) return undefined;
+export const ownKeysOf = async (ask: (request: AppKeyRequest) => Promise<AppKeySaid>, app: string): Promise<OwnKeys> => {
     const key = (said: AppKeySaid, member: string, bytes: number): string | undefined => {
         const value = (said.value as Record<string, unknown> | undefined)?.[member];
         return typeof value === "string" && value.length === bytes * 2 && HEX.test(value) ? value : undefined;
     };
     try {
         const [account, plain, extended] = await Promise.all([ask({ op: "ks/account-keys" }), ask({ op: "ks/app-pub", app, label: PUBLISHED_LABEL }), ask({ op: "ks/app-xpub", app, label: PUBLISHED_LABEL })]);
-        if (!account.ok || !plain.ok || !extended.ok) return undefined;
+        const refused = [account, plain, extended].find((said) => !said.ok);
+        if (refused) return { unsaid: typeof refused.code === "string" && /^[a-z-]{1,40}$/.test(refused.code) ? refused.code : "unavailable" };
         const [firstContact, p, x] = [key(account, "firstContact", 65), key(plain, "key", 33), key(extended, "key", 65)];
         return { ...(firstContact ? { firstContact } : {}), ...(p ? { plain: p } : {}), ...(x ? { extended: x } : {}) };
     } catch {
-        return undefined;
+        return { unsaid: "unavailable" };
     }
 };

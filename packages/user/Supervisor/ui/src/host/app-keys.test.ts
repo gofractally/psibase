@@ -249,10 +249,12 @@ describe("the user's own public keys, for the check of a publication (`ownKeysOf
         expect(await ownKeysOf(v.ask, "notes")).toEqual({ firstContact: FIRST, plain: PUB, extended: XPUB });
         expect(v.asked).toEqual([{ op: "ks/account-keys" }, { op: "ks/app-pub", app: "notes", label: "enc" }, { op: "ks/app-xpub", app: "notes", label: "enc" }]);
     });
-    it("a vault that could not say ANY of them said nothing: locked, not here, not reached, a door that fails", async () => {
+    it("a vault that could not say ANY of them said NO KEY, and its own code for why: locked, not here, not reached, a door that fails", async () => {
         for (const op of ["ks/account-keys", "ks/app-pub", "ks/app-xpub"] as const)
-            for (const code of ["locked", "not-here", "unavailable", "expected-public-key-mismatch"]) expect(await ownKeysOf(says({ [op]: { ok: false, code } }).ask, "notes")).toBeUndefined();
-        expect(await ownKeysOf(() => Promise.reject(new Error("gone")), "notes")).toBeUndefined();
+            for (const code of ["locked", "not-here", "unavailable", "expected-public-key-mismatch"]) expect(await ownKeysOf(says({ [op]: { ok: false, code } }).ask, "notes")).toEqual({ unsaid: code });
+        // (The vault's CODE and nothing else of its refusal; what is no code is "not reached".)
+        expect(await ownKeysOf(says({ "ks/app-pub": { ok: false, code: "Locked: open <it>", message: "secret" } as AppKeySaid }).ask, "notes")).toEqual({ unsaid: "unavailable" });
+        expect(await ownKeysOf(() => Promise.reject(new Error("gone")), "notes")).toEqual({ unsaid: "unavailable" });
     });
     it("what is not a key of exactly its size is absent, and nothing else of the vault's answer is carried", async () => {
         expect(await ownKeysOf(says({ "ks/app-pub": { ok: true, value: { key: XPUB } } }).ask, "notes")).toEqual({ firstContact: FIRST, extended: XPUB });

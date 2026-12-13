@@ -6,7 +6,7 @@ import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Evidence } from "./host/consent";
-import { NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
+import { KEY_PLAIN, NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
@@ -434,6 +434,119 @@ describe("Supervisor.hostSubmit", () => {
         await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/not sent through the checked door/);
         // Asked twice by this test's finish-tx: once under the guard (not delivered), once without (delivered).
         expect(made.calls.filter((c) => c.plugin === "vserver:plugin").map((c) => c.method)).toEqual(["auto-fill-gas-tank"]);
+    });
+
+    // THE PUBLICATION SUFFIX (host/consent.ts): the user's keys, added by the host after what the plugins built. This
+    // side asks the vault itself, ONCE, before its rounds, and every round's check compares with that answer.
+    describe("a transaction that ends in a publication", () => {
+        const FIRST = "03" + "66".repeat(64);
+        const PLAIN = "02" + "44".repeat(32);
+        const EXTENDED = "03" + "55".repeat(64);
+        const bytesOf = (hex: string) => Uint8Array.from(hex.match(/../g)!, (b) => parseInt(b, 16));
+        const pubAccount = () => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(FIRST)) });
+        const pubKey = (app = "tokens", key = PLAIN) => ({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, KEY_PLAIN, bytesOf(key)) });
+        /** The vault beside this frame: alice's keys in `tokens`, and a signature for anything else. `refuse`: its code for the keys. */
+        const vaultSays = (refuse?: string) => {
+            const asked: { account: string; op: string; app?: string; label?: string }[] = [];
+            vault.request.mockImplementation(async (_service: string, _as: string, request: { op: string; account: string; app?: string; label?: string }) => {
+                if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: "0707" } };
+                asked.push({ account: request.account, op: request.op, ...(request.app ? { app: request.app, label: request.label } : {}) });
+                if (refuse) return { ok: false, code: refuse };
+                if (request.account !== "alice") return { ok: false, code: "not-here" };
+                return request.op === "ks/account-keys" ? { ok: true, value: { firstContact: FIRST } } : { ok: true, value: { key: request.op === "ks/app-pub" && request.app === "tokens" ? PLAIN : request.op === "ks/app-xpub" && request.app === "tokens" ? EXTENDED : "02" + "99".repeat(request.op === "ks/app-pub" ? 32 : 64) } };
+            });
+            return asked;
+        };
+
+        it("IS SIGNED END TO END: the page's own action, then the account's first-contact key and the user's key in the page's app; what is pushed has them last, byte for byte", async () => {
+            const asked = vaultSays();
+            const { supervisor, calls, pushed } = supervisorWith("alice");
+            const list = [action("tokens", "transfer"), pubAccount(), pubKey()];
+            await supervisor.hostSubmit(ORIGIN, "alice", tx(list));
+            expect(pushed).toHaveLength(1);
+            const sent = actionsOf(transactionOfSigned(pushed[0]));
+            expect(sent.map((a) => [a.service, a.method])).toEqual([
+                [accountNumber("tokens"), methodNumber("transfer")],
+                [accountNumber("key-roots"), methodNumber("publishAccount")],
+                [accountNumber("key-roots"), methodNumber("publishAppKey")],
+            ]);
+            expect(sent[1].data).toEqual(list[1].data);
+            expect(sent[2].data).toEqual(list[2].data);
+            // Each added as its own service's, as every action is.
+            expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller)).toEqual(["tokens", "key-roots", "key-roots"]);
+            // The vault was asked ONCE for the keys (three questions), for the account that signs and the page's app.
+            expect(asked).toEqual([
+                { account: "alice", op: "ks/account-keys" },
+                { account: "alice", op: "ks/app-pub", app: "tokens", label: "enc" },
+                { account: "alice", op: "ks/app-xpub", app: "tokens", label: "enc" },
+            ]);
+        });
+
+        it("the keys are asked ONCE whatever the rounds: the vault's signature takes a second round, and the check of each compares with the one answer", async () => {
+            const asked = vaultSays();
+            const { supervisor, pushed } = supervisorWith("alice", -1, undefined, true);
+            await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), pubKey()]));
+            expect(pushed).toHaveLength(1);
+            expect(asked).toHaveLength(3);
+        });
+
+        it("REFUSED: one byte of the key changed; another app's row; a key that is not the vault's. Nothing is started", async () => {
+            vaultSays();
+            const flipped = pubKey();
+            flipped.data = Uint8Array.from(flipped.data);
+            flipped.data[flipped.data.length - 1] ^= 1;
+            for (const last of [flipped, pubKey("chat"), pubKey("tokens", "02" + "99".repeat(32))]) {
+                const { supervisor, calls, pushed } = supervisorWith("alice");
+                await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), last]))).rejects.toThrow(/publication: the key in the publication is not your key in tokens/);
+                expect(txCalls(calls)).toEqual([]);
+                expect(pushed).toHaveLength(0);
+            }
+            const first = pubAccount();
+            first.data = Uint8Array.from(first.data);
+            first.data[20] ^= 1;
+            const { supervisor, pushed } = supervisorWith("alice");
+            await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), first, pubKey()]))).rejects.toThrow(/publication: the first-contact key/);
+            expect(pushed).toHaveLength(0);
+        });
+
+        it("REFUSED: alone; and where the vault did not say the keys. Only a LOCKED vault says to open it", async () => {
+            vaultSays();
+            const alone = supervisorWith("alice");
+            await expect(alone.supervisor.hostSubmit(ORIGIN, "alice", tx([pubKey()]))).rejects.toThrow(/a publication rides a transaction the user is making/);
+            vaultSays("locked");
+            const locked = supervisorWith("alice");
+            await expect(locked.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), pubKey()]))).rejects.toThrow(/^vault-locked: your vault is locked on this device/);
+            expect(locked.pushed).toHaveLength(0);
+            vaultSays("not-here");
+            const apart = supervisorWith("alice");
+            await expect(apart.supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), pubKey()]))).rejects.toThrow(/^publication: your vault could not say your keys on this device/);
+            expect(apart.pushed).toHaveLength(0);
+        });
+
+        it("EVERY ROUND'S CHECK COMPARES WITH WHAT WAS ASKED BEFORE THEM (`checkHostSubmit`'s `own`): another answer there, and the same transaction is refused", async () => {
+            vaultSays();
+            const run = async (own: unknown) => {
+                const { supervisor, pushed } = supervisorWith("alice");
+                (supervisor as unknown as { ownKeysOfSubmit(): Promise<unknown> }).ownKeysOfSubmit = async () => own;
+                const done = await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens"), pubKey()])).then(
+                    () => "signed",
+                    (e: Error) => e.message,
+                );
+                return [done, pushed.length];
+            };
+            const own = { firstContact: FIRST, plain: PLAIN, extended: EXTENDED };
+            expect(await run(own)).toEqual(["signed", 1]);
+            expect(await run(undefined)).toEqual(["publication: your vault could not say your keys on this device", 0]);
+            expect(await run({ unsaid: "locked" })).toEqual(["vault-locked: your vault is locked on this device: open it with your passkey", 0]);
+            expect((await run({ ...own, plain: "02" + "99".repeat(32) }))[0]).toMatch(/^publication: the key in the publication is not your key in tokens/);
+        });
+
+        it("the vault is asked for no keys where there is no suffix", async () => {
+            const asked = vaultSays();
+            const { supervisor } = supervisorWith("alice");
+            await supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]));
+            expect(asked).toEqual([]);
+        });
     });
 
     it("THE CHECK is made before anything is started: another service's action is refused", async () => {

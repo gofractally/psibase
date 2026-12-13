@@ -1362,12 +1362,14 @@ export class Supervisor implements AppInterface {
 
     // THE USER'S OWN KEYS for the check of a transaction that ENDS IN A PUBLICATION (host/consent.ts, the publication
     // suffix), asked of the vault's frame as Supervisor's own `host`, for the account the transaction is signed as.
-    // Asked only when the last action is one of `key-roots`' two publish actions and the page is not `key-roots`'
-    // own; undefined otherwise, and when the vault could not say (the check then answers `vault-locked`).
+    // Asked only when the transaction ends in a suffix as the check finds one; undefined otherwise. A vault that
+    // could not say answers its code (`unsaid`), and the check refuses: SHOWN to the person, not retried here. The
+    // host adds a suffix only after this browser's vault said the keys (host/publications.ts), so that is a vault
+    // that was locked or lost in the moment between.
     private async ownKeysOfSubmit(app: string, user: string, transaction: HostTransaction): Promise<OwnKeys | undefined> {
-        const { KEY_ROOTS_APP, PUBLISH_ACCOUNT, PUBLISH_APP_KEY } = await import("./host/transaction");
-        const last = transaction.actions[transaction.actions.length - 1];
-        if (!last || app === KEY_ROOTS_APP || last.service !== KEY_ROOTS_APP || (last.method !== PUBLISH_ACCOUNT && last.method !== PUBLISH_APP_KEY)) return undefined;
+        // (Found by the check's own walk, `publicationSuffix`: the two never read a suffix differently.)
+        const { publicationSuffixOf } = await import("./host/consent");
+        if (publicationSuffixOf(transaction.actions, app) === 0) return undefined;
         const [{ ownKeysOf }, { vaultRequest }] = await Promise.all([import("./host/app-keys"), import("./vault-client")]);
         return ownKeysOf((request) => vaultRequest("host", "host", { ...request, account: user }), app);
     }

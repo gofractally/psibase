@@ -95,6 +95,8 @@ export type RootsDoors = {
     sha256(bytes: Uint8Array): Promise<Uint8Array>;
     /** What this device remembers (this origin's storage): nothing secret is kept in it. */
     kept: { get(key: string): string | null; set(key: string, value: string): void };
+    /** Forgets what this device learnt of the account's published key in `app` (the host's mark, ./publications.ts): the row was removed here. */
+    forget(account: string, app: string): Promise<void>;
     /** Milliseconds. */
     now(): number;
 };
@@ -211,9 +213,6 @@ export const packRemove = (app: string): Uint8Array | undefined => {
     return number === undefined ? undefined : RemoveArgs.encodeChecked({ app: number });
 };
 
-/** What a device remembers of an app's published key (`same`, `other:<ms>`, `failed:<ms>`): forgotten when the row is removed here. */
-export const keptKeyName = (chain: string, account: string, app: string) => `psibase-app-key:${chain}:${account}:${app}`;
-
 /**
  * THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's panel (the `key-rows` request): the rows as the chain has them.
  * `remove` WITH THE PERSON'S PRESS: that app's row is removed first, by one transaction of the account's
@@ -229,7 +228,8 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
         // (Only a row that is there: a press on a row another device already removed sends nothing.)
         if ((await doors.rows(account)).some((row) => row.app === remove)) {
             if (!(await sendAlone(account, "removeAppKey", data, doors))) throw new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
-            doors.kept.set(keptKeyName(doors.chain, account, remove), "");
+            // (What this device believed of the row is forgotten: the host reads it again when the app next asks.)
+            await doors.forget(account, remove).catch(() => undefined);
         }
     }
     return doors.rows(account);

@@ -4,6 +4,8 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
+import { MARKS_TABLE, markKey } from "./publications";
+import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, type KeyRow, type Roots, type RootsDoors } from "./publish-roots";
 
 const AUTH_SERVICE = "auth-sig";
@@ -81,6 +83,8 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
             const reply = (await res.json().catch(() => undefined)) as { level?: string; outcome?: string; error?: string | null } | undefined;
             if (!res.ok || reply?.outcome !== "ok" || (reply.level !== "block" && reply.level !== "final")) throw new Error(failure("chain", String(reply?.error ?? `the node answered ${res.status}`).slice(0, 300)));
         },
+        // (The host's own table for the user and network, where it keeps the mark: ./publications.ts.)
+        forget: (account, app) => indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).put([[markKey(app), null]]),
         sha256: async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)),
         kept: {
             get: (key) => {

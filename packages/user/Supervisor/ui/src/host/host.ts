@@ -52,6 +52,7 @@ import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
 import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
+import { type PublishKind, Publications } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -388,6 +389,21 @@ type Open = { channel: Channel; id: number };
 export class ClientHost {
     private broker: Broker | undefined;
     private starting: Promise<void> | undefined;
+    /** The user's keys that are to be published with a transaction they make (./publications.ts). Made when first needed. */
+    private pendingKeys?: Publications<Channel>;
+    private publications(): Publications<Channel> {
+        const { deps } = this;
+        return (this.pendingKeys ??= new Publications<Channel>({
+            user: deps.user,
+            ...(deps.appKeys ? { appKeys: (request, page) => deps.appKeys!(request, page) } : {}),
+            // (The host's own floor, or the block asked for where that is later: a client reads its own writes.)
+            query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
+            tables: deps.tables,
+            now: () => deps.now(),
+            other: (app) => deps.log(`key-roots holds a key for ${app || "the account"} that this device's passkey does not make`),
+            log: (line) => deps.log(line),
+        }));
+    }
     private plugins = new Map<string, Promise<boolean>>();
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
@@ -872,13 +888,39 @@ export class ClientHost {
                     ...(evidence ? { evidence } : {}),
                     channel,
                 };
+                // THE USER'S KEYS THAT WAIT TO BE PUBLISHED ride this transaction (./publications.ts): added HERE,
+                // after what the plugins built and before the first check, so that every check and the last
+                // comparison see one list. Nothing is added from the terminal page, to what is to be confirmed,
+                // for `key-roots`' own page, or where the vault or the directory did not answer: the user's
+                // transaction then goes exactly as it was.
+                const publications = this.publications();
+                let added: Awaited<ReturnType<Publications<Channel>["suffix"]>> = { actions: [], account: false };
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
+                        .then(() => publications.suffix(channel.app, actions.length, !isTerminal(channel) && !call.confirm, channel))
+                        .then((suffix) => {
+                            added = suffix;
+                            actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
+                        })
                         .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell))
                         .then(() => this.deps.submit(request))
+                        .then(
+                            (applied) => {
+                                // The rows are read once, at the receipt's block, and marked by what they HOLD. Not waited for.
+                                const at = Number.isSafeInteger(applied.block) && (applied.block as number) > 0 ? (applied.block as number) : Number.isSafeInteger(applied.floor) ? (applied.floor as number) : 0;
+                                void publications.applied(added, channel.app, at, channel);
+                                return applied;
+                            },
+                            async (e) => {
+                                // IT FAILED, for whatever reason: what it carried is not added again for a day (the
+                                // user's retry goes without it), and stays pending. Nothing is sent a second time.
+                                await publications.failed(added);
+                                throw e;
+                            },
+                        )
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
                             // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
@@ -947,6 +989,14 @@ export class ClientHost {
             // THE USER'S KEY IN THE ASKING PLUGIN'S APP, used by the vault (app-keys.ts). The app is the broker's
             // word for whose plugin asks and the account is this host's user: neither is an argument. No page
             // need be at the root (a subscription's update opens what arrived), and the person is asked nothing.
+            // THE USER'S ONE KEY IN THE ASKING PLUGIN'S APP, to be published with their next transaction there
+            // (./publications.ts). The broker decided who may ask (the app's own plugin, in a chain that is the
+            // app's own) and that the kind is one of the two: the app is its word, never an argument.
+            case "app_publish": {
+                if (call.notification) return;
+                if (args.kind !== 1 && args.kind !== 2) return this.fail(id, failure("host", "app_publish: a published key is plain (1) or extended (2)"));
+                return void settle(this.publications().asked(call.app, args.kind as PublishKind));
+            }
             case "app_decap":
             case "app_sign":
             case "app_pub":

@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AppKeySaid } from "./app-keys";
 import { denied } from "./consent";
-import { type KeyRow, OTHER_FOR_MS, type Roots, type RootsDoors, ensureRoots, keptKeyName, keyRowsAsked, packRemove, packSet, rootsAsked, rootsState, rootsWhose } from "./publish-roots";
+import { type KeyRow, OTHER_FOR_MS, type Roots, type RootsDoors, ensureRoots, keyRowsAsked, packRemove, packSet, rootsAsked, rootsState, rootsWhose } from "./publish-roots";
 import { accountNumber, actionsOf, claimsOf, methodNumber, signedOf } from "./transaction";
 
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -23,6 +23,7 @@ const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; sig
     const asked: string[] = [];
     const pushed: Uint8Array[] = [];
     const kept = new Map<string, string>();
+    const forgotten: string[] = [];
     let now = 1_000_000;
     let row: Roots | null | Error = o.chain === undefined ? null : o.chain;
     const doors: RootsDoors = {
@@ -55,9 +56,10 @@ const made = (o: { vault?: Roots | AppKeySaid; chain?: Roots | null | Error; sig
         },
         sha256: async (bytes) => sha256(bytes),
         kept: { get: (k) => kept.get(k) ?? null, set: (k, v) => void kept.set(k, v) },
+        forget: async (account, app) => void forgotten.push(`${account} ${app}`),
         now: () => now,
     };
-    return { doors, asked, pushed, kept, later: (ms: number) => void (now += ms), setRow: (r: Roots | null) => void (row = r) };
+    return { doors, asked, pushed, kept, forgotten, later: (ms: number) => void (now += ms), setRow: (r: Roots | null) => void (row = r) };
 };
 
 describe("the platform publishes an account's key roots", () => {
@@ -258,7 +260,6 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
 
     it("WITH THE PRESS: ONE transaction of one action, key-roots::removeAppKey(that app), sent by the account and signed over its bytes; then the rows as they are", async () => {
         const h = made({ rows: ROWS });
-        h.kept.set(keptKeyName("c0ffee", "bob", "chat"), "same");
         expect(await keyRowsAsked("bob", "chat", true, h.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
         expect(h.pushed.length).toBe(1);
         const { transaction, proofs } = signedOf(h.pushed[0]);
@@ -268,7 +269,7 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         expect(proofs.map(hex)).toEqual([SIGNATURE]);
         expect(h.asked).toEqual(["rows bob", `sign ${DER} ${hex(sha256(transaction))}`, "rows bob"]);
         // What this device remembered of that app's key is forgotten: the app's next publication is looked at anew.
-        expect(h.kept.get(keptKeyName("c0ffee", "bob", "chat"))).toBe("");
+        expect(h.forgotten).toEqual(["bob chat"]);
     });
 
     it("a press on a row that is not there (another device removed it) sends nothing; what is not an app is refused", async () => {
@@ -282,10 +283,9 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
 
     it("a vault that does not sign, a chain that refuses, rows that cannot be read: it throws and nothing is forgotten", async () => {
         const locked = made({ rows: ROWS, signs: { ok: false, code: "locked", message: "x" } as AppKeySaid });
-        locked.kept.set(keptKeyName("c0ffee", "bob", "chat"), "same");
         await expect(keyRowsAsked("bob", "chat", true, locked.doors)).rejects.toThrow(/^vault-locked: /);
         expect(locked.pushed).toEqual([]);
-        expect(locked.kept.get(keptKeyName("c0ffee", "bob", "chat"))).toBe("same");
+        expect(locked.forgotten).toEqual([]);
         const refused = made({ rows: ROWS, push: new Error("chain: no fuel") });
         await expect(keyRowsAsked("bob", "chat", true, refused.doors)).rejects.toThrow("no fuel");
         await expect(keyRowsAsked("bob", undefined, false, made({ rows: new Error("host: the node") }).doors)).rejects.toThrow("the node");
