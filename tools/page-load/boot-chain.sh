@@ -21,6 +21,13 @@
 # Prints the chain directory and the node's PID; the node keeps running.
 # Stop it with:  kill <pid>     (the PID is also in <chain-dir>/psinode.pid)
 #
+# BOOT_PACKAGES names what the chain is booted with (default DevDefault), e.g.
+# BOOT_PACKAGES=ProdDefault. BOOT_KEY is a private key file (`psibase key
+# generate`, or PEM): the producer account `prod` is put on that key
+# (`psibase boot -k`) and what this script sends as `prod` is signed with it.
+# A set without AuthAny (ProdDefault, PrivDefault) needs it: without a key
+# the boot puts `prod` on auth-any.
+#
 # Extra psinode options go in PSINODE_ARGS, e.g. PSINODE_ARGS="--http-timeout 120"
 # (the mobile profile needs it: see README.md).
 #
@@ -112,7 +119,14 @@ kill -0 $PID 2>/dev/null || { echo "$NODE did not start; see $DIR/node.log" >&2;
 P() { ./rust/release/psibase "$@" --proxy "unix:$DIR/socket"; }
 API="-a http://$HOST/"
 SRC="--package-source share/psibase/packages"
-P boot $API -p prod $SRC DevDefault > "$DIR/boot.log" 2>&1 || { echo "boot failed; see $DIR/boot.log" >&2; kill $PID; exit 1; }
+SIGN=()
+BOOT_KEY_ARGS=()
+if [ -n "${BOOT_KEY:-}" ]; then
+    [ -f "$BOOT_KEY" ] || { echo "no key file at $BOOT_KEY" >&2; kill $PID; exit 1; }
+    SIGN=(--sign "$BOOT_KEY")
+    BOOT_KEY_ARGS=(-k "$BOOT_KEY")
+fi
+P boot $API -p prod ${BOOT_KEY_ARGS[@]+"${BOOT_KEY_ARGS[@]}"} $SRC ${BOOT_PACKAGES:-DevDefault} > "$DIR/boot.log" 2>&1 || { echo "boot failed; see $DIR/boot.log" >&2; kill $PID; exit 1; }
 sleep 5
 P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { echo "XSignup install failed" >&2; kill $PID; exit 1; }
 
@@ -130,7 +144,7 @@ R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
 # that wait, held by the invite service, until the new account accepts PSI and
 # takes them. The account pays for that out of its own balance, which the
 # treasury fills here.
-bash "$HERE/../signup/open-signup.sh" "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" \
+bash "$HERE/../signup/open-signup.sh" "$DIR/socket" "$HOST" "$PWD/rust/release/psibase" -a "http://$HOST/" --proxy "unix:$DIR/socket" ${SIGN[@]+"${SIGN[@]}"} \
     > "$DIR/signup-open.log" 2>&1 || { echo "opening sign-up failed; see $DIR/signup-open.log" >&2; }
 A -X PUT "http://x-http.$HOST/identity_gate" -H "Content-Type: application/json" \
     -d '{"required":true}' -o /dev/null -w "identity gate: %{http_code}\n"
