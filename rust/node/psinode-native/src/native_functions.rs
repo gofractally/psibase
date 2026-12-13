@@ -1670,12 +1670,10 @@ impl Host for NativeFunctions {
         let mut keys: Vec<Vec<u8>> = Vec::new();
         let mut more = false;
         walk(&tc, &bucket, range, |row| {
-            if keys.len() == max_rows {
-                more = true;
-                return Ok(false);
-            }
             keys.push(row.key);
-            Ok(true)
+            // `more` when maxRows stopped it, without looking further
+            more = keys.len() == max_rows;
+            Ok(!more)
         })?;
         for key in &keys {
             if cx.host().index_service {
@@ -1750,10 +1748,6 @@ impl Host for NativeFunctions {
         let mut found = psibase::ScanResult::default();
         let mut size = psibase::SCAN_RESULT_FIXED;
         walk(&tc, &bucket, range, |mut row| {
-            if found.keys.0.len() == max_rows {
-                found.more = true;
-                return Ok(false);
-            }
             let copied = row.value.len().min(max_value as usize);
             let with = size
                 + psibase::scan_row_size(row.key.len() - prefix, (max_value != 0).then_some(copied));
@@ -1770,7 +1764,9 @@ impl Host for NativeFunctions {
                 row.value.truncate(copied);
                 found.values.0.push(BoundedList(row.value));
             }
-            Ok(true)
+            // `more` when maxRows stopped it, without looking further
+            found.more = found.keys.0.len() == max_rows;
+            Ok(!found.more)
         })?;
         if cx.host().index_service {
             let rows = found.keys.0.len() as u64;

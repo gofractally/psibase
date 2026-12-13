@@ -1739,10 +1739,6 @@ pub mod polyfill {
             std::slice::from_raw_parts(upper, upper_len as usize),
             flags,
             |key, mut value| {
-                if found.keys.0.len() == max_rows {
-                    found.more = true;
-                    return false;
-                }
                 let copied = value.len().min(max_value as usize);
                 let with = size + crate::scan_row_size(key.len(), (max_value != 0).then_some(copied));
                 if room.is_some_and(|room| with > room) {
@@ -1757,7 +1753,8 @@ pub mod polyfill {
                     value.truncate(copied);
                     found.values.0.push(BoundedList(value));
                 }
-                true
+                found.more = found.keys.0.len() == max_rows;
+                !found.more
             },
         );
         let packed = psio::to_pssz(&found);
@@ -1785,12 +1782,9 @@ pub mod polyfill {
             std::slice::from_raw_parts(upper, upper_len as usize),
             flags,
             |key, _| {
-                if keys.len() == max_rows {
-                    more = true;
-                    return false;
-                }
                 keys.push(key.to_vec());
-                true
+                more = keys.len() == max_rows;
+                !more
             },
         );
         for key in &keys {

@@ -59,7 +59,9 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
   restored on return; it does not count toward `maxCallDepth`. The export is metered as wasm.
 - The export is resolved once at instantiation with the exact type `(i32) -> i32`; absent or
   of another type, the alloc form traps.
-- Arguments are read out of wasm memory before the export is called or anything is written.
+- Every input is read out of wasm memory before the export is called or the first byte of
+  the destination is written, in both forms: an argument may lie inside the destination
+  (a scan that goes on from the last key of the answer it is about to overwrite).
 - Database bytes are copied ONCE, database to wasm. How a node holds the source meanwhile
   cannot be observed and is its own business (C++: the session's read lock and row views;
   Rust: a pass of lengths, then a pass that copies).
@@ -98,7 +100,8 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
   `17 + 4n + (2n + sum of key lengths) + (maxValue == 0 ? 0 : 4n + sum of min(valueSize, maxValue))`.
 - WHOLE ROWS AS ASKED: row n+1 is in iff the encoded size with it is `<= destSize`; the first
   row that is not stops the scan. The host never returns less of a row than was asked.
-- `more` = true whenever `maxRows` or room stopped the scan (without looking further); false
+- `more` = true whenever `maxRows` or room stopped the scan (without looking further: a range
+  of exactly `maxRows` rows answers `more` = true, and the next call returns no row); false
   when the range is done. `need` = the encoded size that would hold the rows returned plus the
   row that did not fit; 0 otherwise.
 - A positive `destSize` below 17, or a cap (negative) smaller than 17, traps. Returns the encoded size, or `(size << 32) | ptr` in the alloc form.
@@ -108,7 +111,8 @@ Each such call takes `(dest, destSize)`, `destSize` a SIGNED 32-bit number (the 
 ### `kvRemoveRange(handle, lower, lowerLen, upper, upperLen, flags, maxRows) -> i64`
 - Removes the rows `kvScan` would return for the same range and flags, in that order, at most
   `maxRows` (0 traps; above `MAX_REMOVE_ROWS = 1,024` taken as 1,024). Returns
-  `(more << 32) | removed`.
+  `(more << 32) | removed`. `more` as for `kvScan`: true whenever `maxRows` stopped it,
+  without looking further.
 - DEFINED as `kvRemove` of each key: refused wherever `kvRemove` is, counted in the storage
   counters exactly as `kvRemove` counts (the node walks key lengths and value sizes; no value
   bytes, no service called). Refused on `native`.
