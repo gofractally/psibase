@@ -22,6 +22,9 @@
 //! - `_csp`: the text of the Content-Security-Policy for every reply of
 //!   the site, in place of the default. `{{root}}` in it is replaced by
 //!   the network's host, as `sites` does.
+//! - `_immutable.txt`: the paths of the files the site's build named by their
+//!   content, one a line. Such a file, where its name also has a bundler's
+//!   shape under `assets`, is answered to be kept without asking again.
 //!
 //! READS (rows read from the database) for one request, with the site in a
 //! folder one name deep (`site`):
@@ -35,6 +38,7 @@
 //! | the file, of one chunk: its chunk row (where its bytes are), its bytes | 2 |
 //! | the file, of more: its top node, the links of each node on the way to a chunk, each chunk's small row (where its bytes are); none of its bytes: the node sends those | 2 + 1 for each chunk (+ 2 for each 174 chunks above 174) |
 //! | a `_csp` file, where there is one | 2 |
+//! | `_immutable.txt`, for a path shaped like a hashed name under `assets` | 2 |
 //!
 //! `/`: 5. `/css/site.css`: 6. A path that names nothing: 3 (4 a folder
 //! down). A reply that is 304 or to HEAD does not read the bytes: one less.
@@ -54,6 +58,11 @@ pub const SITE_FOLDER: &str = "site";
 pub const VERSION_HEADER: &str = "Psibase-Site-Version";
 pub const SPA_FILE: &str = "_spa";
 pub const CSP_FILE: &str = "_csp";
+/// The files the site's build named by their content, one path a line
+/// (`assets/index-B7hKq2Lx.js`): see [`listed_immutable.txt`].
+pub const IMMUTABLE_FILE: &str = "_immutable.txt";
+/// The longest list read (one chunk, stored as it is).
+pub const MAX_IMMUTABLE: u64 = 64 * 1024;
 pub const INDEX: &str = "index.html";
 /// What every host answers under this is not a site's
 /// (`HttpServer::commonApiPrefix`).
@@ -142,6 +151,34 @@ fn own_policy(site: &Folder) -> Option<String> {
         .then(|| text.to_string())
 }
 
+/// Whether the site's build said that the file at `path` (from the site's
+/// top, no leading '/') is named by its content: `_immutable.txt` lists it.
+///
+/// The shape of a name alone does not say so: `assets/photo-20240101.jpg`
+/// has the shape of a bundler's hashed name and was named by hand, and its
+/// file may be replaced under the same name, which a browser told to keep
+/// it would not see for a year. The build that hashed the names knows which
+/// they are (packages/vite.shared.ts writes the list from its own output);
+/// a site with no list has no file kept on its name's word.
+/// (gofractally/psibase#2315)
+///
+/// Read only for a request whose path already has the shape, so a page and
+/// its other files cost no more reads than before. A list that is not one
+/// plain chunk of at most `MAX_IMMUTABLE` bytes lists nothing.
+fn listed_immutable(site: &Folder, path: &str) -> bool {
+    let Some(entry) = site.file(IMMUTABLE_FILE).filter(|entry| {
+        entry.cid.is_raw() && entry.tsize <= MAX_IMMUTABLE && entry.encoding == core::PLAIN
+    }) else {
+        return false;
+    };
+    let bytes = read::chunk_bytes(&entry.cid.digest)
+        .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
+    let wanted = path.trim_start_matches('/').as_bytes();
+    bytes
+        .split(|b| *b == b'\n')
+        .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == wanted)
+}
+
 /// Whether If-None-Match names this content (`*`, or a list with its tag
 /// in it; a weak tag counts).
 fn names_tag(request: &HttpRequest, id: &str) -> bool {
@@ -184,8 +221,10 @@ pub const REVALIDATE: &str = "no-cache";
 /// an `assets` folder, and before its extension a `-` or `.` and eight
 /// characters of the base64url alphabet with a digit or a capital among
 /// them (`index-B7hKq2Lx.js`). THE SAME RULE as `hasHashedName` in
-/// `packages/user/Sites/src/Sites.cpp` (gofractally/psibase#2291): a site
-/// is answered alike from either store.
+/// `packages/user/Sites/src/Sites.cpp` (gofractally/psibase#2291). HERE
+/// the shape is not enough by itself: the name must also be on the site's
+/// own list ([`listed_immutable.txt`]). `sites`, which is deprecated and has no
+/// such list, still goes by the shape alone.
 pub fn has_hashed_name(path: &str) -> bool {
     if !path.contains("/assets/") {
         return false;
@@ -212,16 +251,24 @@ pub fn has_hashed_name(path: &str) -> bool {
 
 /// Whether the address of a request names the content it is answered with,
 /// so that the answer can be kept without asking again: `?v=<the file's
-/// id>` (its ETag), or a hashed name, for the file stored under that very
-/// name (never for the page sent in place of a path that names nothing).
-fn names_content(query: Option<&str>, path: &str, id: &str, own_name: bool) -> bool {
+/// id>` (its ETag), or a hashed name that the site's build listed
+/// (`listed`, asked only for a name of that shape), for the file stored
+/// under that very name (never for the page sent in place of a path that
+/// names nothing).
+fn names_content(
+    query: Option<&str>,
+    path: &str,
+    id: &str,
+    own_name: bool,
+    listed: impl FnOnce() -> bool,
+) -> bool {
     let versioned = query.is_some_and(|query| {
         query.split('&').any(|part| {
             part.strip_prefix("v=")
                 .is_some_and(|v| v.eq_ignore_ascii_case(id))
         })
     });
-    versioned || (own_name && has_hashed_name(path))
+    versioned || (own_name && has_hashed_name(path) && listed())
 }
 
 /// What `request` gets from `folder` of `account`'s files, as that
@@ -306,7 +353,10 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         }
     }
     // The settings are not pages of the site.
-    if !reserved && names.len() == 1 && (names[0] == SPA_FILE || names[0] == CSP_FILE) {
+    if !reserved
+        && names.len() == 1
+        && (names[0] == SPA_FILE || names[0] == CSP_FILE || names[0] == IMMUTABLE_FILE)
+    {
         found = None;
         missing = true;
     }
@@ -394,12 +444,16 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // The id changes when the content does: a browser keeps the file
         // and asks each time whether it is still that one (304). Where the
         // address itself names the content (a bundler's hashed name under
-        // `assets`, or `?v=<id>`), it is kept and not asked about again:
+        // `assets` that the build listed, or `?v=<id>`), it is kept and not
+        // asked about again:
         // a page's scripts and styles then cost no request at all the
         // second time, only the page that names them does.
         HttpHeader::new(
             "Cache-Control",
-            if names_content(query, &path, &entry.cid.to_string(), own_name) {
+            if names_content(query, &path, &entry.cid.to_string(), own_name, || {
+                // (A reserved name of an app folder is not under its pages: never listed.)
+                !reserved && listed_immutable(site, &names.join("/"))
+            }) {
                 KEEP_FOREVER
             } else {
                 REVALIDATE
