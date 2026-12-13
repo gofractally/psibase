@@ -94,7 +94,7 @@ pub struct PushReply {
     /// status 500 has as its body (refusal.rs; doc/consensus/host-api.md,
     /// section 16). Absent otherwise. The LAST member.
     #[serde(default)]
-    pub refusal: Option<crate::refusal::Wire>,
+    pub refusal: Option<psibase::PushRefusal>,
 }
 
 /// The level this client pushes at: answered when a block containing the

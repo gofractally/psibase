@@ -37,16 +37,14 @@
 //! is tolerant of both on purpose. [`PushRefusal::read`] is the one place both are
 //! taken.
 //!
-//! THE PACKED FORM IS NOT STATED by section 16 ("the same object"). Read
-//! here as the object member for member, in the JSON's order, every text
-//! a string and both hex members hex strings: [`Wire`]. If RTransact
-//! packs it otherwise (bytes as bytes, names as numbers), `Wire` is the
-//! one place to change.
+//! THE TYPE ON THE WIRE, one for JSON and for the packed reply, is
+//! section 16's and is not restated here: `psibase::PushRefusal` and
+//! `psibase::PushRefusalError` (rust/psibase/src/rpc.rs). This file reads
+//! it into what the client uses: the bytes as bytes, the cause as one of
+//! two.
 //!
 //! The twins: common-lib `push-refusal.ts` (the browser's hosts and
 //! pages), the legacy `transact` plugin's `refusal.rs`.
-
-use serde::Deserialize;
 
 /// How much of a body that is words is shown.
 pub const WORDS_SHOWN: usize = 500;
@@ -89,29 +87,6 @@ pub const NODE_CAUSES: [(u32, &str, &str); 12] = [
     (11, "limit", "The transaction went over a limit of the network."),
     (12, "node", "This node failed while it ran the transaction. Another node may apply it: try again."),
 ];
-
-/// The object as it is on the wire, in JSON and packed.
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, Deserialize)]
-pub struct Wire {
-    pub cause: String,
-    pub error: WireError,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WireError {
-    /// 64 hex digits.
-    pub trx_id: String,
-    #[serde(default)]
-    pub action_index: Option<u32>,
-    #[serde(default)]
-    pub service: Option<String>,
-    #[serde(default)]
-    pub method: Option<String>,
-    /// Hex.
-    pub bytes: String,
-}
 
 fn from_hex(hex: &str, what: &str) -> Result<Vec<u8>, String> {
     let digits = hex.as_bytes();
@@ -160,7 +135,7 @@ impl PushRefusal {
 
     /// The same reader, for the object already taken off the wire: the
     /// `refusal` member of a `PushReply`.
-    pub fn of(answer: Wire) -> Result<PushRefusal, String> {
+    pub fn of(answer: psibase::PushRefusal) -> Result<PushRefusal, String> {
         let cause = match answer.cause.as_str() {
             "service" => Cause::Service,
             "node" => Cause::Node,
@@ -362,8 +337,8 @@ mod tests {
             assert_eq!((refusal.trx_id.len(), refusal.words().as_str(), refusal.step()), (0, "no", None));
         }
         // Packed, the id is the empty string: the type is unchanged.
-        let wire: Wire = serde_json::from_str(r#"{"cause":"service","error":{"trxId":"","bytes":"6e6f"},"text":"no"}"#).unwrap();
-        let packed: Wire = psio::from_pssz(&psio::to_pssz(&wire)).unwrap();
+        let wire: psibase::PushRefusal = serde_json::from_str(r#"{"cause":"service","error":{"trxId":"","bytes":"6e6f"},"text":"no"}"#).unwrap();
+        let packed: psibase::PushRefusal = psio::from_pssz(&psio::to_pssz(&wire)).unwrap();
         assert_eq!(PushRefusal::of(packed).unwrap().trx_id.len(), 0);
     }
 
