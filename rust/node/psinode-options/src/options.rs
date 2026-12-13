@@ -510,7 +510,20 @@ fn consensus_record_options() -> Vec<OptionDescription> {
     // (by its whole name only, so that no abbreviation of another option
     // changes its meaning against the C++ build of the fixtures)
     o.exact_only = true;
-    vec![o]
+    // `--insecure-test-mode` (the owner, 2026-12-13): a test node. Its
+    // vault is made and unlocked at start from a constant every build
+    // knows, with no passkey, and an admin's touch is not asked for. Only
+    // on a node that nobody but this machine reaches (psinode refuses it
+    // otherwise). Command line only: no config file turns a node into one
+    // whose keys anybody can read.
+    let mut t = option(
+        "insecure-test-mode",
+        "",
+        switch(None),
+        "A test node: the node's vault is unlocked without a passkey, from a value that is not secret. Refused on a node that listens beyond this machine or has a public host name. Command line only",
+    );
+    t.exact_only = true;
+    vec![o, t]
 }
 
 /// `consensus-record-wait-min`, `consensus-record-wait-max` (C++ `psinode`,
@@ -1026,6 +1039,9 @@ pub struct Options {
     /// `--skip-consensus-record-wait` was given (on the command line: the
     /// config file does not have it)
     pub skip_consensus_record_wait: bool,
+    /// `--insecure-test-mode` was given (on the command line: the config
+    /// file does not have it)
+    pub insecure_test_mode: bool,
     /// `consensus-record-wait-min`, `consensus-record-wait-max`: the bounds
     /// of the wait of a producer without a consensus record, in seconds
     pub consensus_record_wait_min: u64,
@@ -1398,6 +1414,7 @@ fn notify(vm: &VariablesMap, env: &Environment, out: &mut Options) -> Result<(),
         }
         match name {
             "skip-consensus-record-wait" => out.skip_consensus_record_wait = true,
+            "insecure-test-mode" => out.insecure_test_mode = true,
             "consensus-record-wait-min" => out.consensus_record_wait_min = cast(name, 32),
             "consensus-record-wait-max" => out.consensus_record_wait_max = cast(name, 32),
             "health-span" => out.health_span = parse_health_span(&text(name))?,
@@ -1607,6 +1624,7 @@ fn new_options(database: String) -> Options {
         vm_engine: None,
         debug_services: false,
         skip_consensus_record_wait: false,
+        insecure_test_mode: false,
         consensus_record_wait_min: DEFAULT_CONSENSUS_RECORD_WAIT_MIN,
         consensus_record_wait_max: DEFAULT_CONSENSUS_RECORD_WAIT_MAX,
         health_span: DEFAULT_HEALTH_SPAN,
@@ -2064,6 +2082,19 @@ mod tests {
             .options
             .iter()
             .all(|o| o.long_name != "skip-consensus-record-wait"));
+        // A test node is one by its command line alone
+        assert!(!read(&["db"]).unwrap().insecure_test_mode);
+        assert!(
+            read(&["db", "--insecure-test-mode"])
+                .unwrap()
+                .insecure_test_mode
+        );
+        // (by its whole name only)
+        assert!(!read(&["db", "--insecure"]).is_ok_and(|o| o.insecure_test_mode));
+        assert!(config_file_options()
+            .options
+            .iter()
+            .all(|o| o.long_name != "insecure-test-mode"));
         // Not in the help, not in the config file
         assert!(!help_text().contains("status-interval"));
         // (the thread options of plan T32 are the exception: next test)

@@ -71,7 +71,7 @@ class Node:
         self.env = {}
 
     def start(self):
-        argv = [self.args.psinode_rs, self.dir, '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
+        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socket, '--host', 'psibase.localhost', '--p2p',
                 '--reconnect-seconds', '1', '--artifacts', os.path.join(self.args.work, 'artifacts')]
         if self.producer:
             argv += ['-p', self.name]
