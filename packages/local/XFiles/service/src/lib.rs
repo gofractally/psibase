@@ -2850,6 +2850,8 @@ pub mod service {
         if vault::locked() {
             return unready(LOCKED);
         }
+        // (What the account owes, for an order that pins by id: the bound of `POST /block`.)
+        let owes = owed(&usage(who, now));
         let mut taken = Taken::Stale("not taken");
         subjective_tx! {
             let table = RootTable::new();
@@ -2859,7 +2861,7 @@ pub mod service {
                 Ok(()) => {
                     // (Blocks whose time passed go first: an update cannot adopt one of them.)
                     let mut row = touch(who, now);
-                    let taken = take_order(who, now, &order, &adopt, &release, &mut row, &table);
+                    let taken = take_order(who, now, &order, &adopt, &release, &mut row, &table, &owes);
                     UsageTable::new().put(&row).unwrap();
                     taken
                 }
@@ -2877,6 +2879,7 @@ pub mod service {
             Taken::NotLive => refused(422, wire::state::NOT_LIVE, "the update releases a block that is not one of your live blocks here: read what this host keeps for you and sign again"),
             Taken::Mismatch(why) => refused(422, wire::state::MISMATCH, why),
             Taken::Full => text(507, "this would be more than this host keeps for one account"),
+            Taken::Over => over_allowance(owes),
         }
     }
 
@@ -2891,6 +2894,8 @@ pub mod service {
         Mismatch(&'static str),
         /// 507: the blocks adopted by id would take the account over what this host keeps for one.
         Full,
+        /// 429 `over-allowance`: the order pins by id, and the account has used more than it paid and may run up.
+        Over,
     }
 
     /// How many pins of one block THAT HAVE A LIST OF READERS are looked at for one the asker is on.
@@ -2931,6 +2936,7 @@ pub mod service {
     /// the caller puts). Everything is looked at first, the node signs, and only then is anything changed.
     /// A block the asker has no pin of is adopted only if it may read it here (`readable`); any other id,
     /// kept here by somebody or by nobody, has the one answer.
+    #[allow(clippy::too_many_arguments)]
     fn take_order(
         who: &Who,
         now: u64,
@@ -2939,6 +2945,7 @@ pub mod service {
         release: &[[u8; 32]],
         row: &mut Usage,
         roots: &RootTable,
+        owes: &Owed,
     ) -> Taken {
         let pins = PinTable::new();
         let mine = |digest: &[u8; 32]| {
@@ -2963,6 +2970,12 @@ pub mod service {
         if !missing.is_empty() {
             return Taken::NotStored(missing);
         }
+        // A COPY IS AN UPLOAD FOR THE ALLOWANCE TOO: an account that is over is refused a block it sends
+        // (`POST /block`), and a block it pins by its id the same way. An order that only releases, or adopts
+        // what the account itself sent, is never refused for it: an account can always keep less.
+        if !copying.is_empty() && owes.over() {
+            return Taken::Over;
+        }
         let mut releasing = Vec::with_capacity(release.len());
         for digest in release {
             match mine(digest) {
@@ -2978,7 +2991,8 @@ pub mod service {
         for digest in adopt.iter().chain(release) {
             wire::live::toggle(&mut set, &wire::live::mark_of(digest));
         }
-        let live = row.live + (adopting.len() + copying.len()) as u64 - releasing.len() as u64;
+        let live = (row.live + (adopting.len() + copying.len()) as u64)
+            .saturating_sub(releasing.len() as u64);
         if live != order.root.blocks || set[..] != order.root.set[..] {
             return Taken::Mismatch("after this update the blocks you keep live here would not be the ones the root says it names: read what this host keeps for you and sign again");
         }
@@ -2995,7 +3009,9 @@ pub mod service {
         }
         // A COPY IS THE ACCOUNT'S OWN STORAGE, counted and charged as if it had sent the bytes: within what this
         // host keeps for one account.
-        let host_bytes = row.bytes - releasing.iter().map(|pin| pin.size as u64).sum::<u64>()
+        let host_bytes = row
+            .bytes
+            .saturating_sub(releasing.iter().map(|pin| pin.size as u64).sum::<u64>())
             + copying.iter().map(|(_, _, size)| *size as u64).sum::<u64>();
         if !copying.is_empty() && host_bytes > config().map_or(DEFAULT_QUOTA, |c| c.quota) {
             return Taken::Full;

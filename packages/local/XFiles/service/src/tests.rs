@@ -2218,6 +2218,89 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
     assert_eq!(permit(owner, &[&popular], PUBLIC, &[]), 200);
     let pinned = first_root("crowdzz", &late);
     assert_eq!(pinned.status, 200, "{}", says(&pinned));
+    // ---- A COPY IS AN UPLOAD FOR THE ALLOWANCE TOO (B2). An account that has used more than it paid and may
+    // run up is refused a block it sends; it is refused a block it pins by id THE SAME WAY. It can still let go.
+    let gift = vec![0x47u8; 5_000];
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&gift)),
+            gift.clone(),
+            &alice
+        )
+        .status,
+        201
+    );
+    let mut hers: Vec<&[u8]> = vec![&tree, &open_one, &private, &his];
+    if owner == ALICE {
+        hers.push(&popular);
+    }
+    hers.push(&gift);
+    assert_eq!(update(ALICE, &hers, &[&gift], &[]).status, 200);
+    assert_eq!(permit(ALICE, &[&gift], PUBLIC, &[]), 200);
+    // From here a byte moved costs one unit, and the host lets nobody run up anything.
+    hosts::Wrapper::push_from(&chain, HOSTA)
+        .register(1, wire::GB as u64, 0, 0)
+        .get()
+        .unwrap();
+    chain.start_block();
+    assert!(stats(&bob).owed > 0);
+    let sent = ask(
+        &chain,
+        AT,
+        "POST",
+        &format!("/block/{}", cid(&gift)),
+        gift.clone(),
+        &bob,
+    );
+    assert_eq!(
+        (
+            sent.status,
+            header(&sent, "x-files-state").unwrap_or_default().as_str()
+        ),
+        (429, wire::state::OVER_ALLOWANCE)
+    );
+    let mut his_now: Vec<&[u8]> = vec![&his, &open_one, &private];
+    if owner == BOB {
+        his_now.push(&popular);
+    }
+    let (before, with_gift) = (listed(&bob), [his_now.clone(), vec![&gift[..]]].concat());
+    let pinned = update(BOB, &with_gift, &[&gift], &[]);
+    assert_eq!(
+        (
+            pinned.status,
+            header(&pinned, "x-files-state")
+                .unwrap_or_default()
+                .as_str()
+        ),
+        (429, wire::state::OVER_ALLOWANCE),
+        "a copy by an account that is over: {}",
+        says(&pinned)
+    );
+    assert_eq!(
+        (
+            header(&pinned, "x-files-owed"),
+            header(&pinned, "x-files-grace")
+        ),
+        (
+            header(&sent, "x-files-owed"),
+            header(&sent, "x-files-grace")
+        )
+    );
+    assert_eq!(listed(&bob), before, "and nothing was applied");
+    // Letting go is never refused: an account that is over can always keep less.
+    assert_eq!(
+        update(
+            BOB,
+            &his_now[..his_now.len() - 1],
+            &[],
+            &[his_now[his_now.len() - 1]]
+        )
+        .status,
+        200
+    );
     Ok(())
 }
 
