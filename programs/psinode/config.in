@@ -4,8 +4,13 @@ p2p      = off
 # producer = psibase
 # key      = <private key>
 host     = psibase.localhost
-listen   = 8080
-# peer     = http://localhost:8080/
+# A TCP listener is https, on this machine's own address too: the
+# certificate is set here before the node starts. What is not https is a
+# UNIX socket (listen = /path/to/socket).
+# tls-cert = /path/to/fullchain.pem
+# tls-key  = /path/to/privkey.pem
+listen   = https://0.0.0.0:8443
+# peer     = https://psibase.example.com/
 mount    = $PSIBASE_DATADIR/packages
 database-cache-policy = disabled
 database-sync = none

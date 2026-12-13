@@ -1719,9 +1719,63 @@ fn is_private_header(name: &str) -> bool {
 /// On a thread's node ([`Node::new_thread`]) the caller holds the reply
 /// back until the run has ended, and decides then what becomes of the
 /// request's socket (`Node::last_socket`): see `threads.rs`.
+/// Set by a node that serves nothing over plain HTTP on a port
+/// (`psinode/VAULT.md`, section 8a): the port of its HTTPS listener plus
+/// one, 0 while unset. A request that came over plain HTTP on TCP is then
+/// answered with a redirect to the same host and target over HTTPS, and
+/// nothing else. (A UNIX socket is no port and is served.)
+pub static PLAIN_HTTP_REDIRECTS_TO: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+/// The redirect of [`PLAIN_HTTP_REDIRECTS_TO`], if this request gets one.
+fn plain_http_redirect(req: &Request, peer: &Peer, builder: &HttpReplyBuilder) -> Option<Response> {
+    let port = PLAIN_HTTP_REDIRECTS_TO.load(std::sync::atomic::Ordering::Relaxed);
+    let over_tcp = !matches!(
+        peer.endpoint,
+        Some(psibase::SocketEndpoint::LocalEndpoint(_)) | None
+    );
+    if port == 0 || peer.secure || !over_tcp {
+        return None;
+    }
+    let (req_host, req_target) = parse_request_target(req);
+    let host = split_port(&req_host);
+    // Only to a name that can be one: nothing of the request is put in the
+    // answer's head but letters, digits, `-`, `.` and a target without
+    // control characters.
+    let named = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    let plain = !req_target.is_empty() && req_target.iter().all(|b| (0x21..0x7f).contains(b));
+    if !named || !plain {
+        return Some(builder.error(400, "This port only redirects to https"));
+    }
+    let port = match port - 1 {
+        443 | 0 => String::new(),
+        port => format!(":{port}"),
+    };
+    let mut res = builder.error(308, "This port only redirects to https");
+    res.headers.set(
+        "Location",
+        format!(
+            "https://{host}{port}{}",
+            String::from_utf8_lossy(&req_target)
+        )
+        .as_str(),
+    );
+    Some(res)
+}
+
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     node.last_socket.borrow_mut().take();
+    if PLAIN_HTTP_REDIRECTS_TO.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        let builder = HttpReplyBuilder::new(node, &req, peer.secure);
+        if let Some(res) = plain_http_redirect(&req, &peer, &builder) {
+            reply(Outcome::Response(res));
+            return;
+        }
+    }
     if !node.thread {
         use crate::node::Work;
         node.work.count(
