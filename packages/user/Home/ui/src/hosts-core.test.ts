@@ -64,9 +64,13 @@ describe("a host outside the network", () => {
         // No `userActivation` at all (an older browser), none of it, or anything but the browser's own `true`.
         for (const nav of [undefined, null, {}, { userActivation: undefined }, { userActivation: null }, { userActivation: {} }, { userActivation: { isActive: false } }, { userActivation: { isActive: "true" } }, { userActivation: { isActive: 1 } }, { userActivation: { hasBeenActive: true } }])
             expect(pressedNow(nav as never), JSON.stringify(nav)).toBe(false);
-        // And with no press nothing is asked, so nothing can be allowed: the registry is not even read.
-        const step = allowStep({ approved: undefined, refused: undefined, app: "ipfs", domain: "nordhost.example", ask: true, inFront: true, busy: false, pressed: pressedNow({}) });
-        expect(step).toBe("no-press");
+        // And with no press nothing is asked, so nothing can be allowed: the registry is not even read. (No browser
+        // is known by its name anywhere: what decides is what `navigator.userActivation` says, and only `true`.)
+        const asked = (nav: unknown) => allowStep({ approved: undefined, refused: undefined, app: "ipfs", domain: "nordhost.example", ask: true, inFront: true, busy: false, pressed: pressedNow(nav as never) });
+        expect(asked({ userActivation: undefined })).toBe("no-press");
+        expect(asked({})).toBe("no-press");
+        expect(asked({ userActivation: { isActive: 1 } })).toBe("no-press");
+        expect(asked({ userActivation: { isActive: true } })).toBe("look-up");
     });
 
     it("names who registered the domain from the registry's answer, and nobody when the answer is not one", () => {
