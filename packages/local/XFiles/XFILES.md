@@ -1372,6 +1372,144 @@ Chat (`packages/user/Chat`): the mailbox of `send` (the body row and one
 inbox row a recipient), `ack`, `sweep`. Not `signal` (a live event, kept
 nowhere), and not the rooms.
 
+### Where it is stored (the owner: "These inbox/outbox should be stored in a node-local mail db top root")
+
+THIS SUBSECTION IS ALSO THE ASK TO WHOEVER BUILDS THE NODE, and is written
+to be read alone. Nothing of it is built. What it says of the node was READ
+(not run) in `rust/node/psinode-storage/src/layout.rs`,
+`rust/node/psinode-storage/src/psitri_storage.rs`,
+`rust/node/psinode-native/src/db.rs`, `rust/psibase/src/db.rs` and
+`doc/consensus/host-api.md`; where I could not tell, it says so.
+
+**What the node has today.**
+
+- THE STORE'S TOP ROOTS (`layout::TopRoot`; a number of the engine): 0 the
+  fork database (the head and every block's state), 1 `NodeLocal`, 2 the
+  compiled modules, 3 the head's state in one lookup. 4 to 7 are not
+  assigned. `FIRST_DYNAMIC_ROOT = 8`, with this note in the code: "a
+  node-local service that wants a top root of its own is not to name a
+  number. Roots from FIRST_DYNAMIC_ROOT up are to be handed out by the
+  node and remembered (a persistent table, service to root) ... Not
+  built."
+- TOP ROOT 1 IS ONE TREE OF ALL THE PERSISTENT NODE-LOCAL DATABASES: a key
+  is the database's byte (`40` `subjective`, `41` `nativeSubjective`, `60`
+  to `63` the node's own records), then, for `subjective`, the service,
+  then the service's key. It has ONE writer: a service's section
+  (`subjective_tx!`: check out, commit) takes "the write lock of the
+  node-local databases" for as long as it works, for every service
+  together.
+- WHAT A SERVICE CAN REACH (the host API, section 2): `kvOpen(database,
+  prefix, mode)` gives a handle on one of the numbered databases (`DbId`),
+  and `kvGet`, `kvScan`, `kvPut`, `kvRemove`, `kvRemoveRange` work on a
+  handle. A service names a DATABASE; it has no way to name a top root.
+- DURABILITY is one setting for the whole store (`DatabaseConfig::sync`:
+  `None`, the default, survives a crash of the process but not a power
+  loss and never waits for the disk; `Flush`; `Full`).
+- x-files today: every row it has (sessions, roots, pins, block rows,
+  usage, periods, grace, the last permit and drop taken) is in
+  `subjective`, that is in top root 1 beside every other node-local
+  service's rows and the node's records. The bytes of blocks are files in
+  a directory, not in the store.
+
+**"Top root" can be read two ways here; which is taken.** (a) A TOP ROOT OF
+THE ENGINE: a tree with a number and a writer of its own. (b) A DATABASE
+(`DbId`), which for node-local data is today a key prefix inside top root
+1. THE OWNER'S SENTENCE IS TAKEN AS (a), and not as a prefix or a new
+`DbId` inside root 1, for the engine's rule: each top root has its own
+writer, so mail written under its own root never waits for, and never
+holds up, the chain's writer (root 0) or the one writer of root 1 that
+every other node-local service shares. A prefix inside root 1 would give
+none of that.
+
+**The ask: ONE GENERAL WAY for a node-local service to own a named top
+root. Not a thing for mail.** The same shape was wanted twice before (git
+objects "in a node-local psitri root behind a service", and the
+producer's store of pending transactions "on its own root": issues #2323
+and #2276 of the psibase repository, cited by number, not read here). So:
+
+1. DECLARED BY THE PACKAGE. A node-local service's package names the
+   roots it owns (a short name each, such as `mail`; at most a few). The
+   node hands out a number from `FIRST_DYNAMIC_ROOT` up when the package
+   is installed on it and remembers (service, name) to number in a
+   persistent table of its own, as the note in `layout.rs` says. No
+   service ever sees or names a number.
+2. OPENED ONLY BY THAT SERVICE: a call beside `kvOpen` that takes the
+   root's NAME, a prefix and a mode, and gives a handle the existing
+   `kvGet`, `kvScan`, `kvPut`, `kvRemove`, `kvRemoveRange` take as they
+   take any handle. Another service that names it is refused; nothing is
+   exported to another service unless the owner does it by
+   `exportHandles`.
+3. READ OR WRITE SAID BEFORE THE SESSION OPENS: a section on a named root
+   says at its start whether it writes. Readers take no lock and see what
+   was last committed; a writing section is that root's one writer until
+   its commit or abort, and holds nothing of root 1 or root 0.
+4. CHANGED ONLY THROUGH THE ENGINE'S TRANSACTION: the section commits or
+   aborts whole. Whether one section may write BOTH a named root and
+   `subjective`, and in what order they commit, is the node builder's to
+   say; x-files will be written so that no step needs the two to commit
+   together (below).
+5. DURABILITY PER ROOT, OPT-IN, said at the commit: default `None` as
+   today, and asking for more on one root must not slow a commit of any
+   other root. What mail needs is below.
+6. NEVER CONSENSUS, NEVER SYNCED: not in a block, not in any state root,
+   not sent to a peer, does not follow forks, is not undone by an aborted
+   transaction or block (as `subjective` is not).
+7. SNAPSHOTS AND BACKUPS: a snapshot of the chain's state does not hold a
+   named root (I read snapshots as chain state only; to be confirmed). A
+   backup of the node's whole store directory holds it like everything
+   else. An operator can DROP one named root (its tree goes in one step
+   and its room comes back) without touching anything else: a command of
+   the node's administrator, and the service is told at its next open
+   that the root is empty.
+8. SIZE AND COUNTING: the service can ask the node how many bytes a named
+   root holds (a figure the engine has, not a scan); the operator can set
+   a most for it, and a write over it is refused with the same "storage
+   full" answer as today. Rows are counted by the service itself.
+
+**What goes where.**
+
+| Under the root `mail` of x-files | Stays in x-files' own rows |
+|---|---|
+| The inbox: one row for each (receiver, app, sender): the `SignedOffer` | Sessions, the roots of accounts, pins, block rows, usage and periods, grace |
+| For each receiver: its count of entries, and its refuse and allow lists | The last permit and drop taken for an account in an app |
+| The outbox's list of items by owner (the content ids with `once`, their guests, `delete_fetched`, `expires_ms`) | The permission itself on each block row (who may read): it is what a read checks |
+| The outbox's `Taken` rows: (content id, guest) to the bits of what was served | The bytes of blocks (files) |
+| The per-sender counters of the caps in 5 | |
+
+No step needs the two to commit together: posting an offer, listing and
+clearing touch `mail` only; a permission with `once` is written to the
+block rows first and the outbox's item after (an item missing after a
+crash is put back from the block rows at the next open); a guest's read
+marks `served` after the bytes went (a crash between the two costs the
+pinner that part once more at most).
+
+**Durability mail needs (PROPOSED).** THE INBOX: the default, `None`. An
+entry lost to a power failure is the sender's to post again: its app
+holds a message as not delivered until it is acked (8) and offers again.
+THE OUTBOX'S ITEM LIST AND `Taken` ROWS: `Flush` at the commit that adds
+or removes an item, and nothing more for a `served` bit. A lost item
+cannot be asked for again by anybody (the receiver holds an offer of
+something the host would no longer serve), so its commit waits for the
+disk; a lost `served` bit only bills the pinner one part twice. This is
+why durability has to be per root and per commit: a sender's post to an
+inbox must never wait for a disk.
+
+**Why apart.** (1) Mail's writes (every post, every clear, a bit for every
+part served) are many and small, and would otherwise queue behind, and in
+front of, every other node-local service on root 1's one writer. (2) An
+operator sizes it, sees its size, compacts it and drops it by itself:
+"this node's mail state is 40 MB" is one figure, and clearing it cannot
+damage sessions, roots or what accounts were charged. (3) It is plainly
+not consensus and not synced: nothing of who writes to whom is ever in a
+tree a peer or a snapshot receives. (4) Dropped whole, it loses only
+offers (posted again) and outbox marks (served again); nothing that is
+an account's stored data.
+
+**And x-files' own rows.** They presumably want a named root in the same
+way (`files`: block rows and pins are written on every stored block, on
+root 1's one writer today), by the same general mechanism, as a later
+step and not part of this. The blocks' bytes stay files.
+
 ### Decided since the first draft, and still open
 
 DECIDED: who pays a guest's fetch (the owner's ruling, in 2 and 4); the
