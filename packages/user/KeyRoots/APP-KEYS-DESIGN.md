@@ -978,7 +978,9 @@ host  = CKD(first-contact, [COORDINATOR, 3, 0, 0])     an account's coordinator 
   under `pair` or `host`: what comes out is a box or a yes/no, of a record the vault itself framed.
 - THE KEM IS THE ONE THAT EXISTS (`psibase/vault/app-kem/v1`), with the scope's app = `key-roots`' number (the
   label has none, and the KEM refuses 0), and a context that begins `psibase/coordinator/v1`. Contexts beginning
-  `psibase/` are the platform's (6C): no app's `app_decap` is answered for one.
+  `psibase/` are to be the platform's (6C). NOT BUILT: no vault refuses an app's `app_decap` for such a context
+  today. It is not what keeps an app out (an app's key is another child, so its secret for the same context is
+  another secret); it is built with whichever way is taken, as a second bar.
 - THE TOP BLOCK'S SEAL is the same in both ways: `seal_to(receiver's seal key, scope (chain, receiver,
   key-roots), context, block, a one-time key)`, opened by the receiver's vault with the private child. Decryption,
   as every other use of this root.
@@ -1122,7 +1124,7 @@ from M, and is published in the `Account` row.
   it.** On a network where rows already exist, (b) needs the exception or a second row.
 - THE FRAME has an app's NUMBER in it and the label has none. So a statement of the coordinator's has a domain
   of its own, `psibase/coordinator-statement/v1 || chain || account || u8(len(type)) || type || u32le(len) ||
-  body`, with no app field: it differs from every app's statement at the eighteenth byte, and no `app_state`
+  body`, with no app field: it differs from every app's statement at the ninth byte, and no `app_state`
   call can produce it. The vault's `coord/*` set is the only signer of that domain.
 - A host, the receiver's coordinator AND A CHAIN SERVICE each verify, from the row alone. A host cannot forge an
   order; an order can be shown to a third party; nothing is deniable.
