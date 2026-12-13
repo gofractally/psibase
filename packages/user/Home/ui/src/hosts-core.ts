@@ -7,20 +7,14 @@
 // question is drawn by the dock, in its own bar, and only the person's
 // press on it writes the setting.
 //
-// After that the app's requests to that domain are made HERE, by the dock,
-// one at a time by message: the app's page has no way of its own to the
-// domain (its content policy names none), and the dock makes a request only
-// for (the app that asks, a domain the account approved for it). This file
-// is the rule, with nothing of the page in it.
+// THE DOCK MAKES NO REQUEST TO A HOST (it did once; that path is gone). A
+// request to a host is made by the supervisor's own page for a plugin
+// (`host::outside`), for a host on the supervisor's list
+// (packages/local/XFiles/XFILES.md, "Reaching a host: one path"). What is
+// here is the question and its rule, with nothing of the page in it.
 
 /** The most domains an account approves for one app. */
 export const MAX_HOSTS = 16;
-/** The most a request's body may be: one block of a file (1 MiB) and a little. */
-export const MAX_HOST_BODY = 1048576 + 4096;
-/** The most an answer's body may be: the same. */
-export const MAX_HOST_ANSWER = 1048576 + 4096;
-/** How long one exchange may take. */
-export const HOST_WAIT_MS = 30_000;
 
 /** A domain as the Hosts registry keeps one: lower case, at least two labels of letters, digits and `-`; no port, no dot at the end. */
 export const isHostDomain = (name: unknown): name is string =>
@@ -72,7 +66,8 @@ export const withoutApproval = (approved: Approved | undefined, app: string, dom
  *     `navigator.userActivation.isActive`, which a press inside the app's frame sets for the pages above it and
  *     which no script can set. A browser that does not say is taken as no press.);
  *   - `look-up`: none of these. The dock now reads the Hosts registry for the domain (`claimantsOf`), and only a
- *     domain SOME HOST REGISTERED is put to the person, with that host's account named.
+ *     domain REGISTERED BY A HOST THE ACCOUNT ITSELF LISTS (`ownHosts`) is put to the person, with that host's
+ *     account named.
  */
 export type AllowStep = "allowed" | "refused-before" | "not-asked" | "no-press" | "look-up";
 export const allowStep = (asked: { approved: Approved | undefined; refused: Approved | undefined; app: string; domain: string; ask: boolean; inFront: boolean; busy: boolean; pressed: boolean }): AllowStep => {
@@ -104,6 +99,18 @@ export const claimantsOf = (answer: unknown): string[] => {
     return [...new Set(answer as string[])];
 };
 
+/** The most of an account's own list of hosts the dock reads. */
+export const MAX_OWN_HOSTS = 16;
+/**
+ * WHICH OF A DOMAIN'S CLAIMANTS THE PERSON MAY BE ASKED ABOUT: those the account itself lists as its hosts in the
+ * registry (`mine`: its `hosts_of`, the first sixteen). None: the domain is some other host's, and no question is
+ * drawn (main.ts `askHost` answers "not-your-host").
+ */
+export const ownHosts = (claimants: string[], mine: string[]): string[] => {
+    const own = new Set(mine.slice(0, MAX_OWN_HOSTS));
+    return claimants.filter((account) => own.has(account));
+};
+
 /** What is taken of approvals read from anywhere: apps that are apps, domains that are domains. */
 export const cleanApproved = (value: unknown, isApp: (name: string) => boolean): Approved | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -115,83 +122,3 @@ export const cleanApproved = (value: unknown, isApp: (name: string) => boolean):
             .slice(0, 64),
     );
 };
-
-// TO BE REMOVED, with nothing kept beside the one path (XFILES.md, "Reaching a host: one path, enforced in one
-// place"): WHEN the dock can write the supervisor's outside list (a call on the dock's own channel) AND the
-// supervisor's /outside.html can be run on a development network. From then a request to a host is made by that
-// page alone, for a plugin (`host::outside`), and everything below this line goes, and `Approved` as the allowlist with it (the supervisor's list replaces it). Nothing new is to be built on it.
-/** One request an app asks the dock to make. */
-export type HostRequest = { domain: string; method: "GET" | "POST"; path: string; token?: string; json: boolean; body?: ArrayBuffer; range?: string };
-
-/**
- * A part the dock asks for: `bytes=<first>-<last>`, in order and no longer than one answer may be; or
- * `bytes=<first>-` (to where the host ends its answer: the answer is read to the same bound and no further).
- */
-export const isHostRange = (range: unknown): range is string => {
-    const m = typeof range === "string" ? /^bytes=(\d{1,15})-(\d{1,15})?$/.exec(range) : null;
-    return !!m && (m[2] === undefined || (Number(m[2]) >= Number(m[1]) && Number(m[2]) - Number(m[1]) < MAX_HOST_ANSWER));
-};
-
-/** How long the whole is, from a part's `Content-Range` (`bytes a-b/<size>`); undefined: the host did not say. */
-export const wholeSize = (contentRange: string | null): number | undefined => {
-    const m = /^bytes \d+-\d+\/(\d{1,15})$/.exec(contentRange ?? "");
-    return m ? Number(m[1]) : undefined;
-};
-
-/**
- * What an app asked, as a request the dock would make; or, in words, why it
- * is not one. Only `GET` and `POST`; a path of the host's own (it begins
- * with one `/`, has no `\`, no control character, and is not an address);
- * a token of hex digits; a body of bytes within the bound; a part
- * (`range`) only of a `GET`, and no longer than one answer.
- */
-export const hostRequest = (m: { domain?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown; range?: unknown }, where: { host: string }): HostRequest | string => {
-    if (!isOutsideDomain(m.domain, where)) return "not a domain outside this network";
-    if (m.method !== "GET" && m.method !== "POST") return "only GET and POST";
-    if (typeof m.path !== "string" || m.path.length > 512 || !/^\/[A-Za-z0-9._~\-/?=&%]*$/.test(m.path) || m.path.startsWith("//")) return "not a path";
-    if (m.token !== undefined && (typeof m.token !== "string" || !/^[0-9a-f]{64}$/.test(m.token))) return "not a token";
-    if (m.body !== undefined && !(m.body instanceof ArrayBuffer)) return "a body is bytes";
-    if (m.body && m.body.byteLength > MAX_HOST_BODY) return "a body is at most one block";
-    if (m.body && m.method === "GET") return "a GET has no body";
-    if (m.range !== undefined && (m.method !== "GET" || !isHostRange(m.range))) return "a part is asked of a GET, as bytes=first-last, at most one block";
-    return { domain: m.domain, method: m.method, path: m.path, ...(typeof m.token === "string" ? { token: m.token } : {}), json: m.json === true, ...(m.body ? { body: m.body } : {}), ...(typeof m.range === "string" ? { range: m.range } : {}) };
-};
-
-/**
- * Where a request goes: `https://x-files.<domain><path>` and nowhere else.
- * ON A DEVELOPMENT NETWORK ONLY (the dock itself is served over plain http
- * from a name under `localhost`): plain http, and the port the developer
- * wrote for that domain (`ports`), since a registered domain carries none.
- */
-export const hostUrl = (request: Pick<HostRequest, "domain" | "path">, where: { protocol: string; host: string }, ports: Record<string, number> = {}): string => {
-    const development = where.protocol === "http:" && /(^|\.)localhost(:\d+)?$/.test(where.host);
-    const port = development ? ports[request.domain] : undefined;
-    return `${development ? "http" : "https"}://x-files.${request.domain}${port ? `:${port}` : ""}${request.path}`;
-};
-
-/** The developer's ports for outside domains (`hostUrl`): read only on a development network, from this device. */
-export const devPorts = (text: string | null): Record<string, number> => {
-    try {
-        const value = JSON.parse(text ?? "{}") as Record<string, unknown>;
-        return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, number] => isHostDomain(entry[0]) && Number.isInteger(entry[1]) && (entry[1] as number) > 0 && (entry[1] as number) < 65536));
-    } catch {
-        return {};
-    }
-};
-
-/** How the dock makes the request: no cookie, no credential of this network, no redirect followed, nothing kept, no referrer. */
-export const hostFetchInit = (request: HostRequest, signal?: AbortSignal): RequestInit => ({
-    method: request.method,
-    headers: {
-        ...(request.token ? { Authorization: `Bearer ${request.token}` } : {}),
-        ...(request.json ? { Accept: "application/json" } : {}),
-        ...(request.body ? { "Content-Type": "application/octet-stream" } : {}),
-        ...(request.range ? { Range: request.range } : {}),
-    },
-    ...(request.body ? { body: request.body } : {}),
-    credentials: "omit",
-    cache: "no-store",
-    redirect: "error",
-    referrerPolicy: "no-referrer",
-    ...(signal ? { signal } : {}),
-});

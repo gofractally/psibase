@@ -1,11 +1,12 @@
 {
     "name": "@psibase/host-stores",
-    "description": "The places files are kept (the network, a host, this device) behind one interface, copy and move between them checked by content id, and the one seam requests to a host leave through. For any app's page.",
+    "description": "For a page: the network's store over the Files plugin, the shapes of the plugin's hosts interface, content ids. Also a TEST-ONLY TypeScript client of a host (./test-client), which no page imports.",
     "private": true,
     "version": "0.0.0",
     "type": "module",
     "exports": {
         ".": "./src/index.ts",
+        "./test-client": "./src/test-client.ts",
         "./testing": "./src/testing/fake-host.ts"
     },
     "scripts": {

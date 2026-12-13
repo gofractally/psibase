@@ -6,6 +6,7 @@
 // into parts, seals each with the file's own content key, stores them by
 // content id, and keeps the account's list of files there as one sealed
 // block whose id is the account's signed root.
+import { SWEEP_EVERY_MS, sweepDue } from "./sweep-due";
 import { CHUNK, FileId, cidFromText, cidText, fileTop, rawCid } from "@psibase/common-lib/cid";
 import { fromHex, toHex } from "./hex";
 import { NotAllowed, type HostAnswer, type Seam } from "./seam";
@@ -34,10 +35,7 @@ export type Kept = { blocks: KeptBlock[]; more: boolean; nowMs: number };
 export const SWEEP_AFTER_MS = 24 * 60 * 60 * 1000;
 /** The most blocks one signed drop names (`xfiles_wire::LIST_PAGE`). */
 const SWEEP_ORDER = 1000;
-/** An app sweeps at a host at most this often. */
-export const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
-/** Whether a sweep is due: `lastMs` is when this device last swept here (0: never), by its own clock. */
-export const sweepDue = (lastMs: number, nowMs: number): boolean => lastMs === 0 || nowMs < lastMs || nowMs - lastMs >= SWEEP_EVERY_MS;
+export { SWEEP_EVERY_MS, sweepDue };
 
 /**
  * THE BLOCKS A SWEEP DROPS (the same rule as `xfiles_wire::sweep::candidates`): what the host keeps, less what the

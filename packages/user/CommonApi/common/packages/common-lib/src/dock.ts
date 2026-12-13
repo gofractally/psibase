@@ -935,29 +935,12 @@ const nodeIce = async (): Promise<IceServers> => {
 };
 
 /**
- * A HOST OUTSIDE THE NETWORK (`dock.hosts`). A page contacts a host's domain itself only where that domain is the
- * network's own or under it. Any other host's domain, THE PERSON APPROVES IN THE DOCK, for this app and that domain
- * (kept with the account's settings; taken back in the dock's Settings), and after that THE DOCK MAKES EACH REQUEST:
- * to `https://x-files.<domain>` and nowhere else, `GET` or `POST`, with no cookie and nothing of this network, and
- * hands back the status, the host's `X-Files-State` and the bytes. The page's own content policy names no such
- * domain, so there is no other way out; and an app cannot approve a domain for itself.
+ * A HOST OUTSIDE THE NETWORK (`dock.hosts`): THE PERSON'S APPROVAL, asked by the dock in its own bar, for this app
+ * and one domain; an app cannot approve a domain for itself. THE DOCK MAKES NO REQUEST TO A HOST: a request is made
+ * by the app's plugin (`host::outside`), through the supervisor, for a host on the person's list there
+ * (packages/local/XFiles/XFILES.md, "Reaching a host: one path").
  */
-export type HostAsk = {
-    method: "GET" | "POST";
-    /** The host's own path: it begins with `/`. */
-    path: string;
-    /** At most one block of a file (1 MiB) and a little. */
-    body?: Uint8Array;
-    /** A session's token (64 hex digits): sent as `Authorization: Bearer`. */
-    token?: string;
-    /** Ask for the record as JSON; else its bytes. */
-    json?: boolean;
-    /** A `GET` of a part only: `bytes=<first>-<last>`, at most one block (1 MiB) and a little. */
-    range?: string;
-};
-/** `size`: for a part (`range`), how long the whole is, as the host said. */
-export type HostReply = { status: number; state: string; body: Uint8Array; size?: number };
-/** Why the dock made no request: `not-approved` (the person has not said yes, or took it back), `refused` (not a request the dock makes), `failed` (the host did not answer), `no-dock` (this page is not in the dock). */
+/** Why the dock gave no answer: `not-approved` (the person has not said yes, or took it back), `refused` (not something the dock does), `failed` (no answer came), `no-dock` (this page is not in the dock). */
 export type HostRefusal = "not-approved" | "refused" | "failed" | "no-dock";
 export class HostRefused extends Error {
     readonly reason: HostRefusal;
@@ -967,15 +950,13 @@ export class HostRefused extends Error {
         this.reason = reason;
     }
 }
-/** How long the dock is given for one request before this page gives up on it. */
-export const HOST_ASK_MS = 40_000;
 export interface HostsState {
     next: number;
-    waiting: Map<number, { allowed?: (yes: boolean) => void; answered?: (reply: HostReply) => void; refused: (error: HostRefused) => void; timer?: ReturnType<typeof setTimeout> }>;
+    waiting: Map<number, { allowed?: (yes: boolean) => void; refused: (error: HostRefused) => void; timer?: ReturnType<typeof setTimeout> }>;
 }
 const hostsState = (): HostsState => (known().hosts ??= { next: 1, waiting: new Map() });
 const REFUSALS: readonly string[] = ["not-approved", "refused", "failed"];
-/** What the dock said about a host (`host-allowed`, `host-answer`, `host-refused`), for the question with that number. Exported for its test. */
+/** What the dock said about a host (`host-allowed`, `host-refused`), for the question with that number. Exported for its test. */
 export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unknown; allowed?: unknown; status?: unknown; state?: unknown; body?: unknown; size?: unknown; reason?: unknown; why?: unknown }) => {
     if (typeof said.id !== "number") return;
     const asked = state.waiting.get(said.id);
@@ -983,9 +964,7 @@ export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unkno
     state.waiting.delete(said.id);
     clearTimeout(asked.timer);
     if (said.type === "host-allowed" && asked.allowed) return asked.allowed(said.allowed === true);
-    if (said.type === "host-answer" && asked.answered && Number.isInteger(said.status) && said.body instanceof ArrayBuffer)
-        return asked.answered({ status: said.status as number, state: typeof said.state === "string" ? said.state : "", body: new Uint8Array(said.body), ...(Number.isSafeInteger(said.size) && (said.size as number) >= 0 ? { size: said.size as number } : {}) });
-    asked.refused(new HostRefused(REFUSALS.includes(said.reason as string) ? (said.reason as HostRefusal) : "refused", typeof said.why === "string" ? said.why : "the dock made no request"));
+    asked.refused(new HostRefused(REFUSALS.includes(said.reason as string) ? (said.reason as HostRefusal) : "refused", typeof said.why === "string" ? said.why : "the dock did not answer that"));
 };
 /** `dock.hosts`, over what it needs of the page (so that it is tested without one). */
 export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boolean; post: (message: object) => void; state: () => HostsState }) => {
@@ -1011,15 +990,6 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
          * resolves with their answer. `ask: false`: what the account's settings say now; nothing is shown.
          */
         allow: (domain: string, options: { ask?: boolean } = {}): Promise<boolean> => ask<boolean>({ op: "allow", domain, ask: options.ask === true }, (waiting, resolve) => (waiting.allowed = resolve)),
-        // TO BE REMOVED, with nothing kept beside the one path (packages/local/XFiles/XFILES.md, "Reaching a host: one
-        // path, enforced in one place"): WHEN the dock can write the supervisor's outside list AND the supervisor's
-        // /outside.html can be run on a development network. Nothing new is to be built on it.
-        /** ONE REQUEST TO `https://x-files.<domain>`, made by the dock. Rejects with `HostRefused` (see `HostRefusal`). */
-        fetch: (domain: string, request: HostAsk): Promise<HostReply> => {
-            // The bytes are handed over as a buffer of exactly their length.
-            const body = request.body ? request.body.slice().buffer : undefined;
-            return ask<HostReply>({ op: "fetch", domain, method: request.method, path: request.path, token: request.token, json: request.json === true, body, ...(request.range ? { range: request.range } : {}) }, (waiting, resolve) => (waiting.answered = resolve), HOST_ASK_MS);
-        },
     };
 };
 
@@ -1116,7 +1086,7 @@ export const dock = {
      * pass each other a small sealed blob through their docks, with no transaction. Only in the dock.
      */
     peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState(), ice: nodeIce }),
-    /** A HOST OUTSIDE THE NETWORK (see `HostAsk`): the person's approval, asked by the dock, and requests the dock makes. Only in the dock. */
+    /** A HOST OUTSIDE THE NETWORK: the person's approval for this app, asked by the dock. Only in the dock. */
     hosts: hostsOf({ hello: () => start(), inDock: () => known().inDock, post: (message) => post(message), state: () => hostsState() }),
     /**
      * NOTHING, since 2026-12-10. It told the dock who this app's own host says is signed in, and the dock asked for

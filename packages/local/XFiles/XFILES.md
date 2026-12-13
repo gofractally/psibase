@@ -871,31 +871,63 @@ So:
 policy, the list and its check (the platform's); the Rust store on it; the
 dock's question with the registry check, the press and the kept refusal.
 Built before this design and TO BE REMOVED when the two missing pieces
-below exist, with nothing kept beside the one path: the dock's own request
-to a host (`dock.hosts.fetch`, Home `askHost`'s `fetch`), Home's own list of
+below exist, with nothing kept beside the one path: Home's own list of
 approvals (`hosts` in the account's settings, which the supervisor's list
 replaces), and the TS library's `directTransport` (a request made by
-whoever holds the library to a host under the root). The Files page then
+whoever holds the library to a host under the root; a test-only client
+now, below). The Files page then
 stores through its plugin's Rust store, as Chat does; its sweep already
 does. Neither works in a browser as packaged today (no policy allows it),
 so nothing that works is lost.
 
-REMOVED ALREADY (2026-12-13): the library's stores "as a page in the dock
-has them" (`liveStores`, `@psibase/host-stores/live`) and its transport
-through Home (`homeTransport`). Nothing called them, not even a test.
-WHAT STILL STANDS, AND WHO USES IT:
-- `dock.hosts.fetch` (common-lib) and Home's answer to it (`askHost`,
-  `op: "fetch"`): NO CALLER is left in the tree; only their own tests
-  (`common-lib/test/dock-hosts.test.mjs`, Home's `hosts-core.test.ts`).
-  `dock.hosts.allow`, the question, is the part that stays.
-- `directTransport`, and the seam's two ways (`direct`, `viaHome`): used
-  by NO PAGE. Used by the library's own tests (`seam.test.ts`,
-  `stores.test.ts`, with played transports) and by the live walk
-  (`walk.live.test.ts`, from Node against the running nodes), which is
-  the live proof of the host's doors, statements, the relay, deposits
-  and the cap. The TS `HostStore`, `DeviceStore` and `Transfers` have no
-  page that uses them either: the Files page takes from the library its
-  types, hex, the chain's store and `sweepDue`.
+REMOVED (2026-12-13), with nothing kept beside the one path:
+- the library's stores "as a page in the dock has them" (`liveStores`)
+  and its transport through Home (`homeTransport`);
+- THE DOCK'S OWN REQUEST TO A HOST: `dock.hosts.fetch` in common-lib, and
+  in Home `askHost`'s `fetch` with its request shapes, its development
+  ports (`home.dev.host-ports`) and their tests. The dock makes no request
+  to a host any more. `dock.hosts.allow`, the question, stays.
+
+HOME'S QUESTION, AS IT IS NOW (`askHost`, `hosts-core.ts`): only after a
+press, only for the app in front, only for a domain the Hosts registry
+has, AND ONLY WHERE A HOST THE ACCOUNT ITSELF LISTS REGISTERED IT (the
+registry's `hosts_of` for the signed-in account, its first sixteen:
+`ownHosts`). A registered host the account does not list is answered
+`not-your-host` and no question is drawn; a list that cannot be read is
+no list. Walked headless on the scratch nodes (both cases). "Allow" still
+writes only Home's own list of approvals, which nothing reads for a
+request any more: it is where the dock's call to the supervisor's list
+goes when the supervisor takes it (below).
+
+KEPT AS A TEST-ONLY CLIENT: the TypeScript client of a host (`HostStore`,
+the seam with `directTransport`, `DeviceStore`, `Transfers`). No page
+imports it and the package does not export it to pages
+(`@psibase/host-stores/test-client`, `stores/README.md`); the Files page
+takes from the package the chain's store, types, hex and `sweepDue`. It
+stays because `stores/src/walk.live.test.ts` (from Node, against running
+nodes) is the only live proof of much of a host. WHAT THE RUST LIVE WALKS
+(`client/tests/live.rs`) MUST COVER BEFORE IT GOES; today they cover one
+host's session, blocks, roots, logs, the files list and the sweep:
+1. a SECOND host outside the network: a file moved from one host to the
+   other, checked by content id, and each host refusing what is the
+   other's (a session, a statement, a challenge answered by an impostor);
+2. READ LEVELS: a file made public and read with no session, by ranges; a
+   file for signed-in accounts and for listed readers, read by another
+   account, and refused to one not listed; who is charged for each;
+3. STATEMENTS: the open and a closed month, the digest, the charge
+   recomputed from the statement's own numbers and the prices on chain;
+4. WHAT IS LEFT: `Stats` with `owed`, `balance`, `grace`, `left`; reads
+   refused at the limit and allowed again;
+5. DEPOSITS: the account's transfer, nothing counted before the cap,
+   `setCap`, a claim over the cap and over the balance refused, a claim
+   naming the statement's digest, notice and taking back;
+6. THE RELAY: a credential asked, checked against the secret, the 30 an
+   hour limit, and (with the real coturn) bytes relayed counted in the
+   statement;
+7. THE OPERATOR'S DOORS over the node's socket: `/unlock`, `/grace`,
+   `/config`, and that TCP is refused them.
+(Copying to the device's own folder, `DeviceStore`, has no Rust
+counterpart and goes with the client: no page uses it.)
 
 **What is missing, and is not this package's to build (the supervisor's):**
 
@@ -1182,10 +1214,12 @@ BUILT, and where:
   platform, nobody is asked, nothing is noted and no transaction is
   pushed; with a host's line put on the list by hand the request leaves
   by `/outside.html` to `https://x-files.<domain>/v1/as` and nowhere
-  else. NOT SHOWN THERE: an answer. The scratch nodes listen on ports
-  8840 and 8841 and a host's address carries no port, so nothing answers
-  at that address; the sweep itself against the running nodes is the
-  Rust library's live walk, which is the same `Files::sweep`.
+  else, HOST A ANSWERS each request (200), the sweep runs to its end
+  and the device notes when; opened again the same day the host is not
+  asked. (The scratch nodes listen on 8840 and 8841 and a host's address
+  carries no port: the headless browser alone is given a resolver rule
+  for the two names at 443. The page, the plugin and the supervisor keep
+  `https://x-files.<domain>` as in production.)
 
 WHERE "LAST SWEPT" IS KEPT: ON THE DEVICE ONLY (the page's own
 `localStorage`, `files.swept.<account>`: `{ "<domain>": ms }`), and NOT

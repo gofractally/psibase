@@ -59,7 +59,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { HOST_WAIT_MS, MAX_CLAIMANTS, MAX_HOST_ANSWER, allowStep, claimantsOf, pressedNow, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, wholeSize, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_CLAIMANTS, allowStep, claimantsOf, ownHosts, pressedNow, isHostDomain, isOutsideDomain, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -1986,7 +1986,7 @@ const drawBar = () => {
 // A domain of this network is never asked about here: an app reaches those
 // itself.
 
-type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown; range?: unknown };
+type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown };
 /** What an app asked and the person has not answered yet. */
 let hostWanted: { app: string; id: number; domain: string; claimants: string[]; since: number } | undefined;
 /** An app's question the registry is being read for: no other is begun meanwhile. */
@@ -1994,11 +1994,6 @@ let hostLooking = false;
 const HOSTS_APP = "hosts";
 /** The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). */
 const hostHeld = () => !!hostWanted && Date.now() - hostWanted.since < ASK_HOLD_MS;
-/** How many requests the dock is making now, app by app, and the most it makes at once for one. */
-const hostBusy = new Map<string, number>();
-const MAX_HOST_AT_ONCE = 8;
-/** On a development network only (`hostUrl`): the ports the developer wrote for outside domains, on this device. */
-const HOST_PORTS_KEY = "home.dev.host-ports";
 
 const answerHost = (yes: boolean) => {
     const want = hostWanted;
@@ -2018,7 +2013,6 @@ const askHost = (app: string, m: HostAsked) => {
     const id = m.id;
     const refuse = (reason: "not-approved" | "refused" | "failed", why: string) => tell(app, { type: "host-refused", id, reason, why });
     if (!who || !settings) return refuse("refused", "nobody is signed in");
-    const name = appOf(app)?.name ?? app;
     if (m.op === "allow") {
         if (!isOutsideDomain(m.domain, here)) return refuse("refused", "not a domain outside this network");
         const domain = m.domain;
@@ -2045,58 +2039,23 @@ const askHost = (app: string, m: HostAsked) => {
         return void carry
             .ask(HOSTS_APP, "claimants", { domain })
             .then(claimantsOf, () => [] as string[])
-            .then((claimants) => {
+            // ONLY A HOST THE ACCOUNT ITSELF LISTS AS ITS OWN (the registry's `hosts_of`, its first sixteen) is put to
+            // the person: a domain some other host registered is refused here, and no question is drawn. A list
+            // that cannot be read is no list.
+            .then(async (claimants) => (claimants.length ? { claimants, mine: await carry!.ask(HOSTS_APP, "hosts_of", { account: "" }).then(claimantsOf, () => [] as string[]) } : { claimants, mine: [] as string[] }))
+            .then(({ claimants: registered, mine }) => {
                 hostLooking = false;
                 if (who !== as || app !== active || hostWanted || wanted) return no("not-asked");
-                if (!claimants.length) return no("not-registered");
+                if (!registered.length) return no("not-registered");
+                const claimants = ownHosts(registered, mine);
+                if (!claimants.length) return no("not-your-host");
                 hostWanted = { app, id, domain, claimants, since: Date.now() };
                 window.setTimeout(draw, ASK_HOLD_MS + 20);
                 draw();
             });
     }
-    // TO BE REMOVED, with nothing kept beside the one path (XFILES.md, "Reaching a host: one path, enforced in one
-    // place"): WHEN the dock can write the supervisor's outside list (a call on the dock's own channel) AND the
-    // supervisor's /outside.html can be run on a development network. From then a request to a host is made by that
-    // page alone, for a plugin (`host::outside`), and this goes. Nothing new is to be built on it.
-    if (m.op !== "fetch") return refuse("refused", "not something the dock does");
-    const request = hostRequest(m, here);
-    if (typeof request === "string") return refuse("refused", request);
-    // THE ACCOUNT'S WORD, AS IT IS NOW: for this app and this domain, by name.
-    if (!mayContact(settings.get().hosts, app, request.domain)) return refuse("not-approved", `${name} may not contact ${request.domain}`);
-    const busy = hostBusy.get(app) ?? 0;
-    if (busy >= MAX_HOST_AT_ONCE) return refuse("refused", "too many requests at once");
-    hostBusy.set(app, busy + 1);
-    const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(), HOST_WAIT_MS);
-    void (async () => {
-        try {
-            const answer = await fetch(hostUrl(request, here, devPorts(localStorage.getItem(HOST_PORTS_KEY))), hostFetchInit(request, stop.signal));
-            // Read to the bound and no further: a host cannot fill the dock's memory.
-            const parts: Uint8Array[] = [];
-            let size = 0;
-            const reader = answer.body?.getReader();
-            for (let next = await reader?.read(); next && !next.done; next = await reader!.read()) {
-                size += next.value.byteLength;
-                if (size > MAX_HOST_ANSWER) {
-                    stop.abort();
-                    return refuse("failed", "the host's answer is larger than one block");
-                }
-                parts.push(next.value);
-            }
-            const body = new Uint8Array(size);
-            let at = 0;
-            for (const part of parts) {
-                body.set(part, at);
-                at += part.byteLength;
-            }
-            tell(app, { type: "host-answer", id, status: answer.status, state: answer.headers.get("X-Files-State") ?? "", body: body.buffer, ...(request.range ? { size: wholeSize(answer.headers.get("Content-Range")) } : {}) });
-        } catch {
-            refuse("failed", `no answer from ${request.domain}`);
-        } finally {
-            clearTimeout(timer);
-            hostBusy.set(app, (hostBusy.get(app) ?? 1) - 1);
-        }
-    })();
+    // (A request to a host is not the dock's to make: a plugin's `host::outside` is the one path, XFILES.md.)
+    return refuse("refused", "not something the dock does");
 };
 
 const wantOutside = (app: string, m: { id?: unknown; href?: unknown }) => {

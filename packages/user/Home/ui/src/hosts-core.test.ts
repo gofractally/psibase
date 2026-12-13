@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, MAX_HOST_BODY, allowStep, claimantsOf, cleanApproved, pressedNow, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, wholeSize, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_HOSTS, allowStep, claimantsOf, cleanApproved, pressedNow, isOutsideDomain, mayContact, underRoot, withApproval, withoutApproval, MAX_OWN_HOSTS, ownHosts } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
@@ -88,49 +88,20 @@ describe("a host outside the network", () => {
         expect(cleanApproved(null, isApp)).toBeUndefined();
     });
 
-    it("has only requests of one shape made for it", () => {
-        const ok = hostRequest({ domain: "nordhost.example", method: "POST", path: "/block/bafkreiabc", token: "ab".repeat(32), json: true, body: new ArrayBuffer(8) }, here);
-        expect(ok).toMatchObject({ domain: "nordhost.example", method: "POST", path: "/block/bafkreiabc", json: true });
-        const no = (m: object) => typeof hostRequest({ domain: "nordhost.example", method: "GET", path: "/ping", ...m }, here) === "string";
-        expect(no({})).toBe(false);
-        // Never a domain of this network (the app asks those itself), never a name that is not a domain.
-        expect(no({ domain: "psiber.psinet.example" })).toBe(true);
-        expect(no({ domain: "nordhost.example:8443" })).toBe(true);
-        expect(no({ domain: "nordhost.example/../evil" })).toBe(true);
-        expect(no({ method: "PUT" })).toBe(true);
-        expect(no({ method: "DELETE" })).toBe(true);
-        // A path of the host's own: not an address, not another host, nothing odd in it.
-        for (const path of ["ping", "//evil.com/x", "https://evil.com", "/a\\b", "/a b", "/a\n", "/a#b", "/@evil.com", `/${"a".repeat(600)}`]) expect(no({ path }), path).toBe(true);
-        expect(no({ path: "/blocks?after=bafkreiabc" })).toBe(false);
-        expect(no({ token: "Bearer x" })).toBe(true);
-        expect(no({ token: "AB".repeat(32) })).toBe(true);
-        expect(no({ body: new ArrayBuffer(1) })).toBe(true); // a GET with a body
-        expect(no({ method: "POST", body: "text" })).toBe(true);
-        expect(no({ method: "POST", body: new ArrayBuffer(MAX_HOST_BODY + 1) })).toBe(true);
-    });
-
-    it("is asked at https://x-files.<domain> and nowhere else, with nothing of this network sent along", () => {
-        const request = hostRequest({ domain: "nordhost.example", method: "POST", path: "/session", body: new ArrayBuffer(4) }, here) as Exclude<ReturnType<typeof hostRequest>, string>;
-        expect(hostUrl(request, here)).toBe("https://x-files.nordhost.example/session");
-        // The developer's ports mean nothing on a real network.
-        expect(hostUrl(request, here, { "nordhost.example": 8841 })).toBe("https://x-files.nordhost.example/session");
-        const dev = { protocol: "http:", host: "home.psihosts.localhost:8840" };
-        expect(hostUrl({ domain: "hostb.localhost", path: "/ping" }, dev, { "hostb.localhost": 8841 })).toBe("http://x-files.hostb.localhost:8841/ping");
-        expect(hostUrl({ domain: "hostb.localhost", path: "/ping" }, dev)).toBe("http://x-files.hostb.localhost/ping");
-        expect(devPorts('{"hostb.localhost":8841,"x":1,"a.example":"80","b.example":70000}')).toEqual({ "hostb.localhost": 8841 });
-        expect(devPorts("nonsense")).toEqual({});
-        const init = hostFetchInit({ ...request, token: "ab".repeat(32), json: true });
-        expect(init).toMatchObject({ method: "POST", credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer" });
-        expect(init.headers).toEqual({ Authorization: `Bearer ${"ab".repeat(32)}`, Accept: "application/json", "Content-Type": "application/octet-stream" });
-        expect(hostFetchInit({ domain: "nordhost.example", method: "GET", path: "/ping", json: false }).headers).toEqual({});
-        // A PART of a file: of a GET only, in order, at most one block; sent as Range, and the whole's size read back.
-        const part = hostRequest({ domain: "nordhost.example", method: "GET", path: "/v1/read/alice/ipfs/bafkreiabc", range: "bytes=1048576-2097151" }, here) as Exclude<ReturnType<typeof hostRequest>, string>;
-        expect(part.range).toBe("bytes=1048576-2097151");
-        expect(hostFetchInit(part).headers).toEqual({ Range: "bytes=1048576-2097151" });
-        expect(typeof hostRequest({ domain: "nordhost.example", method: "GET", path: "/ping", range: "bytes=1048576-" }, here)).toBe("object");
-        for (const range of ["bytes=5-4", "bytes=0-9999999", "bytes=-5", "bytes=0-1,5-6", "items=0-1", 5])
-            expect(typeof hostRequest({ domain: "nordhost.example", method: "GET", path: "/ping", range }, here)).toBe("string");
-        expect(typeof hostRequest({ domain: "nordhost.example", method: "POST", path: "/ping", range: "bytes=0-1" }, here)).toBe("string");
-        expect([wholeSize("bytes 0-9/3146505"), wholeSize("bytes 0-9/*"), wholeSize(null)]).toEqual([3146505, undefined, undefined]);
+    it("is put to the person only where a host the account itself lists registered it", () => {
+        // The domain's claimants, and the account's own list: the question names only what is in both.
+        expect(ownHosts(["nordhost"], ["nordhost", "suedhost"])).toEqual(["nordhost"]);
+        expect(ownHosts(["squatter", "nordhost"], ["nordhost"])).toEqual(["nordhost"]);
+        // A REGISTERED HOST THE ACCOUNT DOES NOT LIST: nobody to ask about, so no question (main.ts answers "not-your-host").
+        expect(ownHosts(["otherhost"], ["nordhost"])).toEqual([]);
+        expect(ownHosts(["otherhost"], [])).toEqual([]);
+        expect(ownHosts([], ["nordhost"])).toEqual([]);
+        // Only the first sixteen of a list count.
+        const many = Array.from({ length: 20 }, (_, i) => `host${i}`);
+        expect(MAX_OWN_HOSTS).toBe(16);
+        expect(ownHosts(["host15"], many)).toEqual(["host15"]);
+        expect(ownHosts(["host16"], many)).toEqual([]);
+        // A list that could not be read is taken as no list (`claimantsOf` of a failed answer).
+        expect(ownHosts(["nordhost"], claimantsOf(undefined))).toEqual([]);
     });
 });
