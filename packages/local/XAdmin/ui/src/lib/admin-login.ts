@@ -180,10 +180,13 @@ export interface EnrollBegin {
     user: { id: string; name: string };
     pubKeyCredParams: { type: "public-key"; alg: number }[];
     timeout?: number;
+    /** The vault's challenge, as a sign-in's has it: for a passkey that gives its secret when it is made. */
+    vault?: { publicKey: string; nonce: string };
 }
 
 export const parseEnrollBegin = (body: unknown): EnrollBegin => {
     const b = record(body);
+    const vault = record(b?.vault);
     const user = record(b?.user);
     const params = Array.isArray(b?.pubKeyCredParams)
         ? b.pubKeyCredParams.map(record)
@@ -213,6 +216,11 @@ export const parseEnrollBegin = (body: unknown): EnrollBegin => {
             alg: p!.alg as number,
         })),
         ...(typeof b.timeout === "number" ? { timeout: b.timeout } : {}),
+        ...(vault &&
+        typeof vault.publicKey === "string" &&
+        typeof vault.nonce === "string"
+            ? { vault: { publicKey: vault.publicKey, nonce: vault.nonce } }
+            : {}),
     };
 };
 
@@ -239,11 +247,13 @@ export const creationOptions = (
     },
     ...(begin.timeout !== undefined ? { timeout: begin.timeout } : {}),
     // The passkey is made able to give a secret of its own (the PRF
-    // extension): the node's vault is unlocked with it at every sign-in
-    // (`requestOptions`), and a passkey made without this could not do
-    // that. Whether it can is known only at a sign-in: some authenticators
-    // answer PRF there and say nothing here.
-    extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
+    // extension), and is asked for it here already: one that answers at
+    // its making unlocks the node's vault with the enrolment, in one
+    // touch. Some authenticators answer only at a sign-in and say nothing
+    // here: the enrolment is then followed by one (`enroll`).
+    extensions: {
+        prf: { eval: { first: PRF_INPUT } },
+    } as AuthenticationExtensionsClientInputs,
 });
 
 /** The part of a new passkey the node is told: read by the browser's own accessors. */
@@ -254,6 +264,9 @@ export interface CreatedPasskey {
         getAuthenticatorData?: () => ArrayBuffer;
         getPublicKey?: () => ArrayBuffer | null;
         getPublicKeyAlgorithm?: () => number;
+    };
+    getClientExtensionResults?: () => {
+        prf?: { results?: { first?: ArrayBuffer | ArrayBufferView } };
     };
 }
 
@@ -277,8 +290,12 @@ export const canEnroll = (
     );
 };
 
-/** The body of `enroll/finish`, with the challenge the node gave. */
-export const enrollFinishBody = (challenge: string, made: CreatedPasskey) => {
+/** The body of `enroll/finish`, with the challenge the node gave, and the box if the passkey gave its secret at its making. */
+export const enrollFinishBody = (
+    challenge: string,
+    made: CreatedPasskey,
+    box?: Uint8Array,
+) => {
     const r = made.response;
     if (
         typeof r.getAuthenticatorData !== "function" ||
@@ -298,6 +315,7 @@ export const enrollFinishBody = (challenge: string, made: CreatedPasskey) => {
         authenticatorData: toBase64Url(r.getAuthenticatorData()),
         publicKey: toBase64Url(publicKey),
         algorithm: r.getPublicKeyAlgorithm(),
+        ...(box ? { box: toBase64Url(box) } : {}),
     };
 };
 
@@ -377,7 +395,9 @@ export interface UsedPasskey {
  * bytes, or nothing if the authenticator gave none. (What a passkey said of
  * PRF when it was made is not asked: only an answer here unlocks anything.)
  */
-export const prfOf = (used: UsedPasskey): Uint8Array | undefined => {
+export const prfOf = (
+    used: Pick<UsedPasskey, "getClientExtensionResults">,
+): Uint8Array | undefined => {
     const first =
         typeof used.getClientExtensionResults === "function"
             ? used.getClientExtensionResults()?.prf?.results?.first
@@ -429,6 +449,8 @@ export const WAITING =
     "This passkey is waiting for another admin to approve it before it can unlock this node.";
 export const NOT_SEALED =
     "This page could not seal the passkey's secret for the node, so the node was not unlocked. Sign in again.";
+export const TOUCH_AGAIN =
+    "Touch once more: this passkey gives the node's unlock secret only on sign-in.";
 export const NOT_ASKED =
     "The passkey is enrolled. The node stays locked until you sign in with it.";
 export const LOCKED =
@@ -541,7 +563,7 @@ export const vaultIsLocked = (outcome: VaultOutcome | undefined): boolean =>
  */
 export const boxFor = async (
     prf: Uint8Array | undefined,
-    challenge: SignInBegin["vault"],
+    challenge: { publicKey: string; nonce: string } | undefined,
 ): Promise<{ box?: Uint8Array; failed?: true }> => {
     let secret: Uint8Array | undefined;
     try {
@@ -658,14 +680,18 @@ export const adminLogin = (
         },
         /**
          * The one-time password for a passkey: the node keeps the new
-         * passkey's public key, and signs the visitor in. Then the passkey
-         * is used once more, as its first sign-in: an enrolment unlocks
-         * nothing, and whether this passkey can is known only there. The
-         * enrolment stands whatever that sign-in comes to.
+         * passkey's public key, and signs the visitor in. ONE TOUCH where
+         * the passkey gives its secret when it is made: the box goes with
+         * the enrolment, and the vault's answer comes back with it. A
+         * passkey that gives its secret only at a sign-in is used once
+         * more, as its first sign-in; `secondTouch` is told before that
+         * prompt, so that the screen can say why. The enrolment stands
+         * whatever becomes of the vault.
          */
         enroll: async (
             password: string,
             passkeys: Passkeys,
+            secondTouch: () => void = () => undefined,
         ): Promise<VaultOutcome | undefined> => {
             const begin = parseEnrollBegin(
                 await (
@@ -676,10 +702,17 @@ export const adminLogin = (
                 publicKey: creationOptions(begin),
             })) as CreatedPasskey | null;
             if (!made) throw new Error("The browser made no passkey.");
-            await post(
+            const { box } = await boxFor(prfOf(made), begin.vault);
+            const reply = await post(
                 "/admin-login/enroll/finish",
-                enrollFinishBody(begin.challenge, made),
+                enrollFinishBody(begin.challenge, made, box),
             );
+            // The vault answered with the enrolment: no second touch.
+            const outcome = vaultOutcome(
+                await reply.json().catch(() => undefined),
+            );
+            if (box && outcome) return outcome;
+            secondTouch();
             try {
                 return await signIn(passkeys);
             } catch (e) {
