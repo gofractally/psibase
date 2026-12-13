@@ -231,7 +231,11 @@ try {
                 if (/\.roots$/.test(file) || text.includes("psibase-key-roots") || text.includes('"enc"') || text.includes('"master"') || text.includes("public_roots")) throw new Error(`${path.relative(home, file)} is of key roots`);
             }
             // `clpsi key export` gives a SIGNING key out; there is no way to have the roots out.
-            const exported = await clpsi(["key", "export", bob]);
+            // And that one only with the VAULT's password, given for this export, though the vault is unlocked.
+            const unasked = await clpsi(["key", "export", bob]);
+            if (unasked.code === 0 || /PRIVATE KEY|^[5KL][1-9A-HJ-NP-Za-km-z]{50,51}$/m.test(unasked.out + unasked.err)) throw new Error(`an export with no vault password: ${(unasked.out + unasked.err).slice(0, 80)}`);
+            const exported = await clpsiWith(VAULT_PASSWORD, ["key", "export", bob, "--password-stdin"]);
+            if (exported.code !== 0 || !exported.out.trim()) throw new Error(`the export with the vault's password: ${exported.err.trim().slice(0, 200)}`);
             if (/roots/i.test(exported.out)) throw new Error("export says something of roots");
             return `keys/${files.join(", keys/")}; ${all.length} files in the terminal's home, none of key roots`;
         });

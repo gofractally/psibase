@@ -336,6 +336,9 @@ enum KeyCommand {
         /// As WIF (a secp256k1 key only)
         #[arg(long)]
         wif: bool,
+        /// The vault's password is one line of standard input (for tests; a person is asked at the terminal)
+        #[arg(long)]
+        password_stdin: bool,
     },
     /// Put a key under a passphrase of your own. A key that came from the
     /// browser is kept under one clpsi made and keeps for you; after
@@ -436,6 +439,24 @@ pub(crate) fn unlock_vault_here(vault: &VaultClient) -> Result<()> {
             }
         }
     }
+}
+
+/// The vault's password FOR ONE EXPORT: typed at this terminal (a locked
+/// vault is unlocked first, as for anything), or one line of standard
+/// input where the command says so. Nobody at a terminal and no line
+/// given: no export.
+fn export_password(vault: &VaultClient, password_stdin: bool) -> Result<String> {
+    use std::io::IsTerminal;
+    if password_stdin {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\n', '\r']).to_string());
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        bail!("a key is written out only with the vault's password, asked for every time: run this at a terminal");
+    }
+    unlock_vault_here(vault)?;
+    Ok(rpassword::prompt_password("The vault's password (asked for at every export): ")?)
 }
 
 /// A new passphrase of the user's own: asked for twice on the terminal;
@@ -605,16 +626,20 @@ async fn run(cli: Cli) -> Result<()> {
                     eprintln!("the key `{name}` is in the vault; its public key:");
                     println!("{}", public.trim_end());
                 }
-                KeyCommand::Export { name, pem, wif } => {
+                KeyCommand::Export { name, pem, wif, password_stdin } => {
                     let form = if pem { "pem" } else if wif { "wif" } else { "" };
-                    // The passphrase clpsi keeps for the key opens it, where nothing was given.
+                    // THE VAULT'S PASSWORD, EVERY TIME, though the vault is unlocked: a key in clear is what the
+                    // password stands in front of. Asked of the person here; never kept, never from a variable.
+                    let password = export_password(&vault, password_stdin)?;
+                    // The passphrase clpsi keeps for the key opens it, where nothing was given. (Which one opens
+                    // it is asked first: the export itself is tried ONCE, so that a wrong password is one wrong try.)
                     let kept = match std::env::var_os("CLPSI_PASSPHRASE") {
-                        Some(_) => Vec::new(),
-                        None => keep::Keep::locate(&home).kept(&name),
+                        Some(_) => None,
+                        None => keep::Keep::locate(&home).kept(&name).into_iter().find(|kept| vault.opens(&name, kept)),
                     };
-                    let text = match kept.iter().find_map(|kept| vault.export(&name, kept, form).ok()) {
-                        Some(text) => text,
-                        None => vault.export(&name, &passphrase("The key's passphrase: ")?, form)?,
+                    let text = match kept {
+                        Some(kept) => vault.export(&name, &kept, form, &password)?,
+                        None => vault.export(&name, &passphrase("The key's passphrase: ")?, form, &password)?,
                     };
                     println!("{}", text.trim_end());
                 }

@@ -100,7 +100,7 @@ class Trader(wt.User):
         """The account's private key as a file the `psibase` tool signs with."""
         path = self.home + '/%s.pem' % self.name
         if not os.path.exists(path):
-            open(path, 'w').write(self.clpsi('key', 'export', self.name, '--pem'))
+            open(path, 'w').write(self.export(self.name, '--pem'))
             os.chmod(path, 0o600)
         return path
 

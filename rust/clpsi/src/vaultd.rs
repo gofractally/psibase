@@ -71,6 +71,11 @@ pub(crate) struct Ask {
     /// usable). Only unlocked: `lock_now`, `set_idle` (`text`: seconds),
     /// and every operation above.
     ///
+    /// `export` IS ASKED THE VAULT'S PASSWORD EVERY TIME (`password`),
+    /// unlocked or not: the password is what stands between a keyboard
+    /// somebody walked away from and a key in clear. A wrong one is a wrong
+    /// try like any other (counted, and the next waits).
+    ///
     /// (A member can be added after these without changing what they
     /// mean: a caller's token would be one. None is there.)
     op: String,
@@ -79,6 +84,9 @@ pub(crate) struct Ask {
     text: String,
     bytes: Vec<u8>,
     roots: String,
+    /// The vault's password, where an operation asks it of an UNLOCKED
+    /// vault: `export`.
+    password: String,
 }
 
 /// What the vault process says of its lock. LOCKED, IT NAMES NO ACCOUNT:
@@ -486,7 +494,7 @@ impl Server {
     fn handle_at(&mut self, mut ask: Ask, now: Instant) -> Result<Answer> {
         let answer = self.step(&ask, now);
         // What the request carried of a secret (a passphrase, the password, a key, the roots) is overwritten here.
-        for text in [&mut ask.passphrase, &mut ask.text, &mut ask.roots] {
+        for text in [&mut ask.passphrase, &mut ask.text, &mut ask.roots, &mut ask.password] {
             crate::handoff::wipe(text);
         }
         answer
@@ -503,6 +511,10 @@ impl Server {
         // LOCKED, THE GATE: what is not in the table of a locked vault's operations is refused here, with the one sentence.
         if !WHILE_LOCKED.contains(&ask.op.as_str()) {
             self.must_be_open()?;
+        }
+        // A KEY GOES OUT IN CLEAR ONLY WITH THE VAULT'S PASSWORD, GIVEN NOW: that the vault is unlocked is not enough.
+        if ask.op == "export" {
+            self.password(&ask.password, now)?;
         }
         let answer = match ask.op.as_str() {
             // (The process ends after answering: `serve`.)
@@ -879,9 +891,10 @@ impl VaultClient {
         Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: key.to_string(), ..Self::named("import", name) })?.text)
     }
     /// Gives a key out: as the text that was taken in (`form` empty), or
-    /// as `pem` or `wif`.
-    pub fn export(&self, name: &str, passphrase: &str, form: &str) -> Result<String> {
-        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), ..Self::named("export", name) })?.text)
+    /// as `pem` or `wif`. `password`: the VAULT's, asked of the person for
+    /// this export (the vault process refuses without it, unlocked or not).
+    pub fn export(&self, name: &str, passphrase: &str, form: &str, password: &str) -> Result<String> {
+        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), password: password.to_string(), ..Self::named("export", name) })?.text)
     }
     /// Puts a key under another passphrase: `old` opens it, `new` is the
     /// one from now on.
@@ -1277,7 +1290,7 @@ mod tests {
             (Ask { passphrase: "correct horse".into(), ..named("opens") }, true),
             (Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") }, true),
             (Ask { passphrase: "another".into(), ..named("unlock") }, true),
-            (Ask { passphrase: "another".into(), ..named("export") }, true),
+            (Ask { passphrase: "another".into(), password: PASSWORD.into(), ..named("export") }, true),
             (named("public"), true),
             (named("unlocked"), true),
             (named("spki"), true),
@@ -1386,7 +1399,7 @@ mod tests {
         // The key under another passphrase, unlocked, exported: none of it writes roots.
         server.handle(Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") }).unwrap();
         server.handle(Ask { passphrase: "another".into(), ..named("unlock") }).unwrap();
-        server.handle(Ask { passphrase: "another".into(), ..named("export") }).unwrap();
+        server.handle(Ask { passphrase: "another".into(), password: PASSWORD.into(), ..named("export") }).unwrap();
 
         // The vault locked and unlocked again, its password changed: the boxes are sealed anew, in memory.
         server.handle(named("lock_now")).unwrap();
@@ -1645,6 +1658,41 @@ mod tests {
         assert_eq!(refusal(server.handle_at(unlock(PASSWORD), at(9))), "that is not the vault's password");
         server.handle_at(unlock("another password"), at(9)).unwrap();
         assert_eq!(server.handle_at(decap, at(9)).unwrap().bytes, before);
+        tidy(&dir);
+    }
+
+    /// AN EXPORT IS ASKED THE VAULT'S PASSWORD EVERY TIME, unlocked or not (the owner: the password "protects
+    /// an walkaway from the keyboard and export requests").
+    /// FAULTS CAUGHT: an unlocked vault answering `export` with no password, or with a wrong one, or with
+    /// the KEY's passphrase in its place; a wrong one there not counted as a wrong try (free guessing through
+    /// export); the password taken once and remembered for the next export; a refusal that carries the key.
+    #[test]
+    fn an_export_is_asked_the_vaults_password_every_time_though_the_vault_is_unlocked() {
+        use super::Ask;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-export-password-{}", std::process::id()));
+        let (mut server, decap, _, _) = with_alice(&dir);
+        let t0 = std::time::Instant::now();
+        let export = |password: &str| Ask { op: "export".into(), name: "alice".into(), passphrase: "correct horse".into(), password: password.into(), ..Ask::default() };
+        let status = |server: &mut super::Server| -> super::Status { psio::from_pssz(&server.handle_at(Ask { op: "status".into(), ..Ask::default() }, t0).unwrap().bytes).unwrap() };
+        // Unlocked: every other use of the key is answered.
+        assert!(!status(&mut server).locked);
+        server.handle_at(decap.clone(), t0).unwrap();
+        server.handle_at(Ask { op: "unlock".into(), name: "alice".into(), passphrase: "correct horse".into(), ..Ask::default() }, t0).unwrap();
+        let key = signing_key(7);
+        for (wrong, password) in [(1, ""), (2, "not the password"), (3, "correct horse")] {
+            let said = refusal(server.handle_at(export(password), t0));
+            assert_eq!(said, "that is not the vault's password", "export with {password:?}");
+            assert!(!said.contains(key.trim()));
+            assert_eq!(status(&mut server).wrong, wrong);
+        }
+        // Three wrong: the next try waits, the right password too; the vault is as unlocked as it was.
+        assert!(refusal(server.handle_at(export(PASSWORD), t0)).contains("the next is taken in 1 s"));
+        assert!(!status(&mut server).locked);
+        let later = t0 + std::time::Duration::from_secs(2);
+        assert_eq!(server.handle_at(export(PASSWORD), later).unwrap().text.trim(), key.trim());
+        // EVERY time: the one before does not stand for the next.
+        assert_eq!(refusal(server.handle_at(export(""), later)), "that is not the vault's password");
+        assert_eq!(server.handle_at(export(PASSWORD), later + std::time::Duration::from_secs(9)).unwrap().text.trim(), key.trim());
         tidy(&dir);
     }
 

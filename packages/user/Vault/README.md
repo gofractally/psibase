@@ -307,7 +307,7 @@ back to P or to the account's signing key on the chain. Therefore:
 
 | `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
 |---|---|
-| `ks/roots { account }` | the two public roots (what is published on the person's press) |
+| `ks/roots { account }` | the two public roots (what the host publishes at the end of a transaction the person makes) |
 | `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
 | `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
 | `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
@@ -337,7 +337,8 @@ transaction of the account's from any app's page, the host asks this vault
 for `ks/roots` and reads the account's row; where there is none it adds
 `key-roots::set(0, 1, enc, sig)` after the actions the plugins built. The
 one check (`consent.ts`) admits that action only there and only as these
-bytes: create only (`expectVersion` 0, so the chain refuses it over a row),
+bytes: create only (`expectVersion` 0: over a row the service does nothing
+and the action succeeds, so the person's transaction never fails for it),
 the one suite, the two roots this vault says for the account the
 transaction is signed as. Other roots on the chain than this vault makes (a
 second passkey) are never written over. `key-roots` stays on the denylist
@@ -346,12 +347,6 @@ transaction it has no roots. THESE ROOTS ARE THE OLDER ONES: what signatures
 are still checked against; sealing reads the account's published keys, not
 them. They stop being published when signing moves to the statement key
 (section 9A).
-
-THE INTENDED FORM is not a transaction of its own: the publication is to
-ride as an extra action in a transaction the person is already sending
-(their first one), held as pending until then and never sent alone. That
-needs a new shape in Supervisor's consent check and comes with the
-app-keys change; the press is what stands until it does.
 
 **NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
 version 1 with the fields it had). What follows, and is said plainly: IN A

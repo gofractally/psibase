@@ -66,12 +66,12 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
         submit: async (request: SubmitRequest) => {
             submitted.push({ ...request, actions: request.actions.map((a) => ({ ...a })) });
             if (world.submitFails) throw new Error(world.submitFails);
-            // `set` IS CREATE-ONLY BY REFUSAL: over a pair that is there the chain refuses it, and the whole transaction.
+            // `set` FROM NONE ONLY CREATES, as the service does (KeyRoots/service, whose own test holds it to that):
+            // over a pair that is there it does nothing and the transaction applies.
             const set = request.actions.find((a) => a.service === "key-roots" && a.method === "set");
-            if (set && world.applies && chain.roots) throw new Error("chain: service 'key-roots' aborted with message: the roots are not at the version expected");
             chain.block += 1;
             // (The two roots are the last 130 bytes of `set`'s arguments.)
-            if (set && world.applies) chain.roots = { enc: hexOf(set.data.slice(-130, -65)), sig: hexOf(set.data.slice(-65)) };
+            if (set && world.applies && !chain.roots) chain.roots = { enc: hexOf(set.data.slice(-130, -65)), sig: hexOf(set.data.slice(-65)) };
             if (world.applies)
                 for (const a of request.actions) {
                     if (a.service !== "key-roots") continue;
@@ -692,51 +692,37 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         expect(rootsRowOf(JSON.stringify({ data: { roots: { account: "alice", state: "roots", roots: { encRoot: "AB", sigRoot: "cd" } } } }), "alice")).toEqual({ enc: "ab", sig: "cd" });
         expect(rootsRowOf("not json", "alice")).toBeUndefined();
     });
-    it("THE RACE: another device's pair landed between the read and the block, and the chain refuses the transaction for the host's own `set`: THE HOST SENDS THE PERSON'S ACTIONS AGAIN WITHOUT IT, once, and the person sees ONE SUCCESS", async () => {
+    it("THE RACE: another device's pair landed between the read and the block: `set` does nothing there, THE PERSON'S TRANSACTION APPLIES, nothing is sent twice, and the read before the next append finds the pair", async () => {
         const h = made({ roots: true });
+        h.chain.firstContact = firstOf("this");
         // (The directory still says none when it is read; the chain has the pair when the transaction comes.)
         h.chain.rootsSaid = { data: { roots: { account: "alice", state: "no-roots", roots: null } } };
         h.chain.roots = rootsOf("this");
-        const sent = await h.submit("shop", 2);
-        expect(sent.answer?.method).toBe("ok");
-        // Two pushes for the one request: with `set`, refused; then the same actions and the rest of the suffix, without it.
-        expect(h.submitted.map((r) => r.actions.map((a) => `${a.service}.${a.method}`))).toEqual([
-            ["shop.act", "shop.act", "key-roots.set", "key-roots.publishAccount"],
-            ["shop.act", "shop.act", "key-roots.publishAccount"],
-        ]);
-        expect(h.chain.firstContact).toBe(firstOf("this"));
-        expect(h.logged.filter((l) => l.includes("sent again without them")).length).toBe(1);
-        // The read before the next append finds the pair: nothing is added again, and one push is one push.
+        const first = await h.submit("shop");
+        expect([first.answer?.method, first.methods]).toEqual(["ok", ["shop.act", "key-roots.set"]]);
+        expect(h.submitted.length).toBe(1);
+        expect(h.chain.roots).toEqual(rootsOf("this"));
+        // The read before the next append finds the pair: nothing is added again, and it is read once.
         h.chain.rootsSaid = undefined;
-        const before = h.submitted.length;
-        expect((await h.submit("shop")).answer?.method).toBe("ok");
-        expect(h.submitted.slice(before).map((r) => r.actions.map((a) => a.method))).toEqual([["act"]]);
+        const queries = rootQueries(h).length;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
+        expect(rootQueries(h).length).toBe(queries + 1);
     });
-    it("ONLY THAT REFUSAL is sent again, and only once: any other refusal by the chain of a transaction that carried `set` is the person's to see, and a second refusal is not sent a third time", async () => {
+    it("THE RACE, LOST TO ANOTHER PASSKEY: the transaction applies and the pair there stays; THAT `set` APPLIED IS NOT TAKEN FOR \"mine is there\": the next read finds the other pair and remembers it", async () => {
         const h = made({ roots: true });
         h.chain.firstContact = firstOf("this");
-        h.world.submitFails = "chain: service 'shop' aborted with message: sold out";
-        const other = await h.submit("shop");
-        expect(other.answer?.method).not.toBe("ok");
-        expect(h.submitted.length).toBe(1);
-        // (Not the chain's word: a node that did not answer, with the same words in it.)
-        const lost = made({ roots: true });
-        lost.chain.firstContact = firstOf("this");
-        lost.world.submitFails = "network: no answer (the roots are not at the version expected)";
-        expect((await lost.submit("shop")).answer?.method).not.toBe("ok");
-        expect(lost.submitted.length).toBe(1);
-        // The words, and the transaction carried NO `set` of the host's (an app's own action aborted so): not sent again.
-        const none = made();
-        none.world.submitFails = "chain: service 'shop' aborted with message: the roots are not at the version expected";
-        expect((await none.submit("shop")).answer?.method).not.toBe("ok");
-        expect(none.submitted.length).toBe(1);
-        // The re-send is refused too (whatever the chain says of it): that is what the person is told, and there is no third.
-        const twice = made({ roots: true });
-        twice.chain.firstContact = firstOf("this");
-        twice.world.submitFails = "chain: service 'key-roots' aborted with message: the roots are not at the version expected";
-        const said = await twice.submit("shop");
-        expect(said.answer?.method).not.toBe("ok");
-        expect(twice.submitted.map((r) => r.actions.map((a) => a.method))).toEqual([["act", "set"], ["act"]]);
+        h.chain.rootsSaid = { data: { roots: { account: "alice", state: "no-roots", roots: null } } };
+        h.chain.roots = rootsOf("another");
+        const first = await h.submit("shop");
+        expect([first.answer?.method, first.methods]).toEqual(["ok", ["shop.act", "key-roots.set"]]);
+        expect(h.chain.roots).toEqual(rootsOf("another"));
+        expect(h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null).toBeNull();
+        h.chain.rootsSaid = undefined;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.logged.filter((l) => l.includes("older key roots this device's passkey does not make")).length).toBe(1);
+        expect(isOtherMark(h.rows.get(`key-roots/${MARKS_TABLE}/${ROOTS_MARK_KEY}`) ?? null)).toBe(true);
+        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
     });
     it("TWO IN A ROW refused by the chain with it: kept off that app's transactions for a day, and another app's still carries it", async () => {
         const h = made({ roots: true });

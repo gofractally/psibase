@@ -303,8 +303,8 @@ const PublishAccountArgs = record(PUBLISH_ACCOUNT, { suite: u8, firstContact: by
 const PublishAppKeyArgs = record(PUBLISH_APP_KEY, { app: account, kind: u8, key: bytes });
 /**
  * `key-roots::set`, as the host adds it (./publications.ts) and the check builds it (./consent.ts): THE ACCOUNT'S TWO
- * OLDER KEY ROOTS, CREATED ONLY (`expectVersion` 0: the chain refuses it where the account has a pair, so it never
- * replaces one), of the one suite there is (packages/user/Vault/ui/src/key-roots.ts `SUITE`). Each root is 65 bytes.
+ * OLDER KEY ROOTS, CREATED ONLY (`expectVersion` 0: where the account has a pair the service does nothing and the
+ * action succeeds, so it never replaces one and never fails the transaction it ends), of the one suite there is (packages/user/Vault/ui/src/key-roots.ts `SUITE`). Each root is 65 bytes.
  * It is the one form of `set` this origin sends, and it goes away whole when signing moves to the statement key
  * (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 9A).
  */

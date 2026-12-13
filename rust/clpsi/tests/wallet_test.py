@@ -240,6 +240,17 @@ class User:
             raise AssertionError('clpsi %s: %s' % (' '.join(args), result.stderr.strip()))
         return result.stdout if ok else result
 
+    def export(self, *args, ok=True, password=VAULT_PASSWORD):
+        """`clpsi key export`, which asks the VAULT's password every time, unlocked or not: given here as the
+        one line of standard input the command takes it from where nobody is at a terminal (`password` None:
+        not given at all)."""
+        given = [] if password is None else ['--password-stdin']
+        result = subprocess.run([CLPSI, *self.node, *self.dev, 'key', 'export', *args, *given], env=self.env,
+                                input='' if password is None else password + '\n', capture_output=True, text=True, timeout=120)
+        if ok and result.returncode != 0:
+            raise AssertionError('clpsi key export %s: %s' % (' '.join(args), result.stderr.strip()))
+        return result.stdout if ok else result
+
     def lock_keys(self):
         lock_keys(self.env)
 
@@ -447,7 +458,13 @@ def vault_process(alice):
     check(mode == '0o600', 'its socket is the user\'s alone (%s)' % mode)
     stored = open(alice.home + '/keys/alice.key').read()
     check('pbkdf2-hmac-sha256/aes-256-gcm' in stored and 'PRIVATE KEY' not in stored, 'a key\'s file is as before: encrypted, exportable')
-    check('BEGIN PRIVATE KEY' in alice.clpsi('key', 'export', 'alice'), 'and comes out with its passphrase')
+    # A KEY IN CLEAR, ONLY WITH THE VAULT'S PASSWORD, EVERY TIME: the vault here is unlocked, and that is not enough.
+    for password, what in [(None, 'with no password given'), ('', 'with an empty one'), (PASSPHRASE, "with the key's passphrase for it"), ('not the password', 'with a wrong one')]:
+        refused = alice.export('alice', ok=False, password=password)
+        check(refused.returncode != 0 and 'PRIVATE KEY' not in refused.stdout + refused.stderr and "the vault's password" in refused.stderr,
+              'key export %s, the vault unlocked: refused, and no key is written (%s)' % (what, refused.stderr.strip()[:90]))
+    time.sleep(2)  # (three wrong tries are counted, and the next is taken a second later)
+    check('BEGIN PRIVATE KEY' in alice.export('alice'), "and comes out with the vault's password, given for this export")
     said = alice.call('echo', 'poke_vault')
     check('only the broker talks to it' in said, 'a plugin that addresses the vault is refused by the broker: ' + said[:60])
     # `vouch` on the terminal: its broker checks who says it and for whom,
@@ -1436,14 +1453,14 @@ def v2_key_types(alice):
     kay.claim_welcome()
     receipt = kay.call('tokens', 'send', {'token': 1, 'to': 'alice', 'amount': '1', 'memo': 'k1', 'require_ack': False})
     check(len(receipt['transaction']) == 64, 'and a transaction signed with it is applied')
-    check(kay.clpsi('key', 'export', 'kay').strip() == wif and kay.clpsi('key', 'export', 'kay', '--wif').strip() == wif,
+    check(kay.export('kay').strip() == wif and kay.export('kay', '--wif').strip() == wif,
           'key export: out as it came in, and as WIF')
-    pem = kay.clpsi('key', 'export', 'kay', '--pem')
+    pem = kay.export('kay', '--pem')
     check('BEGIN PRIVATE KEY' in pem, 'key export --pem: the same key as a PKCS #8 PEM document')
     open(kay.home + '/kay.pem', 'w').write(pem)
     again = kay.clpsi('key', 'import', kay.home + '/kay.pem', '--name', 'kay-pem')
     check(again.strip() == public.strip(), 'key import: that PEM file is the same key, with the same public key bytes')
-    check(kay.clpsi('key', 'export', 'kay-pem', '--wif').strip() == wif, 'and goes out as the same WIF')
+    check(kay.export('kay-pem', '--wif').strip() == wif, 'and goes out as the same WIF')
     # The psibase tool reads what clpsi wrote, and clpsi what the tool writes.
     for form in ('kay.pem', 'kay.wif'):
         action = [{'sender': 'kay', 'service': 'profiles', 'method': 'setProfile', 'data': {'display_name': form, 'bio': ''}}]
@@ -1451,9 +1468,9 @@ def v2_key_types(alice):
         check(pushed.returncode == 0, 'the psibase tool signs kay\'s transaction with %s as clpsi wrote it: the same key, the same claim %s'
               % (form, pushed.stderr.strip()[-80:]))
     # A P-256 key, as before: PEM out and in; and no WIF form.
-    p256 = alice.clpsi('key', 'export', 'alice', '--pem')
+    p256 = alice.export('alice', '--pem')
     check('BEGIN PRIVATE KEY' in p256, 'a P-256 key goes out as PEM')
-    refused = alice.clpsi('key', 'export', 'alice', '--wif', ok=False)
+    refused = alice.export('alice', '--wif', ok=False)
     check(refused.returncode != 0 and 'only a secp256k1 key has a WIF form' in refused.stderr, 'and has no WIF form, which is said')
     lock_keys(kay.env)
 
@@ -1708,7 +1725,7 @@ def c13_sub_accounts(alice):
         return {'trustee': 'alice', 'beneficiary': 'alice', 'kind': kind, 'tag': tag}
 
     pem = alice.home + '/alice-sub.pem'
-    open(pem, 'w').write(alice.clpsi('key', 'export', 'alice', '--pem'))
+    open(pem, 'w').write(alice.export('alice', '--pem'))
 
     def raw(source, to, units):
         action = [{'sender': 'alice', 'service': 'tokens', 'method': 'transfer',

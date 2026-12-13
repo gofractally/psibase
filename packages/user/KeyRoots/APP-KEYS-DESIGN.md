@@ -319,6 +319,12 @@ and no protection of its file.
    ASKS FOR THE VAULT PASSWORD BEFORE IT SHOWS THE LINK, and does not go on until the password opens the lock
    (see B). A program with no terminal (an agent, a broker process, `--no-browser`) cannot unlock: a locked
    vault answers it the one refusal; once the person has unlocked, its requests work until the idle time.
+   AN EXPORT ASKS THE VAULT'S PASSWORD EVERY TIME, UNLOCKED OR NOT (the owner: the password "protects an
+   walkaway from the keyboard and export requests"): the vault process answers `export` only with the
+   password in that request (`vaultd.rs`, `step`), a wrong one is a wrong try like any other, and `clpsi key
+   export` asks for it at the terminal (`--password-stdin` for a test: one line; with neither, refused). So
+   inside the idle time, whoever is at the keyboard signs and opens, and takes no key away in clear THROUGH
+   THE VAULT (limit E stands: the signing key's file and its kept passphrase are the same user's to read).
    There is no password in the environment: that would hand it to every program of the user, which is what
    the lock exists to stop. NOT BUILT: asking for the password inside the running screen when the vault locks
    itself during a long session (the views then show the refusal, and `clpsi vault unlock` in another
@@ -551,15 +557,15 @@ its first root order, so it is published the one way everything else is:
   `packSetRoots(the vault's two roots)`: `expectVersion` 0 (create only, never a replacement), the one suite,
   the pair the vault of THE ACCOUNT THE TRANSACTION IS SIGNED AS says now. Every other method of `key-roots`,
   and `set` anywhere but there, is refused as it was.
-- `set` IS NOT A NO-OP OVER A ROW: the service refuses it (`NOT_AT_VERSION`) and the whole transaction with it.
-  So it is added only after the read found no pair. THE RACE with another device of the account (its `set`
-  landed between that read and the block) IS NOT SHOWN TO THE PERSON (the coordinator, 2026-12-13): where the
-  chain's refusal of a transaction that carried the host's `set` is that service's own words (`rootsRaced`),
-  the host sends the person's actions again WITHOUT `set`, checked again, ONCE (`host.ts`), and they see one
-  success; nothing is marked, and the read before the next append finds the pair. It is the host's one
-  re-send, and of other bytes than the refused transaction. Any other refusal is the person's to see; two
-  running with `set` keep it off that app's transactions for a day, as for every row. A create-only-by-doing-
-  nothing `set` would have been a service change for a row with no future.
+- `set` FROM NONE IS A NO-OP OVER A ROW (`KeyRoots/service/src/lib.rs`, `set` with `expectVersion` 0): where
+  the account has a pair, this one or another passkey's, the service does nothing and the action succeeds, as
+  `publishAccount` does. The pair there is never written over and the one offered is never adopted. So THE
+  PERSON'S TRANSACTION NEVER FAILS FOR WHAT THE HOST ADDED: in the race with another device of the account
+  (its `set` landed between the host's read and the block) both devices' transactions apply and there is one
+  row. The host still adds `set` only after its read found no pair (over one it would be a paid action that
+  does nothing), and does not take "my transaction with `set` applied" for "my pair is there": the read
+  before the next append says which pair it is (`same`, or `other`). There is NO second sending of anything.
+  A change of the roots (`expectVersion` n > 0) is refused as before when the version is another.
 - Tests, by the fault each catches (planted one at a time, `publications.test.ts`, `consent.test.ts`,
   `app-keys.test.ts`): a fourth method admitted as a suffix; any `set` accepted without comparing its bytes; a
   replacing `set` (version 1) packed; `set` accepted twice, or not first; an action of the suffix sent by
@@ -567,15 +573,15 @@ its first root order, so it is published the one way everything else is:
   already published, or over another passkey's pair; a directory answer for ANOTHER ACCOUNT taken as this
   one's; the pair riding two transactions at once; carried again on the retry after a refusal, or after two
   refusals; added from the terminal page, to a transaction to be confirmed, or at the edge of fuel; the roots
-  made one of the all-or-nothing keys; a vault with no roots asked on every transaction; THE RACE shown to
-  the person (no re-send); the re-send still carrying `set`; any chain refusal, or one that is not the
-  chain's, sent again; sent again though no `set` rode. All caught. ONE NOT CAUGHT, said: the re-send made
-  without the host's own check again (the frame that signs checks every transaction again, which the unit
-  harness does not model). On a chain:
+  made one of the all-or-nothing keys; a vault with no roots asked on every transaction. All caught. On a chain:
   `KeyNotes/e2e/key-roots.mjs` (no row in the panel; no roots before the first ordinary transaction; ONE
   transaction pushed for it and the roots there after; the next transaction and a second device's push one
   each and are not refused).
-- NOT TESTED: the race on a real chain (two devices' first transactions in the same block); the claim that
+- The service's own test (`from_none_over_a_pair_that_is_there_does_nothing_and_succeeds`) fails when "from
+  none" over the same pair aborts (the service as it was), when it is written over the pair there, when it
+  leaves a `History` row, when it moves `set_at`. The host's two race tests (`publications.test.ts`) play that
+  service and fail when the host sends anything twice, or marks the pair `same` because its `set` applied.
+- NOT TESTED: the race in a browser walk (two devices' first transactions in the same block); the claim that
   `x-files` then accepts a root order (the hosts' branch, not this one).
 
 ### Pending publications

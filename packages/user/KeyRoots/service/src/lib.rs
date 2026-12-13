@@ -16,7 +16,8 @@
 //!
 //! VERSIONS. The first pair is version 1; every change is the next. A
 //! change names the version it replaces (`expectVersion`; 0: none), so two
-//! devices cannot each replace the other's unknowingly. The pair that was
+//! devices cannot each replace the other's unknowingly. ("From none" over
+//! a pair that is there does nothing and succeeds: see `set`.) The pair that was
 //! replaced is KEPT (`History`), with when it was replaced: a signature
 //! made under an old root can still be checked, and a peer that pinned a
 //! version can see that it moved on. Nothing is ever removed.
@@ -298,6 +299,15 @@ pub mod service {
     /// The pair that was there is kept as history. Refused, and nothing
     /// changed: another version than expected, an unknown suite, a root
     /// that is not one, the two roots the same, the pair the account has.
+    ///
+    /// "FROM NONE" (`expectVersion` 0) ONLY CREATES, AND DOES NOT ABORT FOR
+    /// WHAT THE CHAIN HOLDS, like the `publish` actions and for their
+    /// reason: a host adds it to the end of a transaction the person makes
+    /// for something else, after reading that there is no pair, and another
+    /// device of the account may be first by a block. Where the account has
+    /// a pair (this one, or another: another passkey's) NOTHING IS DONE and
+    /// the action succeeds; the pair there is never written over and the
+    /// one offered is never adopted. The reader of the row finds out which.
     #[action]
     fn set(expectVersion: u32, suite: u8, encRoot: Vec<u8>, sigRoot: Vec<u8>) {
         if suite != SUITE {
@@ -312,6 +322,9 @@ pub mod service {
         let account = get_sender();
         let roots = RootsTable::new();
         let before = roots.get_index_pk().get(&account);
+        if expectVersion == 0 && before.is_some() {
+            return;
+        }
         if before.as_ref().map_or(0, |row| row.version) != expectVersion {
             abort_message(NOT_AT_VERSION);
         }

@@ -246,7 +246,9 @@ unlocked, and the unlock says which accounts were taken in meanwhile.
 While unlocked, other programs you run can ask this vault to open sealed
 data. `clpsi vault lock`, `status`, `password` (another one), `reset` (for a
 password nobody has: the lock and what the process held are dropped, the
-keys' files stay). For tests: `clpsi vault unlock --password-stdin`.
+keys' files stay). `clpsi key export` asks for the vault's password EVERY
+time, unlocked or not: a key leaves in clear only with it. For tests:
+`clpsi vault unlock --password-stdin`, `clpsi key export <name> --password-stdin`.
 
 While it is unlocked a key is unlocked once and signs for every clpsi of
 the user after that. A key's passphrase is typed into clpsi's own question

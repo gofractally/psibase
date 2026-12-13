@@ -830,7 +830,7 @@ def p8_the_link_at_once(bob, broker, transcripts):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import cli_login_page as page
     # Bob's key as a browser would hold it (taken out of his vault with the test's passphrase).
-    key = bob.clpsi('key', 'export', 'bob').strip()
+    key = bob.export('bob').strip()
     chain = w.json.loads(subprocess.run(['curl', '-s', '--unix-socket', w.CHAIN + '/socket', 'http://transact.' + w.HOSTNAME + '/common/chainid'],
                                         capture_output=True, text=True).stdout)
     # Another terminal home of bob's: an empty vault, nobody signed in, and NO passphrase given.

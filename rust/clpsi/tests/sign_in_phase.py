@@ -331,7 +331,7 @@ def c10_browser_sign_in(t, alice):
         made = 'a-made-passphrase-of-43-characters-for-alice'[:43]
         alice_file, alice_kept = dora.home + '/alice.pem', kept_dir + '/alice'
         try:
-            open(alice_file, 'w').write(alice.clpsi('key', 'export', 'alice'))
+            open(alice_file, 'w').write(alice.export('alice'))
             taken = subprocess.run([t.CLPSI, 'key', 'import', alice_file, '--name', 'alice'], env=dict(dora.env, CLPSI_PASSPHRASE=made), capture_output=True, text=True, timeout=60)
             os.remove(alice_file)
             fd = os.open(alice_kept, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
