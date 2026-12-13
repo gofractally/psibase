@@ -1,3 +1,5 @@
+import { readPushRefusal, refusalWords } from "@psibase/common-lib";
+
 /**
  * Reads the node's answer to a push that waits for its block
  * (`wait_for=block`; packages/system/Transact/PUSH-LEVELS.md) and throws,
@@ -5,6 +7,17 @@
  */
 export const requireInBlock = async (res: Response): Promise<void> => {
     const text = await res.text();
+    // The node refused the transaction (status 500): the service's own
+    // words, or the sentence of the node's cause.
+    if (res.status === 500) {
+        let words: string;
+        try {
+            words = refusalWords(readPushRefusal(text));
+        } catch (e) {
+            words = `The node refused the transaction, and its answer could not be read: ${(e as Error).message}`;
+        }
+        throw new Error(words);
+    }
     let reply: { level?: string; outcome?: string; error?: string | null } | undefined;
     try {
         reply = JSON.parse(text);

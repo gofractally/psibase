@@ -1,27 +1,18 @@
 import { Progress } from "@shared/shadcn/ui/progress";
 
-import { type TransactionTrace, getActionStack } from "../lib/action-stack";
+import { type TransactionTrace, failureLines } from "../lib/action-stack";
 import { BootState, RequestUpdate, RequestUpdateSchema } from "../types";
 
-const getStack = (trace: TransactionTrace) => {
-    for (const atrace of trace.actionTraces) {
-        const stack = getActionStack(atrace);
-        if (stack) {
-            return (
-                <p>
-                    {stack.map((act) => (
-                        <>
-                            {" "}
-                            {`${act.sender} => ${act.service}::${act.method}`}{" "}
-                            <br />
-                        </>
-                    ))}
-                    {trace.error}
-                </p>
-            );
-        }
-    }
-};
+const getStack = (trace: TransactionTrace) => (
+    <p>
+        {failureLines(trace).map((line, at) => (
+            <span key={at}>
+                {" "}
+                {line} <br />
+            </span>
+        ))}
+    </p>
+);
 
 interface ProgressPageProps {
     state: BootState;

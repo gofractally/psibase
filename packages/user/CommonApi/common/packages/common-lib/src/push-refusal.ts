@@ -1,0 +1,136 @@
+// THE NODE'S ANSWER TO A PUSH IT REFUSED (doc/consensus/host-api.md,
+// section 4): status 500 and the JSON
+//
+//   { cause: "service" | "node",
+//     error: { trxId, actionIndex, service, method, bytes },
+//     text }
+//
+// `cause` says who refused: a service (its own abort), or the node (time,
+// stack, memory, a trap...). `error` is Transact's statement of what it was
+// running: the transaction's id, and the top-level action that failed (its
+// index, service and method; none of the three for a failure outside an
+// action: authorization, expiry, a duplicate). `bytes` are the failing
+// action's abort bytes, typed by that service's schema; for the node's cause
+// they are the node's fixed code, a u32 with its low byte first. `text` is
+// the service's plain text (alternative 0 of its error), as it wrote it: no
+// service name before it.
+//
+// THE BYTES ARE HEX ONLY IN THAT JSON. `readPushRefusal` is the one place
+// they are decoded; from here on `trxId` and `bytes` are bytes.
+//
+// This file imports nothing, so that any page can take it alone.
+
+export type PushRefusal = {
+    cause: "service" | "node";
+    /** The transaction's id: 32 bytes. */
+    trxId: Uint8Array;
+    /** The top-level action that failed; absent for a failure outside an action. */
+    actionIndex?: number;
+    service?: string;
+    method?: string;
+    /** The abort bytes of the failing action, or the node's code (u32, low byte first). */
+    bytes: Uint8Array;
+    /** The service's own words. */
+    text: string;
+};
+
+/**
+ * The node's fixed causes (doc/consensus/host-api.json, `causes`), each in a
+ * sentence for a person. A code that is not here is shown with the text the
+ * node gave.
+ */
+export const NODE_CAUSES: Readonly<Record<number, { name: string; words: string }>> = Object.freeze({
+    1: { name: "timeout", words: "The transaction took too long to run." },
+    2: { name: "stack", words: "The transaction's calls went too deep." },
+    3: { name: "trap", words: "A service the transaction ran stopped on a fault of its own code." },
+    4: { name: "memory", words: "A service the transaction ran needed more memory than a service is given." },
+    5: { name: "storage", words: "The network has no room to store what the transaction writes." },
+    6: { name: "gas", words: "An index service ran out of gas." },
+    7: { name: "refused", words: "A service the transaction ran did something it is not allowed to do there." },
+    8: { name: "argument", words: "A service the transaction ran asked the node for something with an argument the node refuses." },
+    9: { name: "alloc", words: "A service the transaction ran could not take the bytes it was given." },
+    10: { name: "code", words: "The transaction calls a service that has no code, or an entry its code does not have." },
+    11: { name: "limit", words: "The transaction went over a limit of the network." },
+    12: { name: "node", words: "This node failed while it ran the transaction. Another node may apply it: try again." },
+});
+
+const fromHex = (hex: unknown, what: string): Uint8Array => {
+    if (typeof hex !== "string" || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) throw new Error(`a refused push's ${what} is not hex`);
+    const bytes = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+    return bytes;
+};
+
+const absent = (value: unknown) => value === undefined || value === null;
+
+/**
+ * Reads the body of a refused push. Throws, saying what is wrong, when the
+ * body is not that answer: there is no other form of it.
+ */
+export const readPushRefusal = (body: string | Uint8Array): PushRefusal => {
+    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+    let said: any;
+    try {
+        said = JSON.parse(text);
+    } catch {
+        throw new Error("a refused push's answer is not JSON");
+    }
+    if (typeof said !== "object" || said === null) throw new Error("a refused push's answer is not an object");
+    if (said.cause !== "service" && said.cause !== "node") throw new Error("a refused push's answer names no cause");
+    if (typeof said.text !== "string") throw new Error("a refused push's answer has no text");
+    const error = said.error;
+    if (typeof error !== "object" || error === null) throw new Error("a refused push's answer has no error");
+    const refusal: PushRefusal = {
+        cause: said.cause,
+        trxId: fromHex(error.trxId, "transaction id"),
+        bytes: fromHex(error.bytes, "bytes"),
+        text: said.text,
+    };
+    if (!absent(error.actionIndex)) {
+        if (!Number.isSafeInteger(error.actionIndex) || error.actionIndex < 0) throw new Error("a refused push's action index is not a number");
+        refusal.actionIndex = error.actionIndex;
+    }
+    for (const name of ["service", "method"] as const) {
+        if (absent(error[name])) continue;
+        if (typeof error[name] !== "string") throw new Error(`a refused push's ${name} is not a name`);
+        refusal[name] = error[name];
+    }
+    return refusal;
+};
+
+/** The node's code of a refusal whose cause is the node; undefined for a service's. */
+export const nodeCauseOf = (refusal: PushRefusal): number | undefined => {
+    if (refusal.cause !== "node" || refusal.bytes.length !== 4) return undefined;
+    const [a, b, c, d] = refusal.bytes;
+    return (a | (b << 8) | (c << 16) | (d << 24)) >>> 0;
+};
+
+/**
+ * What a person is shown. A service's refusal: its own words, as they are.
+ * The node's: the sentence of its code; for a code this page does not know,
+ * the text the node gave.
+ */
+export const refusalWords = (refusal: PushRefusal): string => {
+    if (refusal.cause === "node") {
+        const code = nodeCauseOf(refusal);
+        const known = code === undefined ? undefined : NODE_CAUSES[code];
+        if (known) return known.words;
+        return refusal.text || "The node could not run the transaction.";
+    }
+    if (refusal.text) return refusal.text;
+    // A typed error that is not text (not alternative 0): the service's
+    // schema is needed to say more.
+    return refusal.service && refusal.method ? `${refusal.service} refused ${refusal.method}.` : "The transaction was refused.";
+};
+
+/** Which step failed, for a caller that wants to say: `action 2 (tokens::credit)`. Undefined when no action is named. */
+export const refusalStep = (refusal: PushRefusal): string | undefined =>
+    refusal.actionIndex === undefined ? undefined : `action ${refusal.actionIndex + 1}${refusal.service && refusal.method ? ` (${refusal.service}::${refusal.method})` : ""}`;
+
+/**
+ * The refusal of a push that was answered with status 500, else undefined
+ * (any other status is not a refusal of the transaction). Throws like
+ * `readPushRefusal` when a 500's body is not the answer.
+ */
+export const refusalOfResponse = async (response: Response): Promise<PushRefusal | undefined> =>
+    response.status === 500 ? readPushRefusal(new Uint8Array(await response.arrayBuffer())) : undefined;

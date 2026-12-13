@@ -1,7 +1,46 @@
 package transact:admin;
 
 interface admin {
-    use host:types/types.{error};
+    use host:types/types.{plugin-id};
+
+    /// Who refused a transaction: a service (its own abort), or the node
+    /// (time, stack, memory, a trap...).
+    enum cause {
+        service,
+        node,
+    }
+
+    /// Why the node refused a transaction (doc/consensus/host-api.md,
+    /// section 4). The bytes are bytes here and from here on; they are hex
+    /// only in the node's JSON.
+    record refusal {
+        cause: cause,
+        /// The transaction's id.
+        trx-id: list<u8>,
+        /// The top-level action that failed (its place in the transaction,
+        /// from 0), its service and its method; none of the three for a
+        /// failure outside an action (authorization, expiry, a duplicate).
+        action-index: option<u32>,
+        service: option<string>,
+        method: option<string>,
+        /// The service's own words, with no service name before them.
+        text: string,
+        /// The failing action's abort bytes, typed by its service's
+        /// schema; for the node's cause, the node's fixed code (a u32, low
+        /// byte first).
+        bytes: list<u8>,
+    }
+
+    /// Why `finish-tx` failed. The first three members are those of
+    /// `host:types/types.error`, in its order, so that whoever reads that
+    /// error reads this one; `refusal` is set when the node refused the
+    /// transaction, and `message` is then what a person is shown.
+    record tx-error {
+        code: u32,
+        producer: plugin-id,
+        message: string,
+        refusal: option<refusal>,
+    }
 
     /// Opens a new tx context. Adding actions using add-action-to-transaction will
     /// refer to this open context.
@@ -9,5 +48,5 @@ interface admin {
 
     /// Closes the current transaction context, constructs and submits the final
     /// signed transaction.
-    finish-tx: func() -> result<_, error>;
+    finish-tx: func() -> result<_, tx-error>;
 }

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import type { TransactionTrace } from "./action-stack";
+import { type TransactionTrace, refusedTrace } from "./action-stack";
 import { z } from "zod";
 
 import {
@@ -10,6 +10,8 @@ import {
     siblingUrl,
     throwIfError,
     RPCError,
+    readPushRefusal,
+    refusalWords,
     verifierForKeyType,
 } from "@psibase/common-lib";
 
@@ -258,7 +260,8 @@ class Chain {
      * it is published (`wait_for=block`): the next transaction of a boot is
      * tried on top of it. Returns the trace as block production saw it,
      * with `error` set, in plain words, when the transaction is not in a
-     * block (packages/system/Transact/PUSH-LEVELS.md).
+     * block (packages/system/Transact/PUSH-LEVELS.md); for one the node
+     * refused, no trace, the words, and the action it named (`refused`).
      */
     public async pushArrayBufferTransactionToBlock(buffer: ArrayBufferLike) {
         const url = siblingUrl(
@@ -266,16 +269,27 @@ class Chain {
             "transact",
             "/push_transaction?wait_for=block",
         );
-        const res = await throwIfError(
-            await adminFetch(url, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/octet-stream",
-                    Accept: "application/json",
-                },
-                body: buffer as any,
-            }),
-        );
+        const answer = await adminFetch(url, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/octet-stream",
+                Accept: "application/json",
+            },
+            body: buffer as any,
+        });
+        // THE NODE REFUSED IT (status 500): who refused, which top-level
+        // action, and the words (common-lib push-refusal.ts). There is no
+        // trace of a refused transaction; the step shown is that action.
+        if (answer.status === 500) {
+            const body = await answer.text();
+            try {
+                const refusal = readPushRefusal(body);
+                return refusedTrace(refusal, refusalWords(refusal));
+            } catch (e) {
+                throw new RPCError(`The node refused the transaction, and its answer could not be read: ${(e as Error).message}`);
+            }
+        }
+        const res = await throwIfError(answer);
         const reply = (await res.json()) as {
             outcome: string;
             trace?: TransactionTrace | null;

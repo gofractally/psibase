@@ -1,0 +1,35 @@
+// What the boot page shows for a transaction that failed (src/lib/action-stack.ts).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const { failureLines, refusedTrace } = await import("../src/lib/action-stack.ts");
+const { readPushRefusal, refusalWords } = await import("../../../../user/CommonApi/common/packages/common-lib/src/push-refusal.ts");
+
+const action = (sender, service, method) => ({ sender, service, method, rawData: "" });
+
+test("a refused transaction shows the action the node named and the service's own words", () => {
+    const refusal = readPushRefusal(
+        JSON.stringify({ cause: "service", error: { trxId: "00".repeat(32), actionIndex: 2, service: "packages", method: "postinstall", bytes: "00" }, text: "package is not installed" }),
+    );
+    const trace = refusedTrace(refusal, refusalWords(refusal));
+    assert.deepEqual(trace.actionTraces, []);
+    assert.deepEqual(failureLines(trace), ["action 3: packages::postinstall", "package is not installed"]);
+    // No service name stands before the words.
+    assert.ok(!failureLines(trace).join("\n").includes("aborted with message"));
+});
+
+test("a refusal outside an action shows the words alone", () => {
+    assert.deepEqual(failureLines(refusedTrace({}, "transaction has expired")), ["transaction has expired"]);
+});
+
+test("the node's cause is its sentence", () => {
+    const refusal = readPushRefusal(JSON.stringify({ cause: "node", error: { trxId: "00".repeat(32), actionIndex: 0, service: "setcode", method: "setCode", bytes: "04000000" }, text: "memory" }));
+    assert.deepEqual(failureLines(refusedTrace(refusal, refusalWords(refusal))), ["action 1: setcode::setCode", "A service the transaction ran needed more memory than a service is given."]);
+});
+
+test("a transaction that failed in a block shows the actions on the way to the failure, from its trace", () => {
+    const inner = { action: action("packages", "setcode", "setCode"), rawRetval: "", innerTraces: [], totalTime: 0, error: "no" };
+    const ok = { action: action("root", "accounts", "newAccount"), rawRetval: "", innerTraces: [], totalTime: 0 };
+    const outer = { action: action("root", "packages", "postinstall"), rawRetval: "", innerTraces: [{ inner: { ConsoleTrace: {} } }, { inner: { ActionTrace: inner } }], totalTime: 0, error: "no" };
+    assert.deepEqual(failureLines({ actionTraces: [ok, outer], error: "the code is not wasm" }), ["root => packages::postinstall", "packages => setcode::setCode", "the code is not wasm"]);
+});
