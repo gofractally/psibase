@@ -221,9 +221,21 @@ pub mod service {
             HttpHeader::new("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
             HttpHeader::new("Access-Control-Allow-Headers", "Authorization, Content-Type"),
             HttpHeader::new("Access-Control-Max-Age", "600"),
+            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, Retry-After"),
             HttpHeader::new("Cache-Control", "no-store"),
         ]
     }
+
+    /// 503 with its reason as a word a client can act on (`X-Files-State`:
+    /// `wire::state::*`), beside the words for a person.
+    fn unready(why: (&'static str, &'static str)) -> Option<HttpReply> {
+        let mut headers = cors();
+        headers.push(HttpHeader::new("X-Files-State", why.0));
+        headers.push(HttpHeader::new("Retry-After", "10"));
+        Some(HttpReply { status: 503, contentType: "text/plain".into(), body: why.1.as_bytes().to_vec().into(), headers })
+    }
+
+    const NOT_SET_UP: (&str, &str) = (wire::state::NOT_SET_UP, "this node's owner has not said which host it is");
 
     fn text(status: u16, message: &str) -> Option<HttpReply> {
         Some(HttpReply { status, contentType: "text/plain".into(), body: message.as_bytes().to_vec().into(), headers: cors() })
@@ -258,15 +270,15 @@ pub mod service {
     }
 
     /// The head block this node has, or why it cannot vouch for the chain.
-    fn head(now: u64) -> Result<Head, &'static str> {
+    fn head(now: u64) -> Result<Head, (&'static str, &'static str)> {
         let db = KvHandle::new(DbId::Native, &[], KvMode::Read);
         let status: Option<StatusRow> = kv_get(&db, &status_key()).ok().flatten();
-        let Some(status) = status else { return Err("this node has no chain yet") };
-        let Some(head) = status.head else { return Err("this node has no chain yet") };
+        let Some(status) = status else { return Err((wire::state::NO_CHAIN, "this node has no chain yet")) };
+        let Some(head) = status.head else { return Err((wire::state::NO_CHAIN, "this node has no chain yet")) };
         let micros = head.header.time.ticks() as i64;
         let block_ms = (micros / 1000).max(0) as u64;
         if now.saturating_sub(block_ms) > wire::MAX_LAG_MS {
-            return Err("this node is behind the network: it cannot check who you are now. Try again shortly");
+            return Err((wire::state::CATCHING_UP, "this host is catching up with the network. Try again shortly"));
         }
         let mut chain_id = [0u8; 32];
         chain_id.copy_from_slice(status.chainId.as_ref());
@@ -443,9 +455,9 @@ pub mod service {
         if asked.nonce.len() != 32 {
             return text(400, "a challenge's nonce is 32 bytes");
         }
-        let Some(config) = config() else { return text(503, "this node's owner has not said which host it is") };
+        let Some(config) = config() else { return unready(NOT_SET_UP) };
         if let Err(why) = head(now) {
-            return text(503, why);
+            return unready(why);
         }
         // It answers only for the domain the request came to, and only if
         // its account claims that domain on chain.
@@ -467,10 +479,10 @@ pub mod service {
 
     fn serve_session(request: &HttpRequest, now: u64) -> Option<HttpReply> {
         let Ok(asked) = psio::from_pssz::<wire::SessionRequest>(&request.body) else { return text(400, "not a session statement") };
-        let Some(config) = config() else { return text(503, "this node's owner has not said which host it is") };
+        let Some(config) = config() else { return unready(NOT_SET_UP) };
         let head = match head(now) {
             Ok(head) => head,
-            Err(why) => return text(503, why),
+            Err(why) => return unready(why),
         };
         let Some(domain) = domain_of(request) else { return text(400, "not a domain of x-files") };
         let s = &asked.session;
@@ -669,10 +681,10 @@ pub mod service {
             return text(405, "GET or POST /root");
         }
         let Ok(update) = psio::from_pssz::<wire::RootUpdate>(&request.body) else { return text(400, "not a root update") };
-        let Some(config) = config() else { return text(503, "this node's owner has not said which host it is") };
+        let Some(config) = config() else { return unready(NOT_SET_UP) };
         let head = match head(now) {
             Ok(head) => head,
-            Err(why) => return text(503, why),
+            Err(why) => return unready(why),
         };
         let Some(domain) = domain_of(request) else { return text(400, "not a domain of x-files") };
         let (key, _) = match app_sig_key(who.account, who.app) {

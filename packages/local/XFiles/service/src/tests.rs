@@ -331,3 +331,25 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(&more)), more, &bob).status, 201);
     Ok(())
 }
+
+/// A node whose head block is old says so in a word the Files app can show
+/// in its own ("this host is catching up with the network"), not as a
+/// failure of the person's.
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn a_node_behind_the_network_says_so(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
+    chain.install_local(&["XFiles"]);
+    chain.new_account(HOSTA).unwrap();
+    chain.start_block();
+    let state = |reply: &HttpReply| reply.headers.iter().find(|h| h.matches("X-Files-State")).map(|h| h.value.to_str().unwrap().to_string());
+    let ask_challenge = |chain: &Chain| ask(chain, AT, "POST", "/challenge", psio::to_pssz(&wire::Challenge { nonce: vec![1; 32], domain: DOMAIN.into() }), &[]);
+    // Nobody has said which host this node is.
+    let reply = ask_challenge(&chain);
+    assert_eq!((reply.status, state(&reply).as_deref()), (503, Some(wire::state::NOT_SET_UP)));
+    assert_eq!(ask(&chain, "x-files.\0", "POST", "/config", br#"{"account":"hosta"}"#.to_vec(), &[]).status, 200);
+    // The simulated chain's clock is years behind the node's.
+    let reply = ask_challenge(&chain);
+    assert_eq!((reply.status, state(&reply).as_deref()), (503, Some(wire::state::CATCHING_UP)), "{}", says(&reply));
+    assert!(says(&reply).contains("catching up"));
+    assert!(reply.headers.iter().any(|h| h.matches("Retry-After")));
+    Ok(())
+}

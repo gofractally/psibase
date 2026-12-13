@@ -71,8 +71,23 @@ relays it); it has not expired and lasts at most one hour; the signature
 verifies under the key derived from the account's **key roots read from the
 chain at this node's head block, now** (`roots_version` and `block` say which);
 and `host_nonce` is one this node issued, unexpired, **which it deletes in the
-same step** (a statement seen twice is refused the second time). A node whose
-head block is more than 60 s old answers 503: it cannot vouch for the chain.
+same step** (a statement seen twice is refused the second time).
+
+**When the host cannot answer** it says 503 with a header `X-Files-State`
+(readable by a page: it is in `Access-Control-Expose-Headers`) and
+`Retry-After: 10`. The words are `xfiles_wire::state`:
+
+| `X-Files-State` | when | what the Files app says |
+|---|---|---|
+| `catching-up` | the node's head block is more than `MAX_LAG_MS` (60 s) older than the node's own clock: it cannot vouch for what the chain says now | "This host is catching up with the network. Try again shortly." |
+| `not-set-up` | the node's owner has not said which host account it is | "This host is not set up yet." |
+| `no-chain` | the node has no chain | the same |
+
+`/challenge`, `/session` and `POST /root` answer so. `/ping` always answers;
+`/whoami` then names its account with no domains and `block` 0 (it proves nothing by itself: the challenge does); the doors
+that need only a session already open still answer. A chain that has stopped therefore means no new
+sessions and no root updates at any host, by design: a host that cannot see
+the chain cannot know whose key is whose.
 An account with no key roots is refused in words ("has published no key
 roots"): it cannot use a host in v1.
 
@@ -103,13 +118,57 @@ host nor anybody between can hand back a root the account did not sign, or
 claim an update was taken that was not. This pair is the hook for receipts
 (`packages/user/Hosts/DESIGN.md`, part A).
 
-### The node's owner (the node's own socket, or its admin sign-in)
+### Who can configure a host
+
+The node's administrator, as the node's other admin doors decide it
+(`x-admin`'s `checkAuth`): **by the socket the request arrives on, not by the
+name it asks for**. A request over the node's own local socket or from
+loopback (or an address in `PSIBASE_ADMIN_IP`) with no `Forwarded` /
+`X-Forwarded-For` naming another address is the administrator; so is an
+account in the node's admin list with a sign-in, or its admin passkey.
+Accepted for v1 and to be known: **any program on the host's machine that can
+reach the node's port over loopback can say which account the node is.** It
+cannot read the node's key (no door returns the secret), and naming another
+account gains nothing without that account's `setKey` on chain; it can stop
+the host from being verified.
+
+### The node's owner
 
 `POST /config {"account": "<host account>", "quota": <bytes per account and
 app, optional; 1 GiB if never set>}` → `{account, key, quota}`; `GET /config`
 the same. The first `POST` makes the node's key (random, made on the node,
 never leaves it; it is the node's key, no person's). The owner then publishes
 it: `hosts.setKey(key)`.
+
+## What this service reads and writes on the node
+
+For the node's owners to review. It is flagged `isPrivileged`, for three
+things: the node's file store, the clock and random bytes, and the chain reads
+below.
+
+**Chain rows, read only, at the head block, by opening the table itself**
+(`KvHandle::open_direct(DbId::Service, …, Read)`; the `db` service lets a
+service read only its own rows, so this does not go through it). Never a
+copy kept from an earlier request.
+
+| service | table | key | why |
+|---|---|---|---|
+| native | status row | (the one row) | chain id; head block number and time (the lag check) |
+| `hosts` | `HostTable` (0) | the configured host account | that the account is registered; its published key, for `/whoami` |
+| `hosts` | `DomainTable` (1) | (the configured host account, …) range | the domains it claims: `/whoami`, and which domain a challenge may be signed for |
+| `key-roots` | `RootsTable` | the account of the session or root update | the signing root, from which the key for the app is derived; its version |
+
+It calls one service: `x-admin.checkAuth`, for `/config`. It sends no
+transaction and writes nothing to the chain.
+
+**Node-local rows (subjective database, this service's own):** its config
+(host account, quota, the node's secret key), unspent nonces, open sessions
+(token hash, account, app, expiry), which blocks each account and app pins,
+each stored block's size and pin count, each account and app's usage, and its
+last root with both signatures.
+
+**Node files:** one per stored block, named by its content id, in the node's
+file store (`fileAppend`/`fileCommit`/`fileRead`/`fileRemove`/`fileSize`).
 
 ## The host key
 

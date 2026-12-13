@@ -45,6 +45,15 @@ pub const MAX_BLOCK: usize = 1 << 20;
 /// How far behind the present a node's head block may be and still vouch
 /// for what the chain says (an account's key roots, its own row).
 pub const MAX_LAG_MS: u64 = 60 * 1000;
+/// Why a host answers 503, in its `X-Files-State` header: a word a client
+/// shows in its own plain words.
+pub mod state {
+    /// Its head block is over `MAX_LAG_MS` old: it cannot vouch for the chain.
+    pub const CATCHING_UP: &str = "catching-up";
+    /// Its owner has not said which host account it is.
+    pub const NOT_SET_UP: &str = "not-set-up";
+    pub const NO_CHAIN: &str = "no-chain";
+}
 /// The most blocks one page of a listing names.
 pub const LIST_PAGE: usize = 1000;
 
