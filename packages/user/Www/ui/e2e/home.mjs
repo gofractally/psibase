@@ -620,6 +620,9 @@ await step("f", "no console error, page error or failed request on the home page
 // and www takes no payments. The wallet's permission request and standing
 // payments are the wallet's to walk, Tokens/ui/e2e.)
 
+// What the node answers has 64-bit numbers in it (times).
+const show = (value) => JSON.stringify(value, (_, x) => (typeof x === "bigint" ? Number(x) : x));
+
 // The node knows an app's requests by its host's session cookie, which
 // the page cannot see. A page that is open when the cookie goes shows an
 // account the node takes for nobody; it finds out by asking the node, and
