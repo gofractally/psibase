@@ -3267,10 +3267,14 @@ pub mod service {
         let mut due: Vec<Who> = Vec::new();
         // (At most `DUE_LOOKS` rows are read, however many are due: one account with many due blocks goes
         // `FREE_AT_ONCE` a request, and no request reads more than this for it.)
-        for pin in PinTable::read().get_index_by_due().range(
-            (0, none, none, Checksum256::from([0u8; 32]))
-                ..=(now, all, all, Checksum256::from([0xffu8; 32])),
-        ) {
+        for pin in PinTable::read()
+            .get_index_by_due()
+            .range(
+                (0, none, none, Checksum256::from([0u8; 32]))
+                    ..=(now, all, all, Checksum256::from([0xffu8; 32])),
+            )
+            .take(DUE_LOOKS)
+        {
             let who = Who {
                 account: pin.account,
                 app: pin.app,
@@ -3292,6 +3296,9 @@ pub mod service {
             }
         }
     }
+
+    /// How many due rows one request reads at most to find the accounts to bring to now.
+    const DUE_LOOKS: usize = 64;
 
     /// FILES LEFT BY A REQUEST THAT DID NOT GET TO REMOVE THEM (the node stopped after the write that let a
     /// block's last pin go): the first few are removed here, at any request. A block pinned again is not to
