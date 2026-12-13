@@ -21,21 +21,24 @@ import { type PutResume, collect, pieces } from "./types";
 
 const env = process.env;
 const live = !!env.XFILES_WALK;
-const ROOT = env.WALK_ROOT ?? "psihosts.localhost";
+// (Over https: the nodes' certificates are of a development CA the runner names in NODE_EXTRA_CA_CERTS.)
+const SCHEME = env.WALK_SCHEME ?? "https:";
+const ROOT = env.WALK_ROOT ?? "psihosts.lvh.me";
 const PORT = env.WALK_PORT ?? "8840";
-const OUTSIDE = env.WALK_OUTSIDE ?? "hostb.localhost";
+const OUTSIDE = env.WALK_OUTSIDE ?? "hostb.lvh.me";
 const OUTSIDE_PORT = env.WALK_OUTSIDE_PORT ?? "8841";
 /** The outside node's own socket, for its owner's doors (the relay's part of the walk); none: that part is left out. */
 const OUTSIDE_SOCKET = env.WALK_OUTSIDE_SOCKET ?? "";
 const owner = (door: string, body: object) =>
     JSON.parse(execFileSync("curl", ["-s", "-m", "10", "--unix-socket", OUTSIDE_SOCKET, "-H", `Host: x-files.${OUTSIDE}:${OUTSIDE_PORT}`, "-H", "Content-Type: application/json", "--data-binary", JSON.stringify(body), `http://localhost${door}`], { encoding: "utf8" })) as Record<string, unknown>;
-const API = `http://${ROOT}:${PORT}/`;
+/** What the command-line tool is given (WALK_PSIBASE may be a wrapper that reaches the node by its socket). */
+const API = env.WALK_API ?? `${SCHEME}//${ROOT}:${PORT}/`;
 
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 const unhex = (text: string) => new Uint8Array(Buffer.from(text.toLowerCase(), "hex"));
 
 const query = async (text: string) => {
-    const answer = await fetch(`http://hosts.${ROOT}:${PORT}/graphql`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: text }) });
+    const answer = await fetch(`${SCHEME}//hosts.${ROOT}:${PORT}/graphql`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: text }) });
     return ((await answer.json()) as { data: Record<string, unknown> }).data;
 };
 
@@ -141,8 +144,8 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
             // ---- an account of its own, with key roots (the vault's part, from a seed made here)
             const account = `walk${Math.random().toString(36).replace(/[^a-z]/g, "").slice(0, 6)}`;
             const seed = hex(crypto.getRandomValues(new Uint8Array(32)));
-            const whoami = (await (await fetch(`http://x-files.${ROOT}:${PORT}/v1/whoami`, { headers: { Accept: "application/json" } })).json()) as { account: string; block: number };
-            const chain = ((await (await fetch(`http://${ROOT}:${PORT}/native/admin/status`).catch(() => null))?.json().catch(() => null)) as unknown) ?? null;
+            const whoami = (await (await fetch(`${SCHEME}//x-files.${ROOT}:${PORT}/v1/whoami`, { headers: { Accept: "application/json" } })).json()) as { account: string; block: number };
+            const chain = ((await (await fetch(`${SCHEME}//${ROOT}:${PORT}/native/admin/status`).catch(() => null))?.json().catch(() => null)) as unknown) ?? null;
             void chain;
             const chainId = env.WALK_CHAIN_ID!;
             execFileSync(env.WALK_PSIBASE!, ["create", "-a", API, "-i", account], { stdio: "pipe" });
@@ -158,14 +161,14 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
 
                 // ---- the seam: directly under the root, through "Home" otherwise
                 const approved = new Set<string>();
-                const outside = directTransport("http:", OUTSIDE_PORT);
+                const outside = directTransport(SCHEME, OUTSIDE_PORT);
                 const viaHome: Transport = async (domain, request) => {
                     if (!approved.has(domain)) throw new NotAllowed(domain, "not-approved", `Files may not contact ${domain}`);
                     return outside(domain, request);
                 };
                 const seam = new Seam({
                     root: ROOT,
-                    direct: directTransport("http:", PORT),
+                    direct: directTransport(SCHEME, PORT),
                     viaHome,
                     registered: async (domain) => ((await query(`{ claimants(domain: "${domain}") }`)).claimants as string[]).length > 0,
                 });
@@ -213,12 +216,12 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     say.push(`two devices writing at once at ${ROOT}: every write landed (the refused root moves read again and asked again); bytes ${from}..${to} of the sealed 20 MB file read by 2 of its parts`);
                     // ---- ONE REQUEST IN AN ENVELOPE (what a client plugin sends): the same answer as the door itself.
                     const packed = await helper.ask<{ body: string }>({ do: "envelope", method: "GET", path: "/whoami" });
-                    const through = await fetch(`http://x-files.${ROOT}:${PORT}/v1/as`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: Buffer.from(packed.body, "hex") });
+                    const through = await fetch(`${SCHEME}//x-files.${ROOT}:${PORT}/v1/as`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: Buffer.from(packed.body, "hex") });
                     const opened = await helper.ask<{ status: number; body: string }>({ do: "envelopeAnswer", body: Buffer.from(await through.arrayBuffer()).toString("hex") });
-                    const direct = Buffer.from(await (await fetch(`http://x-files.${ROOT}:${PORT}/v1/whoami`)).arrayBuffer()).toString("hex");
+                    const direct = Buffer.from(await (await fetch(`${SCHEME}//x-files.${ROOT}:${PORT}/v1/whoami`)).arrayBuffer()).toString("hex");
                     expect([through.status, opened.status]).toEqual([200, 200]);
                     expect(opened.body.slice(0, 80)).toBe(direct.slice(0, 80));
-                    const closed = await helper.ask<{ status: number }>({ do: "envelopeAnswer", body: Buffer.from(await (await fetch(`http://x-files.${ROOT}:${PORT}/v1/as`, { method: "POST", body: Buffer.from((await helper.ask<{ body: string }>({ do: "envelope", method: "GET", path: "/stats" })).body, "hex") })).arrayBuffer()).toString("hex") });
+                    const closed = await helper.ask<{ status: number }>({ do: "envelopeAnswer", body: Buffer.from(await (await fetch(`${SCHEME}//x-files.${ROOT}:${PORT}/v1/as`, { method: "POST", body: Buffer.from((await helper.ask<{ body: string }>({ do: "envelope", method: "GET", path: "/stats" })).body, "hex") })).arrayBuffer()).toString("hex") });
                     expect(closed.status).toBe(401);
                     say.push("a request in an envelope (POST /v1/as) is answered as the door itself: whoami 200, stats without a session 401");
                 }
@@ -260,7 +263,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect(statsA.blocks).toBe(parts + 1 + 1);
 
                 // ---- a second "device" (a new session, nothing remembered) sees the same files and reads them
-                const again = new HostStore(ROOT, new Seam({ root: ROOT, direct: directTransport("http:", PORT), viaHome, registered: async () => true }), keys);
+                const again = new HostStore(ROOT, new Seam({ root: ROOT, direct: directTransport(SCHEME, PORT), viaHome, registered: async () => true }), keys);
                 t = performance.now();
                 expect((await readBack(again, "video/holiday.mov")).cid).toBe(up.cid);
                 say.push(`${ROOT} -> read back whole and checked: ${Math.round(performance.now() - t)} ms (${rate(big.length, performance.now() - t)})`);
@@ -306,7 +309,8 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect(forA.state).toBe("ok");
                 const atB = await outside(OUTSIDE, { method: "POST", path: "/session", body: forA.body });
                 expect(atB.status).toBe(403);
-                expect(new TextDecoder().decode(atB.body)).toContain("another host");
+                // (B refuses it at the first thing it checks: the nonce in it is A's, made with A's secret, not one of B's.)
+                expect(new TextDecoder().decode(atB.body)).toContain("not one of this host's");
                 // ... and taken once by A, then refused (replay).
                 const first = await seam.send(ROOT, { method: "POST", path: "/session", body: forA.body });
                 const second = await seam.send(ROOT, { method: "POST", path: "/session", body: forA.body });
@@ -315,13 +319,13 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 const tokenA = (JSON.parse(new TextDecoder().decode((await seam.send(ROOT, { method: "POST", path: "/session", body: (await keys.open(ROOT, (await seam.ask(ROOT, { method: "POST", path: "/challenge", body: await keys.hello(ROOT) })).body)).body, json: true })).body)) as { token: string }).token.toLowerCase();
                 expect((await outside(OUTSIDE, { method: "GET", path: "/stats", token: tokenA })).status).toBe(401);
                 // ---- A NODE ANSWERING FOR A DOMAIN ITS ACCOUNT DID NOT REGISTER signs nothing
-                const cross = await directTransport("http:", PORT)(ROOT, { method: "POST", path: "/challenge", body: await keys.hello(OUTSIDE) });
+                const cross = await directTransport(SCHEME, PORT)(ROOT, { method: "POST", path: "/challenge", body: await keys.hello(OUTSIDE) });
                 expect(cross.status).toBe(400);
 
                 // ---- SOMEBODY IN THE MIDDLE of the way to the outside host
-                const realB = directTransport("http:", OUTSIDE_PORT);
+                const realB = directTransport(SCHEME, OUTSIDE_PORT);
                 const between = (via: (request: HostRequest) => Promise<HostAnswer>) => {
-                    const seamBetween = new Seam({ root: ROOT, direct: directTransport("http:", PORT), viaHome: (_domain, request) => via(request), registered: async () => true });
+                    const seamBetween = new Seam({ root: ROOT, direct: directTransport(SCHEME, PORT), viaHome: (_domain, request) => via(request), registered: async () => true });
                     return { seam: seamBetween, store: new HostStore(OUTSIDE, seamBetween, keys) };
                 };
                 const flipped = (answer: HostAnswer): HostAnswer => ({ ...answer, body: answer.body.map((b, i) => (i === answer.body.length >> 1 ? b ^ 1 : b)) });
@@ -336,7 +340,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 expect(impostor.seam.sent.map((s) => s.path)).toEqual(["/challenge"]);
                 say.push(`in the middle, answering with its own key: refused ("${(refusedImpostor as Error).message}"); nothing was sent after the question`);
                 // 2. It hands the traffic to another host's node (a real one, with a real key on chain: the network's).
-                const elsewhere = between((request) => directTransport("http:", PORT)(ROOT, request));
+                const elsewhere = between((request) => directTransport(SCHEME, PORT)(ROOT, request));
                 const refusedElsewhere = await elsewhere.store.list().catch((e) => e);
                 expect(refusedElsewhere).toMatchObject({ state: "not-verified" });
                 expect(elsewhere.seam.sent.map((s) => s.path)).toEqual(["/challenge"]);
@@ -355,7 +359,7 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 const clip = bytesOf(3 * MB + 777, 5);
                 await device.put("clip.mp4", clip.length, pieces(clip));
                 await transfers.copy(device, "clip.mp4", hostB, "clip.mp4", "ask", false);
-                const pub = (id: string) => `http://x-files.${OUTSIDE}:${OUTSIDE_PORT}/v1/read/${account}/ipfs/${id}`;
+                const pub = (id: string) => `${SCHEME}//x-files.${OUTSIDE}:${OUTSIDE_PORT}/v1/read/${account}/ipfs/${id}`;
                 const clipId = await fileCid(clip);
                 const anonymous = async (id: string) => {
                     const answer = await fetch(pub(id), { headers: { Range: "bytes=0-" } });
