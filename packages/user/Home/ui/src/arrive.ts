@@ -64,6 +64,16 @@ export const mayPutOnTop = (
     now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean },
 ): boolean => !now.asking && asked.askerApp === now.active && now.loaded(asked.askerApp) && now.mayShow(asked.app);
 
+/**
+ * WHY NO APPROVAL PAGE WAS PUT UP, where the person should be told: the app in front asked, nothing else was in the
+ * way, and the one reason is that the app whose answer is needed is NOT INSTALLED. (A second request while one is up,
+ * or one from an app that is not in front, is refused silently as before: nothing the person did is left hanging.)
+ */
+export const refusedForNotInstalled = (
+    asked: { app: string; askerApp: string },
+    now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean },
+): boolean => !now.mayShow(asked.app) && mayPutOnTop(asked, { ...now, mayShow: () => true });
+
 /** Where the person was going when the dock took them to the store instead: the dock's own record, never anything a page said. */
 export type Carried = {
     /** The app that is not installed. */
@@ -238,3 +248,15 @@ export const askedOnce = <W>() => {
         clear: (): void => waiting.clear(),
     };
 };
+
+/**
+ * THE DOCK'S NOTE WHEN AN APPROVAL WAS REFUSED because the app whose answer is needed is not installed (main.ts
+ * `ask`, `refused`). Without it the asking app's call just failed and the person was told nothing. The dock's own
+ * words, accounts first; the names are the listings' (`namedApp`), and nothing either app said is in it.
+ */
+export const refusedWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { said: string; then: string; store: string; ok: string } => ({
+    said: `${namedApp(at.asker.app, at.asker.name)} asked ${namedApp(at.app, at.name)} for something that needs your answer.`,
+    then: `@${at.app} is not one of your apps, so it was not asked and nothing was done.`,
+    store: "See it in the App Store",
+    ok: "OK",
+});
