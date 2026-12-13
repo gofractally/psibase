@@ -1,7 +1,6 @@
 //! THE ACCOUNT'S FILES AT A HOST, read and written in Rust (a terminal
-//! view, a plugin with no page) IN THE LAYOUT THE TS STORE WRITES
-//! (`../stores/src/host-store.ts`), so that either reads what the other
-//! wrote:
+//! view, a plugin with no page, or a page through its plugin:
+//! `crate::page`), in this layout:
 //!
 //! - the root names ONE block: the list of files (`xfiles_wire::Tree`,
 //!   pssz) sealed to the account under `context::TREE`;
@@ -13,11 +12,10 @@
 //!   is kept beside the file, sealed to the account (`context::FILE_KEY`);
 //! - `cid` is the content id of the PLAIN bytes (`unixfs-v1-2025`).
 //!
-//! WHAT DIFFERS, and why it does not matter to a reader: a request from a
-//! plugin carries at most 1 MiB (`store::MAX_BLOCK`), so parts written
-//! here are `PART` bytes sealed where the TS store's are 1 MiB, and a
-//! block of 1 MiB is read in two ranges. A reader of either opens each
-//! part by its number, whatever its size. An UNSEALED file of more than
+//! A request from a plugin carries at most 1 MiB (`store::MAX_BLOCK`), so
+//! a sealed part is `PART` bytes, and a block is read in ranges. A reader
+//! opens each part by its number, whatever its size (a writer that could
+//! send 1 MiB parts may). An UNSEALED file of more than
 //! one block is not written from here (its parts must be the 1 MiB chunks
 //! its content id names, and one does not fit a request): it is refused.
 //!
@@ -42,6 +40,20 @@ pub const PART: usize = 1_000_000;
 const LABEL: &[u8] = b"x-files.part.v1";
 /// What one ranged request asks of a block.
 const PIECE: u64 = 786_432;
+
+/// The most parts one file may have: its parts and the list's own blocks
+/// go in one root update (`wire::live::ORDER_IDS`).
+pub const MAX_PARTS: usize = wire::live::ORDER_IDS - 8;
+
+/// The content id of a file's plain bytes from its chunks' digests, in
+/// order (each chunk `CHUNK` bytes but the last): what `file_id` gives,
+/// for a writer that never holds the file whole.
+pub fn file_id_of(chunks: &[(ipfs_core::Digest, u32)]) -> String {
+    if chunks.is_empty() {
+        return file_id(&[]);
+    }
+    wire::cid_text(&ipfs_core::file_link(chunks).0.to_bytes())
+}
 
 /// The account has published no key roots: nothing can be sealed to it.
 pub const NO_ROOTS: &str = "no-roots";
@@ -219,6 +231,21 @@ impl<T: Transport> Files<T> {
             ));
         }
         Ok(out)
+    }
+
+    /// The plain bytes of part `index` of a file, the block checked
+    /// against its id and opened where the file is sealed.
+    pub async fn part(&mut self, path: &str, index: usize) -> Result<Vec<u8>> {
+        let file = self.file(path).await?;
+        let id = file
+            .parts
+            .get(index)
+            .ok_or_else(|| Error::new(format!("{path} has {} parts", file.parts.len())))?;
+        let block = self.block(id).await?;
+        match self.key_of(&file).await? {
+            Some(key) => open_part(&key, index, &block),
+            None => Ok(block),
+        }
     }
 
     /// Bytes `first..=last` of a file: only the parts that hold them are

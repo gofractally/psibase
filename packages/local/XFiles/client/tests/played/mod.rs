@@ -13,6 +13,7 @@ use psibase_client_plugin::rt::testing as broker;
 use psibase_client_plugin::Result;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::future::Future;
 use xfiles_client::store::Transport;
 use xfiles_wire as wire;
 
@@ -82,6 +83,12 @@ pub struct Node {
     pub page: usize,
 }
 
+thread_local! {
+    /// Requests that left by the platform's way out.
+    pub static OUTSIDE: RefCell<u32> = const { RefCell::new(0) };
+    /// The bytes of their bodies.
+    pub static SENT: RefCell<u64> = const { RefCell::new(0) };
+}
 thread_local! {
     pub static NODE: RefCell<Node> = RefCell::new(Node { quota: 8 << 20, ..Node::default() });
     pub static SIGNED: RefCell<u32> = const { RefCell::new(0) };
@@ -533,6 +540,29 @@ pub fn serve(request: u64, reply: impl Fn(u64, Vec<u8>)) -> Envelope {
                             ))
                         });
                         psio::to_pssz(&ANSWER.with(|answer| *answer.borrow()))
+                    }
+                    // THE WAY OUT (`host::outside`), played: the enveloped request reaches the played node.
+                    (HOST, "outside") => {
+                        let a: args::outside = psio::from_pssz(&envelope.body).unwrap();
+                        assert_eq!(a.host, format!("x-files.{DOMAIN}"));
+                        assert_eq!(a.request.path, "/v1/as");
+                        OUTSIDE.with(|n| *n.borrow_mut() += 1);
+                        SENT.with(|n| *n.borrow_mut() += a.request.body.len() as u64);
+                        let asked: wire::Enveloped = psio::from_pssz(&a.request.body).unwrap();
+                        let mut sending = std::pin::pin!(Wire.send(DOMAIN, asked));
+                        let waker = std::task::Waker::noop();
+                        let answer = match sending
+                            .as_mut()
+                            .poll(&mut std::task::Context::from_waker(waker))
+                        {
+                            std::task::Poll::Ready(Ok(answer)) => answer,
+                            _ => panic!("the played node did not answer"),
+                        };
+                        psio::to_pssz(&psibase_client_plugin::host::OutsideResponse {
+                            status: 200,
+                            content_type: "application/octet-stream".into(),
+                            body: psio::to_pssz(&answer),
+                        })
                     }
                     (HOST, "subscribe") => continue,
                     (to, method) => panic!("the plugin asked {to} for {method}"),

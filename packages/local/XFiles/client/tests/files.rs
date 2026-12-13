@@ -1,13 +1,12 @@
-//! THE RUST STORE OF FILES against the played host, and against what the
-//! TS store writes: `../vectors/files-v1.json` names, for files of fixed
-//! bytes under a fixed key, the content id and the id of every block as
-//! each store writes it. Both stores are held to it (here, and in
-//! `../stores/src/stores.test.ts`): a block has the id the vector names
-//! only if it is byte for byte the block the other store wrote, so each
-//! reads what the other wrote. Then two devices writing at once.
+//! THE RUST STORE OF FILES against the played host, and against fixed
+//! vectors: `../vectors/files-v1.json` names, for files of fixed bytes
+//! under a fixed key, the content id and the id of every block (also as a
+//! writer of 1 MiB sealed parts writes them). A block has the id the
+//! vector names only if it is byte for byte that block, so the layout
+//! cannot move unseen. Then two devices writing at once.
 //!
 //! `XFILES_VECTORS_WRITE=1` writes the vector file from this code instead
-//! of checking against it (the TS test then says whether it agrees).
+//! of checking against it.
 
 mod played;
 use played::{serve, Wire, CHAIN_HEX, DOMAIN, NODE, NOW};

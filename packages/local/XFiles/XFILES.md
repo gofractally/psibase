@@ -1059,7 +1059,29 @@ account that registered it (the registry takes any account's claim); the
 plugin's challenge is what shows that the node at the domain holds that
 account's key.
 
-## The Files page through its plugin: how bytes cross (PROPOSED; not built)
+## The Files page through its plugin: how bytes cross (A FIRST PART BUILT; the rest PROPOSED)
+
+BUILT (`xfiles_client::page_files`, exported by the Files plugin's
+`ipfs.hosts` through `hosts_interface!("ipfs.hosts", files)`; only the
+Files app's own page may call; `client/tests/page_files.rs` against the
+played host, the requests leaving by `host::outside`): `files(domain)`,
+`put_begin(domain, path, size, sealed)`, `put_part(upload, index, bytes)`,
+`put_end(upload)`, `put_abort(upload)`, `get_part(domain, path, index)`,
+`remove(domain, path)`, `copy(domain, entry)`. As built beside the table
+below: the place is a host's domain; parts are handed IN ORDER, one at a
+time; an upload lives in the plugin's memory, so one that is cut off
+begins again (`have` is always 0; what it had stored the host frees after
+its window); an unsealed file is one block (1,040,000 bytes) at most; a
+file over 2,040 parts is refused in `put_begin` with the sentence below;
+the person is asked (by the client) before a file of the same name is
+replaced, in `put_begin`, and before a removal; `copy` is a copy by pin
+of an UNSEALED file whose entry the page hands over, with no bytes sent.
+NOT BUILT: resume, parts in any order or several at once, `stat`,
+`copy`/`move` between places with `job`, a sealed copy, and any button
+in the Files page that calls these. THE PAGE-FACING SIGNING METHODS
+(`tree_root`, `permit_body`, `host_hello` …) are from when a page posted
+to a host itself; no page calls them now, and they go when the page's
+host locations are built on the calls above.
 
 Files' page reaches no host for a file's bytes today. The direction
 proposed: the page asks its plugin for FILES, and

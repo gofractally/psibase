@@ -209,83 +209,75 @@ pub struct Statement {
 }
 
 /// The most keys one `seal_keys` or `open_keys` handles.
+/// An upload a page began (`put_begin`): its number, the size of every
+/// part but the last (plain bytes), and how many parts the plugin has
+/// already (always 0 today: an upload cut off begins again, and what it
+/// had stored is freed by the host after its window).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Upload {
+    pub upload: u64,
+    pub part_size: u32,
+    pub have: u32,
+}
+
+/// A file as it was named in the list (`put_end`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Put {
+    pub cid: String,
+    pub parts: u32,
+}
+
 pub const MAX_KEYS: usize = 256;
 
 /// The interface, under the exporting app's own name: in the app's api
 /// crate, `xfiles_client_api::hosts_interface!("<app>.hosts");` makes
 /// `Api`, `ApiHandler`, `api_dispatch` and `api::Tag` there.
+/// `hosts_interface!("chat.hosts")`: a session with a host and the
+/// signing a page may ask. `hosts_interface!("ipfs.hosts", files)`: the
+/// same, and THE ACCOUNT'S FILES AT A HOST THROUGH THE PLUGIN (the Files
+/// app only: the list of files is that app's root at the host): the page
+/// hands parts to its plugin and the plugin's own store talks to the
+/// host. The page never contacts a host.
 #[macro_export]
 macro_rules! hosts_interface {
     ($name:literal) => {
+        $crate::hosts_interface!(@make $name;);
+    };
+    ($name:literal, files) => {
+        $crate::hosts_interface!(@make $name;
+            /// The files the account keeps at the host in this app.
+            fn files(domain: String) -> Vec<$crate::HostFile>;
+            /// Begins a file at `path`. Refused HERE where the file is larger than a host can take.
+            fn put_begin(domain: String, path: String, size: u64, sealed: bool) -> $crate::Upload;
+            /// Part `index` (in order), `part_size` plain bytes but for the last.
+            fn put_part(upload: u64, index: u32, bytes: Vec<u8>) -> bool;
+            /// Names the file in the list: one root update that adopts its parts.
+            fn put_end(upload: u64) -> $crate::Put;
+            /// Forgets the upload. Nothing is sent: the host frees what no root adopted.
+            fn put_abort(upload: u64);
+            /// The plain bytes of one part of a file, checked.
+            fn get_part(domain: String, path: String, index: u32) -> Vec<u8>;
+            /// The file is no longer kept (the person is asked by the client).
+            fn remove(domain: String, path: String);
+            /// A COPY BY PIN: names under `file.path` an unsealed file whose blocks the host holds already
+            /// and this account may read there. No byte is sent. `not-stored` where it may not.
+            fn copy(domain: String, file: $crate::HostFile) -> $crate::Put;
+        );
+    };
+    (@make $name:literal; $($more:tt)*) => {
         ::psibase_client_plugin::interface! {
             pub trait Api = $name {
-        /// A question for the node at `domain`, with a fresh nonce the
-        /// plugin keeps for two minutes. For a domain that is not one a
-        /// host can register: an error.
         fn host_hello(domain: String) -> $crate::Hello;
-        /// The accounts that claim `domain` in the Hosts registry, as
-        /// the person's own node has it (empty: nobody does). What the
-        /// page asks BEFORE it contacts a name at all: nothing is sent to
-        /// a domain no host registered.
         fn host_listed(domain: String) -> Vec<String>;
-        /// `answer`: what the node answered to the last `host_hello` for
-        /// `domain` (the bytes, as they came). See the module's words for
-        /// what is checked. A nonce is used once: ask `host_hello` again
-        /// for another session.
         fn host_open(domain: String, answer: Vec<u8>) -> $crate::Opening;
-        /// Checks a root the host answered (`RootAck` bytes): signed by
-        /// this account, countersigned by the host's key on chain, and
-        /// NOT OLDER than the last this device saw from this host
-        /// (`state::WENT_BACK`). `sent`: the update it answers
-        /// (`tree_root`'s), or empty for a root read back. `ack` empty:
-        /// the host says the account has no root there, which is so only
-        /// where this device never saw one.
         fn host_seen(domain: String, sent: Vec<u8>, ack: Vec<u8>) -> $crate::Seen;
-        /// `count` fresh content keys with their boxes. None: the account
-        /// has no key roots.
         fn seal_keys(count: u32) -> Option<Vec<$crate::FileKey>>;
-        /// THE CONTENT KEY OF ONE FILE: one box a call (the file being
-        /// opened), empty where it is not a box of this account in this
-        /// app. After `OPEN_FREELY` keys in ten minutes the person is asked
-        /// (by the client, not the page) before more are opened.
         fn open_keys(sealed: Vec<Vec<u8>>) -> Vec<Vec<u8>>;
-        /// The files of a tree block. None: it is not this account's tree
-        /// (not a box of its key in this app, or not a tree).
         fn tree_open(block: Vec<u8>) -> Option<Vec<$crate::HostFile>>;
-        /// THE ACCOUNT'S NEW LIST OF FILES AT A HOST, sealed, and the
-        /// signed update that makes it the root. `last`: the root as the
-        /// host last answered it (`RootAck` bytes; empty: none). `tree`:
-        /// the block of the list that root names (empty: none). The plugin
-        /// opens that list ITSELF and compares: where a file that was kept
-        /// is no longer kept by the new list (deleted, or replaced by
-        /// other content), THE PERSON IS ASKED by the client, naming the
-        /// files and the host, before anything is signed. None: the
-        /// account has no key roots. THE UPDATE SAYS WHAT IS KEPT: it
-        /// adopts the blocks the new list names that the old one did not
-        /// (every file's parts; for a file kept unsealed the block of its
-        /// own content id; the list's block) and releases the reverse, as
-        /// the plugin works them out from the two lists. The page stores
-        /// those blocks BEFORE it sends the update: a host answers 422
-        /// `not-stored` with the ids it lacks. More than 2,048 blocks
-        /// changed: a failure of kind `too-many`, and the page makes the
-        /// change in several lists.
         fn tree_root(domain: String, last: Vec<u8>, tree: Vec<u8>, files: Vec<$crate::HostFile>) -> Option<$crate::TreeRoot>;
-        /// WHO MAY READ ONE FILE of the list the host holds now (`last`,
-        /// `tree`): the account's signed word (`SignedPermit` bytes, to
-        /// `POST …/v1/permission`). `read` 1 anyone, with no sign-in, AND
-        /// THE ACCOUNT PAYS FOR THEIR READS: the person is asked by the
-        /// client first, with the file's name, the host, and that they pay
-        /// for every read. 2 anyone signed in at the host (the reader
-        /// pays); 3 the accounts in `readers` and the owner (at most 64;
-        /// none: the owner alone).
         fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Vec<u8>;
-        /// A HOST'S SIGNED STATEMENT of what this account used in a month
-        /// (`…/v1/statement`, the bytes as they came), CHECKED: about this
-        /// account in this app at the host verified for `domain`, signed
-        /// by that host's key on chain, and charging what its own numbers
-        /// give at its own prices. `state::OK`, or `state::NOT_VERIFIED`
-        /// with the numbers left at zero.
         fn host_statement(domain: String, body: Vec<u8>) -> $crate::Statement;
+        $($more)*
     }
         }
     };

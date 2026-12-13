@@ -858,7 +858,7 @@ pub mod page {
     }
 
     /// The person's answer to a question the client draws. Their "no" is a failure of kind `declined`.
-    async fn press(title: String, text: String, yes: &str) -> Result<()> {
+    pub(crate) async fn press(title: String, text: String, yes: &str) -> Result<()> {
         if host::ask(host::Question {
             title,
             text,
@@ -1057,12 +1057,389 @@ pub mod page {
     }
 }
 
+/// THE ACCOUNT'S FILES AT A HOST, FOR THE FILES APP'S OWN PAGE: the page
+/// hands its plugin parts and names; the plugin's store (`files::Files`
+/// over `store::Outside`) seals, talks to the host and moves the root.
+/// The page contacts no host and signs nothing. One part crosses a call
+/// (at most `files::PART` bytes), so neither side holds a file whole.
+///
+/// AS BUILT, beside the design ("The Files page through its plugin",
+/// XFILES.md): parts are handed IN ORDER, one at a time; an upload is
+/// kept in the plugin's memory only, so one that is cut off begins again
+/// (what it had stored is freed by the host after its window); an
+/// unsealed file is at most one block; a copy by pin is of an unsealed
+/// file.
+pub mod page_files {
+    use super::*;
+    use crate::api::{Put, Upload};
+    use crate::files::{self, Files};
+    use crate::store::{Outside, Store};
+
+    struct Begun {
+        user: String,
+        domain: String,
+        path: String,
+        size: u64,
+        key: Option<FileKey>,
+        parts: Vec<Vec<u8>>,
+        got: u64,
+        /// Plain bytes not yet a whole chunk of the content id, and the chunks' digests so far.
+        carry: Vec<u8>,
+        chunks: Vec<(ipfs_core::Digest, u32)>,
+    }
+    thread_local! {
+        /// An open session a (person, host): taken out while a call uses it.
+        static OPEN: RefCell<BTreeMap<(String, String), Session>> = RefCell::new(BTreeMap::new());
+        static BEGUN: RefCell<BTreeMap<u64, Begun>> = RefCell::new(BTreeMap::new());
+        static NEXT: RefCell<u64> = const { RefCell::new(0) };
+    }
+    /// At most this many uploads are begun and not ended in one page's life.
+    const MAX_BEGUN: usize = 16;
+    const KEPT_MS: u64 = 20 * 60 * 1000;
+
+    /// A session with its age.
+    struct Session {
+        files: Files<Outside>,
+        opened: u64,
+    }
+    impl std::ops::Deref for Session {
+        type Target = Files<Outside>;
+        fn deref(&self) -> &Files<Outside> {
+            &self.files
+        }
+    }
+    impl std::ops::DerefMut for Session {
+        fn deref_mut(&mut self) -> &mut Files<Outside> {
+            &mut self.files
+        }
+    }
+
+    async fn take(user: &str, domain: &str) -> Result<Session> {
+        let at = (user.to_string(), domain.to_string());
+        match OPEN.with(|o| o.borrow_mut().remove(&at)) {
+            // (A session is the host's for thirty minutes: one older than twenty is not used again.)
+            Some(open) if rt::now_ms().saturating_sub(open.opened) < KEPT_MS => Ok(open),
+            _ => Ok(Session {
+                files: Files::new(Store::open(domain, Outside).await?),
+                opened: rt::now_ms(),
+            }),
+        }
+    }
+    /// (A session that failed is not kept: the next call opens one anew.)
+    fn keep<R>(user: &str, domain: &str, open: Session, result: Result<R>) -> Result<R> {
+        if result.is_ok() {
+            OPEN.with(|o| {
+                o.borrow_mut()
+                    .insert((user.to_string(), domain.to_string()), open)
+            });
+        }
+        result
+    }
+    fn part_size(sealed: bool) -> usize {
+        if sealed {
+            files::PART - 16
+        } else {
+            store::MAX_BLOCK
+        }
+    }
+
+    pub async fn files(domain: String) -> Result<Vec<HostFile>> {
+        own_page()?;
+        let user = user()?;
+        let mut open = take(&user, &domain).await?;
+        let result = match open.refresh().await {
+            Ok(()) => open.list().await,
+            Err(error) => Err(error),
+        };
+        keep(&user, &domain, open, result)
+    }
+
+    pub async fn put_begin(
+        domain: String,
+        path: String,
+        size: u64,
+        sealed: bool,
+    ) -> Result<Upload> {
+        own_page()?;
+        let user = user()?;
+        if path.is_empty() || path.len() > 1024 {
+            return Err(Error::new("a file's name is 1 to 1,024 bytes"));
+        }
+        let unit = part_size(sealed) as u64;
+        if !sealed && size > unit {
+            return Err(Error::of(store::kind::TOO_MANY, "A file kept unsealed at a host is at most 1,040,000 bytes for now. Seal it to keep a larger one."));
+        }
+        if size.div_ceil(unit) as usize > files::MAX_PARTS {
+            return Err(Error::of(
+                store::kind::TOO_MANY,
+                "This file is larger than 2 GB. A host cannot take a file that large yet.",
+            ));
+        }
+        if BEGUN.with(|b| b.borrow().len()) >= MAX_BEGUN {
+            return Err(Error::new(
+                "too many uploads are open: end or abort one first",
+            ));
+        }
+        // The session, the room, and the person's word where a file of that name is kept already: all before
+        // a byte of the file is sent.
+        let mut open = take(&user, &domain).await?;
+        let looked = async {
+            if !open.store.room().await?.takes(size) {
+                return Err(Error::new(format!(
+                    "{domain} has no room for this file in what you may keep there"
+                )));
+            }
+            open.refresh().await?;
+            open.list().await
+        }
+        .await;
+        let kept = keep(&user, &domain, open, looked)?;
+        if kept.iter().any(|f| f.path == path) {
+            page::press(format!("Replace at {domain}?"), format!("{path} is kept at {domain} already. The file there will be replaced by this one. This cannot be undone."), "Replace").await?;
+        }
+        let key = if sealed {
+            Some(
+                super::seal_keys(1)
+                    .await?
+                    .and_then(|mut keys| keys.pop())
+                    .ok_or_else(|| {
+                        Error::of(files::NO_ROOTS, "this account has published no key roots")
+                    })?,
+            )
+        } else {
+            None
+        };
+        let upload = NEXT.with(|n| {
+            *n.borrow_mut() += 1;
+            *n.borrow()
+        });
+        BEGUN.with(|b| {
+            b.borrow_mut().insert(
+                upload,
+                Begun {
+                    user,
+                    domain,
+                    path,
+                    size,
+                    key,
+                    parts: Vec::new(),
+                    got: 0,
+                    carry: Vec::new(),
+                    chunks: Vec::new(),
+                },
+            )
+        });
+        Ok(Upload {
+            upload,
+            part_size: unit as u32,
+            have: 0,
+        })
+    }
+
+    pub async fn put_part(upload: u64, index: u32, bytes: Vec<u8>) -> Result<bool> {
+        own_page()?;
+        let user = user()?;
+        let no = || Error::new("no such upload: begin it again");
+        let (domain, block) = BEGUN.with(|b| {
+            let b = b.borrow();
+            let begun = b
+                .get(&upload)
+                .filter(|begun| begun.user == user)
+                .ok_or_else(no)?;
+            let unit = part_size(begun.key.is_some()) as u64;
+            let left = begun.size - begun.got;
+            if index as usize != begun.parts.len() {
+                return Err(Error::new(format!(
+                    "parts are handed in order: part {} is next",
+                    begun.parts.len()
+                )));
+            }
+            if bytes.is_empty() || bytes.len() as u64 != left.min(unit) {
+                return Err(Error::new(format!(
+                    "part {index} is {} bytes",
+                    left.min(unit)
+                )));
+            }
+            let block = match &begun.key {
+                Some(key) => files::seal_part(&key.key, index as usize, &bytes)?,
+                None => bytes.clone(),
+            };
+            Ok((begun.domain.clone(), block))
+        })?;
+        let open = take(&user, &domain).await?;
+        let stored = open.store.put(&block).await;
+        let id = keep(&user, &domain, open, stored)?;
+        BEGUN.with(|b| {
+            let mut b = b.borrow_mut();
+            let begun = b.get_mut(&upload).ok_or_else(no)?;
+            if index as usize != begun.parts.len() {
+                return Err(Error::new("parts are handed one at a time"));
+            }
+            begun.parts.push(id);
+            begun.got += bytes.len() as u64;
+            begun.carry.extend_from_slice(&bytes);
+            while begun.carry.len() >= files::CHUNK {
+                let rest = begun.carry.split_off(files::CHUNK);
+                begun
+                    .chunks
+                    .push((ipfs_core::sha256(&begun.carry), files::CHUNK as u32));
+                begun.carry = rest;
+            }
+            Ok(true)
+        })
+    }
+
+    pub async fn put_end(upload: u64) -> Result<Put> {
+        own_page()?;
+        let user = user()?;
+        let mut begun = BEGUN.with(|b| {
+            let mut b = b.borrow_mut();
+            match b.get(&upload) {
+                Some(begun) if begun.user == user && begun.got == begun.size => {
+                    Ok(b.remove(&upload).unwrap())
+                }
+                Some(begun) if begun.user == user => Err(Error::new(format!(
+                    "{} of {} bytes were handed over",
+                    begun.got, begun.size
+                ))),
+                _ => Err(Error::new("no such upload: begin it again")),
+            }
+        })?;
+        if !begun.carry.is_empty() {
+            begun
+                .chunks
+                .push((ipfs_core::sha256(&begun.carry), begun.carry.len() as u32));
+        }
+        let file = HostFile {
+            path: begun.path,
+            size: begun.size,
+            cid: files::file_id_of(&begun.chunks),
+            sealed_key: begun.key.map(|k| k.sealed).unwrap_or_default(),
+            parts: begun.parts,
+            time_ms: rt::now_ms(),
+        };
+        let put = Put {
+            cid: file.cid.clone(),
+            parts: file.parts.len() as u32,
+        };
+        let mut open = take(&user, &begun.domain).await?;
+        let named = open.name(file).await;
+        keep(&user, &begun.domain, open, named)?;
+        Ok(put)
+    }
+
+    pub async fn put_abort(upload: u64) -> Result<()> {
+        own_page()?;
+        let user = user()?;
+        BEGUN.with(|b| {
+            let mut b = b.borrow_mut();
+            if b.get(&upload).is_some_and(|begun| begun.user == user) {
+                b.remove(&upload);
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn get_part(domain: String, path: String, index: u32) -> Result<Vec<u8>> {
+        own_page()?;
+        let user = user()?;
+        let mut open = take(&user, &domain).await?;
+        let part = open.part(&path, index as usize).await;
+        keep(&user, &domain, open, part)
+    }
+
+    pub async fn remove(domain: String, path: String) -> Result<()> {
+        own_page()?;
+        let user = user()?;
+        page::press(
+            format!("Delete from {domain}?"),
+            format!("This file will no longer be kept at {domain}: {path}. This cannot be undone."),
+            "Delete",
+        )
+        .await?;
+        let mut open = take(&user, &domain).await?;
+        let gone = open.remove(&path).await;
+        keep(&user, &domain, open, gone)
+    }
+
+    pub async fn copy(domain: String, file: HostFile) -> Result<Put> {
+        own_page()?;
+        let user = user()?;
+        if !file.sealed_key.is_empty() {
+            return Err(Error::new("a sealed file is copied by its keys, which is not built: only a file kept unsealed is copied by its ids"));
+        }
+        if file.path.is_empty()
+            || file.parts.is_empty()
+            || file.parts.len() > files::MAX_PARTS
+            || file.parts.iter().any(|id| wire::cid_parts(id).is_none())
+            || wire::cid_from_text(&file.cid).is_none()
+        {
+            return Err(Error::new("this is not a file's entry"));
+        }
+        let put = Put {
+            cid: file.cid.clone(),
+            parts: file.parts.len() as u32,
+        };
+        let mut open = take(&user, &domain).await?;
+        let looked = async {
+            open.refresh().await?;
+            open.list().await
+        }
+        .await;
+        let kept = keep(&user, &domain, open, looked)?;
+        if kept.iter().any(|f| f.path == file.path) {
+            page::press(format!("Replace at {domain}?"), format!("{} is kept at {domain} already. The file there will be replaced by the copy. This cannot be undone.", file.path), "Replace").await?;
+        }
+        let mut open = take(&user, &domain).await?;
+        let named = open
+            .name(HostFile {
+                time_ms: rt::now_ms(),
+                ..file
+            })
+            .await;
+        keep(&user, &domain, open, named)?;
+        Ok(put)
+    }
+}
+
 /// The handler of an app's `<app>.hosts` interface: every method is
 /// `page::*`, gated to the app's own page. There is no way to export
 /// them under another gate.
 #[macro_export]
 macro_rules! hosts_handler {
     ($vis:vis $Name:ident, $Handler:path) => {
+        $crate::hosts_handler!(@make $vis $Name, $Handler;);
+    };
+    // With the Files app's file calls (`hosts_interface!(.., files)`).
+    ($vis:vis $Name:ident, $Handler:path, files) => {
+        $crate::hosts_handler!(@make $vis $Name, $Handler;
+            async fn files(&self, domain: String) -> $crate::Result<Vec<$crate::api::HostFile>> {
+                $crate::page_files::files(domain).await
+            }
+            async fn put_begin(&self, domain: String, path: String, size: u64, sealed: bool) -> $crate::Result<$crate::api::Upload> {
+                $crate::page_files::put_begin(domain, path, size, sealed).await
+            }
+            async fn put_part(&self, upload: u64, index: u32, bytes: Vec<u8>) -> $crate::Result<bool> {
+                $crate::page_files::put_part(upload, index, bytes).await
+            }
+            async fn put_end(&self, upload: u64) -> $crate::Result<$crate::api::Put> {
+                $crate::page_files::put_end(upload).await
+            }
+            async fn put_abort(&self, upload: u64) -> $crate::Result<()> {
+                $crate::page_files::put_abort(upload).await
+            }
+            async fn get_part(&self, domain: String, path: String, index: u32) -> $crate::Result<Vec<u8>> {
+                $crate::page_files::get_part(domain, path, index).await
+            }
+            async fn remove(&self, domain: String, path: String) -> $crate::Result<()> {
+                $crate::page_files::remove(domain, path).await
+            }
+            async fn copy(&self, domain: String, file: $crate::api::HostFile) -> $crate::Result<$crate::api::Put> {
+                $crate::page_files::copy(domain, file).await
+            }
+        );
+    };
+    (@make $vis:vis $Name:ident, $Handler:path; $($more:item)*) => {
         $vis struct $Name;
         impl $Handler for $Name {
             async fn host_hello(&self, domain: String) -> $crate::Result<$crate::api::Hello> {
@@ -1095,6 +1472,7 @@ macro_rules! hosts_handler {
             async fn host_statement(&self, domain: String, body: Vec<u8>) -> $crate::Result<$crate::api::Statement> {
                 $crate::page::host_statement(domain, body).await
             }
+            $($more)*
         }
     };
 }

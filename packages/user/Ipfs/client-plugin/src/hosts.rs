@@ -3,4 +3,5 @@
 
 pub use xfiles_client::SESSION_MS;
 
-xfiles_client::hosts_handler!(pub Hosts, crate::api::hosts::ApiHandler);
+// (`files`: the account's files at a host through this plugin's own store; the page contacts no host.)
+xfiles_client::hosts_handler!(pub Hosts, crate::api::hosts::ApiHandler, files);

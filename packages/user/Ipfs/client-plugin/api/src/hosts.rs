@@ -10,7 +10,7 @@
 //! the person by the client, never by the page.
 
 pub use xfiles_client_api::{
-    state, FileKey, Hello, HostFile, Opening, Seen, Statement, TreeRoot, MAX_KEYS,
+    state, FileKey, Hello, HostFile, Opening, Put, Seen, Statement, TreeRoot, Upload, MAX_KEYS,
 };
 
-xfiles_client_api::hosts_interface!("ipfs.hosts");
+xfiles_client_api::hosts_interface!("ipfs.hosts", files);
