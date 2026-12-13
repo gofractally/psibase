@@ -4,8 +4,8 @@
 //! `packages` accepts it and the rows stay (`../TABLE-RETIREMENT.md`).
 //! They are in the service's own key space, so only the service's own
 //! code can read or delete them, and until they are gone the table's
-//! number cannot be declared again. This crate is the code that deletes
-//! them. No row type is needed: a row is deleted by its key, and every
+//! number takes no other table (the table itself can come back over
+//! them). This crate is the code that deletes them. No row type is needed: a row is deleted by its key, and every
 //! key under the table's prefix goes, the rows (index 0) and the keys of
 //! the secondary indexes alike. Whatever the node credits for freed
 //! storage is credited as for any other delete of the transaction.

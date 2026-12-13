@@ -1,4 +1,4 @@
-//! One service, `retiretest`, as four releases of itself. Each release is
+//! One service, `retiretest`, as five releases of itself. Each release is
 //! a shape of its tables, and installing one over another is what the
 //! rule of `packages` for schemas is about (../../Packages/TABLE-RETIREMENT.md):
 //!
@@ -12,6 +12,9 @@
 //!    Refused until nothing is stored under its number.
 //! 4. `shape4.rs`: `Kept` has another row type. Refused while `Kept` has
 //!    rows.
+//! 5. `shape5.rs`: release 1 with an optional member appended to `Old`.
+//!    Installed over release 2 it brings table 1 back over its rows, as
+//!    release 1 itself does: the number's last declaration is kept.
 //!
 //! `RETIRE_SHAPE=<n>` in the environment of the build picks the release
 //! (build.rs).

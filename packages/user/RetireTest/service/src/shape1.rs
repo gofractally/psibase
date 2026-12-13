@@ -39,6 +39,12 @@ pub mod service {
         KeptTable::new().erase(&id);
     }
 
+    /// The data of row `id` of `Old`, or nothing
+    #[action]
+    fn data(id: u32) -> Option<String> {
+        OldTable::new().get_index_pk().get(&id).map(|row| row.data)
+    }
+
     /// Rows `first .. first + count` of `Old`, each with `size` bytes of data
     #[action]
     fn fill(first: u32, count: u32, size: u32) {
