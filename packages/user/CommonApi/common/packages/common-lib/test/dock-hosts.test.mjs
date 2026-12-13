@@ -71,3 +71,17 @@ test("a refusal says why, and an answer that is not one is a refusal", async () 
     await assert.rejects(b, (e) => e.reason === "refused");
     await assert.rejects(c, (e) => e.reason === "refused");
 });
+
+test("a part of a file: the range goes with the request, and the whole's size comes back with the bytes", async () => {
+    const { hosts, sent, heard } = make();
+    const asked = hosts.fetch("nordhost.example", { method: "GET", path: "/v1/read/alice/ipfs/bafkreiabc", range: "bytes=10-19" });
+    const plain = hosts.fetch("nordhost.example", { method: "GET", path: "/ping" });
+    await turn();
+    assert.equal(sent[0].range, "bytes=10-19");
+    assert.equal("range" in sent[1], false);
+    heard({ type: "host-answer", id: 1, status: 206, state: "", body: new Uint8Array(10).buffer, size: 3146505 });
+    // A size that is not a count is not passed on.
+    heard({ type: "host-answer", id: 2, status: 200, state: "", body: new Uint8Array(1).buffer, size: "many" });
+    assert.deepEqual([(await asked).status, (await asked).size, (await asked).body.length], [206, 3146505, 10]);
+    assert.equal("size" in (await plain), false);
+});

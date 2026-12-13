@@ -952,8 +952,11 @@ export type HostAsk = {
     token?: string;
     /** Ask for the record as JSON; else its bytes. */
     json?: boolean;
+    /** A `GET` of a part only: `bytes=<first>-<last>`, at most one block (1 MiB) and a little. */
+    range?: string;
 };
-export type HostReply = { status: number; state: string; body: Uint8Array };
+/** `size`: for a part (`range`), how long the whole is, as the host said. */
+export type HostReply = { status: number; state: string; body: Uint8Array; size?: number };
 /** Why the dock made no request: `not-approved` (the person has not said yes, or took it back), `refused` (not a request the dock makes), `failed` (the host did not answer), `no-dock` (this page is not in the dock). */
 export type HostRefusal = "not-approved" | "refused" | "failed" | "no-dock";
 export class HostRefused extends Error {
@@ -973,7 +976,7 @@ export interface HostsState {
 const hostsState = (): HostsState => (known().hosts ??= { next: 1, waiting: new Map() });
 const REFUSALS: readonly string[] = ["not-approved", "refused", "failed"];
 /** What the dock said about a host (`host-allowed`, `host-answer`, `host-refused`), for the question with that number. Exported for its test. */
-export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unknown; allowed?: unknown; status?: unknown; state?: unknown; body?: unknown; reason?: unknown; why?: unknown }) => {
+export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unknown; allowed?: unknown; status?: unknown; state?: unknown; body?: unknown; size?: unknown; reason?: unknown; why?: unknown }) => {
     if (typeof said.id !== "number") return;
     const asked = state.waiting.get(said.id);
     if (!asked) return;
@@ -981,7 +984,7 @@ export const hostsHeard = (state: HostsState, said: { type?: unknown; id?: unkno
     clearTimeout(asked.timer);
     if (said.type === "host-allowed" && asked.allowed) return asked.allowed(said.allowed === true);
     if (said.type === "host-answer" && asked.answered && Number.isInteger(said.status) && said.body instanceof ArrayBuffer)
-        return asked.answered({ status: said.status as number, state: typeof said.state === "string" ? said.state : "", body: new Uint8Array(said.body) });
+        return asked.answered({ status: said.status as number, state: typeof said.state === "string" ? said.state : "", body: new Uint8Array(said.body), ...(Number.isSafeInteger(said.size) && (said.size as number) >= 0 ? { size: said.size as number } : {}) });
     asked.refused(new HostRefused(REFUSALS.includes(said.reason as string) ? (said.reason as HostRefusal) : "refused", typeof said.why === "string" ? said.why : "the dock made no request"));
 };
 /** `dock.hosts`, over what it needs of the page (so that it is tested without one). */
@@ -1012,7 +1015,7 @@ export const hostsOf = (deps: { hello: () => Promise<unknown>; inDock: () => boo
         fetch: (domain: string, request: HostAsk): Promise<HostReply> => {
             // The bytes are handed over as a buffer of exactly their length.
             const body = request.body ? request.body.slice().buffer : undefined;
-            return ask<HostReply>({ op: "fetch", domain, method: request.method, path: request.path, token: request.token, json: request.json === true, body }, (waiting, resolve) => (waiting.answered = resolve), HOST_ASK_MS);
+            return ask<HostReply>({ op: "fetch", domain, method: request.method, path: request.path, token: request.token, json: request.json === true, body, ...(request.range ? { range: request.range } : {}) }, (waiting, resolve) => (waiting.answered = resolve), HOST_ASK_MS);
         },
     };
 };
