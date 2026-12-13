@@ -752,17 +752,11 @@ try {
         await signIn(B2, bob);
         await openChat(B2);
         // (THE ACCOUNT allowed the camera and microphone, on its first device; the setting is in its files. A new
-        // device makes Chat's frame from what it has read by then: where the file was not read yet, the frame may
-        // not ask, the screen would say so, and the next opening may. The walk says which it met.)
-        const first = await F(B2).evaluate(() => document.featurePolicy?.allowsFeature("microphone"));
-        if (first !== true) {
-            await sleep(3000);
-            await closeChat(B2);
-            await openChat(B2);
-        }
-        const now = await F(B2).evaluate(() => document.featurePolicy?.allowsFeature("microphone"));
-        hold(now === true, `the second device's frame may not ask for the microphone after the account allowed it and Chat was opened again: ${now}`);
-        measured.b2policy = first === true ? "allowed at the first opening" : "NOT allowed at the first opening (the account's settings were read after the frame was made); allowed after opening Chat again";
+        // device has only the defaults until that file is read, and the dock makes no app frame before it was:
+        // the very first frame of Chat here may ask.)
+        const first = await F(B2).evaluate(() => [document.featurePolicy?.allowsFeature("microphone"), document.featurePolicy?.allowsFeature("camera")]);
+        hold(first[0] === true && first[1] === true, `the second device's FIRST frame of Chat may not ask for the microphone and camera although the account allowed it (the dock makes no app frame before the account's settings were read): ${JSON.stringify(first)}`);
+        measured.b2policy = "allowed at the first opening";
         await until("a verified channel between his two devices", async () => (await channelsOf(B2)).find((c) => c.own && c.verified), 90000, 100);
         await wait(B2, "the conversation's row", () => F(B2).locator(`[data-testid="conv-row"][data-conv="${conv}"]`).isVisible(), 60000);
         await openConv(B2, conv);
@@ -987,6 +981,60 @@ try {
         hold(free(m), `THE GROUP CALL COST SOMETHING: ${costWords(m)}`);
         return `line "${line[1]}"; ${measured.costG}`;
     });
+    // ================================================================ W: Chat closed, the dock open
+    // (What a call does at somebody whose dock is open and whose Chat is not: said by what is seen, never assumed.)
+    const atDesktop = async (d, name) => {
+        await d.page.goto(`${originOf("home")}/`);
+        await until(`${name}'s dock at its desktop`, async () => (await d.page.evaluate(() => window.__home?.account ?? null)) === name && !(await d.page.evaluate(() => window.__home.active)), 30000);
+        await sleep(2000);
+    };
+    const callsAndWaits = async (ms) => {
+        await openConv(A, convAC);
+        await clear(A);
+        await at(A, "call-audio").click();
+        await wait(A, "her call's screen", async () => !!(await callState(A)), 20000, 50);
+        const seen = { badge: false, label: "", frame: false, sheet: false, front: null };
+        const until0 = Date.now() + ms;
+        while (Date.now() < until0) {
+            if (!seen.badge && (await C.page.locator("#intro").isVisible().catch(() => false))) { seen.badge = true; seen.label = (await C.page.locator("#intro").getAttribute("aria-label")) ?? ""; }
+            const f = F(C);
+            if (f && !f.isDetached()) {
+                seen.frame = true;
+                if (await f.locator('[data-testid="call-incoming"]').count().catch(() => 0)) seen.sheet = true;
+            }
+            await sleep(300);
+        }
+        seen.front = await C.page.evaluate(() => window.__home.active ?? null);
+        seen.sound = seen.frame ? await F(C).evaluate(() => navigator.userActivation?.hasBeenActive ?? null).catch(() => null) : null;
+        seen.hers = `${await callState(A).catch(() => "?")}: "${await textOf(A, "call-said").catch(() => "")}"`;
+        if (await has(A, "call-end")) await at(A, "call-end").click();
+        await wait(A, "her call to be over", async () => await noLive(A), 30000);
+        return seen;
+    };
+    await step(`W1: ${carol}'s dock is open at its desktop, Chat CLOSED, and she has NOT allowed Chat to reach her while closed; ${alice} calls: NOTHING rings or shows at ${carol}`, async () => {
+        await atDesktop(C, carol);
+        const seen = await callsAndWaits(12000);
+        hold(!seen.badge && !seen.frame && !seen.sheet, `something showed at ${carol}: ${JSON.stringify(seen)}`);
+        measured.w1 = seen;
+        return `in 12 s at ${carol}: the dock's bar said nothing, no frame of Chat was made; ${alice} saw ${seen.hers}`;
+    });
+    await step(`W2: ${carol} allows Chat to reach her while closed (from Chat's own notice, in the dock's Settings) and goes back to the desktop; ${alice} calls: WHAT HAPPENS AT ${carol} IS RECORDED (the dock's bar, a frame of Chat behind, the sheet in it, what is in front)`, async () => {
+        await openChat(C);
+        await wait(C, "the notice", () => at(C, "reach-notice").isVisible(), 20000);
+        await at(C, "reach-settings").click();
+        const sw = C.page.locator('#panel-me [data-do="reach"][data-app="chat"]');
+        await until("the dock's Settings", () => sw.isVisible(), 15000);
+        await sw.click();
+        await until("the switch on", async () => (await C.page.locator('#panel-me [data-do="reach"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
+        await C.page.keyboard.press("Escape");
+        await sleep(4000);
+        await atDesktop(C, carol);
+        const seen = await callsAndWaits(20000);
+        measured.w2 = seen;
+        // (Recorded, not required: on 2026-12-13 the dock woke Chat's frame behind and NOTHING RANG. Ringing is the dock's to build.)
+        return `in 20 s at ${carol}: the dock's bar ${seen.badge ? `said "${seen.label}"` : "said nothing"}; a frame of Chat was ${seen.frame ? "made behind" : "NOT made"}; the incoming-call sheet was ${seen.sheet ? "drawn in it" : "NOT drawn"}; in front: ${seen.front ?? "the desktop (nothing was brought forward)"}; that frame had a press of the person's (without one a browser starts no sound): ${seen.sound}; ${alice} saw ${seen.hers}`;
+    });
+
     skip("a group of more than four is told that calls are limited to 4", "not walked (it needs two more accounts): the plugin's tests refuse a fifth, the page's test reads the words");
     skip("a connection whose fingerprint is not the signed one is refused", "not walked (one browser cannot be made to connect with a certificate other than its own): the plugin's test `a_connection_with_somebody_in_the_middle_is_refused_at_both_ends_and_nothing_is_verified` and the page's media test");
 

@@ -429,11 +429,13 @@ reached only while it is open" at the top of the list ("Not now" puts it away un
 for as long as it is so, in Chat's own Settings; when the person turns it on the notice goes by itself. "Open
 Settings" is `dock.settings()`: the DOCK shows its own Settings panel over the app; asking changes nothing. A page
 of its own (no dock) is asked by the browser alone and has no introducer: it says neither.
-FOUND BY THE WALK, NOT FIXED (Home's): the grant is the account's, kept in its files, but the dock makes an app's
-frame from the settings it has read BY THEN. On a device that has just signed in the file may not be read yet: the
-first frame of Chat there may then not ask, the screen says so, and the next opening may. Seen in one run of three.
-The fix belongs in the dock (make no app frame for a signed-in account before its settings are read, or make the
-frame again when they arrive and differ); it costs a wait at start-up and is the owner's to weigh.
+A NEW DEVICE (found by the walk, fixed in the dock): the grant is the account's, kept in its files, and a device
+that has just signed in has only the defaults until that file is read; a frame made by then lacked the microphone
+until Chat's next opening (4 of 4 first openings on a device with no copy). THE DOCK NOW MAKES NO APP FRAME BEFORE
+THE ACCOUNT'S SETTINGS WERE FIRST READ (Home `desk.ts frameGate`; whichever way the read settles; 5 s at most, so a
+read that never settles keeps no app away). Measured here, navigation to the app's frame: 89 -> 186 ms on a device
+that has a copy, 102 -> 295 ms on one that has none. The read must start at the supervisor's hello, as the store's
+answer does, so that the two waits overlap.
 
 **What "may reach me when closed" does for calls today: nothing.** A call rings only where Chat's frame is open in
 a dock that is on the screen or in a background tab of a running browser. With Chat closed, the browser closed or
