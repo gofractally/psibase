@@ -17,6 +17,7 @@ import { Label } from "@shared/shadcn/ui/label";
 import {
     type AdminLoginState,
     CANNOT_ENROLL,
+    TOUCH_AGAIN,
     type VaultOutcome,
     type adminLogin,
     canEnroll,
@@ -109,7 +110,11 @@ export const EnrollScreen = ({
         setFailure(undefined);
         setNote(undefined);
         try {
-            await onDone(await node.enroll(password, navigator.credentials));
+            await onDone(
+                await node.enroll(password, navigator.credentials, () =>
+                    setNote(TOUCH_AGAIN),
+                ),
+            );
         } catch (e) {
             // (The password is not spent by a prompt that was closed: the same one enrols.)
             if (wasCancelled(e))
