@@ -1,6 +1,7 @@
 // no-keyroots.mjs: a chain made WITHOUT the KeyRoots package, with this build's Supervisor, Vault and Home.
 // Headless Chromium, a virtual passkey device a context (chat-lib.mjs).
-//   CHAT_HOST=<the chain's name> CHAT_PORT=<its port> CHAT_ACCOUNTS=<file> /opt/homebrew/opt/node@22/bin/node no-keyroots.mjs
+//   CHAT_SCHEME=https CHAT_HOST=<the chain's name> CHAT_PORT=<its TLS port> CHAT_ACCOUNTS=<file> CHROME=<a Chromium told the
+//   scratch certificate> NODE_EXTRA_CA_CERTS=<the scratch CA> /opt/homebrew/opt/node@22/bin/node no-keyroots.mjs
 // THE DOCK DOES NOT ASK WHERE THE SERVICE IS ABSENT. What is shown:
 //   1. sign-up works, and the dock's look at its start (for the notice in the top bar) asks the node NOTHING about
 //      key roots: that look is answered from the marks the supervisor's frame keeps, and a new account has none;

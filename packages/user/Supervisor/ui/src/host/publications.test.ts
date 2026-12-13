@@ -30,7 +30,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
     const passkey = options.passkey ?? "this";
     /** The directory's rows for alice: the chain. */
     /** `roots`: the account's older pair as the directory has it (null: none); `rootsSaid`: what the directory answers about them instead, where a test says. */
-    const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100, roots: null as { enc: string; sig: string } | null, rootsSaid: undefined as unknown };
+    const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, gone: false, block: 100, roots: null as { enc: string; sig: string } | null, rootsSaid: undefined as unknown };
     const world = { now: 1_000_000, roots: options.roots ?? false, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: { off: true } as Fuel };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
@@ -105,6 +105,8 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
                 return said({ data: { userResources: "balance" in fuel ? { balance: fuel.balance } : null } });
             }
             queries.push({ query, atLeast: atLeast ?? 0 });
+            // (A network without the package: the node has no such service, and says 404.)
+            if (service === "key-roots" && chain.gone) throw new Error("refused: the node refused the query (404): no such service");
             if (service !== "key-roots" || !chain.answers) throw new Error("refused: the node refused the query (400)");
             if (query.includes("roots(account:")) {
                 if (chain.rootsSaid === "refused") throw new Error("refused: the node refused the query (400)");
@@ -297,6 +299,22 @@ describe("WHERE NOTHING IS ADDED: the user's transaction goes exactly as it was"
         h.chain.answers = true;
         h.world.now += UNREAD_FOR_MS + 1;
         expect((await h.submit("shop")).suffix).toEqual([accountAction(), keyAction("shop")]);
+    });
+    it("A NETWORK WITH NO KEY DIRECTORY (the node answers 404): learnt from the one read, and the directory is never read again, however long after", async () => {
+        const h = made({ roots: true });
+        h.chain.gone = true;
+        await h.publish("shop", KEY_PLAIN);
+        const sent = await h.submit("shop");
+        expect([sent.answer?.method, sent.methods]).toEqual(["ok", ["shop.act"]]);
+        expect(h.queries.length).toBe(1);
+        const vault = h.vaultAsked.length;
+        // Past the minute an unread directory is left alone for, past a day, and from another app's page: no read, no vault, the transaction as it was.
+        for (const [later, app] of [[UNREAD_FOR_MS + 1, "shop"], [MARK_FOR_MS + 1, "shop"], [1, "chat"]] as const) {
+            h.world.now += later;
+            const next = await h.submit(app);
+            expect([next.answer?.method, next.methods]).toEqual(["ok", [`${app}.act`]]);
+        }
+        expect([h.queries.length, h.vaultAsked.length]).toEqual([1, vault]);
     });
     it("from the terminal page, for a transaction to be confirmed, and for key-roots' own page: nothing, and no vault is asked", async () => {
         const h = made();

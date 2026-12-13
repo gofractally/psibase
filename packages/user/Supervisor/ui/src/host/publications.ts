@@ -65,6 +65,12 @@ export const MAX_ACTIONS = 64;
 export const MARK_FOR_MS = 24 * 60 * 60 * 1000;
 /** How long the directory is left alone after it could not be read (an older service, a node that did not answer). */
 export const UNREAD_FOR_MS = 60 * 1000;
+/**
+ * How the failure of a read begins where THE NODE HAS NO SUCH SERVICE (its host answered 404: ./refused-query.ts).
+ * A network without the KeyRoots package: nothing is published there, and the directory is not read again while
+ * this host lives (the dock is told the same by `no-directory`, ./publish-roots.ts).
+ */
+export const NO_DIRECTORY_SAID = "refused: the node refused the query (404)";
 /** Fuel is short for a publication under one part in this many of a new account's fuel. */
 export const FUEL_SHORT_UNDER = 5n;
 /**
@@ -235,6 +241,11 @@ export class Publications<Page = unknown> {
     private readonly flying = new Set<string>();
     /** Until when the directory is not read again (it could not be). */
     private unreadUntil = 0;
+    /** The node said it has no key directory (404): learnt from a read this host made anyway, and never asked again. */
+    private noDirectory = false;
+    private unread(why: unknown): void {
+        if (String((why as Error)?.message ?? why).startsWith(NO_DIRECTORY_SAID)) this.noDirectory = true;
+    }
     /**
      * THE VAULT SAID THE KEYS AND NO ROOTS (it makes none for this account, or `ks/roots` alone failed just now: the
      * two are not told apart). As for a refusal of the chain's: ONCE, the one transaction that follows goes without
@@ -285,8 +296,8 @@ export class Publications<Page = unknown> {
         try {
             const read = rowsOf(await this.deps.query(KEY_ROOTS_APP, rowsQuery(this.deps.user, app), atLeast), this.deps.user);
             if (read) return read;
-        } catch {
-            // (Below.)
+        } catch (why) {
+            this.unread(why);
         }
         this.unreadUntil = this.deps.now() + UNREAD_FOR_MS;
         return undefined;
@@ -303,7 +314,8 @@ export class Publications<Page = unknown> {
         let row: { enc: string; sig: string } | null | undefined;
         try {
             row = rootsRowOf(await this.deps.query(KEY_ROOTS_APP, rootsQuery(this.deps.user)), this.deps.user);
-        } catch {
+        } catch (why) {
+            this.unread(why);
             row = undefined;
         }
         if (row === undefined) return (this.unreadUntil = this.deps.now() + UNREAD_FOR_MS), false;
@@ -431,6 +443,8 @@ export class Publications<Page = unknown> {
     async suffix(app: string, count: number, allowed: boolean, page?: Page, refilled = false): Promise<Suffix> {
         try {
             if (!allowed || !this.deps.user || !this.deps.appKeys || app === KEY_ROOTS_APP || accountNumber(app) === undefined) return NOTHING;
+            // (A network with no key directory: nothing is read, no vault is asked, nothing is added.)
+            if (this.noDirectory) return NOTHING;
             const kind = this.pending.get(app);
             const [accountKnown, accountFailed, appMark, rootsKnown, rootsFailed] = await Promise.all([
                 this.mark(ACCOUNT_MARK),

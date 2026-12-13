@@ -2215,9 +2215,11 @@ one (the walk sees the two requests to the key-roots host); the frame not saying
 panel shows "Published keys" and "Keys that changed" with their could-not-be-read sentences); Home not
 remembering it (the panel, opened again, asks again). By the unit tests (`publish-roots.test.ts`, Home
 `carry.test.ts`): a start look that reads the chain though nothing is marked; Home's start look not saying `marked`.
-NOT COVERED there: a host's own read of the directory before a transaction (`publications.ts` `rows`) is still
-made on such a network (by reading the code, not walked: an unread directory adds nothing to the transaction and
-is left alone for a while, `unreadUntil`).
+THE HOST'S OWN READ before a transaction (`publications.ts` `rows`, `rootsAbsent`) is made ONCE on such a network:
+its 404 is remembered while the host lives (`noDirectory`), and after it nothing is read, no vault is asked and
+nothing is added, however long after (unit test "A NETWORK WITH NO KEY DIRECTORY"; fault caught: the host not
+remembering it reads again after the minute). Any other refusal is still only left alone for that minute.
+The walk was run over https (the chain listens with TLS on loopback and on its own socket only).
 
 **THE BUILD MUST INCLUDE CommonApi.** Home's `key-rows` request is validated by `/common/common-lib.js`, which
 the node serves from the CommonApi package. With a CommonApi built before this branch, Supervisor's frame DROPS
