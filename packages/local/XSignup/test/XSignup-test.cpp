@@ -2282,3 +2282,49 @@ TEST_CASE("x-signup: the configuration says the callback address a provider is t
             "https://x-signup.psibase.io/oauth/callback");
    }
 }
+
+TEST_CASE("x-signup: a configuration that is not one is refused with the name of what is wrong")
+{
+   Fixture f;
+   auto    put = [&](const std::string& json)
+   { return f.t.http(XSignup::service).put<HttpReply>("/config", RawJson{json}); };
+   struct Wrong
+   {
+      std::string json;
+      // What the refusal names
+      std::vector<std::string> says;
+   };
+   // (The fault: "That is not a sign-up configuration." and nothing more,
+   // to an operator who typed one name wrong.)
+   for (const auto& wrong :
+        {Wrong{R"({"inviter":"Not An Account!"})", {"`inviter`", "Not An Account!", "account"}},
+         Wrong{R"({"inviter":7})", {"`inviter`", "account"}},
+         Wrong{R"({"open":"yes"})", {"`open`", "true or false"}},
+         Wrong{R"({"dev_provider":1})", {"`dev_provider`", "true or false"}},
+         Wrong{R"({"gift":100})", {"`gift`", "\"100\""}},
+         Wrong{R"({"max_per_day":-1})", {"`max_per_day`", "whole number"}},
+         Wrong{R"({"max_per_day":"many"})", {"`max_per_day`", "whole number"}},
+         Wrong{R"({"providers":{"name":"github"}})", {"`providers`", "list"}},
+         Wrong{R"({"providers":[{"client_id":"x"}]})", {"`providers`", "`name`"}},
+         Wrong{R"({"providers":[{"name":"github","client_id":5}]})", {"`providers`", "`client_id`"}},
+         Wrong{R"([1,2])", {"`inviter`", "`providers`"}},
+         Wrong{R"(not json)", {"`inviter`", "`providers`"}}})
+   {
+      INFO(wrong.json);
+      auto reply = put(wrong.json);
+      CHECK(reply.status == HttpStatus::badRequest);
+      auto said = textOf(reply);
+      INFO(said);
+      for (const auto& part : wrong.says)
+         CHECK(said.find(part) != std::string::npos);
+   }
+   // What an operator sends is never said back whole (a configuration
+   // may carry what somebody took for a secret)
+   {
+      auto reply = put(R"({"open":"yes","providers":[{"name":"x","client_secret":"typed-by-mistake"}]})");
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(textOf(reply).find("typed-by-mistake") == std::string::npos);
+   }
+   // A name that is one is taken as before
+   CHECK(put(R"({"inviter":"signupsvc"})").status == HttpStatus::ok);
+}
