@@ -16,6 +16,10 @@ services = ["auth-multi"]
 Accounts = "0.29.0"
 Transact = "0.29.0"
 HttpServer = "0.29.0"
+# Host: the plugin imports host:types, host:client and host:http; the supervisor finds the service of an
+# imported name through this package's dependencies (dyn-ld depsFor). Without it the plugin does not load:
+# "Cannot find service for host".
+Host = "0.29.0"
 Roles = "0.29.0"
 
 [lib]
