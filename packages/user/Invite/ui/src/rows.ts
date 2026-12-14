@@ -58,6 +58,12 @@ export type Row = {
     takeBack: boolean;
 };
 
+/**
+ * What the acceptance page says under "Favor from @inviter" (accept.ts). A FAVOR IS NEVER SPOKEN OF AS SOMETHING
+ * OWED, not even to say that it is not: it is good will on record, binding nobody, that should balance out.
+ */
+export const FAVOR_AT_ACCEPT = "A record of good will. It binds nobody; good will should balance out in time.";
+
 /** One row of "Your invites". `day`: how a time (seconds since 1970) is said. */
 export const rowOf = (invite: Invite, day: (seconds: number) => string): Row => {
     const { whom, state, account } = invite;

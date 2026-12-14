@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Invite, cleanWhom, contactAddress, rowOf } from "./rows";
+import { FAVOR_AT_ACCEPT, type Invite, cleanWhom, contactAddress, rowOf } from "./rows";
 
 const day = () => "17 December";
 const invite = (over: Partial<Invite>): Invite => ({ id: 7, address: "7", fuel: "100", gift: "100", label: "PSI", favor: "0", favor_symbol: "", state: "open", account: "", expires: 1, reclaimable: false, secret: "s", whom: "", in_contacts: false, ...over });
@@ -63,6 +63,14 @@ describe("a row of the list", () => {
                 const row = rowOf(invite({ state, whom, account: state === "used" ? "x" : "", favor: "1", favor_symbol: "PSI" }), day);
                 expect(`${row.title} ${row.about}`).not.toMatch(/\b(debt|owe[sd]?|iou|credit)\b/i);
             }
+    });
+});
+
+describe("the acceptance page's line under the inviter's favor", () => {
+    it("never speaks of a favor as something owed, not even to deny it; it says good will, which binds nobody and should balance out", () => {
+        expect(FAVOR_AT_ACCEPT).not.toMatch(/\b(debt|owe[sd]?|iou|credit|repay\w*|return it)\b/i);
+        expect(FAVOR_AT_ACCEPT).toMatch(/good will/);
+        expect(FAVOR_AT_ACCEPT).toMatch(/binds nobody/);
     });
 });
 
