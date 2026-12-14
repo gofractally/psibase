@@ -558,8 +558,24 @@ await step("the network's bare name arrives at the landing page", async () => {
 });
 
 await step("an app that did not make itself public still sends a visitor to sign in", async () => {
+    // The first answer to the visit, before the browser follows anything:
+    // the entering page on the app's OWN host (it holds the vault's frame
+    // and goes on to sign-in from there), not sign-in directly. The http
+    // service sends it only if it finds the vault's entering frame, which
+    // is a compressed file of the vault's site in Files.
+    const firstAnswers = [];
+    const seen = (r) => {
+        const url = new URL(r.url());
+        if (url.host === `tokens.${root}` && url.pathname === "/") firstAnswers.push([r.status(), r.headers().location]);
+    };
+    page.on("response", seen);
     await page.goto(`${S}://tokens.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
+    page.off("response", seen);
+    check(
+        firstAnswers.length > 0 && firstAnswers[0][0] === 302 && firstAnswers[0][1] === "/common/enter?path=/",
+        `the visit was first answered ${JSON.stringify(firstAnswers[0])}, not sent to /common/enter?path=/`,
+    );
     check(page.url().includes("/sign-in.html?app=tokens"), `it arrived at ${page.url()}`);
 });
 
