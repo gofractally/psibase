@@ -22,7 +22,7 @@
 //! bright frame) and freed bytes, not what is in it. The figures of one frame are loaded
 //! one after another and may disagree by what happened in between.
 
-use psinode_storage::{HealthReader, SegmentHealth, StoreHealth};
+use psinode_storage::{HealthReader, SegmentHealth, StoreHealth, USER_READ_BYTES_COUNTED};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -517,8 +517,10 @@ fn rewritten_text(pinned_live: u64, promoted_pinned: f32) -> String {
     }
 }
 
-/// The three rows of numbers the window says.
-fn figures(shown: &Said) -> [Vec<Figure>; 3] {
+/// The three rows of numbers the window says. `read_counted`: whether the
+/// engine counts the bytes users read (`USER_READ_BYTES_COUNTED`); where it
+/// does not, its 0 is not a rate.
+fn figures(shown: &Said, read_counted: bool) -> [Vec<Figure>; 3] {
     let Said {
         health: said,
         now: flow,
@@ -584,7 +586,15 @@ fn figures(shown: &Said) -> [Vec<Figure>; 3] {
         }
     };
     let through = [
-        ("Read by users", rate(flow.user_read), "0000.0 MiB/s"),
+        (
+            "Read by users",
+            if read_counted {
+                rate(flow.user_read)
+            } else {
+                "not counted".to_string()
+            },
+            "0000.0 MiB/s",
+        ),
         ("Written by users", rate(flow.user_write), "0000.0 MiB/s"),
         ("Allocated", rate(flow.allocated), "0000.0 MiB/s"),
         ("Promoted", rate(flow.promoted), "0000.0 MiB/s"),
@@ -959,7 +969,7 @@ impl View {
             pinned: 0,
         });
         let (said, flow) = (shown.health, shown.now);
-        let rows = figures(&shown);
+        let rows = figures(&shown, USER_READ_BYTES_COUNTED);
         // One size of letters for the three rows: the largest at which the
         // longest of them fits.
         let tall = rows
@@ -1768,13 +1778,16 @@ mod tests {
             cold: 20.0,
             ..Default::default()
         };
-        let rows = figures(&Said {
-            health,
-            now,
-            slow,
-            live: 8 * SEGMENT_BYTES,
-            pinned: 2 * SEGMENT_BYTES,
-        });
+        let rows = figures(
+            &Said {
+                health,
+                now,
+                slow,
+                live: 8 * SEGMENT_BYTES,
+                pinned: 2 * SEGMENT_BYTES,
+            },
+            true,
+        );
         let said: Vec<(&str, &str)> = rows
             .iter()
             .flatten()
@@ -1814,13 +1827,16 @@ mod tests {
             );
         }
         // Nothing to say: no number, not a 0 that would be one.
-        let rows = figures(&Said {
-            health: StoreHealth::default(),
-            now: Flow::default(),
-            slow: Flow::default(),
-            live: 0,
-            pinned: 0,
-        });
+        let rows = figures(
+            &Said {
+                health: StoreHealth::default(),
+                now: Flow::default(),
+                slow: Flow::default(),
+                live: 0,
+                pinned: 0,
+            },
+            false,
+        );
         let dash = |label: &str| {
             let (_, value, _) = rows
                 .iter()
@@ -1829,6 +1845,14 @@ mod tests {
                 .unwrap();
             assert_eq!(value, "-", "{label}");
         };
+        // (and this build's engine does not count the bytes users read)
+        let (_, read, room) = rows
+            .iter()
+            .flatten()
+            .find(|figure| figure.0 == "Read by users")
+            .unwrap();
+        assert_eq!(read, "not counted", "not a rate of 0");
+        assert!(face.width(read, 13) <= face.width(room, 13));
         for label in [
             "Write amp",
             "Background",
@@ -1870,7 +1894,7 @@ mod tests {
         assert_eq!(bytes_text(3 << 30), "3.0 GiB");
         // Every letter the monitor writes has a shape where there is no font.
         let written = "Store of Reclaimable Segments Compactor running, idle cannot grow \
-            Sessions read write background Read by users Written by users Allocated \
+            Sessions read write background Read by users not counted Written by users Allocated \
             Write amp Background Sync padding Hot share % of object reads Samples /s \
             Pinned % of live bytes Lift Promoted Pinned set rewritten every min - > \
             Operations / s Synced / s Oldest reader behind emptied Active Read-only \
