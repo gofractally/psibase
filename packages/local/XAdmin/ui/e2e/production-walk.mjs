@@ -29,7 +29,9 @@
 //
 // VISITORS: a chain booted from the page asks every visitor to sign in (the
 // node's identity gate, x-http's `/identity_gate`), and the operator turns
-// that off and on at the Sign-up settings. The walk asks the chain's own
+// that off and on at the Sign-up settings (the admin's session is what
+// changes it: no touch of the passkey, which the node's vault takes only
+// for what is done to the vault). The walk asks the chain's own
 // services as the admin (the token the admin page uses), because a program
 // that is signed in to nothing is answered nothing by such a chain.
 //
