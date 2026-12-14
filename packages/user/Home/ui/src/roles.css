@@ -1,0 +1,40 @@
+/* ROLES IN THE DOCK (main.ts "ROLES"; roles-core.ts `barOf`). The account button says the role for as long as it
+   lasts: the path on a wide bar, the deepest name and the depth on a narrow one, the level's chip on both. AMBER IS
+   ON THE BUTTON ONLY: the bar keeps its own ground. */
+#me.path { --role: var(--warn); gap: 6px; padding: 0 8px; border: 1px solid color-mix(in srgb, var(--role) 60%, transparent); background: color-mix(in srgb, var(--role) 16%, transparent); max-width: min(70vw, 640px); }
+#me.path .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#me.path .crumb { display: flex; align-items: center; gap: 5px; min-width: 0; border-radius: 6px; }
+#me.path .crumb > span:last-child { overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+#me.path .crumb.last > span:last-child { font-weight: 650; }
+#me.path .crumb[data-crumb] { cursor: pointer; }
+#me.path .crumb[data-crumb]:hover > span:last-child { text-decoration: underline; }
+#me.path .crumb.gap, #me.path .sep { color: var(--dim); }
+#me.path .deep { display: none; }
+.lvl { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--warn); color: var(--bar, #fff); font-size: 11px; font-weight: 700; letter-spacing: .01em; white-space: nowrap; }
+.lvl.view { background: var(--dim); }
+.mark.role { border-radius: 6px; }
+body[data-width="narrow"] #me.path { height: 44px; min-width: 0; padding: 0 8px; gap: 5px; }
+body[data-width="narrow"] #me.path .crumbs, body[data-width="narrow"] #me.path .caret { display: none; }
+body[data-width="narrow"] #me.path .deep { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 14px; }
+body[data-width="narrow"] #me.path .deep b { max-width: 88px; overflow: hidden; text-overflow: ellipsis; }
+body[data-width="narrow"] #me.path .deep i { font-style: normal; color: var(--dim); font-weight: 700; }
+/* (In a role the narrow bar gives the button the room it needs, as it does for the call to sign in.) */
+body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minmax(0, 1fr) auto; }
+
+/* The Roles section of the account's panel. */
+.item.role-row { gap: 9px; }
+.item.role-row > div { display: grid; min-width: 0; }
+.item.role-row small { color: var(--dim); }
+.item .lvl { margin-left: auto; }
+.item .waits { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--warn); white-space: nowrap; }
+.item .waits + .lvl { margin-left: 0; }
+.item .chev { color: var(--dim); margin-left: 4px; }
+.item.ret-row { font-weight: 650; color: var(--acc); }
+.said.bill { padding-top: 8px; }
+
+/* The approval window in a role: the dock's own line and presses under the owning app's description. */
+#ask-role { display: grid; gap: 10px; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
+#ask-role .two-step { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
+#ask-role .two-step .d { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--track); font-size: 11px; font-weight: 700; color: var(--text); }
+#ask-role .two-step .d.y { background: var(--warn); color: var(--bar, #fff); }
+#ask-role .row { justify-content: flex-end; margin-top: 0; }

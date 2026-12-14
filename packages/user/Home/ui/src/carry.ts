@@ -123,6 +123,13 @@ export interface Carrier {
     gone(page: PageId): void;
     /** The person closed the approval page for `asked` without deciding. */
     undecided(asked: Asked): void;
+    /**
+     * A SEND IN A ROLE WAS ANSWERED BY THE DOCK'S OWN WINDOW (main.ts, "sends in a role"): the call of the asking
+     * page that waits on this request is answered with THAT, in place of the supervisor's "undecided" refusal:
+     * `proposed` or `sent` as the call's result, or a refusal in the dock's words. Once, for the next refused reply
+     * on that page's channel; a reply that succeeds is never touched. (Until the supervisor knows roles itself.)
+     */
+    roleAnswer(asked: Asked, answer: { result: "proposed" | "sent" } | { refused: string }): void;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
     /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */
@@ -222,6 +229,8 @@ export const carrier = (deps: {
     tell(page: PageId, message: object): void;
     /** Who the dock is signed in as. */
     who(): string | null;
+    /** Who a PAGE is told is signed in, where that is not `who` (a role in use: the role account, never the person). */
+    shownTo?(): string | null;
     /** The supervisor asks for `asked.app`'s approval page to be put on top. */
     present(asked: Asked): void;
     /** That request is decided: its page comes down. */
@@ -245,6 +254,8 @@ export const carrier = (deps: {
 }): Carrier => {
     /** The channel as the supervisor's frame knows it → the page it was opened by and the page's own name for it. */
     const channels = new Map<string, { page: PageId; app: string; own: string; terminal: boolean }>();
+    /** The dock's own answer to a send in a role, by the asking page's channel, until the refusal it stands for comes (`roleAnswer`). */
+    const roleAnswers = new Map<string, { result: "proposed" | "sent" } | { refused: string }>();
     const closeAll = (page: PageId) => {
         for (const [channel, of] of [...channels])
             if (of.page === page) {
@@ -390,7 +401,8 @@ export const carrier = (deps: {
             if (!deps.serves(app)) return true;
             // The dock's own answers: who is signed in here, for every app.
             if ((m.action === "session" || m.action === "accounts") && typeof m.id === "number") {
-                const user = deps.who();
+                // (WHO A PAGE IS TOLD the dock is signed in as: in a role, the role account and never the person. `shownTo`.)
+                const user = (deps.shownTo ?? deps.who)();
                 const payload = m.action === "session" ? { kind: "session", id: m.id, user, accounts: user ? [user] : [] } : { kind: "accounts", id: m.id, accounts: user ? [user] : [] };
                 deps.tell(page, { type: MESSAGE, channel: m.channel, payload });
                 return true;
@@ -536,9 +548,19 @@ export const carrier = (deps: {
                 else deps.dismiss(app, request);
                 return;
             }
+            // (A send in a role the dock's window answered: the refusal that follows its `undecided` is said as that answer. `roleAnswer`.)
+            const role = kind === "reply" && (m.payload as { ok?: unknown }).ok !== true ? roleAnswers.get(m.channel) : undefined;
+            if (role) {
+                roleAnswers.delete(m.channel);
+                const id = (m.payload as { id?: unknown }).id;
+                return deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: "result" in role ? { kind: "reply", id, ok: true, json: JSON.stringify(role.result) } : { kind: "reply", id, ok: false, message: role.refused.slice(0, 200) } });
+            }
             if (BACK.has(kind) || (channel.terminal && BACK_TO_TERMINAL.has(kind))) deps.tell(channel.page, { type: MESSAGE, channel: channel.own, payload: m.payload });
         },
         gone: closeAll,
+        roleAnswer(asked, answer) {
+            if (channels.has(asked.channel)) roleAnswers.set(asked.channel, answer);
+        },
         undecided(asked) {
             if (channels.has(asked.channel)) deps.post({ type: REQUEST, channel: asked.channel, action: "undecided", app: asked.app, request: asked.request });
         },

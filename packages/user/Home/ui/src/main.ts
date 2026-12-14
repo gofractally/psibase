@@ -48,6 +48,8 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
+import { type Entered, type RoleAsk, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, pathWords, returnedTo, roleAsk, roleRowWords, settingsSlot } from "./roles-core";
+import { type Role, dummyRemoves, roles } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -58,6 +60,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, isShown, makeFront, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
+import "./roles.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
@@ -114,6 +117,15 @@ let device: string | undefined;
  */
 let apart: string | undefined;
 let desk: Desk = { open: [], routes: {} };
+/**
+ * THE ROLES ENTERED (roles-core.ts), outermost first; empty: the person acts as themselves. The account in use is
+ * the last. Everything about roles is asked of the one hooks module (roles-hooks.ts).
+ */
+let rolePath: Entered[] = [];
+/** The Roles section as last read: the roles of the account in use, each with what waits. */
+let roleRows: { of: string; rows: Role[] } | undefined;
+/** Said once, in the account's panel, after a role was left because the account's members changed. */
+let roleSaid = "";
 /**
  * THE DOCK'S APPS: the account's own, as the app store has them on chain (the apps the network pre-adds for
  * everybody, less those the account removed, then those it added: README, decision 36). ON A NETWORK THAT HAS THE
@@ -1670,6 +1682,35 @@ const drawTop = () => {
     }
     delete me.dataset.call;
     me.setAttribute("aria-haspopup", "true");
+    // IN A ROLE THE BUTTON SAYS SO, ALWAYS (roles-core.ts `barOf`): the path, each crumb a step back, and the level's
+    // chip; on a narrow bar the deepest name, the depth and the chip (dock.css). Only what the dock knows is here:
+    // the person, the accounts entered, the level.
+    const role = barOf(who, rolePath);
+    document.body.dataset.role = role ? "1" : "";
+    me.classList.toggle("path", !!role);
+    if (role) {
+        me.dataset.notice = "";
+        me.dataset.level = role.level;
+        me.setAttribute("aria-label", role.label);
+        me.title = pathWords(who, rolePath);
+        me.replaceChildren(
+            el(
+                "span",
+                { class: "crumbs" },
+                ...role.crumbs.flatMap((c, i) => [
+                    ...(i ? [el("span", { class: "sep", "aria-hidden": "true" }, "›")] : []),
+                    "gap" in c
+                        ? el("span", { class: "crumb gap" }, "…")
+                        : el("span", { class: `crumb${c.last ? " last" : ""}`, ...(c.last ? {} : { "data-crumb": c.account, title: c.person ? `Return to @${c.account}` : `Back to ${c.label}` }) }, mark(c.account, c.label, c.person ? "avatar" : "mark role"), el("span", {}, c.label)),
+                ]),
+            ),
+            el("span", { class: "deep" }, mark(inUse(who, rolePath), role.deepest, "mark role"), el("b", {}, role.deepest), el("i", {}, `·${role.depth}`)),
+            el("span", { class: `lvl ${role.level}`, id: "role-level" }, role.chip),
+            el("span", { class: "caret", "aria-hidden": "true" }, "▾"),
+        );
+        return;
+    }
+    delete me.dataset.level;
     // THE NOTICE: a published key of the account's is not this device's. The dock's own word (the supervisor's frame
     // said it); it leads to the account's panel, where the row says what it means and has its Remove.
     const wrong = otherRows();
@@ -1695,7 +1736,6 @@ let forgot = false;
 const openPanel = (which: Panel, of: typeof view = "main") => {
     // (No account: no panel of an account's things, whoever asks.)
     if (!who) return;
-    if (!who) return;
     const moved = panel !== which || view !== of;
     panel = which;
     view = of;
@@ -1705,6 +1745,8 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     drawPanels();
     // (The account's figures as they are now, each time its panel is opened.)
     if (which === "me" && of === "main") void readFigures();
+    // (And the roles of the account in use, with what waits in each.)
+    if (which === "me" && of === "main") readRoles();
     // (And its published keys: asked when the panel is opened, never at the dock's start.)
     // (The changed keys are the same directory's: asked once the rows' answer shows there is one.)
     if (which === "me" && of === "main") readKeyRows(false, readChangedKeys);
@@ -1855,7 +1897,12 @@ const takeSettings = () => {
     settings = undefined;
     if (!who) return void keepPreferences(null);
     const as = who;
-    const key = settingsKeyOf(who);
+    // KEPT PER PERSON, PER ROLE ACCOUNT IN USE (roles-core.ts `settingsSlot`): what the person sets in a role holds
+    // only while they act as that account; their own are untouched. IN A ROLE THEY ARE ON THIS DEVICE ONLY for now:
+    // the file (the person's `roles/<role>/apps/home/...`, sealed for that role) is the Files app's and the vault's
+    // to give, and neither does yet; so no file is read or written and nothing is sealed.
+    const inRole = rolePath.length > 0;
+    const key = settingsKeyOf(settingsSlot(who, rolePath));
     /** A change could not be put in the account's file now: the panel says the settings are on this device (till a later try succeeds). */
     const notWritten = () => {
         if (settings !== mine || !synced) return;
@@ -1871,7 +1918,7 @@ const takeSettings = () => {
         cache: { read: () => localStorage.getItem(key), write: (text) => localStorage.setItem(key, text) },
         // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
         // supervisor's word (the dock's origin), the account is this one, and no key comes here.
-        seal: {
+        seal: inRole ? undefined : {
             seal: async (plain) => {
                 try {
                     return fromHex(await carrying().seal("seal", SETTINGS_NAME, toHex(plain), as));
@@ -1885,7 +1932,7 @@ const takeSettings = () => {
         },
         // THE FILE, `@<account>/apps/home/preferences` of the account's own files: the dock's client plugin asks the
         // Files app's for it (Home client-plugin). A write is one transaction from the account's fuel; nobody is asked.
-        store: {
+        store: inRole ? undefined : {
             read: async () => {
                 const bytes = await carrying().ask(DOCK_APP, "settings_read");
                 return typeof bytes === "string" ? fromHex(bytes) : null;
@@ -1922,7 +1969,7 @@ const takeSettings = () => {
         drawDesktop();
     });
     // WHAT THE DESK KEPT BEFORE THERE WERE SETTINGS (the favourites, in `home.desk.v1`) is moved, once.
-    if (mine.get().favourites === undefined && desk.favs !== undefined) mine.set({ favourites: desk.favs });
+    if (!inRole && mine.get().favourites === undefined && desk.favs !== undefined) mine.set({ favourites: desk.favs });
     readAsksGone(as);
     const now = mine.get();
     if (now.favourites !== undefined) desk.favs = now.favourites;
@@ -1952,8 +1999,156 @@ const appearanceRow = () => {
     );
 };
 
+// ---------------------------------------------------------------------
+// ROLES (roles-core.ts has the rules, roles-hooks.ts the answers). The account's panel lists the accounts the
+// account in use may adopt; entering one makes it the account in use: EVERY OPEN SLOT IS LOADED ANEW and told the
+// role account and the level, never the person; the bar says the role for as long as it lasts.
+
+/** The Roles section is read: the roles of the account in use, and what waits in each. */
+const readRoles = () => {
+    const as = who;
+    if (!as) return;
+    const of = inUse(as, rolePath);
+    void roles
+        .rolesOf(of)
+        .then((rows) => {
+            if (who !== as || inUse(as, rolePath) !== of) return;
+            roleRows = { of, rows };
+            drawPanels();
+        })
+        .catch(() => undefined);
+};
+/**
+ * THE ACCOUNT IN USE CHANGED (a role entered or left): nothing of the account before stays loaded, the settings are
+ * the new account's (kept per person, per role), and the app in front is loaded anew as it.
+ */
+const roleChanged = () => {
+    const front = active;
+    const at = front ? desk.routes[front] : undefined;
+    unloadAll();
+    roleRows = undefined;
+    takeSettings();
+    closePanel();
+    draw();
+    drawDesktop();
+    readRoles();
+    if (front) show(front, at, false);
+};
+/** One role deeper: only one the registry lists for the account in use, at the level it gives NOW. */
+const enterRole = (account: string) => {
+    const as = who;
+    if (!as) return;
+    const of = inUse(as, rolePath);
+    const listed = roleRows?.of === of ? roleRows.rows.find((r) => r.account === account) : undefined;
+    if (!listed) return;
+    // (The registry's level is the lowest along the way to it; asked again NOW, so that a row drawn a while ago
+    // does not enter a role the person has since lost.)
+    void roles.rolesOf(of).then((now) => {
+        if (who !== as || inUse(as, rolePath) !== of) return;
+        const fresh = now.find((r) => r.account === account);
+        if (!fresh) return readRoles();
+        const next = entered(as, rolePath, { account, name: roles.nameOf(account), level: fresh.level, ...(fresh.owned && fresh.via ? { ownedBy: fresh.via } : {}) });
+        if (next.length === rolePath.length) return;
+        rolePath = [...next];
+        roleSaid = "";
+        roleChanged();
+    });
+};
+/** Back to a point on the path: the person (every role is left), or a role entered. */
+const returnRole = (account: string) => {
+    if (!who) return;
+    const next = returnedTo(who, rolePath, account);
+    if (next.length === rolePath.length) return;
+    rolePath = [...next];
+    roleChanged();
+};
+// AN ACCOUNT'S MEMBERS CHANGED (the account service's event; heard, never polled): if that took the person out of a
+// role they are in, the role is left AT ONCE, with everything under it, and the panel says why.
+roles.onMembersChanged((change) => {
+    if (!who || !rolePath.length) return;
+    const next = afterRemoval(who, rolePath, change);
+    if (next.length === rolePath.length) return;
+    roleSaid = `You no longer have a role in ${roles.nameOf(change.account)}.`;
+    rolePath = [...next];
+    roleChanged();
+});
+
+const rolesSection = (): Node[] => {
+    if (!who) return [];
+    const of = inUse(who, rolePath);
+    const rows = roleRows?.of === of ? roleRows.rows : undefined;
+    const head = el("div", { class: "head" }, el("span", {}, rolePath.length ? `Roles of ${roles.nameOf(of)}` : "Roles"));
+    if (!rows || !rows.length) return rolePath.length ? [head, el("p", { class: "said", id: "roles-none" }, rows ? `${roles.nameOf(of)} has no roles of its own.` : "\u00a0"), el("div", { class: "rule" })] : [];
+    return [
+        head,
+        ...rows.map((r) => {
+            const name = roles.nameOf(r.account);
+            const words = roleRowWords({ ...r, name }, r.via ? roles.nameOf(r.via) : "", r.waiting);
+            return el(
+                "button",
+                { class: "item role-row", type: "button", "data-role-enter": r.account, "aria-label": `Act as ${words.name}: ${words.level}${words.waits ? `, ${words.waits}` : ""}` },
+                mark(r.account, name, "mark role"),
+                el("div", {}, el("span", { class: "name" }, words.name), el("small", {}, words.small)),
+                ...(words.waits ? [el("span", { class: "waits" }, words.waits)] : []),
+                el("span", { class: `lvl ${r.level}` }, words.level),
+                ...(r.deeper || r.owned ? [el("span", { class: "chev", "aria-hidden": "true" }, "›")] : []),
+            );
+        }),
+        el("div", { class: "rule" }),
+    ];
+};
+/** The account's panel IN A ROLE: the way back first, where the person is, who is charged, that account's own roles. */
+const roleMenu = (person: string): (Node | string)[] => {
+    const here = inUse(person, rolePath);
+    const level = levelOf(rolePath);
+    return [
+        el("button", { class: "item ret-row", type: "button", id: "role-return", "data-role-return": person }, `← Return to @${person}`),
+        ...(rolePath.length > 1 ? [el("button", { class: "item", type: "button", id: "role-back", "data-role-return": rolePath[rolePath.length - 2].account }, `← Back to ${rolePath[rolePath.length - 2].name}`)] : []),
+        el("div", { class: "rule" }),
+        el("div", { class: "item", id: "me-who" }, mark(here, roles.nameOf(here), "mark role big"), el("div", {}, el("b", {}, roles.nameOf(here)), el("small", { id: "role-path" }, `${[person, ...rolePath.map((step) => step.name)].join(" › ")} · ${level === "none" ? "" : LEVEL_NAME[level]}`))),
+        el("p", { class: "said bill", id: "role-billed" }, billedWords(person)),
+        el("div", { class: "rule" }),
+        ...rolesSection(),
+        el("button", { class: "item", type: "button", id: "me-security", "data-do": "role-page" }, "Sign-in & security"),
+        el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
+        el("button", { class: "item", type: "button", "data-do": "sign-out" }, "Sign out"),
+    ];
+};
+/** Settings IN A ROLE: the person's own in that role, on this device; a one-time copy from their own. */
+const roleSettings = (person: string): (Node | string)[] => {
+    const name = roles.nameOf(inUse(person, rolePath));
+    return [
+        el("div", { class: "head" }, el("span", { id: "role-settings-head" }, `Settings for you in ${name}`), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
+        el("p", { class: "said" }, `Only you see these, and only while you act as ${name}. Your own settings as @${person} are separate.`),
+        appearanceRow(),
+        el("div", { class: "rule" }),
+        el("button", { class: "item", type: "button", id: "role-copy", "data-do": "role-copy" }, el("div", {}, roleCopied ? "Copied" : `Copy settings from @${person}`, el("small", {}, "Copied once; later changes on either side do not follow"))),
+        el("p", { class: "said", id: "me-kept" }, `Kept on this device, for you in ${name} only. Other members of ${name} cannot see or change them.`),
+    ];
+};
+let roleCopied = false;
+/** "Copy settings from @person": what the person has set as themselves on this device, into the role's, ONCE. */
+const copyToRole = () => {
+    if (!who || !rolePath.length || !settings) return;
+    let own: Partial<HomeSettings> = {};
+    try {
+        const kept = JSON.parse(localStorage.getItem(settingsKeyOf(who)) ?? "null") as { values?: Record<string, unknown> } | null;
+        own = cleanSettings(kept?.values ?? {});
+    } catch {
+        // Nothing kept as the person on this device: nothing to copy.
+    }
+    putSettings({ ...HOME_SETTINGS, ...own });
+    const appearance = settings.get().appearance;
+    keepPreferences(who, { appearance });
+    tellPreferences();
+    roleCopied = true;
+    drawPanels();
+};
+
 const mePanel = (): (Node | string)[] => {
     if (!who) return [];
+    if (view === "settings" && rolePath.length) return roleSettings(who);
+    if (view !== "settings" && rolePath.length) return roleMenu(who);
     if (view === "settings")
         return [
             el("div", { class: "head" }, el("span", {}, "Settings"), el("button", { class: "link", type: "button", "data-do": "me-main" }, "Back")),
@@ -1992,7 +2187,12 @@ const mePanel = (): (Node | string)[] => {
         // A NEW ACCOUNT is made by an invite, and the Invite app makes one: its first page. (A network without it: no row.)
         ...(isListed(INVITE_APP) ? [el("button", { class: "item dim", type: "button", id: "me-new-account", "data-open": INVITE_APP, "data-path": "/" }, "＋ Create a new account")] : []),
         el("div", { class: "rule" }),
+        // THE ROLES: the accounts this one may adopt (none listed: no section). And why a role was left, once.
+        ...(roleSaid ? [el("p", { class: "said", id: "role-said" }, roleSaid)] : []),
+        ...rolesSection(),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
+        // (The account's own page at its account service, wherever that service says it lives: roles-hooks.ts `page`.)
+        el("button", { class: "item", type: "button", id: "me-security", "data-do": "role-page" }, "Sign-in & security"),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
         ...keyRowsList(),
         ...changedKeysList(),
@@ -2167,13 +2367,19 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("click", (event) => {
     const target = event.target as Element;
-    const t = target.closest<HTMLElement>("[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key],[data-changed-key],[data-dismiss-key]");
+    // A CRUMB OF THE ROLE'S PATH in the account button: a step back to it (the person: every role is left). The last
+    // crumb is where the person is: the press is the button's own, and opens the panel.
+    const crumb = target.closest<HTMLElement>("#me [data-crumb]");
+    if (crumb?.dataset.crumb && rolePath.length && document.body.dataset.width !== "narrow") return returnRole(crumb.dataset.crumb);
+    const t = target.closest<HTMLElement>("[data-role-enter],[data-role-return],[data-open],[data-do],[data-switch],[data-continue],[data-star],[data-add],[data-cat],[data-remove-key],[data-changed-key],[data-dismiss-key]");
     // (A press anywhere else than in what the bar opened closes it. Asked of the path the press came by: a row of
     // pwa.ts that redraws its panel under the press, "Install <network>" in Settings, is no longer in the page by now.)
     if (!t) return void (panel && !event.composedPath().some((node) => node instanceof Element && node.classList.contains("panel")) && closePanel());
     // THE ONE PRESS that enters this device's supervisor as the account (the dock's note, `apart`): a round at the
     // network's sign-in page as that account, at the top, which comes back to this address. For the account the node
     // already names it is the account's own confirmation (its passkey) and no more; nothing here signs anybody in.
+    if (t.dataset.roleEnter) return enterRole(t.dataset.roleEnter);
+    if (t.dataset.roleReturn) return returnRole(t.dataset.roleReturn);
     if (t.dataset.continue) {
         const name = t.dataset.continue;
         if (!who || apart === undefined || !isApp(name) || !partedNote(who, apart).presses.some((press) => press.account === name)) return;
@@ -2274,7 +2480,20 @@ document.addEventListener("click", (event) => {
             return openPanel("net", "about");
         case "net-main":
             return openPanel("net");
+        case "role-page": {
+            // "Sign-in & security": the page of the account in use, at its own account service. The dock is told
+            // where it lives and shows it as it shows any app's page.
+            const as = who;
+            if (!as) return;
+            closePanel();
+            return void roles.page(inUse(as, rolePath)).then((at) => who === as && show(at.app, at.path, true, undefined, "pressed"));
+        }
+        case "role-copy":
+            return copyToRole();
+        case "role-go":
+            return goRole();
         case "me-settings":
+            roleCopied = false;
             readLines();
             return openPanel("me", "settings");
         case "me-main":
@@ -2408,11 +2627,12 @@ window.addEventListener("message", (event: MessageEvent) => {
             // given presses: until its hello is taken nothing of the frame is shown, dock.css.)
             page.frame.hidden = false;
             delete page.frame.dataset.waiting;
-            page.frame.removeAttribute("inert");
+            // (IN A ROLE the description is read and not pressed: the dock's own press is under it. `drawRoleAsk`.)
+            if (!mine.role) page.frame.removeAttribute("inert");
             $("ask-body").querySelector(".waiting")?.remove();
             const shown = shownNow(page);
             front.greeted(page.id, shown);
-            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown }, originOf(app, here));
+            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", supervisor: true, ...appSession(who, rolePath), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown }, originOf(app, here));
             drawAsking();
         }
         return;
@@ -2479,8 +2699,17 @@ window.addEventListener("message", (event: MessageEvent) => {
             // (SHOWN OR NOT: a page loaded in the back, or under a hidden tab, starts knowing it; `tellShown` says every change.)
             const shown = shownNow(page);
             front.greeted(page.id, shown);
-            tell(app, { type: "hello", ...helloTo(who, !!carry), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown });
+            tell(app, { type: "hello", ...helloTo(who, !!carry), ...appSession(who, rolePath), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown });
             return void keyboardTo(app);
+        }
+        case "waiting-sent": {
+            // THE HOST'S OPTIONAL QUESTION, which any app may ask: "what is waiting that I sent as this account?". The
+            // app is this frame's (the dock's own word), the account is the one in use; the answer is whatever the
+            // account's service says, and the app is told nothing of who asks. An app that never asks still works.
+            const id = (m as { id?: unknown }).id;
+            if (!who || typeof id !== "number") return;
+            const account = inUse(who, rolePath);
+            return void roles.sentAndWaiting(account, app).then((items) => tell(app, { type: "waiting-sent", id, account, items }), () => tell(app, { type: "waiting-sent", id, account, items: [] }));
         }
         case "height":
             // KEPT, AND NOT USED TO SIZE THE FRAME. The mock made each frame as tall as its page, so that the
@@ -2622,7 +2851,17 @@ window.addEventListener("resize", () => {
 // owning app's own refusal. One at a time: a second is refused the same way.
 
 /** (`slot`: the approval page's frame is under the same rule as an app's, slot.ts: a word for its load, the path the dock started, one load.) */
-type Asking = Asked & { frame: HTMLIFrameElement; greeted: boolean; timer: number; slot: Slot };
+type Asking = Asked & {
+    frame: HTMLIFrameElement;
+    greeted: boolean;
+    timer: number;
+    slot: Slot;
+    /** IN A ROLE: what this send becomes (roles-core.ts `roleAsk`); "pending" until the account's service has said. Undefined: no role. */
+    role?: RoleAsk | "pending";
+    /** In a role: the person pressed, and how far the sends have come (the two-step line). */
+    busy?: boolean;
+    step?: number;
+};
 let asking: Asking | undefined;
 
 /** The dock's words over an approval page: both apps by their accounts first (arrive.ts `askingWords`). */
@@ -2638,7 +2877,75 @@ const drawAsking = () => {
     $("ask-x").title = words.close;
     const waiting = $("ask-body").querySelector(".waiting");
     if (asking.greeted) waiting?.remove();
+    drawRoleAsk();
 };
+
+// ---------------------------------------------------------------------
+// SENDS IN A ROLE (spec section 6). What an app sends while a role is in use is not the person's to send: the
+// account's service says what it becomes for this person (`sendOutcome`), and the window says THAT in its own bar:
+// the title of the outcome and the full path. THE BODY STAYS THE TARGET APP'S OWN DESCRIPTION of what is sent, and
+// takes no press in a role (its own "Approve" would send as the person); the dock's line and the one press are
+// under it. The asking app's call is answered "proposed" (or "sent", or the refusal).
+const drawRoleAsk = () => {
+    const had = document.getElementById("ask-role");
+    const mine = asking;
+    if (!mine || !who || typeof mine.role !== "object") return void had?.remove();
+    const role = mine.role;
+    $("ask-app").textContent = role.title;
+    $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
+    const foot = el(
+        "div",
+        { id: "ask-role", "data-outcome": role.outcome },
+        el("p", { id: "ask-role-line" }, role.line),
+        ...(role.twoStep ? [el("div", { class: "two-step", id: "ask-role-steps" }, ...role.twoStep.flatMap((label, i) => [el("span", { class: `d${(mine.step ?? 0) > i ? " y" : ""}` }, (mine.step ?? 0) > i ? "✓" : String(i + 1)), el("span", {}, label)]))] : []),
+        el(
+            "div",
+            { class: "row" },
+            el("button", { class: `press${role.press ? " quiet" : ""}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, role.press ? "Cancel" : "Close"),
+            ...(role.press ? [el("button", { class: "press", type: "button", "data-do": "role-go", id: "ask-role-go", ...(mine.busy ? { disabled: "" } : {}) }, role.press)] : []),
+        ),
+    );
+    if (had) had.replaceWith(foot);
+    else $("ask").append(foot);
+};
+/** The press of the role's window: the person's own sends (propose; or approve, then the account's send), and the app's call is answered. */
+const goRole = () => {
+    const mine = asking;
+    const as = who;
+    if (!mine || !as || typeof mine.role !== "object" || !mine.role.press || mine.busy) return;
+    const role = mine.role;
+    const account = inUse(as, rolePath);
+    mine.busy = true;
+    drawRoleAsk();
+    const finish = (id: number) => {
+        if (asking !== mine) return;
+        carry?.roleAnswer(mine, { result: role.answer === "sent" ? "sent" : "proposed" });
+        // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
+        tell(mine.askerApp, { type: "role-sent", answer: role.answer, id, account });
+        endAsking(true);
+    };
+    const failed = () => {
+        if (asking !== mine) return;
+        mine.busy = false;
+        mine.step = 0;
+        drawRoleAsk();
+    };
+    void roles
+        .propose(account, mine.askerApp, "", ROLE_LIFETIME)
+        .then(async ({ id }) => {
+            if (role.outcome !== "approve-and-send") return finish(id);
+            // "APPROVE AND SEND" IS TWO SENDS: the person's approval, then the account's own (`sendPreApproved`).
+            await roles.approve(id);
+            mine.step = 1;
+            if (asking === mine) drawRoleAsk();
+            await roles.sendPreApproved(id);
+            mine.step = 2;
+            finish(id);
+        })
+        .catch(failed);
+};
+/** How long a proposal made from the dock's window lives: seven days, the spec's default. */
+const ROLE_LIFETIME = 7 * 24 * 3600;
 
 const ask = (asked: Asked) => {
     if (!who) return;
@@ -2685,6 +2992,18 @@ const ask = (asked: Asked) => {
     const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
+    if (rolePath.length) {
+        // IN A ROLE: what this send becomes for this person, asked of the account's service now.
+        mine.role = "pending";
+        const account = inUse(who, rolePath);
+        const person = rolePath.length > 1 ? rolePath[rolePath.length - 2].account : who;
+        const path = rolePath;
+        void Promise.all([roles.sendOutcome(account, person), roles.approvalsNeeded(rolePath[rolePath.length - 1].ownedBy ?? account)]).then(([send, needed]) => {
+            if (asking !== mine) return;
+            mine.role = roleAsk(path, send, needed, roles.nameOf);
+            drawAsking();
+        });
+    }
     frame.src = `${owner}${approve}`;
     /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
     const noPage = () => {
@@ -2776,7 +3095,11 @@ const endAsking = (undecided: boolean) => {
     underAsking(false);
     clearTimeout(was.timer);
     $("ask").classList.remove("hold");
+    // (A send in a role that was not gone on with: View is told so in the dock's words; a role's window closed
+    // undecided is refused as any is. `goRole` has said its own answer before it comes here.)
+    if (undecided && typeof was.role === "object" && was.role.outcome === "refused") carry?.roleAnswer(was, { refused: was.role.title });
     if (undecided) carry?.undecided(was);
+    document.getElementById("ask-role")?.remove();
     forget(was.frame);
     was.frame.remove();
     $("ask-body").replaceChildren();
@@ -3165,6 +3488,10 @@ const start = (account_: string | null) => {
     listAsk++;
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) peer.reset();
+    // (Another account, or nobody: no role of the last one is kept.)
+    rolePath = [];
+    roleRows = undefined;
+    roleSaid = "";
     who = account_;
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
@@ -3189,6 +3516,8 @@ const start = (account_: string | null) => {
             shown?.frame.contentWindow?.postMessage(message, originOf(shown.app, here));
         },
         who: () => who,
+        // (IN A ROLE a page is told the role account, never the person: roles-core.ts `appSession`.)
+        shownTo: () => appSession(who, rolePath).account,
         present: (asked) => ask(asked),
         dismiss: (app, request) => {
             if (asking && asking.app === app && asking.request === request) endAsking(false);
@@ -3365,6 +3694,14 @@ const onDevice = (user: string) => {
 (window as unknown as { __home: object }).__home = {
     get account() {
         return who;
+    },
+    /** The role in use: the accounts of the path (the person first), the account in use, the level. Null: none. */
+    get role() {
+        return who && rolePath.length ? { path: [who, ...rolePath.map((step) => step.account)], account: inUse(who, rolePath), level: levelOf(rolePath) } : null;
+    },
+    /** THE DUMMY HOOKS' OWN HAND (roles-hooks.ts `dummyRemoves`): the story takes the person out of an account. Gone with the dummy module. */
+    dummyRemove(account: string) {
+        if (who) dummyRemoves(account, who);
     },
     get active() {
         return active;
