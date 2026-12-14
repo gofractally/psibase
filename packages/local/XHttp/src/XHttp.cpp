@@ -497,10 +497,19 @@ void XHttp::asyncClose(std::int32_t socket)
 namespace
 {
    // Sends a node-local service's reply. A reply that carries the send-file
-   // header has no body of its own: the header names one of the service's
-   // files in the node's file store and the part of it to send, and the node
-   // sends those bytes itself. Only replies of local services come through
-   // here; a chain service cannot ask for a file.
+   // header has no body of its own: the header lists stretches of the
+   // service's files in the node's file store (Rpc.hpp, HttpFilesReply),
+   // and the node sends those bytes itself, in order, as one body. Only
+   // replies of local services come through here; a chain service cannot
+   // ask for a file. The header is taken off: it never reaches a client.
+   //
+   // The header is refused, never repaired or cut down, unless it is
+   // exactly "<name>;<offset>;<length>" once or more, separated by commas,
+   // at most maxFileStretches times. A name is one or more characters, none
+   // of them a comma, a semicolon or a control character: so no name can
+   // be read as two stretches or as part of the next, whatever a service
+   // calls its files. Whether a file exists, is the service's and is long
+   // enough is the node's check, made for every stretch before a byte goes.
    void sendLocalReply(std::int32_t sock, AccountNumber service, HttpReply&& reply)
    {
       auto pos = std::ranges::find_if(reply.headers,
@@ -510,30 +519,45 @@ namespace
          psibase::socketSend(sock, psio::to_pssz(std::move(reply)));
          return;
       }
-      // "<name>;<offset>;<length>"
-      std::string_view value  = pos->value;
-      auto             first  = value.find(';');
-      auto             second = first == std::string_view::npos ? first : value.find(';', first + 1);
-      check(second != std::string_view::npos, "malformed send-file header");
-      auto number = [](std::string_view text)
+      const char* malformed = "malformed send-file header";
+      auto        number    = [&](std::string_view text)
       {
          std::uint64_t result = 0;
-         check(!text.empty() && text.size() <= 19, "malformed send-file header");
+         check(!text.empty() && text.size() <= 19, malformed);
          for (char ch : text)
          {
-            check(ch >= '0' && ch <= '9', "malformed send-file header");
+            check(ch >= '0' && ch <= '9', malformed);
             result = result * 10 + static_cast<std::uint64_t>(ch - '0');
          }
          return result;
       };
-      HttpFileReply file{.service = service,
-                         .file    = std::string{value.substr(0, first)},
-                         .offset  = number(value.substr(first + 1, second - first - 1)),
-                         .length  = number(value.substr(second + 1))};
+      HttpFilesReply   files{.service = service};
+      std::string_view rest = pos->value;
+      while (true)
+      {
+         check(files.stretches.size() < maxFileStretches, "too many stretches in send-file header");
+         auto comma = rest.find(',');
+         auto item  = rest.substr(0, comma);
+         auto first = item.find(';');
+         auto second = first == std::string_view::npos ? first : item.find(';', first + 1);
+         check(second != std::string_view::npos &&
+                   item.find(';', second + 1) == std::string_view::npos,
+               malformed);
+         auto name = item.substr(0, first);
+         check(!name.empty(), malformed);
+         for (char ch : name)
+            check(static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7f, malformed);
+         files.stretches.push_back({.file   = std::string{name},
+                                    .offset = number(item.substr(first + 1, second - first - 1)),
+                                    .length = number(item.substr(second + 1))});
+         if (comma == std::string_view::npos)
+            break;
+         rest.remove_prefix(comma + 1);
+      }
       reply.headers.erase(pos);
       reply.body.clear();
-      file.reply = std::move(reply);
-      psibase::socketSend(sock, psio::to_pssz(std::move(file)), sendFileFlag);
+      files.reply = std::move(reply);
+      psibase::socketSend(sock, psio::to_pssz(std::move(files)), sendFilesFlag);
    }
 }  // namespace
 
