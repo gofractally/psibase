@@ -14,6 +14,10 @@
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
 //   OPEN_SIGNUP=1  also press "Open sign-up" (two more touches)
+//   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
+//                  before they are saved (default: what the page has)
+//   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
+//                  (default: what the page has)
 //   PSINODE_BIN    the node to start (default the build's psinode-rs)
 //   PSINODE_ARGS   more options for the node, which are then in the hand-off's
 //                  command line (a person's start has none)
@@ -407,6 +411,9 @@ export const partOne = async (options = {}) => {
     const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
     const build = path.resolve(options.build);
     const set = options.packageSet ?? "prod";
+    // (Read from the environment here too, so that a tool that calls `partOne` passes them on by doing nothing.)
+    const signupGift = options.signupGift ?? (process.env.SIGNUP_GIFT || undefined);
+    const signupFunds = options.signupFunds ?? (process.env.SIGNUP_FUNDS || undefined);
     const madeDir = !options.chainDir;
     const chainDir = options.chainDir ? path.resolve(options.chainDir) : fs.mkdtempSync(path.join(os.tmpdir(), "vault1213-chain-"));
     fs.mkdirSync(chainDir, { recursive: true });
@@ -696,6 +703,7 @@ export const partOne = async (options = {}) => {
         if ((await W.page.locator('[data-testid="signup-dev-provider"]').getAttribute("aria-checked")) !== "true") await W.page.click('[data-testid="signup-dev-provider"]');
         // (A name of this node's own for the sign-up account: `signup` is an account every chain has.)
         await W.page.fill('[data-testid="signup-inviter"]', "signupsvc");
+        if (signupGift) await W.page.fill('[data-testid="signup-gift"]', signupGift);
         await W.page.click('[data-testid="signup-save"]');
         await W.page.waitForSelector('[data-testid="signup-said"]:has-text("Saved.")', { timeout: T });
         // What a visitor is told: the account that will invite, and that nothing is open yet
@@ -712,6 +720,7 @@ export const partOne = async (options = {}) => {
     W.signup = { open: false, why: "Open sign-up was not asked for (OPEN_SIGNUP=1 asks): it needs the producer's account to be the vault key's, which the boot does not leave it yet" };
     if (options.openSignup) await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
         await openTab("Sign-up");
+        if (signupFunds) await W.page.fill('[data-testid="signup-fund-balance"]', signupFunds);
         const before = touches();
         await W.page.click('[data-testid="signup-open-chain"]');
         try {
@@ -743,6 +752,9 @@ export const partOne = async (options = {}) => {
             if (!paid(funds)) await pause(500);
         }
         expect(paid(funds), `60 s after the payment the page still says of the sign-up account: ${funds || "(nothing)"}`);
+        // What the node says the account holds now (GET /inviter, which the page's sentence is drawn from)
+        const inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
+        W.signup.holds = { balance: inviter.balance ?? null, unit: inviter.unit ?? null, fuel: inviter.fuel ?? null, covers: inviter.covers ?? null };
     });
 
     await step("the operator reads at Sign-up that visitors must sign in, turns that off and a visitor is served, turns it on and a visitor is refused again", async () => {
@@ -859,7 +871,7 @@ export const partOne = async (options = {}) => {
         network: { host, httpsPort: W.port, socket: W.socket, caCert: W.caCert, chainDir },
         tools: { psibase: W.tools.psibase, packages: W.tools.packages, clpsi: W.tools.clpsi, ...(W.tools.clpsi ? {} : { clpsiWhy: "this build has no clpsi binary at rust/release/clpsi" }) },
         signup: W.signup.open
-            ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel }
+            ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
         chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
