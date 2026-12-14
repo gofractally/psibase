@@ -762,7 +762,10 @@ std::optional<HttpReply> XHttp::query(HttpRequest request)
 
 bool XHttp::identityRequired()
 {
-   check(getSender() == AccountNumber{"x-events"}, "Wrong sender");
+   // x-events, for its socket; x-proxy, for a chain host that is routed
+   // through it: neither is a request the chain's HTTP service sees.
+   auto sender = getSender();
+   check(sender == AccountNumber{"x-events"} || sender == AccountNumber{"x-proxy"}, "Wrong sender");
    return identityGate();
 }
 

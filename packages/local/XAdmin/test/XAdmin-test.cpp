@@ -2310,7 +2310,8 @@ TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors m
       auto code  = readWholeFile("XProxy.wasm");
       auto reply = f.t.http(HttpRequest{.host        = "x-admin.psibase.io",
                                         .method      = "PUT",
-                                        .target      = "/services/x-proxy",
+                                        // (as a node's own services are: it acts for the chain's HTTP service)
+                                        .target      = "/services/x-proxy?isPrivileged=1",
                                         .contentType = "application/wasm",
                                         .body        = std::move(code)});
       REQUIRE(reply.status == HttpStatus::ok);
@@ -2320,7 +2321,11 @@ TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors m
       REQUIRE(f.send("POST", "/register_server", row, {}, "x-http.psibase.io").status ==
               HttpStatus::ok);
    gate(false);
-   CHECK(visitor().first == HttpStatus::ok);
+   {
+      auto [status, body] = visitor();
+      INFO(body);
+      CHECK(status == HttpStatus::ok);
+   }
    gate(true);
    // (The fault: a host that goes through x-proxy answering somebody the
    // node answers nowhere else.)
@@ -2337,6 +2342,7 @@ TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors m
                                      .contentType = "application/graphql",
                                      .headers     = {remote, {"Authorization", "Bearer " + token}},
                                      .body = std::vector<char>(query.begin(), query.end())});
+   INFO(text(reply));
    CHECK(reply.status == HttpStatus::ok);
 }
 
