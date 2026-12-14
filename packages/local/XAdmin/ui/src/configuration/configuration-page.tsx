@@ -32,6 +32,7 @@ import { useServerSpecs } from "../hooks/use-server-specs";
 import { useChainReady } from "../hooks/use-statuses";
 import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
+import { MinerPotContent } from "./miner-pot";
 import { NodeAdminsContent } from "./node-admins";
 import { ServiceSecretsContent } from "./service-secrets";
 import { SignupSettingsContent } from "./signup-settings";
@@ -488,6 +489,7 @@ export const ConfigurationForm = ({
                                     setSelectedTab("secrets")
                                 }
                             />
+                            <MinerPotContent />
                         </TabsContent>
 
                         {chainReady && (
