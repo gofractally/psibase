@@ -74,6 +74,12 @@ await context.addInitScript(
             // (`/page/mute…` has NO library: it says to the dock only what the walk tells it to.)
             if (window.location.pathname.startsWith("/page/mute")) return void (window.ready = true);
             const lib = await import("/common/common-lib.js");
+            // (`/page/rewrite`: the page changes its own address as soon as its library is there, before the dock's
+            // word can have come: the hello is to say the path the document LOADED with.)
+            if (window.location.pathname === "/page/rewrite") {
+                window.rewroteAt = { heardWord: JSON.parse(sessionStorage.getItem("walk.words") ?? "[]").length > (window.__wordsAtStart ?? 0) };
+                window.history.replaceState(null, "", "/page/rewritten");
+            }
             window.lib = lib;
             window.plugin = lib.clientPlugin();
             window.heard = [];
@@ -98,13 +104,15 @@ await context.addInitScript(
         // as the library does: it asks for the word as it starts and also hears the one posted at the load; the
         // first wins, ONE hello per load, with the page's own path.)
         let greeted = false;
+        window.__wordsAtStart = JSON.parse(sessionStorage.getItem("walk.words") ?? "[]").length;
+        const loadedAt = `${window.location.pathname}${window.location.search}${window.location.hash}`;
         window.addEventListener("message", (e) => {
             const m = e.data;
             if (e.source !== window.parent || !m || m.dock !== 1 || m.type !== "word") return;
             sessionStorage.setItem("walk.words", JSON.stringify([...new Set([...JSON.parse(sessionStorage.getItem("walk.words") ?? "[]"), m.word])]));
             if (!shim || greeted || window.location.pathname.startsWith("/page/mute")) return;
             greeted = true;
-            window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` }, e.origin);
+            window.parent.postMessage({ dock: 1, type: "hello", word: m.word, path: loadedAt }, e.origin);
         });
         if (shim && window.top !== window && !window.location.pathname.startsWith("/page/mute")) window.parent.postMessage({ dock: 1, type: "ask-word" }, "*");
         const start = () => (leave(), run().catch((e) => console.error("harness:", e)));
@@ -1167,7 +1175,9 @@ await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a folder of an app
     const x = { slot: await slotOf("exchange"), place: (await dockState(page)).routes.exchange, tab: new URL(page.url()).pathname, frame: (await slotFrame("exchange")).url(), note: await page.evaluate(() => (document.getElementById("note").hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " "))) };
     // FAULT CAUGHT: the dock starts the path as it was written; the node redirects the frame, the page says the path it is at, and the slot is covered.
     check(x.slot?.cover === "" && x.slot.path === "/account/", `the exchange's /account in the dock: the slot is ${JSON.stringify(x.slot)}, the frame at ${x.frame}, the dock says "${x.note}"; the documents asked for: ${asked.join(", ")}`);
-    check(asked.length === 1 && asked[0] === "/account/", `the frame asked the node for ${asked.join(", ") || "nothing"}: the dock is to start /account/ itself, once`);
+    // (As the dock's page starts, the node's word on the path can come after the frame was started as written:
+    // the dock then loads /account/ anew itself. Either way the LAST load is the dock's own, of /account/.)
+    check(asked.at(-1) === "/account/" && asked.filter((at) => at === "/account").length <= 1 && x.slot.loads === 1, `the frame asked the node for ${asked.join(", ") || "nothing"}: the last is to be the dock's own start of /account/`);
     check(x.place === "/account/" && x.tab === "/@exchange/account/" && x.frame === `${originOf("exchange")}/account/`, `the place is ${x.place}, the tab at ${x.tab}, the frame at ${x.frame}`);
 
     // 2. A GO TO A FOLDER WITHOUT ITS SLASH. (Answered here as the node answers: the path redirects to the one with
@@ -1204,7 +1214,27 @@ await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a folder of an app
     } finally {
         for (const [where, how] of routes) await context.unroute(where, how);
     }
-    return `the exchange's /account was started at /account/ (one request, no redirect) and shown; a go to /page/mutefolder?x=1#y was started at /page/mutefolder/?x=1#y, the place and the tab's address with it`;
+    return `the exchange's /account was started at /account/ (${asked.length === 1 ? "at once: one request, no redirect" : `after the node's late word: ${asked.join(", ")}`}) and shown; a go to /page/mutefolder?x=1#y was started at /page/mutefolder/?x=1#y, the place and the tab's address with it`;
+});
+
+await step(p, `A PAGE THAT REWRITES ITS OWN ADDRESS AS IT STARTS IS GREETED: a page of ${SHOP}'s that the dock starts at /page/rewrite?funds=back and that turns its address into /page/rewritten as soon as its library is loaded (as an app's page does that drops a mark from its address on mount); its hello says the path it LOADED with, the one the dock started, and the slot is shown`, async () => {
+    // (NOT THE EXPLORER, whose page does this at /producers: it has no listing in the store, cannot have one (the
+    // store lists only apps whose site is in Files) and is not in the one list of apps' names, so no dock holds it.)
+    let f = await slotFrame(SHOP);
+    await askGo(f, { path: "/page/rewrite?funds=back" });
+    await page.waitForFunction((a) => window.__home.slots[a]?.path === "/page/rewrite?funds=back" && window.__home.slots[a]?.loads === 1, SHOP, { timeout: T }).catch(() => undefined);
+    await shownSlot(SHOP, 8000).catch(() => undefined);
+    f = await slotFrame(SHOP);
+    const e = { slot: await slotOf(SHOP), frame: f.url(), note: await page.evaluate(() => (document.getElementById("note").hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " "))) };
+    // (That the page did rewrite its address, and before its hello could have been said, is what makes this a test.)
+    const rewrote = await f.evaluate(() => window.rewroteAt ?? null);
+    check(new URL(e.frame).pathname === "/page/rewritten" && rewrote && rewrote.heardWord === false, `the test page is at ${e.frame} and rewrote its address ${JSON.stringify(rewrote)}: it is to do so before the dock's word reaches it, or this step holds nothing`);
+    // FAULT CAUGHT (the library's, or the dock's): the hello says the address the page has made of its own since it loaded, and is refused.
+    check(e.slot?.cover === "" && e.slot.path === "/page/rewrite?funds=back" && e.slot.loads === 1, `a page that rewrote its address as it started: the slot is ${JSON.stringify(e.slot)}, the frame at ${e.frame}, the dock says "${e.note}"`);
+    await askGo(f, { path: HARNESS });
+    await page.waitForFunction(([a, to]) => window.__home.routes[a] === to && window.__home.slots[a]?.cover === "", [SHOP, HARNESS], { timeout: T });
+    await harnessUp(await slotFrame(SHOP), "back at the test page");
+    return "started at /page/rewrite?funds=back, greeted with that path, its page at /page/rewritten in the same load";
 });
 
 await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load and NOTHING ELSE until its hello is taken; then "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
