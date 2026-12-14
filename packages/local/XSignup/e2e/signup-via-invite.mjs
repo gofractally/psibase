@@ -8,12 +8,16 @@
 //       node signup-via-invite.mjs <port> <chain-dir> <build-dir>
 //
 // run from a directory that has playwright-core in node_modules.
-// BOOT_KEY: the private key file of the producer's account, on a chain whose
-// producer signs (boot-chain.sh's BOOT_KEY); a chain booted without a key
-// needs none. Such a chain has a block-signing key too, in <chain-dir>/block.key
-// (or the file BOOT_BLOCK_KEY names): it signs what is sent as `root`, as
-// `psibase create` is, and THE FIRST STEP on such a chain is that nothing of
-// the producers' is taken without it.
+// BOOT_KEY: the private key file of the producer's account, on a chain
+// booted with a key (boot-chain.sh's BOOT_KEY); a chain booted without a key
+// needs none. It signs what is sent as `root` too, as `psibase create` is:
+// the producers' authority is proven by the producers' accounts. Such a
+// chain has a block-signing key, in <chain-dir>/block.key (or the file
+// BOOT_BLOCK_KEY names), which signs blocks and nothing else, and THE FIRST
+// STEP on such a chain is that nothing of the producers' is taken unsigned
+// or with the block key's signature alone, and that it is taken with the
+// producer's account's. On a chain booted without a key the first step is
+// that the producer's account, on auth-any, takes it unsigned.
 //
 // PART 1, the node's own sign-up: "Create an account" on the sign-up
 // service's first page; the development provider; the page that asks for
@@ -36,7 +40,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 // (Run from a copy elsewhere, as a script that needs node_modules beside it is: CHAIN_CLI names the file.)
-const { producersSign } = await import(process.env.CHAIN_CLI ?? new URL("../../../user/Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
+const { producersSign, producersOpen } = await import(process.env.CHAIN_CLI ?? new URL("../../../user/Tokens/ui/e2e/chain-cli.mjs", import.meta.url).href);
 
 const [port, chainDir, buildDir] = process.argv.slice(2);
 if (!/^\d+$/.test(port ?? "") || !chainDir || !buildDir) {
@@ -69,8 +73,8 @@ const P = (args, input) =>
         stdio: ["pipe", "pipe", "pipe"],
     });
 // EVERYTHING THE COMMAND LINE SENDS IS SIGNED: the accounts it makes authenticate with auth-sig and a key made for
-// this run, and each push carries that key's signature and, where the chain's producer signs (BOOT_KEY), the
-// producer's account's and the block key's (`root`, as which `psibase create` sends, is the producers'). So the
+// this run, and each push carries that key's signature and, where the chain was booted with a key (BOOT_KEY), the
+// producer's account's (`root`, as which `psibase create` sends, is the producers', and their accounts prove it). So the
 // same calls work on a chain with no `auth-any` (ProdDefault) and on one whose producer signs
 // with nothing (DevDefault, where a signature nobody asked for is checked and then not needed).
 const accountKey = path.join(os.tmpdir(), `signup-via-invite-${process.pid}-${Date.now().toString(36)}.key`);
@@ -86,7 +90,7 @@ if (blockKey && !fs.existsSync(blockKey)) {
     console.error(`the chain has BOOT_KEY, and there is no block-signing key at ${blockKey}, where boot-chain.sh puts it (BOOT_BLOCK_KEY names another file)`);
     process.exit(2);
 }
-const signing = ["--sign", accountKey, ...(producerKey ? ["--sign", producerKey, "--sign", blockKey] : [])];
+const signing = ["--sign", accountKey, ...(producerKey ? ["--sign", producerKey] : [])];
 const push = (actions) => P(["push", ...signing, "-"], JSON.stringify(actions));
 /** What an action returned, from the trace of a transaction of that one action. */
 const returned = (action) => {
@@ -250,11 +254,14 @@ const acceptInvite = async (p, name) => {
 
 const a = await person("A");
 
-// (Before anything else on a chain whose producer signs: chain-cli.mjs says what each of the three answers means.)
+// (Before anything else: chain-cli.mjs says what each answer means.)
 if (producerKey)
-    await step(a, "what is the producers' needs the block key's signature: unsigned as root refused, unsigned create through the port refused, signed taken", async () =>
-        producersSign({ run: P, bin: path.join(buildDir, "rust/release/psibase"), host, port, accountKey, blockKey }),
+    await step(
+        a,
+        "what is the producers' needs the producer's account's signature: unsigned as root refused, unsigned create through the port refused, signed with the block key alone refused, signed with the producer's account's key taken",
+        async () => producersSign({ run: P, bin: path.join(buildDir, "rust/release/psibase"), host, port, accountKey, producerKey, blockKey }),
     );
+else await step(a, "a chain booted without a key: unsigned as root is taken, by the producer's account on auth-any", async () => producersOpen({ run: P }));
 const A = `a${rand()}one`;
 let inviteA;
 
