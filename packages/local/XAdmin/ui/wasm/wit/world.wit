@@ -27,7 +27,34 @@ interface util {
     deserialize-trace: func(buffer: list<u8>) -> result<string, string>;
 }
 
+// Transactions the admin page sends as the producer's account. The page
+// builds them here, has the node's vault sign their digest after a touch of
+// the passkey (x-admin's /vault/sign-as-accounts), and pushes them. No key
+// is here: the claim is a public key.
+interface transactions {
+    // What the page read from the chain's head (`/common/tapos/head`): the
+    // transaction is SEQUENCED (gofractally/psibase#2512), its sequence the
+    // head's time in seconds, so that a person's touch may take its time.
+    record head {
+        ref-block-index: u8,
+        ref-block-suffix: u32,
+        time-seconds: u32,
+    }
+
+    // The sign-up account made on the key the node signs as it with, with
+    // the producer's account as its recovery partner, and given fuel. Sent
+    // as `producer`, whose key (PEM) is the transaction's one claim.
+    make-signup-account: func(producer: string, producer-key: string, account: string, account-key: string, token: u32, fuel: u64, at: head) -> result<list<u8>, string>;
+
+    // `amount` of the token paid from the producer's account to `account`.
+    pay: func(producer: string, producer-key: string, account: string, token: u32, amount: u64, memo: string, at: head) -> result<list<u8>, string>;
+
+    // The transaction with its signatures, as the chain takes a pushed one.
+    signed: func(transaction: list<u8>, proofs: list<list<u8>>) -> result<list<u8>, string>;
+}
+
 world impl {
+    export transactions;
     export boot;
     export util;
     export packages;

@@ -6,6 +6,7 @@ use bindings::*;
 
 use exports::psibase::x_admin::boot::{Guest as Boot, *};
 use exports::psibase::x_admin::packages::Guest as Packages;
+use exports::psibase::x_admin::transactions::{Guest as Transactions, Head};
 use exports::psibase::x_admin::util::Guest as Util;
 
 use psibase::*;
@@ -123,6 +124,120 @@ impl Boot for XAdminPlugin {
         }
 
         Ok((boot_transactions, transactions, labels))
+    }
+}
+
+fn account(name: &str) -> Result<AccountNumber, String> {
+    AccountNumber::from_exact(name).map_err(|e| format!("{name}: {e}"))
+}
+
+fn public_key(pem: String) -> Result<AnyPublicKey, String> {
+    parse_public_key_pem(Some(pem))?.ok_or_else(|| "no key".to_string())
+}
+
+/// A sequenced transaction of `sender` (the sender of its first action)
+/// with one claim, the sender's key.
+fn sequenced(
+    sender: AccountNumber,
+    key: &AnyPublicKey,
+    actions: Vec<Action>,
+    at: &Head,
+) -> Vec<u8> {
+    let transaction = Transaction {
+        tapos: Tapos::sequenced(
+            next_sequence(sender, TimePointSec::from_ticks(at.time_seconds as i64)),
+            at.ref_block_index,
+            at.ref_block_suffix,
+        ),
+        actions,
+        claims: vec![key.key.clone()],
+    };
+    psio::to_pssz(&transaction)
+}
+
+fn payment(
+    from: AccountNumber,
+    to: services::tokens::Address,
+    token: u32,
+    amount: u64,
+    memo: &str,
+) -> Result<Action, String> {
+    Ok(services::tokens::Wrapper::pack_from(from).transfer(
+        token,
+        services::tokens::Address::own(from),
+        to,
+        services::token_types::Quantity::new(amount),
+        Memo::new(memo.to_string()).map_err(|e| e.to_string())?,
+        Vec::new(),
+        0,
+        0,
+    ))
+}
+
+impl Transactions for XAdminPlugin {
+    fn make_signup_account(
+        producer: String,
+        producer_key: String,
+        new_account: String,
+        account_key: String,
+        token: u32,
+        fuel: u64,
+        at: Head,
+    ) -> Result<Vec<u8>, String> {
+        let producer = account(&producer)?;
+        let new_account = account(&new_account)?;
+        let actions = vec![
+            new_account_key_action(producer, new_account, &public_key(account_key)?),
+            payment(
+                producer,
+                services::virtual_server::fuel_address(new_account, None),
+                token,
+                fuel,
+                "fuel for the sign-up account",
+            )?,
+        ];
+        Ok(sequenced(
+            producer,
+            &public_key(producer_key)?,
+            actions,
+            &at,
+        ))
+    }
+
+    fn pay(
+        producer: String,
+        producer_key: String,
+        to: String,
+        token: u32,
+        amount: u64,
+        memo: String,
+        at: Head,
+    ) -> Result<Vec<u8>, String> {
+        let producer = account(&producer)?;
+        let to = account(&to)?;
+        let actions = vec![payment(
+            producer,
+            services::tokens::Address::own(to),
+            token,
+            amount,
+            &memo,
+        )?];
+        Ok(sequenced(
+            producer,
+            &public_key(producer_key)?,
+            actions,
+            &at,
+        ))
+    }
+
+    fn signed(transaction: Vec<u8>, proofs: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
+        // (Read back first: bytes that are no transaction are not sent.)
+        psio::from_pssz::<Transaction>(&transaction).map_err(|e| e.to_string())?;
+        Ok(psio::to_pssz(&SignedTransaction {
+            transaction: psio::pssz::Nested::unchecked(transaction),
+            proofs,
+            subjectiveData: None,
+        }))
     }
 }
 

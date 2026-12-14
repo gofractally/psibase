@@ -12,14 +12,23 @@ import { Input } from "@shared/shadcn/ui/input";
 import { Label } from "@shared/shadcn/ui/label";
 import { Switch } from "@shared/shadcn/ui/switch";
 
+import { useConfig } from "../hooks/use-config";
+import { wasCancelled } from "../lib/admin-login";
+import { openSignup } from "../lib/open-signup";
 import {
     type SignupConfig,
     inviterStanding,
     signupAdmin,
 } from "../lib/signup-admin";
-import { signupConfigKey, signupSecretsKey } from "./service-secrets";
+import { vaultAdmin } from "../lib/vault-admin";
+import {
+    signupConfigKey,
+    signupSecretsKey,
+    vaultContentsKey,
+} from "./service-secrets";
 
 const signup = signupAdmin();
+const vault = vaultAdmin();
 const inviterKey = ["x-signup", "inviter"] as const;
 
 const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -40,6 +49,13 @@ export const SignupSettingsContent = () => {
         refetchInterval: 5000,
     });
 
+    const { data: nodeConfig } = useConfig();
+    const { data: contents } = useQuery({
+        queryKey: vaultContentsKey,
+        queryFn: () => vault.contents(),
+    });
+    const [fuel, setFuel] = useState("1000");
+    const [balance, setBalance] = useState("100000");
     const [draft, setDraft] = useState<SignupConfig>();
     const [busy, setBusy] = useState(false);
     const [said, setSaid] = useState("");
@@ -125,6 +141,88 @@ export const SignupSettingsContent = () => {
                         {inviter.made_today} made today, {String(inviter.made_total)} in
                         all.
                     </p>
+                )}
+                {inviter?.key && inviter.token != null && (
+                    <div
+                        className="grid gap-2 rounded-md border p-3"
+                        data-testid="signup-open-on-chain"
+                    >
+                        <p className="text-sm font-medium">
+                            {inviter.ready
+                                ? "Give the account more to hand out"
+                                : "Make the account on the chain"}
+                        </p>
+                        <p className="text-muted-foreground text-xs">
+                            Sent as your producer account
+                            {nodeConfig?.producer
+                                ? ` (${nodeConfig.producer})`
+                                : ""}
+                            , which pays. The node&apos;s vault signs for
+                            that account after you touch your passkey:
+                            once to make the account and give it fuel,
+                            once to pay it.
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                            <div className="grid gap-1">
+                                <Label htmlFor="signup-fund-fuel">Fuel</Label>
+                                <Input
+                                    id="signup-fund-fuel"
+                                    data-testid="signup-fund-fuel"
+                                    value={fuel}
+                                    disabled={inviter.ready}
+                                    onChange={(e) => setFuel(e.target.value)}
+                                />
+                            </div>
+                            <div className="grid gap-1">
+                                <Label htmlFor="signup-fund-balance">
+                                    To hand out
+                                </Label>
+                                <Input
+                                    id="signup-fund-balance"
+                                    data-testid="signup-fund-balance"
+                                    value={balance}
+                                    onChange={(e) =>
+                                        setBalance(e.target.value)
+                                    }
+                                />
+                            </div>
+                        </div>
+                        <div>
+                            <Button
+                                type="button"
+                                size="sm"
+                                disabled={
+                                    busy || !nodeConfig?.producer || !contents
+                                }
+                                data-testid="signup-open-chain"
+                                onClick={() =>
+                                    void run(
+                                        () =>
+                                            openSignup({
+                                                producer:
+                                                    nodeConfig!.producer,
+                                                fuel,
+                                                balance,
+                                                passkeys:
+                                                    navigator.credentials,
+                                                development:
+                                                    contents!.development,
+                                                progress: setSaid,
+                                            }).catch((e) => {
+                                                if (wasCancelled(e))
+                                                    throw new Error(
+                                                        "The passkey was not touched: nothing more was sent.",
+                                                    );
+                                                throw e;
+                                            }),
+                                        "The sign-up account is made and paid.",
+                                    )
+                                }
+                            >
+                                {inviter.ready ? "Pay the account" : "Open sign-up"}
+                            </Button>
+                        </div>
+                    </div>
                 )}
                 {inviter?.ready && (
                     <div>
