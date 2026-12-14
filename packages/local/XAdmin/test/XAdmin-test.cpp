@@ -2237,6 +2237,53 @@ TEST_CASE("x-http: x-admin's own server is not taken away or pointed elsewhere")
    CHECK(keys() == HttpStatus::unauthorized);
 }
 
+TEST_CASE("x-proxy: a chain host routed through it is held to whether visitors must sign in")
+{
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   const std::string query = R"({ getAccount(accountName: "accounts") { accountNum } })";
+   // Somebody signed in to nothing asks an app of the chain a question
+   auto visitor = [&]
+   {
+      auto reply = f.t.http(HttpRequest{.host        = "accounts.psibase.io",
+                                        .method      = "POST",
+                                        .target      = "/graphql",
+                                        .contentType = "application/graphql",
+                                        .headers     = {remote},
+                                        .body = std::vector<char>(query.begin(), query.end())});
+      return std::pair{reply.status, text(reply)};
+   };
+   auto gate = [&](bool required)
+   {
+      REQUIRE(f.send("PUT", "/identity_gate", required ? R"({"required":true})" : R"({"required":false})",
+                     {}, "x-http.psibase.io")
+                  .status == HttpStatus::ok);
+   };
+   // The node's admin routes the app's host through x-proxy
+   REQUIRE(f.send("POST", "/register_server", R"({"service":"accounts","server":"x-proxy"})", {},
+                  "x-http.psibase.io")
+               .status == HttpStatus::ok);
+   gate(false);
+   CHECK(visitor().first == HttpStatus::ok);
+   gate(true);
+   // (The fault: a host that goes through x-proxy answering somebody the
+   // node answers nowhere else.)
+   auto [status, body] = visitor();
+   INFO(body);
+   CHECK(status == HttpStatus::unauthorized);
+   CHECK(body == R"({"error":"sign-in required"})");
+   // Somebody who is signed in is answered through it
+   auto alice = chain.addAccount("alice");
+   auto token = chain.login(alice, SystemService::Accounts::service);
+   auto reply = f.t.http(HttpRequest{.host        = "accounts.psibase.io",
+                                     .method      = "POST",
+                                     .target      = "/graphql",
+                                     .contentType = "application/graphql",
+                                     .headers     = {remote, {"Authorization", "Bearer " + token}},
+                                     .body = std::vector<char>(query.begin(), query.end())});
+   CHECK(reply.status == HttpStatus::ok);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
