@@ -453,12 +453,12 @@ and for the node's peers.
   is locked until a passkey touch, as every other key of the node.
 - x-signup's provider secrets; x-files' host key (not landed); the node's
   identity of #2529.
-- XKeys (`packages/local/XKeys`): it keeps private keys in its node-local
-  table for the services that call it (`newKey`, `signTx`; x-signup's
-  inviter key). By the owner's rule those are keys "from anywhere else".
-  They move to labels of the calling service (`<caller>.<name>`), with
-  XKeys as a service that asks the vault, or it goes and its callers ask
-  the vault themselves. Not decided which; psibase-ea owns the package.
+- XKeys (`packages/local/XKeys`): DONE. It kept private keys in its
+  node-local table for the services that called it. It keeps none now: a
+  node service asks the vault for itself (a key under its own label, the
+  public key and a signature), and what is left of XKeys is the one call
+  that needs its privilege, `askAs`: asking a chain service something as
+  an account whose key the caller holds in the vault.
 
 `POST /native/admin/keys/prove` while the vault is locked: as today for a
 key the node does not hold, 404 with the reason, the reason being that
