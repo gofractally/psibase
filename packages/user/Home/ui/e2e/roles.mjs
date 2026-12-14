@@ -24,6 +24,7 @@
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
+//   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 20000000 = 2,000 PSI>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
 //
@@ -54,7 +55,7 @@ const p = await person();
 await signUpAtWww(p, name);
 for (const account of [team, union, hold, other]) {
     cli(["create", "-i", account]);
-    execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account], { env: { ...process.env }, encoding: "utf8" });
+    execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, process.env.ROLES_FUEL_AMOUNT || "20000000"], { env: { ...process.env }, encoding: "utf8" });
 }
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
 const record = (account, members) => [

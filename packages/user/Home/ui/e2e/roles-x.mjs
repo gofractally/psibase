@@ -9,6 +9,7 @@
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, AuthMulti and Profiles installed, never somebody's demo):
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
+//   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 20000000 = 2,000 PSI>]
 //   node roles-x.mjs <port>
 // (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use.)
 // (Like the other walks here it is run from a folder where `playwright-core` resolves, beside lib.mjs; copied there,
@@ -28,7 +29,7 @@ const team = "team" + rand();
 const p = await person();
 await signUpAtWww(p, name);
 cli(["create", "-i", team]);
-execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), team], { env: { ...process.env }, encoding: "utf8" });
+execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), team, process.env.ROLES_FUEL_AMOUNT || "20000000"], { env: { ...process.env }, encoding: "utf8" });
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
 cli(["push", "-"], JSON.stringify([
     { sender: team, service: "auth-multi", method: "setRecord", data: { account: team, members: [m(name), m("alice")], needed: 1, control: 1, public: false, lifetime: 604800 } },
