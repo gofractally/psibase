@@ -106,11 +106,15 @@ if(DEFINED IS_WASM)
     # at a host. These ran by hand only.
     add_usr_cargo_psibase_test(Hosts)
     add_usr_cargo_psibase_test(Mailbox)
-    # Not registered yet: the chain tests of x-files, the node-local file
-    # service (local/XFiles). They install and configure the service on a
-    # chain whose vault was never unlocked, and such a chain is no longer an
-    # admin, so they stop at the install. They are registered once they
-    # unlock the vault first.
+    # x-files, the node-local file service: its crate is under local/ and
+    # is a member of the user workspace, so it builds into that target
+    # directory and waits its turn there.
+    add_test(
+        NAME rs-test-XFiles
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/local/XFiles/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
+    )
+    set_tests_properties(rs-test-XFiles PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)
