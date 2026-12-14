@@ -6,11 +6,12 @@ import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 import { useConfig } from "../hooks/use-config";
 import { usePeers } from "../hooks/use-peers";
 import { useStatuses } from "../hooks/use-statuses";
+import { withoutChain } from "../lib/node-status";
 
 export const StatusBanner = () => {
     const { error: peersError } = usePeers();
 
-    const { error: configError } = useConfig();
+    const { data: config, error: configError } = useConfig();
     const { data: status, error: statusError } = useStatuses();
 
     // "storage-pressure-unavailable" is not a state of the node's: it says
@@ -33,7 +34,18 @@ export const StatusBanner = () => {
                         degraded.
                     </>
                 );
-            case "needgenesis":
+            case "needgenesis": {
+                // A node with no block is not always a node with no
+                // network (src/lib/node-status.ts).
+                const now = withoutChain(config?.peers);
+                if (now.state === "unknown") return null;
+                if (now.state === "joining")
+                    return (
+                        <div data-testid="status-joining">
+                            Joining a network through {now.peers.join(", ")}
+                            : this node has none of its blocks yet.
+                        </div>
+                    );
                 return (
                     <div>
                         <div>No chain running.</div>
@@ -54,10 +66,11 @@ export const StatusBanner = () => {
                         </div>
                     </div>
                 );
+            }
             default:
                 return <>{s}</>;
         }
-    });
+    }).filter((words) => words !== null);
 
     if (!serverStatus || serverStatus.length == 0) {
         return null;
