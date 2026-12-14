@@ -10,7 +10,7 @@
 //   signed in by passkey,
 //     to a node service (`x-…`)   `Authorization: Bearer padm.<token>`, the token
 //                                 from `POST /admin-login/token` on the admin host
-//     to a chain service          the chain token from `GET /admin_login`
+//     to a chain service          the chain token from `POST /admin_login`
 //   an admin by other means       the chain token to every other host, which is
 //                                 what these pages sent before there was a passkey
 //
@@ -139,7 +139,11 @@ export const adminRequests = ({
     // none (503). Given for a passkey session it says when it ends
     // (`expires`); given to an admin by other means it does not.
     const chainToken = kept(async () => {
+        // (A POST: the node makes and records a token for it.)
         const reply = await ask("/admin_login", {
+            method: "POST",
+            credentials: "same-origin",
+            cache: "no-store",
             headers: { Accept: "application/json" },
         });
         if (reply.status === 503) return undefined;

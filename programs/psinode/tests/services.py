@@ -104,7 +104,7 @@ class XAdmin(Service):
             reply.raise_for_status()
             return reply.json()
     def admin_login(self):
-        with self.get('/admin_login') as reply:
+        with self.post('/admin_login') as reply:
             reply.raise_for_status()
             return reply.json()["access_token"]
     def get_config(self):

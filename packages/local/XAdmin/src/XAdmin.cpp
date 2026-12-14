@@ -1194,7 +1194,9 @@ namespace LocalService
          if (auto reply = checkAuth(req, socket))
             return reply;
 
-         if (req.method != "GET")
+         // A POST: a token is made and recorded here, which a GET does not
+         // do.
+         if (req.method != "POST")
          {
             return HttpReply::methodNotAllowed(req);
          }

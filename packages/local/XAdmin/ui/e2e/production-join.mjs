@@ -216,7 +216,7 @@ const main = async () => {
         });
 
         await step("node B follows node A: its head is node A's, and moves with it", async () => {
-            const token = await B.page.evaluate(async () => (await (await fetch("/admin_login", { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })).json()).access_token);
+            const token = await B.page.evaluate(async () => (await (await fetch("/admin_login", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } })).json()).access_token);
             expect(token, "node B gave its admin page no chain token");
             // (Node B takes node A's blocks from the first: until it has the block that installed a service, that service is not there to answer.)
             const headB = async () => {
