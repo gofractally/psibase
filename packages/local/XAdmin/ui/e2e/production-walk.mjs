@@ -873,6 +873,51 @@ export const partOne = async (options = {}) => {
         expect(status.open, `sign-up is not open after the unlock: ${JSON.stringify(status)}`);
     });
 
+    /** Opens one of the admin pages and waits for its WebSocket (the one whose path ends `path`) to deliver something. */
+    const socketDelivers = async (hash, path, then = async () => undefined) => {
+        const seen = { opened: 0, closed: 0, errors: [] };
+        let listener;
+        const delivered = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`nothing arrived over ${path} in ${T / 1000} s: the page opened ${seen.opened} such socket(s), ${seen.closed} closed${seen.errors.length ? `, ${seen.errors.join("; ")}` : ""}`)), T);
+            listener = (socket) => {
+                if (!new URL(socket.url()).pathname.endsWith(path)) return;
+                seen.opened += 1;
+                socket.on("close", () => (seen.closed += 1));
+                socket.on("socketerror", (e) => seen.errors.push(String(e)));
+                socket.on("framereceived", (frame) => {
+                    clearTimeout(timer);
+                    resolve({ at: socket.url(), bytes: frame.payload.length });
+                });
+            };
+            W.page.on("websocket", listener);
+        });
+        try {
+            // (From another of the pages, so that this one is opened anew and opens its socket.)
+            await W.page.goto(adminUrl("#/dashboard"));
+            await adminPages();
+            await W.page.goto(adminUrl(hash));
+            await then();
+            return await delivered;
+        } finally {
+            W.page.off("websocket", listener);
+        }
+    };
+    // THE ADMIN PAGE'S OWN SOCKETS. A WebSocket's opening is a GET that
+    // carries the admin's cookie, and the admin's cookie counts only on a
+    // request of the admin page's own.
+    // (The fault of both steps: that rule refusing the page's own socket, which is an empty Logs page and a Health page that never shows a sample.)
+    await step("the Logs page is sent the node's log over its socket", async () => {
+        // (At `info` a node that is doing nothing writes one summary a minute, and the socket is open and silent
+        // until it does: the page's own choice of `debug` is pressed, at which the node writes of every request.)
+        const got = await socketDelivers("#/logs", "/native/admin/log", () => W.page.click('[data-testid="log-level-debug"]', { timeout: T }));
+        console.log(`     ${got.bytes} bytes over ${got.at}`);
+    });
+    await step("the Health page is sent a sample over its socket", async () => {
+        const got = await socketDelivers("#/health", "/native/admin/health/stream");
+        console.log(`     ${got.bytes} bytes over ${got.at}`);
+        await W.page.waitForSelector('[data-testid="health-page"]', { timeout: T });
+    });
+
     await step("after the restart and the unlock visitors must still sign in: the switch shows it and a visitor is refused", async () => {
         // (The fault: the setting kept only while the node runs, so that a restart opens the network.)
         same(await (await gateSwitch()).getAttribute("aria-checked"), "true", "what the switch shows after the restart");
