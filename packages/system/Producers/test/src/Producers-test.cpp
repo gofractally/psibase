@@ -1367,3 +1367,59 @@ TEST_CASE("Producers: while a change of the producers is pending, those in force
    CHECK(!acts(root, {dana_keys}));
    CHECK(acts(root, {elena_keys}));
 }
+
+// The shape of a production chain: the producer's account is on
+// auth-delegate, owned by an account (`fndrkey`) that is on auth-sig with a
+// key the node's vault holds; later the producer's account moves to
+// auth-sig with a key of its own. The producers' authority follows the
+// producer's account at each step: it is asked anew for every transaction.
+TEST_CASE("Producers: a producer's account owned by a keyed account, then on a key of its own")
+{
+   DefaultTestChain t;
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             founder   = t.from(t.addAccount("fndrkey"_a));
+   auto             producers = t.from(Producers::service);
+   auto             root      = ruledBy(t, "ruled", Producers::producerAccountStrong);
+   // The key of fndrkey is dana_keys; the block key is gary_keys; the key
+   // the producer's account takes later is elena_keys.
+   auto block = claimOf(gary_keys);
+   REQUIRE(dana.to<Producers>()
+               .regCandidate(std::string{"https://example"}, block,
+                             proofFor(dana.id, block, gary_keys))
+               .succeeded());
+   t.setAuth<AuthSig::AuthSig>(founder.id, dana_keys.first);
+   REQUIRE(dana.to<AuthDelegate>().setOwner(founder.id).succeeded());
+   REQUIRE(dana.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   REQUIRE(producers.to<Producers>()
+               .setProducers(std::vector<Producer>{Producer{.name = dana.id, .auth = block}})
+               .succeeded());
+   settle(t);
+
+   // producers -> dana (auth-delegate) -> fndrkey (auth-sig)
+   CHECK(acts(root, {dana_keys}));
+   CHECK(!acts(root, {gary_keys}));
+   CHECK(!acts(root, {elena_keys}));
+   CHECK(!acts(root, {}));
+
+   // The producer's account takes a key of its own: its keys and its auth
+   // service in one transaction, sent as the account, signed with the key
+   // of the account that owns it.
+   using AuthSig::KeySpec;
+   auto move = t.pushTransaction(
+       t.makeTransaction(
+           {transactor<AuthSig::AuthSig>{dana.id, AuthSig::AuthSig::service}.setKeys(
+                KeySpec::of(elena_keys.first), KeySpec::of(elena_keys.first)),
+            transactor<Accounts>{dana.id, Accounts::service}.setAuthServ(
+                AuthSig::AuthSig::service)}),
+       {dana_keys});
+   REQUIRE(psibase::show(false, move) == "");
+   REQUIRE(t.from(Accounts::service).to<Accounts>().getAuthOf(dana.id).returnVal() ==
+           AuthSig::AuthSig::service);
+
+   // fndrkey's key is no longer the producers'; the new key is
+   CHECK(!acts(root, {dana_keys}));
+   CHECK(acts(root, {elena_keys}));
+   CHECK(!acts(root, {gary_keys}));
+   CHECK(!acts(root, {}));
+   CHECK(!acts(root, {dana_keys, gary_keys}));
+}
