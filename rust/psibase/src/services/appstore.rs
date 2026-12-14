@@ -15,6 +15,14 @@ pub mod service {
         unimplemented!()
     }
 
+    /// `list`, for a package's postinstall and postboot: where the sender
+    /// has no site yet, or `folder` is not there yet, nothing is listed
+    /// and the answer is false, with no error. True: listed.
+    #[action]
+    fn listIfReady(folder: String, name: String, line: String, category: String) -> bool {
+        unimplemented!()
+    }
+
     /// The sender takes itself out of the store.
     #[action]
     fn unlist() {
