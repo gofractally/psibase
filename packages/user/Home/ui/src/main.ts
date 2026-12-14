@@ -49,6 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
+import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
@@ -284,7 +285,10 @@ const canonicalPath = async (app: string, path: string): Promise<string> => {
     const pathname = path.slice(0, path.search(/[?#]/) < 0 ? path.length : path.search(/[?#]/));
     const one = async (at: string): Promise<Served> => {
         try {
-            const reply = await fetch(`/proxy/${app}${at}`, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_ASK_MS) });
+            // (FOR THE ACCOUNT THAT IS SIGNED IN: asks.ts has no address for a visitor, whose path is started as written.)
+            const address = throughHome(who, app, at);
+            if (!address) return "none";
+            const reply = await fetch(address, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_ASK_MS) });
             const said = reply.status === 502 ? ((await reply.json().catch(() => undefined)) as { error?: unknown } | undefined) : undefined;
             return servedAs(reply.status, said?.error);
         } catch {
@@ -451,8 +455,9 @@ const peer = peerRouter({
     // WHERE AN ACCOUNT IS ASKED FOR: the node its public profile names (Profiles `provider`), read from this node.
     // None named, or this node: here.
     providerOf: async (other) => {
-        if (!isAccount(other)) return undefined;
-        const reply = await fetch("/proxy/profiles/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ provider(account: "${other}") }`, cache: "no-store" });
+        const address = throughHome(who, "profiles", "/graphql");
+        if (!isAccount(other) || !address) return undefined;
+        const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ provider(account: "${other}") }`, cache: "no-store" });
         if (!reply.ok) return undefined;
         const named = ((await reply.json()) as { data?: { provider?: unknown } }).data?.provider;
         return typeof named === "string" && named && named !== ownProvider() ? named : undefined;
@@ -895,7 +900,7 @@ let listSoon: ReturnType<typeof setTimeout> | undefined;
 
 const noteCards = (cards: readonly StoreCard[]) => {
     for (const card of cards) {
-        const named = namedOf(card);
+        const named = namedOf(card, who);
         if (named) storeKnown.set(named.app, named);
     }
 };
@@ -943,7 +948,7 @@ const readDock = async (): Promise<boolean> => {
         const cards = cardsOf(await carry.ask(STORE_APP, "my_apps"));
         if (who !== as) return false;
         noteCards(cards);
-        apps = dockOf(cards, CANDIDATES);
+        apps = dockOf(cards, CANDIDATES, as);
         dockRead = true;
         dropGone();
         // (The account's apps are known: the dock is present for those that may reach it while closed.)
@@ -3170,7 +3175,7 @@ const start = (account_: string | null) => {
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
     // (The network's name and logo as its profile says them: read for an account, never for a visitor. brand.ts.)
-    if (who) brand.read();
+    if (mayAskApps(who)) brand.read(who);
     if (who) window.setTimeout(() => readKeyRows(true), KEY_NOTICE_AFTER_MS);
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;

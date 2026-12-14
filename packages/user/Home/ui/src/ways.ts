@@ -2,9 +2,10 @@
 //
 // A DOCUMENT OF ITS OWN, not a part of the dock's page: it has no bar and puts nothing in one. It is reached from
 // the dock (a link in Settings; "How to build it" in the sheet "Improve your experience") and goes back to it with
-// one link. It holds no session and reads two public things of the network: its name and logo (brand.ts) and the
-// list of the desktop app's downloads in its Files (downloads.ts). Its words differ only by browser and device. How it looks is the person's choice, as
+// one link. It shows the network's name and logo as this device kept them (brand.ts) and, to an account that is signed in, the
+// list of the desktop app's downloads in the network's Files (downloads.ts); for a visitor it asks nothing of another app. Its words differ only by browser and device. How it looks is the person's choice, as
 // for every page (`/common/preferences.js`, the first script of ways.html).
+import { whoOf } from "./asks";
 import { brand } from "./brand";
 import { downloadBlock, downloads } from "./downloads";
 import { deviceNow, howTo, installing, shellKept } from "./how";
@@ -66,7 +67,10 @@ const draw = (seen: LevelSeen) => {
     // ONLY THE PART THAT CHANGED IS DRAWN AGAIN (the browser offered its install question a moment after the load;
     // the list of downloads came): the page under the reader's eyes stays where it is.
     again.installed = () => document.getElementById("way-installed")?.replaceWith(makeInstalled());
-    again.download = () => document.getElementById("get-downloads")?.replaceWith(downloadBlock({ id: "get", build: { href: "#way-build", words: APP.how } }));
+    again.download = () => {
+        document.getElementById("way-download")?.toggleAttribute("hidden", !downloads.shown());
+        document.getElementById("get-downloads")?.replaceWith(downloadBlock({ id: "get", build: { href: "#way-build", words: APP.how } }));
+    };
     const mode = (m: Mode) =>
         el(
             "section",
@@ -84,7 +88,8 @@ const draw = (seen: LevelSeen) => {
         el("div", { class: "w-modes" }, ...MODES.map(mode)),
         // THE DOWNLOAD for this platform, from the network's Files (downloads.ts: the sheet's same block), where one is
         // published; and how it is built from source, which is the way on every other platform.
-        el("div", { class: "w-get", id: "way-download" }, el("h3", {}, "Download"), downloadBlock({ id: "get", build: { href: "#way-build", words: APP.how } })),
+        // (ONLY FOR AN ACCOUNT THAT IS SIGNED IN: a visitor's page asks nothing of the network's Files, and the part is not there.)
+        el("div", { class: "w-get", id: "way-download", ...(downloads.shown() ? {} : { hidden: "" }) }, el("h3", {}, "Download"), downloadBlock({ id: "get", build: { href: "#way-build", words: APP.how } })),
         el("div", { class: "w-act w-build", id: "way-build" }, el("b", {}, APP.action), el("pre", {}, el("code", {}, `cd ${APP.path}\n${APP.build}`)), el("small", {}, APP.note)),
     );
     const table = el(
@@ -134,3 +139,9 @@ downloads.onChange(() => {
     again.download?.();
 });
 brand.onChange(() => draw(seenNow));
+// WHO THIS PAGE IS OPEN AS: the node's word at this host (`/common/whoami`, Home's own). The downloads are listed
+// for an account; for a visitor, or where the node does not say, they are not asked for.
+fetch("/common/whoami", { cache: "no-store" })
+    .then((reply) => (reply.ok ? reply.json() : undefined))
+    .then((answer) => downloads.openAs(whoOf(answer)))
+    .catch(() => {});

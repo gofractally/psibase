@@ -1,14 +1,17 @@
 // THE DESKTOP APP'S DOWNLOAD, OFFERED: one component, in the sheet "Improve your experience" (pwa.ts) and on the page
 // of ways (ways.ts). README, decision 41. What it says is downloads-core.ts's; this file asks for the list and draws.
 //
-//   - THE LIST is asked once for a page, from the network's Files through the dock's own host, and read as pjson.
+//   - THE LIST is asked once for an account, from the network's Files through the dock's own host, and read as pjson.
+//     FOR A VISITOR IT IS NOT ASKED (asks.ts: a visitor's Home asks nothing of other apps), and the block is not
+//     shown: `downloads.openAs` says who the page is open as, and until it has, nothing is asked either.
 //   - THE PLATFORM is the browser's structured word where it has one (`navigator.userAgentData`, and its
 //     `architecture` asked for), else the user agent (downloads-core.ts `platformOf`).
 //   - THE BUTTON IS A LINK to the file's own address in the network's Files: the browser downloads it from there.
 //     Beside it: the version, the size, where it comes from, and its SHA-256 to check the file against.
 //   - NO BUILD, NO BUTTON: "Not built for <platform> yet", and the way to build from source.
-import { type DownloadFile, type Downloads, type Platform, LIST_ADDRESS, NOT_NOTARIZED, UNPUBLISHED, buttonOf, fileAddress, filesHost, fromFiles, notBuilt, offerOf, platformName, platformOf, readDownloads, sizeText } from "./downloads-core";
+import { type DownloadFile, type Downloads, type Platform, listAddress, NOT_NOTARIZED, UNPUBLISHED, buttonOf, fileAddress, filesHost, fromFiles, notBuilt, offerOf, platformName, platformOf, readDownloads, sizeText } from "./downloads-core";
 import "./downloads.css";
+import { type Who, mayAskApps } from "./asks";
 import { readPjson } from "./pjson";
 
 type Kid = Node | string;
@@ -24,22 +27,33 @@ let list: Downloads | null | undefined;
 let platform: Platform = platformOf({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0 });
 const listeners = new Set<() => void>();
 let asked = false;
+let platformAsked = false;
+/** Who the page is open as (`downloads.openAs`): the list is asked for an account, and for nobody else. */
+let who: Who;
 type Said = { platform?: string; getHighEntropyValues?: (hints: string[]) => Promise<{ platform?: string; architecture?: string; bitness?: string }> };
+const told = () => {
+    for (const fn of listeners) fn();
+};
 const ask = () => {
-    if (asked) return;
+    const address = listAddress(who);
+    if (asked || !address) return;
     asked = true;
-    const told = () => {
-        for (const fn of listeners) fn();
-    };
+    const as = who;
     void (async () => {
+        let got: Downloads | null;
         try {
-            const reply = await fetch(LIST_ADDRESS, { cache: "no-store" });
-            list = reply.ok ? (readDownloads(readPjson(new Uint8Array(await reply.arrayBuffer()))) ?? null) : null;
+            const reply = await fetch(address, { cache: "no-store" });
+            got = reply.ok ? (readDownloads(readPjson(new Uint8Array(await reply.arrayBuffer()))) ?? null) : null;
         } catch {
-            list = null;
+            got = null;
         }
+        // (Asked as an account that is no longer the one the page is open as: not its answer to show.)
+        if (who !== as) return;
+        list = got;
         told();
     })();
+    if (platformAsked) return;
+    platformAsked = true;
     void (async () => {
         const said = (navigator as { userAgentData?: Said }).userAgentData;
         if (!said) return;
@@ -53,7 +67,17 @@ export const downloads = {
     /** `fn` is called when the block would now read differently (the list came, the platform was told). */
     onChange: (fn: () => void) => void listeners.add(fn),
     /** What the block says now, as one line: a caller that redraws only on a change compares it. */
-    said: () => JSON.stringify([list === undefined ? "asking" : list, platform]),
+    said: () => JSON.stringify([!mayAskApps(who) ? "nobody" : list === undefined ? "asking" : list, platform]),
+    /** Who the page is open as: an account, nobody (`null`), or not known yet. Another than before: what was read is let go. */
+    openAs: (next: Who) => {
+        if (next === who) return;
+        who = next;
+        list = undefined;
+        asked = false;
+        told();
+    },
+    /** Whether the block is shown at all: only to an account that is signed in. */
+    shown: () => mayAskApps(who),
 };
 
 const row = (file: DownloadFile, at: { protocol: string; host: string }) =>
@@ -67,6 +91,12 @@ export const downloadBlock = (opts: { id: string; build: { href: string; words: 
     ask();
     const at = { protocol: location.protocol, host: location.host };
     const made = el("div", { class: "d", id: `${opts.id}-downloads` });
+    // NOT FOR A VISITOR, nor before it is known who the page is open as: nothing was asked, and nothing is shown.
+    if (!mayAskApps(who)) {
+        made.dataset.state = "nobody";
+        made.hidden = true;
+        return made;
+    }
     const how = () => el("a", { class: "d-how", id: `${opts.id}-build`, href: opts.build.href }, opts.build.words);
     if (list === undefined) {
         made.dataset.state = "asking";

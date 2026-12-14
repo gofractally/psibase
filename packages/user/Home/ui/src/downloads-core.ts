@@ -10,6 +10,8 @@
 // and reads nothing of the browser.
 
 /** One archive. */
+import { type Who, throughHome } from "./asks";
+
 export interface DownloadFile {
     /** `macos`, `windows`, `linux`. */
     os: string;
@@ -41,8 +43,11 @@ export interface Downloads {
 export const DOWNLOADS_ACCOUNT = "home";
 export const DOWNLOADS_FOLDER = "downloads";
 export const DOWNLOADS_LIST = "downloads.pjson";
-/** The list, asked through the dock's own host (its policy lets a page of the dock ask nowhere else). */
-export const LIST_ADDRESS = `/proxy/ipfs/@${DOWNLOADS_ACCOUNT}/${DOWNLOADS_FOLDER}/${DOWNLOADS_LIST}`;
+/**
+ * The list's address, asked through the dock's own host (its policy lets a page of the dock ask nowhere else) FOR
+ * WHO IS SIGNED IN. For a visitor there is none (asks.ts): the list is not asked for, and the block is not shown.
+ */
+export const listAddress = (who: Who): string | undefined => throughHome(who, "ipfs", `/@${DOWNLOADS_ACCOUNT}/${DOWNLOADS_FOLDER}/${DOWNLOADS_LIST}`);
 /** The host of the network's Files, from the dock's (`home.<network>[:port]`). */
 export const filesHost = (dockHost: string) => `ipfs.${dockHost.slice(dockHost.indexOf(".") + 1)}`;
 /** A file's own address in the network's Files: where the browser downloads it from. */
