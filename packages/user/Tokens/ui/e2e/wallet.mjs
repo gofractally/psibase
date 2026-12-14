@@ -158,7 +158,10 @@ const person = async (label) => {
     // WebSocket it constructs, and each message of the supervisor's event
     // relay it is sent. `main` says whether it was the page itself or a
     // frame inside it (the supervisor).
-    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [] };
+    const p = { context, label, log: [], sockets: [], handshakes: [], opened: [], relayed: [], walletOverHttp: [], saidNobody: [] };
+    // Told by a page that is being logged out (`logOut`): what the wallet's service answered the page itself at
+    // the moment it drew "Log in".
+    await context.exposeBinding("__e2eSaidNobody", (_, answer) => p.saidNobody.push(String(answer)));
     await context.exposeBinding("__e2eNote", ({ page, frame }, note) => {
         const from = { main: frame === page.mainFrame(), host: new URL(frame.url()).host, t: Date.now() };
         if (note.ws) p.opened.push({ ...from, url: note.ws });
@@ -1823,6 +1826,8 @@ const showsSignedOut = async (page, who, secrets, wait = T) => {
 };
 /**
  * `p` presses "Log out" in the account menu of the wallet as it is, and is signed out:
+ *   (0) the page that was pressed in does not say nobody is signed in ("Log in") while the browser's session is
+ *       still answered: asked by that page itself, of its own host, at the moment it draws "Log in";
  *   (a) the page shows nobody signed in and nothing of theirs;
  *   (b) the wallet query, sent with every cookie the browser has left for the wallet's host, is refused;
  *   (c) the wallet loaded again still shows nobody signed in.
@@ -1834,11 +1839,27 @@ const logOut = async (p, who) => {
     const figures = [...new Set((await page.locator('[data-testid="token-amount"]').allInnerTexts()).map((x) => x.trim()).filter((x) => /[1-9]/.test(x)))];
     if (!figures.length) throw new Error(`before logging out the wallet shows no amount of ${who}'s`);
     const secrets = [...figures, "lunch on friday", "after sign-out"];
+    const mine = `{ mine(user: "${who}") { edges { node { tokenId amount } } } }`;
+    p.saidNobody.length = 0;
+    await page.evaluate((query) => {
+        const look = () => {
+            if (![...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Log in")) return;
+            seen.disconnect();
+            fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, credentials: "include", cache: "no-store" }).then(
+                async (r) => window.__e2eSaidNobody(`${r.status} ${(await r.text()).replace(/\s+/g, " ").slice(0, 200)}`),
+                (e) => window.__e2eSaidNobody(`not answered: ${e}`),
+            );
+        };
+        const seen = new MutationObserver(look);
+        seen.observe(document.body, { childList: true, subtree: true });
+    }, mine);
     await page.getByRole("button", { name: "Account menu" }).click();
     await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
     await showsSignedOut(page, who, secrets);
+    const early = p.saidNobody.find((answer) => /"amount"/.test(answer));
+    if (early) throw new Error(`the page said nobody is signed in ("Log in") while the session was still good: its own wallet query was answered ${early}`);
     const first = new URL(page.url());
-    const r = await askService(`{ mine(user: "${who}") { edges { node { tokenId amount } } } }`, await p.context.cookies(`${APP}/`));
+    const r = await askService(mine, await p.context.cookies(`${APP}/`));
     if (/"amount"/.test(r.body)) throw new Error(`the page shows nobody signed in, but the wallet query with the cookies the browser has left is still answered: ${r.body}`);
     if (!/sign-in required|permission denied/.test(r.body)) throw new Error("the wallet query was not refused as private: " + r.body.slice(0, 200));
     await page.goto(`${APP}/`);
