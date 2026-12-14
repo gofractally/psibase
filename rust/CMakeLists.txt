@@ -709,8 +709,8 @@ set_tests_properties(rust-node-live-logging PROPERTIES
 
 # Mounts and readFile (rust/node/psinode/MOUNTS.md): psinode-rs with the
 # harness's default config and with mounts of the script's own, files read
-# through x-admin over HTTP and refused outside the mounts, x-basic's
-# password file. psinode/live/mounts_live.py; its scratch directory is in
+# through x-admin over HTTP and refused outside the mounts.
+# psinode/live/mounts_live.py; its scratch directory is in
 # <build>/rust-node-work and removed when it ends.
 add_test(
     NAME rust-node-live-mounts

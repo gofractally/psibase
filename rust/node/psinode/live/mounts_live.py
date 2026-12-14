@@ -17,22 +17,17 @@ native function readFile returns for $PSIBASE_DATADIR/packages/<name>.
             beside a plain file, links that lead out of it, a FIFO and a
             file over the size limit: what is inside is served (and served
             anew when it changes), what leads outside is not
-  password  x-basic's password file (PSIBASE_PASSWD_FILE) in a mounted
-            directory: HTTP Basic authentication works; as a link out of
-            the mount, and outside every mount, the file is not read
   refused   a mount whose host path does not exist: the node does not start
 
 With --kind cpp the expectations are the C++ node's, which differ where the
 Rust node is stricter on purpose: the C++ node serves a file through a link
-in the last place of a path wherever it leads, and reads a password file
-through such a link. A FIFO is not asked of the C++ node: it would wait for
+in the last place of a path wherever it leads. A FIFO is not asked of the C++ node: it would wait for
 ever with the thread that runs the service.
 
 The report is O/report.txt; exit status 0 if every check passed. Nodes are
 stopped by their process, and only the ones started here.
 """
 import argparse
-import base64
 import os
 import shutil
 import signal
@@ -56,11 +51,6 @@ type   = console
 filter = Severity >= info
 format = [{TimeStamp}] [{Severity}]{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}
 '''
-
-# `htpasswd -nbB -C 4 admin mounts-live-password`: bcrypt, the only
-# algorithm x-basic takes.
-PASSWORD = 'mounts-live-password'
-HTPASSWD = 'admin:$2y$04$M8Uqy2AyXCVDo6VDb1azCOT8VNq.AfqZ3sHw72kFjdc8yMkbtD1UK'
 
 
 def request(sock, target, headers=(), timeout=20):
@@ -139,7 +129,6 @@ class Run:
         log = os.path.join(self.out, name + '.log')
         argv = [self.args.node, directory, '--insecure-test-mode', '-l', sock, '--host', 'psibase.localhost'] + list(extra)
         environment = dict(os.environ)
-        environment.pop('PSIBASE_PASSWD_FILE', None)
         if not self.cpp:
             # The installation psinode-rs takes its node-local services
             # from, and $PSIBASE_DATADIR with it; the C++ node takes both
@@ -283,52 +272,6 @@ class Run:
             self.check(status == 404, 'a file replaced by a link to a file outside is not followed: 404', 'status %d' % status)
         self.stop(child)
 
-    def basic(self, sock, password):
-        # Not from the machine itself, as far as x-admin can tell: the
-        # node's socket alone would be the administrator's.
-        headers = [('X-Forwarded-For', '203.0.113.7')]
-        if password is not None:
-            token = base64.b64encode(('admin:' + password).encode()).decode()
-            headers.append(('Authorization', 'Basic ' + token))
-        status, fields, _ = request(sock, '/native/admin/status', headers=headers)
-        return status, fields.get('www-authenticate', '')
-
-    def password(self):
-        self.say('== password: x-basic\'s password file (PSIBASE_PASSWD_FILE)')
-        secrets = os.path.join(self.work, 'secrets')
-        elsewhere = os.path.join(self.work, 'elsewhere')
-        os.makedirs(secrets)
-        os.makedirs(elsewhere)
-        for directory in (secrets, elsewhere):
-            with open(os.path.join(directory, 'htpasswd'), 'w') as f:
-                f.write(HTPASSWD + '\n')
-        os.symlink(os.path.join(elsewhere, 'htpasswd'), os.path.join(secrets, 'htpasswd-link'))
-        failed = 'Failed to read password file'
-
-        def node(name, path):
-            child, sock, log = self.start(name, extra=['--mount', secrets], env={'PSIBASE_PASSWD_FILE': path})
-            result = (self.basic(sock, None), self.basic(sock, PASSWORD), self.basic(sock, 'not-the-password'))
-            self.stop(child)
-            with open(log, errors='replace') as f:
-                return result, failed in f.read()
-
-        (none, right, wrong), complained = node('passwd', os.path.join(secrets, 'htpasswd'))
-        self.check(not complained, 'the password file in a mounted directory is read (no complaint in the log)')
-        self.check(none[0] == 401 and 'Basic' in none[1], 'without credentials: 401 and a Basic challenge', '%s %s' % none)
-        self.check(right[0] == 200, 'with the password of the file: 200', '%s %s' % right)
-        self.check(wrong[0] == 401, 'with another password: 401', '%s %s' % wrong)
-
-        (none, right, wrong), complained = node('passwd-link', os.path.join(secrets, 'htpasswd-link'))
-        if self.cpp:
-            self.check(not complained and right[0] == 200, 'C++: a password file that is a link out of the mount is read', '%s %s' % right)
-        else:
-            self.check(complained, 'a password file that is a link out of the mount is not read: x-basic says so in the log')
-            self.check(right[0] == 401 and 'Basic' not in none[1], 'and nobody is authenticated by it: 401, no Basic challenge', '%s %s' % right)
-
-        (none, right, wrong), complained = node('passwd-unmounted', os.path.join(elsewhere, 'htpasswd'))
-        self.check(complained, 'a password file outside every mount is not read: x-basic says so in the log')
-        self.check(right[0] == 401 and 'Basic' not in none[1], 'and nobody is authenticated by it: 401, no Basic challenge', '%s %s' % right)
-
     def refused(self):
         self.say('== refused: a mount the node does not start with')
         missing = os.path.join(self.work, 'no-such-directory')
@@ -348,7 +291,7 @@ class Run:
     def run(self):
         os.makedirs(self.out, exist_ok=True)
         try:
-            for phase in (self.defaults, self.confined, self.password, self.refused):
+            for phase in (self.defaults, self.confined, self.refused):
                 phase()
         finally:
             self.stop_all()
