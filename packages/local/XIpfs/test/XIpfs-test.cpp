@@ -3,6 +3,7 @@
 // same bytes (CIDv1, sha2-256, raw leaves).
 #include <services/local/IpfsFormat.hpp>
 #include <services/local/XIpfs.hpp>
+#include <services/system/Accounts.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
@@ -463,4 +464,78 @@ TEST_CASE("x-ipfs: a tree of three levels, and no more than four")
    std::vector<Under> fiveLinks{full4};
    auto               five = fileNode(fiveLinks);
    CHECK(s.put(idOf(codecDagPb, five), five) == HttpStatus::badRequest);
+}
+
+TEST_CASE("x-ipfs: what it serves never runs as a page of the node's host")
+{
+   // Anybody's bytes are served here under a host of the node, and a file
+   // named .html is answered as text/html. Every answer says that a
+   // browser is to give it no origin and run nothing of it, and that its
+   // type is the one stated.
+   Store s;
+   auto  page = s.add(codecRaw, chars("<html><script>fetch('/')</script></html>"));
+   auto  root = s.add(codecDagPb, node({{page, "index.html", 40}}, UnixFsType::directory));
+   auto  absent = idOf(codecRaw, chars("never uploaded"));
+   // (The fault: a stored page acting with the origin of a host of the
+   // node, whose pages a browser treats as the admin page's own site.)
+   for (auto path : {"/ipfs/" + cidToString(root), "/ipfs/" + cidToString(root) + "/index.html",
+                     "/ipfs/" + cidToString(page), "/block/" + cidToString(page),
+                     "/block/" + cidToString(root), "/ipfs/" + cidToString(absent),
+                     "/block/" + cidToString(absent), std::string{"/ipfs/not-an-id"}})
+   {
+      INFO(path);
+      auto reply = s.get(path);
+      CHECK(s.header(reply, "content-security-policy") == "sandbox");
+      CHECK(s.header(reply, "x-content-type-options") == "nosniff");
+   }
+   CHECK(s.get("/ipfs/" + cidToString(root)).contentType == "text/html");
+}
+
+TEST_CASE("x-ipfs: the node's administrator stores, and nobody else until storing is charged for")
+{
+   Store s;
+   auto  data  = chars("an account's own file");
+   auto  cid   = idOf(codecRaw, data);
+   auto  alice = s.t.addAccount("alice");
+   auto  token = s.t.login(alice, SystemService::Accounts::service);
+   auto  put   = [&](std::vector<HttpHeader> headers)
+   {
+      return s.t.http(HttpRequest{.host        = "x-ipfs.psibase.io",
+                                  .method      = "PUT",
+                                  .target      = "/block/" + cidToString(cid),
+                                  .contentType = "application/octet-stream",
+                                  .headers     = std::move(headers),
+                                  .body        = data});
+   };
+   // From elsewhere (not the node's own connection)
+   const HttpHeader remote{"X-Forwarded-For", "203.0.113.9"};
+   CHECK(put({remote}).status == HttpStatus::unauthorized);
+   // (The fault: any account that is signed in filling the node's disk:
+   // what is stored is not counted against anybody, and nothing is charged.)
+   CHECK(put({remote, {"Authorization", "Bearer " + token}}).status == HttpStatus::unauthorized);
+   CHECK(s.get("/block/" + cidToString(cid)).status == HttpStatus::notFound);
+   // The same for a part of a larger file
+   {
+      std::vector<char> first(XIpfs::partSize, 'a');
+      auto              tail = chars("tail");
+      auto              fileRoot =
+          node({{idOf(codecRaw, first), "", first.size()}, {idOf(codecRaw, tail), "", tail.size()}},
+               UnixFsType::file);
+      auto rootCid = s.add(codecDagPb, fileRoot);
+      auto reply   = s.t.http(HttpRequest{.host        = "x-ipfs.psibase.io",
+                                          .method      = "PUT",
+                                          .target      = "/file/" + cidToString(rootCid) + "/0",
+                                          .contentType = "application/octet-stream",
+                                          .headers = {remote, {"Authorization", "Bearer " + token}},
+                                          .body        = first});
+      CHECK(reply.status == HttpStatus::unauthorized);
+   }
+   // The administrator (a test node's own connection)
+   CHECK(put({}).status == HttpStatus::created);
+   // Reading is anybody's, as before
+   CHECK(s.t.http(HttpRequest{.host    = "x-ipfs.psibase.io",
+                              .method  = "GET",
+                              .target  = "/block/" + cidToString(cid),
+                              .headers = {remote}})
+             .status == HttpStatus::ok);
 }
