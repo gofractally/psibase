@@ -1,0 +1,156 @@
+// THE ONE HOOKS MODULE of a shared account's page, REAL: against the service `auth-multi` on this network.
+//
+// Everything the People and Waiting tabs show and do goes through `hooks` below and through nothing else. The
+// names and shapes are the service's contract (and those of the sample module of the account page,
+// packages/system/AuthSig/ui/site/hooks.js, whose typedefs this file answers to).
+//
+//   reads     the service's client plugin (/client/client-plugin.wasm), which asks the query service `auth-multi+1`
+//             as whoever is signed in. The page holds no token and opens no connection.
+//   commands  the service's plugin (auth-multi:plugin/api): approve, reject, withdraw, propose-set-record are the
+//             person's own transactions; send-pre-approved is the account's own UNSIGNED send, charged to the
+//             account, which the host pushes (supervisor:roles/host push-pre-approved).
+//
+// A page never packs bytes: packed arguments travel as the plugin gave them (hex text from the client plugin),
+// and are shown only through `describe`.
+import { clientPlugin, getSupervisor } from "/common/common-lib.js";
+
+/** False: every answer below is read from this network. */
+export const SAMPLE = false;
+
+const SERVICE = "auth-multi";
+const reads = clientPlugin();
+const read = (method, args = {}) => reads.call(method, args);
+const command = (intf, method, params) => getSupervisor().functionCall({ service: SERVICE, plugin: "plugin", intf, method, params });
+
+const time = (t) => (t ? new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`) : null);
+const bytes = (hex) => (hex instanceof Uint8Array ? hex : Array.isArray(hex) ? Uint8Array.from(hex) : Uint8Array.from((String(hex ?? "").match(/../g) ?? []).map((b) => parseInt(b, 16))));
+const or = (text) => (text ? text : undefined);
+
+const record = (r) =>
+    r && {
+        account: r.account,
+        status: r.status,
+        members: r.members.map((m) => ({ account: or(m.account), keyService: or(m.key_service), key: m.key_service ? bytes(m.key) : undefined, level: m.level, label: m.label })),
+        membersHidden: r.members_hidden,
+        definedBy: or(r.defined_by),
+        approvalsNeeded: Number(r.approvals_needed),
+        approvers: Number(r.approvers),
+        public: r.public,
+        controlNeeded: Number(r.control_needed),
+        lifetime: Number(r.lifetime),
+        // (The record's first setting is what made the account shared: not a change.)
+        changes: Math.max(0, Number(r.changes) - 1),
+        changed: time(r.changed),
+        yourLevel: r.your_level,
+    };
+
+const proposal = (p) =>
+    p && {
+        id: Number(p.id),
+        account: p.account,
+        onBehalfOf: p.on_behalf_of,
+        pointsAt: Number(p.points_at) || undefined,
+        proposer: p.proposer,
+        reason: p.reason,
+        proposed: time(p.proposed),
+        expires: time(p.expires),
+        expired: p.expired,
+        control: p.control,
+        approved: p.approved.map((a) => ({ member: a.member, when: time(a.when) })),
+        rejected: p.rejected.map((a) => ({ member: a.member, when: time(a.when), reason: a.reason })),
+        canStillApprove: p.can_still_approve,
+        approvalsNeeded: Number(p.approvals_needed),
+        approvals: Number(p.approvals),
+        complete: p.complete,
+        steps: p.steps.map((s) => ({ account: s.account, have: Number(s.have), needed: Number(s.needed), proposal: Number(s.proposal) || undefined })),
+        sentAs: p.sent_as,
+        actions: p.actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: bytes(a.data) })),
+    };
+
+const closed = (c) => ({
+    id: Number(c.id),
+    account: c.account,
+    outcome: c.outcome,
+    by: or(c.by),
+    when: time(c.when),
+    proposer: c.proposer,
+    reason: c.reason,
+    closeReason: c.close_reason,
+    proposed: time(c.proposed),
+    control: c.control,
+    approved: c.approved.map((a) => a.member),
+    rejected: c.rejected.map((a) => a.member),
+    methods: c.methods,
+});
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+/** Reads until `seen` says the chain has what was just sent (a command resolves when it was pushed), at most ~12 s. */
+const until = async (get, seen) => {
+    let last;
+    for (let i = 0; i < 24; i++) {
+        last = await get();
+        if (seen(last)) return last;
+        await pause(500);
+    }
+    return last;
+};
+let person = null; // who the page last asked about: the person signed in
+
+/** @type {import("/hooks.js").Hooks} */
+export const hooks = {
+    mayAct: (role, who) => read("may_act", { role, person: who }),
+    record: async (account) => record(await read("record", { account })),
+    awaiting: async (who) => ((person = who), (await read("awaiting", { person: who })).map(proposal)),
+    proposalsOf: async (account) => (await read("proposals_of", { account })).map(proposal),
+    proposedBy: async (who) => ((person = who), (await read("proposed_by", { person: who })).map(proposal)),
+    proposal: async (id) => proposal(await read("proposal", { id })),
+    history: async (account) => (await read("history", { account })).map(closed),
+    /** The account's proposals that have the approvals they need and only wait to be sent (any member may send). */
+    readyOf: async (account) => (await read("ready_of", { account })).map(proposal),
+    waitingCount: async (who, role) => Number(await read("waiting_count", { person: who, role })),
+    sendOutcome: async (account, who) => {
+        const o = await read("send_outcome", { account, person: who });
+        return { outcome: o.outcome, approvalsNeededAfter: Number(o.approvals_needed_after), canApprove: o.can_approve };
+    },
+    proposeSetRecord: async (account, next, reason) => {
+        const before = new Set((await hooks.proposedBy(person)).map((p) => p.id));
+        const members = next.members.map((m) => ({ account: m.account, keyService: m.key?.service, "key-service": m.key?.service, key: m.key?.rawData, level: m.level, label: m.label }));
+        await command("api", "proposeSetRecord", [account, members, next.needed, next.control, next.public, next.lifetime, reason]);
+        const mine = await until(() => hooks.proposedBy(person), (list) => list.some((p) => !before.has(p.id) && p.account === account));
+        const made = mine.filter((p) => !before.has(p.id) && p.account === account).map((p) => p.id);
+        if (!made.length) throw new Error("The change was sent, but its proposal is not listed yet.");
+        return Math.max(...made);
+    },
+    approve: async (id) => {
+        await command("api", "approve", [BigInt(id)]);
+        const p = await until(() => hooks.proposal(id), (p) => !p || p.approved.some((a) => a.member === person));
+        return Boolean(p?.complete);
+    },
+    sendPreApproved: async (id) => {
+        const p = await hooks.proposal(id);
+        if (!p) throw new Error("That proposal is not open any more.");
+        await command("api", "sendPreApproved", [p.account, BigInt(id)]);
+        await until(() => hooks.proposal(id), (p) => !p);
+    },
+    reject: async (id, reason) => {
+        await command("api", "reject", [BigInt(id), reason]);
+        await until(() => hooks.proposal(id), (p) => !p || p.rejected.some((a) => a.member === person));
+    },
+    withdraw: async (id) => {
+        await command("api", "withdraw", [BigInt(id)]);
+        await until(() => hooks.proposal(id), (p) => !p);
+    },
+    onEvent: () => () => {},
+    // What an action says is its own service's to tell: that service's plugin renders it (`render` of the roles
+    // contract). A service that does not: its name and the method, plainly.
+    describe: async (action) => {
+        const plain = { app: action.service, title: `${action.service}: ${action.method}`, lines: [] };
+        try {
+            const said = await getSupervisor().functionCall({ service: action.service, plugin: "plugin", intf: "rolesHookAuth", method: "render", params: [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData, "raw-data": action.rawData }] });
+            return said?.headline ? { ...plain, title: said.headline } : plain;
+        } catch {
+            return plain;
+        }
+    },
+    nameOf: (account) => account,
+};

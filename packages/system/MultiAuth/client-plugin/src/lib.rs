@@ -587,6 +587,25 @@ impl ApiHandler for AuthMulti {
         Ok(number(&d, "waitingCount") as u32)
     }
 
+    async fn ready_of(&self, account: String) -> Result<Vec<Proposal>> {
+        let d = ask(format!(
+            "query {{ readyOf(account: {}) {{ {PROPOSAL_FIELDS} }} }}",
+            quoted(&account)?
+        ))
+        .await?;
+        read_proposals(&d["readyOf"])
+    }
+
+    async fn ready_count(&self, person: String, role: String) -> Result<u32> {
+        let d = ask(format!(
+            "query {{ readyCount(person: {}, role: {}) }}",
+            quoted(&person)?,
+            quoted(&role)?
+        ))
+        .await?;
+        Ok(number(&d, "readyCount") as u32)
+    }
+
     async fn send_outcome(&self, account: String, person: String) -> Result<Outcome> {
         let d = ask(format!(
             "query {{ sendOutcome(account: {}, person: {}) {{ outcome approvalsNeededAfter canApprove }} }}",

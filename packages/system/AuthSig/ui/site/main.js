@@ -11,7 +11,10 @@
 // are said only inside a card's Details.
 import { account, ownsTab } from "/common/common-lib.js";
 import { SAMPLE, hooks } from "/hooks.js";
-import * as security from "/security-data.js";
+// WHICH PAGE THIS IS (page-config.js, each service's own): its tabs, and whether the page is about the person signed
+// in (auth-sig) or about a shared account named in the address (auth-multi: #/<account>/<tab>).
+import { config } from "/page-config.js";
+const security = config.tabs.includes("security") ? await import("/security-data.js") : null;
 
 // ------------------------------------------------------------------ drawing
 
@@ -73,21 +76,28 @@ const TABS = [
     ["security", "Sign-in & security", "Security", "◈"],
     ["people", "People", "People", "⚇"],
     ["waiting", "Waiting", "Waiting", "◔"],
-];
+].filter(([k]) => config.tabs.includes(k));
 const page = document.getElementById("page");
 let me = null;
 let waitingCount = 0;
+const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 const tabNow = () => {
-    const [name, id] = location.hash.replace(/^#\/?/, "").split("/");
-    return { tab: TABS.some(([k]) => k === name) ? name : "security", id: id ? Number(id) : undefined };
+    const parts = location.hash.replace(/^#\/?/, "").split("/");
+    const role = config.shared ? (ACCOUNT_NAME.test(parts[0] ?? "") ? parts.shift() : (parts.shift(), null)) : null;
+    const [name, id] = parts;
+    return { role, tab: TABS.some(([k]) => k === name) ? name : TABS[0][0], id: id ? Number(id) : undefined };
 };
+/** The account the page is about: the shared account of the address, or the person signed in. */
+const subject = () => (config.shared ? tabNow().role : me);
+/** The address of a tab (and a proposal) of the account the page is about. */
+const at = (tab, id) => `#/${config.shared ? `${tabNow().role}/` : ""}${tab}${id === undefined ? "" : `/${id}`}`;
 
 const shell = (body, sample) => {
     const { tab } = tabNow();
     const badge = () => waitingCount > 0 && h("span", { class: "n", text: String(waitingCount) });
-    const top = h("div", { class: "ptabs", role: "tablist" }, TABS.map(([k, label]) => h("button", { class: `tab${k === tab ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === tab), data: { tab: k }, onclick: () => (location.hash = `#/${k}`) }, label, k === "waiting" && badge())));
-    const bottom = h("nav", { class: "sa-tabs three" }, TABS.map(([k, , short, ico]) => h("button", { class: `sa-tab${k === tab ? " on" : ""}`, type: "button", data: { tab: k }, onclick: () => (location.hash = `#/${k}`) }, h("span", { class: "ico", text: ico }), short, k === "waiting" && badge())));
-    page.replaceChildren(h("div", { class: "acct-top" }, face(me, "lg"), h("div", {}, h("h1", { text: me, data: { account: me } }), h("p", { class: "dim", text: "Your account" }))), top, h("div", { id: "tab", data: { tab } }, body, dataNote(sample)), bottom);
+    const top = h("div", { class: "ptabs", role: "tablist" }, TABS.map(([k, label]) => h("button", { class: `tab${k === tab ? " on" : ""}`, type: "button", role: "tab", "aria-selected": String(k === tab), data: { tab: k }, onclick: () => (location.hash = at(k)) }, label, k === "waiting" && badge())));
+    const bottom = h("nav", { class: "sa-tabs three" }, TABS.map(([k, , short, ico]) => h("button", { class: `sa-tab${k === tab ? " on" : ""}`, type: "button", data: { tab: k }, onclick: () => (location.hash = at(k)) }, h("span", { class: "ico", text: ico }), short, k === "waiting" && badge())));
+    page.replaceChildren(h("div", { class: "acct-top" }, face(subject(), config.shared ? "lg sq" : "lg"), h("div", {}, h("h1", { text: subject(), data: { account: subject() } }), h("p", { class: "dim", text: config.shared ? "Shared account" : "Your account" }))), top, h("div", { id: "tab", data: { tab } }, body, dataNote(sample)), bottom);
 };
 
 /** The place for what just happened (a refusal, "nothing was sent"). */
@@ -157,7 +167,7 @@ const drawSecurity = async ({ quiet = false } = {}) => {
 
     const status =
         st.state === "ok"
-            ? head(h("span", { class: "pc-ico ok", text: "✓" }), "Your account is protected by a passkey", "Nothing needs your attention.")
+            ? head(h("span", { class: "pc-ico ok", text: "✓" }), "Your account is protected", "Nothing needs your attention.")
             : st.state === "paused"
               ? head(
                     h("span", { class: "pc-ico warn", text: "⏸" }),
@@ -253,6 +263,12 @@ document.addEventListener("visibilitychange", reread);
 window.addEventListener("focus", reread);
 window.addEventListener("pageshow", reread);
 setInterval(reread, 10000);
+// A shared account's Waiting list changes by what its other people do: read again while it is in front (the list
+// only; an open proposal and anything being typed are left alone).
+setInterval(() => {
+    const now = tabNow();
+    if (!SAMPLE && config.shared && me && document.visibilityState === "visible" && now.tab === "waiting" && now.id === undefined && !said) void drawWaiting().catch(() => {});
+}, 5000);
 
 // -------------------------------------------------------------------- People
 
@@ -264,12 +280,12 @@ const PRESETS = [
     ["shared", "Shared account", "Pick the people. 2 of 3 is a good start."],
     ["public", "Public page", "Just me, and anyone can view."],
 ];
-const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 let peopleEdit; // what the person changed on the People tab and has not saved
 const drawPeople = async () => {
-    const who = me;
+    const person = me, who = subject();
     const r = await hooks.record(who);
-    if (who !== me || tabNow().tab !== "people") return;
+    if (person !== me || who !== subject() || tabNow().tab !== "people") return;
+    if (!r) return shell(h("div", { class: "pcard", data: { card: "no-record" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: `${who} is not shown to you` }), h("p", { class: "sub2", text: "Its people are shown to its people. If you are one of them, sign in as yourself." })))), SAMPLE);
     peopleEdit ??= { preset: "just-me", public: r.public, levels: {}, added: [], removed: [], needed: r.approvalsNeeded, confirm: false };
     const edit = peopleEdit;
     const redraw = () => ((edit.confirm = false), void drawPeople());
@@ -296,13 +312,13 @@ const drawPeople = async () => {
     const level = (m, fixed) =>
         h("span", { class: `lv${fixed ? " fixed" : ""}`, role: "group", "aria-label": `Level of ${nameOf(m)}` }, LEVELS.map(([k, label]) => h("button", { type: "button", class: m.level === k ? "on" : "", disabled: fixed, text: label, onclick: () => (m.added ? (edit.added.find((a) => a.account === m.account).level = k) : k === r.members.find((x) => nameOf(x) === nameOf(m)).level ? delete edit.levels[nameOf(m)] : (edit.levels[nameOf(m)] = k), redraw()) })));
     const rows = members.map((m) => {
-        const isKey = !m.account, isMe = m.account === who;
+        const isKey = !m.account, isMe = m.account === person;
         const fixed = !mayChange || isKey || (isMe && solo);
         return h(
             "div",
             { class: `prow${m.added || edit.levels[nameOf(m)] ? " changed" : ""}`, data: { member: nameOf(m), level: m.level } },
             isKey ? h("span", { class: "pic sq" }, svg(KEY)) : face(nameOf(m)),
-            h("div", { class: "nm" }, h("b", { text: nameOf(m) }), isMe && h("span", { class: "you", text: "you" }), isKey && h("small", { text: "A key, not a person · always Approve" }), isMe && solo && h("small", { text: "Your passkey" }), m.added && h("small", { text: "Not saved yet" })),
+            h("div", { class: "nm" }, h("b", { text: nameOf(m) }), isMe && h("span", { class: "you", text: "you" }), isKey && h("small", { text: "A key, not a person · always Approve" }), isMe && solo && !config.shared && h("small", { text: "Your passkey" }), m.added && h("small", { text: "Not saved yet" })),
             level(m, fixed),
             mayChange && !isMe && h("button", { class: "rm plain", type: "button", "aria-label": `Remove ${nameOf(m)}`, text: "✕", onclick: () => (m.added ? (edit.added = edit.added.filter((a) => a.account !== m.account)) : edit.removed.push(nameOf(m)), redraw()) }),
         );
@@ -367,7 +383,7 @@ const drawPeople = async () => {
                         const id = await hooks.proposeSetRecord(who, next, "");
                         peopleEdit = undefined;
                         await drawPeople();
-                        say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${id}.` : `Saved as change number ${id}.`);
+                        say(SAMPLE ? `Sample data: nothing was sent. With the real service this would be change number ${id}.` : r.controlNeeded > 1 ? `Proposed as number ${id}. It takes effect when ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} have approved it: see Waiting.` : `Saved as change number ${id}.`);
                     },
                 }),
             ),
@@ -384,11 +400,20 @@ const left = (expires) => {
 const forWhom = (p) => (p.onBehalfOf.length ? `${hooks.nameOf(p.account)}, for ${p.onBehalfOf.map(hooks.nameOf).join(", for ")}` : hooks.nameOf(p.account));
 const sent = new Set(); // proposals approved and sent from this page: their page shows how it ended
 const drawWaiting = async () => {
-    const who = me;
+    const who = me, role = subject();
     const { id } = tabNow();
-    const [all, mine, one] = await Promise.all([hooks.awaiting(who), hooks.proposedBy(who), id === undefined ? null : hooks.proposal(id)]);
-    const told = new Map(await Promise.all([...all, ...mine, ...(one ? [one] : [])].map(async (p) => [p.id, await hooks.describe(p.actions[0])])));
-    if (who !== me || tabNow().tab !== "waiting") return;
+    // What waits for the person and what the person proposed; on a shared account's page, of that account alone,
+    // with whatever else is open there and how the last ones ended.
+    const [awaiting, proposed, atRole, closed, readyNow, one] = await Promise.all([hooks.awaiting(who), hooks.proposedBy(who), config.shared ? hooks.proposalsOf(role) : [], config.shared ? hooks.history(role) : [], config.shared ? hooks.readyOf(role) : [], id === undefined ? null : hooks.proposal(id)]);
+    const here = (p) => !config.shared || p.account === role;
+    // READY TO SEND (the service's own list: approved by enough, not sent; any member may send) comes first and is
+    // in no other list.
+    const ready = readyNow.filter(here);
+    const fresh = (list) => list.filter((p) => !ready.some((x) => x.id === p.id));
+    const all = fresh(awaiting.filter(here)), mine = fresh(proposed.filter(here));
+    const others = fresh(atRole).filter((p) => ![...all, ...mine].some((x) => x.id === p.id));
+    const told = new Map(await Promise.all([...ready, ...all, ...mine, ...others, ...(one ? [one] : [])].map(async (p) => [p.id, await hooks.describe(p.actions[0])])));
+    if (who !== me || role !== subject() || tabNow().tab !== "waiting") return;
     waitingCount = SAMPLE ? 0 : all.length;
     if (one) return shell(openProposal(one, told.get(one.id), who), SAMPLE);
 
@@ -398,26 +423,38 @@ const drawWaiting = async () => {
         return h(
             "div",
             { class: "card", data: { proposal: String(p.id) } },
-            h("button", { class: "plain card-top", type: "button", onclick: () => (location.hash = `#/waiting/${p.id}`) }, mark(p.actions[0].service), h("div", { class: "words" }, h("div", { class: "title", text: `${p.onBehalfOf.length ? `${forWhom(p)}: ` : ""}${told.get(p.id).title}` }), h("div", { class: "sub2", text: `${hooks.nameOf(p.account)} · proposed by ${own ? "you" : p.proposer} · ${when(p.proposed)}` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
+            h("button", { class: "plain card-top", type: "button", onclick: () => (location.hash = at("waiting", p.id)) }, mark(p.actions[0].service), h("div", { class: "words" }, h("div", { class: "title", text: `${p.onBehalfOf.length ? `${forWhom(p)}: ` : ""}${told.get(p.id).title}` }), h("div", { class: "sub2", text: `${hooks.nameOf(p.account)} · proposed by ${own ? "you" : p.proposer} · ${when(p.proposed)}` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
             p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" }),
             p.reason && h("p", { class: "why", text: p.reason }),
-            h("div", { class: "prog" }, h("span", { class: "faces" }, yes.map((m) => face(m, "", h("span", { class: "tick", text: "✓" }))), p.canStillApprove.map((m) => face(m, "wait"))), h("div", { class: "meter" }, h("div", { class: "bar" }, Array.from({ length: p.approvalsNeeded }, (_, i) => h("i", { class: i < p.approvals ? "y" : "" }))), h("small", {}, h("b", { text: `${p.approvals} of ${p.approvalsNeeded}` }), ` approved · ${orList(p.canStillApprove.map((m) => (m === who ? "you" : m)))} can approve`))),
-            own
-                ? h("div", { class: "acts one" }, go("Withdraw", "quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }))
-                : h("div", { class: "acts" }, go("Reject", "danger", { data: { do: "reject" }, onclick: () => answer(p, "reject") }), go(last ? "Approve and send" : "Approve", "", { data: { do: "open" }, onclick: () => (location.hash = `#/waiting/${p.id}`) })),
+            h("div", { class: "prog" }, h("span", { class: "faces" }, yes.map((m) => face(m, "", h("span", { class: "tick", text: "✓" }))), p.canStillApprove.map((m) => face(m, "wait"))), h("div", { class: "meter" }, h("div", { class: "bar" }, Array.from({ length: p.approvalsNeeded }, (_, i) => h("i", { class: i < p.approvals ? "y" : "" }))), h("small", {}, h("b", { text: `${p.approvals} of ${p.approvalsNeeded}` }), p.complete ? " approved · ready to send" : ` approved · ${orList(p.canStillApprove.map((m) => (m === who ? "you" : m)))} can approve`))),
+            // Approved by enough and not sent yet (the send is a step of its own: anybody may make it).
+            p.complete && !p.expired
+                ? h("div", { class: "acts" }, own && go("Withdraw", "quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), go("Send now", "", { data: { do: "open" }, onclick: () => (location.hash = at("waiting", p.id)) }))
+                : own
+                  ? h("div", { class: "acts one" }, go("Withdraw", "quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }))
+                  : p.canStillApprove.includes(who) && !p.expired
+                    ? h("div", { class: "acts" }, go("Reject", "danger", { data: { do: "reject" }, onclick: () => answer(p, "reject") }), go(last ? "Approve and send" : "Approve", "", { data: { do: "open" }, onclick: () => (location.hash = at("waiting", p.id)) }))
+                    : null,
         );
     };
+    const ENDED = { executed: "Sent", rejected: "Rejected", expired: "Expired", withdrawn: "Withdrawn" };
+    const ended = (c) =>
+        h("div", { class: "prow", data: { closed: String(c.id), outcome: c.outcome } }, h("span", { class: `pc-ico${c.outcome === "executed" ? " ok" : ""}`, text: c.outcome === "executed" ? "✓" : "–" }), h("div", { class: "nm" }, h("b", { text: c.reason || c.methods.map((m) => `${m.service}: ${m.method}`).join(", ") }), h("small", { text: `${ENDED[c.outcome] ?? c.outcome} ${when(c.when)} · proposed by ${c.proposer === who ? "you" : c.proposer}${c.closeReason ? ` · “${c.closeReason}”` : ""}` })));
     const body = [];
-    if (all.length) body.push(h("h2", { class: "first", text: "Waiting for you" }), all.map(row));
-    if (mine.length) body.push(h("h2", { class: all.length ? "" : "first", text: "You proposed" }), mine.map(row));
-    if (!all.length && !mine.length) body.push(h("div", { class: "pcard", data: { card: "nothing-waiting" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico ok", text: "✓" }), h("div", { class: "pc-words" }, h("h3", { text: "Nothing is waiting" }), h("p", { class: "sub2", text: "What the accounts you share ask you to approve shows here." })))));
+    const section = (name, title, list) => list.length && body.push(h("h2", { class: body.length ? "" : "first", text: title, data: { section: name } }), list.map(row));
+    section("ready", "Ready to send", ready);
+    section("for-you", "Waiting for you", all);
+    section("yours", "You proposed", mine);
+    section("open", "Also open", others);
+    if (!body.length) body.push(h("div", { class: "pcard", data: { card: "nothing-waiting" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico ok", text: "✓" }), h("div", { class: "pc-words" }, h("h3", { text: "Nothing is waiting" }), h("p", { class: "sub2", text: config.shared ? `What ${role} is asked to send shows here until enough of its people approve.` : "What the accounts you share ask you to approve shows here." })))));
+    if (closed.length) body.push(h("h2", { text: "Done" }), h("div", { class: "list" }, [...closed].sort((a, b) => b.when - a.when).map(ended)));
     shell(body, SAMPLE);
 };
 
 const answer = async (p, what) => {
     if (what === "reject") await hooks.reject(p.id, "");
     else await hooks.withdraw(p.id);
-    if (tabNow().id !== undefined) location.hash = "#/waiting";
+    if (tabNow().id !== undefined) location.hash = at("waiting");
     else await drawWaiting();
     say(SAMPLE ? "Sample data: nothing was sent." : what === "reject" ? "Rejected." : "Withdrawn.");
 };
@@ -425,12 +462,29 @@ const answer = async (p, what) => {
 const openProposal = (p, told, who) => {
     const done = sent.has(p.id);
     const own = p.proposer === who;
-    const mayApprove = p.canStillApprove.includes(who);
+    const mayApprove = p.canStillApprove.includes(who) && !p.expired;
+    const ready = p.complete && !p.expired; // approved by enough, not sent yet
     const last = p.approvalsNeeded - p.approvals <= 1;
     const dot = (yes, n) => h("span", { class: `d${yes ? " y" : ""}`, text: yes ? "✓" : String(n) });
     const twoStep = h("div", { class: "two-step" }, dot(done, 1), h("span", {}, h("b", { text: "Your approval" })), h("span", { class: `ln${done ? " y" : ""}` }), dot(done, 2), h("span", { text: `Sent as ${hooks.nameOf(p.sentAs)}` }));
     const finish = h("div", { class: "finish" });
+    const send = go("Send now", "lg", {
+        data: { do: "send" },
+        onclick: async (event) => {
+            event.currentTarget.disabled = true;
+            event.currentTarget.textContent = "Sending…";
+            try {
+                await hooks.sendPreApproved(p.id), sent.add(p.id);
+                await drawWaiting();
+                say(SAMPLE ? "Sample data: nothing was sent." : "Sent.");
+            } catch (e) {
+                await drawWaiting();
+                say(`Not sent: ${reasonOf(e)}`, true);
+            }
+        },
+    });
     if (done) finish.append(go("Sent", "lg off", { disabled: true }));
+    else if (ready) finish.append(...[own && go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }), send].filter(Boolean));
     else if (own) finish.append(go("Withdraw", "lg quiet", { data: { do: "withdraw" }, onclick: () => answer(p, "withdraw") }));
     else if (mayApprove)
         finish.append(
@@ -457,7 +511,7 @@ const openProposal = (p, told, who) => {
     // THE LADDER: one step per account that must agree on the way, then the send.
     const ladder = h("div", { class: "chain" }, p.steps.flatMap((st, i) => [h("div", { class: `st${st.have < st.needed ? " now" : ""}` }, face(st.account, "sq sm"), h("div", {}, h("b", { text: hooks.nameOf(st.account) }), h("small", { text: `${st.have + (done && i === 0 ? 1 : 0)} of ${st.needed} approved` }))), h("span", { class: "arrow", text: "→" })]), h("div", { class: "st" }, h("div", {}, h("b", { text: done ? "Sent" : "Send" }), h("small", { text: `as ${hooks.nameOf(p.sentAs)}` }))));
     return [
-        h("button", { class: "back plain", type: "button", text: "‹ Waiting", onclick: () => (location.hash = "#/waiting") }),
+        h("button", { class: "back plain", type: "button", text: "‹ Waiting", onclick: () => (location.hash = at("waiting")) }),
         h("div", { class: "acct-head" }, face(p.account, "sq"), h("div", { class: "grow2" }, h("b", { text: forWhom(p) }), h("div", { class: "sub2", text: `${p.approvalsNeeded} must approve` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
         h("div", { class: "says" }, h("div", { class: "says-head" }, mark(p.actions[0].service), h("span", {}, h("b", { text: told.app }), " describes this")), h("div", { class: "says-body" }, h("div", { class: "big-title", text: told.title }), h("table", {}, told.lines.map(([k, v]) => h("tr", {}, h("td", { class: "dim", text: k }), h("td", { text: v })))))),
         p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" }),
@@ -487,7 +541,11 @@ const draw = async () => {
         return page.replaceChildren(h("div", { class: "pcard", data: { card: "nobody" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: "Sign in to see your account" }), h("p", { class: "sub2", text: "Your sign-in key, your recovery partner and what waits for you are shown to you alone." }))), h("div", { class: "pc-acts" }, go("Sign in", "", { onclick: () => void account.signIn() }))));
     }
     const { tab } = tabNow();
-    document.title = `Account · ${TABS.find(([k]) => k === tab)[1]}`;
+    if (config.shared && !subject()) {
+        document.title = "Shared account";
+        return page.replaceChildren(h("div", { class: "pcard", data: { card: "no-account" } }, h("div", { class: "pc-head" }, h("span", { class: "pc-ico", text: "?" }), h("div", { class: "pc-words" }, h("h3", { text: "Which account?" }), h("p", { class: "sub2", text: "Open a shared account from your account menu: its page shows its people and what waits for approval." })))));
+    }
+    document.title = `${config.shared ? subject() : "Account"} · ${TABS.find(([k]) => k === tab)[1]}`;
     try {
         await (tab === "security" ? drawSecurity() : tab === "people" ? drawPeople() : drawWaiting());
     } catch (e) {

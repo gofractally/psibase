@@ -218,7 +218,11 @@ interface! {
         fn proposed_by(person: String) -> Vec<Proposal>;
         fn proposal(id: u64) -> Option<Proposal>;
         fn history(account: String) -> Vec<Closed>;
+        /// How many of `role`'s proposals `person` can still approve.
         fn waiting_count(person: String, role: String) -> u32;
+        /// The account's proposals that have the approvals they need and only wait to be sent.
+        fn ready_of(account: String) -> Vec<Proposal>;
+        fn ready_count(person: String, role: String) -> u32;
         fn send_outcome(account: String, person: String) -> Outcome;
 
         // ---- commands (the signed-in person's own transactions) ----

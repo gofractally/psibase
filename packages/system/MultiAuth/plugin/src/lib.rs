@@ -17,7 +17,7 @@ mod bindings;
 mod errors;
 mod logic;
 
-use bindings::exports::auth_multi::plugin::api::{Guest as Api, Member};
+use bindings::exports::auth_multi::plugin::api::{Guest as Api, Member, Rule};
 use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
 use bindings::host::client::api as Client;
 use bindings::host::http::api as Server;
@@ -252,6 +252,32 @@ impl Api for AuthMulti {
     fn pack_said(reason: String, lifetime: u32) -> Result<Vec<u8>, Error> {
         own_page_only("pack-said")?;
         logic::pack_said(&reason, lifetime).map_err(|text| ErrorType::Refused(text).into())
+    }
+
+    fn account_rule(account: String) -> Result<Option<Rule>, Error> {
+        own_page_only("account-rule")?;
+        name(&account)?;
+        let Ok(data) = ask(format!(
+            "query {{ record(account: \"{account}\") {{ approvalsNeeded approvers lifetime }} }}"
+        )) else {
+            return Ok(None);
+        };
+        let record = &data["record"];
+        let number = |field: &str| record[field].as_u64();
+        Ok(
+            match (
+                number("approvalsNeeded"),
+                number("approvers"),
+                number("lifetime"),
+            ) {
+                (Some(needed), Some(approvers), Some(lifetime)) => Some(Rule {
+                    needed: needed as u8,
+                    approvers: approvers as u8,
+                    lifetime: lifetime as u32,
+                }),
+                _ => None,
+            },
+        )
     }
 
     fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {

@@ -33,6 +33,18 @@ interface api {
     /// (seconds; 0: the record's setting), packed by this plugin, which reads them.
     pack-said: func(reason: string, lifetime: u32) -> result<list<u8>, error>;
 
+    /// The rule of `account` as the ask page states it; none where the account is not
+    /// shown to whoever is signed in.
+    account-rule: func(account: string) -> result<option<rule>, error>;
+
+    record rule {
+        /// How many of its approvers must approve.
+        needed: u8,
+        approvers: u8,
+        /// How long a proposal stays open where none is said, seconds.
+        lifetime: u32,
+    }
+
     /// The send of proposal `id` of `account`, which has the approvals it needs: one
     /// transaction with no signature whose one action is `account -> sendPreApproved(id)`,
     /// charged to `account`. Nothing of the current user's is signed.

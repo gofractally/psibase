@@ -116,6 +116,7 @@
  * @property {(person: Account) => Promise<ProposalView[]>} proposedBy
  * @property {(id: number) => Promise<ProposalView | null>} proposal
  * @property {(account: Account) => Promise<ClosedView[]>} history
+ * @property {(account: Account) => Promise<ProposalView[]>} readyOf   approved by enough, not sent yet
  * @property {(person: Account, role: Account) => Promise<number>} waitingCount
  * @property {(account: Account, person: Account) => Promise<{ outcome: "refused" | "propose" | "propose-and-approve" | "approve-and-send", approvalsNeededAfter: number, canApprove: Account[] }>} sendOutcome
  * @property {(account: Account, record: NewRecord, reason: string) => Promise<number>} proposeSetRecord  The action `propose(account, [setRecord(account, …record)], reason, none)`: saving the People tab. The proposal's number.
@@ -185,6 +186,7 @@ export const hooks = {
             { id: 48, account, outcome: "executed", by: "carol", when: ago(14 * DAY), proposer: "carol", reason: "November pay run", closeReason: "", proposed: ago(15 * DAY), control: false, approved: ["carol", "alice"], rejected: [], methods: [{ service: "tokens", method: "credit" }] },
             { id: 46, account, outcome: "rejected", by: "bob", when: ago(20 * DAY), proposer: "dave", reason: "Advance", closeReason: "Not agreed", proposed: ago(21 * DAY), control: false, approved: [], rejected: ["bob", "carol"], methods: [{ service: "tokens", method: "credit" }] },
         ]),
+    readyOf: (account) => ok(open(cast).filter((p) => p.account === account && p.complete && !p.expired)),
     waitingCount: (person, role) => ok(role === "acme-treasury" ? open(person).filter((p) => p.canStillApprove.includes(person)).length : 0),
     sendOutcome: (account, person) => ok({ outcome: "propose-and-approve", approvalsNeededAfter: 1, canApprove: ["bob", "carol"] }),
     proposeSetRecord: (account, record, reason) => ok(54),

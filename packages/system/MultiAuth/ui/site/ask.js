@@ -1,0 +1,104 @@
+// auth-multi's ask page (see ask.html). It speaks to the dock that framed it, in the dock's messages:
+//   page -> dock   wrap-ready                       loaded
+//   dock -> page   wrap-whole {account, parent, actions[{sender, service, method, rawData: hex}]}
+//   page -> dock   render-action {id, action}       -> rendered {id, headline, detail}
+//   page -> dock   wrap-said {said: hex}            the person went on: the plugin's own packed bytes
+//   page -> dock   wrap-refused {reason}            the person said no
+// The bytes of "wrap-said" are packed by this service's plugin (api.pack-said), which is also who reads them.
+import { getSupervisor } from "/common/common-lib.js";
+
+const page = document.getElementById("page");
+const el = (tag, attrs = {}, ...children) => {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+        if (k === "text") node.textContent = v;
+        else if (k === "class") node.className = v;
+        else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+        else if (k === "data") Object.assign(node.dataset, v);
+        else if (v !== false && v != null) node.setAttribute(k, v === true ? "" : String(v));
+    }
+    node.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
+    return node;
+};
+
+// The dock is this network's Home, and only the window that framed this page.
+const HOME = `${location.protocol}//home.${location.host.slice(location.host.indexOf(".") + 1)}`;
+const framed = window.parent !== window;
+const tell = (message) => window.parent.postMessage({ dock: 1, ...message }, HOME);
+const waiting = new Map(); // render-action requests by id
+let whole = null;
+let nextId = 1;
+
+const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** What an action says, as its own service tells it through the host; the plain line where it does not. */
+const rendered = (action) =>
+    new Promise((done) => {
+        const id = nextId++;
+        const plain = { headline: `${action.service}: ${action.method}`, detail: null };
+        waiting.set(id, (answer) => done(answer?.headline ? answer : plain));
+        tell({ type: "render-action", id, action });
+        setTimeout(() => waiting.delete(id) && done(plain), 5000);
+    });
+
+const LIFETIMES = [[0, "As the account has it set"], [86400, "1 day"], [3 * 86400, "3 days"], [7 * 86400, "7 days"], [30 * 86400, "30 days"]];
+
+const draw = async () => {
+    const { account, parent, actions } = whole;
+    // (This frame has nobody signed in of its own; the plugin, which the supervisor calls as the person, reads the rule.)
+    const [lines, rule] = await Promise.all([Promise.all(actions.map(rendered)), getSupervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "accountRule", params: [account] }).catch((e) => (console.error(`ask: the rule of ${account} was not read: ${e?.message ?? e}`), null))]);
+    const reason = el("textarea", { id: "reason", maxlength: "500", placeholder: "Invoice 118, December hosting", "aria-describedby": "reason-note" });
+    const lifetime = el("select", { id: "lifetime" }, LIFETIMES.map(([seconds, label]) => el("option", { value: String(seconds), text: seconds === 0 && rule ? `${count(Math.round(Number(rule.lifetime) / 86400), "day")} (as ${account} has it set)` : label })));
+    const status = el("p", { class: "note", id: "status", role: "status" });
+    const go = el("button", { class: "go lg", type: "button", text: "Continue", data: { do: "continue" } });
+    const no = el("button", { class: "go lg quiet", type: "button", text: "Cancel", data: { do: "cancel" } });
+    no.addEventListener("click", () => tell({ type: "wrap-refused", reason: "You chose not to propose it." }));
+    go.addEventListener("click", async () => {
+        go.disabled = no.disabled = true;
+        status.className = "note";
+        status.textContent = "";
+        try {
+            // Packed by the plugin: a page packs no bytes.
+            const said = await getSupervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "api", method: "packSaid", params: [reason.value, Number(lifetime.value)] });
+            tell({ type: "wrap-said", said: hex(said) });
+            status.textContent = "Going on…";
+        } catch (e) {
+            go.disabled = no.disabled = false;
+            status.className = "note bad";
+            status.textContent = e?.message ?? String(e);
+        }
+    });
+    page.replaceChildren(
+        el("h1", { text: `${account} sends by proposal`, data: { account } }),
+        el("p", { class: "lead dim", data: { rule: "" }, text: rule ? `${rule.needed} of its ${count(Number(rule.approvers), "approver")} must approve before this is sent.${parent ? ` It is proposed by ${parent}.` : ""}` : parent ? `It is proposed by ${parent}; its approvers decide.` : "Its approvers decide." }),
+        el("ul", { class: "whole", data: { whole: "" } }, actions.map((a, i) => el("li", { data: { action: `${a.service}/${a.method}` } }, el("b", { text: lines[i].headline }), el("small", { text: `${a.service} · sent by ${a.sender}` })))),
+        el("label", { for: "reason", text: "Why" }),
+        reason,
+        el("p", { class: "note", id: "reason-note", text: `The other approvers of ${account} see this with the proposal.` }),
+        el("label", { for: "lifetime", text: "Stays open for" }),
+        lifetime,
+        el("div", { class: "acts" }, no, go),
+        status,
+    );
+    reason.focus();
+};
+
+window.addEventListener("message", (event) => {
+    if (event.origin !== HOME || event.source !== window.parent || event.data?.dock !== 1) return;
+    const m = event.data;
+    if (m.type === "wrap-whole" && !whole) {
+        whole = { account: String(m.account), parent: m.parent ? String(m.parent) : null, actions: (m.actions ?? []).map((a) => ({ sender: String(a.sender), service: String(a.service), method: String(a.method), rawData: String(a.rawData ?? "") })) };
+        void draw();
+    } else if (m.type === "rendered") {
+        const done = waiting.get(m.id);
+        waiting.delete(m.id);
+        done?.({ headline: m.headline, detail: m.detail ?? null });
+    } else if (m.type === "wrap-short") {
+        const status = document.getElementById("status");
+        if (status) (status.className = "note bad"), (status.textContent = `This device holds ${m.held} of the ${m.needed} keys it takes.`);
+    }
+});
+
+if (framed) tell({ type: "wrap-ready" });
+else page.replaceChildren(el("p", { class: "dim", text: "This page is shown by Home when a shared account is asked to send something. There is nothing to do here on its own." }));
