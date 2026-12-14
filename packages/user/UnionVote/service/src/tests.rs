@@ -901,3 +901,134 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
     }
     Ok(())
 }
+
+/// The member changes this service told in the blocks finished since
+/// the last call: for each, the account it carries and who it went to.
+fn heard(chain: &Chain) -> Vec<(AccountNumber, Vec<AccountNumber>)> {
+    chain.start_block();
+    chain
+        .take_events()
+        .iter()
+        .filter(|emitted| emitted.service == Wrapper::SERVICE)
+        .map(|emitted| {
+            assert_eq!(emitted.kind, 0, "a live event, never a stored one");
+            let (audience, body) = event_wire::unpack(&emitted.event).unwrap();
+            let (service, index, data) = event_wire::unpack_body(body).unwrap();
+            assert_eq!(service, Wrapper::SERVICE.value);
+            assert_eq!(index, crate::events::MEMBERS_CHANGED);
+            let account = crate::events::members_changed(index, data).expect("its data");
+            // What the client plugin's tests are held to: the number 6,
+            // and for tradeunion these very bytes (the same literal is in
+            // client-plugin/tests/events.rs).
+            assert_eq!(index, 6);
+            if account == UNION {
+                assert_eq!(psio::to_hex(data), "0800BD1E40FAB5AC0D");
+            }
+            let event_wire::Audience::Accounts(mut readers) = audience else {
+                panic!("a member change is told to everybody")
+            };
+            readers.sort();
+            (
+                account,
+                readers.into_iter().map(AccountNumber::new).collect(),
+            )
+        })
+        .collect()
+}
+
+fn sorted(mut accounts: Vec<AccountNumber>) -> Vec<AccountNumber> {
+    accounts.sort_by_key(|a| a.value);
+    accounts
+}
+
+/// The union carries out `actions` by a motion of dave's that erin
+/// passes (36 of 60 while both are members with 20 and 16).
+fn by_motion(chain: &Chain, actions: Vec<Action>) {
+    let id = propose(chain, DAVE, actions, true);
+    assert!(vote(chain, ERIN, id, true));
+    ok(execute(chain, MALLORY, id));
+}
+
+// FAULT: a change of a union's members or of their votes is not told; or
+// something is told when nothing of the members changed (a motion, a
+// vote, a new voting period, a second `refresh`); or the event carries
+// another account than the union that changed; or it goes to everybody,
+// or not to a member who was removed.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn a_change_of_members_or_votes_is_told_once_with_the_union_and_nothing_else_is(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    let everyone = sorted(vec![UNION, LLC, DAVE, ERIN, FRANK, HARBOR]);
+    // The union was set (its first members), and then came under this
+    // service (who may act as it changed): each is told, to the account
+    // and its members.
+    assert_eq!(
+        heard(&chain),
+        [(UNION, everyone.clone()), (UNION, everyone.clone())]
+    );
+
+    // Nothing changed: telling the registry again, a motion, votes, a
+    // motion carried out, a motion withdrawn.
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(MALLORY).refresh(UNION)],
+        &[],
+    ));
+    by_motion(&chain, vec![mint(UNION, 901)]);
+    let gone = propose(&chain, DAVE, vec![mint(UNION, 902)], false);
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(DAVE).close(gone)],
+        &[],
+    ));
+    assert_eq!(heard(&chain), []);
+    // The same members with the same votes, and another voting period.
+    let same = [(LLC, 12), (DAVE, 20), (ERIN, 16), (FRANK, 6), (HARBOR, 6)];
+    by_motion(
+        &chain,
+        vec![Wrapper::pack_from(UNION).setUnion(UNION, members(&same), PERIOD / 2)],
+    );
+    assert_eq!(union_row(&chain, UNION).unwrap().period, PERIOD / 2);
+    assert_eq!(heard(&chain), []);
+
+    // Only the votes change (frank's 6 become 8): told once.
+    by_motion(
+        &chain,
+        vec![Wrapper::pack_from(UNION).setUnion(
+            UNION,
+            members(&[(LLC, 12), (DAVE, 20), (ERIN, 16), (FRANK, 8), (HARBOR, 6)]),
+            PERIOD,
+        )],
+    );
+    assert_eq!(heard(&chain), [(UNION, everyone.clone())]);
+
+    // Another union changes: the event carries THAT account, and goes to
+    // its own members.
+    let dockers = account!("dockers");
+    union_of(&chain, dockers, &[(DAVE, 1), (MALLORY, 1)]);
+    let theirs = sorted(vec![dockers, DAVE, MALLORY]);
+    assert_eq!(
+        heard(&chain),
+        [(dockers, theirs.clone()), (dockers, theirs)]
+    );
+
+    // A member is removed (harbor), one is added (mallory): told once,
+    // to the members after and before, harbor among them.
+    by_motion(
+        &chain,
+        vec![Wrapper::pack_from(UNION).setUnion(
+            UNION,
+            members(&[(LLC, 12), (DAVE, 20), (ERIN, 16), (FRANK, 8), (MALLORY, 6)]),
+            PERIOD,
+        )],
+    );
+    assert_eq!(
+        heard(&chain),
+        [(
+            UNION,
+            sorted(vec![UNION, LLC, DAVE, ERIN, FRANK, HARBOR, MALLORY])
+        )]
+    );
+    Ok(())
+}
