@@ -16,11 +16,10 @@ namespace
    auto compare_claim = [](const Claim& lhs, const Claim& rhs)
    { return std::tie(lhs.service, lhs.rawData) < std::tie(rhs.service, rhs.rawData); };
 
-   bool satisfiesClaim(const Claim& expected, const std::vector<Claim>& claims_sorted)
-   {
-      return expected == Claim{} ||
-             std::ranges::binary_search(claims_sorted, expected, compare_claim);
-   }
+   // Whether checkAuthSys is asking the producers' accounts. The question
+   // can come back to this service (a producer's account whose authority
+   // ends at the producers): it is answered "no" while this is set.
+   bool askingProducers = false;
 
    std::size_t getThreshold(const CftConsensus& cft, AccountNumber account)
    {
@@ -529,23 +528,60 @@ namespace SystemService
       return ::getNrProds() - getThreshold(account) + 1;
    }
 
+   // The producers' authority over a transaction is proven by the
+   // producers' ACCOUNTS (gofractally/psibase#2536). Each producer of the
+   // consensus in force is asked through its own account's auth service,
+   // with the transaction's claims, as transact asks the auth service of
+   // any sender; those that say yes are counted against the threshold of
+   // `sender` (one of the two accounts of the producers).
+   //
+   // - A key that signs blocks signs nothing else: a producer's claim
+   //   (`Producer::auth`) is not looked at, and neither is its absence. A
+   //   producer with no block key authorizes what its account's auth
+   //   service authorizes, like any other (gofractally/psibase#2538).
+   // - A producer whose name is no account's is not counted.
+   // - Asking stops when the threshold is met.
+   // - The question can come back here, where a producer's account is
+   //   itself the producers' (auth-delegate, owned by `root`, say). Asked
+   //   while it is asking, this service says no: such an account proves
+   //   nothing, and does not stop the other producers from deciding.
+   //   Any other chain of accounts that does not end is cut by the chain's
+   //   limit of nested calls, as it is for any sender: the transaction
+   //   fails.
+   // - A change of the producers that is pending changes nothing here:
+   //   the producers in force decide until it is.
+   //
+   // While the chain has no producers (its first block, which sets the
+   // first ones) nothing is needed.
    bool Producers::checkAuthSys(uint32_t                    flags,
                                 AccountNumber               sender,
                                 ServiceMethod               action,
                                 std::vector<psibase::Claim> claims)
    {
-      // verify that all claims are valid
-      auto expectedClaims = ::getProducers()                          //
-                            | std::views::transform(&Producer::auth)  //
-                            | std::ranges::to<std::vector>();
+      if (askingProducers)
+         return false;
 
-      std::ranges::sort(claims, compare_claim);
-      auto matching = std::ranges::count_if(expectedClaims, [&](const auto& expected) {  //
-         return satisfiesClaim(expected, claims);
-      });
+      auto producers = ::getProducers();
+      if (producers.empty())
+         return true;
+      std::size_t threshold = getThreshold(sender);
 
-      auto threshold = expectedClaims.empty() ? 0 : getThreshold(sender);
-      return matching >= threshold;
+      askingProducers = true;
+      std::size_t agreeing = 0;
+      {
+         auto reentry = recurse();
+         for (const auto& prod : producers)
+         {
+            auto account = to<Accounts>().getAccount(prod.name);
+            if (!account)
+               continue;
+            Actor<AuthInterface> auth{service, account->authService};
+            if (auth.checkAuthSys(flags, prod.name, action, claims) && ++agreeing >= threshold)
+               break;
+         }
+      }
+      askingProducers = false;
+      return agreeing >= threshold;
    }
 
    void Producers::canAuthUserSys(AccountNumber user)

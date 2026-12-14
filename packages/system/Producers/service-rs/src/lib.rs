@@ -81,6 +81,7 @@ pub mod tables {
 pub mod service {
     use crate::tables::*;
     use psibase::services::accounts::{self, NewAccountMode};
+    use psibase::services::transact::auth_interface::AuthWrapper;
     use psibase::services::transact::ServiceMethod;
     use psibase::services::{verify_bls, verify_k1};
     use psibase::*;
@@ -712,6 +713,29 @@ pub mod service {
         anti_threshold(account)
     }
 
+    // Whether checkAuthSys is asking the producers' accounts. The question
+    // can come back to this service (a producer's account whose authority
+    // ends at the producers): it is answered "no" while this is set.
+    static mut ASKING_PRODUCERS: bool = false;
+
+    // The producers' authority over a transaction is proven by the
+    // producers' ACCOUNTS (gofractally/psibase#2536). Each producer of the
+    // consensus in force is asked through its own account's auth service,
+    // with the transaction's claims, as transact asks the auth service of
+    // any sender; those that say yes are counted against the threshold of
+    // `sender` (one of the two accounts of the producers).
+    //
+    // - A key that signs blocks signs nothing else: a producer's claim
+    //   (`Producer::auth`) is not looked at, and neither is its absence
+    //   (gofractally/psibase#2538).
+    // - A producer whose name is no account's is not counted.
+    // - Asking stops when the threshold is met.
+    // - Asked while it is asking (a producer's account that is itself the
+    //   producers'), this service says no. Any other chain of accounts
+    //   that does not end is cut by the chain's limit of nested calls.
+    // - A change of the producers that is pending changes nothing here.
+    //
+    // While the chain has no producers (its first block) nothing is needed.
     #[action]
     fn checkAuthSys(
         flags: u32,
@@ -719,18 +743,39 @@ pub mod service {
         action: ServiceMethod,
         claims: Vec<Claim>,
     ) -> bool {
-        // verify that all claims are valid
-        let expected: Vec<Claim> = current_producers().into_iter().map(|p| p.auth).collect();
-        let matching = expected
-            .iter()
-            .filter(|claim| no_claim(claim) || claims.contains(claim))
-            .count();
-        let needed = if expected.is_empty() {
-            0
-        } else {
-            threshold(sender) as usize
-        };
-        matching >= needed
+        if unsafe { ASKING_PRODUCERS } {
+            return false;
+        }
+
+        let producers = current_producers();
+        if producers.is_empty() {
+            return true;
+        }
+        let needed = threshold(sender) as usize;
+
+        unsafe { ASKING_PRODUCERS = true };
+        let mut agreeing = 0;
+        {
+            let _reentry = recurse();
+            for prod in &producers {
+                let Some(account) = accounts::Wrapper::call().getAccount(prod.name) else {
+                    continue;
+                };
+                if AuthWrapper::call_to(account.authService).checkAuthSys(
+                    flags,
+                    prod.name,
+                    action.clone(),
+                    claims.clone(),
+                ) {
+                    agreeing += 1;
+                    if agreeing >= needed {
+                        break;
+                    }
+                }
+            }
+        }
+        unsafe { ASKING_PRODUCERS = false };
+        agreeing >= needed
     }
 
     #[action]
