@@ -2301,7 +2301,7 @@ TEST_CASE("x-signup: a configuration that is not one is refused with the name of
          Wrong{R"({"inviter":7})", {"`inviter`", "account"}},
          Wrong{R"({"open":"yes"})", {"`open`", "true or false"}},
          Wrong{R"({"dev_provider":1})", {"`dev_provider`", "true or false"}},
-         Wrong{R"({"gift":100})", {"`gift`", "\"100\""}},
+         Wrong{R"({"gift":100})", {"`gift`", "amount as text"}},
          Wrong{R"({"max_per_day":-1})", {"`max_per_day`", "whole number"}},
          Wrong{R"({"max_per_day":"many"})", {"`max_per_day`", "whole number"}},
          Wrong{R"({"providers":{"name":"github"}})", {"`providers`", "list"}},
