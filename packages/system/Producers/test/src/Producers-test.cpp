@@ -1065,3 +1065,293 @@ TEST_CASE("Producers: two open proposals do not undo each other")
    CHECK(current() ==
          std::vector<Producer>{prod(dana.id, kd), prod(elena.id, ke), prod(gary.id, kg)});
 }
+
+// The producers' authority over a transaction is proven by the producers'
+// ACCOUNTS (gofractally/psibase#2536): each current producer's own auth
+// service is asked, with the transaction's claims, and those that say yes
+// are counted against the threshold. A key that signs blocks signs blocks
+// and nothing else: its claim in a transaction counts for nothing, and
+// neither does its absence (gofractally/psibase#2538).
+namespace
+{
+   // An account under the producers' authority, as `root` is on a chain
+   // that was booted: auth-delegate, owned by `owner` (one of the two
+   // accounts of the producers).
+   auto ruledBy(DefaultTestChain& t, const char* name, AccountNumber owner)
+   {
+      auto account = t.from(t.addAccount(name));
+      REQUIRE(account.to<AuthDelegate>().setOwner(owner).succeeded());
+      REQUIRE(account.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      return account;
+   }
+
+   // Whether a transaction of `who` with the signatures of `keys` is taken.
+   // Refused, it is refused by transact for want of authority, not by
+   // something else on the way.
+   bool acts(auto& who, const KeyList& keys)
+   {
+      auto trace = who.with(keys).template to<Nft>().mint(std::nullopt);
+      if (trace.succeeded())
+         return true;
+      REQUIRE(trace.failed("Authorization for " + who.id.str() + " -> nft::mint failed"));
+      return false;
+   }
+
+   Producer keyless(AccountNumber name)
+   {
+      return Producer{.name = name, .auth = Claim{}};
+   }
+}  // namespace
+
+TEST_CASE("Producers: one producer's authority is its account's, not its block key's")
+{
+   DefaultTestChain t;
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             producers = t.from(Producers::service);
+   auto             root      = ruledBy(t, "ruled", Producers::producerAccountStrong);
+   // dana's account is on dana's key; the key it signs blocks with is another
+   t.setAuth<AuthSig::AuthSig>(dana.id, dana_keys.first);
+
+   SECTION("with a block key")
+   {
+      auto block = claimOf(gary_keys);
+      REQUIRE(dana.with({dana_keys})
+                  .to<Producers>()
+                  .regCandidate(std::string{"https://example"}, block,
+                                proofFor(dana.id, block, gary_keys))
+                  .succeeded());
+      REQUIRE(producers.to<Producers>()
+                  .setProducers(std::vector<Producer>{Producer{.name = dana.id, .auth = block}})
+                  .succeeded());
+      settle(t);
+
+      // (a) the account's key alone
+      CHECK(acts(root, {dana_keys}));
+      // (b) the block key alone
+      CHECK(!acts(root, {gary_keys}));
+      // (c) nothing
+      CHECK(!acts(root, {}));
+      // The block key adds nothing and takes nothing away
+      CHECK(acts(root, {dana_keys, gary_keys}));
+   }
+
+   SECTION("without a block key")
+   {
+      REQUIRE(
+          producers.to<Producers>().setProducers(std::vector<Producer>{keyless(dana.id)}).succeeded());
+      settle(t);
+
+      // (c) a producer that signs no blocks does not open the chain
+      CHECK(!acts(root, {}));
+      CHECK(!acts(root, {gary_keys}));
+      CHECK(acts(root, {dana_keys}));
+   }
+}
+
+// A chain booted without keys (a test chain): its producer's account is on
+// auth-any, and it is that account's auth service which accepts an
+// unsigned transaction, not the lack of a block key.
+TEST_CASE("Producers: a keyless test chain is open while its producer's account is on auth-any")
+{
+   DefaultTestChain t;
+   auto             root     = ruledBy(t, "ruled", Producers::producerAccountStrong);
+   auto             producer = AccountNumber{"firstprod"};
+   t.startBlock();
+   REQUIRE(producersOf(statusOf(t).consensus.current) ==
+           std::vector<Producer>{keyless(producer)});
+   REQUIRE(t.from(Accounts::service).to<Accounts>().getAuthOf(producer).returnVal() ==
+           AuthAny::service);
+
+   CHECK(acts(root, {}));
+
+   // The producer's account takes a key: nothing else changes, and the
+   // producer still signs no blocks.
+   t.setAuth<AuthSig::AuthSig>(producer, dana_keys.first);
+   REQUIRE(producersOf(statusOf(t).consensus.current) ==
+           std::vector<Producer>{keyless(producer)});
+   CHECK(!acts(root, {}));
+   CHECK(!acts(root, {gary_keys}));
+   CHECK(acts(root, {dana_keys}));
+}
+
+TEST_CASE("Producers: the producers' accounts that agree are counted against the threshold")
+{
+   DefaultTestChain t;
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             elena     = t.from(t.addAccount("elena"_a));
+   auto             frank     = t.from(t.addAccount("frank"_a));
+   auto             gary      = t.from(t.addAccount("gary"_a));
+   auto             rando     = t.from(t.addAccount("rando"_a));
+   auto             producers = t.from(Producers::service);
+   auto             strong    = Producers::producerAccountStrong;
+   auto             weak      = Producers::producerAccountWeak;
+   auto             byStrong  = ruledBy(t, "ruled", strong);
+   auto             byWeak    = ruledBy(t, "weakly", weak);
+   t.setAuth<AuthSig::AuthSig>(dana.id, dana_keys.first);
+   t.setAuth<AuthSig::AuthSig>(elena.id, elena_keys.first);
+   t.setAuth<AuthSig::AuthSig>(frank.id, frank_keys.first);
+   t.setAuth<AuthSig::AuthSig>(gary.id, gary_keys.first);
+   using Names = std::vector<AccountNumber>;
+
+   SECTION("three producers, CFT")
+   {
+      REQUIRE(producers.to<Producers>()
+                  .setProducers(std::vector<Producer>{keyless(dana.id), keyless(elena.id),
+                                                      keyless(frank.id)})
+                  .succeeded());
+      settle(t);
+      REQUIRE(rando.to<Producers>().getThreshold(strong).returnVal() == 2);
+      REQUIRE(rando.to<Producers>().getThreshold(weak).returnVal() == 1);
+
+      // (d) two of three meet the strong threshold, one does not
+      CHECK(!acts(byStrong, {}));
+      CHECK(!acts(byStrong, {dana_keys}));
+      CHECK(!acts(byStrong, {frank_keys}));
+      CHECK(acts(byStrong, {dana_keys, elena_keys}));
+      CHECK(acts(byStrong, {elena_keys, frank_keys}));
+      CHECK(acts(byStrong, {dana_keys, elena_keys, frank_keys}));
+      // An account that is no producer's adds nothing
+      CHECK(!acts(byStrong, {dana_keys, gary_keys}));
+      // The weak threshold: one, and not none
+      CHECK(!acts(byWeak, {}));
+      CHECK(!acts(byWeak, {gary_keys}));
+      CHECK(acts(byWeak, {frank_keys}));
+
+      // (g) what accepts a staged transaction agrees with it
+      auto staged = [&](AccountNumber account, Names accepters)
+      { return rando.to<Producers>().isAuthSys(account, accepters).returnVal(); };
+      CHECK(!staged(strong, Names{}));
+      CHECK(!staged(strong, Names{dana.id}));
+      CHECK(staged(strong, Names{dana.id, elena.id}));
+      CHECK(staged(strong, Names{elena.id, frank.id}));
+      CHECK(!staged(strong, Names{dana.id, gary.id}));
+      CHECK(!staged(weak, Names{}));
+      CHECK(!staged(weak, Names{gary.id}));
+      CHECK(staged(weak, Names{frank.id}));
+      // ... and so does what rejects one: as many as leave too few to accept
+      auto rejected = [&](AccountNumber account, Names rejecters)
+      { return rando.to<Producers>().isRejectSys(account, rejecters).returnVal(); };
+      CHECK(!rejected(strong, Names{dana.id}));
+      CHECK(rejected(strong, Names{dana.id, elena.id}));
+      CHECK(!rejected(weak, Names{dana.id, elena.id}));
+      CHECK(rejected(weak, Names{dana.id, elena.id, frank.id}));
+   }
+
+   SECTION("four producers, BFT")
+   {
+      REQUIRE(producers.to<Producers>()
+                  .setConsensus(ConsensusData{BftConsensus{
+                      .producers = {keyless(dana.id), keyless(elena.id), keyless(frank.id),
+                                    keyless(gary.id)}}})
+                  .succeeded());
+      settle(t);
+      REQUIRE(rando.to<Producers>().getThreshold(strong).returnVal() == 3);
+      REQUIRE(rando.to<Producers>().getThreshold(weak).returnVal() == 2);
+
+      CHECK(!acts(byStrong, {dana_keys, elena_keys}));
+      CHECK(acts(byStrong, {dana_keys, elena_keys, gary_keys}));
+      CHECK(!acts(byWeak, {frank_keys}));
+      CHECK(acts(byWeak, {frank_keys, gary_keys}));
+   }
+}
+
+TEST_CASE("Producers: a producer's account that is another account's is asked through it")
+{
+   DefaultTestChain t;
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             elena     = t.from(t.addAccount("elena"_a));
+   auto             frank     = t.from(t.addAccount("frank"_a));
+   auto             holder    = t.from(t.addAccount("holder"_a));
+   auto             producers = t.from(Producers::service);
+   auto             root      = ruledBy(t, "ruled", Producers::producerAccountStrong);
+   // dana's account is holder's, and holder's key is gary's
+   t.setAuth<AuthSig::AuthSig>(holder.id, gary_keys.first);
+   REQUIRE(dana.to<AuthDelegate>().setOwner(holder.id).succeeded());
+   REQUIRE(dana.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+   t.setAuth<AuthSig::AuthSig>(elena.id, elena_keys.first);
+
+   auto three = std::vector<Producer>{keyless(dana.id), keyless(elena.id), keyless(frank.id)};
+
+   SECTION("through the account that owns it")
+   {
+      t.setAuth<AuthSig::AuthSig>(frank.id, frank_keys.first);
+      REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
+      settle(t);
+      // (e) holder's key speaks for dana
+      CHECK(!acts(root, {gary_keys}));
+      CHECK(acts(root, {gary_keys, elena_keys}));
+      CHECK(acts(root, {gary_keys, frank_keys}));
+      // dana's own old key, the one of the vectors, is nobody's
+      CHECK(!acts(root, {dana_keys, elena_keys}));
+   }
+
+   SECTION("a producer's account that is the producers' own proves nothing, and stops nothing")
+   {
+      // frank's account is owned by the producers: asking it would ask the
+      // producers again.
+      REQUIRE(frank.to<AuthDelegate>().setOwner(Producers::producerAccountStrong).succeeded());
+      REQUIRE(frank.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
+      settle(t);
+      // frank is not counted ...
+      CHECK(!acts(root, {elena_keys}));
+      CHECK(!acts(root, {gary_keys}));
+      // ... and the two others still decide
+      CHECK(acts(root, {gary_keys, elena_keys}));
+   }
+
+   SECTION("a chain of owners that does not end is cut by the limit of nested calls")
+   {
+      auto x = t.from(t.addAccount("x"_a));
+      auto y = t.from(t.addAccount("y"_a));
+      auto z = t.from(t.addAccount("z"_a));
+      REQUIRE(x.to<AuthDelegate>().setOwner(y.id).succeeded());
+      REQUIRE(y.to<AuthDelegate>().setOwner(z.id).succeeded());
+      REQUIRE(z.to<AuthDelegate>().setOwner(x.id).succeeded());
+      for (auto* account : {&x, &y, &z})
+         REQUIRE(account->to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(frank.to<AuthDelegate>().setOwner(x.id).succeeded());
+      REQUIRE(frank.to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(producers.to<Producers>().setProducers(three).succeeded());
+      settle(t);
+      // Two that agree are enough before frank is asked
+      CHECK(acts(root, {gary_keys, elena_keys}));
+      // One is not: frank is asked, and the question has no end
+      CHECK(root.with({elena_keys}).to<Nft>().mint(std::nullopt).failed("call depth exceeded"));
+   }
+}
+
+TEST_CASE("Producers: while a change of the producers is pending, those in force decide")
+{
+   DefaultTestChain t;
+   auto             dana      = t.from(t.addAccount("dana"_a));
+   auto             elena     = t.from(t.addAccount("elena"_a));
+   auto             producers = t.from(Producers::service);
+   auto             root      = ruledBy(t, "ruled", Producers::producerAccountStrong);
+   t.setAuth<AuthSig::AuthSig>(dana.id, dana_keys.first);
+   t.setAuth<AuthSig::AuthSig>(elena.id, elena_keys.first);
+   REQUIRE(
+       producers.to<Producers>().setProducers(std::vector<Producer>{keyless(dana.id)}).succeeded());
+   settle(t);
+
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   REQUIRE(producers.to<Producers>()
+               .setProducers(std::vector<Producer>{keyless(elena.id)})
+               .succeeded());
+   t.startBlock();
+   // (f) announced, not in force
+   REQUIRE(!!statusOf(t).consensus.next);
+   REQUIRE(names(producersOf(statusOf(t).consensus.current)) ==
+           std::vector<AccountNumber>{dana.id});
+   CHECK(!acts(root, {elena_keys}));
+   CHECK(acts(root, {dana_keys}));
+   REQUIRE(!!statusOf(t).consensus.next);
+
+   t.setAutoBlockStart(true);
+   settle(t);
+   REQUIRE(names(producersOf(statusOf(t).consensus.current)) ==
+           std::vector<AccountNumber>{elena.id});
+   CHECK(!acts(root, {dana_keys}));
+   CHECK(acts(root, {elena_keys}));
+}
