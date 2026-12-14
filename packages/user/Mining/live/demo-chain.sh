@@ -4,7 +4,7 @@
 # development provider. MINING IS A FAUCET THERE BY ITS OWN PACKAGE: the
 # development set has the Mining package, whose scripts start it at the
 # boot with an easy target (a browser finds a proof in seconds), windows of
-# 10 blocks and a pot of 100 of the network's token (service/Cargo.toml,
+# 30 blocks and a pot of 300 of the network's token (service/Cargo.toml,
 # `startFaucet`). The rules are set once and are not this script's to
 # choose. What the package does not do is FILL the pot, which is paid from
 # the service's own balance: this script does, from the producer's.
@@ -14,7 +14,7 @@
 # Environment: PSIBASE_HOST (the network's name), PSIBASE_CA (the developer
 # CA that signs it). Optional: FUND (what the service is given to pay from,
 # default 100000000 of the token's smallest units), POT (what a window
-# pays from now on, in the same units; default: the package's, 1000000).
+# pays from now on, in the same units; default: the package's, 3000000).
 #
 # The boot is tools/page-load/boot-chain.sh, with its refusals. It stops no
 # process and removes nothing. The node keeps running: its PID is in
@@ -53,6 +53,6 @@ P push - > "$DIR/mining-start.log" 2>&1 <<JSON || { echo "paying the miner's pot
    "to":{"trustee":"mining","beneficiary":"mining","kind":0,"tag":""},
    "amount":{"value":${FUND:-100000000}},"memo":"mining pot","data":"","flags":0,"terms":0}}$POT_ACTION]
 JSON
-echo "token:  #$TOKEN is the network's token; a window pays ${POT:-1000000} of its smallest units"
+echo "token:  #$TOKEN is the network's token; a window pays ${POT:-3000000} of its smallest units"
 echo "mining: https://mining.$PSIBASE_HOST:$PORT/"
 echo "stop:   kill \$(cat $DIR/psinode.pid)"

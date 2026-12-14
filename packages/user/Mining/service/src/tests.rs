@@ -1445,11 +1445,32 @@ fn start_faucet_starts_once_in_the_networks_token_and_again_changes_nothing(
         .get_billing_token()
         .get()?
         .expect("Genesis set the token the network bills in");
-    // (The package's own postinstall has sent it already, where Genesis
-    // was installed before this package; here it is sent for certain.)
-    faucet(&chain, MINING, 1_000_000).unwrap();
+    // (The package's own postinstall has started it already, with the
+    // package's rules, where Genesis was installed before this package;
+    // where it was not, it is started here.)
+    let by_package = started(&chain);
+    if by_package.is_none() {
+        assert_eq!(faucet(&chain, MINING, 1_000_000), Ok(true));
+    }
     let state = started(&chain).expect("mining is started");
-    assert_eq!((state.token, state.pot), (token, 1_000_000));
+    assert_eq!(state.token, token);
+    assert!(state.pot > 0);
+    // The same rules sent again, as the package's script is at an upgrade.
+    let again = |pot: u64| {
+        Wrapper::push_from(&chain, MINING)
+            .startFaucet(
+                state.windowBlocks,
+                state.freshness,
+                state.proofBlocks,
+                state.easiest,
+                state.easiest,
+                state.chainNumber,
+                state.keep,
+                pot,
+            )
+            .get()
+    };
+    assert!(!again(777)?);
 
     // The pot is funded by an ordinary payment to the service (here the
     // token's issuer releases some to it, as a producer asks), which
@@ -1470,9 +1491,99 @@ fn start_faucet_starts_once_in_the_networks_token_and_again_changes_nothing(
     Wrapper::push_from(&chain, MINING)
         .setPot(token, 250)
         .get()?;
-    assert_eq!(faucet(&chain, MINING, 1_000_000), Ok(false));
+    assert!(!again(1_000_000)?);
     let after = started(&chain).unwrap();
     assert_eq!((after.token, after.pot), (token, 250));
     assert_eq!(after.first, state.first);
+    Ok(())
+}
+
+/// `startFaucet` as an upgraded package's script sends it: other rules.
+fn upgraded(chain: &Chain, window: u32, freshness: u32, pot: u64) -> Result<bool, String> {
+    let sent = Wrapper::push_from(chain, MINING).startFaucet(
+        window,
+        freshness,
+        PROOF_BLOCKS,
+        easiest(),
+        easiest(),
+        CHAIN_NUMBER,
+        KEEP,
+        pot,
+    );
+    match sent.trace.error_text() {
+        Some(error) => Err(plain(error)),
+        None => Ok(sent.get().unwrap()),
+    }
+}
+
+// THE FAUCET'S RULES ARE CHANGED BY UPGRADING ITS PACKAGE: the package's
+// script sends `startFaucet` at every install, with the rules of the
+// code that is being installed.
+// FAULTS: rules written once and never again, so that an upgrade's are
+// ignored (what the first version did); a change that loses a proof taken
+// before it, or its payment; a change that touches the pot the operator
+// set; another length of window taken silently, which would give every
+// window another number.
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn an_upgrade_changes_the_faucets_rules_and_proofs_taken_before_are_still_paid(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let m = setup(&chain)?;
+    let alice = account!("alice");
+    let refusal = "the block id is not a block of this chain within the freshness limit";
+    let window = m.window_start();
+    let before = m.prove(alice);
+    let had = m.balance(alice);
+
+    // The same rules again (the package installed again, unchanged): nothing.
+    assert_eq!(upgraded(&chain, WINDOW, FRESH, 999), Ok(false));
+    // Another length of window is refused, in words.
+    assert_eq!(
+        upgraded(&chain, WINDOW + 4, FRESH, 999),
+        Err(
+            "the length of a window is set once: windows are counted in it from block 0"
+                .to_string()
+        )
+    );
+    // A freshness above the window: refused as `start` refuses it.
+    assert_eq!(
+        upgraded(&chain, WINDOW, WINDOW + 1, 999),
+        Err("rules that cannot be kept".to_string())
+    );
+    assert_eq!(m.state().freshness, FRESH);
+
+    // THE UPGRADE: a shorter limit.
+    const SHORT: u32 = 4;
+    assert_eq!(upgraded(&chain, WINDOW, SHORT, 999), Ok(true));
+    let state = m.state();
+    assert_eq!(state.freshness, SHORT);
+    assert_eq!(state.pot, POT, "the pot is the operator's");
+    assert_eq!(m.proofs().len(), 1, "the proof taken before is still there");
+
+    // The new limit applies: a block SHORT + 2 blocks old, which the old
+    // limit took, is refused; one within the new limit is taken.
+    let block = m.note();
+    m.head_at(block_num(&block) + SHORT + 1);
+    assert_eq!(
+        m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice)
+            .unwrap_err(),
+        refusal
+    );
+    let fresh = m.note();
+    m.submit(alice, m.direct_of(&fresh, alice, &easiest()), fresh, alice)
+        .unwrap();
+
+    // And back to a longer one (an upgrade again): taken at an age the
+    // short limit refused.
+    assert_eq!(upgraded(&chain, WINDOW, FRESH, 999), Ok(true));
+    let block = m.note();
+    m.head_at(block_num(&block) + SHORT + 1);
+    m.submit(alice, m.direct_of(&block, alice, &easiest()), block, alice)
+        .unwrap();
+
+    // THE PROOF TAKEN BEFORE ANY OF IT IS PAID, its window's pot.
+    m.close(window);
+    assert_eq!(m.pay(before), "");
+    assert!(m.balance(alice) > had, "the earlier proof was not paid");
     Ok(())
 }
