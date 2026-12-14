@@ -2196,6 +2196,47 @@ TEST_CASE("x-admin login: a sign-in that was begun is finished, however many oth
    CHECK(given < 16);
 }
 
+TEST_CASE("x-http: x-admin's own server is not taken away or pointed elsewhere")
+{
+   // What is under /native/ on the admin host is answered by the node
+   // itself once x-admin has been asked and has let the request through.
+   // x-admin is asked because it is the server of its own host.
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   auto [made, session] = f.vaultSignIn(secretOf(0x41));
+   REQUIRE(made == "made");
+   auto tok = f.token({remote, cookie(session), {"Origin", ownOrigin}});
+   REQUIRE(tok.size() == 43);
+   const std::string host = "x-http.psibase.io";
+   auto              page = [&]() -> std::vector<HttpHeader>
+   { return {remote, {"Origin", ownOrigin}, {"Authorization", "Bearer padm." + tok}}; };
+   // Somebody signed in to nothing
+   auto keys = [&] { return f.send("GET", "/native/admin/keys", "", {remote}).status; };
+
+   CHECK(keys() == HttpStatus::unauthorized);
+   // (The fault: an admin's own request, or a slip of a tool, leaving the
+   // node's native routes with nobody asked before they answer.)
+   CHECK(f.send("POST", "/unregister_server", R"("x-admin")", page(), host).status ==
+         HttpStatus::forbidden);
+   CHECK(keys() == HttpStatus::unauthorized);
+   CHECK(f.send("POST", "/register_server", R"({"service":"x-admin","server":"x-sites"})", page(),
+                host)
+             .status == HttpStatus::forbidden);
+   CHECK(keys() == HttpStatus::unauthorized);
+   // Saying again what is so is taken, and another service's server is
+   // registered and unregistered as before
+   CHECK(f.send("POST", "/register_server", R"({"service":"x-admin","server":"x-admin"})", page(),
+                host)
+             .status == HttpStatus::ok);
+   CHECK(f.send("POST", "/register_server", R"({"service":"x-nothing","server":"x-sites"})",
+                page(), host)
+             .status == HttpStatus::ok);
+   CHECK(f.send("POST", "/unregister_server", R"("x-nothing")", page(), host).status ==
+         HttpStatus::ok);
+   CHECK(keys() == HttpStatus::unauthorized);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
