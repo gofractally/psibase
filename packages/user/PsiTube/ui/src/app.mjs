@@ -14,7 +14,8 @@
 //                tell({ played, peers }) as segments arrive; tell({ fault }) when it cannot play. `sharing` false: THE PLAYER LOADS NO SHARING
 //                CODE AND OPENS NO CONNECTION TO ANYBODY BUT THE HOST.
 //   signIn()     the person asked to sign in
-//   kept(video)  -> { account, domain } of the host the video is played from, or null (none can be reached). CONTACTS NO HOST.
+//   kept(video)  -> { account, domain, kind } of the host the video is played from, or null (none can be reached). CONTACTS NO HOST.
+//                kind: "own" (one of the account's hosts), "producer" (run by a producer of the network), "other"; absent: not known.
 //   mayReach(domain) -> true | false | null   whether this app may contact the host for this account, as the dock says
 //                NOW; nothing is shown. null: the page is not in the dock, which is where the question lives.
 //   askReach(domain) -> true | false   THE DOCK ASKS THE PERSON. Called only inside a press of theirs.
@@ -111,7 +112,7 @@ export const start = (root, hooks) => {
      * The card that stands where a host may not be contacted yet. THE QUESTION IS HOME'S, in its own bar, and it is
      * put only by the person's press: `askReach` is called in the button's own listener and nowhere else.
      */
-    const reachCard = (domain, then, says = REACH.kept(domain)) => {
+    const reachCard = (domain, then, says = REACH.kept(domain), kind = undefined) => {
         const said = h("p", { class: "quiet", role: "status", hidden: true });
         const button = h("button", { class: "primary", onclick: async () => {
             button.disabled = true;
@@ -127,7 +128,7 @@ export const start = (root, hooks) => {
             said.hidden = false;
             button.disabled = false;
         } }, REACH.allow(domain));
-        return h("section", { class: "card reach" }, h("p", {}, says), h("p", {}, REACH.not_yet), h("div", { class: "actions" }, button), said);
+        return h("section", { class: "card reach" }, h("p", {}, says), kind === "other" ? h("p", { class: "warn" }, REACH.other) : null, h("p", {}, REACH.not_yet), h("div", { class: "actions" }, button), said);
     };
 
     const video = async (id, mine) => {
@@ -158,7 +159,7 @@ export const start = (root, hooks) => {
         if (!mine()) return;
         const about = [h("h1", {}, record.title), h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`)];
         if (at === null) return put(body, h("div", { class: "player" }, tile(record)), about, h("p", { class: "quiet" }, REACH.nowhere));
-        if (may === false) return put(body, h("div", { class: "player" }, tile(record)), about, reachCard(at.domain, draw));
+        if (may === false) return put(body, h("div", { class: "player" }, tile(record)), about, reachCard(at.domain, draw, REACH.kept(at.domain), at.kind));
         const where = state();
         const frame = h("div", { class: "player" }, tile(record));
         const line = h("p", { class: "source", "aria-live": "polite", hidden: true });

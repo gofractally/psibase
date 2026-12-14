@@ -10,6 +10,9 @@
 //   ?reach=no        the dock has not allowed this app to contact the host; a press on the button is answered yes
 //   ?reach=refuse    the same, and the dock answers no
 //   ?reach=nodock    the page is not in the dock
+//   ?kind=own|producer|other   whose host the video is kept at. THE DOCK ANSWERS YES WITH NO QUESTION for the
+//                    account's own hosts and for a producer's (the owner's rule, DESIGN 10.2), whatever ?reach says;
+//                    for another registered host ?reach decides. Absent: not known (?reach decides).
 //   ?kept=0          the video is kept at no host that can be reached
 //   ?hosts=0         the account has no host of its own
 //   ?bad=1           the host does not take the files as one video
@@ -87,8 +90,8 @@ export const hooks = {
     latest: async () => ({ videos: params.get("gate") === "1" && account === "" ? [] : VIDEOS.filter(mayRead), signIn: params.get("gate") === "1" && account === "" }),
     video: async (id) => VIDEOS.find((video) => video.id === id && mayRead(video) && !(params.get("gate") === "1" && account === "")) ?? null,
     play: (...all) => (note("play"), play(...all)),
-    kept: async () => (params.get("kept") === "0" ? null : HOSTS[0]),
-    mayReach: async () => (reach === "nodock" ? null : allowed),
+    kept: async () => (params.get("kept") === "0" ? null : { ...HOSTS[0], ...(params.get("kind") ? { kind: params.get("kind") } : {}) }),
+    mayReach: async () => (reach === "nodock" ? null : allowed || ["own", "producer"].includes(params.get("kind"))),
     askReach: async (domain) => {
         note(`ask ${domain}`);
         if (reach === "refuse") return false;

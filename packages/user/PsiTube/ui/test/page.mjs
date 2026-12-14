@@ -171,6 +171,22 @@ try {
     await r.page.waitForFunction((text) => document.querySelector("main").innerText.includes(text), REACH.nowhere);
     check((await calls(r)).length === 0, "a video kept at no host that can be reached: said, and nothing started");
 
+    // 9b. WHOSE HOST IT IS (the owner's rule): the account's own host and a producer's are reached with no question;
+    //     another registered host goes through Home's question, and the page says what a yes means BEFORE its button.
+    for (const kind of ["own", "producer"]) {
+        await r.open(`account=alice&instant=1&reach=no&kind=${kind}`, "#/v/4");
+        await line(r);
+        check((await r.page.$(".card.reach")) === null && (await calls(r)).map((c) => c.what).join() === "play", `a video at ${kind === "own" ? "one of the account's own hosts" : "a producer's host"}: it plays, no card, no question put`);
+    }
+    await r.open("account=alice&instant=1&reach=no&kind=other", "#/v/4");
+    await r.page.waitForSelector(".card.reach");
+    const card = await r.page.innerText(".card.reach");
+    check((await calls(r)).length === 0 && card.includes(REACH.other) && card.indexOf(REACH.other) < card.indexOf(REACH.allow("files.hosta.example")), "a video at another registered host: nothing started, and the page says it sees your address and account and that you pay it, BEFORE the button");
+    await r.shot("reach-other-narrow-light");
+    await r.open("account=alice&instant=1&reach=no", "#/v/4");
+    await r.page.waitForSelector(".card.reach");
+    check(!(await r.page.innerText(".card.reach")).includes(REACH.other), "where the page does not know whose host it is, it does not say whose it is not");
+
     // 10. PUBLISHING A PREPARED VIDEO: each file stored at the account's own host, adopted at the level chosen, then the record.
     const three = [1, 2, 3].map((n) => ({ name: `block-${n}`, mimeType: "application/octet-stream", buffer: Buffer.alloc(1000 * n, n) }));
     await r.open("account=alice", "#/publish");

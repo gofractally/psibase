@@ -73,6 +73,9 @@ export const REACH = {
     kept: (domain) => `This video is kept at ${domain}.`,
     will_keep: (domain) => `The video will be kept at ${domain}.`,
     not_yet: "PsiTube has not been allowed to contact that host for your account. Nothing has been asked of it. When you press the button, Home asks you.",
+    // A HOST THAT IS NEITHER ONE OF THE PERSON'S OWN NOR A PRODUCER'S (DESIGN.md, 10.2): what saying yes means, said
+    // BEFORE the button. (Own hosts and producers' hosts are reached with no question: the dock answers yes for them.)
+    other: "This host is not one of yours and is not run by a producer of this network. If you allow it, it sees your network address and your account, and you pay it for what you watch from it.",
     allow: (domain) => `Allow PsiTube to contact ${domain}`,
     // (Home does not say why to the page: the page says what Home's rules are.)
     no: "Home did not allow it, and nothing was asked of the host. Home asks only about a host that is on your own list of hosts, and does not ask again after you said no; your list and your answers are in Home, under Hosts.",
