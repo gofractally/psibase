@@ -176,11 +176,14 @@ export const CreatePage = () => {
                 // every template: a chain is never left with a producer
                 // that has no key.
                 const blockSigningPubKey = await vaultBlockSigningKey();
-                // THE PRODUCER'S ACCOUNT IS ON A KEY OF THE VAULT'S TOO
-                // (`node.account.producer`), on every template: no key is
-                // made in this page, shown, saved or typed back. What is
+                // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE, on every
+                // template: it is left on auth-delegate, owned by the
+                // account `fndrkey`, which is on auth-sig with a key of
+                // the vault's (`node.account.producer`). No key is made
+                // in this page, shown, saved or typed back. What is
                 // signed as the account after the boot is signed by the
-                // vault, after an admin's touch.
+                // vault, after an admin's touch; the person later moves
+                // the account to a key of their own.
                 const accountKeyPem = await chain.vaultAccountKeyPem(
                     PRODUCER_ACCOUNT_KEY,
                 );

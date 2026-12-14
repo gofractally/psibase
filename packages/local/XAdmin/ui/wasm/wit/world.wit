@@ -13,10 +13,15 @@ interface boot {
     //   - number of labels started at or before this transaction
     // - list of labels
     //
+    // producer-account-key: the public key the NODE holds for the producer's
+    // account (its vault's node.account.producer). The account is left on
+    // auth-delegate, owned by the account `fndrkey`, which is on auth-sig
+    // with that key. None: anybody acts as the account (a chain for tests).
+    //
     // The labels are used for diplaying progress. While any transaction is
     // being pushed, labels in the range [completed, started) are in progress.
     //
-    boot-transactions: func(producer: string, js-packages: list<package-contents>, block-signing-key: option<pem>, tx-signing-key: option<pem>, compression-level: u32) -> result<tuple<list<u8>, list<tuple<tx, u32, u32>>, list<string>>, string>;
+    boot-transactions: func(producer: string, js-packages: list<package-contents>, block-signing-key: option<pem>, producer-account-key: option<pem>, compression-level: u32) -> result<tuple<list<u8>, list<tuple<tx, u32, u32>>, list<string>>, string>;
 }
 
 interface packages {
