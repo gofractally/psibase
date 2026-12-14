@@ -304,8 +304,19 @@ pub fn get_initial_actions<
             .setOwner(producers::PRODUCER_ACCOUNT_STRONG),
     )?;
 
+    // The accounts the packages list are the producers' (root's), but not
+    // the producer's own account, whichever package lists its name (a
+    // package of reserved names does), nor the account that holds its key:
+    // their authority was set above, and root as the owner of a producer's
+    // account would end the producers' authority at the producers.
     for s in &service_packages[..] {
         for account in s.get_accounts() {
+            if *account == initial_producer
+                || (matches!(producer_account, ProducerAccount::HeldByNode(_))
+                    && *account == FOUNDER_KEY_ACCOUNT)
+            {
+                continue;
+            }
             if !accounts_with_auth.contains(account) {
                 builder
                     .push(auth_delegate::Wrapper::pack_from(*account).setOwner(producers::ROOT))?;
@@ -501,6 +512,90 @@ mod tests {
         )
         .unwrap();
         PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    fn package_of_accounts(name: &str, accounts: &[&str]) -> PackagedService<Cursor<Vec<u8>>> {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("meta.json", SimpleFileOptions::DEFAULT)
+            .unwrap();
+        let accounts = accounts
+            .iter()
+            .map(|a| format!("\"{a}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        write!(
+            out,
+            r#"{{"name":"{name}","version":"1.0.0","scope":"network","description":"","depends":[],"accounts":[{accounts}],"services":[],"exports":[]}}"#
+        )
+        .unwrap();
+        PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    /// A package may list the producer's name among its accounts (one of
+    /// reserved names does). The accounts a package lists become the
+    /// producers', but the producer's own account does not, in any form of
+    /// the boot, and neither does the account that holds its key: a
+    /// producer's account a node holds stays owned by that account.
+    #[test]
+    fn a_package_that_lists_the_producer_does_not_make_it_the_producers() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let other: AccountNumber = "reserved".parse().unwrap();
+        let key = AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        };
+        let owners = |form: ProducerAccount, of: AccountNumber| -> Vec<AccountNumber> {
+            let mut packages = [
+                package("Accounts", "network"),
+                package_of_accounts("ReservedNames", &["prod", "fndrkey", "reserved"]),
+            ];
+            let (_, groups) = create_boot_transactions_as(
+                &None,
+                form,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            let set_owner = auth_delegate::Wrapper::pack_from(of).setOwner(producers::ROOT);
+            groups
+                .iter()
+                .flat_map(|(_, transactions, _)| transactions)
+                .flat_map(|trx| {
+                    psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                        .unwrap()
+                        .actions
+                })
+                .filter(|a| {
+                    (a.sender, a.service, a.method)
+                        == (set_owner.sender, set_owner.service, set_owner.method)
+                })
+                .map(|a| psio::from_pssz::<(AccountNumber,)>(&a.rawData).unwrap().0)
+                .collect()
+        };
+        // held by a node: the producer's account is the key holder's and
+        // nobody else's; the key holder is on its key
+        assert_eq!(
+            owners(ProducerAccount::HeldByNode(&key), producer),
+            vec![FOUNDER_KEY_ACCOUNT]
+        );
+        assert_eq!(
+            owners(ProducerAccount::HeldByNode(&key), FOUNDER_KEY_ACCOUNT),
+            vec![]
+        );
+        assert_eq!(
+            owners(ProducerAccount::HeldByNode(&key), other),
+            vec![producers::ROOT]
+        );
+        // on a key of its own, or open: no owner is set for it
+        assert_eq!(owners(ProducerAccount::Key(&key), producer), vec![]);
+        assert_eq!(owners(ProducerAccount::Open, producer), vec![]);
+        assert_eq!(owners(ProducerAccount::Open, other), vec![producers::ROOT]);
     }
 
     /// A node's own services are no part of a chain's boot: the node would
