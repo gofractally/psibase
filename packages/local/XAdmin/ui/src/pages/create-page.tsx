@@ -2,7 +2,6 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router-dom";
-import { crypto } from "wasm-transpiled";
 import { z } from "zod";
 
 import { useToast } from "@/components/ui/use-toast";
@@ -14,8 +13,6 @@ import {
     ChainTypeForm,
     chainTypeSchema,
 } from "@/components/forms/chain-mode-form";
-import { PromptConfirmSigningKey } from "@/components/forms/prompt-confirm-signing-key";
-import { PromptSaveSigningKey } from "@/components/forms/prompt-save-signing-key";
 import { InstallationSummary } from "@/components/installation-summary";
 import { MultiStepLoader } from "@/components/multi-step-loader";
 import { PrevNextButtons } from "@/components/prev-next-buttons";
@@ -24,13 +21,12 @@ import { Steps } from "@/components/steps";
 import { bootSender, prepareBoot } from "@/lib/boot-chain";
 import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
 import { bootPackageList, chainPackages } from "@/lib/chain-packages";
+import { chain } from "@/lib/chain-endpoints";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
 import { getRequiredPackages } from "@/lib/get-required-packages";
 import { holdReload } from "@/lib/new-build-page";
 
-import { useAppForm } from "@shared/components/form/app-form";
-import { pemToB64 } from "@shared/lib/b64-key-utils";
 import { cn } from "@shared/lib/utils";
 import { zAccount } from "@shared/lib/schemas/account";
 
@@ -46,6 +42,9 @@ import {
 import { PackageInfo } from "../types";
 import { DependencyDialog } from "./dependency-dialog";
 import { SetupWrapper } from "./setup-wrapper";
+
+/** The vault's key for the producer's account (rust/node/psinode/VAULT.md, section 4). */
+const PRODUCER_ACCOUNT_KEY = "node.account.producer";
 
 export const BlockProducerSchema = z.object({
     name: zAccount,
@@ -63,9 +62,6 @@ const initialLoadingStates = [{ text: "Preparing transactions" }];
 
 export const CreatePage = () => {
     const navigate = useNavigate();
-    const [didSaveKey, setDidSaveKey] = useState(false);
-    const [txSigningPrivateKey, setTxSigningPrivateKey] = useState<string>();
-
     // The block-signing key is the node's vault's, which the admin's
     // passkey unlocked: no device is chosen (src/lib/vault-key.ts).
     const { mutateAsync: vaultBlockSigningKey } = useAddServerKey();
@@ -88,42 +84,6 @@ export const CreatePage = () => {
     const template = chainTypeForm.watch("type") as BootTemplate | undefined;
     const isDev = template == "dev";
 
-    const importForm = useAppForm({
-        defaultValues: {
-            account: "",
-            privateKey: "",
-        },
-        validators: {
-            onChange: z.object({
-                account: zAccount.or(z.literal("")),
-                privateKey: z.string(),
-            }),
-            onSubmit: z.object({
-                account: zAccount.refine(
-                    (val) =>
-                        val.trim() ===
-                        blockProducerForm.getValues("name")?.trim(),
-                    {
-                        message:
-                            "Account name must match the block producer account name you just created",
-                    },
-                ),
-                privateKey: z
-                    .string()
-                    .refine(
-                        (val) => val === pemToB64(txSigningPrivateKey ?? ""),
-                        {
-                            message:
-                                "Private keys do not match. Go back and try again.",
-                        },
-                    ),
-            }),
-        },
-        onSubmit: () => {
-            next();
-        },
-    });
-
     const {
         canNext,
         canPrev,
@@ -133,14 +93,11 @@ export const CreatePage = () => {
         currentStep,
         maxSteps,
     } = useStepper<StepKey>(
-        createSteps(isDev).map((each) => ({
+        createSteps().map((each) => ({
             ...each,
             checkCanProceed: {
                 [Step.ChainType]: () => chainTypeForm.trigger(),
                 [Step.BlockProducer]: () => blockProducerForm.trigger(),
-                [Step.SaveKey]: async () => didSaveKey,
-                [Step.ConfirmKey]: async () =>
-                    Object.keys(importForm.validate("submit")).length === 0,
             }[each.step as string],
         })),
     );
@@ -208,7 +165,7 @@ export const CreatePage = () => {
     const run = useRef<BootRun>(undefined);
     const installRan = useRef(false);
     const wentOn = useRef(false);
-    /** From the first step of the boot to the wizard's end the page is not reloaded for a new build of itself: the transactions, and the key to save, are only here. */
+    /** From the first step of the boot to the wizard's end the page is not reloaded for a new build of itself: the boot's transactions are only here. */
     const release = useRef<(() => void) | undefined>(undefined);
     useEffect(() => () => release.current?.(), []);
 
@@ -219,11 +176,14 @@ export const CreatePage = () => {
                 // every template: a chain is never left with a producer
                 // that has no key.
                 const blockSigningPubKey = await vaultBlockSigningKey();
-                let txSigningKeyPair: [string, string] | undefined; // bp account tx signing key
-                if (!isDev) {
-                    txSigningKeyPair = crypto.generateKeypair();
-                    setTxSigningPrivateKey(txSigningKeyPair?.[1]);
-                }
+                // THE PRODUCER'S ACCOUNT IS ON A KEY OF THE VAULT'S TOO
+                // (`node.account.producer`), on every template: no key is
+                // made in this page, shown, saved or typed back. What is
+                // signed as the account after the boot is signed by the
+                // vault, after an admin's touch.
+                const accountKeyPem = await chain.vaultAccountKeyPem(
+                    PRODUCER_ACCOUNT_KEY,
+                );
                 const requiredPackages = bootPackageList(
                     index,
                     Object.keys(rows),
@@ -233,7 +193,7 @@ export const CreatePage = () => {
                     packages: requiredPackages,
                     producerName: blockProducerForm.getValues("name"),
                     blockSigningPubKey,
-                    txSigningPubKeyPem: txSigningKeyPair?.[0],
+                    txSigningPubKeyPem: accountKeyPem,
                     compression: isDev ? 4 : 7,
                 });
                 setBootedPackages(requiredPackages.map((pack) => pack.name));
@@ -398,17 +358,6 @@ export const CreatePage = () => {
                                 setRows={setRows}
                                 packages={packages}
                             />
-                        )}
-                        {currentStep === Step.SaveKey && (
-                            <PromptSaveSigningKey
-                                account={blockProducerForm.getValues("name")}
-                                privateKey={txSigningPrivateKey}
-                                didSaveKey={didSaveKey}
-                                setDidSaveKey={setDidSaveKey}
-                            />
-                        )}
-                        {currentStep === Step.ConfirmKey && (
-                            <PromptConfirmSigningKey form={importForm} />
                         )}
                         {/* Directly under the step's form, and scrolled with it: not pinned to the window's bottom. */}
                         {currentStep !== Step.Boot && (
