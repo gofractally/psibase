@@ -153,6 +153,7 @@ const STATES = [
         check: async (p) => {
             is(await p.locator("[data-sealed]").innerText(), "This file is sealed: only you and the people it is shared with can open it. Sharing it gives a person the means to open it.", "the sealing line");
             is(await p.locator("input[name=everyone][value=public]").isDisabled(), true, "public is off for a sealed file");
+            is(await p.locator("[data-sealed-line]").innerText(), "Sealed: only people you share it with can open it.", "the line under everybody else");
         },
     },
     {

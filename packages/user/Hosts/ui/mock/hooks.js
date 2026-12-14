@@ -12,7 +12,7 @@ export const scheme = here.get("scheme");
 
 /** `approvers`: a shared account (it sends by proposal); none: one person's account. */
 const ACCOUNTS = { larimerllc: { approvers: ["alice", "bob", "carol"], needed: 2 } };
-const acme = { account: "acmehosting", name: "Acme Hosting", offers: ["Files", "Mailbox"], countries: "DE, CH", verified: true, price: "0.50 PSI for 1 GB a month", notice: "30 days" };
+const acme = { account: "acmehost", name: "Acme Hosting", offers: ["Files", "Mailbox"], countries: "DE, CH", verified: true, price: "0.50 PSI for 1 GB a month", notice: "30 days" };
 const model = {
     alice: [{ ...acme, balance: "12.40", used: "0.86", limit: "3.00" }],
     larimerllc: [{ ...acme, balance: "40.00", used: "0.02", limit: "5.00" }],
@@ -42,5 +42,5 @@ export const hooks = {
         return { kind: "done" };
     },
     /** A provider's registration as the page would read it from the node and the network (all made up). */
-    provider: () => ({ account: "acmehosting", nodeKey: "02a1 7f3c 99e0 … 41bd", domain: "files.acme.example", answers: true }),
+    provider: () => ({ account: "acmehost", nodeKey: "02a1 7f3c 99e0 … 41bd", domain: "files.acme.example", answers: true }),
 };

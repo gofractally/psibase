@@ -16,9 +16,9 @@ export const scheme = here.get("scheme");
 
 /** `approvers`: a shared account (what it sends waits for its approvers); none: one person's account. */
 const ACCOUNTS = {
-    larimerllc: { approvers: ["alice", "bob", "carol"], needed: 2, provider: "acmehosting", used: "13 MB", limit: "1 GB" },
-    alice: { provider: "acmehosting", used: "1.9 GB", limit: "5 GB" },
-    bob: { provider: "acmehosting", used: "300 MB", limit: "5 GB" },
+    larimerllc: { approvers: ["alice", "bob", "carol"], needed: 2, provider: "acmehost", used: "13 MB", limit: "1 GB" },
+    alice: { provider: "acmehost", used: "1.9 GB", limit: "5 GB" },
+    bob: { provider: "acmehost", used: "300 MB", limit: "5 GB" },
     dave: { provider: "northhost", used: "1.4 GB", limit: "2 GB" },
 };
 const ITEMS = {

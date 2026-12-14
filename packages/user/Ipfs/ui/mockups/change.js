@@ -146,7 +146,7 @@ const sheet = (account, path) => {
         ),
         h("h2", { text: "Everybody else" }),
         h("div", { class: "card" }, everybody("none", "Cannot view it", null), everybody("signed", "Anyone signed in can view it", "They pay for what they read"), everybody("public", "Public: anyone can view it", `${account === me ? "You pay" : `${account} pays`} for what they read`)),
-        item.sealed ? h("p", { class: "foot", text: `Sealed: nobody it is not shared with can open it, so the other two do not apply.` }) : null,
+        item.sealed ? h("p", { class: "foot", "data-sealed-line": "", text: `Sealed: only people ${account === me ? "you share" : `${account} shares`} it with can open it.` }) : null,
         waiting.filter((p) => p.everyone).map((p) => h("p", { class: "foot", "data-waiting-everyone": p.everyone }, h("span", { class: "chip", text: "Waiting for approval" }), ` ${sentence(p, item.kind)} · proposed by ${p.by} · ${p.approved.length} of ${how.needed} approvals`)),
         h(
             "details",

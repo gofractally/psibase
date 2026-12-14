@@ -26,8 +26,8 @@ const is = (got, want, what) => {
 };
 /** The states, in the story's order: where it starts, what is pressed, what must be on the screen. */
 const STATES = [
-    { n: "01", name: "provide-hosting", at: "view=provider&me=acmehosting", check: async (p) => is(await p.locator("h1").innerText(), "Provide hosting", "the head") },
-    { n: "02", name: "registered", at: "view=provider&me=acmehosting", act: (p) => p.click("[data-do=register]"), check: async (p) => (is(await p.locator("h1").innerText(), "acmehosting is a provider", "the head"), is(await said(p), "acmehosting is registered.", "what the page says")) },
+    { n: "01", name: "provide-hosting", at: "view=provider&me=acmehost", check: async (p) => is(await p.locator("h1").innerText(), "Provide hosting", "the head") },
+    { n: "02", name: "registered", at: "view=provider&me=acmehost", act: (p) => p.click("[data-do=register]"), check: async (p) => (is(await p.locator("h1").innerText(), "acmehost is a provider", "the head"), is(await said(p), "acmehost is registered.", "what the page says")) },
     { n: "03", name: "your-providers", at: "me=alice", check: async (p) => (is(await p.locator("h1").innerText(), "Your providers", "the head"), is(await p.locator("[data-balance]").innerText(), "12.40 PSI", "the balance")) },
     {
         n: "04",
