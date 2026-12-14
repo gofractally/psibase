@@ -8,16 +8,16 @@
 // WORDS. On the screen: union, member, votes, motion. What the plumbing calls things (auth service, action, the
 // packed arguments) is said only inside Details.
 import { account, ownsTab } from "/common/common-lib.js";
-import { MOTION, SERVICE, UNION, ask, count, details, f, face, h, plugin, reasonOf, span, standing, time, top, when } from "/lib.js";
+import { MOTION, SERVICE, UNION, ask, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
 
 const page = document.getElementById("page");
 const here = new URLSearchParams(location.search);
 let me = null;
 
-/** The place for what just happened (a refusal, "nothing was sent"). */
+/** The place for what just happened: `done`, `bad` (a refusal, "nothing was sent") or `proposed` (it waits for others). */
 let said;
-const say = (text, bad = false) => void (said = text ? { text, bad } : undefined);
-const saidLine = () => said && h("p", { id: "said", class: `uv-said${said.bad ? " bad" : ""}`, role: "status", text: said.text });
+const say = (text, kind = "done") => void (said = text ? { text, kind } : undefined);
+const saidLine = () => said && h("p", { id: "said", class: `uv-said${said.kind === "done" ? "" : ` ${said.kind}`}`, role: "status", data: { kind: said.kind }, text: said.text });
 
 const link = (label, query, cls = "") => h("a", { class: cls, href: `/${query}`, text: label });
 
@@ -104,7 +104,11 @@ const send = async (button, sending, method, params, done) => {
         await plugin(method, params);
         say(done);
     } catch (e) {
-        say(`Nothing was sent. ${reasonOf(e)}`, true);
+        // In a role the send may have become a proposal: that is neither done nor refused, and is said calmly in
+        // the host's words. Nothing here changed (the vote is not cast, the motion not sent), so nothing says so.
+        const waits = proposedNotice(reasonOf(e));
+        if (waits) say(waits, "proposed");
+        else say(`Nothing was sent. ${reasonOf(e)}`, "bad");
         button.textContent = label;
     }
     await draw();
@@ -115,7 +119,8 @@ const yourPart = (union, m) => {
     const voted = m.votes.find((v) => v.member === me);
     const parts = [];
     if (m.closed) {
-        if (m.state === "open") parts.push(h("p", { class: "uv-fee", text: "Voting is over. Closing it files it under past motions." }), h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", data: { act: "close" }, text: "File it as closed", onclick: (e) => send(e.currentTarget, "Closing…", "close", [Number(m.id)], "Filed as closed.") })));
+        // (Past its voting period and not filed yet: it reads `expired` already, and has no time of ending.)
+        if (!m.executed && !m.ended) parts.push(h("p", { class: "uv-fee", text: "Voting is over. Closing it files it under past motions." }), h("div", { class: "uv-acts one" }, h("button", { class: "uv-btn", type: "button", data: { act: "close" }, text: "File it as closed", onclick: (e) => send(e.currentTarget, "Closing…", "close", [Number(m.id)], "Filed as closed.") })));
         else parts.push(h("p", { class: "uv-fee", text: "Nothing is left to do here." }));
         return parts;
     }

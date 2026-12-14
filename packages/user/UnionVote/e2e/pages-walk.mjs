@@ -55,6 +55,8 @@ const answer = (query) => {
 const plugin = ({ method, params, user }) => {
     sent.push({ method, params, user });
     const m = motions.find((x) => x.id === Number(params[method === "execute" ? 1 : 0]));
+    // In a role the host turns every send into a proposal and answers it as NOT sent, kind `proposed`: nothing changes.
+    if (model.inRole && ["vote", "execute", "close"].includes(method)) return { error: `proposed: Proposed for ${model.inRole} — waiting for approval` };
     switch (method) {
         case "describe":
             return { value: m.actions.map((a) => ({ service: a.service, method: a.method, headline: "Pay 500 PSI to printer", detail: null })) };
@@ -67,7 +69,7 @@ const plugin = ({ method, params, user }) => {
             return { value: null };
         case "execute":
             if (!view(m).passed) return { error: "the motion has not passed" };
-            if (model.sendFails) return { error: "tradeunion has no fuel left" };
+            if (model.sendFails) return { error: model.sendFails === true ? "tradeunion has no fuel left" : model.sendFails };
             (m.state = "executed"), (m.ended = NOW());
             return { value: null };
         case "close":
@@ -80,7 +82,7 @@ const plugin = ({ method, params, user }) => {
             return { error: `no such method: ${method}` };
     }
 };
-const model = { user: null, llcDeciding: false, sendFails: false };
+const model = { user: null, llcDeciding: false, sendFails: false, inRole: null };
 
 // --------------------------------------------------------------- the browser
 
@@ -146,7 +148,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
     const v = await visitor({ width, scheme });
     motions.length = 0;
     sent.length = 0;
-    Object.assign(model, { llcDeciding: true, sendFails: false });
+    Object.assign(model, { llcDeciding: true, sendFails: false, inRole: null });
     const old = open("erin", "Rent the hall for May", [["dave", true], ["erin", true]], 86400 * 5);
     (old.state = "executed"), (old.ended = NOW() - 86400 * 4);
     const pay = open("dave", "Strike leaflets for Saturday", [], 3600);
@@ -215,7 +217,14 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await v.page.locator("button[data-act=execute]").click();
         await v.page.waitForSelector("#said.bad");
         if (!/Nothing was sent\. tradeunion has no fuel left/.test(await v.page.locator("#said").innerText())) throw new Error("the refusal is not shown");
+        is(await v.page.locator("#said").getAttribute("data-kind"), "bad", "the kind of an ordinary refusal");
         is(await v.page.locator(".uv-body").getAttribute("data-state"), "open", "the motion's state");
+        // A refusal that only has the word in it is a refusal: the kind is the start of the message, nothing else.
+        model.sendFails = "refused: tradeunion already proposed: Proposed for nobody";
+        await v.page.locator("button[data-act=execute]").click();
+        await v.page.waitForFunction(() => /already proposed/.test(document.getElementById("said")?.textContent ?? ""));
+        is(await v.page.locator("#said").innerText(), "Nothing was sent. refused: tradeunion already proposed: Proposed for nobody", "a refusal with the word in it");
+        is(await v.page.locator("#said").getAttribute("data-kind"), "bad", "its kind");
         model.sendFails = false;
     });
 
@@ -237,6 +246,47 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await go(v, "larimerllc", "");
         is(await v.page.locator(".uv-body").getAttribute("data-waiting"), "0", "how many wait for the proposer who voted");
         await shot(v, "home", look);
+    });
+
+    await step(`${look}: in a role a send that became a proposal is said calmly as waiting, never as done or as refused, and nothing on the page moves`, async () => {
+        const NOTICE = "Proposed for larimerllc — waiting for approval";
+        const calm = async (what) => {
+            await v.page.waitForSelector('#said[data-kind="proposed"]');
+            is(await v.page.locator("#said").innerText(), NOTICE, `the notice after ${what}`);
+            is(await v.page.locator("#said.bad").count(), 0, `a refusal's look after ${what}`);
+            const all = await text(v);
+            if (/Nothing was sent|proposed:/.test(all)) throw new Error(`after ${what} the page frames it as a failure: ${/Nothing was sent|proposed:/.exec(all)[0]}`);
+            if (/You voted|Filed as closed|Withdrawn|Carried out|Sent\./.test(all)) throw new Error(`after ${what} the page says it is done: ${/You voted|Filed as closed|Withdrawn|Carried out|Sent\./.exec(all)[0]}`);
+        };
+        model.inRole = "larimerllc";
+        // A vote: the tally and the member's row are as they were, and the vote can still be cast.
+        const roled = open("larimerllc", "Buy a banner", [], 900);
+        await go(v, "larimerllc", `?motion=${roled.id}`);
+        await v.page.locator("button[data-act=vote-yes]").click();
+        await calm("a vote");
+        is(await v.page.locator(".uv-tally").evaluate((t) => [t.dataset.yes, t.dataset.no]), ["0", "0"], "the tally after a vote that is only proposed");
+        is(await v.page.locator('.uv-row[data-member="larimerllc"]').getAttribute("data-vote"), "", "the member's own row");
+        is(await v.page.locator("button[data-act^=vote]").count(), 2, "vote buttons still offered");
+        // Withdrawing its own motion: the motion stays open.
+        await v.page.locator("button[data-act=withdraw]").click();
+        await calm("withdrawing");
+        is(await v.page.locator(".uv-body").getAttribute("data-state"), "open", "the motion after a withdrawal that is only proposed");
+        // Sending a passed motion: it stays passed and unsent.
+        roled.votes.push({ member: "dave", yes: true, when: NOW() }, { member: "erin", yes: true, when: NOW() });
+        await go(v, "larimerllc", `?motion=${roled.id}`);
+        await v.page.locator("button[data-act=execute]").click();
+        await calm("sending it now");
+        is(await v.page.locator(".uv-body").getAttribute("data-state"), "open", "the motion after a send that is only proposed");
+        is(await v.page.locator("button[data-act=execute]").count(), 1, "the send still offered");
+        await shot(v, "proposed-in-role", look);
+        // Filing an ended motion as closed.
+        roled.closes = NOW() - 5;
+        await go(v, "larimerllc", `?motion=${roled.id}`);
+        await v.page.locator("button[data-act=close]").click();
+        await calm("filing it as closed");
+        is(await v.page.locator("button[data-act=close]").count(), 1, "the filing still offered after a closing that is only proposed");
+        if (roled.state !== "open") throw new Error("the walk's own model filed it");
+        model.inRole = null;
     });
 
     await step(`${look}: the ask page shows the whole transaction in its owner's words, the period and the member's votes, and hands back what was typed`, async () => {

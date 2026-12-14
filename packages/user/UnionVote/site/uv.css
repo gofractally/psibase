@@ -85,6 +85,7 @@ a { color: var(--ac); text-decoration: none; font-weight: 600; }
 .uv-fee { margin: 10px 0 0; color: var(--dim); font-size: 13px; }
 .uv-said { margin: 12px 0 0; padding: 10px 12px; border: 1px solid var(--line); background: var(--card); }
 .uv-said.bad { border-color: var(--bad); color: var(--bad); }
+.uv-said.proposed { border-left: 4px solid var(--ac); background: var(--ac-soft); }
 
 .uv-disc { margin-top: 28px; border-top: 1px solid var(--line); }
 .uv-disc > button { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--dim); font-size: 14px; }
