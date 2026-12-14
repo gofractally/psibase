@@ -5,10 +5,12 @@ The adminstrator service provides tools for monitoring and controlling the serve
 ## Authentication
 
 Access to `x-admin` is allowed only if
-- The client and all proxies are either running over the loopback interface (localhost) or have IP addresses listed in the environmental variable `PSIBASE_ADMIN_IP`, which holds a comma separated list of IP addresses, or
-- The user is logged in as an authorized on-chain account, or
-- The proxy that is directly connected to psinode is authorized and the request includes the header configured in the environmental variable `PSIBASE_USERNAME_FIELD`, or
-- [HTTP Basic Authentication](x-basic.md) is configured, and the request included valid credentials
+- The request carries the session of the node's admin passkey (signed in at the admin page), or the short-lived token that page is given for the node's other local services, or
+- The user is logged in as a chain account that an admin has appointed.
+
+The first passkey is enrolled at the admin page with a one-time password taken from the environment variable `PSIBASE_ADMIN_ENROLL_PASSWORD` when the node starts. Signing in with the passkey also unlocks the node's vault.
+
+No network address makes a request an admin's (the loopback interface included), and no password is taken with a request. The one exception is a test node, started with `--insecure-test-mode` (this machine only): requests over its UNIX socket are an admin's.
 
 ## Configuration Options
 
