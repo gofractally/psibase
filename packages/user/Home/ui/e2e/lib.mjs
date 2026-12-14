@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import tls from "node:tls";
 import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 
@@ -28,23 +28,28 @@ const exe =
 // A NODE WHOSE CERTIFICATE IS OF A CA THAT IS IN NO KEYCHAIN (PSIBASE_CA: that CA's DIRECTORY, which holds its
 // certificate as ca.pem: the one meaning the name has in every tool here, boot-chain.sh, check-app,
 // clpsi-drivers.sh, production-walk.mjs. A file is not taken in its place.) The node's
-// own certificate is asked of the node and CHECKED AGAINST THAT CA here (openssl; a certificate the CA did not sign
+// own certificate is asked of the node and CHECKED AGAINST THAT CA here (node's TLS; a certificate the CA did not sign
 // ends the run); this headless browser alone is then told that certificate's public key, and that every name under
 // the network's is this machine and no other name is anywhere (nothing is asked of a name server).
-const pinned = () => {
+const pinned = async () => {
     const dir = process.env.PSIBASE_CA;
     if (!dir) return [];
     const ca = path.join(dir, "ca.pem");
     if (!fs.existsSync(ca) || !fs.statSync(ca).isFile()) throw new Error(`PSIBASE_CA is ${dir}, and there is no certificate at ${ca}: PSIBASE_CA names the DIRECTORY of the certificate authority (the one that holds ca.pem), not a file`);
     const name = process.env.PSIBASE_HOST ?? "psibase.localhost";
-    const said = execFileSync("openssl", ["s_client", "-connect", `127.0.0.1:${port}`, "-servername", `home.${name}`, "-CAfile", ca, "-verify_return_error", "-verify_hostname", `home.${name}`], { input: "", stdio: ["pipe", "pipe", "pipe"] }).toString();
-    if (!/Verify return code: 0 \(ok\)/.test(said)) throw new Error(`the node's certificate is not of the CA ${ca}`);
-    const pem = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(said)[0];
-    const key = execFileSync("openssl", ["x509", "-pubkey", "-noout"], { input: pem });
-    const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+    // (Checked by node's own TLS, against that CA alone and for the name asked: the `openssl` of macOS is
+    // LibreSSL, whose s_client has no -verify_hostname.)
+    const der = await new Promise((resolve, reject) => {
+        const socket = tls.connect({ host: "127.0.0.1", port: Number(port), servername: `home.${name}`, ca: fs.readFileSync(ca) }, () => {
+            const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+            socket.end();
+            resolve(key);
+        });
+        socket.on("error", (e) => reject(new Error(`the node's certificate is not of the CA ${ca} for home.${name}: ${e.message}`)));
+    });
     return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`, `--host-resolver-rules=MAP ${name} 127.0.0.1, MAP *.${name} 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`];
 };
-export const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...pinned()] });
+export const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--disable-features=LocalNetworkAccessChecks", ...(await pinned())] });
 export const T = 60000;
 
 /**
