@@ -631,8 +631,8 @@ await step(`the call to action signs ${A} up and brings them back to their home 
 // The apps the landing page offers someone signed in: its plugin asks www's
 // own query, `installed`, about each candidate. APPS: those expected, in
 // order (default: every candidate, on a chain booted with DevDefault).
-// `ipfs` and `profiles` still keep their site in `sites`; the others, and
-// www itself, in Files: the query sees both.
+// `profiles` still keeps its site in `sites`; the others, and www itself,
+// in Files: the query sees both.
 await step("the home page shows a tile for each of the network's apps that is installed, wherever its site is kept", async () => {
     const expected = (process.env.APPS ?? "ipfs,favor,exchange,contacts,profiles,vserver,cli").split(",").filter(Boolean);
     await page.goto(`${WWW}/`);

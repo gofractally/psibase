@@ -77,7 +77,8 @@ mod tests {
     // (The file store is on every chain that has www: a package www
     // depends on brings the wallet, which keeps its site in Files,
     // gofractally/psibase#2443. A test chain installs no app's pages, so
-    // the wallet has no front page here; the file store's own is in `sites`.)
+    // neither the wallet nor the file store, whose own page is a folder of
+    // its own files too, has a front page here.)
     #[psibase::test_case(packages("Www"))]
     fn an_app_whose_site_is_kept_in_files_is_installed(
         chain: psibase::Chain,
@@ -86,7 +87,7 @@ mod tests {
         chain.new_account(app)?;
         assert_eq!(
             installed(&chain, &["fileapp", "ipfs"]),
-            json!({ "data": { "a0": false, "a1": true } })
+            json!({ "data": { "a0": false, "a1": false } })
         );
 
         // Its front page is `site/index.html` of its files; `sites` has nothing of it.

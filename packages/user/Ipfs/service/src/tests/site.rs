@@ -1633,3 +1633,92 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
     );
     Ok(())
 }
+
+/// The file store's own page is a site like any other: the folder `site`
+/// of the account `ipfs`'s files, served by its query service after its
+/// own addresses (`/ipfs/…`, `/@…`, its queries). `sites` is not asked:
+/// the chain of this test has no `sites` service at all.
+#[psibase::test_case(packages("Ipfs"))]
+fn the_file_stores_own_page_is_the_site_folder_of_its_own_account_and_sites_is_not_asked(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, _) = people(&chain);
+    const POLICY: &str = "default-src 'self';frame-ancestors 'none';";
+    const APP: &[u8] = b"<p>Files</p>";
+    publish(
+        &chain,
+        IPFS,
+        "/site",
+        &[
+            ("index.html", APP),
+            ("_spa", b""),
+            ("_csp", POLICY.as_bytes()),
+            ("client/client-plugin.wasm", b"\0asm plugin"),
+        ],
+    );
+    let site = site_id(&chain, IPFS, "site");
+    Wrapper::push_from(&chain, alice)
+        .mkdir("/docs".into())
+        .get()?;
+    put(&chain, alice, "/docs/a.txt", b"a");
+    chain.finish_block();
+
+    // The page, with the policy and the version of the folder it is from.
+    let is_the_app = |reply: HttpReply, what: &str| {
+        assert_eq!(
+            (reply.status, body(&reply).as_str()),
+            (200, "<p>Files</p>"),
+            "{what}"
+        );
+        assert_eq!(
+            (
+                header(&reply, "Content-Security-Policy").as_str(),
+                header(&reply, VERSION)
+            ),
+            (POLICY, site.clone()),
+            "{what}"
+        );
+    };
+    is_the_app(page(&chain, "ipfs", "/"), "the front page");
+    // An account's folder, opened as a page: the app, which shows it.
+    is_the_app(page(&chain, "ipfs", "/@alice/docs"), "a folder as a page");
+    // An address that names nothing, as a page: the app, which says so —
+    // also where the missing name has an ending, which the site left to
+    // itself answers with its not-found.
+    is_the_app(
+        page(&chain, "ipfs", "/@alice/nothing"),
+        "nothing, as a page",
+    );
+    is_the_app(
+        page(&chain, "ipfs", "/@alice/docs/nope.cpp"),
+        "a missing file, as a page",
+    );
+    is_the_app(
+        page(&chain, "ipfs", "/@nobody"),
+        "no such account, as a page",
+    );
+
+    // A file of the site, to whoever asks.
+    let reply = get(&chain, "ipfs", "/client/client-plugin.wasm");
+    assert_eq!(
+        (reply.status, reply.contentType.as_str(), &reply.body[..]),
+        (200, "application/wasm", &b"\0asm plugin"[..])
+    );
+    assert_eq!(header(&reply, VERSION), site);
+
+    // The store's own addresses come first and are what they were: a file
+    // is its bytes, a listing is a listing, and what is missing is missing
+    // to a request that is not a page load.
+    let reply = get(&chain, "ipfs", "/@alice/docs/a.txt");
+    assert_eq!((reply.status, body(&reply).as_str()), (200, "a"));
+    assert_eq!(header(&reply, VERSION), "", "not a file of the site");
+    assert_eq!(
+        get(&chain, "ipfs", "/@alice/docs").contentType,
+        "application/json"
+    );
+    assert_eq!(get(&chain, "ipfs", "/@alice/docs/nope.cpp").status, 404);
+    // The site's settings are read by the service and are no files of the
+    // site: their address is the page's, as any address that names none is.
+    is_the_app(page(&chain, "ipfs", "/_csp"), "a setting's name");
+    Ok(())
+}

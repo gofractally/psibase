@@ -61,6 +61,20 @@ impl PsibaseMetadata {
     }
 }
 
+/// Whether a package that keeps a site in Files is without the file store:
+/// it must depend on the package Ipfs, through whose service the installer
+/// puts the site there. The one package that needs no such line is the one
+/// that carries the file store itself (the account `ipfs`): its own site is
+/// stored after its own service is set, as every site is stored after
+/// every package's code (rust/psibase/src/package.rs, `order_services`).
+fn lacks_the_file_store(
+    keeps_a_site_in_files: bool,
+    mut accounts: impl Iterator<Item = AccountNumber>,
+    depends_on_ipfs: bool,
+) -> bool {
+    keeps_a_site_in_files && !depends_on_ipfs && !accounts.any(|a| a == psibase::account!("ipfs"))
+}
+
 fn find_dep<'a>(
     packages: &HashMap<&str, &'a Package>,
     ids: &[PackageId],
@@ -582,7 +596,11 @@ impl<'a> PackageBuilder<'a> {
                 in_files.insert(crate_to_account[p.name.as_str()]);
             }
         }
-        if !in_files.is_empty() && !depends.iter().any(|dep| dep.name == "Ipfs") {
+        if lacks_the_file_store(
+            !in_files.is_empty(),
+            crate_to_account.values().copied(),
+            depends.iter().any(|dep| dep.name == "Ipfs"),
+        ) {
             return Err(anyhow!(
                 "{package_name} keeps a site in Files (site-store = \"files\") and must depend on the package Ipfs: add it to [package.metadata.psibase.dependencies]"
             ));
@@ -931,6 +949,20 @@ mod tests {
         std::fs::remove_dir(&dir).unwrap();
     }
     use super::*;
+
+    // A site in Files needs the package Ipfs, except in the package that
+    // carries the file store itself, which cannot depend on itself.
+    #[test]
+    fn a_site_in_files_needs_the_file_store_which_is_the_one_package_that_needs_no_such_line() {
+        let app = psibase::account!("app");
+        let ipfs = psibase::account!("ipfs");
+        assert!(lacks_the_file_store(true, [app].into_iter(), false));
+        assert!(!lacks_the_file_store(true, [app].into_iter(), true));
+        assert!(!lacks_the_file_store(false, [app].into_iter(), false));
+        // The file store's own package: its site is kept in its own files.
+        assert!(!lacks_the_file_store(true, [ipfs].into_iter(), false));
+        assert!(!lacks_the_file_store(true, [app, ipfs].into_iter(), false));
+    }
 
     #[test]
     fn a_service_says_where_its_site_is_kept_and_sites_is_what_it_gets_by_saying_nothing() {

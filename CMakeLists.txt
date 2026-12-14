@@ -1558,10 +1558,13 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The terminal in a page: every app's terminal view, as clpsi shows it"
     SERVICE cli
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
-        DATA ${CLI_HOST_FILE} /cli-host.wasm
+        # The site is kept in Files (the folder `site` of cli's files; packages/user/Ipfs/SITES.md). Its
+        # policy is a file of the folder (site-settings/_csp), word for word what it was in `sites`.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
+        SITE ${CLI_HOST_FILE} /cli-host.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/site-settings/_csp /_csp
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
 )
 
