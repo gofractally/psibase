@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ASK_AGAIN, CREATE, answerOf, closedWords, createsAccounts, newHereOf } from "./new-here";
 
-const HOST = "x-signup.net.example";
-const NET = "net.example";
+const HOST = "node-b.example";
+const NET = "net";
 const open = { open: true, providers: [{ name: "github", label: "Continue with GitHub" }] };
 const closed = { open: false, providers: [] };
 
@@ -24,18 +24,23 @@ describe('"New here?" on the sign-in page', () => {
         expect(newHereOf({ asked: true, status: open }, HOST, NET)).toEqual({ is: "offered", providers: [CREATE] });
         expect(CREATE.label).toBe("Create an account");
     });
-    it("ANSWERED, NOT INVITING: the sign-up service's own sentence, naming the network and the host", () => {
+    it("ANSWERED, NOT INVITING: the sign-up service's own sentence, naming the network and this node's host", () => {
         const shown = newHereOf({ asked: true, status: closed }, HOST, NET);
         expect(shown).toEqual({
             is: "closed",
-            words: "New accounts on net.example are made by invitation, and x-signup.net.example is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.",
+            words: "New accounts on net are made by invitation, and node-b.example is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.",
         });
         expect(closedWords(HOST, NET)).toBe((shown as { words: string }).words);
+    });
+    it("where the page knows the network only by this node's host, the host is said once, and is \"this host\" after that", () => {
+        expect(closedWords(HOST, HOST)).toBe(
+            "New accounts on node-b.example are made by invitation, and this host is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.",
+        );
     });
     it("COULD NOT BE ASKED: said as that, with a way to ask again; NOT the sentence about invitations, and no button to create an account", () => {
         const shown = newHereOf({ asked: false }, HOST, NET);
         expect(shown.is).toBe("unasked");
-        expect(shown).toEqual({ is: "unasked", words: "x-signup.net.example could not be asked whether it is making new accounts.", again: ASK_AGAIN });
+        expect(shown).toEqual({ is: "unasked", words: "node-b.example could not be asked whether it is making new accounts.", again: ASK_AGAIN });
         expect(JSON.stringify(shown)).not.toContain("invitation");
     });
     it("the service's reply: its answer when it is one; a refusal, a reply that is not JSON or not an object, and no reply at all are each \"could not be asked\"", async () => {
