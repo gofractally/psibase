@@ -26,7 +26,7 @@
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
 //   ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir> [ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh]
-//   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 20000000 = 2,000 PSI>]
+//   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 10000 = 1 PSI: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
 //   node roles.mjs <port>
 // It ends "all held" or "<n> failed".
 //
@@ -50,6 +50,24 @@ const need = (name) => process.env[name] || (console.error(`roles: ${name} is no
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
 const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
 const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+/**
+ * THE TREASURY (the first producer's balance of the network's token, which every account this walk makes is given
+ * fuel from): said at the start, and the walk does not start where it would not cover what the walk gives.
+ */
+const FUEL_EACH = process.env.ROLES_FUEL_AMOUNT || "10000";
+const ACCOUNTS_MADE = 5;
+{
+    const token = Number(fs.readFileSync(path.join(need("ROLES_CHAIN"), "psi-token"), "utf8").trim());
+    const trace = cli(["push", "--trace", "json", "-"], JSON.stringify([{ sender: "prod", service: "tokens", method: "getBalance", data: { token_id: token, account: "prod" } }]));
+    const found = /"retval":\s*\{\s*"value":\s*"?(\d+)"?/.exec(trace)?.[1];
+    const has = found === undefined ? NaN : Number(found);
+    const wants = ACCOUNTS_MADE * Number(FUEL_EACH);
+    console.log(`treasury: ${Number.isNaN(has) ? "could not be read" : (has / 10000).toFixed(4) + " PSI"}; this walk gives ${ACCOUNTS_MADE} account(s) ${(Number(FUEL_EACH) / 10000).toFixed(4)} PSI of fuel each`);
+    if (!(has >= wants)) {
+        console.error(`roles: NOT STARTED: the treasury does not hold the ${(wants / 10000).toFixed(4)} PSI this walk gives its accounts. Give prod more of the token, or boot a new scratch chain.`);
+        process.exit(2);
+    }
+}
 const push = (actions) => cli(["push", "-"], JSON.stringify(actions));
 const cli0 = (args) => execFileSync(process.env.PSIBASE, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const name = "rp" + rand();
@@ -62,7 +80,7 @@ const p = await person();
 await signUpAtWww(p, name);
 for (const account of [team, union, hold, other, gone]) {
     cli(["create", "-i", account]);
-    execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, process.env.ROLES_FUEL_AMOUNT || "20000000"], { env: { ...process.env }, encoding: "utf8" });
+    execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
 }
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
 const record = (account, members) => [

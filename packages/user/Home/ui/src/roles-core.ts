@@ -247,7 +247,7 @@ export const confirmDown = async <T>(stack: readonly string[], tell: (stack: rea
 };
 
 /** The name of the event an auth service's client plugin says to the dock when the members of an account of its own changed (the contract's calling note). */
-export const MEMBERS_CHANGED = "roles-members-changed";
+export const MEMBERS_CHANGED = "roles_members_changed";
 /**
  * A SEND IN A ROLE GOES ON ONLY IF THE STACK IS STILL THE ONE IT WAS MADE IN. Before each send the frame is asked to
  * confirm the stack again (the check a send needs anyway: a person taken out of the account since they entered it

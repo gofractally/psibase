@@ -342,6 +342,6 @@ describe("a send after the person was taken out of the account", () => {
     });
     it("a stack that confirms as it was goes on, and the event has the contract's name", () => {
         expect(sendAfterConfirm(["team", "union"], ["team", "union"], null)).toBeNull();
-        expect(MEMBERS_CHANGED).toBe("roles-members-changed");
+        expect(MEMBERS_CHANGED).toBe("roles_members_changed");
     });
 });
