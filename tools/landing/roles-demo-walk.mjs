@@ -87,18 +87,22 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const writeStory = (ended) => {
     const mark = (how) => (how === "page" ? '<span style="background:#0a7d38;color:#fff;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:700">REAL · pressed on the page, signed in the browser</span>' : '<span style="background:#8a5a00;color:#fff;border-radius:4px;padding:2px 8px;font-size:12px;font-weight:700">REAL chain · pushed from the command line, not a page</span>');
     const html = `<!doctype html>
-<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>The roles demo, walked</title></head>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Shared accounts, walked on a live chain</title></head>
 <body style="font:16px/1.5 -apple-system,Segoe UI,Helvetica,Arial,sans-serif;max-width:1000px;margin:0 auto;padding:24px;color:#1b1f24;background:#fff">
-<h1 style="margin:0 0 4px">The roles demo, walked</h1>
-<p style="color:#555;margin:0 0 16px">A live chain (https://home.${esc(root)}), the real Home, each person in a headless browser of their own, signed in with a key file. ${esc(ended)}. Every picture is of the real pages on real data: there is no sample data in this walk. The mark on each step says how the step was DRIVEN.</p>
+<h1 style="margin:0 0 4px">Shared accounts, walked on a live chain</h1>
+<p style="color:#555;margin:0 0 16px">${esc(ended)}. A live demo chain (https://home.${esc(root)}), the real Home, each person in a browser of their own.</p>
+<p style="margin:0 0 10px"><b>1. A company three people run.</b> Alice, Bob and Carol share the account <b>larimerllc</b>; two of the three must approve anything it does. Alice picks larimerllc from her account menu, changes its profile and presses Save. Nothing is sent: the account's own page asks her why, shows exactly what would be sent, and her answer becomes a proposal. Bob sees "1 waiting" in his menu, reads the proposal and presses "Approve and send". The company's profile has changed. Nobody signed as the company; the company paid the fee.</p>
+<p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 PSI. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 PSI more, once. Erin, who did nothing, sees what her union did.</p>
+<p style="margin:0 0 16px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
 <div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
 <b>Not real yet</b>
 <ul style="margin:6px 0 0;padding-left:20px">
-<li>On this demo chain an app opened in a role is TOLD the role, but its questions still go to the node as the person. So the app's server side can see who is behind the role, and the Wallet cannot load a role's balance. The fix is a change to the node that is still to be approved.</li>
-<li>For that reason, opening a payment is done from the command line here (the Wallet does not open for larimerllc or tradeunion).</li>
+<li>Opening a payment is done from the command line here (steps marked so): the Wallet does not open for larimerllc or tradeunion yet.</li>
+<li>The reason: an app opened for a shared account is told the shared account, but its questions still reach the node as the person. So the app's server side can see who is behind the account, and the Wallet cannot load the account's balance. The fix is a change to the node that is still to be approved.</li>
 <li>Everything else below is pressed on the real pages and signed in the browser; larimerllc's and tradeunion's own sends carry no signature and are pushed by Home.</li>
 </ul></div>
-<p style="margin:0 0 8px"><b>The cast.</b> alice, bob, carol: the three approvers of <b>larimerllc</b> (2 of 3 must approve). <b>tradeunion</b>: a union that acts by vote: larimerllc 12 votes, dave 20, erin 16, franksons 6, harborcoop 6; a motion passes at 31 of 60. The printer is paid.</p>
+<p style="margin:0 0 8px"><b>The cast.</b> alice, bob, carol: the three approvers of <b>larimerllc</b> (2 of 3 must approve). <b>tradeunion</b>: larimerllc 12 votes, dave 20, erin 16, franksons 6, harborcoop 6; a motion passes at 31 of 60. The printer is paid. Every picture is of the real pages on real data; the mark on each step says how the step was driven.</p>
+<p style="margin:0 0 16px">The same accounts on a terminal: <a href="social-rolesdemo-terminal-shared-accounts.txt">Shared accounts in the terminal client, as bob</a> (what waits, and an approval made there).</p>
 ${told
     .map(
         (s) => `<div style="border:1px solid #d5d9df;border-radius:10px;margin:18px 0;padding:14px 16px">
