@@ -84,6 +84,10 @@ const draw = async () => {
         status,
         el("div", { class: "acts" }, go),
     );
+    // How tall the page is, for Home's window to fit it (the contract's optional wrap-height); told again when it changes.
+    const fit = () => tell({ type: "wrap-height", height: Math.ceil(page.getBoundingClientRect().height) });
+    fit();
+    new ResizeObserver(fit).observe(page);
     reason.focus();
 };
 

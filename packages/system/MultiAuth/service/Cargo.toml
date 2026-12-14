@@ -23,16 +23,17 @@ data = [
     { src = "../plugin/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
 ]
+# The store's listing rides in the site (../ui/site/profile.json: the same name, line and category), and the
+# package lists itself with the store's `listIfReady` (`list`, which answers false with no error while the site
+# is not there), in BOTH scripts: an install on a running chain names the site before its postinstall and lists
+# there; a boot (and the tester) stores every site after every postinstall and lists in the postboot.
 postinstall = [
     # It answers the roles menu's question (`roles::RoleInfo`).
     { sender = "auth-multi", service = "roles", method = "informs", data = { answers = true } },
+    { sender = "auth-multi", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
 ]
-# The store's listing rides in the site (../ui/site/profile.json); the same words are sent here, once the site
-# is stored. A boot stores every site after every postinstall, and so does the tester: `appstore::list` in the
-# postinstall is refused there ("you have no site"), so it is the postboot that lists. (An install on a running
-# chain needs the listing sent after it: see ../ui/roles-ui.cmake, "the listing".)
 postboot = [
-    { sender = "auth-multi", service = "appstore", method = "list", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
+    { sender = "auth-multi", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
 ]
 
 [dependencies]

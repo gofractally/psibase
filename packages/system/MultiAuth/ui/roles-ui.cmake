@@ -13,12 +13,9 @@
 # in the service crate's manifest (`data`): the modules are copied to <package>/{plugin,client-plugin}/dist.
 # AuthSig.psi is packed by psibase_package, which is given the files themselves (ROLES_UI_AUTH_SIG_*).
 #
-# THE LISTING. "Shared accounts" is listed in the store by MultiAuth's postboot (`appstore::list`, the words of
-# packages/system/MultiAuth/ui/site/profile.json). The store lists only an app whose site is stored, and an
-# install by the tester stores sites after the postinstall actions, so the package cannot list itself in its
-# postinstall; after `psibase install MultiAuth` on a running chain the listing is sent by hand
-# (`psibase files list packages/system/MultiAuth/ui/site -S auth-multi --to /site`) until auth-multi has an
-# action of its own that lists when its site is there (as union-vote's `listInStore`).
+# THE LISTING. "Shared accounts" is listed in the store by MultiAuth's own scripts (`appstore::listIfReady`,
+# the words of packages/system/MultiAuth/ui/site/profile.json): by the postinstall on a running chain, by the
+# postboot at a boot.
 #
 # Sets ROLES_UI_FILES (every file made here) for the packages to depend on.
 
