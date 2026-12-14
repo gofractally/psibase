@@ -214,6 +214,14 @@ is set to 0 by the vault process and the sign-in, held by a test; a debugger or 
   calls is not the app's own is refused (a plugin serving another app's view opens nothing of its own for it).
   THE SHELL: clpsi's own shell is the terminal's dock, and like the web dock it may ask as `home` and as no
   other app (`AppSealCall::of_the_shell`; `Supervisor/DOCK-APPS.md`, "An app's settings").
+  THE GAP (known, not built): `app_seal` / `app_open` as a PLUGIN's host call are answered by a terminal's host
+  only. In a browser a PAGE has its app's data sealed through its supervisor's frame (`clientPlugin().seal`,
+  `Supervisor/ui/src/host/seal.ts`), and the browser's host (`host/host.ts`) has no plugin-level call: a plugin
+  that calls `app_seal` there is told "no such method". So the one plugin wasm does not behave the same in the two
+  hosts for these two calls (KeyNotes' `keep_sealed` / `open_kept` are terminal-only and say so; the walk's
+  browser side uses the page's call). The browser door, with the app taken from the broker's stamp as the
+  terminal does, waits for the sessions and Web Terminal work; `clpsi settings` reading Home's sealed
+  preferences waits for `clpsi settings` itself to land.
 - NO KEY OF M's SIGNS. `app-sign` is the app's child of the `sig` root whatever is asked (9A is not built).
 - FIRST CONTACT IS INCLUDED: the terminal opens what was sealed to the account in apps it never opened.
 - WHAT A TERMINAL DOES NOT DO: publish. `app_publish` answers "no vault here" (4) as before, and the account's
