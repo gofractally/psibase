@@ -349,6 +349,11 @@ What `psibase install` checks before it sends anything, and refuses with words t
   go on being served over the site here. The account removes it first.
 - a package does not carry both `data/<account>` and `site/<account>`.
 
+KNOWN GAP: `psibase install` does not check that a package with a site in Files names `Ipfs` among its
+dependencies (`cargo psibase package` and the boot check do). A package built without that line installs and
+works on a chain that has the file store, with a dependency it does not declare, and can be ordered before
+`Ipfs` in a run that installs both.
+
 The account's settings in `sites` (single-page mode, a policy for every path, caching off) are put back to
 their defaults in the same transaction. The Packages app does not move a site: it refuses such an upgrade and
 names these commands. `tools/sites-in-both.py <node url> <package directory>` lists, for a running chain, every
