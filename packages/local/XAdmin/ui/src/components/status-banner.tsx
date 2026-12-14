@@ -5,7 +5,9 @@ import { Alert, AlertDescription, AlertTitle } from "@shared/shadcn/ui/alert";
 
 import { useConfig } from "../hooks/use-config";
 import { usePeers } from "../hooks/use-peers";
+import { useBootState } from "../hooks/use-boot-state";
 import { useStatuses } from "../hooks/use-statuses";
+import { bootStanding, unfinishedWords } from "../lib/boot-state";
 import { withoutChain } from "../lib/node-status";
 
 export const StatusBanner = () => {
@@ -13,6 +15,11 @@ export const StatusBanner = () => {
 
     const { data: config, error: configError } = useConfig();
     const { data: status, error: statusError } = useStatuses();
+    // A chain part-way through its boot (the node's word, GET /boot): said
+    // on every admin page, to whoever did not start the boot in this tab
+    // or loaded the tab again.
+    const { data: boot } = useBootState();
+    const standing = boot ? bootStanding(boot) : undefined;
 
     // "storage-pressure-unavailable" is not a state of the node's: it says
     // that the storage engine has no word on its own pressure. It is not
@@ -71,6 +78,18 @@ export const StatusBanner = () => {
                 return <>{s}</>;
         }
     }).filter((words) => words !== null);
+
+    if (standing?.is === "unfinished") {
+        return (
+            <Alert variant="destructive" data-testid="boot-unfinished">
+                <TriangleAlert />
+                <AlertTitle>The chain&apos;s boot is not finished</AlertTitle>
+                <AlertDescription>
+                    {unfinishedWords(standing.left)}
+                </AlertDescription>
+            </Alert>
+        );
+    }
 
     if (!serverStatus || serverStatus.length == 0) {
         return null;

@@ -22,6 +22,26 @@
 // (wasm/src/lib.rs): the chain does not hold a boot's transactions to the
 // short window of ordinary ones, and a slow connection must not outrun it.
 //
+// NO WAIT IS WITHOUT A BOUND. The pushes go over a connection that may go
+// quiet (a node far away, a forward that drops): an answer that never comes
+// and never fails either would leave the run waiting for ever, with the
+// boot whole on the node and nothing on the screen. So a push that has not
+// been answered in `patience` is not waited for in silence. The run asks
+// THE NODE where the boot stands (`BootSender.state`: x-admin's GET /boot,
+// the chain's own record of the boot's transactions still to run):
+//
+//   - the node has the transaction (its answer was lost): the run goes on
+//     with the next one; where it was the last, the boot is done;
+//   - the node has not taken it: the screen says what is waited for and
+//     since when, and offers "Try again" (the same transaction, as it is);
+//     the node is asked again every `again`, and the answer is still taken
+//     if it comes;
+//   - the node cannot be asked: that is said, with "Try again". Nothing is
+//     assumed of a node that did not answer.
+//
+// The same question settles a push that FAILED without an answer: where the
+// node has the transaction, nothing failed.
+//
 // A FAILURE NEVER LEAVES NOTHING TO PRESS: the view names the step, says
 // the node's own words (or, with no answer, that in plain words), and
 // offers "Try again". Nothing is sent again by itself.
@@ -43,9 +63,21 @@ export interface BootPlan {
     labels: string[];
 }
 
+/** Where the node says the chain's boot stands (x-admin's GET /boot). */
+export interface BootState {
+    /** The node has a chain: the first block was taken. */
+    chain: boolean;
+    /** Every transaction of the boot has run. */
+    finished: boolean;
+    /** How many of the boot's transactions have not run. */
+    left: number;
+}
+
 export interface BootSender {
     pushBoot: (bytes: Uint8Array) => Promise<TransactionTrace>;
     push: (bytes: Uint8Array) => Promise<TransactionTrace>;
+    /** Asks the node where the boot stands. Without it a push is waited for as long as it takes. */
+    state?: () => Promise<BootState>;
 }
 
 export type StepStatus = "waiting" | "running" | "done" | "failed";
@@ -54,6 +86,17 @@ export type BootControl = "try-again";
 export interface BootView {
     phase: "waiting" | "running" | "failed" | "done";
     steps: { label: string; status: StepStatus }[];
+    /**
+     * A push has not been answered for a while, and the node does not have
+     * the transaction (or could not be asked): what is waited for, in
+     * words, and what can be pressed. The run is still waiting.
+     */
+    late?: {
+        /** The step that is waited for: "Installing Docs". */
+        step: string;
+        words: string;
+        controls: BootControl[];
+    };
     failure?: {
         /** The step that failed: "Installing Docs". */
         step: string;
@@ -81,11 +124,26 @@ const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const NO_NAME = "no producer name set";
 const NAME_TRIES = 5;
 
+/** How long a push is waited for before the node is asked where the boot stands, and how often it is asked again. */
+export const PATIENCE = 60_000;
+export const ASK_AGAIN = 15_000;
+
 export const bootRun = (
     plan: BootPlan,
     sender: BootSender,
     onView: (view: BootView) => void = () => undefined,
-    { wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) }: { wait?: (ms: number) => Promise<void> } = {},
+    {
+        wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+        timer = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+        patience = PATIENCE,
+        again = ASK_AGAIN,
+    }: {
+        wait?: (ms: number) => Promise<void>;
+        /** The clock of the bounds on a push (a test gives its own). */
+        timer?: (ms: number) => Promise<void>;
+        patience?: number;
+        again?: number;
+    } = {},
 ) => {
     const labels = [FIRST_LABEL, ...plan.labels];
     /** -1: the first block; n: `plan.transactions[n]`; past the last: all applied. */
@@ -95,6 +153,9 @@ export const bootRun = (
     /** How the transaction at `at` failed before, if it did: the words. */
     let failedBefore: string | undefined;
     let busy = false;
+    let late: BootView["late"];
+    /** Ends the wait for the push that is out: "Try again" while it is late. */
+    let sendAgain: (() => void) | undefined;
 
     /** The labels in progress while the transaction at `at` is out. */
     const range = (): [number, number] => {
@@ -112,9 +173,74 @@ export const bootRun = (
                 label,
                 status: phase === "done" || i < done ? "done" : i < started && phase !== "waiting" ? (phase === "failed" ? "failed" : "running") : "waiting",
             })),
+            late,
             failure,
         };
     };
+
+    const stepNow = () => {
+        const [done, started] = range();
+        return labels.slice(done, Math.max(started, done + 1)).join(", ");
+    };
+
+    /**
+     * Where the run would go on from, by what the node says: the index of
+     * the first transaction it has not run (-1: no chain, the first block
+     * is still to be taken; the plan's length: all of them). Nothing where
+     * the node cannot be asked.
+     */
+    const nodeIsAt = async (): Promise<number | undefined> => {
+        if (!sender.state) return undefined;
+        try {
+            const state = await sender.state();
+            if (!state.chain) return -1;
+            if (state.finished) return plan.transactions.length;
+            return Math.max(0, plan.transactions.length - state.left);
+        } catch {
+            return undefined;
+        }
+    };
+
+    type Settled = { trace: TransactionTrace } | { lost: unknown } | { ahead: number } | { again: true };
+
+    /**
+     * One push, to its end: its answer; that it failed with no answer; that
+     * the node has the transaction though no answer came (`ahead`: where to
+     * go on from); or that "Try again" was pressed while it was late.
+     */
+    const pushed = async (): Promise<Settled> => {
+        const here = at;
+        const attempt: Promise<Settled> = (here < 0 ? sender.pushBoot(plan.boot) : sender.push(plan.transactions[here].bytes)).then(
+            (trace) => ({ trace }),
+            (lost) => ({ lost }),
+        );
+        if (!sender.state) return attempt;
+        const pressed = new Promise<Settled>((resolve) => (sendAgain = () => resolve({ again: true })));
+        const since = Date.now();
+        try {
+            for (let first = true; ; first = false) {
+                const settled = await Promise.race([attempt, pressed, timer(first ? patience : again).then(() => undefined)]);
+                if (settled) return settled;
+                // Not answered in time: the node is asked.
+                const node = await nodeIsAt();
+                if (node !== undefined && node > here) return { ahead: node };
+                const seconds = Math.max(1, Math.round((Date.now() - since) / 1000));
+                late = {
+                    step: stepNow(),
+                    words:
+                        node === undefined
+                            ? `The node has not answered for this step in ${seconds} s, and it could not be asked where the boot stands. Still waiting for its answer.`
+                            : `The node has not answered for this step in ${seconds} s, and says it has not taken it. Still waiting for its answer.`,
+                    controls: ["try-again"],
+                };
+                show();
+            }
+        } finally {
+            sendAgain = undefined;
+            late = undefined;
+        }
+    };
+
     const show = () => onView(view());
 
     const fail = (words: string, lines: string[]) => {
@@ -134,16 +260,36 @@ export const bootRun = (
             let nameTries = 0;
             while (at < plan.transactions.length) {
                 show();
-                let trace: TransactionTrace;
-                try {
-                    trace = at < 0 ? await sender.pushBoot(plan.boot) : await sender.push(plan.transactions[at].bytes);
-                } catch (e) {
-                    // No answer. A node that refuses a request before it has
-                    // read it (too slow, too large) closes the connection,
-                    // and the browser then gives no status: the one honest
-                    // sentence, and the browser's own words under it.
-                    return fail(NOT_TAKEN, [NOT_TAKEN, said(e)]);
+                const settled = await pushed();
+                // "Try again" while the answer was late: the same one, again.
+                // (If the first sending is applied after all, the chain
+                // answers this one that it is past it: not a failure.)
+                if ("again" in settled) {
+                    failedBefore ??= "sent again while its answer was late";
+                    continue;
                 }
+                // The node has it (and maybe more) though no answer came: on from where the node is.
+                if ("ahead" in settled) {
+                    failedBefore = undefined;
+                    at = settled.ahead;
+                    continue;
+                }
+                if ("lost" in settled) {
+                    // No answer. Where the node has the transaction all the
+                    // same, nothing failed.
+                    const node = await nodeIsAt();
+                    if (node !== undefined && node > at) {
+                        failedBefore = undefined;
+                        at = node;
+                        continue;
+                    }
+                    // A node that refuses a request before it has read it
+                    // (too slow, too large) closes the connection, and the
+                    // browser then gives no status: the one honest sentence,
+                    // and the browser's own words under it.
+                    return fail(NOT_TAKEN, [NOT_TAKEN, said(settled.lost)]);
+                }
+                const trace = settled.trace;
                 if (at < 0 && trace.error === NO_NAME && nameTries < NAME_TRIES) {
                     nameTries += 1;
                     await wait(1000);
@@ -170,6 +316,8 @@ export const bootRun = (
         /** Sends the failed transaction again, as it is, and goes on from it. */
         tryAgain: async () => {
             if (phase === "failed") await go();
+            // While a push is late: it is sent again (the run is still going).
+            else sendAgain?.();
         },
         view,
     };

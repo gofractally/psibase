@@ -19,6 +19,7 @@ import { CreatePage } from "./pages/create-page";
 import { DashboardPage } from "./pages/dashboard-page";
 import { JoinPage } from "./pages/join-page";
 import { NodeLocalPage } from "./pages/node-local-page";
+import { SetupGate } from "./pages/setup-gate";
 import { SetupPage } from "./pages/setup-page";
 import { UsagePage } from "./pages/usage-page";
 import { PeersPage } from "./peers/peers-page";
@@ -79,7 +80,7 @@ export const Routing = () => {
 
     return (
         <Routes>
-            <Route path="setup">
+            <Route path="setup" element={<SetupGate />}>
                 <Route path="" element={<SetupPage />} />
                 <Route path="join" element={<JoinPage />} />
                 <Route path="create" element={<CreatePage />} />

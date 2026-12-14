@@ -7,6 +7,7 @@ import { z } from "zod";
 import { useToast } from "@/components/ui/use-toast";
 
 import { BootFailure } from "@/components/boot-failure";
+import { BootLate } from "@/components/boot-late";
 import { BootSuccess } from "@/components/boot-success";
 import { BlockProducerForm } from "@/components/forms/block-producer";
 import {
@@ -18,8 +19,9 @@ import { MultiStepLoader } from "@/components/multi-step-loader";
 import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
-import { bootSender, prepareBoot } from "@/lib/boot-chain";
+import { ANSWER, bootSender, prepareBoot } from "@/lib/boot-chain";
 import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
+import { within } from "@/lib/boot-state";
 import {
     bootPackageList,
     chainPackages,
@@ -207,7 +209,11 @@ export const CreatePage = () => {
                 // The producer signs with the key in the node's vault, on
                 // every template: a chain is never left with a producer
                 // that has no key.
-                const blockSigningPubKey = await vaultBlockSigningKey();
+                const blockSigningPubKey = await within(
+                    ANSWER,
+                    "the node's block-signing key",
+                    vaultBlockSigningKey(),
+                );
                 // THE PRODUCER'S ACCOUNT IS HELD BY THE NODE, on every
                 // template: it is left on auth-delegate, owned by the
                 // account `fndrkey`, which is on auth-sig with a key of
@@ -216,8 +222,10 @@ export const CreatePage = () => {
                 // signed as the account after the boot is signed by the
                 // vault, after an admin's touch; the person later moves
                 // the account to a key of their own.
-                const accountKeyPem = await chain.vaultAccountKeyPem(
-                    PRODUCER_ACCOUNT_KEY,
+                const accountKeyPem = await within(
+                    ANSWER,
+                    "the key the node holds for the producer's account",
+                    chain.vaultAccountKeyPem(PRODUCER_ACCOUNT_KEY),
                 );
                 const requiredPackages = bootPackageList(
                     index,
@@ -305,6 +313,21 @@ export const CreatePage = () => {
                     lines={view.failure.lines}
                     steps={view.steps}
                     note="The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    onTryAgain={() => void run.current?.tryAgain()}
+                />
+            </SetupWrapper>
+        );
+    }
+
+    // A push has not been answered for a while and the node does not have
+    // the transaction: said, with what can be pressed; the run still waits.
+    if (currentStep === Step.Boot && view?.phase === "running" && view.late) {
+        return (
+            <SetupWrapper>
+                <BootLate
+                    step={view.late.step}
+                    words={view.late.words}
+                    steps={view.steps}
                     onTryAgain={() => void run.current?.tryAgain()}
                 />
             </SetupWrapper>

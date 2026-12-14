@@ -219,7 +219,7 @@ namespace LocalService::AdminLogin
             if (path.starts_with(prefix))
                return true;
          for (std::string_view route :
-              {"/config", "/vault", "/admin_login", "/admin_accounts", "/shutdown"})
+              {"/config", "/vault", "/admin_login", "/admin_accounts", "/shutdown", "/boot"})
             if (path == route || (path.starts_with(route) && path[route.size()] == '/'))
                return true;
          return false;
