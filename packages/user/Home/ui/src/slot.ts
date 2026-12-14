@@ -1,58 +1,151 @@
 /**
- * WHAT A SLOT OF THE DOCK MAY SHOW. A slot is an app's frame on the stage, drawn under that app's name. The dock
- * sets the frame's address once, as it makes it; after that the document in the frame can take itself anywhere a
- * framed page may go, another origin too (the sign-in page lets the dock frame it), and the dock cannot read where.
- * What the dock does know: each `load` of the frame, and each hello, which the browser hands over with the origin
- * of the document that said it. So:
+ * WHAT A FRAME OF THE DOCK MAY SHOW. A slot is an app's frame on the stage, drawn under that app's name. The dock
+ * cannot read where a frame is; it knows each `load` of the frame, and each message, which the browser hands over
+ * with the window and the origin of the document that sent it. The owner's rule (2026-12-13): a frame does not go
+ * to another page without the dock, so that the dock can stand for every page it shows. The rule, per frame
+ * (agreed with the page library's side, common-lib `dock.ts`, whose messages these are):
  *
- *   - NOTHING OF A FRAME IS SHOWN, AND NO PRESS OR KEY REACHES IT, UNTIL A DOCUMENT OF THE APP'S OWN ORIGIN HAS SAID
- *     HELLO IN IT. From the moment the frame is made (`wait`: the stage's own ground, nothing said, so that a slow
- *     page is not flashed over), and still when the wait has run out (`silent`: the dock's note).
- *   - A `load` AFTER THE FIRST HELLO THAT NO HELLO CAME WITH IS A DOCUMENT THE DOCK KNOWS NOTHING OF: the slot is
- *     covered AT ONCE (`left`), with no wait, and stays so until a hello from the app's origin.
- *   - A hello from any other origin changes nothing.
+ *   - THE DOCK STARTS A LOAD BY MAKING A FRAME: when an app is first shown, when the person reloads it, and when
+ *     the page in it asks to go on (`go`, below: the frame that asked is taken away and a new one made). As it
+ *     makes the frame it makes A FRESH RANDOM WORD for that load and notes THE PATH it started.
+ *   - THE WORD IS FOR THAT LOAD ONLY. At the frame's FIRST `load` the dock posts `{ type: "word", word }` to the
+ *     frame's window for the app's origin only (the browser hands it to no document of another origin). A page
+ *     may also ask for it (`ask-word`: a library asks once as it starts, so its hello is as early as it ever was;
+ *     one that starts after the load never heard the post): answered, to the slot's own window at the app's
+ *     origin, only while the frame has loaded no more than once, the word is alive and NO HELLO HAS COME WITH IT
+ *     (once the page has greeted, a document that asks is not one that needs it).
+ *   - AT ANY LATER `load` (the frame moved itself, loaded itself again, or the browser moved it) nothing is posted,
+ *     THE WORD IS DEAD, and the slot is covered AT ONCE (`left`). Nothing lifts it but the dock starting a load
+ *     itself: the person's press on the cover, which makes a new frame.
+ *   - THE COVER LIFTS ONLY FOR `{ type: "hello", word, path }` from the frame's own window, at the app's origin,
+ *     with the living word AND THE PATH THE DOCK STARTED (path, query and fragment, exactly). The right word with
+ *     another path, or with none, is refused: the word is dead and the slot covered. A hello with no word or
+ *     another word is nothing (a page built against a library from before the word stays covered).
+ *   - "ACCOUNT & KEYS" HAS A SECOND WORD. To the frame it opened as its keys view, and to no other, the dock also
+ *     posts `keys-open` with a word of its own at the load, and the page answers `keys-ready` with it. The load's
+ *     word says a document of that origin at that path is there; the `keys-open` word says the dock chose to open
+ *     it as its keys view. That slot is shown when BOTH have come back.
+ *   - Until then nothing of the frame is drawn and no press or key reaches it: the stage's own ground and nothing
+ *     said (`wait`), and the dock's note when the wait, counted from the load, runs out (`silent`).
  *
- * WHICH HELLO IS WHICH LOAD'S. A page says hello as its script starts, which is before its `load`; a slow one says
- * it after. So a hello with no load owed is held as the NEXT load's (`ahead`), and a load with no hello ahead owes
- * one (`owing`), which the next hello pays.
+ * WHAT THE WORD PROVES, AND WHAT IT DOES NOT. Until the page the dock started has greeted, the document that asks
+ * for the word may not be that page: it can have moved its frame to another page of its origin before saying
+ * hello (the dock counts a load only when the browser reports it, after the new document's scripts have run), and
+ * where a dock sets a new address in an old frame it can still be the OLD page (this dock makes a new frame for
+ * every load it starts, so no old page is in the window). It is given the word. THE PATH CHECK stops an honest page, and any page on the stock library, there: its hello
+ * says its own path. A page that LIES about its own path is stopped only by the node's check of each load's
+ * hash. THE WORD ALONE PROVES THE ORIGIN, NEVER THE PAGE.
  *
- * WHAT THIS DOES NOT STOP, said plainly: a document of the app's own origin that says a second hello and then
- * leaves. The dock hears that hello before the next `load` and cannot tell it from the next document's own; the
- * load is taken as greeted. Closing that needs the page's library to answer a word the dock sends at each load
- * (only a document of the app's origin receives it), which is not in this file.
+ * Nothing here is the browser's: main.ts makes the words, posts them and hides the frame. This file is the rule.
  */
 export type Cover = "wait" | "left" | "silent";
 
 export type Slot = {
-    /** A document of the app's origin has said hello in this frame, ever. */
-    ever: boolean;
-    /** A hello was heard that no load has been counted against yet. */
-    ahead: boolean;
-    /** A load was seen that no hello has come for yet. */
-    owing: boolean;
+    /** The word of the load the dock started, while it lives. None: nothing can lift the cover. */
+    word: string | undefined;
+    /** "Account & keys" only: the word of the dock's `keys-open`, until `keys-ready` brings it back. */
+    keys: string | undefined;
+    /** The path the dock started: what a hello must say. */
+    path: string;
+    /** How many times the frame has loaded. */
+    loads: number;
+    /** The hello came, with the word and the path. */
+    greeted: boolean;
     /** Why nothing of the frame is shown; undefined: the frame is shown. */
     cover: Cover | undefined;
 };
 
-/** A frame as it is made: covered, nothing said. */
-export const slotMade = (): Slot => ({ ever: false, ahead: false, owing: false, cover: "wait" });
+/** A frame as the dock makes it: its load is the dock's own, with this word, at this path. Covered, nothing said. */
+export const slotMade = (word: string, path: string, keys?: string): Slot => ({ word, keys, path, loads: 0, greeted: false, cover: "wait" });
 
-/** The frame's `load`. */
-export const slotLoaded = (slot: Slot): Slot => {
-    // (The hello that came ahead of it was this document's.)
-    if (slot.ahead) return { ...slot, ahead: false };
-    // (No hello: after the first one, covered now; before it, the wait goes on, or what it came to stays.)
-    return { ...slot, owing: true, cover: slot.ever ? "left" : (slot.cover ?? "wait") };
+/** The word is dead and the slot covered. */
+const dead = (slot: Slot): Slot => ({ ...slot, word: undefined, keys: undefined, greeted: false, cover: "left" });
+
+/** The frame's `load`. The first is the dock's own (`posts`, below); any later one kills the word and covers the slot. */
+export const slotLoaded = (slot: Slot): Slot => (slot.loads === 0 ? { ...slot, loads: 1 } : { ...dead(slot), loads: slot.loads + 1 });
+
+/** What the dock posts at a load, to the app's origin: the word (and for the keys view its `keys-open` word) at the first load only. */
+export const posts = (slot: Slot): { word: string; keys: string | undefined } | undefined => (slot.loads === 1 && slot.word !== undefined ? { word: slot.word, keys: slot.keys } : undefined);
+
+/**
+ * A page asks for the word (`ask-word`), from the slot's own frame window, a document of `origin`. The word, or
+ * nothing. NOT ONCE THE PAGE HAS GREETED: the document the dock started has the word then, and whoever asks after
+ * that is the same page, which needs nothing, or another document in its frame, which is to have nothing.
+ */
+export const slotAsked = (slot: Slot, origin: string, own: string): string | undefined => (origin === own && slot.loads <= 1 && !slot.greeted ? slot.word : undefined);
+
+/**
+ * A hello from the slot's own frame window, said by a document of `origin`; `own` is the app's origin. Greeted only
+ * with the living word and the path the dock started. The living word with another path: refused, dead, covered.
+ */
+export const slotHello = (slot: Slot, origin: string, own: string, word: unknown, path: unknown): Slot => {
+    if (origin !== own || typeof word !== "string" || slot.word === undefined || word !== slot.word) return slot;
+    if (path !== slot.path) return dead(slot);
+    // ("Account & keys": shown when its `keys-ready` has come too.)
+    return { ...slot, greeted: true, cover: slot.keys === undefined ? undefined : slot.cover };
 };
 
-/** A hello from the frame's window, said by a document of `origin`; `own` is the app's origin. */
-export const slotHello = (slot: Slot, origin: string, own: string): Slot => {
-    if (origin !== own) return slot;
-    return slot.owing ? { ...slot, ever: true, owing: false, ahead: false, cover: undefined } : { ...slot, ever: true, ahead: true, cover: undefined };
+/**
+ * "Account & keys" answered the dock's `keys-open`: `keys-ready`, from the slot's own frame window, said by a
+ * document of `origin`, with the word of that `keys-open`. Shown when the hello has come too.
+ */
+export const slotKeysReady = (slot: Slot, origin: string, own: string, word: unknown): Slot => {
+    if (origin !== own || typeof word !== "string" || slot.keys === undefined || word !== slot.keys) return slot;
+    return { ...slot, keys: undefined, cover: slot.greeted ? undefined : slot.cover };
 };
 
-/** The wait after a load ran out. Only a frame still waiting for its first hello is changed by it. */
-export const slotWaited = (slot: Slot): Slot => (slot.cover === "wait" && slot.owing ? { ...slot, cover: "silent" } : slot);
+/** The wait after the frame's first load ran out. Only a frame still waiting is changed by it. */
+export const slotWaited = (slot: Slot): Slot => (slot.cover === "wait" && slot.loads === 1 ? { ...slot, cover: "silent" } : slot);
+
+/**
+ * A PAGE ASKS TO GO ON TO ANOTHER PAGE OF ITS APP (`{ type: "go", path }`), heard from the slot's own frame window
+ * and the app's own origin (main.ts holds both before this is asked). The dock then loads `path` at the app's
+ * origin ITSELF (`path` is what the page gave: pathname, search and fragment), in a new frame in the slot (so it
+ * is a real load whatever the address, a fragment too, and no entry of the tab's history is the frame's: Back never
+ * moves a frame behind the dock). The document that asked is gone with its frame, so one go is all it can have
+ * taken. Refused, with the reason the page is told:
+ */
+export type GoAsked = {
+    /** What the message gave as the path. */
+    path: unknown;
+    /** An app the message names, if it names one: a page goes on in its own slot only. */
+    named: unknown;
+    /** The slot's app. */
+    app: string;
+    /** The slot is "Account & keys": it asks for the tab with `want: "go"` and nothing else. */
+    keys: boolean;
+    /** The slot now. */
+    slot: Slot;
+    /** An approval window is over this app: nothing under it moves. */
+    asking: boolean;
+    /** desk.ts `isRoute`. */
+    isRoute: (path: unknown) => path is string;
+};
+/** The dock's names for why, as the page library has them (common-lib dock.ts `DockRefusedWhy`, which makes the sentence). */
+export type GoRefused = "bad-path" | "not-your-slot" | "keys-slot" | "approval-open" | "busy";
+export const goRuling = (asked: GoAsked): { go: string } | { why: GoRefused } => {
+    // "Account & keys" stays on its own page: it asks for the tab with `want: "go"`.
+    if (asked.keys) return { why: "keys-slot" };
+    // A page goes on in its own app's slot only.
+    if (asked.named !== undefined && asked.named !== asked.app) return { why: "not-your-slot" };
+    if (!asked.isRoute(asked.path)) return { why: "bad-path" };
+    // The page that asks is not the one shown for this app: its frame's own load is still on its way (`busy`), or
+    // it is covered (it left, was refused, or never brought its word back).
+    if (asked.slot.cover) return { why: asked.slot.loads === 0 ? "busy" : "not-your-slot" };
+    if (asked.asking) return { why: "approval-open" };
+    return { go: asked.path };
+};
+
+/** A word of `bytes` random bytes, as text. (main.ts gives the browser's `crypto.getRandomValues`.) */
+export const wordOf = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+/** How many random bytes a word is: 192 bits. */
+export const WORD_BYTES = 24;
+
+/** The path of an address the dock starts, as the document at it reads its own: pathname, search and fragment. */
+export const pathAsRead = (origin: string, path: string): string => {
+    const at = new URL(`${origin}${path}`);
+    return `${at.pathname}${at.search}${at.hash}`;
+};
 
 /** What the dock says over a slot whose page went elsewhere, and the one press. */
 export const leftWords = (name: string): { said: string; press: string } => ({ said: `${name}'s page left for another page.`, press: `Reload ${name}` });

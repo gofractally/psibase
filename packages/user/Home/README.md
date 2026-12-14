@@ -1295,22 +1295,82 @@ it, each with what it needs.
   every frame and starts again as the account signed in now.
 - **An app that cannot open here** is said so without blaming the browser,
   unless the browser really says nothing of who asks. No round is offered.
-- **A slot shows only a page that said hello from the app's own origin**
-  (`ui/src/slot.ts`). The dock sets a frame's address once and cannot read
-  where the frame goes after that, another origin included (the sign-in
-  page lets the dock frame it). So nothing of a frame is drawn, and no
-  press or key reaches it, until a document of the app's origin has said
-  hello in it; and at every later `load` of the frame that came with no
-  hello the slot is covered at once, with "<App>'s page left for another
-  page." and "Reload <App>", until a hello from the app's origin. A page
-  that never says hello is never shown (before 2026-12-13 it was shown
-  under the note when the wait ran out). Two limits: the cover comes at the
-  frame's `load`, the first thing the browser tells the dock, so the other
-  page can be on screen from its first paint until its `load`; and a page of
-  the app's own origin that says a second hello and then leaves is taken as
-  greeted (closing either needs a word in the page's library or the node,
-  not the dock). The approval window's frame (`#ask`) is not under this
-  rule.
+- **Every page a frame of the dock shows was loaded by the dock, and says
+  so** (`ui/src/slot.ts`; the owner, 2026-12-13: a frame does not go to
+  another page without the dock, so that the dock can stand for every page
+  it shows). The dock cannot read where a frame is. The rule, per frame
+  (an app's slot, "Account & keys", and the approval window's frame), with
+  the page library's side in common-lib `dock.ts`; every message carries
+  `dock: 1`:
+  - *The dock starts a load by making a frame*: when an app is first
+    shown, when the person reloads it, and for each `go` it takes. As it
+    makes the frame it makes a fresh random word W (192 bits) and notes the
+    path it started.
+  - *The word is for that load only.* Counting the frame's `load` events:
+    at the first the dock posts `{type:"word", word}` to the frame's
+    window for the app's origin only (the browser hands it to no document
+    of another origin). At any later one (the frame moved itself, loaded
+    itself again, or the browser moved it) nothing is posted, W is dead,
+    and the slot is covered at once: "<App>'s page left for another page."
+    with "Reload <App>", which makes a new frame at the last place the dock
+    loaded. Such a page has no say: its `route`, title and requests to open
+    things are not taken.
+  - *A page may ask for it:* `{type:"ask-word"}` (the library asks once as
+    it starts, so its hello is as early as before the word; one that starts
+    after the load never heard the post). Answered only to the frame's own
+    window at the app's origin, only while the frame has loaded no more
+    than once, W is alive and no hello has come with it yet. The dock never
+    posts it again by itself.
+  - *Shown only for* `{type:"hello", word, path}` from the frame's own
+    window, at the app's origin, with W and exactly the path the dock
+    started (pathname, query and fragment as the page reads its own). W
+    with another path, or with no path, is refused: W is dead and the slot
+    covered. A hello with no word or another word is nothing; a page built
+    against a library from before the word stays covered, and after 2.5 s
+    from the load the dock says the app cannot open here. Until the hello
+    nothing of the frame is drawn and no press or key reaches it.
+  - *What the word proves, and what it does not.* Until the page the dock
+    started has greeted, the document that asks for the word may not be
+    that page: it may still be the OLD page, where a dock sets a new
+    address in an old frame (this dock makes a new frame for each load it
+    starts, so none is in the window), or a page the started one moved its
+    frame to before greeting (the dock counts a load only when the browser
+    reports it). It gets W. The path check stops an honest page, or any
+    page on the stock library, there: its hello says its own path. A page
+    that lies about its own path is stopped only by the node's per-load
+    hash check. The word alone proves the origin, never the page.
+  - *A page goes on through the dock:* `{type:"go", path}` from the slot's
+    own frame window at the app's own origin. The dock takes that frame
+    away and makes a new one at the app's origin plus the path (a new word,
+    that path), records the place and its own address as for a `route`, and
+    shows it at its hello. Nothing is said to the page that asked: the new
+    page's hello is the confirmation. A new frame, not a new address in the
+    old one: a real load whatever the address (a fragment too), no old page
+    left in the window, and no entry of the tab's history that belongs to a
+    frame. A refusal is posted back, `{type:"refused", path, why}`, the
+    path exactly as asked, and THE DOCK SHOWS NOTHING for it (the page's
+    library says it in words): `bad-path` (not a path of the app: `//host`,
+    a scheme, a backslash, too long), `not-your-slot` (names another app;
+    the page that asks is covered; an approval page), `keys-slot`
+    ("Account & keys" asks for the tab with `want:"go"` and nothing else),
+    `approval-open` (a question is over the app), `busy` (the page is not
+    shown yet and its frame has not loaded).
+  - *"Account & keys" has a second word.* To the frame it opened as its
+    keys view, and to no other, the dock also posts `{type:"keys-open",
+    word}` at the load (a word of its own, for the supervisor's origin),
+    and the page answers `{type:"keys-ready", word}`. The hello says a
+    document of that origin at that path is there; the keys-open word says
+    the dock chose to open it as its keys view. That slot is shown when
+    both are back. The sign-in page draws its controls only after a
+    keys-open, so loaded by an app in the app's own slot it stays blank,
+    and covered.
+  - *The approval window's frame* is under the same rule (a word, the
+    path of the owning app's `approve.html`, one load): a page there that
+    brings neither, or moves itself, is not shown, and the window says
+    nothing can be answered here.
+  - One limit: the cover comes at the frame's `load`, the first thing the
+    browser tells the dock, so a page that takes its frame elsewhere can be
+    on screen from the other page's first paint until its `load`.
 
 ## Not done
 

@@ -54,7 +54,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Slot, leftWords, slotHello, slotLoaded, slotMade, slotWaited } from "./slot";
+import { type Slot, WORD_BYTES, goRuling, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
@@ -180,14 +180,17 @@ const silent = new Set<string>();
 /** The apps whose page, in its frame, has said hello since it last loaded. */
 const greeted = new Map<string, number>();
 /**
- * WHAT EACH SLOT MAY SHOW (slot.ts): nothing of a frame until a document of the app's own origin has said hello in
- * it, and nothing again from the moment the frame loads a document that says none. `left`: the apps whose page went
- * elsewhere after it had come up; the dock's cover is over their place, with the press that loads the app anew.
+ * WHAT EACH SLOT MAY SHOW (slot.ts): nothing of a frame until the word the dock made for its load has come back
+ * from a document of the app's own origin, and nothing again from the moment the frame loads a document the dock
+ * did not load. `left`: the apps whose page went elsewhere; the dock's cover is over their place, with the press
+ * that loads the app anew.
  */
 const slots = new Map<string, Slot>();
 /** A window of the dock's is over the stage (`underAsking`): everything under it is inert meanwhile. */
 let underAsk = false;
 const left = new Set<string>();
+/** A word for one load: random, from the browser. */
+const freshWord = () => wordOf(crypto.getRandomValues(new Uint8Array(WORD_BYTES)));
 /** The rule's word for a frame, put on the frame and the stage. THE ONE PLACE a frame becomes visible or pressable. */
 const slotIs = (app: string, frame: HTMLIFrameElement, slot: Slot) => {
     if (frames.get(app) !== frame) return;
@@ -255,9 +258,9 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     // is made: a change of the setting holds from the next time the app's frame is made.)
     frame.setAttribute("allow", frameAllow(settings?.get(), app));
     frame.dataset.app = app;
-    // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO (dock.css; slot.ts): a page takes the person's scheme as its library
-    // starts, which is when it says hello, and until then its box could be the other scheme's inside this shell;
-    // and a document that says no hello is one the dock knows nothing of, under this app's name.
+    // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO WITH THE WORD OF ITS LOAD (dock.css; slot.ts): a page takes the
+    // person's scheme as its library starts, and until then its box could be the other scheme's inside this
+    // shell; and a document that does not bring the word back is one the dock knows nothing of, under this app's name.
     // The stage behind it is the dock's own ground. (A page that never says hello is never shown: the dock's note
     // is what is there when the wait runs out.)
     frame.dataset.waiting = "1";
@@ -265,20 +268,32 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.title = appOf(app)?.name ?? app;
     frame.src = `${originOf(app, here)}${path}`;
     pages.set(nextPage++, { app, frame });
+    // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
+    // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as that.)
+    const own = originOf(app, here);
+    const made = slotMade(freshWord(), pathAsRead(own, path), app === KEYS_APP ? freshWord() : undefined);
     frame.addEventListener("load", () => {
-        // EVERY LOAD, the first and each one after (the page moved itself, or was loaded again): covered AT ONCE if
-        // the page had come up and this document said no hello (slot.ts). Only the first load waits before the
-        // dock says anything, and shows nothing of the frame meanwhile either.
+        // EVERY LOAD. At the frame's FIRST the word is posted to the frame's window FOR THE APP'S ORIGIN ONLY: a
+        // document of another origin is never handed it. At any later one (the page moved itself, or was loaded
+        // again) nothing is posted: the word is dead and the slot covered at once.
         if (frames.get(app) !== frame) return;
-        slotIs(app, frame, slotLoaded(slots.get(app) ?? slotMade()));
+        const slot = slotLoaded(slots.get(app) ?? made);
+        slotIs(app, frame, slot);
+        const post = posts(slot);
+        if (!post) return;
+        frame.contentWindow?.postMessage({ dock: 1, type: "word", word: post.word }, own);
+        // (The page is told it is the dock's own keys view, in this slot and in no other; it answers `keys-ready`
+        // with this word. Posted for the supervisor's origin, which is this slot's app's.)
+        if (post.keys !== undefined) frame.contentWindow?.postMessage({ dock: 1, type: "keys-open", word: post.keys }, own);
+        // (The wait before the dock says anything is counted from the load.)
         setTimeout(() => {
-            const slot = slots.get(app);
-            if (slot) slotIs(app, frame, slotWaited(slot));
+            const now = slots.get(app);
+            if (now) slotIs(app, frame, slotWaited(now));
         }, HELLO_WAIT_MS);
     });
     $("stage").append(frame);
     frames.set(app, frame);
-    slots.set(app, slotMade());
+    slots.set(app, made);
     return frame;
 };
 
@@ -2145,23 +2160,97 @@ window.addEventListener("message", (event: MessageEvent) => {
     // AN APPROVAL PAGE, on top of another app: it is told who is signed in and that the dock carries its calls,
     // and nothing else it says is acted on (it has no place in the address, opens nothing, starts no round).
     if (page.asked) {
-        if (m.type === "hello") {
-            if (asking?.frame === page.frame) {
-                asking.greeted = true;
-                // (Said after the wait ran out, by a slow page: it is there after all.)
-                page.frame.hidden = false;
+        const mine = asking?.frame === page.frame ? asking : undefined;
+        // (It asks for the word of its load, slot.ts: answered as for an app's frame. It goes nowhere.)
+        if (m.type === "ask-word" && mine) {
+            const word = slotAsked(mine.slot, event.origin, originOf(app, here));
+            if (word !== undefined) page.frame.contentWindow?.postMessage({ dock: 1, type: "word", word }, originOf(app, here));
+        }
+        if (m.type === "go") page.frame.contentWindow?.postMessage({ dock: 1, type: "refused", path: m.path, why: "not-your-slot" }, originOf(app, here));
+        if (m.type === "hello" && mine) {
+            // (Greeted only with the word of its load and the path the dock started; the word with another path
+            // is refused, and the window says nothing can be answered here.)
+            mine.slot = slotHello(mine.slot, event.origin, originOf(app, here), (m as { word?: unknown }).word, m.path);
+            if (!mine.slot.greeted) {
+                if (mine.slot.cover === "left") {
+                    mine.greeted = false;
+                    page.frame.hidden = true;
+                }
+                return;
             }
+            mine.greeted = true;
+            // (Said after the wait ran out, by a slow page: it is there after all.)
+            page.frame.hidden = false;
+            $("ask-body").querySelector(".waiting")?.remove();
             page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme }, originOf(app, here));
             drawAsking();
         }
         return;
     }
+    // A PAGE THE DOCK DID NOT LOAD (slot.ts `left`: the frame went elsewhere by itself) HAS NO SAY: its place, its
+    // title, what it would open are not taken, though the document is of the app's own origin. Only its asking
+    // to go on is answered, with the refusal.
+    if (left.has(app) && m.type !== "go") return;
     switch (m.type) {
+        case "keys-ready":
+            // ("Account & keys" answers the dock's `keys-open` with its word: with the load's word in its hello,
+            // what shows that slot. From any other slot it is nothing: none was sent a `keys-open`.)
+            {
+                const slot = slots.get(app);
+                if (slot) slotIs(app, page.frame, slotKeysReady(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word));
+            }
+            return void keyboardTo(app);
+        case "ask-word": {
+            // THE PAGE ASKS FOR THE WORD OF ITS LOAD (its library, as it starts; or one that started after the load
+            // and never heard the post). Answered to this slot's own frame window, for the app's origin, only while
+            // the frame has loaded no more than once and the word lives (slot.ts `slotAsked`). Never posted again
+            // by the dock's own doing.
+            const slot = slots.get(app);
+            const word = slot && slotAsked(slot, event.origin, originOf(app, here));
+            if (word !== undefined) tell(app, { type: "word", word });
+            return;
+        }
+        case "go": {
+            // THE PAGE ASKS TO GO ON TO ANOTHER PAGE OF ITS APP (slot.ts `goRuling`): heard from this slot's own frame
+            // window and the app's own origin (held above). THE DOCK LOADS IT, at the app's origin, IN A NEW FRAME
+            // in the app's slot: the frame that asked is taken away with its document (what it had open through
+            // the dock goes with it, as at any load), and the new one is shown when the word of its load comes
+            // back: its hello is the confirmation, nothing is said to the page that asked. A refusal is said to
+            // it, with the reason; the dock shows nothing.
+            const slot = slots.get(app);
+            if (!slot) return;
+            const ruling = goRuling({ path: m.path, named: m.app, app, keys: app === KEYS_APP, slot, asking: !!asking && asking.askerApp === app, isRoute });
+            // (The path is said back EXACTLY as it was asked: the page's library finds what it asked by it.)
+            if ("why" in ruling) return void tell(app, { type: "refused", path: m.path, why: ruling.why });
+            forget(page.frame);
+            page.frame.remove();
+            frames.delete(app);
+            slots.delete(app);
+            greeted.delete(app);
+            frameFor(app, ruling.go);
+            // (The place, as a `route` records it: the app's, and the tab's own address while the app is in front.)
+            desk.routes[app] = ruling.go;
+            // (What the page before said of itself is not the new page's; it says its own.)
+            titles.delete(app);
+            save();
+            if (app === active) {
+                const url = placeOf(app, ruling.go);
+                if (url !== `${location.pathname}${location.search}${location.hash}`) history.replaceState(null, "", url);
+                draw();
+            }
+            return;
+        }
         case "hello":
             greeted.set(app, Date.now());
-            // (A DOCUMENT OF THE APP'S OWN ORIGIN IS IN THE FRAME: the one thing that shows a slot, slot.ts. Said
-            // after the wait ran out by a slow page, or after the page had left: it is there after all.)
-            slotIs(app, page.frame, slotHello(slots.get(app) ?? slotMade(), event.origin, originOf(app, here)));
+            // (THE WORD OF THIS LOAD COMES BACK, WITH THE PATH THE DOCK STARTED, from a document of the app's own
+            // origin in the slot's own frame: the one thing that shows a slot, slot.ts. The word with another path
+            // is refused and the slot covered; a hello with no word, or another, lifts nothing. Only a page that
+            // is shown is told who is signed in.)
+            {
+                const slot = slots.get(app);
+                if (slot) slotIs(app, page.frame, slotHello(slot, event.origin, originOf(app, here), (m as { word?: unknown }).word, m.path));
+                if (slots.get(app)?.greeted !== true) return;
+            }
             // (THE LOOK: the account's preferences, which every page under the bar takes from this word; `scheme` is
             // what they come to here, for a page built against the library from before them.)
             tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme });
@@ -2301,7 +2390,8 @@ window.addEventListener("resize", () => {
 // the supervisor is told (`undecided`) and the call is answered with the
 // owning app's own refusal. One at a time: a second is refused the same way.
 
-type Asking = Asked & { frame: HTMLIFrameElement; greeted: boolean; timer: number };
+/** (`slot`: the approval page's frame is under the same rule as an app's, slot.ts: a word for its load, the path the dock started, one load.) */
+type Asking = Asked & { frame: HTMLIFrameElement; greeted: boolean; timer: number; slot: Slot };
 let asking: Asking | undefined;
 
 /** The dock's words over an approval page: both apps by their accounts first (arrive.ts `askingWords`). */
@@ -2357,9 +2447,36 @@ const ask = (asked: Asked) => {
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = wordsOfAsking(asked).title;
-    const mine: Asking = { ...asked, frame, greeted: false, timer: 0 };
+    const owner = originOf(asked.app, here);
+    const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
+    const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
-    frame.src = `${originOf(asked.app, here)}/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
+    frame.src = `${owner}${approve}`;
+    /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
+    const noPage = () => {
+        const words = wordsOfAsking(mine);
+        frame.hidden = true;
+        if ($("ask-body").querySelector(".waiting")) return;
+        $("ask-body").prepend(
+            el(
+                "div",
+                { class: "waiting" },
+                el("p", {}, words.noPage),
+                el("p", { class: "hint" }, words.undecided),
+                el("button", { class: "press", "data-do": "ask-close" }, words.back),
+            ),
+        );
+    };
+    frame.addEventListener("load", () => {
+        // (As for an app's frame: the word at the first load, for the owning app's origin. A later load is the
+        // page's own doing: nothing of it is shown, and the window says nothing can be answered here.)
+        if (asking !== mine) return;
+        mine.slot = slotLoaded(mine.slot);
+        const post = posts(mine.slot);
+        if (post) return void frame.contentWindow?.postMessage({ dock: 1, type: "word", word: post.word }, owner);
+        mine.greeted = false;
+        noPage();
+    });
     const id = nextPage++;
     pages.set(id, { app: asked.app, frame, asked });
     // THE PAGE NEVER SAID HELLO: it did not load (the app has no approval page, the node did not serve it, the
@@ -2370,17 +2487,7 @@ const ask = (asked: Asked) => {
     // panel every time. 2026-12-10.) The asking app goes on without the answer when the panel is closed.
     mine.timer = window.setTimeout(() => {
         if (asking !== mine || mine.greeted) return;
-        const words = wordsOfAsking(mine);
-        frame.hidden = true;
-        $("ask-body").prepend(
-            el(
-                "div",
-                { class: "waiting" },
-                el("p", {}, words.noPage),
-                el("p", { class: "hint" }, words.undecided),
-                el("button", { class: "press", "data-do": "ask-close" }, words.back),
-            ),
-        );
+        noPage();
     }, HELLO_WAIT_MS + 1500);
     $("ask-body").replaceChildren(frame);
     // The page is where the person's next press goes: it is given the keyboard and the window's focus as it comes
@@ -2911,6 +3018,10 @@ const onDevice = (user: string) => {
     /** The apps whose page went elsewhere after it had come up: covered (slot.ts). */
     get left() {
         return [...left];
+    },
+    /** Each slot as the rule has it: why it is covered ("" if shown), how often its frame loaded, whether its word lives, the path the dock started. (Never the word.) */
+    get slots() {
+        return Object.fromEntries([...slots].map(([app, slot]) => [app, { cover: slot.cover ?? "", loads: slot.loads, worded: slot.word !== undefined, keyed: slot.keys !== undefined, greeted: slot.greeted, path: slot.path }]));
     },
     get others() {
         return {};
