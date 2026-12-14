@@ -43,20 +43,25 @@
 //
 // THE WORD OF THIS LOAD. The dock makes each app's frame, but it cannot see
 // which document is in it: a page can load another address in its own
-// frame. So at each `load` of the frame the dock posts a fresh random word
-// to it, `{ dock: 1, type: "word", word }`, addressed to the app's origin
-// (the browser hands it to no document of another origin), and THE PAGE'S
-// HELLO CARRIES THAT WORD BACK: `{ dock: 1, type: "hello", word }`. The
-// dock takes as the app's greeting only a hello from the frame's window,
-// at the app's origin, with the word of this load. A page therefore SAYS
-// NO HELLO OF ITS OWN: one said before the word could not be told from a
-// hello of the document that was there before. A library that starts
-// only after the document has loaded (a page that imports it late) may
-// have missed the word, which the dock posts once, at the load: it asks,
-// `{ dock: 1, type: "ask-word" }`, and the dock posts the word of the
-// frame's newest load again, to the app's origin as before. Asking gives
-// a page nothing it did not have: only a document of the app's origin in
-// that frame is answered, and it is the one the word was posted to.
+// frame. So for each load THE DOCK STARTS (the frame's first address, and
+// each page it loads there at the app's asking) it makes a fresh random
+// word, and hands it to the document of that load only, as
+// `{ dock: 1, type: "word", word }` addressed to the app's origin (the
+// browser hands it to no document of another origin). THE PAGE'S HELLO
+// CARRIES THE WORD BACK, WITH THE PAGE'S OWN PATH:
+// `{ dock: 1, type: "hello", word, path }`, path being pathname, query and
+// fragment as they are when the hello is said. The dock takes as the app's
+// greeting only a hello from the frame's window, at the app's origin, with
+// the word of the load it started and the path it loaded. A page therefore
+// SAYS NO HELLO OF ITS OWN: one without the word could not be told from a
+// hello of the document that was there before.
+// AS IT STARTS, in a frame, the library asks for the word once
+// (`{ dock: 1, type: "ask-word" }`), so that the page is greeted when its
+// script runs and not when its last picture has arrived; the dock also
+// posts the word at the frame's load. Whichever arrives first is answered,
+// with ONE hello: a document is one load, and any word after the first is
+// not answered. A document the frame loaded by itself is given no word by
+// the dock, asked or not, and is never greeted.
 //
 // WHO LOADS A PAGE IN THE FRAME: THE DOCK. A framed page does not load
 // another address in its frame by itself. Where it would (a route the dock
@@ -246,6 +251,8 @@ interface Known {
     peer?: PeerState;
     /** What this page asked the dock to load in its frame and has no answer to yet (`go`), by path. */
     going?: Map<string, { reject(e: DockRefused): void; timer: ReturnType<typeof setTimeout> }[]>;
+    /** The word of this document's load, once the dock gave it: the one hello carried it. */
+    word?: string;
     /** Who the page has shown a refusal to, in place of this library's own line. */
     refusedHandler?: (refusal: DockRefused) => void;
 }
@@ -495,8 +502,12 @@ const start = (): Promise<DockHello | null> => {
                 // no ancestors, that the dock's window at the dock's origin said it is what says the parent is the dock.)
                 const word = (said as { word?: unknown }).word;
                 if (typeof word !== "string" || !word || word.length > MAX_WORD) return;
+                // ONE HELLO FOR THIS DOCUMENT: the dock's answer to `ask-word` and the word it posts at the load are
+                // the same word, and a word after the first is not this document's.
+                if (state.word !== undefined) return;
+                state.word = word;
                 if (!state.inDock) enter();
-                return post({ type: "hello", word });
+                return post({ type: "hello", word, path: here() });
             }
             // The dock did not load what this page asked it to.
             if (said.type === "refused") return void (state.inDock && typeof said.path === "string" && refusedHeard(said.path, said.why));
@@ -524,14 +535,9 @@ const start = (): Promise<DockHello | null> => {
         });
         // The browser said so: in the dock now, before anything is drawn twice.
         if (framed === true) enter();
-        // NO HELLO IS SAID HERE: the dock gives this load's word once the frame has loaded, and the hello answers it.
-        // The wait for the dock's answer therefore starts when this document has loaded, not now.
-        const wait = () => void (timer = setTimeout(() => end(framed === true ? { account: null, supervisor: false } : null), HELLO_WAIT_MS));
-        if (document.readyState === "complete") {
-            // (Started after the load: the word may have been posted before anything here could hear it.)
-            post({ type: "ask-word" });
-            wait();
-        } else window.addEventListener("load", wait, { once: true });
+        // NO HELLO IS SAID HERE: the word of this load is asked for, once, and the hello answers it.
+        post({ type: "ask-word" });
+        timer = setTimeout(() => end(framed === true ? { account: null, supervisor: false } : null), HELLO_WAIT_MS);
     }));
 };
 
