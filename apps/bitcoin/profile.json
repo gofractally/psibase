@@ -1,0 +1,8 @@
+{
+    "name": "Bitcoin",
+    "summary": "Your own bitcoin wallet, and a bridge that brings bitcoin onto this network.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/apps/bitcoin"
+    }
+}

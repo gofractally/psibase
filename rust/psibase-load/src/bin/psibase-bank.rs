@@ -82,6 +82,11 @@ struct NodeArgs {
     /// Connect to this address whatever the host names in the URL resolve to
     #[clap(long, value_name = "IP:PORT")]
     connect: Option<SocketAddr>,
+
+    /// Send every request over this UNIX socket: the node's `-l PATH`. The
+    /// URL still names the host
+    #[clap(long, value_name = "PATH", conflicts_with = "connect")]
+    unix: Option<std::path::PathBuf>,
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -476,6 +481,9 @@ fn make_client(node: &NodeArgs, connections: usize) -> Result<reqwest::Client, a
         .pool_max_idle_per_host(connections)
         .pool_idle_timeout(None)
         .tcp_nodelay(true);
+    if let Some(path) = &node.unix {
+        builder = builder.unix_socket(path.clone());
+    }
     if let Some(addr) = node.connect {
         let host = node
             .api

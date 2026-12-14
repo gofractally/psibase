@@ -332,6 +332,28 @@ pub fn open_database(settings: &Settings) -> Result<(Rc<SystemContext>, SharedDa
     Ok((system_context, shared))
 }
 
+/// C++ `node.set_producer_id(config.producer)`: a producer name changed
+/// through x-admin (`admin_config.rs`) becomes the node's, unless the node
+/// has no key yet (it is then nobody, and takes the name when its vault
+/// is unlocked: `wanted`).
+fn take_producer_change(node: &mut Node, wanted: &mut psibase::AccountNumber, no_key: bool) {
+    let Some(producer) = crate::admin_config::take_producer_change() else {
+        return;
+    };
+    *wanted = producer;
+    if no_key {
+        return;
+    }
+    match node.set_producer_id(producer) {
+        Ok(()) => {
+            log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
+        }
+        Err(e) => {
+            log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
+        }
+    }
+}
+
 /// "If the server's config file doesn't exist yet, create it"
 /// (`main.cpp:1702-1713`): a copy of the installation's template.
 pub fn create_config_file(database: &Path, template: &Path) {
@@ -347,19 +369,87 @@ pub fn create_config_file(database: &Path, template: &Path) {
 /// node's keys from here on, holding a claim while the vault is unlocked
 /// and none while it is locked or not made.
 ///
-/// `PSINODE_DEV_VAULT_SECRET` (64 hex digits), for a development node and
-/// for tests: the vault is made or unlocked from this value at start, with
-/// no passkey. Said in the log every time; a value that does not unlock
-/// the vault that is there stops the node.
+/// What a node asked to serve over plain HTTP on a port is told.
+pub const PLAIN_HTTP_REFUSED: &str = "nothing is served over plain HTTP on a port";
+
+/// The owner, 2026-12-13: "we shouldn't serve anything over plain http",
+/// "even localhost should refuse http", "a proxy on unix sockets where
+/// the proxy serves https is acceptable", and of a port that only
+/// redirects to https: "redirect is ok". So a TCP listener is HTTPS, on
+/// loopback too (any page in a browser of this machine reaches a loopback
+/// port). A plain HTTP one answers every request with a redirect to the
+/// node's HTTPS listener and serves nothing; with no HTTPS listener to
+/// redirect to it is refused. What is not HTTPS and is served is a UNIX
+/// socket, which is no port: the tests, the tools of this machine, a
+/// proxy that serves HTTPS.
+fn plain_http_only_redirects(options: &Options) -> Result<(), String> {
+    use psinode_options::listen::{Address, ListenSpec};
+    let https = options.listen.iter().find_map(|spec| match spec {
+        ListenSpec::Https(_, port) => Some(*port),
+        _ => None,
+    });
+    for spec in &options.listen {
+        if let ListenSpec::Http(address, port) = spec {
+            let text = match address {
+                Address::V4(a) => std::net::Ipv4Addr::from(*a).to_string(),
+                Address::V6(a, _) => format!("[{}]", std::net::Ipv6Addr::from(*a)),
+            };
+            if https.is_none() {
+                return Err(format!(
+                    "listen = {text}:{port}: {PLAIN_HTTP_REFUSED}. Listen with https (https://{text}:{port}, with tls-cert and tls-key), or on a UNIX socket; beside an https listener such a port redirects to it"
+                ));
+            }
+            log::info!(target: "psinode", "listen = {text}:{port}: plain HTTP, every request is redirected to https");
+        }
+    }
+    // From here every thread redirects what comes over plain HTTP on TCP.
+    psinode_http::handle_request::PLAIN_HTTP_REDIRECTS_TO.store(
+        u32::from(https.unwrap_or(443)) + 1,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    Ok(())
+}
+
+/// The variable that unlocked a development node's vault before
+/// `--insecure-test-mode`: refused by name, so that a script that still
+/// sets it is told, and its node does not sit closed without a word.
+const OLD_DEV_SECRET: &str = "PSINODE_DEV_VAULT_SECRET";
+
+/// `--insecure-test-mode` (the owner, 2026-12-13: "a command line arg
+/// --insecure-test-mode that allows tests to continue to function over
+/// unix sockets"): the vault is made or unlocked at start from
+/// [`psinode_vault::INSECURE_TEST_SECRET`], with no passkey, and no
+/// admin's touch is asked for. Said in the log every time; a vault that a
+/// passkey made is not unlocked by it, and the node stops.
 fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(), String> {
     let Some(vault) = system_context.vault.borrow().clone() else {
         return Ok(());
     };
-    if let Ok(text) = std::env::var("PSINODE_DEV_VAULT_SECRET") {
-        // Never on a node that others can reach: a secret in the
-        // environment is not the passkey (it is in the process's
-        // environment for the same user to read, in unit files, in shell
-        // history). Only a node that listens on this machine alone.
+    if std::env::var_os(OLD_DEV_SECRET).is_some() {
+        return Err(format!(
+            "{OLD_DEV_SECRET} is not read any more: a test node is started with --insecure-test-mode"
+        ));
+    }
+    // What a locked node sends to x-admin's page: its own front page, by
+    // these names (psinode-http, `locked_redirect`).
+    let _ = psinode_http::handle_request::NODE_HOSTS.set(
+        psinode_options::options::AdminOptions::of(&options.service)?
+            .hosts
+            .iter()
+            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+            .collect(),
+    );
+    if options.insecure_test_mode {
+        // Never on a node that others can reach: its keys are behind a
+        // value every build has. Only a node that listens on this machine
+        // alone.
+        //
+        // x-admin relies on the two refusals below: on a node whose
+        // vault says `development`, it starts on a TCP listener with no
+        // admin passkey and no enrolment password (AdminLogin.cpp,
+        // startRefusal). That is safe only while this option cannot be
+        // given to a node that others reach. test_vault.py holds both
+        // refusals.
         use psinode_options::listen::{Address, ListenSpec};
         let local_only = |address: &Address| match address {
             Address::V4(a) => a[0] == 127,
@@ -371,10 +461,17 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
         let hosts = psinode_options::options::AdminOptions::of(&options.service)?.hosts;
         if let Some(public) = hosts.iter().find(|host| {
             let host = host.trim_end_matches('.').to_ascii_lowercase();
-            host.contains('.') && host != "localhost" && !host.ends_with(".localhost")
+            // `lvh.me` and the names under it are everybody's name for
+            // 127.0.0.1: what a test chain is called for a browser that
+            // keeps each name under `.localhost` apart (WebKit).
+            host.contains('.')
+                && host != "localhost"
+                && !host.ends_with(".localhost")
+                && host != "lvh.me"
+                && !host.ends_with(".lvh.me")
         }) {
             return Err(format!(
-                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node whose host is {public} (only localhost, a name under .localhost, or a name without a dot). Unlock the vault with the admin passkey"
+                "--insecure-test-mode is refused on a node whose host is {public} (only localhost, a name under .localhost or under lvh.me, or a name without a dot). Unlock the vault with the admin passkey"
             ));
         }
         if let Some(open) = options.listen.iter().find(|spec| match spec {
@@ -382,21 +479,23 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
             ListenSpec::Local(_) => false,
         }) {
             return Err(format!(
-                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
+                "--insecure-test-mode is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
             ));
         }
-        let secret: [u8; 32] = psio::hex::from_hex(text.trim())
-            .ok()
-            .and_then(|bytes: Vec<u8>| bytes.try_into().ok())
-            .ok_or("PSINODE_DEV_VAULT_SECRET is not 64 hex digits")?;
         let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
-        match vault.unlock_for_development(&secret)? {
+        match vault.unlock_for_development(&psinode_vault::INSECURE_TEST_SECRET)? {
             psinode_vault::Unlock::Waiting => {
-                return Err("PSINODE_DEV_VAULT_SECRET does not unlock this node's vault".into())
+                return Err("--insecure-test-mode: this node's vault was made with a passkey, it is not a test node's. Start the node without the option and unlock the vault with the admin passkey".into())
             }
             _ => log::warn!(target: "psinode",
-                "DEVELOPMENT: the vault is unlocked from PSINODE_DEV_VAULT_SECRET, without a passkey"),
+                "INSECURE TEST MODE: the node's vault is unlocked without a passkey, from a value that is not secret, and no admin's touch is asked for. Its keys protect nothing"),
         }
+    }
+    // From here the node does nothing but answer x-admin's host until its
+    // vault is unlocked (VAULT.md, section 8).
+    system_context.vault_gate.enforce();
+    if system_context.vault_gate.closed() {
+        log::warn!(target: "psinode", "{}. Until then the node answers only x-admin's host: no peers, no sync, no blocks", psinode_vault::Gate::CLOSED);
     }
     options
         .keys
@@ -645,6 +744,9 @@ async fn event_loop(
     let mut ticker = tokio::time::interval(Duration::from_secs(settings.status_interval.max(1)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_line = String::new();
+    let vault_gate = node.chain.system_context().vault_gate.clone();
+    let mut no_key = vault_gate.closed();
+    let mut wanted_producer = settings.producer;
     // The node's own timers (`Node::poll_timers`).
     let mut timers = tokio::time::interval(Duration::from_millis(200));
     timers.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -711,6 +813,13 @@ async fn event_loop(
             // a request or its reply runs here (gofractally/psibase#2277).
             Some(event) = async { match &mut http { Some(h) => h.next_event().await, None => None } } => {
                 if let Some(http) = &mut http {
+                    // A producer name that x-admin has just stored is
+                    // the node's before what x-admin asks next is done:
+                    // the admin page writes the name and boots the chain
+                    // at once, and the boot was refused, "no producer
+                    // name set", by a node that had the name and took it
+                    // only after this turn.
+                    take_producer_change(node, &mut wanted_producer, no_key);
                     http.handle(node, event);
                 }
                 Ok(None)
@@ -790,15 +899,27 @@ async fn event_loop(
             }
             // C++ `node.set_producer_id(config.producer)`: a producer name
             // changed through x-admin (`admin_config.rs`).
-            if let Some(producer) = crate::admin_config::take_producer_change() {
-                match node.set_producer_id(producer) {
-                    Ok(()) => {
-                        log::info!(target: "psinode", "Producer name changed through x-admin: {producer}")
-                    }
-                    Err(e) => {
-                        log::error!(target: "psinode", "The producer name was not changed to {producer}: {e:?}")
-                    }
-                }
+            take_producer_change(node, &mut wanted_producer, no_key);
+        }
+        // The vault was unlocked or locked (VAULT.md, sections 8 and 10):
+        // with its key the node is the producer it is configured to be,
+        // without it it is nobody.
+        let closed = vault_gate.closed();
+        if closed != no_key {
+            no_key = closed;
+            let (name, what) = match closed {
+                true => (
+                    psibase::AccountNumber::default(),
+                    "locked: the node answers only x-admin's host",
+                ),
+                false => (
+                    wanted_producer,
+                    "unlocked: the node serves and connects to its peers",
+                ),
+            };
+            log::info!(target: "psinode", "The node's vault is {what}");
+            if let Err(e) = node.set_producer_id(name) {
+                log::error!(target: "psinode", "The producer name was not changed to {name}: {e:?}");
             }
         }
         // What the peers of the services brought (connections, messages,
@@ -1241,6 +1362,7 @@ fn run_with(
         .map_err(|e| e.to_string())?;
     let (system_context, shared) = open_database(settings)?;
     attach_vault(options, &system_context)?;
+    plain_http_only_redirects(options)?;
     // The merge thread (doc/consensus/state-deltas.md, section 12): it
     // merges block deltas as their blocks become irreversible and writes
     // the delta set of each checkpoint. Nothing of the node waits for it.
@@ -1464,9 +1586,15 @@ fn run_node(
     }
     // T23: the producer's name and keys before `load_producers`
     // (`main.cpp:1949-1959`).
+    // A node that has no key yet has no producer's name either: the
+    // loop gives it the name when the vault is unlocked.
+    let no_key = chain.system_context().vault_gate.closed();
     let mut node = Node::new_producer(
         chain,
-        settings.producer,
+        match no_key {
+            true => psibase::AccountNumber::default(),
+            false => settings.producer,
+        },
         options.keys.clone(),
         Duration::from_millis(settings.proof_timeout_ms.max(1)),
     )

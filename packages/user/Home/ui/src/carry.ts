@@ -150,21 +150,14 @@ export interface Carrier {
      */
     ticket(as: string, provider?: string): Promise<{ ticket: string; socket: string }>;
     /**
-     * THE ACCOUNT'S KEY ROOTS in the directory (Supervisor host/publish-roots.ts), on the dock's own channel.
-     * `press` false: whether they are published (one read; nothing is sent). `press` true: THE PERSON PRESSED
-     * "Publish my older key roots" in the dock's panel, and the supervisor's frame publishes them: one transaction of the
-     * account's. The caller says `true` only for a press the browser says the person made. No page's request for
-     * this is carried (`CARRIED`). Rejects where it could not be read or done.
-     */
-    roots(as: string, press: boolean): Promise<RootsState>;
-    /**
      * THE ACCOUNT'S OWN PUBLISHED KEYS, one an app (Supervisor host/publish-roots.ts `keyRowsAsked`), on the dock's
      * own channel. Without `remove`: the rows (one read; nothing is sent). `remove` with `press` true: THE PERSON
      * PRESSED "Remove" on that app's row in the dock's panel; the supervisor's frame removes it (one transaction of
      * the account's) and answers the rows as they are then. The caller says `true` only for a press the browser says
      * the person made. No page's request for this is carried (`CARRIED`). Rejects where it could not be read or done.
      */
-    keyRows(as: string, remove: string | undefined, press: boolean): Promise<KeyRow[]>;
+    /** `marked`: the dock's look at its start, answered only from a mark the supervisor's frame keeps (no rows, and nothing asked of the node, where there is none). */
+    keyRows(as: string, remove: string | undefined, press: boolean, marked?: boolean): Promise<KeyRow[]>;
 }
 
 /**
@@ -178,25 +171,24 @@ export type KeyRow = { app: string; kind: number; other?: true };
 /** THE ACCOUNT'S OWN ROW among them (its first-contact key): no app's name, `kind` 3. Listed only with `other`. */
 export const ACCOUNT_ROW = "";
 export const KIND_ACCOUNT = 3;
+/** THE ACCOUNT'S OLDER KEY ROOTS among them: no app's name either, `kind` 4. Listed only with `other`; it has no removal. */
+export const KIND_ROOTS = 4;
 const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 /** The rows of an answer, if it is one: at most 256, each an app's name and a kind. */
 const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
     Array.isArray(rows) &&
-    rows.length <= 257 &&
+    rows.length <= 258 &&
     rows.every(
         (row) =>
             typeof row?.app === "string" &&
             (row.other === undefined || row.other === true) &&
             // (The account's own row is said only as another passkey's; an app's removed-and-held row never is.)
-            (row.app === ACCOUNT_ROW ? row.kind === KIND_ACCOUNT && row.other === true : APP_NAME.test(row.app) && (row.kind === 1 || row.kind === 2 || (row.kind === 0 && row.other === undefined))),
+            (row.app === ACCOUNT_ROW ? (row.kind === KIND_ACCOUNT || row.kind === KIND_ROOTS) && row.other === true : APP_NAME.test(row.app) && (row.kind === 1 || row.kind === 2 || (row.kind === 0 && row.other === undefined))),
     )
         ? (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind, ...(row.other === true ? { other: true as const } : {}) }))
         : undefined;
 
-/** What the supervisor's frame says of an account's key roots (common-lib messaging, `key-roots`). */
-export type RootsState = "published" | "unpublished" | "other-passkey" | "no-vault";
-const ROOTS_STATES: readonly string[] = ["published", "unpublished", "other-passkey", "no-vault"];
-/** How long the dock waits for a publication: the vault's frame, the chain's row, a transaction and its block. */
+/** How long the dock waits for a removal the person pressed: the vault's frame, the chain's row, a transaction and its block. */
 export const ROOTS_WAIT_MS = 60_000;
 
 /** How long the dock waits for an answer to a question of its own. */
@@ -274,10 +266,9 @@ export const carrier = (deps: {
     const sealing = new Map<number, { resolve(data: string): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     let sealId = 100;
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
-    const rooting = new Map<number, { resolve(state: RootsState): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     return {
-        keyRows(as, remove, press) {
+        keyRows(as, remove, press, marked) {
             return new Promise((resolve, reject) => {
                 own();
                 const id = ++sealId;
@@ -291,22 +282,7 @@ export const carrier = (deps: {
                     removing ? ROOTS_WAIT_MS : ASK_WAIT_MS,
                 );
                 rowing.set(id, { resolve, reject, timer });
-                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove } : {}), press: removing });
-            });
-        },
-        roots(as, press) {
-            return new Promise((resolve, reject) => {
-                own();
-                const id = ++sealId;
-                const timer = setTimeout(
-                    () => {
-                        rooting.delete(id);
-                        reject(new Error("no answer"));
-                    },
-                    press === true ? ROOTS_WAIT_MS : ASK_WAIT_MS,
-                );
-                rooting.set(id, { resolve, reject, timer });
-                deps.post({ type: REQUEST, channel: OWN, action: "key-roots", id, as, press: press === true });
+                deps.post({ type: REQUEST, channel: OWN, action: "key-rows", id, as, ...(removing ? { remove } : {}), press: removing, ...(marked === true && !removing ? { marked: true } : {}) });
             });
         },
         ticket(as, provider) {
@@ -453,16 +429,6 @@ export const carrier = (deps: {
                     clearTimeout(waits.timer);
                     if (given.ok === true && typeof given.ticket === "string" && /^[0-9a-f]{32}$/.test(given.ticket) && typeof given.socket === "string" && /^wss?:\/\/[^/?#]+\/socket$/.test(given.socket)) waits.resolve({ ticket: given.ticket, socket: given.socket });
                     else waits.reject(new Error(typeof given.message === "string" ? given.message.slice(0, 200) : "no ticket"));
-                    return;
-                }
-                const rooted = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; state?: unknown; message?: unknown };
-                if (rooted.kind === "key-roots" && typeof rooted.id === "number") {
-                    const waits = rooting.get(rooted.id);
-                    if (!waits) return;
-                    rooting.delete(rooted.id);
-                    clearTimeout(waits.timer);
-                    if (rooted.ok === true && typeof rooted.state === "string" && ROOTS_STATES.includes(rooted.state)) waits.resolve(rooted.state as RootsState);
-                    else waits.reject(new Error(typeof rooted.message === "string" ? rooted.message.slice(0, 200) : "not said"));
                     return;
                 }
                 const rowed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; rows?: unknown; message?: unknown };

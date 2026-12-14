@@ -1594,20 +1594,6 @@ psibase_package(
     DEPENDS ${Vault_js_DEP}
 )
 
-# A self-custody Bitcoin wallet, served at btcwallet.<root>
-# (gofractally/psibase#2335). Static files only: its keys are the vault's.
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/BtcWallet.psi
-    NAME BtcWallet
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
-    SERVICE btcwallet
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
-    DEPENDS ${BtcWallet_js_DEP}
-)
-
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Identity.psi
     PATH packages/user/Identity
@@ -2347,7 +2333,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2396,7 +2382,6 @@ install(
           ${SERVICE_DIR}/Cli.psi
           ${SERVICE_DIR}/Home.psi
           ${SERVICE_DIR}/Vault.psi
-          ${SERVICE_DIR}/BtcWallet.psi
           ${SERVICE_DIR}/Identity.psi
           ${SERVICE_DIR}/Invite.psi
           ${SERVICE_DIR}/InviteService.psi

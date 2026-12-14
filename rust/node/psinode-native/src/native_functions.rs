@@ -2569,6 +2569,16 @@ impl Host for NativeFunctions {
         )?;
         let caller = host.code.codeNum.to_string();
         let admin = caller == "x-admin";
+        // What an admin asks is not repeatable: a touch is used up by its
+        // use, a challenge is one of a few. A run that has asked is
+        // finished where it is, never given up and started again (a run
+        // already stopped at its limit asks from its second start).
+        if admin {
+            tc.block_context
+                .system_context
+                .shared_database
+                .commit_run()?;
+        }
         let vault = tc.block_context.system_context.vault.borrow().clone();
         let mut guard = vault
             .as_ref()

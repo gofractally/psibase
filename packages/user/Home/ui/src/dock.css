@@ -280,6 +280,8 @@ body[data-width="narrow"] .info::after { top: 44px; }
 #ask .ask-x:hover, #ask .ask-x:focus-visible { background: var(--line); color: var(--ink, inherit); }
 #ask-body { position: relative; flex: 0 1 var(--ask-h); width: min(var(--ask-w), 100%); min-height: 0; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 14px 14px; overflow: hidden; box-shadow: var(--shadow); animation: rise .16s ease-out; }
 #ask-body iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--card); }
+/* The approval page before its hello is taken (slot.ts): not drawn. */
+#ask-body iframe[data-waiting] { visibility: hidden; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 body[data-width="narrow"] #ask { justify-content: flex-end; padding: 0; }
 body[data-width="narrow"] #ask > header { width: 100%; border-left: 0; border-right: 0; border-radius: 16px 16px 0 0; }

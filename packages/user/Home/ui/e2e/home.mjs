@@ -805,6 +805,29 @@ const shownSlot = (app, ms = T) => page.waitForFunction((a) => window.__home.slo
 const saidTo = async (f, type) => (await f.evaluate(() => window.__dockSaid ?? [])).filter((m) => m.type === type);
 /** The document in a frame asks the dock to go on, as a page's library is to: `{ dock: 1, type: "go", path }`. */
 const askGo = (f, message) => f.evaluate((m) => window.parent.postMessage({ dock: 1, type: "go", ...m }, "*"), message);
+/**
+ * ONE GO THAT MUST BE REFUSED, asked from `f`, the document in `app`'s slot: the dock's refusal of it, with `why`
+ * and the path exactly as asked. If the dock TOOK it (the frame that asked is gone and another page is loaded in the
+ * slot), or said nothing, the walk says which, by `what` the go was.
+ */
+const mustRefuse = async (f, app, message, why, what) => {
+    const asker = await f.frameElement();
+    const had = (await saidTo(f, "refused")).length;
+    await askGo(f, message);
+    for (const end = Date.now() + 5000; Date.now() < end; await page.waitForTimeout(100)) {
+        if (!(await asker.evaluate((e) => e.isConnected).catch(() => false))) {
+            const now = await page.evaluate((a) => ({ place: window.__home.routes[a], src: document.querySelector(`#stage > iframe[data-app="${a}"]`)?.src ?? "no frame" }), app);
+            throw new Error(`${what} WAS NOT REFUSED: the dock took ${JSON.stringify(message)}, removed the frame that asked and loaded ${now.src} in ${app}'s slot (its place: ${now.place}); expected the refusal "${why}"`);
+        }
+        const refused = await saidTo(f, "refused").catch(() => undefined);
+        if (refused && refused.length > had) {
+            const r = refused.at(-1);
+            check(refused.length === had + 1 && r.why === why && r.path === message.path, `${what}: asked ${JSON.stringify(message)}, the dock answered ${JSON.stringify(refused.slice(had))}; expected one refusal with the reason "${why}" and the path as asked`);
+            return r;
+        }
+    }
+    throw new Error(`${what}: the dock neither refused ${JSON.stringify(message)} nor loaded it within 5 s (expected the refusal "${why}" said to the page); the frame is at ${f.url()}`);
+};
 const harnessUp = async (f, what) => {
     for (const end = Date.now() + T; !(await f.evaluate(() => window.ready === true).catch(() => false)); await page.waitForTimeout(100)) if (Date.now() > end) throw new Error(`${SHOP}'s page did not start ${what}: the frame is at ${f.url()}, the slot ${JSON.stringify(await slotOf(SHOP))}`);
 };
@@ -840,19 +863,17 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     const from = p.navigations.length;
     const NOT_A_PATH = "bad-path";
     const asks = [
-        [{ path: "//evil.example/x" }, NOT_A_PATH],
-        [{ path: "https://evil.example/" }, NOT_A_PATH],
-        [{ path: "javascript:alert(1)" }, NOT_A_PATH],
-        [{ path: "/\\evil.example" }, NOT_A_PATH],
-        [{ path: "page-three" }, NOT_A_PATH],
-        [{}, NOT_A_PATH],
-        [{ path: "/page/3", app: "tokens" }, "not-your-slot"],
+        [{ path: "//evil.example/x" }, NOT_A_PATH, "a go to another host's address (//host/…)"],
+        [{ path: "https://evil.example/" }, NOT_A_PATH, "a go to a whole address of another site"],
+        [{ path: "javascript:alert(1)" }, NOT_A_PATH, "a go to a javascript: address"],
+        [{ path: "/\\evil.example" }, NOT_A_PATH, "a go to a path with a backslash (another host's, as a browser reads it)"],
+        [{ path: "page-three" }, NOT_A_PATH, "a go to a path that does not start at the app's root"],
+        [{}, NOT_A_PATH, "a go with no path"],
+        [{ path: "/page/3", app: "tokens" }, "not-your-slot", "a go to ANOTHER APP's path (it names tokens)"],
     ];
-    for (const [message] of asks) await askGo(f, message);
-    for (const end = Date.now() + 5000; (await saidTo(f, "refused")).length < asks.length && Date.now() < end; ) await page.waitForTimeout(100);
+    for (const [message, why, what] of asks) await mustRefuse(f, SHOP, message, why, what);
     const refused = await saidTo(f, "refused");
     check(refused.length === asks.length, `${asks.length} were asked and ${refused.length} refused: ${JSON.stringify(refused)}`);
-    asks.forEach(([message, why], i) => check(refused[i].why === why && refused[i].path === message.path, `asked ${JSON.stringify(message)}, the dock answered ${JSON.stringify(refused[i])}; expected the reason "${why}"`));
     await page.waitForTimeout(400);
     const moved = p.navigations.slice(from).map((n) => n.url);
     check(moved.length === 0 && f.url() === `${originOf(SHOP)}${two}` && (await dockState(page)).routes[SHOP] === two, `after the refusals a frame or the tab went to ${moved.join(", ")}; ${SHOP}'s frame is at ${f.url()}`);
@@ -876,8 +897,7 @@ await step(p, `EVERY PAGE CHANGE GOES THROUGH THE DOCK: ${SHOP}'s page got ONE w
     await page.waitForTimeout(QUIET);
     await startBuying("dock go");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
-    await askGo(f, { path: "/page/6" });
-    for (const end = Date.now() + 5000; (await saidTo(f, "refused")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+    await mustRefuse(f, SHOP, { path: "/page/6" }, "approval-open", "a go while the wallet's question is open over the app");
     const under = await saidTo(f, "refused");
     check(under.length === 1 && under[0].why === "approval-open" && under[0].path === "/page/6" && f.url() === `${PAGES}4`, `asked to go on under the wallet's question: ${JSON.stringify(under)}; the frame is at ${f.url()}`);
     await page.waitForTimeout(1500);
@@ -1134,6 +1154,59 @@ await step(p, `A HELLO MUST SAY THE PATH THE DOCK STARTED, AND A LOAD THE DOCK D
     return `covered ${tookSelf} ms after its own move's load and ${took} ms after the sign-in page's; ${controls ? `${controls} controls of the sign-in page and 9 more points tested` : "the sign-in page drew nothing there (no control, no text); 9 points over it tested"}, the cover on top at each; no word reached a page the dock did not load or a page of another origin`;
 });
 
+await step(p, `A SLOT IS STARTED AT THE PATH THE NODE SERVES: a folder of an app's site asked without its last slash (the exchange's /account, which the node answers with a redirect to /account/) is started by the dock at /account/ itself, so the page's hello says the path the dock started and the slot is shown, and the app's place and the tab's address say /account/; and a go to a folder without its slash is taken and started with it (a test folder of ${SHOP}'s, answered here)`, async () => {
+    // 1. THE NODE'S OWN FOLDER: the exchange's site holds account/index.html.
+    const asked = [];
+    const seen = (request) => { if (request.resourceType() === "document" && request.url().startsWith(`${originOf("exchange")}/account`)) asked.push(new URL(request.url()).pathname); };
+    context.on("request", seen);
+    await page.goto(`${HOME}/@exchange/account`);
+    await carryOn(p, A, atHome(A), 60000);
+    await page.waitForFunction(() => window.__home.slots.exchange?.loads >= 1, null, { timeout: T }).catch(() => undefined);
+    await shownSlot("exchange", 8000).catch(() => undefined);
+    context.off("request", seen);
+    const x = { slot: await slotOf("exchange"), place: (await dockState(page)).routes.exchange, tab: new URL(page.url()).pathname, frame: (await slotFrame("exchange")).url(), note: await page.evaluate(() => (document.getElementById("note").hidden ? "" : document.getElementById("note").innerText.replace(/\s+/g, " "))) };
+    // FAULT CAUGHT: the dock starts the path as it was written; the node redirects the frame, the page says the path it is at, and the slot is covered.
+    check(x.slot?.cover === "" && x.slot.path === "/account/", `the exchange's /account in the dock: the slot is ${JSON.stringify(x.slot)}, the frame at ${x.frame}, the dock says "${x.note}"; the documents asked for: ${asked.join(", ")}`);
+    check(asked.length === 1 && asked[0] === "/account/", `the frame asked the node for ${asked.join(", ") || "nothing"}: the dock is to start /account/ itself, once`);
+    check(x.place === "/account/" && x.tab === "/@exchange/account/" && x.frame === `${originOf("exchange")}/account/`, `the place is ${x.place}, the tab at ${x.tab}, the frame at ${x.frame}`);
+
+    // 2. A GO TO A FOLDER WITHOUT ITS SLASH. (Answered here as the node answers: the path redirects to the one with
+    // the slash, and through the dock's own host the first is "a redirect" and the second "a page". The page there
+    // has no library: it says nothing of its place, so the place and the tab's address are the dock's own doing.)
+    let f = await harnessIn(SHOP);
+    await shownSlot(SHOP);
+    const folder = `${PAGES}mutefolder`;
+    const proxied = `${HOME}/proxy/${SHOP}/page/mutefolder`;
+    const routes = [
+        [(url) => url.origin + url.pathname === folder, (route) => route.fulfill({ status: 302, headers: { location: `/page/mutefolder/${new URL(route.request().url()).search}` }, body: "" })],
+        [(url) => url.href === proxied, (route) => route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ error: "the service answered with a redirect, which a proxied request does not follow" }) })],
+        [(url) => url.href === `${proxied}/`, (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "a reply through /proxy/ is data for the page that asks" }) })],
+    ];
+    for (const [where, how] of routes) await context.route(where, how);
+    const started = "/page/mutefolder/?x=1#y";
+    try {
+        const from = p.navigations.length;
+        await askGo(f, { path: "/page/mutefolder?x=1#y" });
+        await page.waitForFunction(([a, to]) => window.__home.slots[a]?.path === to && window.__home.slots[a]?.loads === 1, [SHOP, started], { timeout: 8000 }).catch(() => undefined);
+        f = await slotFrame(SHOP);
+        await harnessUp(f, "at the folder");
+        const loaded = p.navigations.slice(from).map((n) => n.url).filter((url) => url.startsWith(PAGES));
+        const g = { slot: await slotOf(SHOP), place: (await dockState(page)).routes[SHOP], tab: `${new URL(page.url()).pathname}${new URL(page.url()).search}${new URL(page.url()).hash}` };
+        check(g.slot.path === started && g.slot.cover === "wait" && f.url() === `${folder}/?x=1#y` && loaded.length === 1, `a go to /page/mutefolder?x=1#y: the slot is ${JSON.stringify(g.slot)}, the frame at ${f.url()}, loaded ${loaded.join(", ")}`);
+        // FAULT CAUGHT: the dock starts the path with the slash and still says the path without it.
+        check(g.place === started && g.tab === `/@${SHOP}${started}`, `before the page said anything the app's place is ${g.place} and the tab at ${g.tab}; the dock started ${started}`);
+        await sayHello(f, (await wordsOf(f))[0], undefined);
+        await shownSlot(SHOP, 5000).catch(() => undefined);
+        check((await slotOf(SHOP)).cover === "", `after its hello with the path it is at, the slot is ${JSON.stringify(await slotOf(SHOP))}`);
+        await askGo(f, { path: HARNESS });
+        await page.waitForFunction(([a, to]) => window.__home.routes[a] === to && window.__home.slots[a]?.cover === "", [SHOP, HARNESS], { timeout: T });
+        await harnessUp(await slotFrame(SHOP), "back at the test page");
+    } finally {
+        for (const [where, how] of routes) await context.unroute(where, how);
+    }
+    return `the exchange's /account was started at /account/ (one request, no redirect) and shown; a go to /page/mutefolder?x=1#y was started at /page/mutefolder/?x=1#y, the place and the tab's address with it`;
+});
+
 await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER SLOT IS: opened from the account's panel, its page is handed the word of its load and NOTHING ELSE until its hello is taken; then "keys-open" with a second word, and no other frame is handed a keys-open; it is shown only when BOTH came back, the load's word in a hello and the other in "keys-ready" (neither alone, neither in the other's place); its go is refused`, async () => {
     const KEYS = "supervisor";
     await page.click("#me");
@@ -1184,8 +1257,7 @@ await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER
     }
     await shownSlot(KEYS, 5000).catch(() => undefined);
     check((await slotOf(KEYS)).cover === "", `after its hello and keys-ready, each with its word, "Account & keys" is ${JSON.stringify(await slotOf(KEYS))}`);
-    await askGo(k, { path: "/sign-in.html?step=account" });
-    for (const end = Date.now() + 5000; (await saidTo(k, "refused")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+    await mustRefuse(k, KEYS, { path: "/sign-in.html?step=account" }, "keys-slot", 'a go from "Account & keys"');
     const refused = await saidTo(k, "refused");
     check(refused.length === 1 && refused[0].why === "keys-slot" && refused[0].path === "/sign-in.html?step=account" && new URL(k.url()).searchParams.get("step") === "manage", `a go from "Account & keys": ${JSON.stringify(refused)}; it is at ${k.url()}`);
     await k.evaluate(() => sessionStorage.removeItem("walk.keys.mute"));
@@ -1195,6 +1267,69 @@ await step(p, `"ACCOUNT & KEYS" IS TOLD IT IS THE DOCK'S KEYS VIEW, AND NO OTHER
     await page.waitForFunction((shop) => window.__home.active === shop, SHOP, { timeout: T });
     check((await slotOf(SHOP)).cover === "" && (await frameOf(page, SHOP).evaluate(() => window.ready)) === true, `back at ${SHOP}: ${JSON.stringify(await slotOf(SHOP))}`);
     return `the load's word and the keys-open word are two; ${others.length} other frames were told nothing; ${byHand ? "shown only when both came back (answered by hand)" : "the page answered both by itself"}`;
+});
+
+await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's approval page is answered here by a page with no library, which says only what this walk tells it to. Before any hello nothing of it is drawn; a hello with NO word, and one with a made-up word, each with the true path, do not show it and it is told nothing of who is signed in; the window then says the wallet could not show its question; the word of its load with ANOTHER path does not show it either; and the shop's call is answered undecided when the window is closed`, async () => {
+    const approveAt = `${originOf("tokens")}/approve.html`;
+    const bare = (url) => url.href.startsWith(approveAt);
+    await context.route(bare, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>not the wallet's page</title><body><p id=\"bare\">A page that says no hello of its own.</p><button id=\"yes\">Approve</button></body>" }));
+    try {
+        await page.waitForTimeout(QUIET);
+        await startBuying("dock bare approval");
+        await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+        for (const end = Date.now() + T; !approval(); ) {
+            if (Date.now() > end) throw new Error("no approval frame came up");
+            await page.waitForTimeout(100);
+        }
+        const a = approval();
+        await a.waitForLoadState("load");
+        await a.waitForSelector("#bare", { state: "attached", timeout: T });
+        for (const end = Date.now() + 5000; (await saidTo(a, "word")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+        const word = (await wordsOf(a))[0];
+        check(typeof word === "string", `the approval frame was handed no word: ${JSON.stringify(await a.evaluate(() => window.__dockSaid))}`);
+        /** The window as a person has it: whether the frame's page is drawn and takes a press, and the dock's own words in it. */
+        const windowNow = () =>
+            page.evaluate(() => {
+                const frame = document.querySelector("#ask-body iframe");
+                const words = document.querySelector("#ask-body .waiting");
+                return { up: !document.getElementById("ask").hidden, drawn: !!frame && !frame.hidden && getComputedStyle(frame).visibility !== "hidden", inert: !!frame?.inert, words: words ? words.innerText.replace(/\s+/g, " ").trim() : "" };
+            });
+        await a.evaluate(() => {
+            window.__told = [];
+            window.addEventListener("message", (e) => { if (e.data?.dock === 1 && e.data.type === "hello") window.__told.push(e.data); });
+        });
+        const notShown = async (what) => {
+            await page.waitForTimeout(400);
+            const w = await windowNow();
+            const told = await a.evaluate(() => window.__told);
+            // FAULT CAUGHT: the window takes a hello for its page's greeting without the word of the frame's load.
+            check(w.up && !w.drawn && w.inert, `${what}, the approval window's page is shown: ${JSON.stringify(w)}`);
+            check(told.length === 0, `${what}, the page was told who is signed in: ${JSON.stringify(told)}`);
+            return w;
+        };
+        await notShown("before any hello");
+        await sayHello(a, undefined, undefined);
+        await notShown("after a hello with NO word and the true path");
+        await sayHello(a, "0".repeat(48), undefined);
+        await notShown("after a hello with a made-up word and the true path");
+        // (The wait runs out: the dock's own words, and still nothing of the page.)
+        await page.waitForFunction(() => !!document.querySelector("#ask-body .waiting"), null, { timeout: 8000 }).catch(() => undefined);
+        const said = await notShown("when the wait ran out");
+        check(/could not show its question here/.test(said.words) && /Nothing was decided/.test(said.words), `the window says: "${said.words}"`);
+        await shot("ask-no-page");
+        await sayHello(a, word, "/approve.html");
+        const after = await notShown("after the word of its load with ANOTHER path");
+        await sayHello(a, word, undefined);
+        await notShown("after the true path was said too");
+        check(/could not show its question here/.test(after.words), `the window says: "${after.words}"`);
+        await page.click('#ask-body [data-do="ask-close"]');
+        const result = await bought();
+        await page.waitForSelector("#ask", { state: "hidden", timeout: T });
+        check(!result.ok || result.value !== "approved", `the shop's call: ${JSON.stringify(result)}`);
+        return `not drawn and inert before any hello, after a hello with no word and with a made-up word, and after its word with another path; the window: "${said.words.slice(0, 60)}…"; the shop's call: ${JSON.stringify(result).slice(0, 80)}`;
+    } finally {
+        await context.unroute(bare);
+    }
 });
 
 /** A second call of the shop's, beside the first: `window.also` holds what became of it. */

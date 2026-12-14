@@ -1719,9 +1719,127 @@ fn is_private_header(name: &str) -> bool {
 /// On a thread's node ([`Node::new_thread`]) the caller holds the reply
 /// back until the run has ended, and decides then what becomes of the
 /// request's socket (`Node::last_socket`): see `threads.rs`.
+/// Set by a node that serves nothing over plain HTTP on a port
+/// (`psinode/VAULT.md`, section 8a): the port of its HTTPS listener plus
+/// one, 0 while unset. A request that came over plain HTTP on TCP is then
+/// answered with a redirect to the same host and target over HTTPS, and
+/// nothing else. (A UNIX socket is no port and is served.)
+pub static PLAIN_HTTP_REDIRECTS_TO: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+/// The redirect of [`PLAIN_HTTP_REDIRECTS_TO`], if this request gets one.
+fn plain_http_redirect(req: &Request, peer: &Peer, builder: &HttpReplyBuilder) -> Option<Response> {
+    let port = PLAIN_HTTP_REDIRECTS_TO.load(std::sync::atomic::Ordering::Relaxed);
+    let over_tcp = !matches!(
+        peer.endpoint,
+        Some(psibase::SocketEndpoint::LocalEndpoint(_)) | None
+    );
+    if port == 0 || peer.secure || !over_tcp {
+        return None;
+    }
+    let (req_host, req_target) = parse_request_target(req);
+    let host = split_port(&req_host);
+    // Only to a name that can be one: nothing of the request is put in the
+    // answer's head but letters, digits, `-`, `.` and a target without
+    // control characters.
+    let named = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    let plain = !req_target.is_empty() && req_target.iter().all(|b| (0x21..0x7f).contains(b));
+    if !named || !plain {
+        return Some(builder.error(400, "This port only redirects to https"));
+    }
+    let port = match port - 1 {
+        443 | 0 => String::new(),
+        port => format!(":{port}"),
+    };
+    let mut res = builder.error(308, "This port only redirects to https");
+    res.headers.set(
+        "Location",
+        format!(
+            "https://{host}{port}{}",
+            String::from_utf8_lossy(&req_target)
+        )
+        .as_str(),
+    );
+    Some(res)
+}
+
+/// The node's host names (`--host`), lower case: what a locked node needs
+/// to tell its own front page from the page of an app. Set once, when the
+/// node starts.
+pub static NODE_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Where a locked node sends a browser that asked for its front page: a
+/// request for a document (not a script, an image or a query) at one of the
+/// node's host names or at `www.` under one goes to `x-admin.` under that
+/// name, where an admin signs in. Everything else gets the 503.
+///
+/// The port is the request's own: the page is on the listener that was
+/// asked.
+fn locked_redirect(req: &Request, secure: bool, hosts: &[String]) -> Option<String> {
+    if req.method != "GET" && req.method != "HEAD" {
+        return None;
+    }
+    let text = |name: &str| {
+        req.headers
+            .get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .map(str::to_ascii_lowercase)
+    };
+    // A browser says what a request is for; one that does not (and curl)
+    // says what it accepts.
+    let document = match text("sec-fetch-dest") {
+        Some(dest) => dest == "document",
+        None => text("accept").is_some_and(|accept| accept.contains("text/html")),
+    };
+    if !document {
+        return None;
+    }
+    let (req_host, _) = parse_request_target(req);
+    let name = split_port(&req_host).to_ascii_lowercase();
+    let port = &req_host[split_port(&req_host).len()..];
+    if !port.is_empty() && !(port.starts_with(':') && port[1..].bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let root = hosts
+        .iter()
+        .find(|host| name == **host || name.strip_prefix("www.") == Some(host.as_str()))?;
+    let scheme = if secure { "https" } else { "http" };
+    Some(format!("{scheme}://x-admin.{root}{port}/"))
+}
+
+/// A proxy on the node's UNIX socket says the visitor came to it over
+/// TLS (`X-Forwarded-Proto: https`, or `proto=https` in `Forwarded`). Only
+/// asked of a peer on the socket: nobody else is believed.
+fn proxy_says_https(req: &Request) -> bool {
+    let text = |name: &str| {
+        req.headers
+            .get(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .map(str::to_ascii_lowercase)
+    };
+    match text("x-forwarded-proto") {
+        Some(proto) => proto.trim() == "https",
+        None => text("forwarded").is_some_and(|f| {
+            f.split([';', ','])
+                .any(|part| part.trim().trim_matches('"') == "proto=https")
+        }),
+    }
+}
+
 pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: ReplySender) {
     node.requests.set(node.requests.get() + 1);
     node.last_socket.borrow_mut().take();
+    if PLAIN_HTTP_REDIRECTS_TO.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+        let builder = HttpReplyBuilder::new(node, &req, peer.secure);
+        if let Some(res) = plain_http_redirect(&req, &peer, &builder) {
+            reply(Outcome::Response(res));
+            return;
+        }
+    }
     if !node.thread {
         use crate::node::Work;
         node.work.count(
@@ -1762,6 +1880,38 @@ pub fn handle_request(node: &Rc<Node>, req: Rc<Request>, peer: Peer, reply: Repl
             return Ok(());
         }
         let host = split_port(&req_host).to_string();
+        // A node that has no key yet does nothing but answer x-admin's
+        // host, where an admin signs in (`psinode/VAULT.md`, section 8).
+        if node.system.vault_gate.closed()
+            && !host
+                .get(..8)
+                .is_some_and(|label| label.eq_ignore_ascii_case("x-admin."))
+        {
+            let hosts = NODE_HOSTS.get().map_or(&[][..], |hosts| &hosts[..]);
+            // (behind a proxy that ends TLS, the page is at https)
+            let secure = peer.secure
+                || (matches!(
+                    peer.endpoint,
+                    Some(psibase::SocketEndpoint::LocalEndpoint(_))
+                ) && proxy_says_https(&req));
+            let res = match locked_redirect(&req, secure, hosts) {
+                // Not remembered: the same address is the chain's page
+                // once the node is unlocked.
+                Some(location) => {
+                    let mut res = builder.error(302, psinode_vault::Gate::CLOSED);
+                    res.headers.set("Location", location.as_str());
+                    res.headers.set("Cache-Control", "no-store");
+                    res
+                }
+                None => {
+                    let mut res = builder.error(503, psinode_vault::Gate::CLOSED);
+                    res.headers.set("Retry-After", "10");
+                    res
+                }
+            };
+            send_now(res);
+            return Ok(());
+        }
 
         let mut data = HttpRequest {
             host,
@@ -1945,6 +2095,82 @@ mod sibling_tests {
             Parsed::Request(r, _) => *r,
             Parsed::NeedMore => panic!("need more"),
         }
+    }
+
+    #[test]
+    fn a_locked_node_sends_its_front_page_to_x_admin() {
+        let hosts = vec!["net.example".to_string()];
+        let ask = |head: &str| {
+            let raw = format!("{head}\r\n\r\n");
+            match parse(raw.as_bytes(), 1024).expect("parses") {
+                Parsed::Request(r, _) => locked_redirect(&r, true, &hosts),
+                Parsed::NeedMore => panic!("need more"),
+            }
+        };
+        let page = "Sec-Fetch-Dest: document";
+        let to = Some("https://x-admin.net.example/".to_string());
+        assert_eq!(
+            ask(&format!("GET / HTTP/1.1\r\nHost: net.example\r\n{page}")),
+            to
+        );
+        assert_eq!(
+            ask(&format!(
+                "GET /a?b HTTP/1.1\r\nHost: WWW.Net.Example\r\n{page}"
+            )),
+            to
+        );
+        assert_eq!(
+            ask(&format!(
+                "GET / HTTP/1.1\r\nHost: www.net.example:8443\r\n{page}"
+            )),
+            Some("https://x-admin.net.example:8443/".to_string())
+        );
+        // (a client that does not say what the request is for)
+        assert_eq!(
+            ask("GET / HTTP/1.1\r\nHost: net.example\r\nAccept: text/html,*/*"),
+            to
+        );
+        // What a proxy says of the visitor's connection
+        let says = |head: &str| {
+            let raw = format!("GET / HTTP/1.1\r\nHost: net.example\r\n{head}\r\n\r\n");
+            match parse(raw.as_bytes(), 1024).expect("parses") {
+                Parsed::Request(r, _) => proxy_says_https(&r),
+                Parsed::NeedMore => panic!("need more"),
+            }
+        };
+        assert!(says("X-Forwarded-Proto: https"));
+        assert!(says("x-forwarded-proto: HTTPS"));
+        assert!(says("Forwarded: for=192.0.2.1;proto=https;by=203.0.113.4"));
+        assert!(!says("X-Forwarded-Proto: http"));
+        assert!(!says("Forwarded: for=192.0.2.1;proto=http"));
+        assert!(!says("Forwarded: for=\"proto=https.example\""));
+        assert!(!says("X-Forwarded-For: 192.0.2.1"));
+        // An app's host, another network, a script, a query, a post
+        assert_eq!(
+            ask(&format!(
+                "GET / HTTP/1.1\r\nHost: tokens.net.example\r\n{page}"
+            )),
+            None
+        );
+        assert_eq!(
+            ask(&format!("GET / HTTP/1.1\r\nHost: other.example\r\n{page}")),
+            None
+        );
+        assert_eq!(
+            ask("GET /a.js HTTP/1.1\r\nHost: net.example\r\nSec-Fetch-Dest: script\r\nAccept: text/html"),
+            None
+        );
+        assert_eq!(
+            ask("GET /q HTTP/1.1\r\nHost: net.example\r\nAccept: application/json"),
+            None
+        );
+        assert_eq!(ask("GET / HTTP/1.1\r\nHost: net.example"), None);
+        assert_eq!(
+            ask(&format!(
+                "POST / HTTP/1.1\r\nHost: net.example\r\nContent-Length: 0\r\n{page}"
+            )),
+            None
+        );
     }
 
     #[test]

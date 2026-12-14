@@ -16,13 +16,6 @@
 # Apps not converted to the shape yet (they are under packages/) are not
 # listed: the list says only what is true today.
 
-[btc-wallet]
-path = "apps/btc-wallet"
-account = "btcwallet"
-tier = "optional"
-state = "live"
-owner = "unassigned"
-
 [todo]
 path = "examples/todo"
 account = "todo"
@@ -60,11 +53,11 @@ tier = "optional"
 state = "live"
 owner = "unassigned"
 
-[btc-bridge]
-path = "apps/btc-bridge"
+[bitcoin]
+path = "apps/bitcoin"
 account = "btcbridge"
 tier = "optional"
 state = "needs work"
-reason = "stage A: the chain side only. No page, client plugin or terminal view (the legacy ones were not brought); the money flow is walked from the command line"
+reason = "the wallet and the bridge as one app in the dock; the bridge half has no terminal view and is not followed live (it is read again when the wallet looks at Bitcoin); see its README"
 owner = "unassigned"
 needs = ["signing", "btc-relay"]

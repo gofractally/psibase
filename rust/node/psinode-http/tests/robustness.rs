@@ -211,11 +211,19 @@ fn malformed_requests_are_closed_without_a_reply() {
             Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
         };
         assert!(ended, "{name}: the connection was not closed");
-        assert!(
-            received.is_empty(),
-            "{name}: got {:?}",
-            String::from_utf8_lossy(&received)
-        );
+        let received = String::from_utf8_lossy(&received);
+        if *name == "Content-Length over the limit" {
+            // (in words: a page that sends too much can say so)
+            assert!(
+                received.starts_with("HTTP/1.1 413 Payload Too Large\r\n")
+                    && received.ends_with(
+                        "the request's body is larger than this node takes (20971520 bytes)"
+                    ),
+                "{name}: got {received:?}"
+            );
+        } else {
+            assert!(received.is_empty(), "{name}: got {received:?}");
+        }
         status_ok(&node);
     }
     assert_eq!(
@@ -295,7 +303,7 @@ fn limits_are_at_the_cpp_sizes() {
     at_limit.extend_from_slice(b"0\r\n\r\n");
     assert!(node.exchange(&at_limit).is_some());
     raw.extend_from_slice(b"1\r\nx\r\n0\r\n\r\n");
-    assert_eq!(node.exchange(&raw), None);
+    assert_eq!(node.exchange(&raw).map(|r| r.status), Some(413));
     status_ok(&node);
     no_sockets_left(&node);
 }
@@ -328,8 +336,38 @@ fn a_slow_or_silent_client_is_dropped_at_the_idle_timeout() {
     ] {
         let mut stream = node.connect();
         stream.write_all(raw).unwrap();
-        near(closed_after(&mut stream, Duration::from_secs(10)));
+        // It is told why before the connection is closed: an upload that
+        // is too slow for http-timeout is not a connection that was reset
+        // with no word anywhere.
+        let started = Instant::now();
+        let reply = read_reply(&mut stream).expect("a request that is not whole in time is answered");
+        near(Some(started.elapsed()));
+        assert_eq!(reply.status, 408);
+        assert_eq!(
+            reply.text(),
+            "the request did not arrive in whole within 1 s, nor 64 KiB of it (http-timeout): it is not served"
+        );
+        assert_eq!(reply.header("connection"), Some("close"));
+        assert!(closed_after(&mut stream, Duration::from_secs(10)).is_some());
     }
+    // A large body on a slow line is not a slow client: while 64 KiB
+    // arrive in every http-timeout the request has the time again (a
+    // chain's boot is one request of 11 MB, and took longer than the
+    // timeout over a line with latency). Here 100 KiB every 600 ms, for
+    // 2.4 s, with a timeout of 1 s.
+    let mut stream = node.connect();
+    stream
+        .write_all(
+            format!("POST /nothing HTTP/1.1\r\nHost: x-admin.{ROOT}\r\nContent-Type: text/plain\r\nContent-Length: 409600\r\n\r\n")
+                .as_bytes(),
+        )
+        .unwrap();
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(600));
+        stream.write_all(&[b' '; 102400]).unwrap();
+    }
+    let reply = read_reply(&mut stream).expect("a body that keeps arriving is taken");
+    assert_ne!(reply.status, 408, "{}", reply.text());
     // Slowloris: a byte of the head every 100 ms does not keep it open:
     // the timer runs from the accept, not from the last byte.
     let mut stream = node.connect();

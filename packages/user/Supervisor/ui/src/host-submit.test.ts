@@ -6,7 +6,7 @@ import { TestPlugin } from "@/test/test-plugin";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Evidence } from "./host/consent";
-import { KEY_PLAIN, NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
+import { KEY_PLAIN, NO_ARGUMENTS, accountNumber, actionsOf, claimsOf, packPublishAccount, packPublishAppKey, packSetRoots, packSignedTransaction, packTransaction, packTransfer, signedOf, transactionOfSigned } from "./host/transaction";
 import { heldPluginClock } from "./component-loading/loader";
 import { methodNumber } from "./host/transaction";
 import { chainMoved, queryRoundsOpen } from "./plugin/plugin-host";
@@ -446,9 +446,14 @@ describe("Supervisor.hostSubmit", () => {
         const pubAccount = () => ({ service: "key-roots", method: "publishAccount", data: packPublishAccount(bytesOf(FIRST)) });
         const pubKey = (app = "tokens", key = PLAIN) => ({ service: "key-roots", method: "publishAppKey", data: packPublishAppKey(accountNumber(app)!, KEY_PLAIN, bytesOf(key)) });
         /** The vault beside this frame: alice's keys in `tokens`, and a signature for anything else. `refuse`: its code for the keys. */
-        const vaultSays = (refuse?: string) => {
+        /** `roots`: the account's two older key roots as this vault says them (none: it says the keys and no roots). */
+        const ENC = "02" + "11".repeat(64);
+        const SIG = "03" + "22".repeat(64);
+        const pubRoots = (enc = ENC, sig = SIG) => ({ service: "key-roots", method: "set", data: packSetRoots(bytesOf(enc), bytesOf(sig)) });
+        const vaultSays = (refuse?: string, roots?: { enc: string; sig: string }) => {
             const asked: { account: string; op: string; app?: string; label?: string }[] = [];
             vault.request.mockImplementation(async (_service: string, _as: string, request: { op: string; account: string; app?: string; label?: string }) => {
+                if (request.op === "ks/roots") return roots && request.account === "alice" ? { ok: true, value: roots } : { ok: false, code: "invalid-input" };
                 if (!request.op.startsWith("ks/account-keys") && !request.op.startsWith("ks/app-")) return { ok: true, value: { signature: "0707" } };
                 asked.push({ account: request.account, op: request.op, ...(request.app ? { app: request.app, label: request.label } : {}) });
                 if (refuse) return { ok: false, code: refuse };
@@ -480,6 +485,38 @@ describe("Supervisor.hostSubmit", () => {
                 { account: "alice", op: "ks/app-pub", app: "tokens", label: "enc" },
                 { account: "alice", op: "ks/app-xpub", app: "tokens", label: "enc" },
             ]);
+        });
+
+        it("THE ACCOUNT'S TWO OLDER KEY ROOTS (`set`) ARE SIGNED END TO END through this frame's rounds: first of the suffix, byte for byte what the vault beside this frame says; any other `set` is refused and nothing is started", async () => {
+            vaultSays(undefined, { enc: ENC, sig: SIG });
+            const { supervisor, calls, pushed } = supervisorWith("alice", -1, undefined, true);
+            const list = [action("tokens", "transfer"), pubRoots(), pubAccount(), pubKey()];
+            await supervisor.hostSubmit(ORIGIN, "alice", tx(list));
+            expect(pushed).toHaveLength(1);
+            const sent = actionsOf(transactionOfSigned(pushed[0]));
+            expect(sent.map((a) => [a.service, a.method])).toEqual([
+                [accountNumber("tokens"), methodNumber("transfer")],
+                [accountNumber("key-roots"), methodNumber("set")],
+                [accountNumber("key-roots"), methodNumber("publishAccount")],
+                [accountNumber("key-roots"), methodNumber("publishAppKey")],
+            ]);
+            expect(sent[1].data).toEqual(list[1].data);
+            expect(calls.filter((c) => c.method === "add-action-to-transaction").map((c) => c.caller).slice(0, 4)).toEqual(["tokens", "key-roots", "key-roots", "key-roots"]);
+            // REFUSED, each before anything is started: roots that are not this vault's (the two swapped; another
+            // pair), one byte changed, a vault that says the keys and no roots, and `set` alone.
+            const flipped = pubRoots();
+            flipped.data = Uint8Array.from(flipped.data);
+            flipped.data[flipped.data.length - 1] ^= 1;
+            const refused = async (list: { service: string; method: string; data: Uint8Array }[], why: RegExp) => {
+                const made = supervisorWith("alice");
+                await expect(made.supervisor.hostSubmit(ORIGIN, "alice", tx(list))).rejects.toThrow(why);
+                expect(txCalls(made.calls)).toEqual([]);
+                expect(made.pushed).toHaveLength(0);
+            };
+            for (const wrong of [flipped, pubRoots(SIG, ENC), pubRoots("02" + "33".repeat(64), SIG)]) await refused([action("tokens"), wrong], /publication: the key roots in the publication are not the account's two as your vault makes them/);
+            await refused([pubRoots()], /a publication rides a transaction the user is making/);
+            vaultSays();
+            await refused([action("tokens"), pubRoots()], /publication: the key roots in the publication are not the account's two as your vault makes them/);
         });
 
         it("the keys are asked ONCE whatever the rounds: the vault's signature takes a second round, and the check of each compares with the one answer", async () => {

@@ -47,7 +47,8 @@ THE AUTHORS' FILLING, not his words:
 - AN APP'S OWN EXTENDED KEY put to a use ("a wallet's receiving addresses"): his sentence covers asking for one;
   no use of one is his.
 - `app_secret` (a lasting symmetric secret handed to a plugin): nothing of his covers it. **WAITS** (4).
-- The terminal's "encryption root" read as M, and its "active root" as the account's active key. **WAITS** (5).
+- The terminal's "encryption root" read as M, and its "active root" as the account's active key. DECIDED BY THE
+  COORDINATOR AND BUILT (section 3, "M handed to the terminal"); P instead is the owner's to choose (5).
 - Tables, versions, the queries' names, the service's name.
 
 ### The vault's interface (a client plugin's host calls; the app is the broker's stamp, never an argument)
@@ -166,15 +167,289 @@ terminal vault's `Handed` that reads it), so another ruling is a small change. c
 MEMORY ONLY, derives per app, per call, for the app the broker stamps, and has no method that gives M, an extension
 or a private key out. EXPORT IS ALWAYS MASTER-LEVEL MATERIAL: nothing exports one app's extension.
 
-THE EXPORT RULE (the review, 2026-12-13): WHEN M IS HANDED TO THE TERMINAL, NO OPERATION RETURNS A CHILD
-PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row gives the whole
-first-contact root (section 5), so the terminal's vault answers decapsulations and public keys and nothing
-else of them. TODAY THIS HOLDS ONLY BY ABSENCE: the terminal is handed the two old roots and no M, and refuses
-the first-contact kind. The test that exists today
-(`rust/clpsi/src/vaultd.rs` `no_operation_of_the_vault_process_answers_a_root_or_a_childs_private_key`) asks
-EVERY operation of the vault process with the roots held and finds no root's or app's private key in any
-answer; when M is handed, the first-contact secret and the children's private keys are added to what it looks
-for.
+THE EXPORT RULE (the review, 2026-12-13): WITH M HANDED TO THE TERMINAL, NO OPERATION RETURNS M, AN
+EXTENSION, A CHILD PRIVATE KEY OR THE FIRST-CONTACT SECRET. A child's private key with the public `Account` row
+gives the whole first-contact root (section 5), so the terminal's vault answers decapsulations and public keys
+and nothing else of them. WHAT HOLDS IT is first the construction: the answer types of the module carry
+public keys, shared secrets and signatures and have no member for a private key, and the vault process has ONE
+table of its operations (`vaultd.rs` `OPS`) which its dispatcher refuses everything outside of. WHAT THE TESTS
+ADD is the paths a fault could still carry a secret along, each seen failing with such a fault planted and the
+interface unchanged (`rust/clpsi/src/vaultd.rs`
+`no_answer_of_the_vault_process_carries_a_private_key_of_the_roots_or_of_the_master`; the module's
+`rust/psibase_vault/tests/roots.rs`): every operation OF THAT TABLE is asked (the test fails when an operation
+is in the table and not asked), with every kind of key an app can name, and every answer AND EVERY REFUSAL'S
+TEXT is searched for the named secrets (a root's private key, the app's key under a root, M, the app's
+extension, its plain or extended private key, a child's private key, the first-contact private key, the app's
+child of it). Faults caught: an error that formats what it was handed; `hold_roots` echoing its record; a
+refusal repeating the request; `has_roots` or `roots-held` carrying M; `app_pub` answering the private key or
+the extension in place of the public key (caught by comparing with the right public key); `app-sign` answering
+the key; a refusal naming the first-contact key; `hold_roots` writing a file in the home. What they do NOT
+show: that no log line, no panic text and no memory image holds a secret (the core-file limit is set to 0 by
+the vault process and the sign-in, held by a test; a debugger or root is not stopped).
+
+**M HANDED TO THE TERMINAL, BUILT** (decided by the coordinator, changeable; the owner may choose P instead):
+- THE PAYLOAD, one place each side. The sealed sign-in record's `roots` has a third member, `master`: M's 32
+  bytes, hex (`Vault/ui/src/cli-login/terminal-roots.ts` makes it from P after the passkey's prompt, with the
+  two older roots; `rust/clpsi/src/handoff.rs` `Roots` and `rust/psibase_vault/src/roots.rs` `Handed` read it).
+  The generation is not carried (0; nothing stores one). REQUIRED ON BOTH SIDES: a page or a clpsi of before
+  does not sign a terminal in with the other, and says so; there is no half hand-off.
+- THE VAULT PROCESS holds M beside the two roots IN ITS MEMORY ONLY (wiped on `lock`, `roots-forget` and at its
+  end; no file, no form to store). A use of a key (`roots::Use`) names WHICH key with the plugin runtime's own
+  selector (kind, label, child); the APP is the broker's stamp, as before. `app-decap` answers a box's secret
+  under: the app's plain key under a label, a child of its extended key, the app's child of the first-contact
+  key, or (the older form) its child of the `enc` root; each derived for the call, used and wiped. `app-pub`
+  answers ONE PUBLIC KEY: the plain key's (33 bytes) or the extended key's (65). clpsi relays these and nothing
+  of another shape (`rust/clpsi/src/appkeys.rs`).
+- NO KEY OF M's SIGNS. `app-sign` is the app's child of the older `sig` root whatever is asked (9A is not built).
+- FIRST CONTACT IS INCLUDED: a terminal with M opens what was sealed to the account in apps it never opened.
+  That is what M means; withholding it would be pretence, since M makes it.
+- WHAT A TERMINAL DOES NOT DO: publish. `app_publish` answers "no vault here" (4) as before, and the account's
+  own row is published from a browser. So a terminal opens what was sealed to keys the account ALREADY
+  published, and first-contact boxes; an account that has only ever used a terminal has no published key. And
+  the ask stays browser-only (6C part 7).
+- WHAT M DOES NOT GIVE, checked against the code: wallets and an app's settings. A service's secret is
+  `V_S = K(V, 4, service)` with V = P, its sub-seeds and the settings key `K(V_S, 6, service)` come from it
+  (`Vault/ui/src/derive.ts`), and M = `K(P, 10, generation)` is one one-way step from P that leads to none of
+  them. So the consent sentence's last clause is true of both.
+- THE CONSENT SENTENCE on the browser's page (`cli-login/page.ts`), as built: "The terminal whose code you type
+  will be able to act as <account> until you replace the account's signing key. It will also be able to read
+  everything sealed to <account> on this network, in every app, including apps you have not opened yet: what
+  was sealed before today and what is sealed later. Replacing the signing key does not take that back. There
+  is no way yet to take this back. It does not get your wallets or your apps' settings."
+- THE APPROVAL IS BOUND TO THE TERMINAL (the review's blocker, 2026-12-13; BUILT). Before, the record was
+  sealed to whatever key the link carried and nothing was compared before the passkey: a look-alike link, or a
+  local program that put its own key in the link, received M. Now: the terminal asks WHICH ACCOUNT first, and
+  shows a code made of ITS one-time key, the nonce, the port, the name its machine gives itself and that
+  account (SHA-256 under the label `psibase cli-login v2`, 12 letters of a 31-letter alphabet without
+  look-alikes, 59.45 bits, `XXXX-XXXX-XXXX`; the exact bytes and the vector are in the design page, "Signing in
+  to the terminal client through the browser"). The page asks for the account and for THAT CODE, TYPED, before
+  the passkey, computes the code of the key in its own link, and one function (`sealForTerminal`) seals, to
+  that key only, and only when the two are equal. The page shows the machine's name as the terminal's own
+  claim. The terminal takes no record for another account than the one it asked for. The page is served with
+  `frame-ancestors 'none'` and itself shows nothing in a frame or when another page opened it; its button is
+  enabled only by its own script. The link and the record are VERSION 2; a page and a clpsi of different
+  versions say so in words. Tests, each seen failing with the fault planted: a link with another key and the
+  terminal's own code typed is refused (unit: the sealing without the comparison; the code leaving out the key,
+  or the account; in a browser: the page and the sealing comparing no code, where the walk sees a passkey
+  prompt and a delivery that must not happen); a record for another account taken by the terminal; the page
+  ignoring its opener. WHAT IT DOES NOT STOP: a person who types a code that a person or a web page GAVE them
+  (the code is not a secret between the person and their terminal; whoever made a link knows its code); and a
+  same-user program that reads the terminal's memory.
+- clpsi's OWN COPIES of the signing key and of M are overwritten when the record is done with (`handoff.rs`
+  `Record`'s drop, `Wiped`), and the sign-in and `vault serve` set the core-file limit to 0 first
+  (`handoff::no_core_file`). This narrows what a later memory image holds; it is not a guarantee about copies
+  the allocator, serde or the terminal made on the way.
+- OPEN: HOW READING IS TAKEN BACK. ONLY A NEW MASTER REVOKES: signing out of the terminal, replacing the
+  signing key and stopping the vault process take nothing back from somebody who copied M. A new passkey makes a new P, so a new M and new published keys; what was
+  sealed to the old keys stays readable by whoever holds the old M, and what moves to the new keys, when, and
+  what the account's contacts see (every key "changed") is not designed. Generation (question 7) is the other
+  lever and is as unspecified. Until one is built and walked the page says there is no way.
+- WALKED: `KeyNotes/e2e/key-roots-terminal.mjs` (the terminal reads the note sealed in the browser to the
+  published key; says the same key as the browser; opens a first-contact note in an app with no published key
+  of the account's; `notes-y` does not open `notes-x`'s; signing and sealing from the terminal; the vault
+  stopped).
+
+## 3A. The terminal's vault is locked (the owner, 2026-12-13; BUILT: `rust/clpsi/src/lock.rs`, `vaultd.rs`)
+
+The owner: "socket gate locked except for the login handoff used for importing keys to the vault."
+
+WHY. The terminal's vault process answers on a socket (`<home>/vault.sock`). Before this section any program
+of the same user that reaches the socket could ask it to open every box of every app, first contact
+included, silently, for as long as the process lived (the review, 2026-12-13: the decap oracle). The lock is
+the bar against that while the person is away. It is MANDATORY: there is no unlocked-forever setting.
+
+WHAT IT PROTECTS, exactly: what exists only in the vault process's memory, the account's roots and its master.
+The signing key is on disk as before (E): the lock is one more gate in front of its use through the vault,
+and no protection of its file.
+
+1. THE PASSWORD. One vault password per home, at least 8 characters. It is the person's, typed, and clpsi
+   never stores it: no file, no Keychain item, no environment variable. `<home>/vault.lock` (0600, JSON) holds
+   what is not secret: a salt, scrypt's cost, the idle time, and a P-256 PUBLIC key, the lock's. The lock's
+   private key is DeriveKeyPair (RFC 9180, 7.1.3) of scrypt(password, salt; N = 2^17, r = 8, p = 1: 128 MiB
+   a guess), made when the password is typed and dropped after use. (A MEMORY-HARD FUNCTION WAS ALREADY IN THE
+   TREE: scrypt 0.11.0, which the node's own secrets file uses, `rust/node/Cargo.lock`; clpsi's workspace
+   takes the same version. argon2 is nowhere in the tree.) A `vault.lock` of lower cost than clpsi writes, or
+   of another form, is not used and is not "no password": the vault refuses everything and says to reset.
+2. LOCKED IS HOW THE PROCESS STARTS, and what it holds then is: the lock's public key; and, for each account
+   that was handed in, its two roots and its master AS ONE BOX SEALED TO THE LOCK'S PUBLIC KEY (HPKE, the
+   suite of the sign-in, the account's name in the `info`; in memory only, never a file). The vault module
+   holds no root, no master and no unlocked signing key. A locked process has nothing usable: its memory
+   gives sealed boxes, and opening one takes the password. (As far as clpsi's own copies go: the request's
+   texts and its frame are overwritten after each request. Memory the allocator or the wasm runtime freed is
+   not scrubbed, and a debugger or root is not stopped.)
+3. LOCKED, EVERY OPERATION IS REFUSED with one sentence ("the vault is locked: unlock it with its password
+   (`clpsi vault unlock`, in a terminal)"), but these, which are ONE TABLE in the code (`WHILE_LOCKED`):
+   `status`; `unlock_vault`; `set_password` (only while none is set); `take_in`; `lock_now`; `stop`.
+   LOCKED, `status` NAMES NO ACCOUNT: whether a password is set, locked or not, the idle time, the seconds
+   left, the wrong tries since the last unlock, the wait before the next try, and HOW MANY accounts were taken
+   in while locked. So a program of the same user cannot learn from a locked vault which accounts are signed
+   in here. `names`, `public` and `has_roots` are refused with the rest. Which accounts were taken in, and
+   when, is told at the unlock and while unlocked.
+4. `take_in` IS THE HAND-OFF'S IMPORT, ONE OPERATION (it replaced names + put_aside + import + hold_roots;
+   `hold_roots` is gone): the account's signing key, to its file under its passphrase as before; and its
+   roots and master, sealed to the lock's public key. Locked, nothing of it stays in the module (the module
+   seals the key's file and is told to forget at once). It answers the signing key's PUBLIC key and whether
+   the vault is unlocked. LOCKED, IT IS ACCEPTED ONLY IF (a) the vault has neither a key file nor a box for
+   that account, or (b) the signing key handed in IS the key on file for the account (the same public key):
+   whoever hands that in already holds the account's key. Anything else replaces something, and replacing
+   needs the vault unlocked. So a program cannot swap an account's roots for its own while the person is
+   away: it has no signing key of the account's. It CAN plant keys for an account the vault never had. A
+   plant is never answered from without the unlock (3), the real sign-in for that account then differs from
+   it and needs the unlock, which replaces both in one act; and AT EVERY UNLOCK THE PERSON IS SHOWN WHICH
+   ACCOUNTS WERE TAKEN IN WHILE LOCKED, by name and when, so a plant is seen.
+   A LOCKED TAKE-IN NEVER CHANGES WHICH ACCOUNT THE TERMINAL ACTS AS (`signin.rs`): the keys are kept, the
+   node is not asked (nothing can sign), the session stays whose it was, the browser's tab is told the
+   terminal was not signed in, and the screen says to unlock the vault and then choose the account.
+5. `unlock_vault(password)`: derives the lock's key, compares its public half with the lock's, opens the boxes
+   into the module. clpsi then unlocks the signing keys as before. WRONG TRIES are counted by the process,
+   whichever connection they come over; after three the next try waits 1 s, then 2, 4, … to 64 s, and a try
+   that comes before its time is not looked at (not even a right one). `status` says how many since the last
+   unlock, and the wait. THE PERSON WHO UNLOCKS IS TOLD, in the terminal's own words, wherever it is asked:
+   "While unlocked, other programs you run can ask this vault to open sealed data." (`lock::WHILE_UNLOCKED`;
+   for the Settings view to show too.)
+6. IDLE RE-LOCKS; it no longer ends the process. The module is told `lock` (unlocked keys, roots and master
+   gone); the sealed boxes stay. THE CLOCK IS RESET ONLY BY A SUCCESSFUL OPERATION WHILE UNLOCKED, and by the
+   unlock. A refused request, a request while locked, `status` and a bare connection do not reset it. 900
+   seconds unless changed (30 s to a day); kept in `vault.lock`; changed only while unlocked. `$CLPSI_VAULT_IDLE`
+   is gone: a variable any starting program sets is no place for it.
+7. WHO UNLOCKS. A person at a terminal: `clpsi vault unlock` asks for the password there (the first time, to
+   choose one), and so does every clpsi command that needs a key, and `clpsi` itself before it takes the
+   screen over when an account is signed in. A test gives it on standard input
+   (`clpsi vault unlock --password-stdin`; on a home with no password that sets it). A SIGN-IN AT A TERMINAL
+   ASKS FOR THE VAULT PASSWORD BEFORE IT SHOWS THE LINK, and does not go on until the password opens the lock
+   (see B). A program with no terminal (an agent, a broker process, `--no-browser`) cannot unlock: a locked
+   vault answers it the one refusal; once the person has unlocked, its requests work until the idle time.
+   AN EXPORT ASKS THE VAULT'S PASSWORD EVERY TIME, UNLOCKED OR NOT (the owner: the password "protects an
+   walkaway from the keyboard and export requests"): the vault process answers `export` only with the
+   password in that request (`vaultd.rs`, `step`), a wrong one is a wrong try like any other, and `clpsi key
+   export` asks for it at the terminal (`--password-stdin` for a test: one line; with neither, refused). So
+   inside the idle time, whoever is at the keyboard signs and opens, and takes no key away in clear THROUGH
+   THE VAULT (limit E stands: the signing key's file and its kept passphrase are the same user's to read).
+   There is no password in the environment: that would hand it to every program of the user, which is what
+   the lock exists to stop. NOT BUILT: asking for the password inside the running screen when the vault locks
+   itself during a long session (the views then show the refusal, and `clpsi vault unlock` in another
+   terminal goes on); the Settings view is the place for it.
+8. THE PEER. As before the socket is the user's alone (0600) and the peer's user is checked. Added: the peer's
+   executable must be this clpsi's (macOS: `LOCAL_PEERPID` and `proc_pidpath`; Linux: `SO_PEERCRED` and
+   `/proc/<pid>/exe`; any other system: refused). THIS STOPS ONLY A CASUAL SCRIPT that opens the socket
+   itself. It does not stop a program that runs clpsi, or one that replaces it, or one that writes to a
+   running clpsi's memory. The lock is the bar.
+9. FOR A SETTINGS VIEW (functions of `VaultClient`, no screen here): `status()` (`vaultd::Status`),
+   `lock_now()`, `unlock_vault(password)` (answers the status, whose `taken` is to be SHOWN),
+   `set_password(old, new)`, `set_idle(seconds)`, `reset()`; and the sentences `lock::LOCKED`,
+   `lock::NO_PASSWORD`, `lock::WHILE_UNLOCKED`. THE REQUEST'S SHAPE is such that one more member (a caller's
+   token, see A) can be added after the others without changing what they mean; none is there now.
+
+HOW THIS STANDS TO THE OWNER'S EARLIER RULING (keys derive from the passkey; nothing sits under a per-device
+password). Said straight: NOTHING ON DISK IS OPENABLE BY THE VAULT PASSWORD. `vault.lock` holds a salt, a
+cost and a public key. But the password DOES open a seal: the one over the boxes that exist only in the
+running process's memory. And the file lets a program of the same user guess the password offline (128 MiB
+of scrypt a guess, and the password's own strength, are the bar); a guessed password is of use only against
+the live process, by asking its socket to unlock. So it is a password-derived key, guarding memory, with an
+offline-guessable verifier on disk. THE ALTERNATIVE is a bare flag: the process holds the roots in the clear
+and merely refuses while "locked"; then nothing is derived from a password and no verifier that helps a
+guess need be kept (a slow hash of the password still would be), and a locked process's memory gives the
+roots to whoever can read it. IT IS HIS TO CHOOSE, and built so that it is one change: the seal is all in
+`lock.rs` (`LockFile::seal`, `LockFile::opens`, `lock::open`), and `vaultd.rs` knows only those three.
+
+WHAT THE LOCK DOES NOT STOP. Stated limits, not oversights:
+
+A. WHILE UNLOCKED, any program of the same user can still ask the socket (through clpsi). The lock covers the
+   time the person is away and the idle time, not the time they are working; the person is told so at every
+   unlock (5). THE RECOMMENDED NEXT STEP is unlock PER CALLER: the unlock answers a token, every request
+   carries it, and a caller without one is refused even while another is unlocked (a terminal lends it to its
+   broker process as it lends passphrases). Not built; put to the owner.
+B. `vault.lock` IS A FILE OF THE USER'S. A program of the same user can replace it with a public key of its
+   own before the vault process next starts; boxes taken in while locked would then be sealed to ITS key.
+   Nothing on the machine tells the two locks apart except the person typing the password, which is why a
+   sign-in at a terminal asks for it first (7). A sign-in with no terminal takes in while locked, unverified.
+   AND the offline guessing said above.
+C. NO PASSWORD YET, on a new home: the first `set_password` wins, and any program of the user can be first.
+   If it was not the person, their password fails, they are told, and `clpsi vault reset` (drops the lock
+   and every sealed box; the key files stay) is the way back. That is denial, not reading. `reset` is open
+   to any program of the user too, and is denial too: it makes nothing readable.
+D. WHEN THE PROCESS ENDS (a restart of the machine, `clpsi vault stop`) the sealed boxes are gone with it, as
+   the roots were before; the next sign-in through the browser brings them again.
+E. THE SIGNING KEY AT REST is unchanged (the owner's question 11, section 12): its file is still under a
+   passphrase clpsi made and keeps in the Keychain or in a file, which a program of the same user can read
+   and use WITHOUT the vault. The lock is one more gate in front of `unlock`, `sign` and `export` through
+   the vault; the two secrets are not folded into one here.
+F. UNATTENDED MACHINES (nobody to type a password) have no way to unlock. OPEN, the owner's.
+G. `Cross-Origin-Opener-Policy` for the sign-in page is NOT set: neither site server can set a response
+   header other than the content policy for a page today (`Sites.cpp` `setcsp`; the Files site's `_csp`).
+   The page's own check of `window.opener` is the only bar there until one can.
+H. LINUX IS UNTESTED, AND THE HAND-OFF IS EXPECTED TO BE REFUSED THERE (read from the code, not run): the
+   sign-in makes itself undumpable before it shows the link, and the vault process reads its peer's program
+   from `/proc/<pid>/exe`, which a same-user process may not read of an undumpable one; `take_in` is then told
+   "the vault process answers clpsi only". Also there: once clpsi's file is replaced under a running vault
+   process, every new clpsi is refused by that process. DO NOT USE ON LINUX before `sign_in_phase.py` has run
+   there. No code guesses at it here.
+I. A VAULT PROCESS OUTLIVES THE clpsi THAT STARTED IT. After clpsi is replaced, the process of before still
+   runs with the rules of before (one from before the export rule answers an export without the password).
+   Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and clpsi uses no
+   answer with another number or none: it refuses in words that say to end that process (`clpsi vault stop`,
+   which is still said to it) and do it again. Processes from before this number are refused the same way.
+J. THE SETTINGS VIEW IS NOT BUILT: the lock has commands only (`clpsi vault status | unlock | lock | password
+   | idle | reset`).
+K. GUESSING OFFLINE: `vault.lock` gives a guesser the salt and the lock's public key; one guess is one scrypt
+   at N = 2^17 (128 MiB, about half a second a core) and one multiplication. The only test of a password is
+   its length, 8 characters. A common password falls in hours.
+L. THE CODE IS NO SECRET: a person who started no sign-in, is given a link AND a code, and then pastes the
+   page's text back to whoever gave them is phished as before.
+M. `wallet_test.py` RUNS TO ITS END with the locked vault (one run on a fresh chain, every phase, C10 =
+   `sign_in_phase.py` among them; two checks of C14 need a kept older build and are skipped in words). What
+   stopped it before were causes of its own, most of them the driver's (stale since the modules moved to
+   `client/`, `cli/`, since the welcome payment is claimed by the account, and since the sign-in screen
+   changed). ONE WAS THE PRODUCT'S: the sign-in screen cut a sentence at the terminal's right edge (the paste
+   screen lost "Paste it only here.", the other-version refusal lost "Update the older one."): it wraps what
+   it says to the width now (`signin.rs` `frame`), and the driver's checks at 120 columns are what catch a
+   sentence cut there. The driver's own two rules are checked in its vault phase, each by a planted fault: the
+   test-home guard (a guard that does not follow a link out of the temporary directory starts a vault there:
+   caught, with the homes named) and the stop by the vault's own pid (a stop that only asks leaves the process:
+   caught). `pty_test.py` and `exchange_test.py`: see the landing note.
+
+TESTS, each by a planted fault (the owner's rule: a test that no fault of the implementation can fail shows
+nothing). Each fault below was put into the code with the operations unchanged, the named test seen to fail,
+and the fault taken out. In `rust/clpsi/src/vaultd.rs` and `lock.rs`:
+- the lock's check taken out of the dispatcher (a locked decapsulation is answered); the process starting
+  unlocked; `lock_now` not telling the module; the unlock not opening the boxes; a box holding its text in
+  the clear (`a_locked_vault_answers_nothing_of_a_key_and_holds_nothing_usable`, which asks EVERY operation
+  of the table that is not in the locked table);
+- a refused request moving the idle clock; `status` moving it; a successful request not moving it; the idle
+  time never locking (`the_idle_time_runs_from_the_last_successful_operation_and_a_refused_one_does_not_move_it`);
+- a locked `take_in` accepting a signing key that is not the one on file; leaving the signing key unlocked
+  in the module; the locked `status` naming the account; what is taken in while locked not recorded for the
+  unlock (`a_locked_vault_takes_a_sign_in_only_where_it_replaces_nothing_and_says_at_the_unlock_what_it_took`);
+- any password taken as the lock's; a try taken while the wait runs; wrong tries not counted; a new password
+  leaving the boxes under the old one; the password changed while locked; a short password taken
+  (`the_password_unlocks_wrong_tries_wait_longer_each_time_and_a_new_password_seals_the_boxes_anew`). THE
+  COUNT IS THE PROCESS'S, not a connection's: that is by construction (one field of the one server), and the
+  test's requests are each as a new connection's;
+- an unlocked vault answering `export` with no vault password, or not counting a wrong one there
+  (`an_export_is_asked_the_vaults_password_every_time_though_the_vault_is_unlocked`);
+- the unlock stopping at the first box that does not open and locking again; the dropped box kept
+  (`a_box_that_does_not_open_is_dropped_and_named_and_the_unlock_goes_on`: one such box is DROPPED, the
+  others are held, and the unlock's answer and `status` name the account until the next lock);
+- a locked take-in over the same signing key keeping the box of before
+  (`a_locked_take_in_with_the_same_signing_key_replaces_the_roots_and_the_unlock_names_it`);
+- the answer of a vault process of another version used
+  (`clpsi_refuses_in_words_a_vault_process_of_another_version_and_can_still_stop_it`, which plays a process on
+  the home's socket);
+- the peer's program not looked at in the accept loop (`rust/clpsi/tests/vault_peer.rs`, which starts the REAL
+  process and asks it from the test's own program, which is not clpsi; and has clpsi itself answered);
+- the account's name left out of a box's seal; a `vault.lock` of lower cost read as a lock (`lock.rs`);
+- `take_in` writing the roots to a file of the home, or answering them; `put_aside` leaving the box (the two
+  older tests of section 3, which now ask the lock's operations too).
+With the real processes (`KeyNotes/e2e/key-roots-terminal.mjs`, a scratch chain, headless browser):
+- the peer's program not looked at: a program that is not clpsi (the walk's own node) opens `vault.sock` and
+  must be told "the vault process answers clpsi only";
+- a locked take-in going on to sign the terminal in: with the vault locked, the sign-in through the browser
+  must leave `whoami` naming nobody, the tab told the terminal was NOT signed in, the locked `status` counting
+  one and naming nobody, and the unlock naming the account.
+NOT TESTED, said so: that the sign-in screen asks a PERSON for the vault password before the link (the
+screen's stage is built; the drivers have nobody at the screen and unlock beforehand); the peer check on
+Linux (built from the documentation, compiled only on macOS here); memory after a lock (2).
+
 
 ## 4. Who may ask what, and the bounds
 
@@ -298,6 +573,69 @@ existing tranacstions are far cheaper than new tranaction per action".
 So: NO transaction is made for a publication unasked, neither for an app's row nor for the `Account` row. (This
 also ends what `host-entry.ts` does on this branch today: `ensureRoots` sends `key-roots::set` alone, 1.5 seconds
 after any page of a signed-in account loads, with nobody asked.)
+
+### The two older key roots ride too (`key-roots::set`; the coordinator, 2026-12-13; BUILT)
+
+WHY THEY ARE STILL PUBLISHED AT ALL. The hosts' `x-files` checks an account's signatures (root orders, sessions)
+against the account's two OLDER key roots (the `Roots` row, written by `key-roots::set`). Under "no legacy" that
+reader does not get a second path: it MOVES TO THE STATEMENT KEY WHEN SECTION 9A LANDS, AND `set` THEN GOES AWAY
+WHOLE: the action in the suffix, its line in the check (`SUFFIX_ORDER`), `packSetRoots`, `OwnKeys.roots`, the
+vault's `ks/roots` for the host, and the `Roots` rows' last reader. Until then an account needs the row before
+its first root order, so it is published the one way everything else is:
+
+- `set` RIDES A TRANSACTION THE PERSON ALREADY MAKES (the first is usually the one that chooses their hosts; any
+  transaction from any app's page is fine), as THE FIRST ACTION OF THE SUFFIX, while this device does not know
+  the account's pair to be on the chain. `Supervisor/ui/src/host/publications.ts`: the row is read
+  (`roots(account)`) and the vault is asked (`ks/roots`) before each append; added only where the account HAS NO
+  PAIR. The same pair there is remembered for a day (the mark `older-roots`), another passkey's pair is
+  remembered and nothing is ever added over it. A vault that says the keys and NO roots (it makes none, or
+  `ks/roots` alone failed just then: the two are not told apart): once, the one transaction that follows goes
+  without asking for them and the one after asks again; twice running, it is not asked for them for a day.
+- THE PRESS IS GONE, and so is everything that served it: Home's row "Publish my older key roots", the dock's
+  `key-roots` request (common-lib messaging, Home `carry.ts`, Supervisor `frame.ts`, `host-entry.ts`), and
+  `ensureRoots` / `rootsAsked` / `rootsState` of `publish-roots.ts` (which keeps the dock's `key-rows`: the list
+  and the person's Remove). No transaction of its own is made for the roots by anything.
+- THE CHECK ADMITS EXACTLY THAT ONE MORE ACTION (`Supervisor/ui/src/host/consent.ts`): the suffix is now at most
+  `set`, `publishAccount`, `publishAppKey`, each at most once, in that order; `set` is held byte for byte to
+  `packSetRoots(the vault's two roots)`: `expectVersion` 0 (create only, never a replacement), the one suite,
+  the pair the vault of THE ACCOUNT THE TRANSACTION IS SIGNED AS says now. Every other method of `key-roots`,
+  and `set` anywhere but there, is refused as it was.
+- `set` FROM NONE IS A NO-OP OVER A ROW (`KeyRoots/service/src/lib.rs`, `set` with `expectVersion` 0): where
+  the account has a pair, this one or another passkey's, the service does nothing and the action succeeds, as
+  `publishAccount` does. The pair there is never written over and the one offered is never adopted. So THE
+  PERSON'S TRANSACTION NEVER FAILS FOR WHAT THE HOST ADDED: in the race with another device of the account
+  (its `set` landed between the host's read and the block) both devices' transactions apply and there is one
+  row. The host still adds `set` only after its read found no pair (over one it would be a paid action that
+  does nothing), and does not take "my transaction with `set` applied" for "my pair is there": the read
+  before the next append says which pair it is (`same`, or `other`). There is NO second sending of anything.
+  A change of the roots (`expectVersion` n > 0) is refused as before when the version is another.
+- Tests, by the fault each catches (planted one at a time, `publications.test.ts`, `consent.test.ts`,
+  `app-keys.test.ts`): a fourth method admitted as a suffix; any `set` accepted without comparing its bytes; a
+  replacing `set` (version 1) packed; `set` accepted twice, or not first; an action of the suffix sent by
+  another account signed; the host saying another account's roots to the check; `set` appended when the pair is
+  already published, or over another passkey's pair; a directory answer for ANOTHER ACCOUNT taken as this
+  one's; the pair riding two transactions at once; carried again on the retry after a refusal, or after two
+  refusals; added from the terminal page, to a transaction to be confirmed, or at the edge of fuel; the roots
+  made one of the all-or-nothing keys; a vault with no roots asked on every transaction. All caught. On a chain:
+  `KeyNotes/e2e/key-roots.mjs` (no row in the panel; no roots before the first ordinary transaction; ONE
+  transaction pushed for it and the roots there after; the next transaction and a second device's push one
+  each and are not refused).
+- ANOTHER PASSKEY'S PAIR IS SHOWN. Since nothing fails for it, the host's read is the only place the mismatch
+  surfaces: it marks `older-roots` as `other`, and the dock's `key-rows` answer then lists one more row with no
+  app's name, `kind` 4 (`KIND_ROOTS`), `other` (`publish-roots.ts`), only where the mark is there AND the chain's
+  pair and the vault's differ at that moment (a mark can be stale). Home shows it in the account's panel under
+  "Published keys" with its sentence, and it counts for the account button's notice. IT HAS NO REMOVE: the
+  directory never removes roots and this origin sends no replacement. Faults caught (`publish-roots.test.ts`,
+  Home's `carry.test.ts`): the row listed on the mark alone; the row not listed; Home taking a roots row under
+  an app's name. NOT TESTED: Home's drawing of the row (no walk makes an account with another passkey's roots
+  yet; it is to be a step of `Supervisor/ui/e2e/manage-keys.mjs`, which can sign as an account with the key it
+  exports).
+- The service's own test (`from_none_over_a_pair_that_is_there_does_nothing_and_succeeds`) fails when "from
+  none" over the same pair aborts (the service as it was), when it is written over the pair there, when it
+  leaves a `History` row, when it moves `set_at`. The host's two race tests (`publications.test.ts`) play that
+  service and fail when the host sends anything twice, or marks the pair `same` because its `set` applied.
+- NOT TESTED: the race in a browser walk (two devices' first transactions in the same block); the claim that
+  `x-files` then accepts a root order (the hosts' branch, not this one).
 
 ### Pending publications
 
@@ -491,9 +829,10 @@ account that existed before this shipped.
 
 Done alone ONLY when the person said so. Two forms, one built:
 
-- BUILT (with Supervisor's step): the person's own press in Home's account panel, "Publish my keys now", which
-  sends the pending `Account` row and the pending rows of apps this device knows, in one transaction, as
-  `publish-roots.ts` does today (hash mode, the vault signs). It is user-initiated; it needs no pre-approval.
+- NOT BUILT, AND THE ONE PRESS THERE WAS IS GONE (2026-12-13): a press in Home's account panel that sends what
+  is pending in a transaction of its own. The panel had such a row for the two older roots ("Publish my older
+  key roots"); it was removed when `set` began to ride (above), so that there is one way and not two. If a
+  person's wish to publish NOW is ever built, it sends what the suffix would have carried and nothing else.
 - NOT BUILT until an app needs it: a plugin's request that cannot wait. Then the supervisor's own question,
   once an account a device, on the supervisor's own surface (never drawn by the page):
   "Let apps publish your public keys right away? Each time, a small transaction is sent from your account by
@@ -853,11 +1192,10 @@ trade the owner rules on. Two rules keep the class small:
     made inside one function, handed to the decapsulation, and wiped; no keystore operation answers either
     (`ks/app-decap` answers secrets; `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/child-public` answer
     public keys). HOLDS.
-  - the terminal: its hand-off (`ks/roots`, `hold_roots`) carries the OLD `enc` and `sig` roots only. M is not
-    handed to it yet (section 3: not built), so a terminal has no first-contact key at all today and refuses
-    that kind. HOLDS, by absence. WHEN M IS HANDED (section 3), THE RULE MUST BE KEPT THERE: the terminal's
-    vault process then holds the material that makes every child, and must have, as now, no method that gives
-    M, an extension or a private key out. That hand-off is the one place the root itself leaves a browser.
+  - the terminal: its hand-off (`hold_roots`) carries the old `enc` and `sig` roots AND M (section 3, built).
+    Its vault process holds the material that makes every child and has no method that gives M, an extension
+    or a private key out: it answers decapsulations and public keys. HOLDS, by the export-rule test (section
+    3). That hand-off is the one place the root itself leaves a browser.
   - no plugin is handed a private key by any call (`app_decap`, `app_pub`, `app_xpub`, `app_sign`). HOLDS.
 - AN APP WHOSE DATA SHOULD NOT FALL WITH THAT ROOT USES ITS PRIVATELY DERIVED KEY (`K(E_app, 12 or 13, "enc")`),
   learned by the ask (6.2) and then remembered; the public child is used ONLY UNTIL THE FIRST ANSWER (that is:
@@ -1109,8 +1447,8 @@ answer outside a page's call (`host/key-ask.test.ts`); adopting a differing answ
 host.rs`: the plugin itself against a played host); an app's row published after an answer (`tests/ask.rs`).
 
 NOT BUILT:
-- THE TERMINAL: its vault process holds no master, so it makes and answers no ask. `key_of` there answers as
-  before, with no `ask` (the host has no such call), and `key_reply` returns nothing.
+- THE TERMINAL makes and answers no ask (its vault holds the master since, section 3, but clpsi has none of
+  the three host calls). `key_of` there answers as before, with no `ask`, and `key_reply` returns nothing.
 - The live carrier of part 1 (the introducer's `key-ask` / `key-answer` blobs), and with it the dock's gate.
 - Any app but KeyNotes. Chat and Mail are on other branches.
 - N12 of the second review ("a context beginning `psibase/` is refused to an app's secret call"): THERE IS NO
@@ -1732,12 +2070,24 @@ THE OWNER'S QUESTIONS (the review's nine, being put to him by the coordinator):
 3. A passkey change: what goes in the blob the person keeps (the old M, or the old P).
 4. May a plugin be handed a lasting secret of its own app (`app_secret`)? Or does the vault seal and open the
    app's store.
-5. The terminal: is "the encryption root" M (less than Home), or P (the same as Home)?
+5. The terminal: is "the encryption root" M (less than Home), or P (the same as Home)? BUILT AS M by the
+   coordinator's decision (section 3); P is his to choose instead, and is a change of the one payload.
+5a. NEW: how is a terminal's reading taken back (a new passkey, a generation)? Not designed (section 3).
 6. Is the master for decryption only (the statement key from P beside it)?
 7. Generation: raised when, and then everything of section 2's "not specified".
 8. May a person remove an app's published key?
 9. Two passkeys on one account: accept for now, or bridge first?
 10. RULED 2026-12-13: yes, and invite acceptance too (section 6B).
+11. OPEN (the review, 2026-12-13): THE TERMINAL'S SIGNING KEY AT REST. A terminal keeps the account's active
+    key in a file under a passphrase (`rust/clpsi/src/signin.rs`, the vault's key files), and where there is no
+    keychain the passphrase clpsi made is kept beside it. That is a key guarded by a password, against the rule
+    that keys derive from the passkey and none sits under a per-device secret. The alternatives: the signing key
+    in the vault process's memory only, as the roots are (then every restart of that process is a sign-in
+    through the browser); or the terminal's own key approved by the browser, once accounts hold several keys.
+    Not built either way; his to rule.
+12. RULED 2026-12-13 (the decap oracle: any same-user program reaching `vault.sock` could have every app's
+    boxes opened silently): "socket gate locked except for the login handoff used for importing keys to the
+    vault". Section 3A.
 
 Also for his eyes, outside this change: a terminal keeps the account's ACTIVE key in a file under a passphrase,
 as on head. After this change it is the only thing of the account on a terminal's disk, and it is a key at rest
@@ -1786,6 +2136,18 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   alone (`host.rs`, the broker's `key_ask_call`, Supervisor's `host/key-ask.ts`), `key_of`'s third branch and
   `key_reply` (`KeyRoots/client-plugin`, `tests/ask.rs`), KeyNotes carrying the two values, and the walk
   `app-keys-ask.mjs`.
+
+- THE TERMINAL'S SIGN-IN BOUND TO THE TERMINAL (section 3; d0a2276bd1) and THE TERMINAL'S VAULT LOCKED
+  (section 3A): `rust/clpsi/src/lock.rs`, `vaultd.rs` (`OPS`, `WHILE_LOCKED`, `take_in`, `Status`), `signin.rs`
+  (the vault's password before the link; a locked take-in changes nothing of who the terminal acts as),
+  `main.rs` (`clpsi vault unlock | lock | status | password | idle | reset`). `hold_roots` and
+  `$CLPSI_VAULT_IDLE` are gone.
+
+- THE TWO OLDER KEY ROOTS RIDE A TRANSACTION (section 6A): `Supervisor/ui/src/host/publications.ts` (`set` first
+  in the suffix; `rootsQuery`, `rootsRowOf`, the mark `ROOTS_MARK_KEY`), `consent.ts` (`SUFFIX_ORDER`,
+  `publicationShape`), `transaction.ts` (`packSetRoots`), `app-keys.ts` (`OwnKeys.roots`, `ks/roots` beside the
+  three keys). REMOVED: Home's "Publish my older key roots" and the dock's `key-roots` request, end to end.
+  It goes away whole when `x-files` reads the statement key (9A).
 
 ## 14. Landing note: publication with what the person is doing (2026-12-13)
 
@@ -1837,18 +2199,36 @@ barred from a statement for ever, because Remove is the ordinary cure for a row 
 and must not cost the account its statement key or the right to have one. THE LAYOUT OF `Account` AND `InitKeys`
 DID NOT MOVE (pins unchanged); only the table is new. STILL OPEN: `initAccount` checks its sender and "no row,
 no tombstone", not that the account was created in the same transaction; whatever calls it must hold to that.
-**The terminal.** A terminal can no longer read a note sealed in the browser until M is handed to it; signing
-in the terminal and sealing FROM the terminal still work. (The terminal's vault refuses the app's own keys in
-words, `rust/clpsi/src/appkeys.rs`; walked: `KeyNotes/e2e/key-roots-terminal.mjs`. Known and wrong meanwhile:
-the terminal view of `notes-x` says "Your account has published no key roots yet" where it means it cannot use
-the app's key. And `auth-sig` pays for `initAccount` as its sender: on a chain where `auth-sig` has no fuel the
-action cannot be sent at all.)
+**The terminal.** AT THE LANDING COMMIT AND IN BATCH A a terminal can no longer read a note sealed in the
+browser until M is handed to it; signing in the terminal and sealing FROM the terminal still work. (The
+terminal's vault refused the app's own keys in words, and its view of `notes-x` wrongly said "Your account has
+published no key roots yet".) THE NEXT PIECE HANDS M OVER (section 3, "M handed to the terminal"): the
+terminal reads again, and the sentence is corrected. And `auth-sig` pays for `initAccount` as its sender: on a
+chain where `auth-sig` has no fuel the action cannot be sent at all.
 
 `initAccount`'s only wall is sender == auth-sig, so it is exactly as strong as the chain's producer keys; on a
 chain booted without a block key anyone can send it. (Read: package accounts are under auth-delegate owned by
 `root`, `root` by the producers' strong account, `rust/psibase/src/boot.rs`; the producers' auth counts a
 producer with an empty claim as agreeing, `packages/system/Producers/service-rs/src/lib.rs` `checkAuthSys`; the
 claim is empty where the chain was booted without `--block-key`. The second walk made its wrong row this way.)
+
+**A NETWORK WITHOUT THE KeyRoots PACKAGE: THE DOCK DOES NOT ASK.** The dock's look at its start (for the notice in
+the top bar, four seconds after it settles) says `marked` in its `key-rows` request, and the supervisor's frame
+answers it FROM ITS MARKS ALONE (`keyRowsAsked`: no `other` mark and no mark on the older roots: no rows, nothing
+asked of the node). The account panel's read is the one it makes on any chain; where the node answers it 404
+the frame says `no-directory` (`publish-roots.ts` `NO_DIRECTORY`, `publish-roots-doors.ts` `rows`), and Home
+then shows nothing about keys and asks for neither the rows nor the changed keys again while its page lives
+(`main.ts` `noDirectory`). Nothing is asked to find out whether the service is there. WALKED on a chain booted
+without KeyRoots: `KeyNotes/e2e/no-keyroots.mjs`. Faults planted and caught by it: the start look not said to be
+one (the walk sees the two requests to the key-roots host); the frame not saying the 404 as `no-directory` (the
+panel shows "Published keys" and "Keys that changed" with their could-not-be-read sentences); Home not
+remembering it (the panel, opened again, asks again). By the unit tests (`publish-roots.test.ts`, Home
+`carry.test.ts`): a start look that reads the chain though nothing is marked; Home's start look not saying `marked`.
+THE HOST'S OWN READ before a transaction (`publications.ts` `rows`, `rootsAbsent`) is made ONCE on such a network:
+its 404 is remembered while the host lives (`noDirectory`), and after it nothing is read, no vault is asked and
+nothing is added, however long after (unit test "A NETWORK WITH NO KEY DIRECTORY"; fault caught: the host not
+remembering it reads again after the minute). Any other refusal is still only left alone for that minute.
+The walk was run over https (the chain listens with TLS on loopback and on its own socket only).
 
 **THE BUILD MUST INCLUDE CommonApi.** Home's `key-rows` request is validated by `/common/common-lib.js`, which
 the node serves from the CommonApi package. With a CommonApi built before this branch, Supervisor's frame DROPS
@@ -1932,11 +2312,10 @@ chain that bills, so the host's two reads of the resource service work in the br
   must be pre-approved".
 - HOME NAMES `key-roots` in its `asks`: its panel reads and adopts through key-roots' plugin, as the person. A
   platform service like the dock's own, not an app; said because of "no per-app special cases".
-- TWO PRESSES IN ONE PANEL, on purpose for now. "Publish my older key roots" stays in the account panel beside
-  "Published keys": it publishes the two OLD roots (`Roots`, one transaction of its own, on the person's press),
-  which signing still reads (KeyNotes' sign and verify) until the statement key of 9A is ruled. The new keys
-  have no press at all. It was renamed and its sentence corrected (it used to say "so that others can seal
-  messages to you", which the new keys now do); it goes, with the old roots, when signing moves.
+- NO PRESS PUBLISHES ANYTHING (since 2026-12-13). The account panel had "Publish my older key roots" for the two
+  OLD roots (`Roots`), which signing still reads (KeyNotes' sign and verify, the hosts' `x-files`) until the
+  statement key of 9A. Those roots now ride a transaction as the keys do (section 6A, "The two older key roots
+  ride too"); the row and its request are removed. `set` goes, with the old roots, when signing moves.
 - The dot on the account button is looked for once, four seconds after the account is known; a frame not ready
   then shows none until the panel is opened.
 - THE TERMINAL: it is handed the two old roots and no master, and refuses the plain and first-contact kinds. So

@@ -62,7 +62,11 @@ const MAC_INFO: &str = "psibase node vault mac v1";
 const SECRET_INFO: &str = "psibase node vault secret v1";
 const IMPORT_INFO: &str = "psibase node vault import v1";
 
+/// What the vault of a test node (`psinode --insecure-test-mode`) is made
+/// and unlocked from. Every build has it: it keeps nothing secret.
+pub const INSECURE_TEST_SECRET: [u8; 32] = *b"psinode insecure test mode v1.\0\0";
 const WRONG: &str = "this passkey cannot unlock the node's vault";
+const REMOVED: &str = "this passkey was removed from the node's vault";
 const LOCKED: &str = "the node's vault is locked";
 
 /// A challenge is good for this long, once.
@@ -255,6 +259,10 @@ struct File {
     secrets: BTreeMap<String, SealedSecret>,
     /// Keys that were taken in: the vault module's key file of each.
     imported: BTreeMap<String, String>,
+    /// Passkeys an admin removed: the credential's id of each. Such a
+    /// passkey's sign-in is refused, and leaves no request to approve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -318,13 +326,20 @@ pub struct KeyView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct View {
     pub state: &'static str,
-    /// The vault was unlocked from the development secret in this run of
+    /// The vault was unlocked by `--insecure-test-mode` in this run of
     /// the node, not by a passkey: the admin page says so.
     pub development: bool,
     pub admins: Vec<AdminView>,
     /// While unlocked.
     pub keys: Vec<KeyView>,
     pub secrets: Vec<String>,
+}
+
+/// The two kinds of challenge. One is not taken for the other.
+#[derive(Clone, Copy)]
+enum Pool {
+    SignIn = 0,
+    Touch = 1,
 }
 
 struct Outstanding {
@@ -339,7 +354,10 @@ pub struct NodeVault {
     master: Option<[u8; 32]>,
     /// The keys that were taken in, unlocked.
     module: psibase_vault::Vault,
-    challenges: Vec<Outstanding>,
+    /// What is outstanding, of each kind ([`Pool`]): a sign-in's challenge
+    /// is asked for by anybody, and must not push out the challenge of an
+    /// admin's touch.
+    challenges: [Vec<Outstanding>; 2],
     failures: u32,
     not_before: Option<Instant>,
     /// Unlocked without a passkey since this process started.
@@ -348,6 +366,36 @@ pub struct NodeVault {
     /// unreadable): why. Nothing is asked of such a vault and nothing is
     /// written, so that the file is there for whoever repairs it.
     damaged: Option<String>,
+    gate: std::sync::Arc<Gate>,
+}
+
+/// "Any node that needs a key should not do anything until it has that
+/// key" (`psinode/VAULT.md`, section 8), as the node's threads read it
+/// without the vault's lock: closed while the node enforces the rule and
+/// the vault is not unlocked. A program that links the vault and does not
+/// enforce (the tester, a test of one crate) is never closed.
+#[derive(Default)]
+pub struct Gate {
+    enforced: std::sync::atomic::AtomicBool,
+    unlocked: std::sync::atomic::AtomicBool,
+}
+
+impl Gate {
+    /// What the node answers on every host but x-admin's while closed.
+    pub const CLOSED: &str =
+        "The node has no key yet: an admin signs in at x-admin to unlock the node's vault";
+
+    /// The node does nothing but x-admin's host until the vault is
+    /// unlocked, from now on.
+    pub fn enforce(&self) {
+        self.enforced
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn closed(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        self.enforced.load(Acquire) && !self.unlocked.load(Acquire)
+    }
 }
 
 impl Drop for NodeVault {
@@ -380,11 +428,12 @@ impl NodeVault {
             file,
             master: None,
             module: psibase_vault::Vault::new(),
-            challenges: Vec::new(),
+            challenges: Default::default(),
             failures: 0,
             not_before: None,
             development: false,
             damaged: None,
+            gate: Default::default(),
         })
     }
 
@@ -400,11 +449,12 @@ impl NodeVault {
                     file: None,
                     master: None,
                     module: psibase_vault::Vault::new(),
-                    challenges: Vec::new(),
+                    challenges: Default::default(),
                     failures: 0,
                     not_before: None,
                     development: false,
                     damaged: Some(reason.clone()),
+                    gate: Default::default(),
                 };
                 (vault, Some(reason))
             }
@@ -412,6 +462,18 @@ impl NodeVault {
     }
 
     /// Why the vault's file cannot be used, if it cannot.
+    /// See [`Gate`].
+    pub fn gate(&self) -> std::sync::Arc<Gate> {
+        self.gate.clone()
+    }
+
+    fn set_master(&mut self, master: Option<[u8; 32]>) {
+        self.gate
+            .unlocked
+            .store(master.is_some(), std::sync::atomic::Ordering::Release);
+        self.master = master;
+    }
+
     pub fn damaged(&self) -> Option<&str> {
         self.damaged.as_deref()
     }
@@ -450,19 +512,28 @@ impl NodeVault {
         write().map_err(|e| format!("{}: {e}", self.path.display()))
     }
 
-    /// A fresh key for one sealed unlock secret.
+    /// A fresh key for one sealed unlock secret, for a sign-in.
     pub fn challenge(&mut self) -> Challenge {
+        self.challenge_of(Pool::SignIn)
+    }
+
+    /// The same for an admin's touch (approve, remove, export, ...).
+    pub fn touch_challenge(&mut self) -> Challenge {
+        self.challenge_of(Pool::Touch)
+    }
+
+    fn challenge_of(&mut self, pool: Pool) -> Challenge {
         let now = Instant::now();
-        self.challenges
-            .retain(|c| now.duration_since(c.made) < CHALLENGE_LIFE);
-        if self.challenges.len() >= MAX_CHALLENGES {
-            self.challenges.remove(0);
+        let challenges = &mut self.challenges[pool as usize];
+        challenges.retain(|c| now.duration_since(c.made) < CHALLENGE_LIFE);
+        if challenges.len() >= MAX_CHALLENGES {
+            challenges.remove(0);
         }
         let key = SecretKey::random(&mut OsRng);
         let mut nonce = [0u8; 32];
         OsRng.fill_bytes(&mut nonce);
         let public = point(&key.public_key());
-        self.challenges.push(Outstanding {
+        challenges.push(Outstanding {
             nonce,
             key,
             made: now,
@@ -472,14 +543,14 @@ impl NodeVault {
 
     /// The secret that was sealed to the challenge `nonce` names. The
     /// challenge is spent, whatever was in the box.
-    fn sealed_secret(&mut self, nonce: &[u8], sealed: &[u8]) -> Result<[u8; 32]> {
+    fn sealed_secret(&mut self, pool: Pool, nonce: &[u8], sealed: &[u8]) -> Result<[u8; 32]> {
         let now = Instant::now();
-        let index = self
-            .challenges
+        let challenges = &mut self.challenges[pool as usize];
+        let index = challenges
             .iter()
             .position(|c| c.nonce[..] == *nonce && now.duration_since(c.made) < CHALLENGE_LIFE)
             .ok_or("the sign-in took too long; try again")?;
-        let challenge = self.challenges.remove(index);
+        let challenge = challenges.remove(index);
         open_box(&challenge.key, &challenge.nonce, UNLOCK_BOX, sealed)
             .and_then(|secret| <[u8; 32]>::try_from(secret).ok())
             .ok_or_else(|| WRONG.to_string())
@@ -525,7 +596,7 @@ impl NodeVault {
     /// says so) presents its unlock secret, sealed to a challenge.
     pub fn unlock(&mut self, name: &str, touch: &Touch) -> Result<Unlock> {
         self.slowed()?;
-        let secret = match self.sealed_secret(touch.nonce, touch.sealed) {
+        let secret = match self.sealed_secret(Pool::SignIn, touch.nonce, touch.sealed) {
             Ok(secret) => secret,
             Err(e) => {
                 if e == WRONG {
@@ -571,11 +642,14 @@ impl NodeVault {
                 }],
                 ..File::default()
             });
-            self.master = Some(master);
+            self.set_master(Some(master));
             self.save()?;
             self.right();
             return Ok(Unlock::Made);
         };
+        if file.removed.contains(&id) {
+            return Err(REMOVED.to_string());
+        }
         match file.admins.iter().find(|a| a.credential == id).cloned() {
             None => {
                 file.admins.push(Admin {
@@ -604,7 +678,7 @@ impl NodeVault {
                 Some(master) => {
                     self.right();
                     if self.master.is_none() {
-                        self.master = Some(master);
+                        self.set_master(Some(master));
                         self.open_imported()?;
                     }
                     Ok(Unlock::Unlocked)
@@ -614,12 +688,19 @@ impl NodeVault {
         }
     }
 
-    /// A development node's unlock (`PSINODE_DEV_VAULT_SECRET`): no
-    /// passkey was touched. The vault says so in its state from then on,
-    /// until the process ends.
+    /// A test node's unlock (`psinode --insecure-test-mode`): no passkey
+    /// was touched, the value is [`INSECURE_TEST_SECRET`] or a test's own.
+    /// The vault says so in its state from then on, until the process
+    /// ends, and asks no admin's touch for what an admin does
+    /// ([`NodeVault::proven`]): there is no passkey to touch, and what a
+    /// touch guards is behind a constant here.
+    ///
+    /// A vault that a passkey made is not unlocked by it (`Waiting`: the
+    /// test admin was added and waits to be approved, like any other new
+    /// admin), and then nothing is waived.
     pub fn unlock_for_development(&mut self, secret: &[u8; 32]) -> Result<Unlock> {
         let unlocked = self.unlock_with_secret(b"dev", "development", secret)?;
-        self.development = true;
+        self.development = !matches!(unlocked, Unlock::Waiting);
         Ok(unlocked)
     }
 
@@ -628,7 +709,8 @@ impl NodeVault {
         if let Some(master) = &mut self.master {
             master.fill(0);
         }
-        self.master = None;
+        self.set_master(None);
+        self.development = false;
         self.module.handle(&Request {
             method: method::LOCK.into(),
             ..Request::default()
@@ -646,7 +728,11 @@ impl NodeVault {
     fn proven(&mut self, touch: &Touch) -> Result<()> {
         self.slowed()?;
         let master = *self.master()?;
-        let secret = match self.sealed_secret(touch.nonce, touch.sealed) {
+        if self.development {
+            // A test node (`unlock_for_development`): no touch is asked.
+            return Ok(());
+        }
+        let secret = match self.sealed_secret(Pool::Touch, touch.nonce, touch.sealed) {
             Ok(secret) => secret,
             Err(e) if e == WRONG => return Err(self.wrong()),
             Err(e) => return Err(e),
@@ -666,6 +752,12 @@ impl NodeVault {
         let master = *self.master()?;
         let id = hex(credential);
         let file = self.file.as_mut().expect("unlocked");
+        if let Some(index) = file.removed.iter().position(|r| *r == id) {
+            // A removed passkey is let back in two steps: this one lets
+            // it ask again; its next sign-in waits, and is approved.
+            file.removed.remove(index);
+            return self.save();
+        }
         let admin = file
             .admins
             .iter_mut()
@@ -700,6 +792,7 @@ impl NodeVault {
             return Err("this is the only passkey that unlocks the vault".to_string());
         }
         file.admins.remove(index);
+        file.removed.push(id);
         self.save()
     }
 
@@ -814,6 +907,42 @@ impl NodeVault {
             .unwrap_or(signature)
             .to_bytes()
             .to_vec())
+    }
+
+    /// A key of the node's own that signs for an ACCOUNT (the producer's
+    /// account and its recovery partner, until the person's passkey takes
+    /// the account over): its public key, the key made at the first ask.
+    /// Never the block-signing key, which signs blocks and nothing else.
+    pub fn account_key(&mut self, label: &str) -> Result<Vec<u8>> {
+        account_label(label)?;
+        self.ensure_key(label)?;
+        self.spki(label, None)
+    }
+
+    /// One digest signed by each of `labels` (separated by commas), the
+    /// signatures one after the other, after an admin's touch: the node
+    /// acts as an account only while an admin is there to say so.
+    pub fn sign_as_accounts(
+        &mut self,
+        touch: &Touch,
+        labels: &str,
+        digest: &[u8],
+    ) -> Result<Vec<u8>> {
+        // (what is asked is checked first: a touch is used up by its use)
+        let labels: Vec<&str> = labels.split(',').collect();
+        for label in &labels {
+            account_label(label)?;
+        }
+        if digest.len() != 32 {
+            return Err("a digest is 32 bytes".to_string());
+        }
+        self.proven(touch)?;
+        let mut signatures = Vec::new();
+        for label in labels {
+            self.entry(label)?;
+            signatures.extend(self.sign(label, None, digest)?);
+        }
+        Ok(signatures)
     }
 
     /// HMAC-SHA256 of `data` under the MAC key of `label` (made from `M`;
@@ -1148,6 +1277,20 @@ pub mod node_method {
     pub const EXPORT: &str = "export";
     pub const PREPARE: &str = "prepare";
     pub const ACTIVATE: &str = "activate";
+    pub const ACCOUNT_KEY: &str = "account-key";
+    pub const SIGN_AS_ACCOUNTS: &str = "sign-as-accounts";
+}
+
+/// The labels of the keys that sign for an account: `node.account.<name>`.
+pub const ACCOUNT_KEYS: &str = "node.account.";
+
+fn account_label(label: &str) -> Result<()> {
+    match label.strip_prefix(ACCOUNT_KEYS) {
+        Some(name) if !name.is_empty() && valid_label(label) => Ok(()),
+        _ => Err(format!(
+            "{label} is not an account's key: those are {ACCOUNT_KEYS}<name>"
+        )),
+    }
 }
 
 /// What a service is told on a node that has no vault object at all.
@@ -1208,6 +1351,14 @@ impl NodeVault {
         use node_method as m;
         if let Some(reason) = &self.damaged {
             return Err(reason.clone());
+        }
+        // `node.` is the node's own (its block-signing key, its identity):
+        // no service has those names, whatever account it runs as.
+        if !admin && caller == "node" {
+            return Err(
+                "node is the node's own name in the vault: a service does not ask under it"
+                    .to_string(),
+            );
         }
         let own = format!("{caller}.{}", r.name);
         let reply = Reply::default();
@@ -1274,7 +1425,12 @@ impl NodeVault {
         let target = || unhex(&r.text).map_err(|_| "not a credential id".to_string());
         match r.method.as_str() {
             m::CHALLENGE => {
-                let challenge = self.challenge();
+                // `text`: "" for a sign-in, "touch" for an admin's touch.
+                let challenge = match r.text.as_str() {
+                    "" => self.challenge(),
+                    "touch" => self.touch_challenge(),
+                    other => return Err(format!("{other} is not a kind of challenge")),
+                };
                 let mut bytes = challenge.public;
                 bytes.extend_from_slice(&challenge.nonce);
                 Ok(Reply { bytes, ..reply })
@@ -1309,6 +1465,14 @@ impl NodeVault {
             }),
             m::PREPARE => self.prepare(&touch, &r.name).map(|()| reply),
             m::ACTIVATE => self.activate(&touch, &r.name).map(|()| reply),
+            m::ACCOUNT_KEY => Ok(Reply {
+                bytes: self.account_key(&r.name)?,
+                ..reply
+            }),
+            m::SIGN_AS_ACCOUNTS => Ok(Reply {
+                bytes: self.sign_as_accounts(&touch, &r.name, &r.bytes)?,
+                ..reply
+            }),
             other => Err(format!("{other} is not a method of the node's vault")),
         }
     }

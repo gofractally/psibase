@@ -110,6 +110,14 @@ export const slotKeysReady = (slot: Slot, origin: string, own: string, word: unk
     return { ...slot, keys: undefined, cover: slot.greeted ? undefined : slot.cover };
 };
 
+/**
+ * THE APPROVAL WINDOW'S FRAME is a slot too (made with a word, at the owning app's `approve.html`): what the window
+ * does with its page. `shown`: its hello was taken (the word of its load, the path the dock started), and only
+ * then is the page drawn, given presses and told who is signed in. `gone`: it left or was refused; nothing of it
+ * is shown again. `wait`: nothing yet; a hello with no word or another word leaves it here.
+ */
+export const askPage = (slot: Slot): "shown" | "wait" | "gone" => (slot.cover === "left" ? "gone" : slot.greeted ? "shown" : "wait");
+
 /** The wait after the frame's first load ran out. Only a frame still waiting is changed by it. */
 export const slotWaited = (slot: Slot): Slot => (slot.cover === "wait" && slot.loads === 1 ? { ...slot, cover: "silent" } : slot);
 
@@ -162,6 +170,43 @@ export const pathAsRead = (origin: string, path: string): string => {
     const at = new URL(`${origin}${path}`);
     return `${at.pathname}${at.search}${at.hash}`;
 };
+
+/**
+ * THE PATH THE NODE SERVES. The dock starts each load at the path the node will serve it at, because the hello must
+ * say the path the dock started and the page library says the address its document has. The one case where the
+ * two differ by the node's doing: an app's site answers a FOLDER asked without its last slash with a redirect to
+ * the path with it (`/account` to `/account/`; Ipfs query-service `site.rs`). The dock cannot tell a folder from a
+ * file or a route the app's page reads itself by the path's letters, so it ASKS THE NODE, through its own host
+ * (`/proxy/<app><path>`, which answers a redirect with a refusal that says so and never follows it), for the path
+ * as it is and with the slash, and starts the path with the slash only when the first is redirected and the
+ * second is served. Anything else is started as it is; a redirect that goes elsewhere (the node's gate, to the
+ * sign-in page) is then a document the dock did not start, and the slot stays covered.
+ */
+export type Served = "redirect" | "served" | "none";
+
+const partsOf = (path: string): [string, string] => {
+    const at = path.search(/[?#]/);
+    return at < 0 ? [path, ""] : [path.slice(0, at), path.slice(at)];
+};
+
+/** Whether the node is asked at all: not for a path that ends in a slash, nor one whose last part names a file (`x.html`). */
+export const mayBeFolder = (path: string): boolean => {
+    const [pathname] = partsOf(path);
+    return !pathname.endsWith("/") && !pathname.slice(pathname.lastIndexOf("/") + 1).includes(".");
+};
+
+/** The path with a slash at the end of its pathname; the query and fragment as they were. */
+export const withSlash = (path: string): string => {
+    const [pathname, rest] = partsOf(path);
+    return `${pathname}/${rest}`;
+};
+
+/** The path the dock starts, from how the node answered for the path as it is and with the slash. */
+export const canonicalOf = (path: string, asIs: Served, slashed: Served): string => (mayBeFolder(path) && asIs === "redirect" && slashed === "served" ? withSlash(path) : path);
+
+/** How the node answered through `/proxy/`: its status, and the words of its refusal if it gave any. */
+export const servedAs = (status: number, error: unknown): Served =>
+    status === 502 && typeof error === "string" && error.includes("redirect") ? "redirect" : status === 200 || status === 403 ? "served" : "none";
 
 /**
  * The path a hello says, read the same way: as an address at the app's origin, its pathname, search and fragment.

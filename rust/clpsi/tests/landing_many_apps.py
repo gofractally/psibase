@@ -20,10 +20,16 @@ What is checked, each on what the screen shows:
           the client's bar names signing out and quitting, cut nowhere
   home    clpsi's OWN home screen (shown when www has no view for a
           terminal) follows the same rules: order, numbers, scrolling
+  lock    all of the above with the home's VAULT LOCKED: the landing page
+          and what it opens read with the session the home keeps, and
+          ask for no key. The test ends the home's vault process first
+          (the next one starts locked), and at its end the vault says it
+          is still locked: nothing here unlocked it, nobody gave its
+          password
 
 It makes nothing on the chain and no account: the user is whoever is
 signed in in $CLPSI_HOME, which must be given (never the user's own
-~/.clpsi) and whose vault opens with $CLPSI_PASSPHRASE.
+~/.clpsi). The vault's password is not needed and not asked for.
 
 Environment:
   CLPSI            the clpsi binary
@@ -222,7 +228,30 @@ def own_home(names):
     check(in_front(parts[5]) == 'tokens', 'and with no second digit the wallet opens', parts[5])
 
 
+def vault_status():
+    result = subprocess.run([CLPSI, 'vault', 'status'], env=ENV, capture_output=True, text=True, timeout=60)
+    return result.stdout.strip()
+
+
+def locked_first():
+    """The home's vault process is ended: the one the run starts is locked."""
+    print('lock: the home\'s vault is locked for the whole run')
+    subprocess.run([CLPSI, *NODE, 'broker', 'stop'], env=ENV, capture_output=True)
+    subprocess.run([CLPSI, 'vault', 'stop'], env=ENV, capture_output=True, text=True, timeout=60)
+    said = vault_status()
+    check('no vault process runs' in said, 'before the run no vault process runs (the next starts locked)', said)
+
+
+def locked_still():
+    said = vault_status()
+    lines = said.splitlines()
+    print('lock: after the run')
+    check(any(line.startswith('locked (') for line in lines) and not any(line.startswith('unlocked') for line in lines),
+          'the vault process the run started is locked still: the landing page and the apps it opened asked for no key', said)
+
+
 def main():
+    locked_first()
     names = order()
     if names and len(names) >= 11:
         number(names)
@@ -231,6 +260,7 @@ def main():
         own_home(names)
         if steps and '--show' in sys.argv:
             print('\n80x24, as opened:\n' + steps[0] + '\n80x24, at the last app:\n' + steps[-1])
+    locked_still()
     print('%d checks, %d failed' % (checks, failed))
     sys.exit(1 if failed or not names else 0)
 

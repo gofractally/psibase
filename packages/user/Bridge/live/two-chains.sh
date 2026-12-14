@@ -78,6 +78,8 @@ boot() { # name host port
     [ -z "$listening" ] || { echo "port $port is in use by $listening" >&2; exit 3; }
     certificate "$host"
     mkdir -p "$dir"
+    # A test node (--insecure-test-mode: its vault is unlocked with no passkey
+    # and its socket is its admin; rust/node/psinode/VAULT.md, section 9).
     # The producer's block key: made here, given to the node, and named at boot.
     "$PSIBASE" key generate 2>/dev/null | head -1 > "$dir/block.key"
     chmod 600 "$dir/block.key"
@@ -85,7 +87,7 @@ boot() { # name host port
     export PSIBASE_ADMIN_ENROLL_PASSWORD
     nohup "$NODE" "$dir" --producer prod --key "$(cat "$dir/block.key")" --host "$host" \
         --listen "https://127.0.0.1:$port" --listen "$dir/socket" \
-        --tls-cert "$CA/$host.pem" --tls-key "$CA/$host.key" ${PSINODE_ARGS:-} > "$dir/node.log" 2>&1 &
+        --tls-cert "$CA/$host.pem" --tls-key "$CA/$host.key" --insecure-test-mode ${PSINODE_ARGS:-} > "$dir/node.log" 2>&1 &
     local pid=$!
     echo $pid > "$dir/psinode.pid"
     for _ in $(seq 1 120); do [ -S "$dir/socket" ] && break; sleep 0.5; done
@@ -164,12 +166,13 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
     # chain registers this one, so that the registration proves the name too.
     local called; called=$([ "$name" = a ] && echo "${NAME_A-alpha-net}" || echo "${NAME_B-beta-net}")
-    # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters), proven with the name: set first,
-    # in the same transaction, so that the name event the other chain proves carries both. Its picture is the neutral
-    # mark the pages make from its name until a network's picture can be proven too.
+    # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters): the `description` of the network's
+    # profile, the one document branding keeps (Branding/PROFILE.md; branding.setProfileJson), with its name. Set first,
+    # in the same transaction, so that the name event the other chain proves names that document. It names no picture:
+    # the pages make the neutral mark from the name.
     local says; says=$([ "$name" = a ] && echo "${DESC_A-A test network. Anyone can make an account here.}" || echo "${DESC_B-A second test network, to send tokens to and from.}")
     if [ -n "$called" ]; then
-        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setDescription",{"description":sys.argv[3]})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
+        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setProfileJson",{"text":json.dumps({"name":sys.argv[2],"description":sys.argv[3]})})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
             P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
     fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"

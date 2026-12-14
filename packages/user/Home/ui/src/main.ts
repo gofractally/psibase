@@ -48,13 +48,13 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, askRuling, askedOnce, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
-import { ACCOUNT_ROW, type Asked, type Carrier, type KeyRow, type PageId, type RootsState, CARRIES, startCarrier } from "./carry";
+import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Slot, WORD_BYTES, goRuling, keysOpens, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, type Served, askPage, canonicalOf, goRuling, keysOpens, leftWords, mayBeFolder, servedAs, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
@@ -247,6 +247,26 @@ const appOf = (name: string): Named | undefined =>
 // ---------------------------------------------------------------------
 // Frames.
 
+/** How long the dock waits for the node's word on a path before it starts the path as it is. */
+const CANONICAL_WAIT_MS = 1500;
+/** What the node said of a path of an app, kept for this page's life: `<app> <path>` to the path the dock starts. */
+const canonical = new Map<string, string>();
+/** THE PATH THE NODE SERVES (slot.ts `canonicalOf`): asked through the dock's own host, as it is and with the slash, at once. */
+const canonicalPath = async (app: string, path: string): Promise<string> => {
+    const pathname = path.slice(0, path.search(/[?#]/) < 0 ? path.length : path.search(/[?#]/));
+    const one = async (at: string): Promise<Served> => {
+        try {
+            const reply = await fetch(`/proxy/${app}${at}`, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_WAIT_MS) });
+            const said = reply.status === 502 ? ((await reply.json().catch(() => undefined)) as { error?: unknown } | undefined) : undefined;
+            return servedAs(reply.status, said?.error);
+        } catch {
+            return "none";
+        }
+    };
+    const [asIs, slashed] = await Promise.all([one(pathname), one(`${pathname}/`)]);
+    return canonicalOf(path, asIs, slashed);
+};
+
 const frameFor = (app: string, path: string): HTMLIFrameElement => {
     const had = frames.get(app);
     if (had) return had;
@@ -266,14 +286,44 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     frame.dataset.waiting = "1";
     frame.toggleAttribute("inert", true);
     frame.title = appOf(app)?.name ?? app;
-    frame.src = `${originOf(app, here)}${path}`;
     pages.set(nextPage++, { app, frame });
     // THE DOCK STARTS THIS LOAD (slot.ts): a fresh word for it, and the path it starts, as the document there will
     // read its own. ("ACCOUNT & KEYS": a second word, for the dock's `keys-open`, to the slot the dock opened as
     // that, posted when its hello is taken.)
+    //
+    // AT THE PATH THE NODE SERVES: a folder of the app's site asked without its slash is answered with a redirect
+    // to the path with it, and the page there would say a path the dock did not start. So for a path that may be
+    // a folder the node is asked first (once for each path, while this page lives), and the load is started when
+    // it has answered: at the path with the slash if that is how it is served, and the app's place and the tab's
+    // address then say that path too.
     const own = originOf(app, here);
-    const made = slotMade(freshWord(), pathAsRead(own, path), app === KEYS_APP ? freshWord() : undefined);
+    const key = `${app} ${path}`;
+    const known = canonical.get(key) ?? (app === KEYS_APP || !mayBeFolder(path) ? path : undefined);
+    const made = slotMade(freshWord(), pathAsRead(own, known ?? path), app === KEYS_APP ? freshWord() : undefined);
+    /** The dock has given the frame its address: a `load` before that is the empty frame's own and counts for nothing. */
+    let started = false;
+    const start = (at: string) => {
+        started = true;
+        frame.src = `${own}${at}`;
+    };
+    if (known !== undefined) start(known);
+    else
+        void canonicalPath(app, path).then((at) => {
+            canonical.set(key, at);
+            if (frames.get(app) !== frame) return;
+            if (at !== path) {
+                const slot = slots.get(app);
+                if (slot) slots.set(app, { ...slot, path: pathAsRead(own, at) });
+                if (desk.routes[app] === path) {
+                    desk.routes[app] = at;
+                    save();
+                    if (app === active) history.replaceState(null, "", placeOf(app, at));
+                }
+            }
+            start(at);
+        });
     frame.addEventListener("load", () => {
+        if (!started) return;
         // EVERY LOAD. At the frame's FIRST the word is posted to the frame's window FOR THE APP'S ORIGIN ONLY: a
         // document of another origin is never handed it. At any later one (the page moved itself, or was loaded
         // again) nothing is posted: the word is dead and the slot covered at once.
@@ -1116,75 +1166,6 @@ let fuel: { percent: number } | "none" | undefined;
 /** The account's balance of the system token, as the wallet's plugin writes it, with the token's own name ("40.0000 PSI"). */
 let money: string | undefined;
 /**
- * THE ACCOUNT'S KEY ROOTS (packages/user/Vault/README.md, "Key roots"): whether the directory has them, as the
- * supervisor's frame says when the account's panel is opened (undefined: not said, or this network has no directory:
- * no row). They are published by ONE transaction of the account's, and ONLY ON THE PERSON'S PRESS of the row below:
- * nothing the dock or the supervisor does by itself sends it. `keysPressed`: the person pressed here, so the row
- * stays to say what became of it; `keysSaid`: why a press did not publish them.
- */
-let keys: RootsState | undefined;
-let keysBusy = false;
-let keysPressed = false;
-let keysSaid = "";
-const readKeys = () => {
-    const as = who;
-    if (!as || !carry || apart !== undefined || keysBusy || keys === "published") return;
-    void carry.roots(as, false).then(
-        (state) => {
-            if (who !== as || keysBusy) return;
-            keys = state;
-            drawPanels();
-        },
-        () => undefined,
-    );
-};
-/** THE PERSON'S PRESS on "Publish my older key roots" (the two OLD roots, `Roots`: what signing still reads until 9A is ruled; the keys of the new derivation are never published by a press, they ride a transaction and are listed under "Published keys"). `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
-const publishKeys = (pressed: boolean) => {
-    const as = who;
-    if (pressed !== true || !as || !carry || apart !== undefined || keysBusy || keys === "published") return;
-    keysBusy = true;
-    keysPressed = true;
-    keysSaid = "";
-    drawPanels();
-    void carry
-        .roots(as, true)
-        .then(
-            (state) => {
-                if (who !== as) return;
-                keys = state;
-            },
-            (e: unknown) => {
-                if (who !== as) return;
-                keysSaid = `Not published: ${e instanceof Error ? e.message : String(e)}`.slice(0, 200);
-            },
-        )
-        .finally(() => {
-            if (who !== as) return;
-            keysBusy = false;
-            drawPanels();
-        });
-};
-/** The row: shown while the roots are not published; after the person's press it says what became of it. */
-const keysRow = (): Node[] => {
-    if (keysBusy) return [el("div", { class: "item", id: "me-keys", "data-keys": "publishing" }, el("div", {}, "Publishing your older key roots…", el("small", {}, "One transaction of your account's, paid from your fuel.")))];
-    if (keys === undefined || (keys === "published" && !keysPressed)) return [];
-    if (keys === "published") return [el("div", { class: "item", id: "me-keys", "data-keys": "published" }, el("div", {}, "Your older key roots are published", el("small", {}, "Apps that still read them can find them.")))];
-    const why =
-        keysSaid ||
-        (keys === "other-passkey"
-            ? "Not published: this account's keys were published with another passkey than this device's. Nothing was sent."
-            : keys === "no-vault"
-              ? "Not published: this device's vault could not sign for the account just now. Nothing was sent."
-              : "");
-    return [
-        el(
-            "button",
-            { class: "item", type: "button", id: "me-keys", "data-do": "publish-keys", "data-keys": keys },
-            el("div", {}, "Publish my older key roots", el("small", {}, "Publishes this account's two older key roots on the chain, for apps that still sign with them or have not moved to the keys listed under Published keys. One transaction, paid from your fuel."), ...(why ? [el("small", { id: "me-keys-said" }, why)] : [])),
-        ),
-    ];
-};
-/**
  * THE ACCOUNT'S PUBLISHED KEYS, ONE AN APP (packages/user/KeyRoots/APP-KEYS-DESIGN.md): what others seal to for the
  * account in that app. An app's key is published with something the person does in the app; HERE THE PERSON SEES
  * THEM AND CAN REMOVE ONE, by a press of their own and nothing else (one transaction of the account's). `rows`:
@@ -1201,12 +1182,23 @@ let rowSaid = "";
 /** The last read of the rows got no answer or a refusal: the panel says so (the supervisor's frame may be one that does not know the request). */
 let rowsUnread = false;
 const UNREAD_KEYS = "Could not read your published keys.";
-const readKeyRows = () => {
+/**
+ * THE NETWORK HAS NO KEY DIRECTORY, as the supervisor's frame said in answer to a read of the rows (its refusal
+ * begins with this word: Supervisor host/publish-roots.ts `NO_DIRECTORY`). From then on, while this page lives, the
+ * dock asks for no key rows and no changed keys, and its panel has nothing about keys.
+ */
+const NO_DIRECTORY = "no-directory";
+let noDirectory = false;
+/** `atStart`: the look for the notice once the dock has settled (answered from the frame's marks alone); else the panel's read, after which `then` runs unless the network has no directory. */
+const readKeyRows = (atStart = false, then?: () => void) => {
     const as = who;
-    if (!as || !carry || apart !== undefined || rowBusyOn) return;
-    void carry.keyRows(as, undefined, false).then(
+    if (!as || !carry || apart !== undefined || rowBusyOn || noDirectory) return;
+    void carry.keyRows(as, undefined, false, atStart).then(
         (said) => {
             if (who !== as || rowBusyOn) return;
+            // (The look at the start says rows only where a mark is: no rows there is not "the account has none".)
+            if (atStart && said.length === 0) return;
+            then?.();
             rows = said;
             rowsUnread = false;
             // (The top bar says it too: ./dock notice, `drawTop`.)
@@ -1216,7 +1208,15 @@ const readKeyRows = () => {
         // (Not said: the panel says so in a sentence. Why, for whoever looks at the console.)
         (why: unknown) => {
             console.debug(`dock: the account's published keys were not said: ${String((why as Error)?.message ?? why)}`);
+            if (String((why as Error)?.message ?? why).startsWith(NO_DIRECTORY)) {
+                // (No directory on this network: nothing of keys is shown or asked for again.)
+                [noDirectory, rows, rowsUnread] = [true, undefined, false];
+                if (who === as) drawPanels();
+                return;
+            }
             if (who !== as) return;
+            then?.();
+            if (atStart) return;
             rowsUnread = true;
             drawPanels();
         },
@@ -1260,6 +1260,9 @@ const otherSentence = (app: string): string =>
     app === ACCOUNT_ROW
         ? "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's, paid from your fuel): this device's key is then published with the next thing you do on this network. Devices that use the other passkey will then be the ones that cannot open what is new."
         : `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's, paid from your fuel): ${app} then publishes this device's key with the next thing you do there. Devices that use the other passkey will then be the ones that cannot open what is new.`;
+/** What the person is told of THE ACCOUNT'S OLDER KEY ROOTS where another passkey's are published: what it means here, and that nothing here changes it. */
+const OTHER_ROOTS =
+    "The key roots published for your account were not made by the passkey on this device. They are what the network checks this account's signatures for stored files against, so what this device signs for them may be refused. They may come from another passkey of yours. Nothing was changed, and this device cannot replace them.";
 /** THE DOCK'S NOTICE: the rows that hold another passkey's key, as they were last read (none: nothing is said). */
 const otherRows = (): KeyRow[] => (who && rows ? rows.filter((row) => row.other) : []);
 /**
@@ -1297,7 +1300,7 @@ const changedOf = (said: unknown): ChangedKey[] => {
 };
 const readChangedKeys = () => {
     const as = who;
-    if (!as || !carry || apart !== undefined || changedBusy) return;
+    if (!as || !carry || apart !== undefined || changedBusy || noDirectory) return;
     void carry.ask(KEY_ROOTS_APP, "changed_keys").then(
         (answer) => {
             if (who !== as || changedBusy) return;
@@ -1393,8 +1396,10 @@ const keyRowsList = (): Node[] => {
     return [
         el("div", { class: "head", id: "me-key-rows" }, el("span", {}, "Published keys")),
         ...rows.map((row) =>
-            rowBusyOn && row.app === rowBusy
+            rowBusyOn && row.app === rowBusy && row.kind !== KIND_ROOTS
                 ? el("div", { class: "item", "data-key-row": row.app, "data-key-state": row.kind === 0 ? "releasing" : "removing" }, el("div", {}, row.app || "Your account's key", el("small", {}, row.kind === 0 ? "One moment…" : "Removing… One transaction of your account's, paid from your fuel.")))
+                : row.other && row.kind === KIND_ROOTS
+                  ? el("div", { class: "item", role: "status", "data-key-row": "", "data-key-state": "other-roots" }, el("div", {}, "Your account's key roots: not this device's", el("small", {}, OTHER_ROOTS)))
                 : row.other
                   ? el(
                         "button",
@@ -1537,7 +1542,7 @@ const drawTop = () => {
     // THE NOTICE: a published key of the account's is not this device's. The dock's own word (the supervisor's frame
     // said it); it leads to the account's panel, where the row says what it means and has its Remove.
     const wrong = otherRows();
-    const notice = wrong.length ? `A published key is not this device's: ${wrong.map((row) => row.app || "your account's").join(", ")}. Open to see.` : "";
+    const notice = wrong.length ? `A published key is not this device's: ${wrong.map((row) => row.app || (row.kind === KIND_ROOTS ? "your account's key roots" : "your account's")).join(", ")}. Open to see.` : "";
     me.dataset.notice = notice ? "keys" : "";
     me.setAttribute("aria-label", `Your account: ${who}${fuel && fuel !== "none" ? `, fuel ${fuel.percent}%` : ""}${notice ? `. ${notice}` : ""}`);
     me.title = notice || `Signed in as ${who}`;
@@ -1567,12 +1572,9 @@ const openPanel = (which: Panel, of: typeof view = "main") => {
     drawPanels();
     // (The account's figures as they are now, each time its panel is opened.)
     if (which === "me" && of === "main") void readFigures();
-    // (And whether its key roots are published: asked when the panel is opened, never at the dock's start.)
-    if (which === "me" && of === "main") {
-        readKeys();
-        readKeyRows();
-        readChangedKeys();
-    }
+    // (And its published keys: asked when the panel is opened, never at the dock's start.)
+    // (The changed keys are the same directory's: asked once the rows' answer shows there is one.)
+    if (which === "me" && of === "main") readKeyRows(false, readChangedKeys);
     // The keyboard goes where the eye went.
     if (moved) window.setTimeout(() => $(`panel-${which}`).querySelector<HTMLElement>("button, a")?.focus({ preventScroll: true }), 30);
 };
@@ -1856,7 +1858,6 @@ const mePanel = (): (Node | string)[] => {
         el("div", { class: "rule" }),
         ...(isListed(PROFILE_APP) ? [el("button", { class: "item", type: "button", "data-open": PROFILE_APP }, "Profile")] : []),
         el("button", { class: "item", type: "button", "data-do": "manage" }, "Account & keys"),
-        ...keysRow(),
         ...keyRowsList(),
         ...changedKeysList(),
         el("button", { class: "item", type: "button", "data-do": "me-settings" }, "Settings"),
@@ -2022,10 +2023,6 @@ document.addEventListener("click", (event) => {
     if (t.dataset.changedKey !== undefined) return adoptChangedKey(t.dataset.changedKey, event.isTrusted === true);
     if (t.dataset.dismissKey !== undefined) return dismissChangedKey(t.dataset.dismissKey, event.isTrusted === true);
     switch (t.dataset.do) {
-        case "publish-keys":
-            // THE PERSON'S OWN PRESS, as the browser says it (a click a script made is not one): the one thing that
-            // has the account's key roots published.
-            return publishKeys(event.isTrusted === true);
         case "desktop":
             closePanel();
             endWelcome();
@@ -2169,16 +2166,20 @@ window.addEventListener("message", (event: MessageEvent) => {
             // (Greeted only with the word of its load and the path the dock started; the word with another path
             // is refused, and the window says nothing can be answered here.)
             mine.slot = slotHello(mine.slot, event.origin, originOf(app, here), (m as { word?: unknown }).word, m.path);
-            if (!mine.slot.greeted) {
-                if (mine.slot.cover === "left") {
+            const state = askPage(mine.slot);
+            if (state !== "shown") {
+                if (state === "gone") {
                     mine.greeted = false;
                     page.frame.hidden = true;
                 }
                 return;
             }
             mine.greeted = true;
-            // (Said after the wait ran out, by a slow page: it is there after all.)
+            // (Said after the wait ran out, by a slow page: it is there after all. And only now is it drawn and
+            // given presses: until its hello is taken nothing of the frame is shown, dock.css.)
             page.frame.hidden = false;
+            delete page.frame.dataset.waiting;
+            page.frame.removeAttribute("inert");
             $("ask-body").querySelector(".waiting")?.remove();
             page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme }, originOf(app, here));
             drawAsking();
@@ -2453,6 +2454,9 @@ const ask = (asked: Asked) => {
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = wordsOfAsking(asked).title;
+    // (As an app's frame: not drawn, and given no press or key, until its hello is taken.)
+    frame.dataset.waiting = "1";
+    frame.toggleAttribute("inert", true);
     const owner = originOf(asked.app, here);
     const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
@@ -2764,10 +2768,6 @@ const start = (account_: string | null) => {
     carry?.forgetOwn();
     fuel = undefined;
     money = undefined;
-    keys = undefined;
-    keysBusy = false;
-    keysPressed = false;
-    keysSaid = "";
     rows = undefined;
     changedKeys = [];
     changedMore = false;
@@ -2805,7 +2805,7 @@ const start = (account_: string | null) => {
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
-    if (who) window.setTimeout(readKeyRows, KEY_NOTICE_AFTER_MS);
+    if (who) window.setTimeout(() => readKeyRows(true), KEY_NOTICE_AFTER_MS);
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
     apart = undefined;
@@ -3055,10 +3055,6 @@ const onDevice = (user: string) => {
     },
     get money() {
         return money ?? null;
-    },
-    /** Whether the account's key roots are published, as the supervisor's frame said when the panel was opened (null: not said), and whether a publication is under way. */
-    get keys() {
-        return { state: keys ?? null, busy: keysBusy, said: keysSaid };
     },
     /** The account's published keys, an app each, as the supervisor's frame said (null: not said); the app whose row is being removed. */
     get keyRows() {

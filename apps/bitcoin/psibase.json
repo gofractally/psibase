@@ -1,0 +1,49 @@
+{
+    "account": "btcbridge",
+    "code": {
+        "server/service.wasm": "",
+        "server/query.wasm": "+1"
+    },
+    "site": {
+        "single-page": true,
+        "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self' https://mempool.space https://blockstream.info;frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'none';object-src 'none';"
+    },
+    "dependencies": {
+        "vault": {
+            "reason": "holds the keys of your own wallet and signs each payment; the app never has a private key"
+        },
+        "supervisor": {
+            "reason": "the frame through which the page reaches the vault and its own client plugin"
+        },
+        "host": {
+            "reason": "serves the vault's client code (host:vault)"
+        },
+        "accounts": {
+            "reason": "the signed-in account whose wallet and whose bridge balance it is"
+        },
+        "btcrelay": {
+            "reason": "says which Bitcoin blocks are confirmed; a deposit's and a payment's proof is checked against it"
+        },
+        "signhash": {
+            "reason": "the three providers' keys that control the bridge's Bitcoin wallet, and their signatures of each payment"
+        },
+        "tokens": {
+            "reason": "the bridge's token: issued for a proven deposit, held for each account, retired when bitcoin is paid out"
+        },
+        "events": {
+            "reason": "keeps the records of deposits credited and withdrawals retired, which leave chain state"
+        },
+        "transact": {
+            "reason": "the chain's clock and block, for windows and finality"
+        },
+        "http": {
+            "reason": "passes HTTP requests to the query service, and says who is asking"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder, and serves the site and its listing from it"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed"
+        }
+    }
+}

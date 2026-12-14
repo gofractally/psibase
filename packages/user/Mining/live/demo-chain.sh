@@ -25,7 +25,6 @@ BUILD=${1:?usage: demo-chain.sh <build-dir> <port> <chain-dir>}
 PORT=${2:?usage: demo-chain.sh <build-dir> <port> <chain-dir>}
 DIR=${3:?usage: demo-chain.sh <build-dir> <port> <chain-dir>}
 export PSIBASE_HOST=${PSIBASE_HOST:?PSIBASE_HOST} PSIBASE_CA=${PSIBASE_CA:?PSIBASE_CA}
-export PSINODE_BIN=${PSINODE_BIN:-$BUILD/rust-node-target/release/psinode-rs}
 bash "$TREE/tools/page-load/boot-chain.sh" "$BUILD" "$PORT" "$DIR"
 P() { "$BUILD/rust/release/psibase" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$DIR/socket"; }
 SRC="--package-source $BUILD/share/psibase/packages"

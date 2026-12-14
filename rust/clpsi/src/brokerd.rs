@@ -1894,9 +1894,22 @@ mod tests {
             ..Key::default()
         };
         let opened = || crate::signin::OPENED.with(|opened| opened.borrow().len());
-        // Each chooses "Sign in with your browser" on its sign-in screen.
+        // Each chooses "Sign in with your browser" on its sign-in screen, and says which account.
+        let chooses = |terminal: &mut App, driver: &mut Driver| {
+            terminal.key(driver, key("Enter"));
+            for letter in ["a", "l", "i", "c", "e", "Enter"] {
+                terminal.key(driver, key(letter));
+            }
+        };
         quiet.show_sign_in(&driver);
+        // (Nothing is shown, and no browser opened, before the account is said: the code is of the account.)
         quiet.key(&mut driver, key("Enter"));
+        assert!(
+            !quiet.waits_for_the_browser() && opened() == 0,
+            "no link before the account is said"
+        );
+        quiet.key(&mut driver, key("Esc"));
+        chooses(&mut quiet, &mut driver);
         assert!(quiet.waits_for_the_browser(), "the link is shown");
         assert_eq!(
             opened(),
@@ -1904,19 +1917,19 @@ mod tests {
             "no browser is opened for the terminal nobody sits at"
         );
         opens.show_sign_in(&driver);
-        opens.key(&mut driver, key("Enter"));
+        chooses(&mut opens, &mut driver);
         assert!(opens.waits_for_the_browser());
         assert_eq!(opened(), 1, "one is opened for the other");
         // The first again, AFTER the second ran: its own word still holds
         // (a variable of the process would be the second's by now).
         quiet.key(&mut driver, key("Esc"));
         assert!(!quiet.waits_for_the_browser());
-        quiet.key(&mut driver, key("Enter"));
+        chooses(&mut quiet, &mut driver);
         assert!(quiet.waits_for_the_browser());
         assert_eq!(opened(), 1, "still none for the first");
         // And the second again, after the first.
         opens.key(&mut driver, key("Esc"));
-        opens.key(&mut driver, key("Enter"));
+        chooses(&mut opens, &mut driver);
         assert_eq!(opened(), 2);
         quiet.leave(&mut driver);
         opens.leave(&mut driver);
