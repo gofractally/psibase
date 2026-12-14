@@ -3,8 +3,8 @@
 #
 #   boot-chain.sh <build-dir> [port] [chain-dir]
 #
-# Starts the node (psinode from <build-dir>, or the one PSINODE_BIN names,
-# e.g. the Rust node psinode-rs) on https://$PSIBASE_HOST:<port> (default host
+# Starts the node (psinode-rs of <build-dir>, or the one PSINODE_BIN names)
+# as a TEST NODE (--insecure-test-mode) on https://$PSIBASE_HOST:<port> (default host
 # psibase.localhost; port
 # 8553) in <chain-dir> (default: a new directory under /tmp), boots DevDefault,
 # installs the sign-up service with its development provider (no identity
@@ -104,23 +104,23 @@ if [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; then
 fi
 cd "$BUILD"
 BUILD=$(pwd -P)
-# PSINODE_BIN: the node to start (default ./psinode of the build directory,
-# the C++ node). The Rust node is PSINODE_BIN=<path>/psinode-rs: it takes the
-# same options as they are given here; a binary that is not in an
+# PSINODE_BIN: the node to start (default the build directory's psinode-rs,
+# the Rust node: the node that has a vault). A binary that is not in an
 # installation finds the node-local services (share/psibase) through
 # PSINODE_RS_PREFIX, which is set to the build directory unless the caller
 # set it. Node and packages must be of one commit.
-NODE=${PSINODE_BIN:-./psinode}
+NODE=${PSINODE_BIN:-./rust/rust-node-target/release/psinode-rs}
 [ -x "$NODE" ] && [ -x ./rust/release/psibase ] || { echo "no node at $NODE / no psibase in $BUILD" >&2; exit 1; }
-case "$(basename "$NODE")" in psinode-rs*) export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD};; esac
-# The Rust node does nothing until its vault is unlocked (an admin's passkey
-# at x-admin; rust/node/psinode/VAULT.md). This script boots a chain with
-# nobody at a browser, so its node is a test node: --insecure-test-mode, the
-# vault unlocked with no passkey, which the node takes only on this machine
-# and under .localhost. PSINODE_TEST_MODE=0 starts it without (the boot then
-# waits for nobody: unlock it at x-admin and boot by hand).
-TEST_MODE=
-case "$(basename "$NODE")" in psinode-rs*) [ "${PSINODE_TEST_MODE:-1}" = 0 ] || TEST_MODE=--insecure-test-mode;; esac
+export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD}
+# A node does nothing until its vault is unlocked (an admin's passkey at
+# x-admin; rust/node/psinode/VAULT.md), and on such a node nothing is an
+# admin's but a passkey's session. This script boots a chain with nobody at
+# a browser and sets it up over the node's socket, so its node is ALWAYS a
+# test node: --insecure-test-mode, the vault unlocked with no passkey and
+# the socket its admin, which the node takes only on this machine and under
+# .localhost or lvh.me. A node for others to reach is not started here: see
+# packages/local/XAdmin/ui/e2e/production-walk.mjs for that start.
+TEST_MODE=--insecure-test-mode
 mkdir -p "$DIR"
 
 # A node with a listener starts only if it has an admin passkey or is given a
@@ -165,11 +165,10 @@ P boot $API -p prod ${BOOT_KEY_ARGS[@]+"${BOOT_KEY_ARGS[@]}"} $SRC ${BOOT_PACKAG
 sleep 5
 P install $API $SRC --local -y XSignup > "$DIR/signup-install.log" 2>&1 || { echo "XSignup install failed" >&2; kill $PID; exit 1; }
 
-# What only the node's admin may ask goes over the node's own socket, which is
-# the admin's way in that needs no sign-in: a node started with a one-time
-# password for an admin passkey (PSIBASE_ADMIN_ENROLL_PASSWORD) does not take
-# a connection to its port from this machine for an admin's. Over the socket
-# the request is plain http and the service is named by the Host of the URL.
+# What only the node's admin may ask goes over the node's own socket, which on
+# a test node (and on no other) is an admin's by itself: no connection to a
+# port is, from this machine or any other. Over the socket the request is
+# plain http and the service is named by the Host of the URL.
 A() { curl -sS --unix-socket "$DIR/socket" "$@"; }
 R="--resolve x-signup.$HOST:$PORT:127.0.0.1"
 # EVERY NEW ACCOUNT ENTERS BY AN INVITE (gofractally/psibase#2532): the sign-up
