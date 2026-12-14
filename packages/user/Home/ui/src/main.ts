@@ -54,7 +54,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Slot, WORD_BYTES, goRuling, keysOpens, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
+import { type Slot, WORD_BYTES, askPage, goRuling, keysOpens, leftWords, pathAsRead, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf } from "./slot";
 import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, leftTheList, mayAsk, asksBlocking, asksAllowing, asksWithout } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
@@ -2169,16 +2169,20 @@ window.addEventListener("message", (event: MessageEvent) => {
             // (Greeted only with the word of its load and the path the dock started; the word with another path
             // is refused, and the window says nothing can be answered here.)
             mine.slot = slotHello(mine.slot, event.origin, originOf(app, here), (m as { word?: unknown }).word, m.path);
-            if (!mine.slot.greeted) {
-                if (mine.slot.cover === "left") {
+            const state = askPage(mine.slot);
+            if (state !== "shown") {
+                if (state === "gone") {
                     mine.greeted = false;
                     page.frame.hidden = true;
                 }
                 return;
             }
             mine.greeted = true;
-            // (Said after the wait ran out, by a slow page: it is there after all.)
+            // (Said after the wait ran out, by a slow page: it is there after all. And only now is it drawn and
+            // given presses: until its hello is taken nothing of the frame is shown, dock.css.)
             page.frame.hidden = false;
+            delete page.frame.dataset.waiting;
+            page.frame.removeAttribute("inert");
             $("ask-body").querySelector(".waiting")?.remove();
             page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme }, originOf(app, here));
             drawAsking();
@@ -2453,6 +2457,9 @@ const ask = (asked: Asked) => {
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
     frame.title = wordsOfAsking(asked).title;
+    // (As an app's frame: not drawn, and given no press or key, until its hello is taken.)
+    frame.dataset.waiting = "1";
+    frame.toggleAttribute("inert", true);
     const owner = originOf(asked.app, here);
     const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };

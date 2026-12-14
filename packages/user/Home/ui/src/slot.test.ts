@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { isRoute } from "./desk";
-import { WORD_BYTES, goRuling, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
+import { WORD_BYTES, askPage, goRuling, keysOpens, leftWords, pathAsRead, pathSaid, posts, slotAsked, slotHello, slotKeysReady, slotLoaded, slotMade, slotWaited, wordOf, type Slot } from "./slot";
 
 const OWN = "https://notes.net.example";
 const OTHER = "https://supervisor.net.example";
@@ -202,6 +202,36 @@ describe("what a slot may show", () => {
         expect(pathAsRead(OWN, "/a/../b")).toBe("/b");
         expect(pathAsRead(OWN, "/a b?q=c d")).toBe("/a%20b?q=c%20d");
         expect(pathAsRead(OWN, "/x#")).toBe("/x");
+    });
+});
+
+describe("the approval window's page", () => {
+    const APPROVE = "/approve.html?request=7&user=alice";
+    const up = slotLoaded(slotMade("w", pathAsRead(OWN, APPROVE)));
+    const hello = (slot: Slot, word: unknown, path: unknown = APPROVE, origin = OWN) => slotHello(slot, origin, OWN, word, path);
+
+    it("is not shown before its hello, nor for a hello with no word, another word, or from another origin", () => {
+        expect(askPage(slotMade("w", APPROVE))).toBe("wait");
+        expect(askPage(up)).toBe("wait");
+        for (const word of [undefined, "", "v", "0".repeat(48), 7, ["w"]]) expect(askPage(hello(up, word)), String(word)).toBe("wait");
+        expect(askPage(hello(up, "w", APPROVE, OTHER))).toBe("wait");
+        // (Nor when the wait ran out: the window then says its own words; the page is still not shown.)
+        expect(askPage(slotWaited(up))).toBe("wait");
+        expect(askPage(hello(slotWaited(up), undefined))).toBe("wait");
+    });
+
+    it("is shown for the word of its load with the path the dock started, also when it comes late", () => {
+        expect(askPage(hello(up, "w"))).toBe("shown");
+        expect(askPage(hello(slotWaited(up), "w"))).toBe("shown");
+        expect(askPage(hello(hello(up, "v"), "w"))).toBe("shown");
+    });
+
+    it("is gone for the word with another path or none, and at a load of its own, and nothing brings it back", () => {
+        for (const path of ["/approve.html", "/approve.html?request=8&user=alice", "/", null, 7]) expect(askPage(hello(up, "w", path)), String(path)).toBe("gone");
+        expect(askPage(hello(hello(up, "w", "/"), "w"))).toBe("gone");
+        expect(askPage(slotLoaded(up))).toBe("gone");
+        expect(askPage(slotLoaded(hello(up, "w")))).toBe("gone");
+        expect(askPage(hello(slotLoaded(hello(up, "w")), "w"))).toBe("gone");
     });
 });
 

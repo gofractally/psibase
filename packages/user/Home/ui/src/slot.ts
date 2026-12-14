@@ -110,6 +110,14 @@ export const slotKeysReady = (slot: Slot, origin: string, own: string, word: unk
     return { ...slot, keys: undefined, cover: slot.greeted ? undefined : slot.cover };
 };
 
+/**
+ * THE APPROVAL WINDOW'S FRAME is a slot too (made with a word, at the owning app's `approve.html`): what the window
+ * does with its page. `shown`: its hello was taken (the word of its load, the path the dock started), and only
+ * then is the page drawn, given presses and told who is signed in. `gone`: it left or was refused; nothing of it
+ * is shown again. `wait`: nothing yet; a hello with no word or another word leaves it here.
+ */
+export const askPage = (slot: Slot): "shown" | "wait" | "gone" => (slot.cover === "left" ? "gone" : slot.greeted ? "shown" : "wait");
+
 /** The wait after the frame's first load ran out. Only a frame still waiting is changed by it. */
 export const slotWaited = (slot: Slot): Slot => (slot.cover === "wait" && slot.loads === 1 ? { ...slot, cover: "silent" } : slot);
 
