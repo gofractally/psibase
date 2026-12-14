@@ -795,3 +795,141 @@ fn the_oldest_ended_motions_make_room(chain: psibase::Chain) -> Result<(), psiba
     assert!(stored(&chain, *ids.last().unwrap()).is_some());
     Ok(())
 }
+
+/// What `roleInfo` answers `sender` of `role` for `person`.
+fn role_info(
+    chain: &Chain,
+    sender: AccountNumber,
+    role: AccountNumber,
+    person: AccountNumber,
+) -> Result<crate::RoleInfo, psibase::Error> {
+    Wrapper::push_from(chain, sender)
+        .roleInfo(role, person)
+        .get()
+}
+
+// FAULT: `waiting` counts what the member voted on, or what already
+// passed, or motions that ended, or counts for somebody who is not a
+// member; `ready` counts what has not passed, or what ended, or is told
+// to somebody outside; or anybody is answered about anybody.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn the_registry_is_told_what_waits_for_a_members_vote(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    trade_union(&chain);
+    // (waiting, ready) of the union for `who`, asked by itself.
+    let counts = |who| {
+        let info = role_info(&chain, who, UNION, who).unwrap();
+        (info.waiting, info.ready)
+    };
+    assert_eq!(counts(DAVE), (0, 0));
+    assert!(role_info(&chain, DAVE, UNION, DAVE)?.public);
+
+    // BEFORE VOTES. Three motions: the llc opens the first with its yes,
+    // the second without a vote; dave opens the third with his yes.
+    let first = propose(&chain, LLC, vec![mint(UNION, 631)], true);
+    let second = propose(&chain, LLC, vec![mint(UNION, 632)], false);
+    let third = propose(&chain, DAVE, vec![mint(UNION, 633)], true);
+    assert_eq!(counts(LLC), (2, 0));
+    assert_eq!(counts(DAVE), (2, 0));
+    assert_eq!(counts(ERIN), (3, 0));
+    // A no is a vote as well.
+    vote(&chain, ERIN, second, false);
+    assert_eq!(counts(ERIN), (2, 0));
+    // Somebody outside is told nothing, and an account that is not a
+    // union has nothing and is not public.
+    assert_eq!(counts(MALLORY), (0, 0));
+    let none = role_info(&chain, DAVE, MALLORY, DAVE)?;
+    assert_eq!((none.public, none.waiting, none.ready), (false, 0, 0));
+    // The same for an account that does not exist, and for the
+    // registry's query service asking about one: never a refusal.
+    for sender in [DAVE, roles::QUERY_SERVICE] {
+        let none = role_info(&chain, sender, account!("nounion"), DAVE)?;
+        assert_eq!((none.public, none.waiting, none.ready), (false, 0, 0));
+    }
+    // The package said to the registry that this service answers.
+    assert!(chain
+        .open::<_, roles::tables::InformsTable>()
+        .get_index_pk()
+        .get(&Wrapper::SERVICE)
+        .is_some());
+
+    // AT PASS. Dave's 20 and erin's 16 are 36 of 60 on the third: it
+    // waits for nobody's vote any more (frank and the llc have not
+    // voted on it), and every member is told it is ready; mallory is not.
+    assert!(vote(&chain, ERIN, third, true));
+    assert_eq!(counts(ERIN), (1, 1));
+    assert_eq!(counts(DAVE), (2, 1));
+    assert_eq!(counts(LLC), (1, 1));
+    assert_eq!(counts(FRANK), (2, 1));
+    assert_eq!(counts(MALLORY), (0, 0));
+    // Carried out, it is ready no more.
+    ok(execute(&chain, MALLORY, third));
+    assert_eq!(counts(ERIN), (1, 0));
+    assert_eq!(counts(FRANK), (2, 0));
+    // A motion withdrawn waits for nobody.
+    ok(push(
+        &chain,
+        vec![Wrapper::pack_from(LLC).close(first)],
+        &[],
+    ));
+    assert_eq!(counts(FRANK), (1, 0));
+    assert_eq!(counts(DAVE), (1, 0));
+    // Nor does one whose voting period ended, closed or not; and one
+    // that passed and was not carried out in time is not ready.
+    // (Dave's 20 and the llc's 12 are 32 of 60 on the second.)
+    assert!(!vote(&chain, DAVE, second, true));
+    assert!(vote(&chain, LLC, second, true));
+    assert_eq!(counts(HARBOR), (0, 1));
+    after(&chain, PERIOD + 1);
+    assert_eq!(counts(HARBOR), (0, 0));
+    assert_eq!(counts(DAVE), (0, 0));
+
+    // A person is answered about itself; the registry's query service
+    // about anybody; nobody else.
+    propose(&chain, LLC, vec![mint(UNION, 634)], false);
+    let told = role_info(&chain, roles::QUERY_SERVICE, UNION, DAVE)?;
+    assert_eq!((told.public, told.waiting, told.ready), (true, 1, 0));
+    for sender in [MALLORY, ERIN] {
+        let error = role_info(&chain, sender, UNION, DAVE).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("a person is answered about itself"),
+            "{error}"
+        );
+    }
+    Ok(())
+}
+
+// FAULT: the package does not list itself, or lists another folder than
+// the site it installed, or under other words than its profile's.
+#[psibase::test_case(packages("UnionVote", "Nft"))]
+fn the_package_lists_itself_in_the_store(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let listing = || {
+        chain
+            .open::<_, appstore::tables::ListingTable>()
+            .get_index_pk()
+            .get(&Wrapper::SERVICE)
+    };
+    // (A test chain stores the sites after every install action, as a
+    // boot does: the action is sent once more, as a boot's last step
+    // sends it. Anybody may.)
+    chain.new_account(MALLORY).unwrap();
+    assert!(Wrapper::push_from(&chain, MALLORY).listInStore().get()?);
+    let row = listing().expect("union-vote is listed");
+    assert_eq!(row.name, "Union Vote");
+    assert_eq!(row.line, crate::STORE_LINE);
+    assert_eq!(row.folder, "/site");
+    // The listing is the site: the folder it names is the account's
+    // site as it is now, so the row is true.
+    assert!(!row.site_id.is_empty());
+    assert_eq!(row.folder_id, row.site_id);
+    // The words are the ones of the profile the site carries.
+    let profile: serde_json::Value =
+        serde_json::from_str(include_str!("../../site/profile.json")).unwrap();
+    assert_eq!(profile["name"], row.name.as_str());
+    assert_eq!(profile["summary"], row.line.as_str());
+    assert_eq!(profile["category"], crate::STORE_CATEGORY);
+    Ok(())
+}

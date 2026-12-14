@@ -160,6 +160,16 @@ impl tables::Motion {
     }
 }
 
+/// Union Vote in the app store: its name, the line about it and its
+/// category, the ones of the site's `profile.json`.
+pub const STORE_NAME: &str = "Union Vote";
+pub const STORE_LINE: &str = "Members hold votes; the account acts by a motion that passed.";
+pub const STORE_CATEGORY: &str = "tools";
+
+/// What the registry's menu shows of an account for a person: the
+/// registry's own type, the answer of `roleInfo`.
+pub use roles::RoleInfo;
+
 /// Whether `actions` are something a motion may hold for `account`.
 /// Why not, in words.
 pub fn check_actions(account: AccountNumber, actions: &[Action]) -> Result<(), &'static str> {
@@ -375,6 +385,34 @@ pub mod read {
             .take(most)
             .map(|row| row.account)
             .collect()
+    }
+
+    /// What the registry is told of `account` for `member`, as
+    /// `(waiting, ready)`. `waiting`: the motions `member` can still
+    /// vote on: open, in their voting period, not yet passed, and not
+    /// voted on by it. `ready`: the motions that passed and only wait to
+    /// be carried out (open, in their voting period). Both are none for
+    /// an account this service does not govern, and for anybody who is
+    /// not a member of it.
+    pub fn counts(member: AccountNumber, account: AccountNumber, now: u32) -> (u32, u32) {
+        let Some(union) = governing(account) else {
+            return (0, 0);
+        };
+        if union.votes_of(member).is_none() {
+            return (0, 0);
+        }
+        let (mut waiting, mut ready) = (0, 0);
+        for motion in motions_of(account) {
+            if !motion.is_open(now) {
+                continue;
+            }
+            if tally(&union, &motion).passed() {
+                ready += 1;
+            } else if !motion.votes.iter().any(|v| v.member == member) {
+                waiting += 1;
+            }
+        }
+        (waiting, ready)
     }
 
     /// Whether `account` has a motion that could be carried out now.
@@ -765,6 +803,55 @@ pub mod service {
             );
             end(motion, WITHDRAWN);
         }
+    }
+
+    /// What the registry's menu shows of `role` for `person`: whether
+    /// anyone may view the account (a union's members, votes and
+    /// motions are answered to anybody, so: yes, for an account this
+    /// service governs); how many of its motions the person can still
+    /// vote on (`waiting`); and how many passed and only wait to be
+    /// carried out (`ready`: told to every member). The registry's
+    /// contract (`roles::RoleInfo`; this service says that it answers,
+    /// `roles::informs`, as its package is installed): answered to the
+    /// person and to the registry's query service (`roles+1`), anybody
+    /// else is refused. Those two are never refused: an account that is
+    /// not a union answers `{false, 0, 0}`, and somebody who is not a
+    /// member is told no motions.
+    #[action]
+    fn roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo {
+        let sender = get_sender();
+        check(
+            sender == person || sender == roles::QUERY_SERVICE,
+            "not authorized: a person is answered about itself",
+        );
+        let (waiting, ready) = read::counts(person, role, now());
+        RoleInfo {
+            public: read::governing(role).is_some(),
+            waiting,
+            ready,
+        }
+    }
+
+    /// Lists Union Vote in the app store, or brings its listing up to
+    /// date: the listing is the site this account has now (its
+    /// `profile.json` and `appstore/`). Sent as the package is
+    /// installed; anybody may send it again, it says only what is
+    /// installed. Answers whether it listed: not while the account has
+    /// no site (a boot stores the sites after every package's install
+    /// actions, and sends this once more after).
+    #[action]
+    fn listInStore() -> bool {
+        let site = r_ipfs::Wrapper::call().resolve(SERVICE, "site".to_string(), String::new());
+        if !site.is_some_and(|found| found.kind == "folder") {
+            return false;
+        }
+        appstore::Wrapper::call().list(
+            "/site".to_string(),
+            STORE_NAME.to_string(),
+            STORE_LINE.to_string(),
+            STORE_CATEGORY.to_string(),
+        );
+        true
     }
 }
 

@@ -20,9 +20,21 @@ data = [
     { src = "../plugin/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
 ]
+# The store's listing rides in the site (../site: `profile.json` and `appstore/`), and the package lists
+# itself: `listInStore` lists the site folder, so the listing is exactly what is installed, and each install
+# sends it again with the new site. An install on a running chain names the site before its postinstall; a
+# boot stores every site after every postinstall, so there it is the postboot that lists.
+postinstall = [
+    # The registry asks `roleInfo` only of a service that said it answers (`roles::informs`).
+    { sender = "union-vote", service = "roles", method = "informs", data = { answers = true } },
+    { sender = "union-vote", service = "union-vote", method = "listInStore", data = {} },
+]
+postboot = [{ sender = "union-vote", service = "union-vote", method = "listInStore", data = {} }]
 
 [dependencies]
 roles = { path = "../../../system/Roles/service", version = "0.29.0" }
+appstore = { path = "../../AppStore/service", version = "0.29.0" }
+r-ipfs = { path = "../../Ipfs/query-service", version = "0.29.0" }
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true
