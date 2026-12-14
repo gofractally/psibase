@@ -165,7 +165,8 @@ export type ClientPluginRequest = {
     /** One action described by the plugin of the service that owns it (its `render`), for a layer's ask page the dock frames. */
     | { action: "roles-render"; id: number; as: string; account: string; actions: unknown }
     /** THE DOCK SAYS WHICH ROLE IS IN USE (Supervisor host/acting.ts): the role account and the auth services of the stack; no `account`: none. */
-    | { action: "roles-use"; id: number; as: string; account?: string; stack?: string[]; auth?: string[] }
+    /** `atLeast`: the dock asks because of an event of that block; the levels are read at it or after. */
+    | { action: "roles-use"; id: number; as: string; account?: string; stack?: string[]; auth?: string[]; atLeast?: number }
 );
 
 /** Supervisor to page. `json` is JSON text. */
@@ -184,7 +185,8 @@ export type ClientPluginPayload =
       }
     /** WHERE THIS PAGE GOES NEXT, at the supervisor's word (a top-level page only): an address of this network. */
     | { kind: "go"; to: string }
-    | { kind: "event"; session: number; name: string; json: string }
+    /** `block`: where the host says it, the block the event is of: a read made because of it is of that block or after. */
+    | { kind: "event"; session: number; name: string; json: string; block?: number }
     | {
           kind: "present";
           session: number;

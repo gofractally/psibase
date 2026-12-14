@@ -88,7 +88,8 @@ export type Payload =
      * app's name; no origin and no whole address is ever a plugin's or a page's word.
      */
     | { kind: "go"; app: string; path: string }
-    | { kind: "event"; session: number; name: string; json: string }
+    /** `block`: the block this page view has been shown something of when the event is passed on (its floor, ./floor.ts): who reads BECAUSE of the event reads at it or after. */
+    | { kind: "event"; session: number; name: string; json: string; block?: number }
     /** The app's plugin asks for its view on `route`, for the request `request`. */
     | { kind: "present"; session: number; route: string; request: string; asker: string; origin: string }
     /**
@@ -368,6 +369,9 @@ export const validApp = (name: string) => name.length <= 10 && /^[a-z][a-z0-9]*(
  * is no longer open, or its page is not of the app the broker names as the
  * origin. The host knows which page made which call without the broker.
  */
+/** The `block` of an event a page is sent: the page view's floor as it is then; none where it has none. */
+export const eventBlock = (floor: number | undefined): { block?: number } => (blockNumber(floor) ? { block: floor as number } : {});
+
 export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, root: number, origin: string): Channel | string => {
     if (!root) return `no page asked for this transaction`;
     const asked = open.get(root);
@@ -796,7 +800,7 @@ export class ClientHost {
             } else
                 for (const channel of this.channels)
                     if (channel.app === app)
-                        channel.send({ kind: "event", session: this.deps.session, name: message.method, json: message.json });
+                        channel.send({ kind: "event", session: this.deps.session, name: message.method, json: message.json, ...eventBlock(this.floors.get(channel)) });
         }
         for (const call of outcome.hostCalls) this.hostCall(call);
         if (outcome.nextDeadline) this.wake(outcome.nextDeadline);

@@ -476,6 +476,12 @@ export class Supervisor implements AppInterface {
      * `legacySaid`). Undefined: no role; the accounts plugin answers as ever.
      */
     private legacyTold: { as: string | undefined } | undefined;
+    /**
+     * THE BLOCK THE QUERIES OF THE CALL THAT RUNS MUST BE OF OR AFTER (host/read-at-least.ts): set for one call of
+     * this frame's own that reads BECAUSE OF AN EVENT (`rolesLevel` when an auth service said its members changed);
+     * the plugins' queries then say it to the node and are not answered from what is remembered. Undefined: as ever.
+     */
+    readAtLeast: number | undefined;
     /** The timer that says an entry has not finished after a while (`entry`): stopped where the wait is the person's. */
     private slowTimer: number | undefined;
     /**
@@ -493,16 +499,18 @@ export class Supervisor implements AppInterface {
         return this.plugins.find({ service, plugin: "plugin" })?.exports(ROLES_HOOK, method) ?? false;
     }
 
-    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string): Promise<any> {
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[], told?: string, atLeast?: number): Promise<any> {
         const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
         const run = async () => {
             this.ownResults.set(id, undefined);
             this.rolesSending = sending;
             this.legacyTold = told === undefined ? undefined : { as: told };
+            this.readAtLeast = atLeast;
             try {
                 await this.lockedEntry(callerOrigin, id, args, performance.now());
                 return this.ownResults.get(id);
             } finally {
+                this.readAtLeast = undefined;
                 this.legacyTold = undefined;
                 this.rolesSending = undefined;
                 this.ownResults.delete(id);
@@ -531,8 +539,8 @@ export class Supervisor implements AppInterface {
     }
 
     /** The auth service of `account` as the chain names it now (the accounts service's own plugin); undefined: no such account. */
-    private async rolesAuthService(callerOrigin: string, account: string): Promise<string | undefined> {
-        const said = await this.ownCall(callerOrigin, getCallArgs("accounts", "query", "api", "get-account", [account]));
+    private async rolesAuthService(callerOrigin: string, account: string, atLeast?: number): Promise<string | undefined> {
+        const said = await this.ownCall(callerOrigin, getCallArgs("accounts", "query", "api", "get-account", [account]), undefined, undefined, atLeast);
         const service = said?.authService;
         return typeof service === "string" && service ? service : undefined;
     }
@@ -587,11 +595,12 @@ export class Supervisor implements AppInterface {
     }
 
     /** THE LEVEL `person` has in `account`, as the plugin of that account's own auth service says NOW (`level` of roles-hook-auth); undefined: no such account. */
-    async rolesLevel(callerOrigin: string, account: string, person: string): Promise<{ service: string; level: string | undefined } | undefined> {
+    async rolesLevel(callerOrigin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined> {
         if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");
-        const service = await this.rolesAuthService(callerOrigin, account);
+        const service = await this.rolesAuthService(callerOrigin, account, atLeast);
         if (!service) return undefined;
-        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]));
+        // (`atLeast`: asked because of an event; the plugin's read is of that block or after. host/read-at-least.ts)
+        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]), undefined, undefined, atLeast);
         return { service, level: typeof said === "string" ? said : undefined };
     }
 

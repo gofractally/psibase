@@ -19,6 +19,7 @@ import { siblingUrl } from "@psibase/common-lib";
 import { type Head, carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
+import { BLOCK_STAMP, readAtLeast } from "../host/read-at-least";
 
 function convert(
     headers: { key: string; value: string }[],
@@ -252,14 +253,21 @@ export class PluginHost implements HostInterface {
             if (cacheKey && thisRound) thisRound.get(cacheKey)!.push(copyOf(response));
             return response;
         };
+        // (A QUERY OF A CALL THAT READS BECAUSE OF AN EVENT, Supervisor.readAtLeast: never answered from what is
+        // remembered, and the node is told the block it must be of or after. host/read-at-least.ts.)
+        const atLeast = cacheKey ? this.supervisor.readAtLeast : undefined;
         if (cacheKey) {
-            const kept = recentAnswer(cacheKey);
+            const kept = atLeast ? undefined : recentAnswer(cacheKey);
             if (kept) return remember(kept);
         } else {
             // Anything that is not a query may change what queries answer.
             forgetAnswers();
         }
-        const response = this.sendRequestNow(req, withCredentials);
+        const response = readAtLeast(
+            atLeast,
+            (headers) => this.sendRequestNow(req, withCredentials, headers),
+            (answer) => Number(answer.headers.find((h) => h.key.toLowerCase() === BLOCK_STAMP.toLowerCase())?.value ?? 0),
+        );
         // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
         this.supervisor.pushAnswered(req, response);
         if (cacheKey && response.status === 200) keepAnswer(cacheKey, response);
@@ -269,6 +277,7 @@ export class PluginHost implements HostInterface {
     private sendRequestNow(
         req: HttpRequest,
         withCredentials: boolean = false,
+        more: Record<string, string> = {},
     ): HttpResponse {
         try {
             const xhr = new XMLHttpRequest();
@@ -291,6 +300,7 @@ export class PluginHost implements HostInterface {
             xhr.overrideMimeType("text/plain; charset=x-user-defined");
 
             const requestHeaders = new Headers(convert(req.headers));
+            for (const [name, value] of Object.entries(more)) requestHeaders.set(name, value);
             // A request with no account token is made on the guest's behalf.
             if (!requestHeaders.has("authorization")) {
                 const guestToken = guestBearerFor(req.uri);

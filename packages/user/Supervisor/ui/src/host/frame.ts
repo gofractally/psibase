@@ -59,6 +59,7 @@ import { enteredAs } from "./entered-as";
 import { failure } from "./failure";
 import { accountsOf } from "./accounts-of";
 import { refusedAs } from "./call-as";
+import { blockNumber } from "./floor";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { type Acting, actingOf, hostKey, mayBeTold, toldAs } from "./acting";
@@ -132,7 +133,7 @@ export type Legacy = {
     /** What an action says, by the plugin of the service that owns it; undefined: it has no line for it. */
     rolesRender?(origin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined>;
     /** The level `person` has in `account`, by that account's own auth plugin, asked now (./acting.ts `mayBeTold`). */
-    rolesLevel?(origin: string, account: string, person: string): Promise<{ service: string; level: string | undefined } | undefined>;
+    rolesLevel?(origin: string, account: string, person: string, atLeast?: number): Promise<{ service: string; level: string | undefined } | undefined>;
     /** The auth service of an account, as the chain says it now. */
     rolesAuthOf?(origin: string, account: string): Promise<string | undefined>;
     /**
@@ -653,9 +654,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 const stack = Array.isArray(request.stack) && request.stack.length > 0 && request.stack.length <= 8 && request.stack.every((a) => isAccount(a)) ? (request.stack as string[]) : [];
                 if (!stack.length || stack[stack.length - 1] !== request.account) why = "not a role the host can read";
                 else {
+                    // (`atLeast`: the dock asks BECAUSE OF AN EVENT of that block: each level is read at it or after. ./read-at-least.ts)
+                    const atLeast = blockNumber((request as { atLeast?: unknown }).atLeast) || undefined;
                     const [own, ...rungs] = await Promise.all([
                         (legacy.rolesAuthOf?.(page.origin, user) ?? Promise.resolve(undefined)).catch(() => undefined),
-                        ...stack.map((account, i) => (legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user) ?? Promise.resolve(undefined)).catch(() => undefined)),
+                        ...stack.map((account, i) => (legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user, atLeast) ?? Promise.resolve(undefined)).catch(() => undefined)),
                     ]);
                     if (page.closed || page.user !== user) return;
                     const services = rungs.map((rung) => rung?.service);

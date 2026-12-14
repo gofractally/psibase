@@ -202,7 +202,7 @@ const host = createClientPluginHost(
         rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),
         rolesRender: async (origin, action) => (await legacySupervisor()).rolesRender(origin, action),
         rolesAuthOf: async (origin, account) => (await legacySupervisor()).rolesAuthOf(origin, account),
-        rolesLevel: async (origin, account, person) => (await legacySupervisor()).rolesLevel(origin, account, person),
+        rolesLevel: async (origin, account, person, atLeast) => (await legacySupervisor()).rolesLevel(origin, account, person, atLeast),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in
         // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
         seed: async (origin, again) => {
