@@ -631,6 +631,28 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(tcp.get('/config', session).status_code, 200)
         self.assertEqual(sock.get('/config', dict(REMOTE, **session)).status_code, 200)
 
+        # A SERVICE'S SECRET, on the real node: set with a touch of this
+        # passkey and listed by name; refused without a touch and with a
+        # touch used before; the value in no answer. (The faults: a change
+        # with no touch; a touch taken twice; the value said back.)
+        value = 'the-secret-as-typed'
+        body = {'label': 'x-signup.github', 'value': value}
+        self.assertEqual(tcp.post('/vault/set-secret', body, session).status_code, 400)
+        touch = tcp.touch(passkey, session)
+        reply = tcp.post('/vault/set-secret', dict(body, touch=touch), session)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()['secrets'], ['x-signup.github'])
+        self.assertNotIn(value, reply.text)
+        self.assertNotIn(value, tcp.get('/vault', session).text)
+        reply = tcp.post('/vault/remove-secret', {'label': 'x-signup.github', 'touch': touch}, session)
+        self.assertEqual(reply.status_code, 403, reply.text)
+        self.assertEqual(tcp.get('/vault', session).json()['secrets'], ['x-signup.github'])
+        # The producer account's key: public, the same each time, with no touch
+        key = tcp.post('/vault/account-key', {'label': 'node.account.producer'}, session)
+        self.assertEqual(key.status_code, 200, key.text)
+        self.assertEqual(tcp.post('/vault/account-key', {'label': 'node.account.producer'}, session).json(), key.json())
+        self.assertIn('node.account.producer', [k['label'] for k in tcp.get('/vault', session).json()['keys']])
+
         # A TEST NODE's socket is an admin by itself (the tests' and the
         # scripts' way in), and its port is not. (The faults: the socket an
         # admin nowhere; loopback an admin on a test node.)

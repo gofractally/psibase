@@ -924,8 +924,7 @@ namespace
    // - a proxy forwarded it without saying which: the node cannot tell, and
    //   refusing would lock out a correctly secured site whose proxy omits
    //   the header, so the proxy is trusted to enforce https itself;
-   // - it is a direct local connection (loopback, a Unix socket or an admin
-   //   address): node administration and tools on the same machine;
+   // - it came over the node's UNIX socket, which is no network;
    // - the node's host is a localhost name, where browsers treat plain http
    //   as a secure context.
    bool insecureTransport(std::int32_t sock, const HttpRequestRef& req, std::string_view rootHost)
@@ -943,6 +942,7 @@ namespace
          return false;
       // Read directly: isSecure() is for services that own the socket, and
       // nobody owns it yet.
+      bool unixSocket = false;
       {
          std::optional<SocketRow> row;
          PSIBASE_SUBJECTIVE_TX
@@ -951,6 +951,15 @@ namespace
          }
          if (row && hasTls(row->info))
             return false;
+         // The node's UNIX socket is no network: nothing travels over it
+         // that TLS would protect, unless a proxy says below that its own
+         // client came without it. (Who may ask what over the socket is
+         // another question, and x-admin's.)
+         if (row && std::holds_alternative<HttpSocketInfo>(row->info))
+         {
+            const auto& info = std::get<HttpSocketInfo>(row->info);
+            unixSocket = info.endpoint && std::holds_alternative<LocalEndpoint>(*info.endpoint);
+         }
       }
 
       auto bare = rootHost.substr(0, rootHost.find(':'));
@@ -979,9 +988,8 @@ namespace
       if (forwarded)
          return false;
 
-      return !to<XAdmin>().isAdmin(std::optional<AccountNumber>{},
-                                   std::optional<std::int32_t>{sock},
-                                   std::vector<std::optional<IPAddress>>{});
+      // A plain connection to a port is refused: no address is trusted.
+      return !unixSocket;
    }
 }  // namespace
 
