@@ -1659,6 +1659,59 @@ fn durability_levels() {
     }
 }
 
+/// An experiment's settings of the open store (psibrowser's recordings of
+/// the segments): the compactor's thresholds and the read cache are changed
+/// while the store is open, and are the node's own again at the next open.
+#[test]
+fn the_engines_settings_of_an_open_store() {
+    let base = Scratch::new("engine-settings");
+    let path = base.join("db");
+    let cfg = config();
+    let own = {
+        let db = Database::open(&path, &cfg, OpenMode::CreateNew).unwrap();
+        let own = db.store_sizes().unwrap();
+        assert_eq!(db.read_cache(), Some((false, 0)), "the node's: off");
+
+        db.set_compact_thresholds(32, 32).unwrap();
+        let sizes = db.store_sizes().unwrap();
+        assert_eq!(sizes.segment_size, 32 << 20);
+        // The freed count of a segment in which nothing is live: all of it
+        // but its footer (64 bytes), which is never freed. Not the segment
+        // size, which no count reaches.
+        let wholly_freed = (32 << 20) - 64;
+        assert_eq!(
+            (sizes.compact_threshold, sizes.compact_threshold_pinned),
+            (wholly_freed, wholly_freed),
+            "only a wholly freed segment"
+        );
+        db.set_compact_thresholds(8, 24).unwrap();
+        let sizes = db.store_sizes().unwrap();
+        assert_eq!(
+            (sizes.compact_threshold, sizes.compact_threshold_pinned),
+            (8 << 20, 24 << 20)
+        );
+        assert!(
+            db.set_compact_thresholds(33, 8).is_err(),
+            "more than a segment"
+        );
+        assert_eq!(
+            db.store_sizes().unwrap(),
+            sizes,
+            "a refusal changes nothing"
+        );
+
+        db.set_read_cache(true, 256).unwrap();
+        assert_eq!(db.read_cache(), Some((true, 256)));
+        db.set_read_cache(false, 0).unwrap();
+        assert_eq!(db.read_cache(), Some((false, 0)));
+        db.set_read_cache(true, 64).unwrap();
+        own
+    };
+    let db = Database::open(&path, &cfg, OpenMode::ReadWrite).unwrap();
+    assert_eq!(db.store_sizes().unwrap(), own, "the next open");
+    assert_eq!(db.read_cache(), Some((false, 0)), "the next open");
+}
+
 /// Only the publication of the top root (a block's commit) waits for the
 /// device, in a store of any sync mode: the node-local root, the cache root
 /// and the head cache are published in the engine's transaction on each and
