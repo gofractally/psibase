@@ -1,0 +1,4 @@
+# Tests that fail at bytemaster/head on the macOS (arm64) baseline too: one name per line.
+# check-head.sh reports any other failing test as NEW.
+PsizamAltTimeout
+psinode_test_fetch

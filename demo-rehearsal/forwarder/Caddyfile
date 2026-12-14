@@ -1,0 +1,34 @@
+# Plain http on loopback -> GitHub over TLS: psinode-rs cannot make outgoing TLS connections.
+# The client secret and the access token cross loopback in the clear.
+{
+	admin off
+	persist_config off
+	auto_https off
+	storage file_system /home/dlarimer/claude-linux-drift/demo-rehearsal/forwarder/storage
+}
+http://127.0.0.1:8661 {
+	bind 127.0.0.1
+	log {
+		output file /home/dlarimer/claude-linux-drift/demo-rehearsal/forwarder/access-github.log
+		format json
+	}
+	reverse_proxy https://github.com {
+		header_up Host github.com
+		header_up -X-Forwarded-For
+		header_up -X-Forwarded-Proto
+		header_up -X-Forwarded-Host
+	}
+}
+http://127.0.0.1:8663 {
+	bind 127.0.0.1
+	log {
+		output file /home/dlarimer/claude-linux-drift/demo-rehearsal/forwarder/access-api.log
+		format json
+	}
+	reverse_proxy https://api.github.com {
+		header_up Host api.github.com
+		header_up -X-Forwarded-For
+		header_up -X-Forwarded-Proto
+		header_up -X-Forwarded-Host
+	}
+}

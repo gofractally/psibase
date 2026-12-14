@@ -1,0 +1,12 @@
+# TEST ONLY: a stand-in token endpoint, so that the node goes on to call user_url through the api forwarder.
+{
+	admin off
+	persist_config off
+	auto_https off
+	storage file_system /home/dlarimer/claude-linux-drift/demo-rehearsal/forwarder/stub/storage
+}
+http://127.0.0.1:8665 {
+	bind 127.0.0.1
+	header Content-Type application/json
+	respond /login/oauth/access_token "{\"access_token\":\"dummy-not-a-token\",\"token_type\":\"bearer\",\"scope\":\"read:user\"}" 200
+}

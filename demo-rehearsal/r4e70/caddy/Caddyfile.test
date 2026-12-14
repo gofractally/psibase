@@ -1,0 +1,33 @@
+{
+	admin off
+	auto_https off
+	storage file_system /home/dlarimer/claude-linux-drift/demo-rehearsal/r4e70/caddy/data
+	servers {
+		protocols h1 h2
+	}
+}
+https://psiber.net:18443, https://*.psiber.net:18443 {
+	bind 127.0.0.1
+	tls /home/dlarimer/claude-psitri-x86/tls/home/psiber.net_ecc/fullchain.cer /home/dlarimer/claude-psitri-x86/tls/home/psiber.net_ecc/psiber.net.key
+
+	# Operator-only node services stay closed to the outside, EXCEPT x-admin, which the owner
+	# chose to make public (2026-12-13): the passkey is its guard, and it is where the node's
+	# vault is unlocked after a restart.
+	@operator {
+		host x-packages.psiber.net x-peers.psiber.net x-keys.psiber.net x-db.psiber.net x-run.psiber.net x-timer.psiber.net x-transact.psiber.net x-proxy.psiber.net x-http.psiber.net x-basic.psiber.net x-sites.psiber.net
+		not remote_ip 127.0.0.1 ::1
+	}
+	respond @operator 404
+
+	# Browsers that visited the old demo hold a permanent redirect from psiber.net to this name.
+	# Send them to the new home. Temporary, and never to bare psiber.net (that would loop).
+	@oldhome host psibernet.psiber.net
+	redir @oldhome https://www.psiber.net/ 302
+
+	# No redirect here any more: the node sends psiber.net to its home itself (307, no-store).
+
+	# The node's UNIX socket: the one place it takes a request that TLS has been taken off.
+	reverse_proxy unix//home/dlarimer/claude-linux-drift/demo-rehearsal/r4e70/db-b/socket {
+		flush_interval -1
+	}
+}

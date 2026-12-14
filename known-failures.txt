@@ -1,0 +1,2 @@
+# Tests allowed to fail without being reported NEW: one name per line.
+# Emptied 2026-12-10: PsizamAltTimeout fixed in 7f868c9eb; psinode_test_fetch passes.

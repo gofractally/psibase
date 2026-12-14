@@ -1,0 +1,1 @@
+command: /home/dlarimer/claude-linux-drift/build/rust/rust-node-target/release/psinode-rs /home/dlarimer/claude-linux-drift/demo-rehearsal/r4e70/db-b0 --producer prod --host psiber.net --listen /home/dlarimer/claude-linux-drift/demo-rehearsal/r4e70/db-b0/socket --http-timeout 75 --database-max-size 20GiB --usage-metering on --insecure-test-mode

@@ -1,0 +1,55 @@
+{
+	admin off
+	auto_https off
+	storage file_system /home/dlarimer/claude-psitri-x86/demo/proxy/data
+	servers {
+		protocols h1 h2
+	}
+}
+https://psiber.net, https://*.psiber.net {
+	tls /home/dlarimer/claude-psitri-x86/tls/home/psiber.net_ecc/fullchain.cer /home/dlarimer/claude-psitri-x86/tls/home/psiber.net_ecc/psiber.net.key
+	# Operator-only node services do not exist for the outside world: only a
+	# client on this machine reaches them (gofractally/psibase#2292).
+	@operator {
+		host x-admin.psiber.net x-packages.psiber.net x-peers.psiber.net x-keys.psiber.net x-db.psiber.net x-run.psiber.net x-timer.psiber.net x-transact.psiber.net x-proxy.psiber.net x-http.psiber.net x-basic.psiber.net x-sites.psiber.net
+		not remote_ip 127.0.0.1 ::1
+	}
+	respond @operator 404
+	# One hop to the network's home, in place of the node's chain of redirects
+	# through homepage and the network's earlier name.
+	# Page navigations only. API calls to these hosts (/common/*, preflights) go to the node, whose
+	# own redirect carries the cross-origin headers a credentialed request needs; a redirect from
+	# here with 'Access-Control-Allow-Origin: *' is refused by browsers and made the sign-in page
+	# lose track of which app is the network's home.
+	@landing {
+		host psiber.net homepage.psiber.net network.psiber.net
+		method GET HEAD
+		not path /common/*
+		not header Origin *
+	}
+	redir @landing https://psibernet.psiber.net{uri} 308
+	# The same bytes psinode serves for a few files, from Caddy's own file server: a baseline for
+	# static file speed on the same machine, port and certificate (gofractally/psibase#2302).
+	@baseline host static-baseline.psiber.net
+	handle @baseline {
+		root * /home/dlarimer/claude-psitri-x86/demo/proxy/baseline
+		header Cache-Control "no-store"
+		file_server {
+			precompressed br
+		}
+	}
+	reverse_proxy 127.0.0.1:8080
+}
+# For this machine's own services (signing daemons, relayers): the node's
+# operator bypass of the sign-in gate, which needs the header and no
+# forwarding headers.
+http://:8081 {
+	bind 127.0.0.1
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Psibase-Local 1
+		header_up -X-Forwarded-For
+		header_up -X-Forwarded-Proto
+		header_up -X-Forwarded-Host
+		header_up -Via
+	}
+}
