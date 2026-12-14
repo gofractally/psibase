@@ -14,9 +14,15 @@ namespace LocalService
 {
    /// One sign-in provider (an OAuth 2.0 authorization-code flow with PKCE).
    ///
-   /// `x` and `github` are built in: an operator supplies only `name`,
-   /// `client_id` and `client_secret`, and the remaining fields take the
-   /// built-in values. Any other provider must give every field.
+   /// `x` and `github` are built in: an operator supplies only `name` and
+   /// `client_id`, and the remaining fields take the built-in values. Any
+   /// other provider must give every field.
+   ///
+   /// THE CLIENT SECRET IS NOT HERE. It is in the node's vault under
+   /// `x-signup.<name>`, set by an administrator at the admin page with a
+   /// touch of the passkey, and read from there when it is used. A provider
+   /// whose secret cannot be read (none set, or the vault locked) is not
+   /// offered.
    ///
    /// `id_field` and `handle_field` are dot-separated paths into the JSON
    /// the provider's `user_url` returns, e.g. `data.id`.
@@ -25,7 +31,6 @@ namespace LocalService
       std::string                name;
       std::optional<std::string> label;
       std::optional<std::string> client_id;
-      std::optional<std::string> client_secret;
       std::optional<std::string> authorize_url;
       std::optional<std::string> token_url;
       std::optional<std::string> user_url;
@@ -39,7 +44,6 @@ namespace LocalService
                    attr(name, utf8),
                    attr(label, utf8),
                    attr(client_id, utf8),
-                   attr(client_secret, utf8),
                    attr(authorize_url, utf8),
                    attr(token_url, utf8),
                    attr(user_url, utf8),
@@ -61,7 +65,7 @@ namespace LocalService
       /// The chain account that makes the invites and pays for them: their
       /// fuel and gift, and the transactions. It is the new accounts'
       /// inviter (the favor, the inviter's commission) and their recovery
-      /// partner. Its key is held by x-keys on this node; see GET /inviter.
+      /// partner. Its key is in the node's vault (`x-signup.inviter`); see GET /inviter.
       psibase::AccountNumber inviter{"signup"};
       /// What a new account is given to spend, in the token resources are
       /// billed in, as a decimal ("100", "2.5"). "0": no gift.
@@ -90,15 +94,6 @@ namespace LocalService
    };
    using SignupConfigTable = psibase::Table<SignupConfig, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(SignupConfigTable)
-
-   /// The public half of the key x-keys holds for the inviting account.
-   struct InviterKeyRow
-   {
-      SystemService::AuthSig::SubjectPublicKeyInfo key;
-      PSIO_REFLECT(InviterKeyRow, key)
-   };
-   using InviterKeyTable = psibase::Table<InviterKeyRow, psibase::SingletonKey{}>;
-   PSIO_REFLECT_TYPENAME(InviterKeyTable)
 
    /// A provider sign-in in progress. `state` is the OAuth state value;
    /// `browser` is the SHA-256 (hex) of a secret held only in a cookie of
@@ -604,7 +599,7 @@ namespace LocalService
    ///   many more invites that funds, the least of what the balance with
    ///   the deposit pays for and of what the fuel carries (an estimate for
    ///   the fuel). They are asked as the account itself, which this node
-   ///   holds the key of (`x-keys.askAs`): the chain tells them to nobody
+   ///   holds the key of in its vault (`x-keys.askAs`): the chain tells them to nobody
    ///   else. Left out while the account is not ready or the network bills
    ///   in no token. `POST /inviter/accept`: the inviting account
    ///   accepts the network's token (`tokens.accept` and `setState`, signed
@@ -614,13 +609,15 @@ namespace LocalService
    /// What the operator does: creates the inviting account with the key
    /// `/inviter` shows, sends it fuel, asks `POST /inviter/accept`, and
    /// then sends it tokens. Nothing on chain names it as special. What it
-   /// holds is all that this node can spend, and all that the key on this
-   /// node puts at risk: keep it small and refill it.
+   /// holds is all that this node can spend, and all that the key in this
+   /// node's vault puts at risk: keep it small and refill it. The key is
+   /// `x-signup.inviter` in the node's vault: after a restart the node
+   /// signs nothing as the account, and sign-up says it is not available,
+   /// until an administrator signs in.
    struct XSignup : psibase::Service
    {
       static constexpr auto service = psibase::AccountNumber{"x-signup"};
       using Subjective              = psibase::SubjectiveTables<SignupConfigTable,
-                                                                InviterKeyTable,
                                                                 SignupAuthRequestTable,
                                                                 SignupLinkTable,
                                                                 SignupAccountListTable,
