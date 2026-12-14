@@ -211,6 +211,58 @@ namespace LocalService::AdminLogin
          return origin && isOwnOrigin(req, *origin);
       }
 
+      // What only an admin reads or does on the admin host: the answer to
+      // one of these is never a page somebody opens by its address.
+      bool adminRoute(std::string_view path)
+      {
+         for (std::string_view prefix : {"/native/", "/services/", "/admin-login/"})
+            if (path.starts_with(prefix))
+               return true;
+         for (std::string_view route :
+              {"/config", "/vault", "/admin_login", "/admin_accounts", "/shutdown"})
+            if (path == route || (path.starts_with(route) && path[route.size()] == '/'))
+               return true;
+         return false;
+      }
+
+      // WHETHER A REQUEST THAT CARRIES THE ADMIN'S COOKIE IS THE ADMIN PAGE'S
+      // OWN. A browser sends the cookie with what a page of ANY host of this
+      // network asks of the admin host: they are one site to it, and
+      // SameSite does not tell them apart. The browser also says where a
+      // request came from, and that is what is gone by, for every method:
+      //
+      //   Sec-Fetch-Site: same-origin   a page of the admin host asked
+      //   Sec-Fetch-Site: none          nobody asked: an address typed, a
+      //                                 bookmark. Taken only as the opening
+      //                                 of a page (a GET that navigates a
+      //                                 document), and never for a route
+      //                                 that is an admin's (adminRoute)
+      //   any other value               another host's page asked: no
+      //   no Sec-Fetch-Site             not a browser of today: the Origin
+      //                                 has to be there and be the admin
+      //                                 host's own
+      //
+      // An Origin that is there is the admin host's own in every case.
+      bool fromAdminPage(const HttpRequest& req)
+      {
+         auto origin = req.getHeader("origin");
+         if (origin && !isOwnOrigin(req, *origin))
+            return false;
+         auto site = req.getHeader("sec-fetch-site");
+         if (!site)
+            return origin.has_value();
+         if (iequal(*site, "same-origin"))
+            return true;
+         if (iequal(*site, "none"))
+         {
+            auto mode = req.getHeader("sec-fetch-mode");
+            auto dest = req.getHeader("sec-fetch-dest");
+            return req.method == "GET" && mode && iequal(*mode, "navigate") && dest &&
+                   iequal(*dest, "document") && !adminRoute(req.path());
+         }
+         return false;
+      }
+
       // The value of one cookie of the request, if it has it exactly once
       std::optional<std::string> cookieValue(const HttpRequest& req, std::string_view name)
       {
@@ -1722,13 +1774,9 @@ namespace LocalService::AdminLogin
       // The cookie belongs to the admin host: it means nothing elsewhere
       if (!adminRootHost(req.host) || !hasSession(req))
          return false;
-      // A browser sends the cookie with requests that other sites of this
-      // network make (they are the same site to it). Such a request may
-      // read nothing, since no reply to it carries CORS headers, and it may
-      // change nothing: whatever is more than a plain read has to come
-      // from the admin host's own pages.
-      bool read = (req.method == "GET" || req.method == "HEAD") && !req.getHeader("upgrade");
-      return read || fromOwnOrigin(req);
+      // ... and only on a request of the admin page's own, whatever its
+      // method (fromAdminPage).
+      return fromAdminPage(req);
    }
 
    bool cookieMayAct(const HttpRequest& req)

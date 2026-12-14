@@ -110,6 +110,13 @@ class Admin:
         self.host = 'x-admin.' + node.hostname
         self.origin = 'https://' + self.host
     def get(self, path, headers={}):
+        # The admin's cookie counts only on a request of the admin page's
+        # own. This client is no browser and says nothing of where a
+        # request is from, so with a cookie it says what the page's request
+        # would: the admin host's own origin.
+        headers = dict(headers)
+        if 'Cookie' in headers and 'Origin' not in headers and 'Sec-Fetch-Site' not in headers:
+            headers['Origin'] = self.origin
         return self.node.get(path, service='x-admin', headers=headers)
     def post(self, path, body=None, headers={}, origin=True):
         headers = dict(headers)
@@ -194,6 +201,10 @@ class TcpAdmin(Admin):
         return requests.request(method, 'https://127.0.0.1:%d%s' % (self.port, path), headers=headers,
                                 allow_redirects=False, timeout=10, verify=False, **kw)
     def get(self, path, headers={}, service='x-admin'):
+        # (As Admin.get: a cookie from this client comes with the admin host's own origin.)
+        headers = dict(headers)
+        if service == 'x-admin' and 'Cookie' in headers and 'Origin' not in headers and 'Sec-Fetch-Site' not in headers:
+            headers['Origin'] = self.origin
         return self.request('GET', path, service, headers)
     def post(self, path, body=None, headers={}, origin=True):
         headers = dict(headers)
@@ -711,7 +722,7 @@ class TestAdminLogin(unittest.TestCase):
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.headers['Cache-Control'], 'no-store')
             self.assertNotIn('Access-Control-Allow-Origin', reply.headers)
-            login = admin.get('/admin_login', remote)
+            login = admin.post('/admin_login', None, remote)
             self.assertEqual(login.status_code, 200, login.text)
             self.assertLessEqual(login.json()['expires'], time.time() + 601)
             return (reply.json()['token'], login.json()['access_token'])
@@ -722,7 +733,7 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.post('/admin-login/token', None, REMOTE).status_code, 401)
 
         # A caller with no admin session gets the chain token it always got
-        standing = admin.get('/admin_login').json()
+        standing = admin.post('/admin_login', None, origin=False).json()
         self.assertNotIn('expires', standing)
         self.assertEqual(stats(standing['access_token']), 200)
 
