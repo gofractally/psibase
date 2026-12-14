@@ -18,7 +18,12 @@ namespace psibase
       DefaultTestChain(const std::vector<std::string>& packageNames,
                        bool                            installUI = false,
                        const DatabaseConfig&           dbconfig  = {},
-                       bool                            pub       = true);
+                       bool                            pub       = true,
+                       // A test node's chain: its vault unlocked as
+                       // --insecure-test-mode unlocks one. false: a node
+                       // nobody signed in to (no vault, and nothing is an
+                       // admin's but a session).
+                       bool testNode = true);
 
       AccountNumber addService(const char* acc, const char* filename, bool show = false);
       AccountNumber addService(AccountNumber acc, const char* filename, bool show = false);

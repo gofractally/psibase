@@ -350,7 +350,18 @@ namespace
       TestChain&                 t;
       Passkey                    passkey;
 
-      Fixture() : owned(new TestChain), t(*owned) {}
+      // A TEST NODE's chain unless `production` is asked for: its vault is
+      // unlocked as --insecure-test-mode unlocks one, so the tester's
+      // connection (the node's socket) is an admin's by itself, which the
+      // tests use to set things up. `production`: a node nobody signed in
+      // to: no vault until a passkey makes one, and nothing is an admin's
+      // but a session.
+      enum Kind { testNode, production };
+      explicit Fixture(Kind kind = testNode) : owned(new TestChain), t(*owned)
+      {
+         if (kind == testNode)
+            t.unlockVault();
+      }
       explicit Fixture(TestChain& chain) : t(chain) {}
 
       // The environment alone, as it would have been when the node started
@@ -1594,14 +1605,12 @@ TEST_CASE("x-admin: where a request comes from makes it an admin's only on a tes
 
    SECTION("a node with no vault: nothing but a session")
    {
-      Fixture f;
+      Fixture f{Fixture::production};
       f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
       f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
-      // Before the node has started its session the one who asks is the
-      // node itself, loading its own services (no listener is open yet)
-      CHECK(f.send("GET", "/config").status == HttpStatus::ok);
-      CHECK(f.send("GET", "/config", "", {remote}).status == HttpStatus::unauthorized);
-      // Once it has: with the enrolment password in the environment, or not
+      // (The tester's chain has started its session: the node's own
+      // load, before that, is past.)
+      refusedEverywhere(f);
       f.start("");
       refusedEverywhere(f);
       f.start(password);
@@ -1611,7 +1620,7 @@ TEST_CASE("x-admin: where a request comes from makes it an admin's only on a tes
    SECTION("a node whose vault a passkey unlocked: nothing but a session")
    {
       // (The fault: any vault that is unlocked taken for a test node's.)
-      Fixture f;
+      Fixture f{Fixture::production};
       f.setEnv("PSIBASE_ADMIN_IP", "203.0.113.0/24,127.0.0.0/8");
       f.setEnv("PSIBASE_USERNAME_FIELD", "X-Remote-User");
       f.start(password);
@@ -1628,7 +1637,6 @@ TEST_CASE("x-admin: where a request comes from makes it an admin's only on a tes
    SECTION("a test node: its socket, and only while its vault is unlocked")
    {
       Fixture f;
-      tester::raw::testerVault(f.t.nativeHandle(), 1);
       f.start("");
       // (The fault: the socket an admin on no node at all, which would
       // leave every test and script without a way to set a node up.)
@@ -1653,7 +1661,7 @@ TEST_CASE("x-admin: where a request comes from makes it an admin's only on a tes
 
 TEST_CASE("x-admin login: a node that listens on TCP starts only with a passkey or the means to enrol one")
 {
-   Fixture           f;
+   Fixture           f{Fixture::production};
    const std::string http  = R"([{"protocol":"local","path":"/tmp/socket"},{"protocol":"http","address":"127.0.0.1","port":8080}])";
    const std::string https = R"([{"protocol":"http","address":"0.0.0.0","port":8080},{"protocol":"https","address":"0.0.0.0","port":8443}])";
    const std::string local = R"([{"protocol":"local","path":"/tmp/socket"}])";
@@ -1927,7 +1935,7 @@ TEST_CASE("node vault: the test's box is the page's and the node's")
 
 TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
 {
-   Fixture f;
+   Fixture f{Fixture::production};
    f.start(password);
    const auto secret = secretOf(0x21);
 
@@ -2076,13 +2084,8 @@ TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
          auto status = f.send("POST", path, "", headers).status;
          CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
       }
-      // The node's own socket is an admin, and no passkey
-      {
-         auto reply = f.send("POST", path, "", {{"Origin", ownOrigin}});
-         CHECK(reply.status == HttpStatus::forbidden);
-         CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body})
-                   .error.starts_with("Only a session of an admin passkey"));
-      }
+      // The node's own socket is nobody on a node that is not a test node
+      CHECK(f.send("POST", path, "", {{"Origin", ownOrigin}}).status == HttpStatus::unauthorized);
    }
    CHECK(f.vault({remote, cookie(session)}).state() == "unlocked");
 
@@ -2105,19 +2108,13 @@ TEST_CASE("x-admin vault: a sign-in with the passkey unlocks the node's vault")
       f.start(password);
       CHECK(f.vaultSignIn(secret).first == "unlocked");
    }
-   {
-      // By the socket: the state, and no passkey to speak of
-      auto view = f.vault({});
-      CHECK(view.state() == "unlocked");
-      CHECK(view.mine().first.empty());
-      CHECK(!view.canUnlock());
-      CHECK(view.why().starts_with("This session is not an admin passkey's"));
-   }
+   // By the socket: nothing, on a node that is not a test node
+   CHECK(f.send("GET", "/vault").status == HttpStatus::unauthorized);
 }
 
 TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks the vault approves it")
 {
-   Fixture f;
+   Fixture f{Fixture::production};
    f.start(password);
    REQUIRE(f.enroll().status == HttpStatus::ok);
    const Passkey alice   = f.passkey;
@@ -2327,7 +2324,8 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
 
 TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's state and nothing more")
 {
-   DefaultTestChain chain;
+   // (A chain of a node nobody signed in to: the vault is the passkey's to make.)
+   DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
    Fixture          f(chain);
    f.setPassword(password);
    REQUIRE(cookieOf(f.enroll()).size() == 43);
@@ -2336,8 +2334,9 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
    REQUIRE(made == "made");
 
    auto alice = chain.addAccount("alice");
-   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})").status ==
-           HttpStatus::ok);
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})",
+                  {remote, cookie(session), {"Origin", ownOrigin}})
+               .status == HttpStatus::ok);
    auto             aliceToken = chain.login(alice, SystemService::Accounts::service);
    const HttpHeader byCookie{"Cookie", "__Host-SESSION=" + aliceToken};
    const HttpHeader byBearer{"Authorization", "Bearer " + aliceToken};
@@ -2379,7 +2378,7 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
 
 TEST_CASE("x-admin vault: a passkey that gives its secret when it is made unlocks the vault with the enrolment, in one touch")
 {
-   Fixture f;
+   Fixture f{Fixture::production};
    f.start(password);
    const auto secret = secretOf(0x61);
 
@@ -2424,7 +2423,7 @@ TEST_CASE("x-admin vault: a passkey that gives its secret when it is made unlock
 
 TEST_CASE("x-admin vault: an enrolment the vault refuses still enrols, and says what the vault said")
 {
-   Fixture f;
+   Fixture f{Fixture::production};
    f.start(password);
    auto begin  = as<VaultSignInChallenge>(f.enrollBegin());
    auto client = clientData("webauthn.create", begin.challenge, ownOrigin);
@@ -2457,7 +2456,7 @@ namespace
 
 TEST_CASE("x-admin vault: a service's secret is set and removed with a touch of the passkey, and is never said back")
 {
-   Fixture f;
+   Fixture f{Fixture::production};
    f.start(password);
    REQUIRE(f.enroll().status == HttpStatus::ok);
    const auto u              = secretOf(0x41);
@@ -2549,7 +2548,6 @@ TEST_CASE("x-admin vault: a service's secret is set and removed with a touch of 
 TEST_CASE("x-admin vault: on a test node a secret is set by the node's admin, with no touch")
 {
    Fixture f;
-   f.t.unlockVault();
    f.start("");
    auto reply = f.send("POST", "/vault/set-secret", R"({"label":"x-signup.github","value":"v"})");
    INFO(text(reply));
