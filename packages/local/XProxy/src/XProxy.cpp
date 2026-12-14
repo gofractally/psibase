@@ -153,9 +153,29 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest request, std::optional<std
       // This allows RPC calls to be handled by the registered server
       if (auto registered = to<HttpServer>().getServer(subdomain))
       {
-         to<XHttp>().giveSocket(*socket, *registered, false);
-
          auto user = to<RTransact>().getUser(request);
+
+         // A CHAIN HOST THAT GOES THROUGH HERE IS HELD TO WHETHER VISITORS
+         // MUST SIGN IN, as every other is: the chain's HTTP service, which
+         // applies that for a request that reaches it, is not on this path
+         // (the chain's server is called directly, below). Whether they
+         // must is x-http's to say (its one reader of the node's setting).
+         // Here it is held strictly: with it on, a request that names no
+         // account is refused, a preflight apart (it carries nobody's
+         // name). What the chain's HTTP service lets a visitor have with
+         // it on (the sign-in page's own files, a signed transaction) is
+         // not let through here: a host routed through this service is one
+         // an operator put behind it.
+         if (!user && request.method != "OPTIONS" && to<XHttp>().identityRequired())
+         {
+            constexpr std::string_view words = R"({"error":"sign-in required"})";
+            return HttpReply{.status      = HttpStatus::unauthorized,
+                             .contentType = "application/json",
+                             .body        = std::vector(words.begin(), words.end()),
+                             .headers     = {{"Cache-Control", "no-store"}}};
+         }
+
+         to<XHttp>().giveSocket(*socket, *registered, false);
 
          // The chain's server for this name is given the request as the
          // chain's http service would give it: the account, and nothing
