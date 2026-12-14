@@ -57,3 +57,12 @@ h2 { font-size:13px; font-weight:400; color:var(--dim); text-transform:uppercase
 .pair { display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
 .pair input { min-height:44px; border:1px solid var(--line); border-radius:10px; padding:0 12px; background:var(--bg); }
 @media (max-width:700px) { .row > .pair { margin-left:0; flex:1 1 100%; justify-content:flex-start; } }
+.radio { display:flex; gap:12px; align-items:center; min-height:52px; padding:6px 16px; border-top:1px solid var(--line); cursor:pointer; }
+.radio:first-child { border-top:0; } .radio input { width:22px; height:22px; flex:none; margin:0; } .radio small { display:block; color:var(--dim); font-size:14px; }
+.from { font-size:14px; color:var(--dim); white-space:nowrap; }
+a.btn { display:inline-block; line-height:44px; text-decoration:none; text-align:center; color:inherit; }
+.dot { display:inline-block; flex:none; width:12px; height:12px; border-radius:50%; background:var(--ok); }
+.dot.behind { background:var(--warn); } .dot.off { background:var(--bad); }
+.row.tree { min-height:52px; } .row.tree.me { background:var(--hi); }
+details summary { min-height:44px; line-height:44px; cursor:pointer; color:var(--acc); }
+pre.term { background:#111; color:#e6e6e6; border-radius:12px; padding:14px; overflow:auto; font:13px/1.45 ui-monospace,Menlo,monospace; }

@@ -99,6 +99,8 @@ const sheet = (account, path) => {
         h("a", { class: "btn plain close", href: link({ path: null, typed: null, un: null }), text: "Done" }),
         h("p", { class: "crumbs", text: [account, ...path.split("/").slice(0, -1)].join(" › ") }),
         h("h1", { text: `Share “${name}”` }),
+        // (WHERE IT IS KEPT is the one line that differs between a folder at a provider and one on the network itself.)
+        h("p", { class: "crumbs", "data-where": item.kept ?? "provider", text: item.kept === "network" ? "Kept on the network itself" : `Kept at ${whose(account)} provider, ${space.provider}` }),
         saidLine(),
         un
             ? h(
@@ -137,12 +139,12 @@ const sheet = (account, path) => {
         h("p", {
             class: "foot",
             "data-uses": account,
-            text: `${item.kind === "file" ? "Somebody who can edit can replace this file." : "Somebody who can edit can add, replace and delete what is in this folder and the folders inside it."} What they put there uses ${whose(account)} storage (${space.used} of ${space.limit} used), never more than ${whose(account)} limit. They cannot share it further.`,
+            text: `${item.kind === "file" ? "Somebody who can edit can replace this file." : "Somebody who can edit can add, replace and delete what is in this folder and the folders inside it."} What they put there uses ${whose(account)} storage${item.kept === "network" ? " on the network" : ` (${space.used} of ${space.limit} used)`}, never more than ${whose(account)} limit. They cannot share it further.`,
         }),
         h(
             "p",
             { class: "foot", "data-sealed": item.sealed ? "yes" : "no" },
-            item.sealed ? `This ${item.kind} is sealed: only you and the people it is shared with can open it. Sharing it gives a person the means to open it.` : `This ${item.kind} is not sealed: the people who run ${whose(account)} provider could read it.`,
+            item.sealed ? `This ${item.kind} is sealed: only you and the people it is shared with can open it. Sharing it gives a person the means to open it.` : item.kept === "network" ? `This ${item.kind} is not sealed: the people who run the network's nodes could read it.` : `This ${item.kind} is not sealed: the people who run ${whose(account)} provider could read it.`,
         ),
         h("h2", { text: "Everybody else" }),
         h("div", { class: "card" }, everybody("none", "Cannot view it", null), everybody("signed", "Anyone signed in can view it", "They pay for what they read"), everybody("public", "Public: anyone can view it", `${account === me ? "You pay" : `${account} pays`} for what they read`)),

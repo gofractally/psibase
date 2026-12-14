@@ -32,6 +32,8 @@ const ITEMS = {
         { path: "trips", kind: "folder", items: 48, size: "220 MB" },
         { path: "notes", kind: "folder", items: 12, size: "90 KB", sealed: true },
         { path: "report.pdf", kind: "file", size: "1.1 MB", sealed: true },
+        // (Kept on the network itself, not at a provider: the SAME share, the same sheet.)
+        { path: "recipes", kind: "folder", items: 7, size: "40 KB", kept: "network" },
     ],
     bob: [{ path: "music", kind: "folder", items: 80, size: "300 MB" }],
     dave: [
@@ -53,6 +55,7 @@ const STATES = {
             { account: "alice", path: "trips", who: "bob", level: "edit", since: "Dec 12", by: ["alice"] },
             { account: "alice", path: "report.pdf", who: "bob", level: "view", since: "Dec 13", by: ["alice"] },
             { account: "dave", path: "report.pdf", who: "bob", level: "view", since: "Dec 9", by: ["dave"] },
+            { account: "alice", path: "recipes", who: "bob", level: "edit", since: "Dec 11", by: ["alice"] },
         ],
         everyone: { "larimerllc/site": "public" },
         waiting: [],

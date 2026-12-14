@@ -119,7 +119,7 @@ const STATES = [
             is((await p.locator("[data-uses]").innerText()).includes("What they put there uses your storage (1.9 GB of 5 GB used), never more than your limit."), true, "whose storage");
         },
     },
-    { n: "33", name: "bob-files", at: "me=bob&state=shared", check: async (p) => is(await p.locator("[data-shared-with-you] small").innerText(), "4 items from larimerllc, alice and dave", "bob's Shared with you") },
+    { n: "33", name: "bob-files", at: "me=bob&state=shared", check: async (p) => is(await p.locator("[data-shared-with-you] small").innerText(), "5 items from larimerllc, alice and dave", "bob's Shared with you") },
     {
         n: "34",
         name: "shared-with-you",
@@ -178,7 +178,24 @@ const STATES = [
         act: async (p) => (await p.click("[data-leave='alice/trips']"), await p.click("[data-do=leave]")),
         check: async (p) => {
             is(await said(p), "Removed. alice's folder trips is no longer shared with you.", "what the page says");
-            is(await p.locator("[data-shared]").count(), 3, "what is left");
+            is(await p.locator("[data-shared]").count(), 4, "what is left");
+        },
+    },
+    {
+        n: "46",
+        name: "kept-at-a-provider",
+        at: "me=alice&state=shared&path=trips",
+        check: async (p) => (is(await p.locator("[data-where]").innerText(), "Kept at your provider, acmehost", "where it is kept"), is(await p.locator("[data-person=bob]").getAttribute("data-level"), "edit", "bob's level")),
+    },
+    {
+        n: "47",
+        name: "kept-on-the-network",
+        at: "me=alice&state=shared&path=recipes",
+        check: async (p) => {
+            is(await p.locator("[data-where]").innerText(), "Kept on the network itself", "where it is kept");
+            is(await p.locator("[data-person=bob]").getAttribute("data-level"), "edit", "bob's level, in the same sheet");
+            is(await p.locator("[data-sealed]").innerText(), "This folder is not sealed: the people who run the network's nodes could read it.", "the sealing line");
+            is(await p.locator("select[name=level] option").count(), 2, "the same two levels to add somebody with");
         },
     },
     { n: "43", name: "details", plumbing: true, at: "me=alice&state=shared&path=trips&details=1", check: async (p) => is(await p.locator("details p").nth(1).innerText(), "Can view is R (read). Can edit is RW (read and write), for this folder and everything under it.", "what Details says") },
