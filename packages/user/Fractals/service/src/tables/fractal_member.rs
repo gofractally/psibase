@@ -10,6 +10,7 @@ use crate::{
 use async_graphql::ComplexObject;
 use psibase::services::transact::Wrapper as TransactSvc;
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl FractalMember {
     pub async fn fractal_details(&self) -> Fractal {

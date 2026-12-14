@@ -390,7 +390,7 @@ impl<'de> Deserialize<'de> for SqlRow {
     }
 }
 /// Block context for an event row
-#[derive(SimpleObject, Default, Clone)]
+#[derive(SimpleObject, psio::GraphqlObject, Default, Clone)]
 pub struct EventBlockInfo {
     pub block_num: Option<BlockNum>,
     pub block_time: Option<BlockTime>,
@@ -407,7 +407,10 @@ struct SqlRowWithBlockContext {
 ///
 /// `T`'s fields are flattened alongside `block`. `T` must not have a field named
 /// `block`.
-#[derive(SimpleObject)]
+// Both GraphQL layers describe it: async-graphql for a query sent as text,
+// psio::graphql for one sent as pql. They agree on its name
+// (`<T>WithBlockContext`) and on `flatten`.
+#[derive(SimpleObject, psio::GraphqlObject)]
 #[graphql(name_type)]
 pub struct WithBlockContext<T: OutputType + ContainerType> {
     pub block: EventBlockInfo,

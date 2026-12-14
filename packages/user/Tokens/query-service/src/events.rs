@@ -4,7 +4,7 @@ use psibase::{AccountNumber, Memo};
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
 pub struct SupplyEvent {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     token_id: TID,
@@ -13,7 +13,7 @@ pub struct SupplyEvent {
     amount: String,
     memo: Memo,
 }
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
 pub struct ConfigureEvent {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     token_id: TID,
@@ -21,7 +21,7 @@ pub struct ConfigureEvent {
     memo: Memo,
 }
 
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
 pub struct BalanceEvent {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     token_id: TID,

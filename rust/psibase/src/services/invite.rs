@@ -6,7 +6,7 @@ use async_graphql::{InputObject, SimpleObject};
 #[derive(
     Debug,
     Clone,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,

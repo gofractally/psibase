@@ -19,7 +19,7 @@ pub mod tables {
     }
 
     #[table(name = "EvaluationTable", index = 1)]
-    #[derive(Default, SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Evaluation {
         pub id: u32,
         pub created_at: u32,
@@ -36,7 +36,7 @@ pub mod tables {
     #[table(name = "UserTable", index = 2)]
     #[derive(
         Default,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         Debug,
         Clone,
         psio::PsszPack,
@@ -59,7 +59,7 @@ pub mod tables {
     #[table(name = "GroupTable", index = 3)]
     #[derive(
         Default,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         Debug,
         Clone,
         psio::PsszPack,
@@ -79,7 +79,7 @@ pub mod tables {
     #[table(name = "UserSettingsTable", index = 4)]
     #[derive(
         Default,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         Debug,
         Clone,
         psio::PsszPack,

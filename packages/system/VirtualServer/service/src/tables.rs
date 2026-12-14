@@ -39,7 +39,7 @@ pub mod tables {
     }
 
     #[table(name = "BillingConfigTable", index = 1)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct BillingConfig {
@@ -60,7 +60,7 @@ pub mod tables {
     /// The specs of the virtual server and the specs required by each node
     /// and are used to configure the network specs.
     #[table(name = "ServerSpecsTable", index = 2)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct ServerSpecs {
         /// Amount of bandwidth capacity per second per server
         pub net_bps: u64,
@@ -82,7 +82,7 @@ pub mod tables {
     }
 
     #[table(name = "NetworkVariablesTable", index = 3)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     /// Variables that are used to derive the specs of the network from the server specs.
     pub struct NetworkVariables {
         /// How much faster a node replays blocks compared to the live network
@@ -116,7 +116,7 @@ pub mod tables {
     #[table(name = "NetworkSpecsTable", index = 4)]
     #[derive(
         Debug,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         Clone,
         Default,
         psio::PsszPack,
@@ -145,7 +145,7 @@ pub mod tables {
     /// Settings related to the automatic management of an account resource buffer.
     /// If an account has not configured these settings, a default configuration will be used.
     #[table(name = "UserSettingsTable", index = 5)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct UserSettings {
         #[primary_key]
         pub user: AccountNumber,
@@ -176,7 +176,7 @@ pub mod tables {
     /// A rate-limited resource is one that has a max capacity per unit time and uses
     /// a "difficulty adjustment" algorithm to adjust price based on congestion.
     #[table(name = "RateLimitPricingTable", index = 6)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct RateLimitPricing {
         #[primary_key]
@@ -212,7 +212,7 @@ pub mod tables {
     #[table(name = "CapacityPricingTable", index = 7)]
     #[derive(
         Debug,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         Clone,
         Default,
         psio::PsszPack,
@@ -242,7 +242,7 @@ pub mod tables {
 
     /// A producer that accepts payment for resources through a node-local app.
     #[table(name = "ResourceProviderTable", index = 8)]
-    #[derive(Debug, SimpleObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[serde(rename_all = "camelCase")]
     #[graphql(complex)]
     pub struct ResourceProvider {

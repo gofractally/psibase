@@ -113,6 +113,7 @@ impl Levy {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl Levy {
     pub async fn fractal(&self) -> Fractal {

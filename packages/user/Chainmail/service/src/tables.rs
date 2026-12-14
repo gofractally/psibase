@@ -13,7 +13,7 @@ pub mod tables {
     }
 
     #[table(name = "SavedMessageTable", index = 1)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct SavedMessage {
         #[primary_key]
         pub msg_id: u64,

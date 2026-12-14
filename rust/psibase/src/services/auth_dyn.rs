@@ -7,7 +7,7 @@ pub mod policy {
     #[derive(
         Debug,
         Clone,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -29,7 +29,7 @@ pub mod policy {
     #[derive(
         Debug,
         Clone,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,

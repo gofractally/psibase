@@ -29,6 +29,7 @@ impl FractalExile {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl FractalExile {
     pub async fn fractal(&self) -> Fractal {

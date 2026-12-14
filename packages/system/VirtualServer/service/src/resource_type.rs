@@ -1,11 +1,22 @@
 use psibase::abort_message;
 
-#[derive(async_graphql::Enum, Copy, Clone, Eq, PartialEq, Hash)]
+// Described to both GraphQL layers: async-graphql's `Enum` for a query sent
+// as text, and a PSIO enum (one byte on the wire, the same names as text)
+// for one sent as pql.
+#[derive(
+    async_graphql::Enum, Copy, Clone, Eq, PartialEq, Hash, Debug,
+    psio::JsonText, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema,
+)]
+#[repr(u8)]
 pub enum ResourceType {
-    Cpu,
-    Net,
-    Disk,
+    #[psio(name = "CPU")]
+    Cpu = 0,
+    #[psio(name = "NET")]
+    Net = 1,
+    #[psio(name = "DISK")]
+    Disk = 2,
 }
+psio::graphql_scalar!(ResourceType);
 
 impl ResourceType {
     pub const fn as_id(self) -> u8 {

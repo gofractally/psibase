@@ -122,6 +122,7 @@ impl GuildInvite {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl GuildInvite {
     pub async fn guild(&self) -> Guild {

@@ -6,7 +6,7 @@ pub mod service {
 
 
     #[derive(
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -19,7 +19,7 @@ pub mod service {
     }
 
     #[derive(
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -40,6 +40,7 @@ pub mod service {
     }
 
     /// In GraphQL the bytes are hex text, as in JSON.
+    #[psio::graphql_object(complex)]
     #[async_graphql::ComplexObject]
     impl StagedTx {
         async fn txid(&self) -> String {
@@ -51,7 +52,7 @@ pub mod service {
     /// `ResponseTable`.
     #[derive(
         Debug,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,

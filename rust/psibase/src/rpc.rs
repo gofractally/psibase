@@ -71,7 +71,7 @@ async fn as_json_or_pssz<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszU
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, SimpleObject, InputObject)]
+#[derive(Debug, Clone, Serialize, Deserialize, SimpleObject, psio::GraphqlObject, InputObject)]
 #[serde(rename_all = "camelCase")]
 #[graphql(input_name = "TaposRefBlockInput")]
 pub struct TaposRefBlock {

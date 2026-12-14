@@ -3,6 +3,7 @@
 #include <psibase/Table.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psio/graphql.hpp>
+#include <psio/graphql/pql.hpp>
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <psio/key.hpp>
@@ -121,11 +122,45 @@ namespace psibase
    /// a service whose pages are bounded otherwise may raise them.
    ///
    /// See PSIO's `docs/graphql.md` and the [connection example](#connection-example).
+   /// Handles the pql endpoints of a query service:
+   ///
+   /// * `POST /pql`: the body is a query's signature and the pql query; the
+   ///   reply is the answer (the data and the field errors, the reason the
+   ///   query was refused, or "compiled for other field definitions").
+   /// * `GET` or `POST /pql-schema`: the service's schema, as PSSZ.
+   ///
+   /// Both are `application/octet-stream`. [serveGraphQL] calls this first, so
+   /// a service that serves GraphQL serves pql. The Rust services answer the
+   /// same requests (`psibase::serve_pql`).
+   template <typename QueryRoot>
+   std::optional<HttpReply> servePql(const HttpRequest& request, const QueryRoot& queryRoot)
+   {
+      using Pql   = psio::graphql::pql::service<std::remove_cvref_t<QueryRoot>>;
+      auto target = ((std::string_view)request.target).substr(0, request.target.find('?'));
+      std::vector<char> body;
+      if (target == "/pql" && request.method == "POST")
+         body = Pql::answer(queryRoot, std::span<const char>{request.body.data(), request.body.size()});
+      else if (target == "/pql-schema" && (request.method == "GET" || request.method == "POST"))
+         body = Pql::schema_bytes();
+      else
+         return std::nullopt;
+      return HttpReply{
+          .contentType = "application/octet-stream",
+          .body        = {body.data(), body.data() + body.size()},
+          .headers     = allowCors(),
+      };
+   }
+
    template <typename QueryRoot>
    std::optional<HttpReply> serveGraphQL(const HttpRequest&           request,
                                          const QueryRoot&             queryRoot,
                                          const psio::graphql::limits& limits = {})
    {
+      // A query sent as pql (a compiled query: psio/graphql/pql.hpp): the
+      // client parsed the text, and the answer is PSSZ, which the client
+      // turns into JSON. `/pql-schema` is what it compiles against.
+      if (auto reply = servePql(request, queryRoot))
+         return reply;
       using Schema = psio::graphql::schema<std::remove_cvref_t<QueryRoot>>;
       auto req     = detail::parseGraphQLRequest(request);
       if (req.kind == detail::GraphQLRequest::getSchema)

@@ -8,7 +8,7 @@ pub mod tables {
         };
 
     #[table(name = "ManagementTable", index = 0)]
-    #[derive(SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Management {
         #[primary_key]
         pub account: AccountNumber,

@@ -11,7 +11,7 @@ pub mod tables {
     const ONE_MILLION: u32 = 1_000_000;
 
     #[table(name = "RateLimitTable", index = 0)]
-    #[derive(Default, SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct RateLimit {
         #[primary_key]
         pub nft_id: u32,
@@ -304,6 +304,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl RateLimit {
         pub async fn admin(&self) -> Option<AccountNumber> {

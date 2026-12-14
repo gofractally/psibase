@@ -3,7 +3,7 @@ pub mod tables {
     use async_graphql::SimpleObject;
     use psibase::{AccountNumber, Action, Checksum256, TimePointUSec};
 
-    #[derive(SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct ActionList {
         pub actions: Vec<Action>,
     }
@@ -18,7 +18,7 @@ pub mod tables {
 
     /// A table that contains all of the transactions currently staged.
     #[table(name = "StagedTxTable", index = 1)]
-    #[derive(SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct StagedTx {
         /// Unique ID for a staged transaction
@@ -48,6 +48,7 @@ pub mod tables {
     }
 
     /// In GraphQL the bytes are hex text, as in JSON.
+    #[psio::graphql_object(complex)]
     #[async_graphql::ComplexObject]
     impl StagedTx {
         async fn txid(&self) -> String {
@@ -67,7 +68,7 @@ pub mod tables {
     }
 
     #[table(name = "LastUsedTable", index = 2)]
-    #[derive(Default, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct LastUsed {
         pub id: u32,
     }
@@ -78,7 +79,7 @@ pub mod tables {
 
     /// A table that contains all of the responses to staged transactions.
     #[table(name = "ResponseTable", index = 3)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Response {
         /// The ID of the staged transaction
         pub id: u32,
@@ -111,7 +112,7 @@ pub mod tables {
     /// Table can be used to search for all parties in a staged transaction, or all
     /// staged transactions related to a given party.
     #[table(name = "StagedTxPartyTable", index = 4)]
-    #[derive(SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct StagedTxParty {
         /// The ID of the staged transaction
         pub id: u32,

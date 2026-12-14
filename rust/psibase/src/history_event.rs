@@ -25,7 +25,7 @@ use crate::{AccountNumber, MethodNumber};
     psio::ToPsszSchema,
     psio::JsonText,
     psio::Serde,
-    async_graphql::SimpleObject,
+    async_graphql::SimpleObject, psio::GraphqlObject,
 )]
 pub struct Audience {
     pub readers: Vec<AccountNumber>,

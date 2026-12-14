@@ -69,6 +69,7 @@ impl Role {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl Role {
     #[graphql(name = "account")]

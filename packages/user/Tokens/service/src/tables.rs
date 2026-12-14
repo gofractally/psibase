@@ -88,7 +88,7 @@ pub mod tables {
     }
 
     #[table(name = "TokenTable", index = 1)]
-    #[derive(SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Token {
         #[primary_key]
@@ -251,6 +251,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Token {
         pub async fn owner(&self) -> Option<AccountNumber> {
@@ -293,7 +294,7 @@ pub mod tables {
     }
 
     #[table(name = "BalanceTable", index = 2)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Balance {
         pub account: AccountNumber,
@@ -379,6 +380,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Balance {
         pub async fn balance(&self) -> Decimal {
@@ -413,7 +415,7 @@ pub mod tables {
     }
 
     #[table(name = "SharedBalanceTable", index = 3)]
-    #[derive(SimpleObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct SharedBalance {
         #[primary_key]
@@ -426,6 +428,7 @@ pub mod tables {
         pub balance: Quantity,
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl SharedBalance {
         pub async fn token(&self) -> Token {
@@ -660,7 +663,7 @@ pub mod tables {
     });
 
     #[table(name = "BalanceConfigTable", index = 4)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct BalanceConfig {
         pub account: AccountNumber,
         pub token_id: TID,
@@ -718,6 +721,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl BalanceConfig {
         pub async fn settings(&self) -> BalanceFlagsJson {
@@ -726,7 +730,7 @@ pub mod tables {
     }
 
     #[table(name = "UserConfigTable", index = 5)]
-    #[derive(SimpleObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct UserConfig {
         #[primary_key]
@@ -773,6 +777,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl UserConfig {
         pub async fn settings(&self) -> BalanceFlagsJson {
@@ -781,7 +786,7 @@ pub mod tables {
     }
 
     #[table(name = "ConfigTable", index = 6)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct ConfigRow {
         pub sys_tid: TID,
@@ -792,6 +797,7 @@ pub mod tables {
         fn pk(&self) {}
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl ConfigRow {
         pub async fn token(&self) -> Token {
@@ -800,7 +806,7 @@ pub mod tables {
     }
 
     #[table(name = "UserPendingTable", index = 7)]
-    #[derive(SimpleObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct UserPendingRecord {
         #[graphql(skip)]
@@ -810,6 +816,7 @@ pub mod tables {
         pub shared_bal_id: u64,
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl UserPendingRecord {
         pub async fn shared_bal(&self) -> SharedBalance {
@@ -853,7 +860,7 @@ pub mod tables {
     }
 
     #[table(name = "SubAccountTable", index = 8)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct SubAccount {
         pub account: AccountNumber,
         pub sub_account: String,
@@ -981,7 +988,7 @@ pub mod tables {
     }
 
     #[table(name = "SubAccountBalanceTable", index = 9)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct SubAccountBalance {
         #[graphql(skip)]
@@ -1043,6 +1050,7 @@ pub mod tables {
             self.balance
         }
     }
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl SubAccountBalance {
         pub async fn balance(&self) -> Decimal {

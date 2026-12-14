@@ -9,14 +9,14 @@ pub mod service {
 
     const RECOVERY_TIME: Seconds = Seconds::from_ticks(15 * 60);
 
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct RecoveryKey {
         key: SubjectPublicKeyInfo,
         expiration: TimePointSec,
     }
 
     #[table(name = "AuthTable", index = 0)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct AuthRow {
         #[primary_key]
@@ -29,6 +29,7 @@ pub mod service {
     }
 
     /// In GraphQL the bytes are hex text, as in JSON.
+    #[psio::graphql_object(complex)]
     #[async_graphql::ComplexObject]
     impl AuthRow {
         async fn key_fingerprint(&self) -> String {

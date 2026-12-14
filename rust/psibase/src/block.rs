@@ -24,7 +24,7 @@ pub type BlockTime = TimePointUSec;
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     PartialEq,
     Eq,
@@ -55,6 +55,7 @@ pub struct Action {
 }
 
 /// In GraphQL the bytes are hex text, as in JSON.
+#[psio::graphql_object(complex)]
 #[async_graphql::ComplexObject]
 impl Action {
     #[allow(non_snake_case)]
@@ -85,7 +86,7 @@ pub struct GenesisService {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     PartialEq,
     Eq,
@@ -106,6 +107,7 @@ pub struct Claim {
 }
 
 /// In GraphQL the bytes are hex text, as in JSON.
+#[psio::graphql_object(complex)]
 #[async_graphql::ComplexObject]
 impl Claim {
     #[allow(non_snake_case)]
@@ -140,7 +142,7 @@ impl Claim {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     PartialEq,
     Eq,
@@ -170,7 +172,7 @@ impl Tapos {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     PartialEq,
     Eq,
@@ -217,7 +219,7 @@ type TermNum = u32;
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,
@@ -237,7 +239,7 @@ pub struct Producer {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,
@@ -254,7 +256,7 @@ pub struct CftConsensus {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,
@@ -286,7 +288,7 @@ impl ConsensusData {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,
@@ -306,7 +308,7 @@ pub struct ConsensusBytes {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,
@@ -326,6 +328,7 @@ pub struct BlockHeaderAuthAccount {
 }
 
 /// In GraphQL the bytes are hex text, as in JSON.
+#[psio::graphql_object(complex)]
 #[async_graphql::ComplexObject]
 impl BlockHeaderAuthAccount {
     #[allow(non_snake_case)]
@@ -357,7 +360,7 @@ pub struct JointConsensus {
     Debug,
     Clone,
     Default,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,

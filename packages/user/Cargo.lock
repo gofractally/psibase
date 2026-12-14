@@ -3721,6 +3721,7 @@ dependencies = [
  "serde_json",
  "tokens2",
  "tokens2-core",
+ "tokens2-plugin",
 ]
 
 [[package]]

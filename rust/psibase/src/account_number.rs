@@ -57,7 +57,7 @@ impl psio::json::TextForm for AccountNumber {
     }
 }
 psio::json_text_form!(AccountNumber);
-psio::async_graphql_scalar!(AccountNumber, "AccountNumber");
+psio::async_graphql_scalar!(AccountNumber, "AccountNumber", pql);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subaccount(pub u8);

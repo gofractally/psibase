@@ -17,14 +17,14 @@ mod service {
 
     use serde_aux::field_attributes::deserialize_number_from_string;
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     struct EvaluationFinish {
         guild: AccountNumber,
         #[serde(deserialize_with = "deserialize_number_from_string")]
         evaluation_id: u32,
     }
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     struct ScheduledEvaluation {
         fractal: AccountNumber,
         guild: AccountNumber,
@@ -40,7 +40,7 @@ mod service {
         finish_by: u32,
     }
 
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct GroupFinish {
         evaluation_id: u32,
         group_number: u32,
@@ -75,7 +75,7 @@ mod service {
         }
     }
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     struct NewGroup {
         owner: AccountNumber,
         #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -87,6 +87,14 @@ mod service {
 
     struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         async fn get_groups_created(
@@ -313,7 +321,7 @@ mod service {
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
         // Services graphql queries
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             // Serves a GraphiQL UI interface at the /graphiql endpoint
             .or_else(|| serve_graphiql(&request))
     }

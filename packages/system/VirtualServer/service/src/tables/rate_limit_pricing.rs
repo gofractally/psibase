@@ -238,7 +238,7 @@ impl RateLimitPricing {
     }
 }
 
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct Thresholds {
     /// The percentage of average consumption below which the price of the
     /// resource will decrease
@@ -248,6 +248,7 @@ pub struct Thresholds {
     pub congested_pct: String,
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl RateLimitPricing {
     /// The resource usage as a percentage of total capacity averaged over the

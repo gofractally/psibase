@@ -638,7 +638,7 @@ pub type RunToken = Vec<u8>;
     Copy,
     Clone,
     Debug,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     psio::PsszPack,
     psio::PsszUnpack,

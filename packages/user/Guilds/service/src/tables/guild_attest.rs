@@ -77,6 +77,7 @@ impl GuildAttest {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl GuildAttest {
     pub async fn guild(&self) -> Guild {

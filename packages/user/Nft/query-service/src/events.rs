@@ -4,7 +4,7 @@ use psibase::{AccountNumber, Memo};
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct OwnerChangeEvent {
     #[serde(rename = "nftId", deserialize_with = "deserialize_number_from_string")]
@@ -17,6 +17,7 @@ pub struct OwnerChangeEvent {
     memo: Memo,
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl OwnerChangeEvent {
     pub async fn action(&self) -> String {

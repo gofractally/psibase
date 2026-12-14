@@ -515,6 +515,7 @@ fn sys_decimal(value: u64) -> Decimal {
     Decimal::new(Quantity::new(value), sys_token_precision())
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl CapacityPricing {
     /// Reserve tokens required by the current curve position, denominated in the system token.

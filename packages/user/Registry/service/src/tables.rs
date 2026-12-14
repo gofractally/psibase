@@ -8,7 +8,7 @@ pub mod tables {
         Default,
         Debug,
         Clone,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -47,7 +47,7 @@ pub mod tables {
     }
 
     #[table(name = "NextIdTable", index = 1)]
-    #[derive(Default, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct NextId {
         pub id: u32,
     }
@@ -98,7 +98,7 @@ pub mod tables {
     #[derive(
         Debug,
         Clone,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         PartialEq,
         psio::PsszPack,
         psio::PsszUnpack,
@@ -134,7 +134,7 @@ pub mod tables {
     /// This table maps apps to their tags
     /// One AppTag record per app-tag pair
     #[table(name = "AppTagsTable", index = 3)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct AppTag {
         /// The unique identifier for the app
         pub app_id: AccountNumber,
@@ -214,6 +214,7 @@ pub mod impls {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl AppMetadata {
         async fn tags(&self) -> Vec<String> {

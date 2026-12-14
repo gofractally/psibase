@@ -14,7 +14,7 @@ mod service {
     const MAX_LIST: usize = 100;
 
     /// What it takes to buy a symbol now.
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct Quote {
         /// It exists already: it cannot be bought.
         taken: bool,
@@ -33,7 +33,7 @@ mod service {
     }
 
     /// A symbol and the NFT that carries it.
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct HeldSymbol {
         symbol: AccountNumber,
         nft: u32,
@@ -42,7 +42,7 @@ mod service {
         offered: bool,
     }
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     #[graphql(complex)]
     struct SymbolEvent {
         symbol: AccountNumber,
@@ -52,6 +52,7 @@ mod service {
         action: u8,
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl SymbolEvent {
         pub async fn action(&self) -> String {
@@ -65,6 +66,14 @@ mod service {
 
     struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// Fetch price information according to symbol length
@@ -191,7 +200,7 @@ mod service {
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
         // Services graphql queries
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             // Serves a GraphiQL UI interface at the /graphiql endpoint
             .or_else(|| serve_graphiql(&request))
     }

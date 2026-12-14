@@ -66,11 +66,23 @@ const queryCacheKey = (req: HttpRequest, uri: string): string | undefined => {
     } catch {
         return undefined;
     }
+    // A query sent as pql (a compiled GraphQL query: psio::graphql) is a
+    // binary POST to `/pql`, and the schema it was compiled against comes
+    // from `/pql-schema`. Both only read.
+    const isPql =
+        method === "POST" && (path.endsWith("/pql") || path.endsWith("/pql-schema"));
     const isQuery =
-        method === "GET" || (method === "POST" && path.endsWith("/graphql"));
+        method === "GET" ||
+        (method === "POST" && path.endsWith("/graphql")) ||
+        isPql;
     if (!isQuery) return undefined;
-    const body =
-        req.body && typeof req.body.val === "string" ? req.body.val : req.body ? undefined : "";
+    const val: unknown = req.body ? req.body.val : "";
+    let body: string | undefined;
+    if (typeof val === "string") {
+        body = val;
+    } else if (isPql && val instanceof Uint8Array) {
+        body = Array.from(val, (b) => b.toString(16).padStart(2, "0")).join("");
+    }
     if (body === undefined) return undefined; // a binary body: not a query we know
     const auth =
         req.headers.find((h) => h.key.toLowerCase() === "authorization")?.value ??

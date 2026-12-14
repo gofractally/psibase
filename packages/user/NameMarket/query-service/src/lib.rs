@@ -43,6 +43,7 @@ mod service {
         }
     }
 
+    #[psio::graphql_object]
     #[Object]
     impl Auction {
         async fn length(&self) -> u8 {
@@ -92,7 +93,7 @@ mod service {
         }
     }
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     #[graphql(complex)]
     struct AccountEvent {
         owner: AccountNumber,
@@ -102,6 +103,7 @@ mod service {
         action: u8,
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl AccountEvent {
         pub async fn action(&self) -> String {
@@ -156,6 +158,14 @@ mod service {
         }
     }
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// Current prices for each configured and enabled market (sparse list)
@@ -246,7 +256,7 @@ mod service {
             "permission denied: serveSys only callable by 'http-server'",
         );
 
-        None.or_else(|| serve_graphql(&request, Query { user }))
+        None.or_else(|| serve_graphql_and_pql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
     }
 }

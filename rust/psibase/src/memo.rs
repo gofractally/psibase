@@ -73,4 +73,4 @@ impl From<&str> for Memo {
     }
 }
 
-psio::async_graphql_scalar!(Memo, "Memo");
+psio::async_graphql_scalar!(Memo, "Memo", pql);

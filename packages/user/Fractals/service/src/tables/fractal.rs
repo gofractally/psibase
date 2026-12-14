@@ -227,6 +227,7 @@ impl Fractal {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl Fractal {
     async fn memberships(

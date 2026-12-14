@@ -1,7 +1,13 @@
 //! What the queries return.
+//!
+//! Each type is described to both GraphQL layers: async-graphql
+//! (`SimpleObject`) answers a query sent as text, `psio::graphql`
+//! (`GraphqlObject`) one sent as pql. The two read the same `#[graphql(..)]`
+//! options and name the fields the same way.
 
 use async_graphql::SimpleObject;
 use psibase::AccountNumber;
+use psio::GraphqlObject;
 use serde::Deserialize;
 use serde_aux::field_attributes::{deserialize_number_from_string, deserialize_string_from_number};
 use tokens2_core::view::{TokenInfo, View};
@@ -11,7 +17,7 @@ fn name(account: u64) -> String {
 }
 
 /// A token's public details. Amounts are the stored integers as digits.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, GraphqlObject)]
 pub struct Token {
     pub id: u32,
     pub precision: u8,
@@ -47,7 +53,7 @@ impl Token {
 
 /// A token on its owner's page: the token's details, and whether the
 /// account still has to accept its ownership.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, GraphqlObject)]
 pub struct OwnedToken {
     #[graphql(flatten)]
     pub token: Token,
@@ -56,7 +62,7 @@ pub struct OwnedToken {
 }
 
 /// The reader's own figures for one token.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, GraphqlObject)]
 pub struct Holding {
     pub token_id: u32,
     /// What the reader can spend itself.
@@ -71,7 +77,7 @@ pub struct Holding {
 
 /// An escrow the reader is the beneficiary of, or a transfer it sent that
 /// still waits.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, GraphqlObject)]
 pub struct Escrow {
     pub token_id: u32,
     pub trustee: String,
@@ -89,7 +95,7 @@ pub struct Escrow {
 }
 
 /// One reader's view of the ledger, as of the block the query was run at.
-#[derive(SimpleObject)]
+#[derive(SimpleObject, GraphqlObject)]
 pub struct WalletSnapshot {
     pub tokens: Vec<Token>,
     pub holdings: Vec<Holding>,
@@ -136,7 +142,7 @@ impl WalletSnapshot {
 /// of the address they are at, with the two addresses' types; an address
 /// that does not apply is empty accounts. `tag` names a transfer that
 /// waited, in the entry that made it and the one that ended it.
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, GraphqlObject)]
 pub struct Activity {
     #[serde(deserialize_with = "deserialize_number_from_string")]
     pub token_id: u32,

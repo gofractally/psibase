@@ -8,6 +8,9 @@
 
 mod types;
 
+#[cfg(test)]
+mod parity;
+
 /// The most ids one query takes, and the most rows one list returns.
 pub const MAX_IDS: usize = 100;
 /// How many tokens, newest first, a search for what an account owns
@@ -38,10 +41,10 @@ mod service {
         Chain::reader(tokens2::SERVICE)
     }
 
-    fn watch_set(watch: Option<Vec<u32>>) -> async_graphql::Result<BTreeSet<u32>> {
+    fn watch_set(watch: Option<Vec<u32>>) -> Result<BTreeSet<u32>, String> {
         let watch = watch.unwrap_or_default();
         if watch.len() > MAX_IDS {
-            return Err(async_graphql::Error::new("at most 100 tokens may be watched"));
+            return Err("at most 100 tokens may be watched".into());
         }
         Ok(watch.into_iter().filter(|id| *id != 0).collect())
     }
@@ -54,51 +57,31 @@ mod service {
         user: Option<AccountNumber>,
     }
 
+    /// The queries. Each is written once, here, and returns a plain
+    /// `Result`; the two GraphQL layers below only say how it is asked for.
     impl Query {
-        fn check_user_auth(&self, user: AccountNumber) -> async_graphql::Result<()> {
+        fn check_user_auth(&self, user: AccountNumber) -> Result<(), String> {
             if self.user != Some(user) {
-                return Err(async_graphql::Error::new(format!(
+                return Err(format!(
                     "permission denied: '{}' must authorize your app to make this query. Send it through `tokens2:plugin/authorized::graphql`.",
                     user
-                )));
+                ));
             }
             Ok(())
         }
-    }
 
-    #[Object]
-    impl Query {
-        /// Everything `user` may see of the ledger: the start of a live
-        /// view. It does not say which block it was read at; whoever
-        /// runs the query knows (the node's event socket says, with the
-        /// answer, and sends the events of the blocks after it). `watch` lists tokens whose details are
-        /// wanted whether or not the user holds them. The user only.
-        async fn wallet(
-            &self,
-            user: AccountNumber,
-            watch: Option<Vec<u32>>,
-        ) -> async_graphql::Result<WalletSnapshot> {
+        fn wallet_of(&self, user: AccountNumber, watch: Option<Vec<u32>>) -> Result<WalletSnapshot, String> {
             self.check_user_auth(user)?;
             let watch = watch_set(watch)?;
             Ok(WalletSnapshot::new(&view::snapshot(&ledger(), user.value, 0, &watch)))
         }
 
-        /// The same for a reader who is not signed in: the system token
-        /// and the watched tokens. Public.
-        async fn publicView(&self, watch: Option<Vec<u32>>) -> async_graphql::Result<WalletSnapshot> {
+        fn public_view_of(&self, watch: Option<Vec<u32>>) -> Result<WalletSnapshot, String> {
             let watch = watch_set(watch)?;
             Ok(WalletSnapshot::new(&view::snapshot(&ledger(), 0, 0, &watch)))
         }
 
-        /// A token's public details.
-        async fn token(&self, tokenId: u32) -> Option<Token> {
-            read_token(&ledger(), tokenId)
-        }
-
-        /// The token a symbol is on, if it is on one. Public.
-        async fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
-            // No symbol is the account number 0, which every token
-            // without one has: it finds nothing.
+        fn token_by_symbol_of(&self, symbol: AccountNumber) -> Option<Token> {
             if symbol.value == 0 {
                 return None;
             }
@@ -109,27 +92,15 @@ mod service {
             read_token(&ledger(), row.id)
         }
 
-        /// The public details of up to 100 tokens, in the order asked;
-        /// null where there is no such token.
-        async fn tokens(&self, ids: Vec<u32>) -> async_graphql::Result<Vec<Option<Token>>> {
+        fn tokens_of(&self, ids: Vec<u32>) -> Result<Vec<Option<Token>>, String> {
             if ids.len() > MAX_IDS {
-                return Err(async_graphql::Error::new("at most 100 tokens per query"));
+                return Err("at most 100 tokens per query".into());
             }
             let chain = ledger();
             Ok(ids.into_iter().map(|id| read_token(&chain, id)).collect())
         }
 
-        /// The tokens `user` owns, and those whose ownership has been
-        /// sent to `user` and waits to be accepted (`ownershipPending`):
-        /// a token `user` has just created, or one its owner is handing
-        /// over. By number, at most 100. Public.
-        ///
-        /// Whoever holds a token's NFT owns it, and that is the `nft`
-        /// service's state, which only that service reads: it is asked
-        /// about each token's NFT in turn. So only the newest 500 tokens
-        /// are looked at. (An action of `nft` listing an account's NFTs
-        /// and pending credits would make this one call.)
-        async fn ownedTokens(&self, user: AccountNumber) -> Vec<OwnedToken> {
+        fn owned_tokens_of(&self, user: AccountNumber) -> Vec<OwnedToken> {
             let chain = ledger();
             let nfts = nft::Wrapper::call();
             let mut found: Vec<OwnedToken> = TokenTable::with_service(tokens2::SERVICE)
@@ -155,23 +126,18 @@ mod service {
             found
         }
 
-        /// The stored history of `user`'s holdings: the events that name
-        /// the account, optionally of one token. Edges are in the order
-        /// the events happened; `last` and `before` page back from the
-        /// newest, and with neither `first` nor `last` the newest 50 are
-        /// returned. At most 100 a page. The user only.
-        async fn history(
+        fn history_of(
             &self,
             user: AccountNumber,
-            tokenId: Option<u32>,
+            token_id: Option<u32>,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<EventConnection<Activity>> {
+        ) -> Result<EventConnection<Activity>, String> {
             self.check_user_auth(user)?;
             if first.is_some() && last.is_some() {
-                return Err(async_graphql::Error::new("give `first` or `last`, not both"));
+                return Err("give `first` or `last`, not both".into());
             }
             let first = page_size(first);
             let last = match (first, page_size(last)) {
@@ -180,7 +146,7 @@ mod service {
             };
 
             let mut condition = String::from("(a = ? OR b = ? OR c = ? OR d = ?)");
-            if let Some(token) = tokenId {
+            if let Some(token) = token_id {
                 condition.push_str(&format!(" AND token_id = {token}"));
             }
             EventQuery::new("history.tokens2.activity")
@@ -190,6 +156,96 @@ mod service {
                 .before(before)
                 .after(after)
                 .query()
+                .map_err(|error| error.message)
+        }
+    }
+
+    // A query sent as text: async-graphql parses it, runs it and writes JSON.
+    #[Object]
+    impl Query {
+        async fn wallet(
+            &self,
+            user: AccountNumber,
+            watch: Option<Vec<u32>>,
+        ) -> async_graphql::Result<WalletSnapshot> {
+            Ok(self.wallet_of(user, watch)?)
+        }
+
+        async fn publicView(&self, watch: Option<Vec<u32>>) -> async_graphql::Result<WalletSnapshot> {
+            Ok(self.public_view_of(watch)?)
+        }
+
+        async fn token(&self, tokenId: u32) -> Option<Token> {
+            read_token(&ledger(), tokenId)
+        }
+
+        async fn tokenBySymbol(&self, symbol: AccountNumber) -> Option<Token> {
+            self.token_by_symbol_of(symbol)
+        }
+
+        async fn tokens(&self, ids: Vec<u32>) -> async_graphql::Result<Vec<Option<Token>>> {
+            Ok(self.tokens_of(ids)?)
+        }
+
+        async fn ownedTokens(&self, user: AccountNumber) -> Vec<OwnedToken> {
+            self.owned_tokens_of(user)
+        }
+
+        async fn history(
+            &self,
+            user: AccountNumber,
+            tokenId: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<EventConnection<Activity>> {
+            Ok(self.history_of(user, tokenId, first, last, before, after)?)
+        }
+    }
+
+    /// The same queries for a query sent as pql (`psio::graphql`): the
+    /// plugin compiled the text, so nothing is parsed here, and the answer
+    /// is PSSZ, which the plugin turns into JSON. The fields and arguments
+    /// have the names the text queries use (camelCase of these).
+    struct PqlQuery<'a>(&'a Query);
+
+    #[psio::graphql_object(name = "Query")]
+    impl<'a> PqlQuery<'a> {
+        fn wallet(&self, user: AccountNumber, watch: Option<Vec<u32>>) -> Result<WalletSnapshot, String> {
+            self.0.wallet_of(user, watch)
+        }
+
+        fn public_view(&self, watch: Option<Vec<u32>>) -> Result<WalletSnapshot, String> {
+            self.0.public_view_of(watch)
+        }
+
+        fn token(&self, token_id: u32) -> Option<Token> {
+            read_token(&ledger(), token_id)
+        }
+
+        fn token_by_symbol(&self, symbol: AccountNumber) -> Option<Token> {
+            self.0.token_by_symbol_of(symbol)
+        }
+
+        fn tokens(&self, ids: Vec<u32>) -> Result<Vec<Option<Token>>, String> {
+            self.0.tokens_of(ids)
+        }
+
+        fn owned_tokens(&self, user: AccountNumber) -> Vec<OwnedToken> {
+            self.0.owned_tokens_of(user)
+        }
+
+        fn history(
+            &self,
+            user: AccountNumber,
+            token_id: Option<u32>,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> Result<psio::graphql::Connection<WithBlockContext<Activity>>, String> {
+            self.0.history_of(user, token_id, first, last, before, after).map(pql_connection)
         }
     }
 
@@ -213,7 +269,11 @@ mod service {
         let user =
             request.host.eq_ignore_ascii_case(&format!("tokens2.{root}")).then_some(user).flatten();
 
-        None.or_else(|| serve_graphql(&request, Query { user }))
+        // `/pql`: a compiled query, answered in PSSZ. `/graphql`: the same
+        // queries as text, answered in JSON (the live view on the socket,
+        // GraphiQL, and anything that is not a plugin).
+        None.or_else(|| serve_pql(&request, &PqlQuery(&Query { user })))
+            .or_else(|| serve_graphql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
     }
 }

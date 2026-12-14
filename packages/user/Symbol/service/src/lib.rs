@@ -27,7 +27,7 @@ pub mod tables {
     }
 
     #[table(name = "SymbolLengthTable", index = 1)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct SymbolLength {
         #[primary_key]
@@ -153,6 +153,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl SymbolLength {
         pub async fn current_price(&self) -> Decimal {
@@ -173,7 +174,7 @@ pub mod tables {
     }
 
     #[table(name = "SymbolTable", index = 2)]
-    #[derive(Default, Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Symbol {
         #[primary_key]
@@ -267,6 +268,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Symbol {
         pub async fn owner_nft(&self) -> Option<NftRecord> {
@@ -279,7 +281,7 @@ pub mod tables {
     }
 
     #[table(name = "MappingTable", index = 3)]
-    #[derive(Default, Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Mapping {
         #[primary_key]
@@ -323,6 +325,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Mapping {
         pub async fn symbol(&self) -> Symbol {
@@ -355,7 +358,7 @@ pub mod tables {
     /// token offers the NFT back. One symbol per token, one token per
     /// symbol.
     #[table(name = "AssignedTable", index = 4)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Assigned {
         #[primary_key]
         pub tokenId: u32,

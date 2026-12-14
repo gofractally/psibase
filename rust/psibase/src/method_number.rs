@@ -64,7 +64,7 @@ impl psio::json::TextForm for MethodNumber {
     }
 }
 psio::json_text_form!(MethodNumber);
-psio::async_graphql_scalar!(MethodNumber, "MethodNumber");
+psio::async_graphql_scalar!(MethodNumber, "MethodNumber", pql);
 
 impl MethodNumber {
     pub fn new(value: u64) -> Self {

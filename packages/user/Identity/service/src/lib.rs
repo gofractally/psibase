@@ -19,7 +19,7 @@ mod tables {
     }
 
     #[table(name = "AttestationTable", index = 1)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Attestation {
         /// The attesting account / the issuer
         pub attester: AccountNumber,
@@ -56,7 +56,7 @@ mod tables {
     }
 
     #[table(name = "AttestationStatsTable", index = 2)]
-    #[derive(Debug, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct AttestationStats {
         /// The credential subject, in this case, the subject/subject
         #[primary_key]
@@ -159,6 +159,14 @@ mod service {
     use async_graphql::connection::Connection;
     struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         async fn all_attestations(
@@ -242,7 +250,7 @@ mod service {
     #[action]
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             .or_else(|| serve_graphiql(&request))
             .or_else(|| serve_simple_ui::<Wrapper>(&request))
     }

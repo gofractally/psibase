@@ -63,6 +63,14 @@ mod service {
         }
     }
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// Returns the token service global configuration
@@ -460,7 +468,7 @@ mod service {
             .then_some(user).flatten();
 
         // Services graphql queries
-        None.or_else(|| serve_graphql(&request, Query { user }))
+        None.or_else(|| serve_graphql_and_pql(&request, Query { user }))
             // Serves a GraphiQL UI interface at the /graphiql endpoint
             .or_else(|| serve_graphiql(&request))
     }

@@ -59,6 +59,7 @@ impl BillingConfig {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl BillingConfig {
     pub async fn initialized(&self) -> bool {

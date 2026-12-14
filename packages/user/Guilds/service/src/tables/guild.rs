@@ -273,6 +273,7 @@ impl Guild {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl Guild {
     pub async fn eval_instance(&self) -> Option<EvaluationInstance> {

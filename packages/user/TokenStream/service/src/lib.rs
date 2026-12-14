@@ -8,7 +8,7 @@ pub mod tables {
     use psibase::services::transact::Wrapper as TransactSvc;
 
     #[table(name = "StreamTable", index = 0)]
-    #[derive(Default, SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Stream {
         #[primary_key]
@@ -24,6 +24,7 @@ pub mod tables {
         pub claimable_at_last_deposit: Quantity, // Claimable amount preserved from previous vesting
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Stream {
         pub async fn deposited(&self) -> Decimal {

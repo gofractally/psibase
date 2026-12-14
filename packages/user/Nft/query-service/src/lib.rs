@@ -16,7 +16,7 @@ mod service {
 
     use crate::events::OwnerChangeEvent;
 
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(Debug, Clone, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
     struct UserDetail {
         account: AccountNumber,
         authService: AccountNumber,
@@ -31,31 +31,41 @@ mod service {
         }
     }
 
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(Debug, Clone, SimpleObject, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
     struct NftDetail {
         id: NID,
         owner: UserDetail,
         issuer: UserDetail,
     }
 
-    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    // Described to both GraphQL layers: async-graphql's `Enum`, and a PSIO
+    // enum (one byte on the wire, the same names as text) for pql.
+    #[derive(
+        Enum, Copy, Clone, Eq, PartialEq, Debug,
+        psio::JsonText, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema,
+    )]
+    #[repr(u8)]
     enum NftLife {
         #[graphql(name = "available")]
-        Available,
+        #[psio(name = "available")]
+        Available = 0,
         #[graphql(name = "burned")]
-        Burned,
+        #[psio(name = "burned")]
+        Burned = 1,
         #[graphql(name = "active")]
-        Active,
+        #[psio(name = "active")]
+        Active = 2,
     }
+    psio::graphql_scalar!(NftLife);
 
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct NftStatusView {
         state: NftLife,
         nftDetail: Option<NftDetail>,
     }
 
     /// An offer of an NFT that has not been accepted or taken back.
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct OfferView {
         nftId: NID,
         creditor: AccountNumber,
@@ -65,7 +75,7 @@ mod service {
     /// Everything one account may see of the nft service, for a page that
     /// then keeps it current from the events the account is sent
     /// (`nft::events::View`).
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct AccountView {
         /// The NFTs the account owns, including ones it has on offer.
         owned: Vec<NID>,
@@ -102,6 +112,14 @@ mod service {
         }
     }
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// Paginated history of ownership changes for `account`.
@@ -373,7 +391,7 @@ mod service {
             "permission denied: nft::serveSys only callable by 'http-server'",
         );
 
-        None.or_else(|| serve_graphql(&request, Query { user }))
+        None.or_else(|| serve_graphql_and_pql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
     }
 }

@@ -30,7 +30,7 @@ impl psio::json::TextForm for Decimal {
     }
 }
 psio::json_text_form!(Decimal);
-psio::async_graphql_scalar!(Decimal, "Decimal");
+psio::async_graphql_scalar!(Decimal, "Decimal", pql);
 
 impl Decimal {
     pub fn new(quantity: Quantity, precision: Precision) -> Self {

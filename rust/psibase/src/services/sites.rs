@@ -35,7 +35,7 @@ pub mod service {
     #[derive(
         Debug,
         Clone,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -55,6 +55,7 @@ pub mod service {
     }
 
     /// In GraphQL the bytes are hex text, as in JSON.
+    #[psio::graphql_object(complex)]
     #[async_graphql::ComplexObject]
     impl SitesContentRow {
         #[allow(non_snake_case)]
@@ -74,7 +75,7 @@ pub mod service {
     #[derive(
         Debug,
         Clone,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,

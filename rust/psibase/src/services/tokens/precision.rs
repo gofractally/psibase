@@ -75,4 +75,4 @@ impl FromStr for Precision {
     }
 }
 
-psio::async_graphql_scalar!(Precision, "Precision");
+psio::async_graphql_scalar!(Precision, "Precision", pql);

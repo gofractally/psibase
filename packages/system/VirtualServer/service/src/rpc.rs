@@ -20,7 +20,7 @@ use psibase::{
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct ConsumptionEvent {
     account: AccountNumber,
@@ -35,6 +35,7 @@ pub struct ConsumptionEvent {
     cost: i64,
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl ConsumptionEvent {
     pub async fn resource(&self) -> &'static str {
@@ -67,7 +68,7 @@ impl ConsumptionEvent {
     }
 }
 
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct SubsidyEvent {
     purchaser: AccountNumber,
@@ -78,6 +79,7 @@ pub struct SubsidyEvent {
     memo: psibase::Memo,
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl SubsidyEvent {
     pub async fn amount(&self) -> Decimal {
@@ -99,6 +101,7 @@ pub struct BlockUsageEvent {
     disk_usage_ppm: u32,
 }
 
+#[psio::graphql_object]
 #[Object]
 impl BlockUsageEvent {
     /// The amount of network usage in the block as a percentage of total capacity
@@ -117,7 +120,7 @@ impl BlockUsageEvent {
     }
 }
 
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct ServerSpecs {
     /// Amount of bandwidth capacity per second per server
     pub net_bps: u64,
@@ -127,7 +130,7 @@ pub struct ServerSpecs {
     pub recommended_min_memory_bytes: u64,
 }
 
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct UserResources {
     /// Balance of the user's resource buffer
     balance: Decimal,
@@ -193,6 +196,7 @@ impl Query {
     }
 }
 
+#[psio::graphql_object]
 #[Object]
 impl Query {
     /// Returns the current billing configuration

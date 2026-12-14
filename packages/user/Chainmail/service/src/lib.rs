@@ -16,7 +16,7 @@ mod service {
     use psibase::services::sites::Wrapper as SitesSvc;
     use psibase::services::transact::Wrapper as TransactSvc;
     use psibase::{
-        get_sender, serve_graphql, AccountNumber, EventDb, HttpReply, HttpRequest, MethodNumber,
+        get_sender, serve_graphql_and_pql, AccountNumber, EventDb, HttpReply, HttpRequest, MethodNumber,
         RawKey, ServiceWrapper, Table, TableQuery, TimePointSec,
     };
 
@@ -133,6 +133,14 @@ mod service {
     use async_graphql::connection::Connection;
     struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[async_graphql::Object]
     impl Query {
         async fn get_saved_msgs(
@@ -161,7 +169,7 @@ mod service {
     #[action]
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             .or_else(|| serve_rest_api(&request))
     }
 }

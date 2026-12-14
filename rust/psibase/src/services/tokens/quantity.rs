@@ -17,7 +17,7 @@ fn parse_u64_part(s: &str) -> Result<u64, TokensError> {
     Copy,
     Default,
     Clone,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     InputObject,
     Ord,
     PartialOrd,

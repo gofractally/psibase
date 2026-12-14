@@ -7,7 +7,7 @@ mod service {
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     struct CreatedEvent {
         #[serde(deserialize_with = "deserialize_number_from_string")]
         nft_id: u32,
@@ -18,7 +18,7 @@ mod service {
         creator: AccountNumber,
     }
 
-    #[derive(Deserialize, SimpleObject)]
+    #[derive(Deserialize, SimpleObject, psio::GraphqlObject)]
     struct UpdatedEvent {
         #[serde(deserialize_with = "deserialize_number_from_string")]
         nft_id: u32,
@@ -29,6 +29,14 @@ mod service {
 
     struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         async fn stream(&self, nft_id: u32) -> Option<Stream> {
@@ -93,7 +101,7 @@ mod service {
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
         // Services graphql queries
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             // Serves a GraphiQL UI interface at the /graphiql endpoint
             .or_else(|| serve_graphiql(&request))
     }

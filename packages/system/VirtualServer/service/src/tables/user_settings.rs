@@ -100,6 +100,7 @@ impl UserSettings {
     }
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl UserSettings {
     /// The minimum capacity of the resource buffer

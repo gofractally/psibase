@@ -177,12 +177,13 @@ impl GuildApplication {
     }
 }
 
-#[derive(SimpleObject)]
+#[derive(SimpleObject, psio::GraphqlObject)]
 pub struct ApplicationScore {
     pub current: i16,
     pub required: i16,
 }
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl GuildApplication {
     pub async fn guild(&self) -> Guild {

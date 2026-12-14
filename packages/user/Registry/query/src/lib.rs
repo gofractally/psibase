@@ -16,7 +16,7 @@ mod service {
     use serde::Deserialize;
     use serde_aux::field_attributes::deserialize_number_from_string;
 
-    #[derive(SimpleObject, Deserialize, Debug)]
+    #[derive(SimpleObject, psio::GraphqlObject, Deserialize, Debug)]
     struct StatusUpdate {
         app_account_id: AccountNumber,
         #[serde(deserialize_with = "deserialize_number_from_string")]
@@ -25,6 +25,14 @@ mod service {
 
     pub struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// Get the app metadata for a specific app ID
@@ -86,7 +94,7 @@ mod service {
 
     #[action]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             .or_else(|| serve_graphiql(&request))
     }
 }

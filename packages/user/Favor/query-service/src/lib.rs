@@ -16,7 +16,7 @@ mod service {
         }
     }
 
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct Relationship {
         peer: AccountNumber,
         symbol: String,
@@ -62,13 +62,13 @@ mod service {
             }
         }
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct LinePage {
         nodes: Vec<Relationship>,
         end_cursor: Option<String>,
         has_next_page: bool,
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct Quote {
         amount: String,
         fee: String,
@@ -79,13 +79,13 @@ mod service {
         reference: String,
         encoded_route: String,
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct Settings {
         request_only: bool,
         routing_ready: bool,
         server_time: String,
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct PaymentRequest {
         hash: String,
         symbol: String,
@@ -95,13 +95,13 @@ mod service {
         consumed: bool,
         revoked: bool,
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct RequestPage {
         nodes: Vec<PaymentRequest>,
         end_cursor: Option<String>,
         has_next_page: bool,
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct Activity {
         id: String,
         kind: String,
@@ -114,13 +114,21 @@ mod service {
         memo: String,
         time: String,
     }
-    #[derive(SimpleObject)]
+    #[derive(SimpleObject, psio::GraphqlObject)]
     struct ActivityPage {
         nodes: Vec<Activity>,
         end_cursor: Option<String>,
         has_next_page: bool,
     }
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[Object]
     impl Query {
         /// No user argument: authenticated identity is supplied by http-server.
@@ -306,6 +314,6 @@ mod service {
             services::http_server::SERVICE,
             "Only http-server may supply query identity"
         );
-        serve_graphql(&request, Query { user }).or_else(|| serve_graphiql(&request))
+        serve_graphql_and_pql(&request, Query { user }).or_else(|| serve_graphiql(&request))
     }
 }

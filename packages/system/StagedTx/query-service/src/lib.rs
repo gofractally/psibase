@@ -6,7 +6,7 @@ mod service {
 
     use staged_tx::service::*;
 
-    #[derive(SimpleObject, psio::JsonText, psio::Serde, Debug)]
+    #[derive(SimpleObject, psio::GraphqlObject, psio::JsonText, psio::Serde, Debug)]
     #[graphql(complex)]
     struct Update {
         #[graphql(skip)]
@@ -17,6 +17,7 @@ mod service {
     }
 
     /// In GraphQL the bytes are hex text, as in JSON.
+    #[psio::graphql_object(complex)]
     #[async_graphql::ComplexObject]
     impl Update {
         async fn txid(&self) -> String {
@@ -26,6 +27,14 @@ mod service {
 
     struct Query;
 
+    // The two GraphQL layers describe the same types, fields and arguments.
+    #[cfg(test)]
+    #[test]
+    fn pql_agrees_with_graphql() {
+        psibase::pql_agrees_with_graphql::<Query>().unwrap();
+    }
+
+    #[psio::graphql_object]
     #[async_graphql::Object]
     impl Query {
         /// Gets a staged tx by its id
@@ -158,7 +167,7 @@ mod service {
     #[action]
     #[allow(non_snake_case)]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        None.or_else(|| serve_graphql(&request, Query))
+        None.or_else(|| serve_graphql_and_pql(&request, Query))
             .or_else(|| serve_graphiql(&request))
             .or_else(|| serve_simple_ui::<staged_tx::Wrapper>(&request))
     }

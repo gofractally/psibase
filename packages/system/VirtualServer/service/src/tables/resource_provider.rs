@@ -3,6 +3,7 @@ use async_graphql::ComplexObject;
 use psibase::services::producers::Wrapper as Producers;
 use psibase::*;
 
+#[psio::graphql_object(complex)]
 #[ComplexObject]
 impl ResourceProvider {
     /// Payment-portal origin (`{app}` subdomain of the producer candidate endpoint).

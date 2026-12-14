@@ -24,7 +24,7 @@ impl psio::json::TextForm for SubjectPublicKeyInfo {
     }
 }
 psio::json_text_form!(SubjectPublicKeyInfo);
-psio::async_graphql_scalar!(SubjectPublicKeyInfo, "SubjectPublicKeyInfo");
+psio::async_graphql_scalar!(SubjectPublicKeyInfo, "SubjectPublicKeyInfo", pql);
 
 impl std::fmt::Display for SubjectPublicKeyInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

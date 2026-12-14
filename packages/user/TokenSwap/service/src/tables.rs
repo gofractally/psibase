@@ -37,7 +37,7 @@ pub mod tables {
     }
 
     #[table(name = "PoolTable", index = 1)]
-    #[derive(SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Pool {
         #[primary_key]
@@ -46,7 +46,7 @@ pub mod tables {
     }
 
     #[table(name = "ReserveTable", index = 2)]
-    #[derive(SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[graphql(complex)]
     pub struct Reserve {
         pub pool_id: TID,
@@ -156,6 +156,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Reserve {
         #[graphql(name = "balance")]
@@ -519,6 +520,7 @@ pub mod tables {
         }
     }
 
+    #[psio::graphql_object(complex)]
     #[ComplexObject]
     impl Pool {
         pub async fn liquidity_token_supply(&self) -> Decimal {

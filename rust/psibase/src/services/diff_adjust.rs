@@ -47,7 +47,7 @@ pub mod Service {
     #[table(name = "RateLimitTable", index = 0)]
     #[derive(
         Default,
-        SimpleObject,
+        SimpleObject, psio::GraphqlObject,
         Debug,
         psio::PsszPack,
         psio::PsszUnpack,

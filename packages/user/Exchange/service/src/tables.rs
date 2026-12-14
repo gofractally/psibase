@@ -234,7 +234,7 @@ pub mod tables {
     #[derive(
         Clone,
         Debug,
-        async_graphql::SimpleObject,
+        async_graphql::SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,
@@ -252,7 +252,7 @@ pub mod tables {
     #[derive(
         Clone,
         Debug,
-        async_graphql::SimpleObject,
+        async_graphql::SimpleObject, psio::GraphqlObject,
         psio::PsszPack,
         psio::PsszUnpack,
         psio::PsszView,

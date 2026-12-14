@@ -82,8 +82,97 @@ fn assert_active_app_caller(context: &str) -> String {
     active_app
 }
 
+/// Why a query could not go as pql.
+enum PqlFailure {
+    /// The app's service does not serve pql: send the text instead.
+    NotServed,
+    Failed(Error),
+}
+
+impl From<String> for PqlFailure {
+    fn from(message: String) -> Self {
+        PqlFailure::Failed(make_error(&message))
+    }
+}
+
+/// The query sent as pql (`psio::graphql`): compiled here against the schema
+/// the app's service publishes, answered in PSSZ, and written as JSON here.
+/// The service parses no text and writes no JSON; that work is this
+/// plugin's, in the user's browser. `None`: the service has no `/pql`, and
+/// the caller sends the text.
+fn graphql_as_pql(app: &str, graphql: &str) -> Option<Result<String, Error>> {
+    use psio::graphql::service::{Client, Outcome, Post};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        // Per app: the client that holds its service's schema, or `None`
+        // once the service is known not to serve pql.
+        static CLIENTS: RefCell<HashMap<String, Option<Client>>> = RefCell::new(HashMap::new());
+        static HANDLERS: psio::pssz::dynamic::CustomHandlers = psibase::pql_custom_handlers();
+    }
+    let send = |what: Post<'_>| -> Result<Vec<u8>, PqlFailure> {
+        match what {
+            Post::Schema => {
+                // Anything but the schema's bytes means no pql here.
+                match do_post(app.to_string(), "pql-schema".to_string(), BodyTypes::Bytes(Vec::new())) {
+                    Ok(BridgeTypes::HttpResponse { status: 200, body: Some(BridgeTypes::BodyTypes::Bytes(bytes)), .. }) => {
+                        Ok(bytes)
+                    }
+                    _ => Err(PqlFailure::NotServed),
+                }
+            }
+            Post::Query(body) => {
+                let res = do_post(app.to_string(), "pql".to_string(), BodyTypes::Bytes(body.to_vec()))
+                    .map_err(PqlFailure::Failed)?;
+                match res.body {
+                    Some(BridgeTypes::BodyTypes::Bytes(bytes)) => Ok(bytes),
+                    _ => Err(PqlFailure::Failed(make_error("Invalid pql response: 'body' must be bytes"))),
+                }
+            }
+        }
+    };
+    CLIENTS.with(|clients| {
+        let mut clients = clients.borrow_mut();
+        // Plain JSON numbers for 64-bit integers: what async-graphql writes,
+        // and what the plugins' parsers were written against.
+        let client = match clients.entry(app.to_string()).or_insert_with(|| Some(Client::plain_json())) {
+            Some(client) => client,
+            None => return None,
+        };
+        let answer =
+            HANDLERS.with(|handlers| client.try_graphql(graphql, &Default::default(), Some(handlers), send));
+        match answer {
+            Ok(Outcome::Answer(json)) => Some(Ok(json)),
+            // A query this layer cannot compile goes as text: the service
+            // answers it, or gives the authoritative reason it cannot.
+            Ok(Outcome::NotCompiled(_)) => None,
+            Err(PqlFailure::NotServed) => {
+                clients.insert(app.to_string(), None);
+                None
+            }
+            Err(PqlFailure::Failed(error)) => Some(Err(error)),
+        }
+    })
+}
+
+/// A GraphQL response, or the error `post-graphql-get-json` reports for one
+/// that has errors.
+fn checked_graphql_response(body: String) -> Result<String, Error> {
+    let json: serde_json::Value = serde_json::from_str(&body).map_err(|e| make_error(&e.to_string()))?;
+    if json["errors"].is_null() {
+        Ok(body)
+    } else {
+        Err(make_error(&format!("Graphql query error: {}", &json["errors"].to_string())))
+    }
+}
+
 impl Api for HostHttp {
     fn post_graphql_get_json(graphql: String) -> Result<String, Error> {
+        // Every plugin's queries come through here. A service that serves
+        // pql gets the compiled query; one that does not, the text.
+        if let Some(answer) = graphql_as_pql(&CallContext::get_sender(), &graphql) {
+            return checked_graphql_response(answer?);
+        }
         let res = do_post(
             CallContext::get_sender(),
             "graphql".to_string(),

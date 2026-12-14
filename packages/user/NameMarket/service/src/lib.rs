@@ -34,7 +34,7 @@ pub mod tables {
     }
 
     #[table(name = "PurchasedAccountsTable", index = 2)]
-    #[derive(Default, SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Default, SimpleObject, psio::GraphqlObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct PurchasedAccount {
         #[primary_key]
         pub account: AccountNumber,

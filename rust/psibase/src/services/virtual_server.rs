@@ -6,7 +6,7 @@ use async_graphql::SimpleObject;
 #[derive(
     Debug,
     Clone,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -25,7 +25,7 @@ pub struct ServerSpecs {
 #[derive(
     Debug,
     Clone,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,
@@ -49,7 +49,7 @@ pub struct NetworkVariables {
 #[derive(
     Debug,
     Clone,
-    SimpleObject,
+    SimpleObject, psio::GraphqlObject,
     psio::PsszPack,
     psio::PsszUnpack,
     psio::PsszView,

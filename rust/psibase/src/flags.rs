@@ -89,7 +89,7 @@ impl<F: FlagsType> Flags<F> {
 /// The SampleFlagsJson struct would look like:
 ///
 /// ```rust,ignore
-/// #[derive(serde::Serialize, serde::Deserialize, async_graphql::SimpleObject)]
+/// #[derive(serde::Serialize, serde::Deserialize, async_graphql::SimpleObject, psio::GraphqlObject)]
 /// #[serde(rename_all = "camelCase")]
 /// pub struct SampleFlagsJson {
 ///     pub first_flag: bool,
@@ -142,7 +142,7 @@ macro_rules! define_flags {
                 }
             }
 
-            #[derive(serde::Serialize, serde::Deserialize, async_graphql::SimpleObject)]
+            #[derive(serde::Serialize, serde::Deserialize, async_graphql::SimpleObject, psio::GraphqlObject)]
             #[serde(rename_all = "camelCase")]
             pub struct [<$name Json>] {
                 $(

@@ -927,7 +927,7 @@ mod service {
             "permission denied: serveSys only callable by http-server service",
         );
 
-        None.or_else(|| serve_graphql(&request, crate::rpc::Query { user }))
+        None.or_else(|| serve_graphql_and_pql(&request, crate::rpc::Query { user }))
             .or_else(|| serve_graphiql(&request))
     }
 
