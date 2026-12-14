@@ -145,8 +145,11 @@ def c10_browser_sign_in(t, alice):
     check(page.code_of(other_key, nonce_now, port_now, machine_now, name) != link_now[1]
           and page.code_of(key_now, nonce_now, port_now, machine_now, 'alice') != link_now[1],
           'a link with another key, or the same link for another account, has another code than this terminal shows')
-    check(status == 200 and 'signed in as %s on %s. You can close this tab.' % (name, t.HOSTNAME) in text and '<script' not in text,
-          'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed')
+    answered = status == 200 and 'signed in as %s on %s. You can close this tab.' % (name, t.HOSTNAME) in text and '<script' not in text
+    # (Where it fails, what the terminal answered and said is the finding: the page's status and body, and clpsi's own words.)
+    check(answered,
+          'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed'
+          + ('' if answered else ' [the POST was answered with status %r, body %r; clpsi said %r]' % (status, text[:800], result.stderr[-800:])))
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
           'the terminal is signed in as dora at once, her key in its vault')
     check(refused(port, sealed, nonce), 'a second request after the first: nobody listens any more')

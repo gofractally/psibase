@@ -6,7 +6,11 @@
 //! taken out of the accept loop, or made to say yes: this program is then
 //! answered); every peer refused (clpsi itself is then refused too).
 //! What it does NOT show: that a program which RUNS clpsi is stopped. It
-//! is not; the lock is the bar.
+//! is not; the lock is the bar. Nor what Linux says of an undumpable
+//! peer: this test's program is dumpable, on every system.
+//!
+//! And that the vault process says each refusal, with its reason, in the
+//! log a developer asked for (`CLPSI_LOG`).
 //!
 //! It needs `vault.wasm` beside the clpsi that cargo built, or named by
 //! `CLPSI_VAULT_WASM` (rust/clpsi/dev-build.sh makes it).
@@ -24,7 +28,7 @@ impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-        for name in ["vault.sock", "vault.pid", "vault.lock"] {
+        for name in ["vault.sock", "vault.pid", "vault.lock", "dev.log"] {
             let _ = std::fs::remove_file(self.1.join(name));
         }
         let _ = std::fs::remove_dir(self.1.join("keys"));
@@ -49,9 +53,11 @@ fn the_vault_process_refuses_a_program_that_is_not_clpsi_and_answers_clpsi() {
     let home = PathBuf::from(format!("/tmp/clpsi-vp-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let socket = home.join("vault.sock");
+    let log = home.join("dev.log");
     let _served = Served(
         clpsi(&home)
             .args(["vault", "serve"])
+            .env("CLPSI_LOG", &log)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -105,6 +111,63 @@ fn the_vault_process_refuses_a_program_that_is_not_clpsi_and_answers_clpsi() {
     assert!(
         !told.contains("answers clpsi only"),
         "clpsi itself was refused: {told}"
+    );
+
+    // AN OPERATION THE VAULT REFUSES, asked by clpsi itself: a first password, the lock, a wrong password.
+    let typed = |words: &str| {
+        let mut child = clpsi(&home)
+            .args(["vault", "unlock", "--password-stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(words.as_bytes())
+            .unwrap();
+        child.wait().unwrap().success()
+    };
+    assert!(
+        typed("the first password\n"),
+        "a first password was not set"
+    );
+    assert!(clpsi(&home)
+        .args(["vault", "lock"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(
+        !typed("another password\n"),
+        "a wrong password unlocked the vault"
+    );
+
+    // THE REFUSALS ARE IN THE LOG a developer asked for (`CLPSI_LOG`), each with its reason: the peer turned
+    // away with both programs' paths, and the operation by name with what its asker was told.
+    // FAULTS CAUGHT (planted, seen to fail here, taken out): the peer's refusal not logged; an operation's
+    // refusal not logged.
+    let logged = std::fs::read_to_string(&log).unwrap_or_default();
+    let me = std::env::current_exe().unwrap();
+    assert!(
+        logged.lines().any(|line| line
+            .starts_with("vault: a peer that is not this clpsi was turned away: its program is ")
+            && line.contains(me.file_name().unwrap().to_str().unwrap())
+            && line.contains("this vault's is ")),
+        "the peer's refusal is not in the log, with why: {logged}"
+    );
+    assert!(
+        logged.lines().any(|line| line == "vault: unlock_vault was refused: that is not the vault's password"),
+        "an operation's refusal is not in the log: {logged}"
+    );
+    // What was answered is not there, and neither password is.
+    assert!(
+        logged.lines().count() == 2
+            && !logged.contains("first password")
+            && !logged.contains("another"),
+        "more than the two refusals is in the log: {logged}"
     );
 
     let _ = clpsi(&home).args(["vault", "stop"]).output();
