@@ -30,6 +30,12 @@ answered otherwise now.
 4. **Not found**, as before: for a page load, the "Nothing here yet" page
    (which now says to put an `index.html` in the site folder, and links to
    `https://ipfs.<network>/@<account>/site/`); otherwise a plain 404.
+   The page is a file of the shared library's site, stored compressed and
+   sent as stored, so a page load from a client that does not take Brotli
+   gets the plain 404 too, not the page. No line of code says so: the
+   page is asked of the file store with the client's own headers
+   (`notFoundPage` in `HttpServer.cpp`), the answer without Brotli is 406,
+   and a 406 is no page.
 
 The rule is `siteFallbackApplies` in
 `packages/system/HttpServer/src/HttpServer.cpp`, for a request (`serve`)
@@ -97,6 +103,16 @@ holds":
   another name first (`cp("/site", "/previous")`, one entry).
 
 ### A package's site
+
+Where the two rules of a package's site are checked. That the package
+names `Ipfs`: when it is built (`cargo psibase package` stops) and when a
+chain is booted (`validate_dependencies`, called from
+`rust/psibase/src/boot.rs` only). `psibase install` does not check that
+line: it asks that the chain has the file store. That one account has
+files for one store only (`data/` or `site/`, never both in a package):
+at boot, and by `psibase install` where it orders the packages of the run.
+Rows an account already has in `sites` from elsewhere are the installer's
+other check (it refuses the move where it cannot ask).
 
 A package's service says `site-store = "files"` in its
 `[package.metadata.psibase]` and depends on `Ipfs`; its `data` is then the

@@ -1716,6 +1716,11 @@ impl PackageManifest {
 // Two packages shall not create the same service or data file
 // Services used in any way during installation must be part of the package or
 // its direct dependencies
+//
+// AT BOOT ONLY (boot.rs). `psibase install` does not call this: there, "a
+// site in Files names the package Ipfs" is not checked (the chain must have
+// the file store), and "one account, one store" is met where the packages
+// of the run are ordered (required_accounts, through order_services).
 pub fn validate_dependencies<T: Read + Seek>(
     packages: &mut [PackagedService<T>],
     schemas: &SchemaMap,
@@ -2078,6 +2083,28 @@ mod order_tests {
         ])
         .unwrap_err()
         .to_string();
+        assert!(
+            error.contains("App: the account app has files for `sites`"),
+            "{error}"
+        );
+
+        // `psibase install` does not run that check (it is the boot's); it
+        // orders the packages of the run, and the rule is met there too.
+        let ordered = |files: &[&str]| {
+            let mut all = the_two_stores();
+            all.push(packaged(
+                "App",
+                &["Sites", "Ipfs"],
+                &["app", "other"],
+                files,
+            ));
+            let ops = all.into_iter().map(PackageOpFull::Install).collect();
+            build_package_order_graph(&ops, &PackageList::new(), &SchemaMap::new()).map(|_| ())
+        };
+        ordered(&["data/other/index.html", "site/app/index.html"]).unwrap();
+        let error = ordered(&["data/app/a.js", "site/app/index.html"])
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("App: the account app has files for `sites`"),
             "{error}"
