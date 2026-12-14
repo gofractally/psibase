@@ -78,6 +78,8 @@ boot() { # name host port
     [ -z "$listening" ] || { echo "port $port is in use by $listening" >&2; exit 3; }
     certificate "$host"
     mkdir -p "$dir"
+    # A test node (--insecure-test-mode: its vault is unlocked with no passkey
+    # and its socket is its admin; rust/node/psinode/VAULT.md, section 9).
     # The producer's block key: made here, given to the node, and named at boot.
     "$PSIBASE" key generate 2>/dev/null | head -1 > "$dir/block.key"
     chmod 600 "$dir/block.key"
@@ -85,7 +87,7 @@ boot() { # name host port
     export PSIBASE_ADMIN_ENROLL_PASSWORD
     nohup "$NODE" "$dir" --producer prod --key "$(cat "$dir/block.key")" --host "$host" \
         --listen "https://127.0.0.1:$port" --listen "$dir/socket" \
-        --tls-cert "$CA/$host.pem" --tls-key "$CA/$host.key" ${PSINODE_ARGS:-} > "$dir/node.log" 2>&1 &
+        --tls-cert "$CA/$host.pem" --tls-key "$CA/$host.key" --insecure-test-mode ${PSINODE_ARGS:-} > "$dir/node.log" 2>&1 &
     local pid=$!
     echo $pid > "$dir/psinode.pid"
     for _ in $(seq 1 120); do [ -S "$dir/socket" ] && break; sleep 0.5; done
