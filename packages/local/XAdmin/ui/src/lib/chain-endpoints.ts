@@ -37,6 +37,8 @@ import {
     buildManifestPayload,
     extractPackage,
 } from "./chain-endpoints/package-extraction";
+import { type BootState } from "./boot-run";
+import { parseBootState } from "./boot-state";
 import { Performance, u64, understood } from "./node-answers";
 import { pushToBlock } from "./push-to-block";
 import { recursiveFetch } from "./recursive-fetch";
@@ -245,6 +247,13 @@ class Chain {
             );
         const url = siblingUrl(null, "x-peers", "/disconnect");
         await adminPostJson(url, { id }, { credentials: "include" });
+    }
+
+    /** Where the node says the chain's boot stands (src/lib/boot-state.ts). */
+    public async bootState(): Promise<BootState> {
+        const state = parseBootState(await getJson("/boot"));
+        if (!state) throw new Error("The node's answer about where the boot stands is not one.");
+        return state;
     }
 
     public pushArrayBufferBoot(buffer: ArrayBufferLike) {
