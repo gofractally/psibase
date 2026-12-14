@@ -2195,8 +2195,9 @@ export class Supervisor implements AppInterface {
                 // A PAGE OF AN APP THE DOCK SHOWS: is that app used in a role just now? (The dock's word, asked for
                 // each call: host/roles-submit.ts. Not under the dock: nobody is asked.)
                 const app = serviceFromOrigin(callerOrigin);
-                const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleOfPage(app) : ({ role: "none" } as const);
-                if (role.role === "unknown") return this.replyToParent(id, new PluginErrorObject({ service: "host", plugin: "roles" }, "The account you act as is still being confirmed. Try again in a moment"));
+                const refuse = (words: string) => window.parent.postMessage(buildFunctionCallResponse(id, new PluginErrorObject({ service: "host", plugin: "roles" }, words)), callerOrigin);
+                const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleForCall(app, refuse) : ({ role: "none" } as const);
+                if (!role) return;
                 this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
                 this.legacyTold = role.role === "role" ? { as: role.as } : undefined;
                 // THE PAGE'S FLOOR (common-lib read-floor.ts: the block of the last event its plugin told it): what this

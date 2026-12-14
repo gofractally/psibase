@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PROPOSED, callAnswer, ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, submitInRole, whyNotHanded } from "./roles-submit";
+import { PROPOSED, callAnswer, ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, roleForCall, ROLE_KNOWN, STILL_CONFIRMING, type RoleOfPage, submitInRole, whyNotHanded } from "./roles-submit";
 
 const doors = () => {
     const posted: any[] = [];
@@ -124,5 +124,36 @@ describe("a legacy page's call while a role is in use: the decision", () => {
         expect(callAnswer({ role: true, answered: true, ok: false, words: "It was not sent as Larimer LLC" })).toEqual({ sent: false, message: "It was not sent as Larimer LLC" });
         expect(callAnswer({ role: false, answered: true })).toMatchObject({ sent: false });
         expect(callAnswer(undefined)).toMatchObject({ sent: false });
+    });
+});
+
+describe("the role a page's call runs in, once the dock knows it (roleForCall)", () => {
+    /** A dock that answers what is listed, one after another (the last again after that), and timers that run at once and are counted. */
+    const dock = (answers: RoleOfPage[]) => {
+        const waits: number[] = [];
+        let asked = 0;
+        const doors = { post: () => undefined, hear: () => () => undefined, timer: (then: () => void, ms: number) => (waits.push(ms), queueMicrotask(then), () => undefined) } as RoleDoors;
+        const ask = async () => answers[Math.min(asked++, answers.length - 1)];
+        return { doors, ask, waits, asked: () => asked };
+    };
+    it("A DOCK THAT IS CONFIRMING IS ASKED AGAIN, and the call then runs in what it says: a page that reads at the moment of the event is not refused", async () => {
+        const d = dock([{ role: "unknown" }, { role: "unknown" }, { role: "role", as: "larimerllc" }]);
+        const refused: string[] = [];
+        expect(await roleForCall("union-vote", (w) => refused.push(w), d.doors, d.ask)).toEqual({ role: "role", as: "larimerllc" });
+        expect(d.asked()).toBe(3);
+        expect(d.waits).toEqual([ROLE_KNOWN.ms, ROLE_KNOWN.ms]);
+        expect(refused).toEqual([]);
+    });
+    it("one that knows at once is asked once, with no wait", async () => {
+        const d = dock([{ role: "none" }]);
+        expect(await roleForCall("union-vote", () => undefined, d.doors, d.ask)).toEqual({ role: "none" });
+        expect([d.asked(), d.waits.length]).toEqual([1, 0]);
+    });
+    it("BOUNDED, AND THE REFUSAL IS SAID TO THE CALLER: a dock that never knows is asked a set number of times, then the call is refused in words, once, and nothing runs", async () => {
+        const d = dock([{ role: "unknown" }]);
+        const refused: string[] = [];
+        expect(await roleForCall("union-vote", (w) => refused.push(w), d.doors, d.ask)).toBeUndefined();
+        expect(d.asked()).toBe(1 + ROLE_KNOWN.tries);
+        expect(refused).toEqual([STILL_CONFIRMING]);
     });
 });

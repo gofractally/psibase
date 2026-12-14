@@ -169,6 +169,30 @@ export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise
         doors.post({ type: ROLES_ASK, id, app });
     });
 
+/** How often, and how far apart, a dock that says "unknown" is asked again before a page's call is refused. */
+export const ROLE_KNOWN = { tries: 24, ms: 250 };
+/** What a page's call is refused with where the dock still does not know. */
+export const STILL_CONFIRMING = "The account you act as is still being confirmed. Try again in a moment";
+/**
+ * THE ROLE A PAGE'S CALL RUNS IN, ONCE THE DOCK KNOWS IT. The dock says "unknown" while it confirms its stack, and it
+ * confirms it again each time an account's members change: the very moment a page that heard the same event calls
+ * to read again. So "unknown" is asked again, a bounded number of times (the calls of this tab wait in their queue
+ * meanwhile, which is right: nothing runs as anybody until it is known), and only then is the call refused, in
+ * words, through `refuse`: THE ANSWER GOES TO THE CALLER ITSELF. (No call is in progress yet, so nothing else knows
+ * whom to answer: sent the usual way the refusal was lost and the page waited for ever. Seen 2026-12-14.)
+ * Undefined: refused.
+ */
+export const roleForCall = async (app: string, refuse: (words: string) => void, doors: RoleDoors = dockDoors(), ask: typeof roleOfPage = roleOfPage): Promise<RoleOfPage | undefined> => {
+    let said = await ask(app, doors);
+    for (let again = 0; said.role === "unknown" && again < ROLE_KNOWN.tries; ++again) {
+        await new Promise<void>((go) => void doors.timer(go, ROLE_KNOWN.ms));
+        said = await ask(app, doors);
+    }
+    if (said.role !== "unknown") return said;
+    refuse(STILL_CONFIRMING);
+    return undefined;
+};
+
 /** Hands the dock what a legacy call's plugins added, and waits for how it ended. */
 export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], as?: string, doors: RoleDoors = dockDoors()): Promise<{ sent: true } | { sent: false; message: string }> => {
     if (!actions.length) return { sent: false, message: "Nothing was sent: what was to be sent could not be read" };

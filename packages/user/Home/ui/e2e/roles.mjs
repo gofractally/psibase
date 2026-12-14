@@ -15,6 +15,9 @@
 //   g  two deep: a LEGACY call from the union's own page is told the team, never the person; a legacy vote unwinds
 //      from the team downward (auth-multi's ask only) into one proposal
 //   h  a rung that cannot be entered (hold, through the team) leaves the person IN THE TEAM, in plain words
+//   j0 A PAGE'S FIRST READ AFTER AN EVENT IS OF THE EVENT'S BLOCK OR AFTER: on the account's own page a handler of the
+//      walk's reads once through the client plugin, once by fetch of /graphql and once through the plugin of the older
+//      kind, when the walk's key lowers and raises the person's level; each first read is the new level
 //   j  A REAL REMOVAL ON THE CHAIN, NOTHING PRESSED: the person is taken out of an account they act as (by a key that
 //      is a member of it, from the command line) while its form is typed in on an app's page; the blocking notice
 //      comes up BY ITSELF (the auth service's client plugin says the members changed, and the stack is confirmed again
@@ -38,6 +41,7 @@
 //   Home, `mayFrame` without the stack's auth services                                          -> e
 //   Home, `sendHold`/`leftRole` not holding (the role left with a passing note, frames kept)    -> i
 //   Home, `confirmDown` dropping the whole role                                                 -> h
+//   common-lib, the page's floor not raised by an event (client-plugin.ts `raiseReadFloor`)       -> j0 (fetch, older plugin), most runs
 //   Home, the members event not listened to (`hearMembers`)                                     -> j
 //   Home, the frame not told the event's block (`roleUse`): the level is read before the block is done -> j, most runs
 //   (Home, a send in a role not confirmed again before it goes on: by its unit test only since j changed; a
@@ -361,6 +365,50 @@ try {
         await page.waitForTimeout(2000);
     }
     await enter(gone, 2);
+
+    // j0. A PAGE THAT READS AGAIN BECAUSE OF AN EVENT GETS THE NEW STATE ON ITS FIRST READ. The account's own page (its
+    // auth service's) is open; a handler of the walk's, put on the page's own client plugin, reads ONCE in each of the
+    // three ways a page reads (its client plugin; a fetch of the service's /graphql; a call into the plugin of the
+    // older kind), with no loop and no timer. The walk's key changes the person's level in the account, twice.
+    await menu();
+    await page.locator('[data-do="role-page"]').first().click({ timeout: 20000 });
+    let mf;
+    for (let i = 0; i < 60 && !(mf = frameOf(page, "auth-multi")); i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(6000);
+    mf = frameOf(page, "auth-multi");
+    const floorAsked = [];
+    const onRequest = (r) => { if (/\/\/auth-multi\.[^/]*\/graphql$/.test(r.url()) && r.frame() === mf) floorAsked.push(r.headers()["psibase-at-least-block"] ?? null); };
+    page.on("request", onRequest);
+    await mf.evaluate(async ([account, person]) => {
+        const lib = await import("/common/common-lib.js");
+        window.__heard = [];
+        lib.clientPlugin().on("roles_members_changed", async (args, of) => {
+            if (args?.account !== account) return;
+            const got = { block: of?.block ?? null };
+            window.__heard.push(got);
+            const viaPlugin = lib.clientPlugin().call("record", { account }).then((r) => r?.your_level ?? r?.yourLevel ?? null, (e) => `failed: ${e?.message ?? e}`);
+            const viaFetch = fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ record(account:"${account}") { changes } }` }).then((r) => ({ status: r.status, stamp: Number(r.headers.get("Psibase-Block") ?? 0) }), (e) => ({ failed: String(e) }));
+            const viaOlder = lib.getSupervisor().functionCall({ service: "auth-multi", plugin: "plugin", intf: "roles-hook-auth", method: "level", params: [account, person] }).then((l) => l, (e) => `failed: ${e?.message ?? e}`);
+            // (Each is written down as it comes, so that one that does not come is seen to be the one.)
+            await Promise.all([viaPlugin.then((v) => (got.plugin = v)), viaFetch.then((v) => (got.fetch = v)), viaOlder.then((v) => (got.older = v))]);
+            got.done = true;
+        });
+    }, [gone, name]);
+    const heardAfter = async (level, count) => {
+        cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([{ ...m(name), level }, keyMember])]));
+        await mf.waitForFunction((n) => window.__heard?.length >= n && window.__heard[n - 1].done, count, { timeout: 30000 }).catch(() => undefined);
+        return mf.evaluate((n) => window.__heard?.[n - 1] ?? null, count);
+    };
+    const lowered = await heardAfter(2, 1);
+    const raised = await heardAfter(3, 2);
+    page.off("request", onRequest);
+    const firstRead = (got, word) => !!got && got.block > 0 && got.plugin === word && got.older === word && got.fetch?.stamp >= got.block;
+    say(firstRead(lowered, "propose") && firstRead(raised, "approve") && raised.block > lowered.block,
+        `j0. A PAGE'S FIRST READ AFTER THE EVENT IS OF THE EVENT'S BLOCK OR AFTER, three ways (client plugin; fetch; older plugin): level lowered ${JSON.stringify(lowered)}; raised again ${JSON.stringify(raised)}`);
+    say(floorAsked.length === 2 && floorAsked[0] === String(lowered?.block) && floorAsked[1] === String(raised?.block), `j0. the page's own fetch said the event's block to the node: ${JSON.stringify(floorAsked)}`);
+    say((await rolePath())?.length === 2 && !(await page.locator("#role-left").count()), `j0. the role is kept through both (the person stayed a member): ${JSON.stringify(await rolePath())}`);
+    await shot("j0-first-read");
+
     let gf;
     for (let attempt = 0; attempt < 3; attempt++) {
         gf = await profileForm();
