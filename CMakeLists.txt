@@ -1196,7 +1196,8 @@ cargo_psibase_package(
 
 # Merged mining of PSI (gofractally/psibase#2506): the `mining` service and
 # its query service, with its page (packages/user/Mining/ui), its client
-# plugin and the page's miner as its site's files. In no default package set.
+# plugin and the page's miner as its site's files. In DevDefault and ProdDefault,
+# where its own scripts start it as a faucet of the network's token (service/Cargo.toml).
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Mining.psi
     PATH packages/user/Mining
@@ -2282,7 +2283,7 @@ psibase_package(
     # HttpServer Ipfs Profiles Transact) is in this set already.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining
 )
 
 psibase_package(
@@ -2303,7 +2304,7 @@ psibase_package(
     # AuthAny is NOT here and must not be: an account on it is anybody's.
     PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
                     Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore Mining
 )
 
 psibase_package(

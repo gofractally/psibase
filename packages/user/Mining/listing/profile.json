@@ -1,0 +1,8 @@
+{
+    "name": "Mining",
+    "summary": "Mine in this browser and be paid in the network's token.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Mining"
+    }
+}

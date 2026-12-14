@@ -28,6 +28,8 @@ data = [
     # Every other line is the default policy, word for word: a policy is
     # set whole.
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site.
+    { src = "../listing", dst = "/" },
 ]
 postinstall = [
     # THE QUERIES ARE ANSWERED WITH NO SESSION: the pool-facing program
@@ -35,6 +37,23 @@ postinstall = [
     # they answer is in the service's public actions and events. So this
     # account's host is public (as relay's).
     { sender = "mining", service = "http", method = "setPublic", data = { isPublic = true } },
+    # THE STORE: the package lists itself (packages/user/AppStore/STORE.md, "A package that lists itself"), the
+    # words of ../listing/profile.json, in BOTH scripts: an install lists here, a boot in the postboot.
+    { sender = "mining", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Mining", line = "Mine in this browser and be paid in the network's token.", category = "money" } },
+    # A FAUCET OF THE NETWORK'S TOKEN (gofractally/psibase#2506): mining is started with rules a browser meets
+    # (one hash in 2^18; a window of 10 blocks, proofs taken for 8, one proof wanted every 5; the target is
+    # never easier than it starts and rises with the hash rate) and a pot of 100.0000 of the token the network
+    # bills in for each window, which the service asks the resource service for. `startFaucet` does nothing,
+    # with no error, where the network bills in no token yet or mining has been started, so it is safe in BOTH
+    # scripts and when the package is installed again: a boot may send this postinstall before the package
+    # that makes the token has run and starts mining in the postboot; an install on a running chain starts it
+    # here; an upgrade changes neither the rules nor a pot set since. THE POT IS NOT FILLED HERE: the service
+    # pays from its own balance, which the network's operator fills (the admin page, "Pay the miner's pot").
+    { sender = "mining", service = "mining", method = "startFaucet", data = { windowBlocks = 10, freshness = 8, proofBlocks = 5, target = "00003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", easiest = "00003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", chainNumber = 20506, keep = 16, pot = 1000000 } },
+]
+postboot = [
+    { sender = "mining", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Mining", line = "Mine in this browser and be paid in the network's token.", category = "money" } },
+    { sender = "mining", service = "mining", method = "startFaucet", data = { windowBlocks = 10, freshness = 8, proofBlocks = 5, target = "00003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", easiest = "00003fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", chainNumber = 20506, keep = 16, pot = 1000000 } },
 ]
 
 [dependencies]
@@ -51,6 +70,8 @@ psibase-user-workspace-hack.workspace = true
 mining-pkg = { path = "..", version = "0.29.0" }
 tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
 tokens = { path = "../../Tokens/service", version = "0.29.0" }
+# The network's token, for the faucet's tests: its issuer releases some of it to the service.
+genesis = { path = "../../Genesis/service", version = "0.29.0" }
 mining-test-pkg = { path = "../test", version = "0.29.0" }
 mining-test-btcrelay = { path = "../test/btcrelay", version = "0.29.0" }
 serde_json.workspace = true

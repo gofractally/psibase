@@ -1376,3 +1376,103 @@ fn the_share_of_bitcoins_hash_rate(chain: psibase::Chain) -> Result<(), psibase:
     );
     Ok(())
 }
+
+// ---- startFaucet: what the package's own install scripts send ----------
+
+fn faucet(chain: &Chain, sender: AccountNumber, pot: u64) -> Result<bool, String> {
+    let sent = Wrapper::push_from(chain, sender).startFaucet(
+        WINDOW,
+        FRESH,
+        PROOF_BLOCKS,
+        easiest(),
+        easiest(),
+        CHAIN_NUMBER,
+        KEEP,
+        pot,
+    );
+    match sent.trace.error_text() {
+        Some(error) => Err(plain(error)),
+        None => Ok(sent.get().unwrap()),
+    }
+}
+
+fn started(chain: &Chain) -> Option<State> {
+    chain.open::<_, StateTable>().get_index_pk().get(&())
+}
+
+// FAULT: it aborts where the network bills in no token (a boot runs a
+// package's postinstall before another package has made the token, and a
+// chain may have none at all): the boot, or the install, would stop.
+// Also: it starts mining with a token number of its own choosing.
+#[psibase::test_case(packages("Tokens", "Mining"))]
+fn start_faucet_does_nothing_and_does_not_abort_where_the_network_bills_in_no_token(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    assert_eq!(faucet(&chain, MINING, POT), Ok(false));
+    assert!(started(&chain).is_none());
+    // Only the service's own account, as `start`.
+    chain.new_account(account!("alice")).unwrap();
+    assert_eq!(
+        faucet(&chain, account!("alice"), POT),
+        Err("only the service's own account starts mining".to_string())
+    );
+    // And `start` is still to be sent.
+    Wrapper::push_from(&chain, MINING)
+        .start(
+            WINDOW,
+            FRESH,
+            PROOF_BLOCKS,
+            easiest(),
+            easiest(),
+            CHAIN_NUMBER,
+            KEEP,
+        )
+        .get()?;
+    Ok(())
+}
+
+// FAULTS: mining started in a token that is not the network's; the
+// service's account not accepting it, so that the pot's funding waits and
+// nothing is paid; SENT AGAIN (an upgrade sends a package's scripts
+// again) it aborts, which stops the install, or it sets the pot back to
+// the script's figure over the one the operator set since.
+#[psibase::test_case(packages("Genesis", "Mining"))]
+fn start_faucet_starts_once_in_the_networks_token_and_again_changes_nothing(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::virtual_server;
+    let token = virtual_server::Wrapper::push_from(&chain, psibase::tester::PRODUCER_ACCOUNT)
+        .get_billing_token()
+        .get()?
+        .expect("Genesis set the token the network bills in");
+    // (The package's own postinstall has sent it already, where Genesis
+    // was installed before this package; here it is sent for certain.)
+    faucet(&chain, MINING, 1_000_000).unwrap();
+    let state = started(&chain).expect("mining is started");
+    assert_eq!((state.token, state.pot), (token, 1_000_000));
+
+    // The pot is funded by an ordinary payment to the service (here the
+    // token's issuer releases some to it, as a producer asks), which
+    // LANDS in its balance: the service's account accepted the token.
+    genesis::Wrapper::push_from(&chain, psibase::tester::PRODUCER_ACCOUNT)
+        .release(MINING, 5_000_000.into())
+        .get()?;
+    assert_eq!(
+        // (An account's balance is told to the account.)
+        tokens::Wrapper::push_from(&chain, MINING)
+            .getBalance(token, MINING)
+            .get()?
+            .value,
+        5_000_000
+    );
+
+    // The operator sets another pot; the scripts are sent again.
+    Wrapper::push_from(&chain, MINING)
+        .setPot(token, 250)
+        .get()?;
+    assert_eq!(faucet(&chain, MINING, 1_000_000), Ok(false));
+    let after = started(&chain).unwrap();
+    assert_eq!((after.token, after.pot), (token, 250));
+    assert_eq!(after.first, state.first);
+    Ok(())
+}

@@ -14,6 +14,7 @@ symbol | Symbols | Buy a short name for a token you made.
 ipfs | Files | Keep files and folders on the network, and share them by a link.
 favor | Favor | Favors given and returned.
 exchange | Exchange | Trade tokens with other accounts, at prices you set.
+mining | Mining | Mine in this browser and be paid in the network's token.
 contacts | Contacts | Accounts you gave a name of your own, kept on this device.
 profiles | Profile | Your name and picture, as other accounts see them.
 forum | Forum | Communities: topics, replies, likes, and the people who keep them.
