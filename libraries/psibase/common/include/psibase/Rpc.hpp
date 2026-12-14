@@ -297,7 +297,9 @@ namespace psibase
 
    /// The record of one stretch that the C++ node and the C++ tester still
    /// read (`sendFileFlag`). The HTTP service does not send it any more: a
-   /// C++ node sends no file until it reads HttpFilesReply.
+   /// C++ node sends no file until it reads HttpFilesReply. It is not a
+   /// second form kept beside the list: this record and `sendFileFlag` go
+   /// when the C++ node reads HttpFilesReply.
    struct HttpFileReply
    {
       HttpReply     reply;
