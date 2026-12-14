@@ -114,15 +114,26 @@ describe("the Roles section and who pays", () => {
         // account she ALSO has a row for in the registry, but it is not on the stack: an app like any other.
         const auth = ["auth-sig", "auth-multi"];
         // THE FAULT THIS HOLDS: union-vote's vote going out as alice, with no question.
-        expect(roleWordFor("alice", 1, true, auth, "union-vote")).toBe("role");
-        expect(roleWordFor("alice", 1, true, auth, "auth-multi")).toBe("none");
-        expect(roleWordFor("alice", 1, true, auth, "tokens")).toBe("role");
-        expect(roleWordFor("alice", 0, true, [], "union-vote")).toBe("none");
+        expect(roleWordFor("alice", ["larimerllc"], true, auth, "union-vote")).toEqual({ role: "role", as: "larimerllc", rungs: 1 });
+        expect(roleWordFor("alice", ["larimerllc"], true, auth, "auth-multi")).toEqual({ role: "none" });
+        expect(roleWordFor("alice", ["larimerllc"], true, auth, "tokens")).toEqual({ role: "role", as: "larimerllc", rungs: 1 });
+        expect(roleWordFor("alice", [], true, [], "union-vote")).toEqual({ role: "none" });
+    });
+    it("the auth service of a deeper rung is told the rung directly below, and what it sends unwinds from there", () => {
+        // alice > larimerllc > tradeunion. THE FAULT THIS HOLDS: the union's page is told the person (its vote going
+        // out as alice), or told the union itself (its vote unwound through its own wrap).
+        const stack = ["larimerllc", "tradeunion"];
+        const auth = ["auth-sig", "auth-multi", "union-vote"];
+        expect(roleWordFor("alice", stack, true, auth, "union-vote")).toEqual({ role: "role", as: "larimerllc", rungs: 1 });
+        expect(roleWordFor("alice", stack, true, auth, "auth-multi")).toEqual({ role: "none" });
+        expect(roleWordFor("alice", stack, true, auth, "tokens")).toEqual({ role: "role", as: "tradeunion", rungs: 2 });
     });
     it("a stack the frame has not confirmed yet sends nothing", () => {
         // THE FAULT THIS HOLDS: after a reload, a rung's own service judged before the rungs were read.
-        expect(roleWordFor("alice", 1, false, [], "auth-multi")).toBe("unknown");
-        expect(roleWordFor("alice", 1, false, [], "tokens")).toBe("unknown");
+        expect(roleWordFor("alice", ["larimerllc"], false, [], "auth-multi")).toEqual({ role: "unknown" });
+        expect(roleWordFor("alice", ["larimerllc"], false, [], "tokens")).toEqual({ role: "unknown" });
+        // (Services that are not the ones of this stack: not known either.)
+        expect(roleWordFor("alice", ["larimerllc", "tradeunion"], true, ["auth-sig", "auth-multi"], "tokens")).toEqual({ role: "unknown" });
     });
     it("who is charged is said in words: each account its own step", () => {
         expect(billedWords("alice", "Larimer LLC")).toBe("Your own step is charged to @alice; what Larimer LLC then does is charged to Larimer LLC.");

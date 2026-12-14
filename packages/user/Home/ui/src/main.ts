@@ -3057,7 +3057,7 @@ const drawRoleAsk = () => {
         $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, rolePath)}`;
     } else if (mine.roleSend) {
         // (No layer's page is up: a layer is being asked, or the vault signs. The dock's own plain words.)
-        $("ask-app").textContent = `Sending as ${roles.nameOf(inUse(who, rolePath))}`;
+        $("ask-app").textContent = `Sending as ${roles.nameOf(mine.relay?.order[0] ?? inUse(who, rolePath))}`;
         $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
     }
     const root = had ?? el("div", { id: "ask-role" }, el("div", { id: "ask-layer-box" }), el("div", { id: "ask-role-foot" }));
@@ -3198,7 +3198,7 @@ const MAX_LAYER_ASKS = 3;
  * below). The one window is opened with no page of another app's in it: the stack is unwound in it, and the app's
  * call is answered when it is over.
  */
-const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["roleSend"]>["reply"]) => {
+const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["roleSend"]>["reply"], rungs = rolePath.length) => {
     const person = who;
     if (!person || !rolePath.length) return reply({ refused: "no role is in use" });
     if (asking) return reply({ refused: "another question is open" });
@@ -3207,7 +3207,10 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
     frame.hidden = true;
     const mine: Asking = { app, askerApp: app, request: `role-send-${++layerNo}`, channel: "", asker: -1 as Asked["asker"], frame, greeted: true, timer: 0, slot: slotMade(freshWord(), "/"), roleSend: { reply } };
     asking = mine;
-    const path = [...rolePath];
+    // (`rungs`: an ordinary app's send unwinds the whole stack; that of a deeper rung's own service, told the rung
+    // directly below it, unwinds from that rung downward.)
+    const path = rolePath.slice(0, rungs);
+    if (!path.length) return reply({ refused: "no role is in use" });
     const viewOnly = viewRefusal(person, path, roles.nameOf);
     // THE STACK THE PERSON ENTERED, and no other way to the account, is what is unwound.
     const relay = viewOnly ? undefined : relayStart(person, path, actions);
@@ -3231,13 +3234,14 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (!m || m.type !== "ROLES_ASK" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source || !isApp(m.app)) return;
     const slot = frames.get(m.app)?.contentWindow;
     if (!slot || (event.source as Window).parent !== slot) return;
-    (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: roleWordFor(who, rolePath.length, roleConfirmed, roleAuth, m.app) }, event.origin);
+    const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
+    (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: word.role, ...(word.role === "role" ? { as: word.as } : {}) }, event.origin);
 });
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
 // from a window of the supervisor's own origin.
 window.addEventListener("message", (event: MessageEvent) => {
-    const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; actions?: unknown } | null;
+    const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; as?: unknown; actions?: unknown } | null;
     if (!m || m.type !== "ROLES_SUBMIT" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source) return;
     const back = (more: object) => (event.source as Window).postMessage({ type: "ROLES_SUBMIT_REPLY", id: m.id, ...more }, event.origin);
     // (From the dock's own supervisor frame, a frame of this page's; or from the frame of the page of an app the dock
@@ -3248,13 +3252,17 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (!who || !rolePath.length) return back({ role: false });
     // (A stack the frame has not confirmed yet: nothing is sent meanwhile.)
     if (!roleConfirmed) return back({ role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
-    const sender = inUse(who, rolePath);
+    // THE RUNG IT UNWINDS FROM is the dock's own reading of the stack for this app; the account the frame says the
+    // plugin was told (`as`) must be that one, or nothing is sent.
+    const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app as string);
+    if (word.role !== "role") return back(word.role === "none" ? { role: false } : { role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
+    const sender = word.as;
     const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];
     const read = actions.flatMap((a): Action[] => (isApp(a?.service) && typeof a.method === "string" && typeof a.data === "string" ? [{ sender, service: a.service, method: a.method, data: a.data }] : []));
     back({ role: true });
     // (`user`: said by the frame that knows it, the dock's own; a legacy page's frame says none.)
-    if ((m.user !== undefined && m.user !== who) || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
-    askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }));
+    if ((m.user !== undefined && m.user !== who) || (m.as !== undefined && m.as !== sender) || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
+    askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }), word.rungs);
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
 const backRole = () => {

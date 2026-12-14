@@ -475,7 +475,7 @@ export class Supervisor implements AppInterface {
      * anybody's) and NOTHING IS PUSHED (`checkOutgoing` stops the push). The noted actions are then handed to the
      * dock, which unwinds them through the stack, and the page's call is answered by how that ended.
      */
-    private roleCapture: { actions: { service: string; method: string; data: string }[]; result?: any; stopped?: boolean } | undefined;
+    private roleCapture: { actions: { service: string; method: string; data: string }[]; as: string | undefined; result?: any; stopped?: boolean } | undefined;
 
     /** A call of the legacy kind made for the dock's page, in its turn, whose answer comes back here. A plugin's error is thrown as an Error with its words. */
     private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[]): Promise<any> {
@@ -2133,9 +2133,9 @@ export class Supervisor implements AppInterface {
                 // A PAGE OF AN APP THE DOCK SHOWS: is that app used in a role just now? (The dock's word, asked for
                 // each call: host/roles-submit.ts. Not under the dock: nobody is asked.)
                 const app = serviceFromOrigin(callerOrigin);
-                const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleOfPage(app) : "none";
-                if (role === "unknown") return this.replyToParent(id, new PluginErrorObject({ service: "host", plugin: "roles" }, "The account you act as is still being confirmed. Try again in a moment"));
-                this.roleCapture = role === "role" ? { actions: [] } : undefined;
+                const role = app && app !== DOCK_APP && underDock() ? await (await import("./host/roles-submit")).roleOfPage(app) : ({ role: "none" } as const);
+                if (role.role === "unknown") return this.replyToParent(id, new PluginErrorObject({ service: "host", plugin: "roles" }, "The account you act as is still being confirmed. Try again in a moment"));
+                this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
                 try {
                     await this.lockedEntry(callerOrigin, id, args, since);
                 } finally {
@@ -2326,7 +2326,7 @@ export class Supervisor implements AppInterface {
                 // and the page is answered by how that ended (the call's own answer, or why nothing was sent).
                 this.roleCapture = undefined;
                 const { handToDock } = await import("./host/roles-submit");
-                const said = await handToDock(serviceFromOrigin(callerOrigin) ?? "", capture.actions).catch((x: unknown) => ({ ok: false as const, words: String((x as Error)?.message ?? x) }));
+                const said = await handToDock(serviceFromOrigin(callerOrigin) ?? "", capture.actions, capture.as).catch((x: unknown) => ({ ok: false as const, words: String((x as Error)?.message ?? x) }));
                 result = said.ok ? capture.result : new PluginErrorObject({ service: "host", plugin: "roles" }, said.words || "Nothing was sent");
             } else if (e instanceof PromptSignal && e.kind === "prompt") {
                 result = new RedirectErrorObject(

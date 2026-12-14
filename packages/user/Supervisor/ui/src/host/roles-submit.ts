@@ -60,7 +60,8 @@ let asked = 0;
  * Asks the dock, and where a role is in use hands it the send and waits for the end.
  * `actions`: the app's own, without the fuel prefix.
  */
-export const submitInRole = (doors: RoleDoors, app: string, user: string | undefined, actions: { service: string; method: string; data: Uint8Array }[]): Promise<RoleSubmitted> =>
+/** `as`: the account the plugin that made the actions was told (a rung of the stack); the dock unwinds from that rung down. */
+export const submitInRole = (doors: RoleDoors, app: string, user: string | undefined, actions: { service: string; method: string; data: Uint8Array }[], as?: string): Promise<RoleSubmitted> =>
     new Promise((resolve) => {
         const id = `${Date.now().toString(36)}-${++asked}`;
         let inRole = false;
@@ -88,7 +89,7 @@ export const submitInRole = (doors: RoleDoors, app: string, user: string | undef
             else end({ role: true, answered: true, ok: false, words: words || "it was not sent" });
         });
         let stopTimer = doors.timer(() => end({ role: false, answered: false }), ROLE_ASK_MS);
-        doors.post({ type: ROLES_SUBMIT, id, app, ...(user === undefined ? {} : { user }), actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
+        doors.post({ type: ROLES_SUBMIT, id, app, ...(user === undefined ? {} : { user }), ...(as === undefined ? {} : { as }), actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
     });
 
 // ---------------------------------------------------------------------
@@ -127,26 +128,33 @@ export const roleWord = (said: unknown): "none" | "role" | "unknown" => (said ==
  * has not confirmed yet, or said something else: nothing is sent. No answer in time: "none" (a dock that does not
  * know roles).
  */
-export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<"none" | "role" | "unknown"> =>
+/** What the dock answered a legacy page's frame: the word, and in a role the account its app is told (a rung of the stack). */
+export type RoleOfPage = { role: "none" | "unknown" } | { role: "role"; as: string | undefined };
+/** THE DECISION PART, read strictly from the dock's answer. */
+export const roleOfAnswer = (m: { role?: unknown; as?: unknown } | null | undefined): RoleOfPage => {
+    const word = roleWord(m?.role);
+    return word === "role" ? { role: "role", as: typeof m?.as === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(m.as) ? m.as : undefined } : { role: word };
+};
+export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<RoleOfPage> =>
     new Promise((resolve) => {
         const id = `${Date.now().toString(36)}-${++asked}`;
-        const end = (said: "none" | "role" | "unknown") => {
+        const end = (said: RoleOfPage) => {
             stop();
             stopTimer();
             resolve(said);
         };
         const stop = doors.hear((data) => {
-            const m = data as { type?: unknown; id?: unknown; role?: unknown } | null;
-            if (m && m.type === ROLES_ASK_REPLY && m.id === id) end(roleWord(m.role));
+            const m = data as { type?: unknown; id?: unknown; role?: unknown; as?: unknown } | null;
+            if (m && m.type === ROLES_ASK_REPLY && m.id === id) end(roleOfAnswer(m));
         });
-        const stopTimer = doors.timer(() => end("none"), ROLE_ASK_MS);
+        const stopTimer = doors.timer(() => end({ role: "none" }), ROLE_ASK_MS);
         doors.post({ type: ROLES_ASK, id, app });
     });
 
 /** Hands the dock what a legacy call's plugins added, and waits for how it ended. */
-export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], doors: RoleDoors = dockDoors()): Promise<{ ok: true } | { ok: false; words: string }> => {
+export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], as?: string, doors: RoleDoors = dockDoors()): Promise<{ ok: true } | { ok: false; words: string }> => {
     if (!actions.length) return { ok: false, words: "Nothing was sent: what was to be sent could not be read" };
-    const said = await submitInRole(doors, app, undefined, actions.map((a) => ({ service: a.service, method: a.method, data: Uint8Array.from(a.data.match(/../g) ?? [], (pair) => parseInt(pair, 16)) })));
+    const said = await submitInRole(doors, app, undefined, actions.map((a) => ({ service: a.service, method: a.method, data: Uint8Array.from(a.data.match(/../g) ?? [], (pair) => parseInt(pair, 16)) })), as);
     if (said.role && said.ok) return { ok: true };
     return { ok: false, words: said.role ? said.words : "Nothing was sent: the dock did not take it for the account you act as" };
 };

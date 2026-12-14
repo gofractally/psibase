@@ -197,10 +197,24 @@ export const keptPath = (text: string | null): Entered[] => {
     }
 };
 
+/** What an app is in the stack in use: not in a role; not known yet; or in one, told `as`, with `rungs` rungs to unwind for what it sends. */
+export type RoleWord = { role: "none" | "unknown" } | { role: "role"; as: string; rungs: number };
 /**
- * WHAT A LEGACY PAGE'S FRAME IS ANSWERED when it asks whether `app` is used in a role. `auth`: the services that are
- * a rung's own ON THE STACK IN USE, as the supervisor's frame read them from the chain (never the registry's rows of
- * the person: an auth service of an account that is not on the stack is an app like any other).
+ * WHAT `app` IS ANSWERED when its frame asks whether it is used in a role, AND THE RUNG WHAT IT SENDS IS UNWOUND FROM.
+ * `stack`: the accounts entered, in order. `auth`: the auth services as the supervisor's frame read them from the
+ * chain (never the registry's rows of the person): `auth[0]` the person's own, `auth[i + 1]` that of `stack[i]`.
+ *
+ * AN ORDINARY APP is told the account in use, and the whole stack is unwound for it. THE AUTH SERVICE OF AN ACCOUNT ON
+ * THE STACK is told THE RUNG DIRECTLY BELOW that account, never further down, and what it sends as that account is
+ * unwound FROM THAT RUNG downward: the first account's own service (and the person's own) acts for the person, no
+ * role; a deeper one is told the account it was entered from (the union's service never learns the person). The
+ * mirror of the supervisor's `toldAs` (host/acting.ts).
  */
-export const roleWordFor = (person: string | null, depth: number, confirmed: boolean, auth: readonly string[], app: string): "none" | "role" | "unknown" =>
-    !person || depth === 0 ? "none" : !confirmed ? "unknown" : auth.includes(app) ? "none" : "role";
+export const roleWordFor = (person: string | null, stack: readonly string[], confirmed: boolean, auth: readonly string[], app: string): RoleWord => {
+    if (!person || stack.length === 0) return { role: "none" };
+    if (!confirmed || auth.length !== stack.length + 1) return { role: "unknown" };
+    const rung = auth.lastIndexOf(app) - 1;
+    if (rung > 0) return { role: "role", as: stack[rung - 1], rungs: rung };
+    if (rung === 0 || rung === -1) return { role: "none" };
+    return { role: "role", as: stack[stack.length - 1], rungs: stack.length };
+};

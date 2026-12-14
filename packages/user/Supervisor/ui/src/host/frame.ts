@@ -239,7 +239,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
         // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
         const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
-        const told = asked?.told ?? (asked && acting && acting.person === user && acting.auth.includes(asked.channel.app) ? null : undefined);
+        const told = asked?.told ?? (asked && acting && acting.person === user && asked.channel.shell === DOCK_APP && acting.auth.includes(asked.channel.app) ? null : undefined);
         const { block, floor } = await legacy.submit(origin, user, transaction, told);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
@@ -661,7 +661,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                     const services = rungs.map((rung) => rung?.service);
                     if (!own || services.some((s) => !s)) why = "the sign-in service of an account on the way could not be read";
                     else if (!mayBeTold(rungs.map((rung) => rung?.level))) why = "the account's own sign-in service does not say this person may see it";
-                    else next = actingOf(user, request.account, [own, ...(services as string[])]);
+                    else next = actingOf(user, stack, [own, ...(services as string[])]);
                     if (!why && !next) why = "not a role the host can read";
                 }
             }
@@ -671,7 +671,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed || page.user !== user) return;
             if (why) return post({ kind: "roles", id: request.id, ok: false, message: why });
             // (Said back: the services that are a rung's own, so that the dock answers the same for a legacy page.)
-            return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, auth: [...acting.auth] } : null });
+            return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, stack: [...acting.stack], auth: [...acting.auth] } : null });
         }
         if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render") {
             // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and

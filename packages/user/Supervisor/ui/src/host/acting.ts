@@ -31,29 +31,40 @@ export type Acting = {
     person: string;
     /** The role account in use (the top of the stack). */
     account: string;
-    /** The auth services of the accounts on the stack, the person's own included. */
+    /** The accounts entered, in order: the first was entered by the person, each next one from the one before. */
+    stack: readonly string[];
+    /** The auth services, read from the chain: `auth[0]` the person's own, `auth[i + 1]` that of `stack[i]`. */
     auth: readonly string[];
 };
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 
-/** The dock's `roles-use`, read strictly; undefined: no role is in use (or what was said is not one). */
-export const actingOf = (person: string, account: unknown, auth: unknown): Acting | undefined => {
-    if (typeof account !== "string" || !ACCOUNT.test(account) || account === person || !ACCOUNT.test(person)) return undefined;
-    if (!Array.isArray(auth) || auth.length > 16 || !auth.every((a): a is string => typeof a === "string" && ACCOUNT.test(a))) return undefined;
-    return { person, account, auth: [...auth] };
+/** A stack and the services read for it, read strictly; undefined: no role is in use (or it is not one). */
+export const actingOf = (person: string, stack: unknown, auth: unknown): Acting | undefined => {
+    if (!ACCOUNT.test(person) || !Array.isArray(stack) || stack.length === 0 || stack.length > 8 || !stack.every((a): a is string => typeof a === "string" && ACCOUNT.test(a) && a !== person)) return undefined;
+    if (!Array.isArray(auth) || auth.length !== stack.length + 1 || !auth.every((a): a is string => typeof a === "string" && ACCOUNT.test(a))) return undefined;
+    return { person, account: stack[stack.length - 1], stack: [...stack], auth: [...auth] };
 };
 
 /**
  * The account the plugin and page of `channel` are told, where it is not the one the page's app is entered as
- * (`user`); undefined: they are told `user`, as ever.
+ * (`user`); undefined: they are told `user`, the person.
+ *
+ * AN ORDINARY APP is told the account in use (the top of the stack).
+ * THE AUTH SERVICE OF AN ACCOUNT ON THE STACK is told THE RUNG DIRECTLY BELOW that account, never further down: for
+ * the first account entered that is the person; for a deeper one it is the account it was entered from (the union's
+ * service, while alice > larimerllc > tradeunion, is told larimerllc and never learns alice). Where a service is the
+ * own one of several rungs, the deepest counts. The person's own auth service is told the person.
+ * A service that is the auth service of no account on the stack is an ordinary app.
  */
 export const toldAs = (acting: Acting | undefined, user: string, channel: { app: string; shell?: string; terminal?: boolean }): string | undefined => {
     if (!acting || !user || acting.person !== user) return undefined;
     // Only a channel the dock carries for an app it shows.
     if (channel.shell !== DOCK_APP || channel.terminal === true || channel.app === DOCK_APP) return undefined;
-    // The auth services of the stack learn the person.
-    if (acting.auth.includes(channel.app)) return undefined;
+    const rung = acting.auth.lastIndexOf(channel.app) - 1;
+    if (rung > 0) return acting.stack[rung - 1];
+    // (rung 0: the first account's own service; rung -1: the person's own. Both: the person.)
+    if (rung === 0 || rung === -1) return undefined;
     return acting.account;
 };
 

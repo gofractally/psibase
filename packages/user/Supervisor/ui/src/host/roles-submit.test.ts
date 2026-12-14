@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, submitInRole, whyNotHanded } from "./roles-submit";
+import { ROLES_ASK, ROLES_ASK_REPLY, ROLES_SUBMIT, ROLES_SUBMIT_REPLY, ROLE_ASK_MS, type RoleDoors, handToDock, roleOfAnswer, roleOfPage, submitInRole, whyNotHanded } from "./roles-submit";
 
 const doors = () => {
     const posted: any[] = [];
@@ -77,5 +77,39 @@ describe("a client plugin's transaction while a role is in use", () => {
         expect(whyNotHanded({ evidence: [{}] })).toMatch(/evidence/);
         expect(whyNotHanded({ joined: [{}] })).toMatch(/joined/);
         expect(whyNotHanded({ terminal: true })).toMatch(/terminal/);
+    });
+});
+
+describe("a legacy page's call while a role is in use: the decision", () => {
+    it("the dock's answer is read strictly: role with the account told, none, and anything else unknown", () => {
+        expect(roleOfAnswer({ role: "role", as: "larimerllc" })).toEqual({ role: "role", as: "larimerllc" });
+        expect(roleOfAnswer({ role: "none" })).toEqual({ role: "none" });
+        // THE FAULT THIS HOLDS: an answer that is not one of the words taken as "no role", and the call signed as the person.
+        expect(roleOfAnswer({ role: true })).toEqual({ role: "unknown" });
+        expect(roleOfAnswer({})).toEqual({ role: "unknown" });
+        expect(roleOfAnswer({ role: "role", as: "Not A Name" })).toEqual({ role: "role", as: undefined });
+    });
+    it("asks the dock for the page's app and takes its answer", async () => {
+        const t = doors();
+        const p = roleOfPage("union-vote", t.d);
+        expect(t.posted[0]).toMatchObject({ type: ROLES_ASK, app: "union-vote" });
+        t.say({ type: ROLES_ASK_REPLY, id: t.posted[0].id, role: "role", as: "larimerllc" });
+        expect(await p).toEqual({ role: "role", as: "larimerllc" });
+    });
+    it("what the plugins added goes to the dock as the account told, and nothing added is no send", async () => {
+        const t = doors();
+        const p = handToDock("union-vote", [{ service: "union-vote", method: "vote", data: "0a01" }], "larimerllc", t.d);
+        expect(t.posted[0]).toMatchObject({ type: ROLES_SUBMIT, app: "union-vote", as: "larimerllc", actions: [{ service: "union-vote", method: "vote", data: "0a01" }] });
+        expect(t.posted[0].user).toBeUndefined();
+        t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: true });
+        t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: true, done: true, ok: true, result: "proposed", words: "" });
+        expect(await p).toEqual({ ok: true });
+        expect(await handToDock("union-vote", [], "larimerllc", t.d)).toMatchObject({ ok: false });
+    });
+    it("a dock that then says there is no role: nothing was sent, in words", async () => {
+        const t = doors();
+        const p = handToDock("union-vote", [{ service: "union-vote", method: "vote", data: "0a01" }], "larimerllc", t.d);
+        t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: false });
+        expect(await p).toMatchObject({ ok: false });
     });
 });
