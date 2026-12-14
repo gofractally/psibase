@@ -377,7 +377,9 @@ def step_p2p(args):
     try:
         run([sys.executable, P2P_LIVE, '--build', args.build, '--tools', args.tools, '--work', work,
              '--aot-seed', os.path.join(args.fixtures, 'aot-cache'), '--report', os.path.join(args.out, 'report.txt'),
-             '--time-limit', str(args.time_limit)] + args.rest, args.time_limit + 1860)
+             '--time-limit', str(args.time_limit)]
+            + (['--psinode-rs', os.path.abspath(args.psinode_rs)] if args.psinode_rs else [])
+            + args.rest, args.time_limit + 1860)
     finally:
         # The logs of its nodes are in its scratch directory.
         if os.path.isdir(os.path.join(work, 'out')):

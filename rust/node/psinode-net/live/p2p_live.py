@@ -198,7 +198,9 @@ class Live:
         '''The lines of the first peer connection opened in `lines`: (peer number, lines).'''
         peer = None
         for line in lines:
-            m = re.search(r'\[peer (\d+)\].*\]: Connected\s*$', line) or re.search(r'\[peer (\d+)\]: Connected\s*$', line)
+            # (The Rust node names the socket: "Connected: socket 3".)
+            m = (re.search(r'\[peer (\d+)\].*\]: Connected(: socket \d+)?\s*$', line)
+                 or re.search(r'\[peer (\d+)\]: Connected(: socket \d+)?\s*$', line))
             if m:
                 peer = m.group(1)
                 break
@@ -217,9 +219,17 @@ class Live:
         out = os.path.join(self.work, 'out')
         os.makedirs(os.path.join(out, 'live', 'logs'), exist_ok=True)
         cluster = cap.cluster('live')
-        port = free_port()
-        self.say('booting C++ node a (%s), unix socket + 127.0.0.1:%d' % (cap.version(), port))
-        a = cap.node(cluster, 'a', log_format=LOG_FORMAT, listen=['127.0.0.1:%d' % port])
+        # A Rust node serves nothing over plain HTTP on a port: with Rust
+        # reference nodes `a` has its socket alone and the tcp case is not
+        # run (the peer link over TLS is the node's own tests').
+        rust_reference = bool(getattr(args, 'psinode_rs', None))
+        port = None if rust_reference else free_port()
+        if rust_reference:
+            self.say('booting node a (%s), unix socket' % cap.version())
+            a = cap.node(cluster, 'a', log_format=LOG_FORMAT)
+        else:
+            self.say('booting C++ node a (%s), unix socket + 127.0.0.1:%d' % (cap.version(), port))
+            a = cap.node(cluster, 'a', log_format=LOG_FORMAT, listen=['127.0.0.1:%d' % port])
         a.boot(packages=args.packages)
         a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
         key = cap.new_key(a)
@@ -322,7 +332,7 @@ class Live:
         peer, plines = self.peer_lines(lines)
         self.check(peer is not None, 'node a logged the connection as peer %s' % peer)
         close_index = next((k for k, line in enumerate(lines) if peer and '[peer %s]' % peer in line
-                            and re.search(r'closed|Closed|End of file|eof', line)), None)
+                            and re.search(r'closed|Closed|End of file|eof|Disconnected', line)), None)
         before_close = self.produced(lines[:close_index]) if close_index is not None else during
         missing = [n for n, _ in before_close if n not in set(numbers)]
         self.check(len(missing) <= 1,
@@ -341,7 +351,9 @@ class Live:
         closing = [line for line in plines if not re.search(r'(Sending|Received) message', line)]
         for line in closing:
             self.say('      a: ' + line)
-        self.check(any('gracefully closed' in line and '[info]' in line for line in closing),
+        # (The C++ node's words, or the Rust node's.)
+        self.check(any(('gracefully closed' in line or 'Disconnected: the connection ended' in line) and '[info]' in line
+                       for line in closing),
                    'node a logged the close as a normal WebSocket close, at info')
         other_bad = [line for line in lines if re.search(r'\[(error|critical|fatal)\]', line)]
         self.check(len(other_bad) == 0, 'node a logged no error at all during the run')
@@ -424,24 +436,27 @@ class Live:
         self.say('    relay notes for the Rust link: %s' % notes_rs)
 
         # -- tcp ---------------------------------------------------------------
-        self.say('tcp: Rust peer over loopback TCP')
-        offset = self.log_size(a)
-        url = 'http://psibase.localhost:%d' % port
-        child, log = self.rust_test('follows_a_cpp_node', url, args.tcp_seconds, os.path.join(out, 'tcp.txt'), 0)
-        status = self.finish(child, args.tcp_seconds + 150)
-        self.check(status == 0, 'the Rust test passed over %s (exit %s)' % (url, status))
-        if status != 0:
-            self.say(open(log).read()[-3000:])
-        tcp = open(os.path.join(out, 'tcp.txt')).read() if status == 0 else ''
-        m = re.search(r'^endpoint .*$', tcp, re.M)
-        self.say('    ' + (m.group(0) if m else ''))
-        self.say('    %d blocks' % len(self.transcript_blocks(tcp)))
-        time.sleep(1)
-        peer, plines = self.peer_lines(self.log_from(a, offset))
-        bad = [line for line in plines if re.search(r'\[(warning|error|critical|fatal)\]', line)]
-        self.check(peer is not None and len(bad) == 0, 'node a logged nothing above info for the TCP peer %s' % peer)
-        for line in [line for line in plines if not re.search(r'(Sending|Received) message', line)]:
-            self.say('      a: ' + line)
+        if rust_reference:
+            self.say('tcp: not run: the reference node serves nothing over plain HTTP on a port')
+        else:
+            self.say('tcp: Rust peer over loopback TCP')
+            offset = self.log_size(a)
+            url = 'http://psibase.localhost:%d' % port
+            child, log = self.rust_test('follows_a_cpp_node', url, args.tcp_seconds, os.path.join(out, 'tcp.txt'), 0)
+            status = self.finish(child, args.tcp_seconds + 150)
+            self.check(status == 0, 'the Rust test passed over %s (exit %s)' % (url, status))
+            if status != 0:
+                self.say(open(log).read()[-3000:])
+            tcp = open(os.path.join(out, 'tcp.txt')).read() if status == 0 else ''
+            m = re.search(r'^endpoint .*$', tcp, re.M)
+            self.say('    ' + (m.group(0) if m else ''))
+            self.say('    %d blocks' % len(self.transcript_blocks(tcp)))
+            time.sleep(1)
+            peer, plines = self.peer_lines(self.log_from(a, offset))
+            bad = [line for line in plines if re.search(r'\[(warning|error|critical|fatal)\]', line)]
+            self.check(peer is not None and len(bad) == 0, 'node a logged nothing above info for the TCP peer %s' % peer)
+            for line in [line for line in plines if not re.search(r'(Sending|Received) message', line)]:
+                self.say('      a: ' + line)
 
         # -- bad peers -----------------------------------------------------------
         self.say('bad: what node a does with a misbehaving peer')
@@ -473,6 +488,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--build', required=True, help='the C++ build tree (psinode, rust/release/psibase, share/)')
     parser.add_argument('--work', help='scratch directory (default: a new /tmp/psinode-rs-p2p-*)')
+    parser.add_argument('--psinode-rs', help='the reference nodes a and b are this Rust node instead of the C++ psinode of --build')
     parser.add_argument('--keep', action='store_true', help='keep the scratch directory')
     parser.add_argument('--tools', default=os.path.join(NODE, 'target', 'debug'), help='where ws-relay is')
     parser.add_argument('--test-binary', help='the built tests/live.rs binary (default: found with cargo)')
