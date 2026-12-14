@@ -57,7 +57,11 @@ pub fn fresh() -> Result<String> {
 
 /// A key's name, as the vault takes it: nothing that is a path.
 fn checked(name: &str) -> Result<&str> {
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         bail!("a key's name is letters, digits, - and _: {name}");
     }
     Ok(name)
@@ -120,16 +124,27 @@ impl FileStore {
                 if let Some(home) = self.dir.parent() {
                     std::fs::create_dir_all(home)?;
                 }
-                std::fs::DirBuilder::new().mode(0o700).create(&self.dir).with_context(|| format!("making {}", self.dir.display()))?;
+                std::fs::DirBuilder::new()
+                    .mode(0o700)
+                    .create(&self.dir)
+                    .with_context(|| format!("making {}", self.dir.display()))?;
                 std::fs::symlink_metadata(&self.dir)?
             }
-            Err(error) => return Err(error).with_context(|| format!("looking at {}", self.dir.display())),
+            Err(error) => {
+                return Err(error).with_context(|| format!("looking at {}", self.dir.display()))
+            }
         };
         if seen.file_type().is_symlink() || !seen.is_dir() {
-            bail!("{} is a link, or not a directory: no passphrase is kept or read there", self.dir.display());
+            bail!(
+                "{} is a link, or not a directory: no passphrase is kept or read there",
+                self.dir.display()
+            );
         }
         if seen.uid() != me {
-            bail!("{} is somebody else's: no passphrase is kept or read there", self.dir.display());
+            bail!(
+                "{} is somebody else's: no passphrase is kept or read there",
+                self.dir.display()
+            );
         }
         if seen.permissions().mode() & 0o077 != 0 {
             // The user's own directory, itself: made theirs alone.
@@ -149,12 +164,17 @@ impl Store for FileStore {
         let beside = self.dir.join(format!(".{name}.{}.new", std::process::id()));
         let _ = std::fs::remove_file(&beside);
         let written = (|| -> Result<()> {
-            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&beside)?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&beside)?;
             file.write_all(secret.as_bytes())?;
             file.sync_all()?;
             Ok(())
         })();
-        if let Err(error) = written.and_then(|_| Ok(std::fs::rename(&beside, self.dir.join(name))?)) {
+        if let Err(error) = written.and_then(|_| Ok(std::fs::rename(&beside, self.dir.join(name))?))
+        {
             let _ = std::fs::remove_file(&beside);
             return Err(error).with_context(|| format!("writing in {}", self.dir.display()));
         }
@@ -172,7 +192,10 @@ impl Store for FileStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        if !seen.file_type().is_file() || seen.uid() != unsafe { libc_getuid() } || seen.permissions().mode() & 0o077 != 0 {
+        if !seen.file_type().is_file()
+            || seen.uid() != unsafe { libc_getuid() }
+            || seen.permissions().mode() & 0o077 != 0
+        {
             bail!("{} is not a file of this user's alone (a link, somebody else's, or readable by others): not read", path.display());
         }
         let mut file = std::fs::File::open(&path)?;
@@ -214,7 +237,9 @@ pub mod keychain {
     use super::{checked, Store};
     use anyhow::{anyhow, Result};
     use security_framework::os::macos::keychain::SecKeychain;
-    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+    use security_framework::passwords::{
+        delete_generic_password, get_generic_password, set_generic_password,
+    };
     use std::ffi::c_void;
 
     const NOT_FOUND: i32 = -25300;
@@ -242,8 +267,10 @@ pub mod keychain {
         /// refuses instead, and the file is the place.
         fn put(&self, name: &str, secret: &str) -> Result<()> {
             let account = self.account(name)?;
-            let _quiet = SecKeychain::disable_user_interaction().map_err(|e| refused("take the passphrase", e))?;
-            set_generic_password(&self.service, &account, secret.as_bytes()).map_err(|e| refused("take the passphrase", e))
+            let _quiet = SecKeychain::disable_user_interaction()
+                .map_err(|e| refused("take the passphrase", e))?;
+            set_generic_password(&self.service, &account, secret.as_bytes())
+                .map_err(|e| refused("take the passphrase", e))
         }
 
         /// The system may ask the user here (an item made by another
@@ -251,7 +278,9 @@ pub mod keychain {
         /// information…"): that question is the Keychain's protection.
         fn get(&self, name: &str) -> Result<Option<String>> {
             match get_generic_password(&self.service, &self.account(name)?) {
-                Ok(bytes) => Ok(String::from_utf8(bytes).ok().filter(|text| !text.is_empty())),
+                Ok(bytes) => Ok(String::from_utf8(bytes)
+                    .ok()
+                    .filter(|text| !text.is_empty())),
                 Err(error) if error.code() == NOT_FOUND => Ok(None),
                 Err(error) => Err(refused("give the passphrase", error)),
             }
@@ -327,20 +356,28 @@ impl Keep {
     /// The store of a home, as this process finds it. Nothing is read or
     /// written by finding it.
     pub fn locate(home: &crate::config::Home) -> Keep {
-        let file = FileStore { dir: home.path("passphrases") };
+        let file = FileStore {
+            dir: home.path("passphrases"),
+        };
         let wanted = std::env::var("CLPSI_PASSPHRASE_STORE").unwrap_or_default();
         // (Anything but the system's store by name is the file: a word
         // this clpsi does not know never reaches a Keychain.)
         if !wanted.is_empty() && wanted != "keychain" {
             return Keep { system: None, file };
         }
-        Keep { system: system_store(home), file }
+        Keep {
+            system: system_store(home),
+            file,
+        }
     }
 
     /// For tests: a given store (or none) before the file in `dir`.
     #[cfg(test)]
     pub fn with(system: Option<Box<dyn Store>>, dir: PathBuf) -> Keep {
-        Keep { system, file: FileStore { dir } }
+        Keep {
+            system,
+            file: FileStore { dir },
+        }
     }
 
     /// Whether a passphrase made now would rest in the file.
@@ -362,7 +399,9 @@ impl Keep {
                 // (What the system still holds for this key, if it does,
                 // is stale and another build's: it is not read while the
                 // file is there, and goes when the key is signed out.)
-                Err(error) => crate::dev_log(&format!("the passphrase of the key `{name}`: {error:#}; it is kept in a file instead")),
+                Err(error) => crate::dev_log(&format!(
+                    "the passphrase of the key `{name}`: {error:#}; it is kept in a file instead"
+                )),
             }
         }
         self.file.put(name, secret)?;
@@ -378,11 +417,17 @@ impl Keep {
         let read = |what: &str, got: Result<Option<String>>| match got {
             Ok(found) => found,
             Err(error) => {
-                crate::dev_log(&format!("the kept passphrase of the key `{name}` ({what}): {error:#}"));
+                crate::dev_log(&format!(
+                    "the kept passphrase of the key `{name}` ({what}): {error:#}"
+                ));
                 None
             }
         };
-        let found = read("the file", self.file.get(name)).or_else(|| self.system.as_ref().and_then(|system| read("the system's store", system.get(name))));
+        let found = read("the file", self.file.get(name)).or_else(|| {
+            self.system
+                .as_ref()
+                .and_then(|system| read("the system's store", system.get(name)))
+        });
         found.into_iter().collect()
     }
 
@@ -395,7 +440,13 @@ impl Keep {
         let mut refused = None;
         let mut took = |store: &dyn Store| match store.remove(name) {
             Ok(was) => any |= was,
-            Err(error) => refused = Some(StillKept { place: store.place(), by_hand: store.by_hand(name), why: format!("{error:#}") }),
+            Err(error) => {
+                refused = Some(StillKept {
+                    place: store.place(),
+                    by_hand: store.by_hand(name),
+                    why: format!("{error:#}"),
+                })
+            }
         };
         took(&self.file);
         if let Some(system) = &self.system {
@@ -411,7 +462,11 @@ impl Keep {
     /// every store says itself: a store that cannot be read is not taken
     /// for an empty one.
     pub fn gone(&self, name: &str) -> bool {
-        matches!(self.file.get(name), Ok(None)) && self.system.as_ref().map_or(true, |system| matches!(system.get(name), Ok(None)))
+        matches!(self.file.get(name), Ok(None))
+            && self
+                .system
+                .as_ref()
+                .map_or(true, |system| matches!(system.get(name), Ok(None)))
     }
 }
 
@@ -427,7 +482,11 @@ pub struct StillKept {
 
 impl std::fmt::Display for StillKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "it could not be removed from {} ({}): {}", self.place, self.why, self.by_hand)
+        write!(
+            f,
+            "it could not be removed from {} ({}): {}",
+            self.place, self.why, self.by_hand
+        )
     }
 }
 
@@ -463,7 +522,10 @@ pub trait Keys {
 /// Nothing: nothing of the key or its passphrase remains.
 pub fn sign_out(keep: &Keep, keys: &dyn Keys, name: &str) -> Vec<String> {
     let kept = keep.kept(name);
-    let (read, opened) = (!kept.is_empty(), kept.iter().any(|secret| keys.opens(name, secret)));
+    let (read, opened) = (
+        !kept.is_empty(),
+        kept.iter().any(|secret| keys.opens(name, secret)),
+    );
     drop(kept);
     let mut said = Vec::new();
     let put_aside = |said: &mut Vec<String>| match keys.put_aside(name) {
@@ -527,7 +589,10 @@ fn system_store(home: &crate::config::Home) -> Option<Box<dyn Store>> {
     // The home as the system names it, so that two ways to write one
     // path are one home.
     let home = std::fs::canonicalize(&home.0).unwrap_or_else(|_| home.0.clone());
-    Some(Box::new(keychain::Keychain { service: SERVICE.to_string(), home: home.to_string_lossy().to_string() }))
+    Some(Box::new(keychain::Keychain {
+        service: SERVICE.to_string(),
+        home: home.to_string_lossy().to_string(),
+    }))
 }
 
 /// Linux has a Secret Service and a kernel keyring. The first needs
@@ -562,7 +627,14 @@ pub struct Lent {
 /// (`key` none: a session with no key; only the new one.)
 pub fn lend(keep: &Keep, key: Option<&str>) -> Lent {
     Lent {
-        stored: key.into_iter().flat_map(|key| keep.kept(key).into_iter().map(move |secret| (key.to_string(), secret))).collect(),
+        stored: key
+            .into_iter()
+            .flat_map(|key| {
+                keep.kept(key)
+                    .into_iter()
+                    .map(move |secret| (key.to_string(), secret))
+            })
+            .collect(),
         fresh: fresh().ok(),
         in_file: keep.in_file(),
     }
@@ -594,7 +666,12 @@ impl Kept {
         match self {
             Kept::Nothing => Vec::new(),
             Kept::Own(keep) => keep.kept(name),
-            Kept::Lent(lent) => lent.stored.iter().filter(|(key, _)| key == name).map(|(_, secret)| secret.clone()).collect(),
+            Kept::Lent(lent) => lent
+                .stored
+                .iter()
+                .filter(|(key, _)| key == name)
+                .map(|(_, secret)| secret.clone())
+                .collect(),
         }
     }
 
@@ -631,7 +708,9 @@ impl Kept {
             Kept::Own(keep) => match keep.forget(name) {
                 Ok(was) => was,
                 Err(error) => {
-                    crate::dev_log(&format!("removing the kept passphrase of the key `{name}`: {error:#}"));
+                    crate::dev_log(&format!(
+                        "removing the kept passphrase of the key `{name}`: {error:#}"
+                    ));
                     false
                 }
             },
@@ -681,7 +760,10 @@ mod tests {
             if self.refuses {
                 bail!("refused");
             }
-            self.items.lock().unwrap().insert(name.to_string(), secret.to_string());
+            self.items
+                .lock()
+                .unwrap()
+                .insert(name.to_string(), secret.to_string());
             Ok(())
         }
         fn get(&self, name: &str) -> Result<Option<String>> {
@@ -720,7 +802,11 @@ mod tests {
     }
 
     fn mode(path: &std::path::Path) -> u32 {
-        std::fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
     }
 
     #[test]
@@ -728,26 +814,43 @@ mod tests {
         let (one, two) = (fresh().unwrap(), fresh().unwrap());
         assert_eq!(crate::handoff::unb64(&one).unwrap().len(), 32);
         assert_ne!(one, two);
-        assert!(one.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'), "base64url: nothing a shell or a path reads");
+        assert!(
+            one.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "base64url: nothing a shell or a path reads"
+        );
     }
 
     #[test]
     fn the_systems_store_keeps_loads_and_removes_and_nothing_is_written_beside_it() {
         let scratch = Scratch::new("system");
         let items = Arc::new(Mutex::new(HashMap::new()));
-        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false, holds_on: false })), scratch.0.join("passphrases"));
+        let keep = Keep::with(
+            Some(Box::new(Fake {
+                items: items.clone(),
+                refuses: false,
+                holds_on: false,
+            })),
+            scratch.0.join("passphrases"),
+        );
         assert!(!keep.in_file());
         assert!(keep.kept("alice").is_empty());
         assert_eq!(keep.keep("alice", "one").unwrap(), Place::System);
         assert_eq!(keep.kept("alice"), vec!["one".to_string()]);
-        assert!(!scratch.0.join("passphrases").exists(), "no file where the system's store took it");
+        assert!(
+            !scratch.0.join("passphrases").exists(),
+            "no file where the system's store took it"
+        );
         // Another key's is another item; keeping again replaces.
         assert!(keep.kept("bob").is_empty());
         keep.keep("alice", "two").unwrap();
         assert_eq!(keep.kept("alice"), vec!["two".to_string()]);
         assert!(keep.forget("alice").unwrap());
         assert!(keep.kept("alice").is_empty() && items.lock().unwrap().is_empty());
-        assert!(!keep.forget("alice").unwrap(), "nothing was there the second time");
+        assert!(
+            !keep.forget("alice").unwrap(),
+            "nothing was there the second time"
+        );
     }
 
     #[test]
@@ -756,14 +859,25 @@ mod tests {
         let dir = scratch.0.join("passphrases");
         let keep = Keep::with(None, dir.clone());
         assert!(keep.in_file());
-        assert!(keep.kept("alice").is_empty() && !dir.exists(), "reading makes nothing");
+        assert!(
+            keep.kept("alice").is_empty() && !dir.exists(),
+            "reading makes nothing"
+        );
         assert_eq!(keep.keep("alice", "one").unwrap(), Place::File);
         assert_eq!((mode(&dir), mode(&dir.join("alice"))), (0o700, 0o600));
         assert_eq!(keep.kept("alice"), vec!["one".to_string()]);
         keep.keep("alice", "two").unwrap();
         assert_eq!(keep.kept("alice"), vec!["two".to_string()]);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside it");
-        assert!(keep.forget("alice").unwrap() && !dir.join("alice").exists() && keep.kept("alice").is_empty());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing is left beside it"
+        );
+        assert!(
+            keep.forget("alice").unwrap()
+                && !dir.join("alice").exists()
+                && keep.kept("alice").is_empty()
+        );
         // A directory others can enter is made the user's alone before it is used.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         keep.keep("alice", "three").unwrap();
@@ -788,25 +902,40 @@ mod tests {
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(elsewhere.join("alice"), "planted").unwrap();
-        std::fs::set_permissions(elsewhere.join("alice"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(
+            elsewhere.join("alice"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
         let dir = scratch.0.join("passphrases");
         std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
         let keep = Keep::with(None, dir.clone());
         let refused = keep.keep("bob", "secret").unwrap_err();
         assert!(format!("{refused:#}").contains("is a link"), "{refused:#}");
-        assert!(!elsewhere.join("bob").exists(), "nothing was written through the link");
-        assert!(keep.kept("alice").is_empty(), "and nothing is read through it");
-        assert!(keep.forget("alice").is_err() && elsewhere.join("alice").exists(), "or removed through it");
+        assert!(
+            !elsewhere.join("bob").exists(),
+            "nothing was written through the link"
+        );
+        assert!(
+            keep.kept("alice").is_empty(),
+            "and nothing is read through it"
+        );
+        assert!(
+            keep.forget("alice").is_err() && elsewhere.join("alice").exists(),
+            "or removed through it"
+        );
     }
 
     #[test]
-    fn a_link_or_a_file_others_can_read_where_the_passphrase_should_be_is_not_read_and_not_written_through() {
+    fn a_link_or_a_file_others_can_read_where_the_passphrase_should_be_is_not_read_and_not_written_through(
+    ) {
         let scratch = Scratch::new("planted");
         let dir = scratch.0.join("passphrases");
         let store = FileStore { dir: dir.clone() };
         store.put("alice", "one").unwrap();
         // Readable by others: not taken for the user's own.
-        std::fs::set_permissions(dir.join("alice"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(dir.join("alice"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
         assert!(store.get("alice").is_err());
         // A link under the name: not read; and a put replaces the LINK, not what it leads to.
         let target = scratch.0.join("target");
@@ -829,13 +958,26 @@ mod tests {
     #[test]
     fn where_the_systems_store_refuses_the_file_is_the_place_and_the_caller_is_told() {
         let scratch = Scratch::new("refuses");
-        let items = Arc::new(Mutex::new(HashMap::from([("alice".to_string(), "older".to_string())])));
+        let items = Arc::new(Mutex::new(HashMap::from([(
+            "alice".to_string(),
+            "older".to_string(),
+        )])));
         let dir = scratch.0.join("passphrases");
-        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: true, holds_on: false })), dir.clone());
+        let keep = Keep::with(
+            Some(Box::new(Fake {
+                items: items.clone(),
+                refuses: true,
+                holds_on: false,
+            })),
+            dir.clone(),
+        );
         assert_eq!(keep.keep("alice", "newer").unwrap(), Place::File);
         assert_eq!(mode(&dir.join("alice")), 0o600);
         // Both hold one now: the file's, the newer, is the one; the system's is not even read.
-        assert_eq!(items.lock().unwrap().get("alice").map(String::as_str), Some("older"));
+        assert_eq!(
+            items.lock().unwrap().get("alice").map(String::as_str),
+            Some("older")
+        );
         assert_eq!(keep.kept("alice"), vec!["newer".to_string()]);
         assert!(keep.forget("alice").unwrap());
         assert!(keep.kept("alice").is_empty() && items.lock().unwrap().is_empty());
@@ -843,7 +985,11 @@ mod tests {
 
     #[test]
     fn a_broker_process_is_lent_what_its_terminal_has_and_writes_nothing() {
-        let lent = Kept::Lent(Lent { stored: vec![("alice".to_string(), "kept".to_string())], fresh: Some("new".to_string()), in_file: true });
+        let lent = Kept::Lent(Lent {
+            stored: vec![("alice".to_string(), "kept".to_string())],
+            fresh: Some("new".to_string()),
+            in_file: true,
+        });
         assert_eq!(lent.of("alice"), vec!["kept".to_string()]);
         assert!(lent.of("bob").is_empty());
         assert_eq!(lent.fresh().unwrap(), Some(("new".to_string(), true)));
@@ -851,13 +997,20 @@ mod tests {
         assert!(!lent.forget("alice"));
         // A process with nothing: no passphrase to put a key under, so none is put.
         let nothing = Kept::Nothing;
-        assert!(nothing.of("alice").is_empty() && nothing.fresh().unwrap().is_none() && nothing.keep("alice", "x").is_err());
+        assert!(
+            nothing.of("alice").is_empty()
+                && nothing.fresh().unwrap().is_none()
+                && nothing.keep("alice", "x").is_err()
+        );
         // The terminal's own process: a new one each time, kept where its store says.
         let scratch = Scratch::new("own");
         let own = Kept::Own(Arc::new(Keep::with(None, scratch.0.join("passphrases"))));
         let (fresh, in_file) = own.fresh().unwrap().unwrap();
         assert!(in_file && fresh != own.fresh().unwrap().unwrap().0);
-        assert!(matches!(own.keep("alice", &fresh).unwrap(), Wrote::Here(Place::File)));
+        assert!(matches!(
+            own.keep("alice", &fresh).unwrap(),
+            Wrote::Here(Place::File)
+        ));
         assert_eq!(own.of("alice"), vec![fresh]);
         assert!(own.forget("alice") && own.of("alice").is_empty());
     }
@@ -877,12 +1030,18 @@ mod tests {
             for name in names {
                 std::fs::write(scratch.0.join(format!("keys/{name}.key")), "sealed").unwrap();
             }
-            Files { home: crate::config::Home(scratch.0.clone()), opens_with: opens_with.to_string() }
+            Files {
+                home: crate::config::Home(scratch.0.clone()),
+                opens_with: opens_with.to_string(),
+            }
         }
 
         /// The files in `keys/`, sorted.
         fn list(&self) -> Vec<String> {
-            let mut names: Vec<String> = std::fs::read_dir(self.home.path("keys")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
+            let mut names: Vec<String> = std::fs::read_dir(self.home.path("keys"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
             names.sort();
             names
         }
@@ -893,10 +1052,17 @@ mod tests {
             self.home.path(format!("keys/{name}.key")).exists() && secret == self.opens_with
         }
         fn put_aside(&self, name: &str) -> Result<PathBuf> {
-            Ok(self.home.path("keys").join(crate::vaultd::set_aside(&self.home, name)?))
+            Ok(self
+                .home
+                .path("keys")
+                .join(crate::vaultd::set_aside(&self.home, name)?))
         }
         fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
-            crate::vaultd::discard_aside(&self.home, name, &aside.file_name().unwrap_or_default().to_string_lossy())
+            crate::vaultd::discard_aside(
+                &self.home,
+                name,
+                &aside.file_name().unwrap_or_default().to_string_lossy(),
+            )
         }
     }
 
@@ -904,17 +1070,30 @@ mod tests {
     fn signing_out_deletes_the_key_once_its_passphrase_is_confirmed_gone_and_no_other_file() {
         let scratch = Scratch::new("signout");
         let items = Arc::new(Mutex::new(HashMap::new()));
-        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false, holds_on: false })), scratch.0.join("passphrases"));
+        let keep = Keep::with(
+            Some(Box::new(Fake {
+                items: items.clone(),
+                refuses: false,
+                holds_on: false,
+            })),
+            scratch.0.join("passphrases"),
+        );
         let files = Files::new(&scratch, &["alice", "bob"], "made-for-alice");
         keep.keep("alice", "made-for-alice").unwrap();
         keep.keep("bob", "made-for-bob").unwrap();
         // An older key of alice's, put aside before (a replaced key): not this sign-out's to delete.
         std::fs::write(scratch.0.join("keys/alice.aside-1"), "an older one").unwrap();
         let said = sign_out(&keep, &files, "alice");
-        assert!(said.is_empty(), "nothing remains, so nothing is said: {said:?}");
+        assert!(
+            said.is_empty(),
+            "nothing remains, so nothing is said: {said:?}"
+        );
         assert!(keep.kept("alice").is_empty() && keep.gone("alice"));
         // Alice's key is DELETED (not put aside); bob's key, what is kept for him, and the older file: untouched.
-        assert_eq!(files.list(), vec!["alice.aside-1".to_string(), "bob.key".to_string()]);
+        assert_eq!(
+            files.list(),
+            vec!["alice.aside-1".to_string(), "bob.key".to_string()]
+        );
         assert_eq!(keep.kept("bob"), vec!["made-for-bob".to_string()]);
         // The same with the file as the store.
         let keep = Keep::with(None, scratch.0.join("passphrases"));
@@ -925,16 +1104,30 @@ mod tests {
     }
 
     #[test]
-    fn where_the_store_does_not_let_go_signing_out_says_so_to_the_user_and_keeps_the_key_put_aside() {
+    fn where_the_store_does_not_let_go_signing_out_says_so_to_the_user_and_keeps_the_key_put_aside()
+    {
         let scratch = Scratch::new("holds-on");
-        let items = Arc::new(Mutex::new(HashMap::from([("alice".to_string(), "made-for-alice".to_string())])));
-        let keep = Keep::with(Some(Box::new(Fake { items: items.clone(), refuses: false, holds_on: true })), scratch.0.join("passphrases"));
+        let items = Arc::new(Mutex::new(HashMap::from([(
+            "alice".to_string(),
+            "made-for-alice".to_string(),
+        )])));
+        let keep = Keep::with(
+            Some(Box::new(Fake {
+                items: items.clone(),
+                refuses: false,
+                holds_on: true,
+            })),
+            scratch.0.join("passphrases"),
+        );
         let files = Files::new(&scratch, &["alice"], "made-for-alice");
         let said = sign_out(&keep, &files, "alice");
         // Said to the user, in words: what was not removed, from where, what to do by hand, and where the key's file is.
         assert_eq!(said.len(), 1, "{said:?}");
         let aside = files.list();
-        assert!(aside.len() == 1 && aside[0].starts_with("alice.aside-"), "the key is no longer the vault's, and its file is KEPT: {aside:?}");
+        assert!(
+            aside.len() == 1 && aside[0].starts_with("alice.aside-"),
+            "the key is no longer the vault's, and its file is KEPT: {aside:?}"
+        );
         for part in [
             "the passphrase clpsi kept for the key `alice` could not be removed from the Keychain",
             "remove 'clpsi vault' there by hand",
@@ -944,11 +1137,20 @@ mod tests {
         ] {
             assert!(said[0].contains(part), "{part}: {}", said[0]);
         }
-        assert!(!said[0].contains("made-for-alice"), "nothing of the passphrase is in what is said");
+        assert!(
+            !said[0].contains("made-for-alice"),
+            "nothing of the passphrase is in what is said"
+        );
         assert_eq!(items.lock().unwrap().len(), 1, "it is still kept");
         // The refusal as `Keep::forget` gives it (what `clpsi key passphrase` says): the same words.
         let still = keep.forget("alice").unwrap_err();
-        assert!(still.to_string().contains("could not be removed from the Keychain") && still.to_string().contains("by hand"), "{still}");
+        assert!(
+            still
+                .to_string()
+                .contains("could not be removed from the Keychain")
+                && still.to_string().contains("by hand"),
+            "{still}"
+        );
     }
 
     #[test]
@@ -962,7 +1164,10 @@ mod tests {
         keep.keep("bob", "of-a-key-from-before").unwrap();
         assert!(sign_out(&keep, &files, "bob").is_empty());
         assert!(keep.gone("bob"));
-        assert_eq!(files.list(), vec!["alice.key".to_string(), "bob.key".to_string()]);
+        assert_eq!(
+            files.list(),
+            vec!["alice.key".to_string(), "bob.key".to_string()]
+        );
     }
 
     /// A store that holds an item it does not give out, and lets it be removed.
@@ -992,30 +1197,55 @@ mod tests {
     #[test]
     fn what_was_removed_unread_deletes_no_key_the_key_is_put_aside_and_the_user_is_told() {
         let scratch = Scratch::new("mute");
-        let keep = Keep::with(Some(Box::new(Mute(Mutex::new(true)))), scratch.0.join("passphrases"));
+        let keep = Keep::with(
+            Some(Box::new(Mute(Mutex::new(true)))),
+            scratch.0.join("passphrases"),
+        );
         let files = Files::new(&scratch, &["alice"], "unknown");
-        assert!(!keep.gone("alice"), "a store that cannot be read is not taken for an empty one");
+        assert!(
+            !keep.gone("alice"),
+            "a store that cannot be read is not taken for an empty one"
+        );
         let said = sign_out(&keep, &files, "alice");
         let aside = files.list();
-        assert!(aside.len() == 1 && aside[0].starts_with("alice.aside-"), "{aside:?}");
-        assert!(said.len() == 1 && said[0].contains("removed without having been read") && said[0].contains(&aside[0]), "{said:?}");
+        assert!(
+            aside.len() == 1 && aside[0].starts_with("alice.aside-"),
+            "{aside:?}"
+        );
+        assert!(
+            said.len() == 1
+                && said[0].contains("removed without having been read")
+                && said[0].contains(&aside[0]),
+            "{said:?}"
+        );
     }
 
     #[test]
     fn a_terminal_lends_what_it_keeps_for_the_sessions_key_and_for_no_other() {
         let scratch = Scratch::new("lend");
         let keep = Keep::with(None, scratch.0.join("passphrases"));
-        for (name, secret) in [("alice", "kept-for-alice"), ("bob", "kept-for-bob"), ("carol", "kept-for-carol")] {
+        for (name, secret) in [
+            ("alice", "kept-for-alice"),
+            ("bob", "kept-for-bob"),
+            ("carol", "kept-for-carol"),
+        ] {
             keep.keep(name, secret).unwrap();
         }
         let lent = lend(&keep, Some("bob"));
-        assert_eq!(lent.stored, vec![("bob".to_string(), "kept-for-bob".to_string())]);
+        assert_eq!(
+            lent.stored,
+            vec![("bob".to_string(), "kept-for-bob".to_string())]
+        );
         assert!(lent.in_file && lent.fresh.as_ref().is_some_and(|fresh| fresh.len() == 43));
         let kept = Kept::Lent(lent);
         assert!(kept.of("alice").is_empty() && kept.of("carol").is_empty());
         // The broker process asks its terminal for another key's; not for the one it was lent, and not where it was lent nothing.
         assert!(kept.asks("alice") && !kept.asks("bob"));
-        assert!(!Kept::Nothing.asks("alice") && !Kept::Own(Arc::new(Keep::with(None, scratch.0.join("passphrases")))).asks("alice"));
+        assert!(
+            !Kept::Nothing.asks("alice")
+                && !Kept::Own(Arc::new(Keep::with(None, scratch.0.join("passphrases"))))
+                    .asks("alice")
+        );
         // A session with no key: only the new passphrase.
         assert!(lend(&keep, None).stored.is_empty());
     }
@@ -1029,29 +1259,68 @@ mod tests {
     #[test]
     #[ignore]
     fn keychain_by_hand() {
-        let probe = std::env::var("CLPSI_KEYCHAIN_PROBE").expect("CLPSI_KEYCHAIN_PROBE=<service>:<step>");
+        let probe =
+            std::env::var("CLPSI_KEYCHAIN_PROBE").expect("CLPSI_KEYCHAIN_PROBE=<service>:<step>");
         let (service, step) = probe.split_once(':').unwrap();
-        assert!(service.starts_with("clpsi-throwaway-"), "a throwaway service only");
-        let store = keychain::Keychain { service: service.to_string(), home: "/nowhere/clpsi-throwaway-home".to_string() };
+        assert!(
+            service.starts_with("clpsi-throwaway-"),
+            "a throwaway service only"
+        );
+        let store = keychain::Keychain {
+            service: service.to_string(),
+            home: "/nowhere/clpsi-throwaway-home".to_string(),
+        };
         println!("usable: {}", keychain::usable());
         match step {
-            "put" => println!("put: {:?}", store.put("probe", "not-a-secret-a-probe").map_err(|e| format!("{e:#}"))),
-            "get" => println!("get: {:?}", store.get("probe").map(|got| got.map(|text| text.len())).map_err(|e| format!("{e:#}"))),
+            "put" => println!(
+                "put: {:?}",
+                store
+                    .put("probe", "not-a-secret-a-probe")
+                    .map_err(|e| format!("{e:#}"))
+            ),
+            "get" => println!(
+                "get: {:?}",
+                store
+                    .get("probe")
+                    .map(|got| got.map(|text| text.len()))
+                    .map_err(|e| format!("{e:#}"))
+            ),
             "quiet-get" => {
-                let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction().unwrap();
-                println!("quiet-get: {:?}", store.get("probe").map(|got| got.map(|text| text.len())).map_err(|e| format!("{e:#}")));
+                let _quiet =
+                    security_framework::os::macos::keychain::SecKeychain::disable_user_interaction(
+                    )
+                    .unwrap();
+                println!(
+                    "quiet-get: {:?}",
+                    store
+                        .get("probe")
+                        .map(|got| got.map(|text| text.len()))
+                        .map_err(|e| format!("{e:#}"))
+                );
             }
-            "remove" => println!("remove: {:?}", store.remove("probe").map_err(|e| format!("{e:#}"))),
+            "remove" => println!(
+                "remove: {:?}",
+                store.remove("probe").map_err(|e| format!("{e:#}"))
+            ),
             // The whole of `Keep` over the real Keychain: kept there (no
             // file made), read back, removed.
             "cycle" => {
                 let scratch = Scratch::new("keychain");
                 let keep = Keep::with(Some(Box::new(store)), scratch.0.join("passphrases"));
                 let secret = fresh().unwrap();
-                println!("keep: {:?}", keep.keep("probe", &secret).map_err(|e| format!("{e:#}")));
+                println!(
+                    "keep: {:?}",
+                    keep.keep("probe", &secret).map_err(|e| format!("{e:#}"))
+                );
                 println!("no file: {}", !scratch.0.join("passphrases").exists());
-                println!("kept is what was made: {}", keep.kept("probe") == vec![secret]);
-                println!("forget: {:?}", keep.forget("probe").map_err(|e| format!("{e:#}")));
+                println!(
+                    "kept is what was made: {}",
+                    keep.kept("probe") == vec![secret]
+                );
+                println!(
+                    "forget: {:?}",
+                    keep.forget("probe").map_err(|e| format!("{e:#}"))
+                );
                 println!("kept after: {}", keep.kept("probe").len());
             }
             other => panic!("no step {other}"),

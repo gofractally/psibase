@@ -1,8 +1,8 @@
-use psibase::{AccountNumber, services::token_types::Decimal};
-use serde::{Deserialize, de::DeserializeOwned};
+use psibase::{services::token_types::Decimal, AccountNumber};
+use serde::{de::DeserializeOwned, Deserialize};
 
-use crate::Wrapper;
 use crate::tables::tables::{NetworkVariables, ServerSpecs};
+use crate::Wrapper;
 
 /// Runs a GraphQL query against `service` and deserializes `data[field]` into `T`.
 pub(super) fn query<T: DeserializeOwned>(
@@ -119,8 +119,14 @@ pub(super) fn get_user_resources(
     );
     // What an account has is its credit and what waits in its escrow, and
     // each is told.
-    assert_eq!(resources.creditUnits, resources.credit.quantity.value.to_string());
-    assert_eq!(resources.escrowUnits, resources.escrow.quantity.value.to_string());
+    assert_eq!(
+        resources.creditUnits,
+        resources.credit.quantity.value.to_string()
+    );
+    assert_eq!(
+        resources.escrowUnits,
+        resources.escrow.quantity.value.to_string()
+    );
     assert_eq!(
         resources.balance.quantity.value,
         resources.credit.quantity.value + resources.escrow.quantity.value

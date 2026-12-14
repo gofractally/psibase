@@ -181,7 +181,9 @@ impl List {
 /// A page of one list: `first` rows from its start, or after a cursor,
 /// each with its token's details, and whether there are more.
 fn list(list: List, user: &AccountNumber, first: u32, after: Option<&str>) -> String {
-    let after = after.map(|cursor| format!(", after: \"{cursor}\"")).unwrap_or_default();
+    let after = after
+        .map(|cursor| format!(", after: \"{cursor}\""))
+        .unwrap_or_default();
     format!(
         "{}(user: \"{user}\", first: {first}{after}) {{ edges {{ node {{ {ROW_FIELDS} token {{ {TOKEN_FIELDS} }} }} }} \
          pageInfo {{ hasNextPage }} }}",
@@ -214,7 +216,10 @@ pub fn snapshot_query(user: Option<&str>, watch: &[u32]) -> Result<String> {
     Ok(match user {
         Some(user) => {
             let user = account(user)?;
-            let lists: Vec<String> = List::ALL.iter().map(|which| list(*which, &user, PAGE as u32, None)).collect();
+            let lists: Vec<String> = List::ALL
+                .iter()
+                .map(|which| list(*which, &user, PAGE as u32, None))
+                .collect();
             format!("query {{ {} {watched} }}", lists.join(" "))
         }
         None => format!("query {{ {watched} }}"),
@@ -242,7 +247,11 @@ pub fn held_through(view: &View, which: List) -> Option<String> {
 /// cursor: `token/account/kind/tag`, the account being the OTHER one of
 /// the address (the trustee in `mine`, the beneficiary in `heldByMe`).
 pub fn row_cursor((token, other, kind, tag): &RowKey) -> String {
-    format!("{token}/{}/{kind}/{}", AccountNumber::new(*other), tag_text(*tag))
+    format!(
+        "{token}/{}/{kind}/{}",
+        AccountNumber::new(*other),
+        tag_text(*tag)
+    )
 }
 
 /// A page of one of the user's lists past what a view holds: `first` rows
@@ -258,7 +267,10 @@ pub fn list_page_query(user: &str, which: List, first: u32, after: &str) -> Resu
     if after.is_empty() || after.len() > 80 || !after.bytes().all(plain) {
         return Err(ErrorType::BadCursor(after.to_string()));
     }
-    Ok(format!("query {{ {} headBlock }}", list(which, &user, page_size(first), Some(after))))
+    Ok(format!(
+        "query {{ {} headBlock }}",
+        list(which, &user, page_size(first), Some(after))
+    ))
 }
 
 /// A page of what `trustee` holds for `user` within ONE token: `first`
@@ -268,14 +280,24 @@ pub fn list_page_query(user: &str, which: List, first: u32, after: &str) -> Resu
 /// = `user`). With it, the block the page is read at. The same shape as
 /// [`list_page_query`] gives for [`List::Mine`]: read the answer with
 /// [`list_page_from_json`].
-pub fn mine_within_query(user: &str, token: u32, trustee: &str, first: u32, after: &str) -> Result<String> {
+pub fn mine_within_query(
+    user: &str,
+    token: u32,
+    trustee: &str,
+    first: u32,
+    after: &str,
+) -> Result<String> {
     let user = account(user)?;
     let trustee = account(trustee)?;
     let plain = |b: u8| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'/';
     if after.len() > 80 || !after.bytes().all(plain) {
         return Err(ErrorType::BadCursor(after.to_string()));
     }
-    let after = if after.is_empty() { String::new() } else { format!(", after: \"{after}\"") };
+    let after = if after.is_empty() {
+        String::new()
+    } else {
+        format!(", after: \"{after}\"")
+    };
     Ok(format!(
         "query {{ mine(user: \"{user}\", tokenId: {token}, trustee: \"{trustee}\", first: {}{after}) \
          {{ edges {{ node {{ {ROW_FIELDS} token {{ {TOKEN_FIELDS} }} }} }} pageInfo {{ hasNextPage }} }} headBlock }}",
@@ -317,7 +339,9 @@ pub fn custody_query(user: &str, token: u32, custodian: &str, kind: u8) -> Resul
     let user = account(user)?;
     let custodian = account(custodian)?;
     if kind < kind::FIRST_FREE {
-        return Err(query_error(format!("{kind} is not a kind a custodian holds deposits under")));
+        return Err(query_error(format!(
+            "{kind} is not a kind a custodian holds deposits under"
+        )));
     }
     if user == custodian {
         return Err(query_error("an account is not its own custodian"));
@@ -356,12 +380,18 @@ struct CustodyData {
 /// gives nothing up.
 pub fn custody_from_json(json: &str) -> Result<Custody> {
     let data: CustodyData = data(json)?;
-    let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
+    let precision = data
+        .token
+        .ok_or_else(|| query_error("no such token"))?
+        .precision;
     let held = match &data.address {
         Some(row) => raw_amount(&row.amount)?,
         None => 0,
     };
-    let frozen = data.address.as_ref().is_some_and(|row| row.orders & orders::FROZEN != 0);
+    let frozen = data
+        .address
+        .as_ref()
+        .is_some_and(|row| row.orders & orders::FROZEN != 0);
     let terms = data.address.as_ref().map(|row| row.terms).or(data.offer);
     Ok(Custody {
         takes_deposits: terms.is_some() && !frozen,
@@ -411,7 +441,10 @@ pub struct AddressData {
 
 pub fn address_from_json(json: &str) -> Result<AddressData> {
     let data: CustodyData = data(json)?;
-    let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
+    let precision = data
+        .token
+        .ok_or_else(|| query_error("no such token"))?
+        .precision;
     Ok(match data.address {
         Some(row) => AddressData {
             amount: decimal::format(raw_amount(&row.amount)?, precision),
@@ -420,7 +453,10 @@ pub fn address_from_json(json: &str) -> Result<AddressData> {
             terms: row.terms,
             orders: row.orders,
         },
-        None => AddressData { amount: decimal::format(0, precision), ..AddressData::default() },
+        None => AddressData {
+            amount: decimal::format(0, precision),
+            ..AddressData::default()
+        },
     })
 }
 
@@ -503,7 +539,11 @@ pub fn units_text(digits: &str, places: u8) -> Option<String> {
     let digits = digits.trim_start_matches('0');
     let padded = format!("{digits:0>width$}", width = places + 1);
     let (whole, part) = padded.split_at(padded.len() - places);
-    Some(if places == 0 { whole.to_string() } else { format!("{whole}.{part}") })
+    Some(if places == 0 {
+        whole.to_string()
+    } else {
+        format!("{whole}.{part}")
+    })
 }
 
 /// `None`: there is no such token.
@@ -512,7 +552,9 @@ pub fn token_stats_from_json(json: &str) -> Result<Option<TokenStatsData>> {
     let (Some(s), Some(token)) = (data.token_stats, data.token) else {
         return Ok(None);
     };
-    let amount = |digits: &str| units_text(digits, token.precision).ok_or_else(|| query_error("not an amount"));
+    let amount = |digits: &str| {
+        units_text(digits, token.precision).ok_or_else(|| query_error("not an amount"))
+    };
     let count = |digits: &str| units_text(digits, 0).ok_or_else(|| query_error("not a count"));
     Ok(Some(TokenStatsData {
         transfers: count(&s.transfers)?,
@@ -527,7 +569,10 @@ pub fn token_stats_from_json(json: &str) -> Result<Option<TokenStatsData>> {
 }
 
 pub fn tokens_query(ids: &[u32]) -> String {
-    format!("query {{ tokens(ids: {}) {{ {TOKEN_FIELDS} }} }}", id_list(ids))
+    format!(
+        "query {{ tokens(ids: {}) {{ {TOKEN_FIELDS} }} }}",
+        id_list(ids)
+    )
 }
 
 /// The first page of the tokens `user` issues: those it created.
@@ -590,7 +635,9 @@ impl Standing {
             0 => Ok(Standing::None),
             1 => Ok(Standing::Approved),
             2 => Ok(Standing::Rejected),
-            other => Err(query_error(format!("not what an issuer records for an account: {other}"))),
+            other => Err(query_error(format!(
+                "not what an issuer records for an account: {other}"
+            ))),
         }
     }
 }
@@ -650,7 +697,9 @@ impl Acceptance {
     /// An acceptance now would be refused for what the issuer recorded: a
     /// rejection binds until the token is open to all.
     pub fn refused(&self) -> bool {
-        !self.accepted && self.standing == Standing::Rejected && self.info.may_proxy & proxy::ACCEPT != 0
+        !self.accepted
+            && self.standing == Standing::Rejected
+            && self.info.may_proxy & proxy::ACCEPT != 0
     }
 
     /// The one fact another app is told. What the issuer recorded for the
@@ -684,13 +733,19 @@ struct AcceptanceData {
 
 pub fn acceptance_from_json(json: &str) -> Result<Acceptance> {
     let data: AcceptanceData = data(json)?;
-    let (token_id, info) = data.token.ok_or_else(|| query_error("no such token"))?.info()?;
+    let (token_id, info) = data
+        .token
+        .ok_or_else(|| query_error("no such token"))?
+        .info()?;
     Ok(Acceptance {
         token_id,
         info,
         accepted: data.address.is_some(),
         standing: Standing::of(data.holder)?,
-        state: data.address.as_ref().map_or(State::Ask, |row| State::of(row.terms)),
+        state: data
+            .address
+            .as_ref()
+            .map_or(State::Ask, |row| State::of(row.terms)),
     })
 }
 
@@ -698,7 +753,9 @@ pub fn acceptance_from_json(json: &str) -> Result<Acceptance> {
 /// the account itself and the token's issuer, and refuses anybody else.
 pub fn holder_query(token: u32, account_name: &str) -> Result<String> {
     let account = account(account_name)?;
-    Ok(format!("query {{ holder(tokenId: {token}, account: \"{account}\") }}"))
+    Ok(format!(
+        "query {{ holder(tokenId: {token}, account: \"{account}\") }}"
+    ))
 }
 
 #[derive(Deserialize)]
@@ -717,7 +774,10 @@ pub fn holder_from_json(json: &str) -> Result<Standing> {
 /// refuses it for any other token and to anybody else.
 pub fn holders_query(user: &str, token: u32, first: u32, after: &str) -> Result<String> {
     let user = account(user)?;
-    let mut args = format!("user: \"{user}\", tokenId: {token}, first: {}", page_size(first));
+    let mut args = format!(
+        "user: \"{user}\", tokenId: {token}, first: {}",
+        page_size(first)
+    );
     if !after.is_empty() {
         // A cursor is an account's name. Anything else is not put in a query.
         let after = account(after).map_err(|_| ErrorType::BadCursor(after.to_string()))?;
@@ -761,7 +821,10 @@ struct HoldersData {
 
 pub fn holders_from_json(json: &str) -> Result<HoldersPage> {
     let data: HoldersData = data(json)?;
-    let precision = data.token.ok_or_else(|| query_error("no such token"))?.precision;
+    let precision = data
+        .token
+        .ok_or_else(|| query_error("no such token"))?
+        .precision;
     let holders = data
         .holders
         .edges
@@ -791,7 +854,10 @@ pub fn token_history_query(user: &str, token: u32, first: u32, after: &str) -> R
     if token == 0 {
         return Err(query_error("a token's history is of one token"));
     }
-    let mut args = format!("user: \"{user}\", tokenId: {token}, last: {}", page_size(first));
+    let mut args = format!(
+        "user: \"{user}\", tokenId: {token}, last: {}",
+        page_size(first)
+    );
     if !after.is_empty() {
         if after.len() > 20 || !after.bytes().all(|b| b.is_ascii_digit()) {
             return Err(ErrorType::BadCursor(after.to_string()));
@@ -824,7 +890,11 @@ pub fn setting_index(bit: u8) -> Result<u8> {
 pub enum TokenName {
     Number(u32),
     Symbol(String),
-    Issued { issuer: String, group: String, name: String },
+    Issued {
+        issuer: String,
+        group: String,
+        name: String,
+    },
 }
 
 pub fn token_name(text: &str) -> Result<TokenName> {
@@ -847,14 +917,21 @@ pub fn token_name(text: &str) -> Result<TokenName> {
         }
         let name = name.to_ascii_uppercase();
         let whole = |issuer: &str, group: &str| {
-            (account_value(issuer).is_ok_and(|v| v != 0) && tokens_core::name::TokenName::parse(group, &name).is_some())
-                .then(|| TokenName::Issued { issuer: issuer.to_string(), group: group.to_string(), name: name.clone() })
+            (account_value(issuer).is_ok_and(|v| v != 0)
+                && tokens_core::name::TokenName::parse(group, &name).is_some())
+            .then(|| TokenName::Issued {
+                issuer: issuer.to_string(),
+                group: group.to_string(),
+                name: name.clone(),
+            })
         };
         let before = before.to_ascii_lowercase();
         // (With a group first: `bridge.open.PSI` is bridge's, not an
         // account `bridge.open`'s. The lookup tries the other reading if
         // this one finds nothing: `other_reading`.)
-        let grouped = before.rsplit_once('.').and_then(|(issuer, group)| whole(issuer, group));
+        let grouped = before
+            .rsplit_once('.')
+            .and_then(|(issuer, group)| whole(issuer, group));
         return grouped.or_else(|| whole(&before, "")).ok_or_else(bad);
     }
     let symbol = text.to_ascii_lowercase();
@@ -868,13 +945,19 @@ pub fn token_name(text: &str) -> Result<TokenName> {
 /// first read as the token `b`/NAME of the account `a`.
 pub fn other_reading(name: &TokenName) -> Option<TokenName> {
     match name {
-        TokenName::Issued { issuer, group, name } if !group.is_empty() => {
+        TokenName::Issued {
+            issuer,
+            group,
+            name,
+        } if !group.is_empty() => {
             let whole = format!("{issuer}.{group}");
-            account_value(&whole).is_ok_and(|v| v != 0).then(|| TokenName::Issued {
-                issuer: whole,
-                group: String::new(),
-                name: name.clone(),
-            })
+            account_value(&whole)
+                .is_ok_and(|v| v != 0)
+                .then(|| TokenName::Issued {
+                    issuer: whole,
+                    group: String::new(),
+                    name: name.clone(),
+                })
         }
         _ => None,
     }
@@ -904,7 +987,13 @@ const HISTORY_FIELDS: &str = "tokenId a b c d fromKind toKind fromTag toTag amou
 /// billing service did by itself with the user's fuel (the price of each
 /// transaction taken, part of one given back); without it those are left
 /// out, by naming the billing service and its fuel kind to the query.
-pub fn history_query(user: &str, token: u32, first: u32, after: &str, fuel_use: bool) -> Result<String> {
+pub fn history_query(
+    user: &str,
+    token: u32,
+    first: u32,
+    after: &str,
+    fuel_use: bool,
+) -> Result<String> {
     history_of_query(user, token, None, first, after, fuel_use)
 }
 
@@ -913,7 +1002,13 @@ pub fn history_query(user: &str, token: u32, first: u32, after: &str, fuel_use: 
 /// addresses. `user` is one of the address's two accounts. For a transfer
 /// that waits these are its two events: the one that sent it and, once it
 /// ended, the one that ended it.
-pub fn address_history_query(user: &str, token: u32, at: &Addr, first: u32, after: &str) -> Result<String> {
+pub fn address_history_query(
+    user: &str,
+    token: u32,
+    at: &Addr,
+    first: u32,
+    after: &str,
+) -> Result<String> {
     if token == 0 {
         return Err(query_error("an address's history is of one token"));
     }
@@ -949,13 +1044,25 @@ pub fn first_fuel_from_json(json: &str, user: &str, token: u32) -> Result<Option
         return Ok(None);
     };
     let node = edge.node;
-    if node.token_id != token || node.c != BILLING_SERVICE || node.d != user || node.to_kind != FUEL_KIND || !node.to_tag.chars().all(|c| c == '0') {
+    if node.token_id != token
+        || node.c != BILLING_SERVICE
+        || node.d != user
+        || node.to_kind != FUEL_KIND
+        || !node.to_tag.chars().all(|c| c == '0')
+    {
         return Ok(None);
     }
     Ok(Some(raw_amount(&node.amount)?))
 }
 
-fn history_of_query(user: &str, token: u32, at: Option<&Addr>, first: u32, after: &str, fuel_use: bool) -> Result<String> {
+fn history_of_query(
+    user: &str,
+    token: u32,
+    at: Option<&Addr>,
+    first: u32,
+    after: &str,
+    fuel_use: bool,
+) -> Result<String> {
     let user = account(user)?;
     let mut args = format!("user: \"{user}\", last: {}", page_size(first));
     if let Some(at) = at {
@@ -971,7 +1078,9 @@ fn history_of_query(user: &str, token: u32, at: Option<&Addr>, first: u32, after
         args.push_str(&format!(", tokenId: {token}"));
     }
     if !fuel_use {
-        args.push_str(&format!(", withoutTrustee: \"{BILLING_SERVICE}\", withoutKind: {FUEL_KIND}"));
+        args.push_str(&format!(
+            ", withoutTrustee: \"{BILLING_SERVICE}\", withoutKind: {FUEL_KIND}"
+        ));
     }
     if !after.is_empty() {
         // A cursor is a row number. Anything else is not put in a query.
@@ -1015,7 +1124,9 @@ pub fn terms_of(bits: u8) -> TermsData {
 /// nobody could take out are refused here as the service refuses them.
 pub fn terms_bits(t: &TermsData) -> Result<u8> {
     if !t.trustee_withdraws && !t.beneficiary_withdraws {
-        return Err(query_error("somebody has to be able to take the funds out: the trustee, the beneficiary, or both"));
+        return Err(query_error(
+            "somebody has to be able to take the funds out: the trustee, the beneficiary, or both",
+        ));
     }
     let bit = |on: bool, bit: u8| if on { bit } else { 0 };
     Ok(bit(t.trustee_withdraws, terms::TRUSTEE_WITHDRAWS)
@@ -1031,9 +1142,19 @@ pub fn terms_bits(t: &TermsData) -> Result<u8> {
 /// leave nothing: an escrow of a kind below a trustee's own, one for
 /// oneself with no kind, and one that is neither kept at zero nor has a
 /// standing order (an empty row with neither is not stored).
-pub fn escrow_to_set_up(me: &str, beneficiary: &str, kind: u8, tag: &str, terms: &TermsData, order: bool) -> Result<(Addr, u8)> {
+pub fn escrow_to_set_up(
+    me: &str,
+    beneficiary: &str,
+    kind: u8,
+    tag: &str,
+    terms: &TermsData,
+    order: bool,
+) -> Result<(Addr, u8)> {
     if kind < kind::FIRST_FREE {
-        return Err(query_error(format!("{kind} is not a kind of your own: those are {} and up", kind::FIRST_FREE)));
+        return Err(query_error(format!(
+            "{kind} is not a kind of your own: those are {} and up",
+            kind::FIRST_FREE
+        )));
     }
     let addr = address(me, beneficiary, kind, tag)?;
     let bits = terms_bits(terms)?;
@@ -1048,9 +1169,18 @@ pub fn escrow_to_set_up(me: &str, beneficiary: &str, kind: u8, tag: &str, terms:
 /// (0: nothing stated). Refused in words where the service would refuse
 /// it: a kind that is not the user's to use, a tag that is not one, terms
 /// under which nobody could take the funds out.
-pub fn escrow_to_set_aside(me: &str, beneficiary: &str, kind: u8, tag: &str, terms: Option<&TermsData>) -> Result<(Addr, u8)> {
+pub fn escrow_to_set_aside(
+    me: &str,
+    beneficiary: &str,
+    kind: u8,
+    tag: &str,
+    terms: Option<&TermsData>,
+) -> Result<(Addr, u8)> {
     if kind < kind::FIRST_FREE {
-        return Err(query_error(format!("{kind} is not a kind of your own: those are {} and up", kind::FIRST_FREE)));
+        return Err(query_error(format!(
+            "{kind} is not a kind of your own: those are {} and up",
+            kind::FIRST_FREE
+        )));
     }
     let addr = address(me, beneficiary, kind, tag)?;
     let bits = match terms {
@@ -1100,7 +1230,13 @@ pub struct AddressPage {
 /// after its own cursor (empty: from the start; `None`: that list is not
 /// asked for), and the block they are read at. Read the answer with
 /// [`address_page_from_json`].
-pub fn addresses_query(user: &str, token: u32, first: u32, after_mine: Option<&str>, after_held: Option<&str>) -> Result<String> {
+pub fn addresses_query(
+    user: &str,
+    token: u32,
+    first: u32,
+    after_mine: Option<&str>,
+    after_held: Option<&str>,
+) -> Result<String> {
     let user = account(user)?;
     let plain = |b: u8| b.is_ascii_digit() || b.is_ascii_lowercase() || b == b'-' || b == b'/';
     let part = |list: List, after: Option<&str>| -> Result<String> {
@@ -1110,7 +1246,11 @@ pub fn addresses_query(user: &str, token: u32, first: u32, after_mine: Option<&s
         if after.len() > 80 || !after.bytes().all(plain) {
             return Err(ErrorType::BadCursor(after.to_string()));
         }
-        let after = if after.is_empty() { String::new() } else { format!(", after: \"{after}\"") };
+        let after = if after.is_empty() {
+            String::new()
+        } else {
+            format!(", after: \"{after}\"")
+        };
         Ok(format!(
             "{}(user: \"{user}\", tokenId: {token}, first: {}{after}) {{ edges {{ node {{ {ROW_FIELDS} }} }} pageInfo {{ hasNextPage }} }} ",
             list.field(),
@@ -1120,7 +1260,11 @@ pub fn addresses_query(user: &str, token: u32, first: u32, after_mine: Option<&s
     if after_mine.is_none() && after_held.is_none() {
         return Err(query_error("neither list is asked for"));
     }
-    Ok(format!("query {{ {}{}headBlock }}", part(List::Mine, after_mine)?, part(List::HeldByMe, after_held)?))
+    Ok(format!(
+        "query {{ {}{}headBlock }}",
+        part(List::Mine, after_mine)?,
+        part(List::HeldByMe, after_held)?
+    ))
 }
 
 /// The answer to [`addresses_query`], as the view of that page (for the
@@ -1222,9 +1366,14 @@ pub fn sent_memos_from_json(json: &str, waiting: &[Waiting]) -> Result<Memos> {
     let answer: BTreeMap<String, SentListJson> = data(json)?;
     let mut memos = Memos::new();
     for (i, key) in waiting.iter().take(MAX_MEMOS).enumerate() {
-        let sent = answer.get(&format!("m{i}")).and_then(|list| list.edges.first()).map(|edge| &edge.node);
+        let sent = answer
+            .get(&format!("m{i}"))
+            .and_then(|list| list.edges.first())
+            .map(|edge| &edge.node);
         // The first event of the address is the one that made it.
-        if let Some(sent) = sent.filter(|sent| sent.to_kind == kind::PENDING && tag_value(&sent.to_tag) == Some(key.1.tag)) {
+        if let Some(sent) = sent.filter(|sent| {
+            sent.to_kind == kind::PENDING && tag_value(&sent.to_tag) == Some(key.1.tag)
+        }) {
             memos.insert(*key, sent.memo.clone());
         }
     }
@@ -1236,7 +1385,11 @@ pub type Memos = BTreeMap<Waiting, String>;
 
 /// The waiting transfers a view holds.
 pub fn waiting_in(view: &View) -> Vec<Waiting> {
-    view.rows.keys().filter(|(_, addr)| addr.is_pending()).copied().collect()
+    view.rows
+        .keys()
+        .filter(|(_, addr)| addr.is_pending())
+        .copied()
+        .collect()
 }
 
 /// Keeps `memos` to the waiting transfers `view` holds after `events`
@@ -1244,7 +1397,10 @@ pub fn waiting_in(view: &View) -> Vec<Waiting> {
 /// event, and one that ended is forgotten.
 pub fn keep_memos(memos: &mut Memos, view: &View, events: &[Event]) {
     for event in events {
-        if let Event::Transferred { token, to, memo, .. } = event {
+        if let Event::Transferred {
+            token, to, memo, ..
+        } = event
+        {
             if to.is_pending() {
                 memos.insert((*token, *to), memo.clone());
             }
@@ -1304,7 +1460,13 @@ impl Live {
             let tag = u128::from_le_bytes(take(&mut rest, 16)?.try_into().ok()?);
             let length = u32_of(&mut rest)? as usize;
             let memo = String::from_utf8(take(&mut rest, length)?.to_vec()).ok()?;
-            memos.insert((token, Addr::tagged(trustee, beneficiary, kind::PENDING, tag)), memo);
+            memos.insert(
+                (
+                    token,
+                    Addr::tagged(trustee, beneficiary, kind::PENDING, tag),
+                ),
+                memo,
+            );
         }
         rest.is_empty().then_some(Live { view, memos })
     }
@@ -1333,7 +1495,9 @@ fn data<T: DeserializeOwned>(json: &str) -> Result<T> {
 }
 
 fn raw_amount(digits: &str) -> Result<u64> {
-    digits.parse().map_err(|_| query_error(format!("not an amount: {digits}")))
+    digits
+        .parse()
+        .map_err(|_| query_error(format!("not an amount: {digits}")))
 }
 
 #[derive(Deserialize)]
@@ -1418,7 +1582,11 @@ impl AddressJson {
         })
     }
     fn row(&self) -> Result<Row> {
-        Ok(Row { amount: raw_amount(&self.amount)?, terms: self.terms, orders: self.orders })
+        Ok(Row {
+            amount: raw_amount(&self.amount)?,
+            terms: self.terms,
+            orders: self.orders,
+        })
     }
 }
 
@@ -1477,7 +1645,9 @@ pub fn view_from_snapshot(json: &str, me: u64, block: u32, watch: &[u32]) -> Res
 /// `moves` changes.
 pub fn list_page_from_json(json: &str, me: u64) -> Result<(View, u32)> {
     let snapshot: SnapshotData = data(json)?;
-    let block = snapshot.head_block.ok_or_else(|| query_error("the answer names no block"))?;
+    let block = snapshot
+        .head_block
+        .ok_or_else(|| query_error("the answer names no block"))?;
     Ok((view_of(snapshot, me, block, &[])?, block))
 }
 
@@ -1501,7 +1671,11 @@ fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result
     }
     // The rows of a list, and how far it is held: through its last row
     // when there are more.
-    fn rows(view: &mut View, list: &Option<ListJson<AddressJson>>, key: fn(u32, &Addr) -> RowKey) -> Result<Option<RowKey>> {
+    fn rows(
+        view: &mut View,
+        list: &Option<ListJson<AddressJson>>,
+        key: fn(u32, &Addr) -> RowKey,
+    ) -> Result<Option<RowKey>> {
         let Some(list) = list else {
             return Ok(None);
         };
@@ -1510,12 +1684,18 @@ fn view_of(snapshot: SnapshotData, me: u64, block: u32, watch: &[u32]) -> Result
             view.rows.insert((row.token_id, row.addr()?), row.row()?);
         }
         match list.edges.last() {
-            Some(edge) if list.page_info.has_next_page => Ok(Some(key(edge.node.token_id, &edge.node.addr()?))),
+            Some(edge) if list.page_info.has_next_page => {
+                Ok(Some(key(edge.node.token_id, &edge.node.addr()?)))
+            }
             _ => Ok(None),
         }
     }
-    view.reach.mine = rows(&mut view, &snapshot.mine, |token, addr| mine_key(token, addr))?;
-    view.reach.held = rows(&mut view, &snapshot.held_by_me, |token, addr| held_key(token, addr))?;
+    view.reach.mine = rows(&mut view, &snapshot.mine, |token, addr| {
+        mine_key(token, addr)
+    })?;
+    view.reach.held = rows(&mut view, &snapshot.held_by_me, |token, addr| {
+        held_key(token, addr)
+    })?;
     Ok(view)
 }
 
@@ -1599,14 +1779,26 @@ pub struct IssuedPage {
 
 pub fn issued_page_from_json(json: &str) -> Result<IssuedPage> {
     let data: IssuedData = data(json)?;
-    let tokens = data.issued_tokens.edges.iter().map(|edge| edge.node.info()).collect::<Result<Vec<_>>>()?;
-    Ok(IssuedPage { tokens, more: data.issued_tokens.page_info.has_next_page })
+    let tokens = data
+        .issued_tokens
+        .edges
+        .iter()
+        .map(|edge| edge.node.info())
+        .collect::<Result<Vec<_>>>()?;
+    Ok(IssuedPage {
+        tokens,
+        more: data.issued_tokens.page_info.has_next_page,
+    })
 }
 
 /// The tokens of the answer that exist, with their details.
 pub fn tokens_from_json(json: &str) -> Result<Vec<(u32, TokenInfo)>> {
     let data: TokensData = data(json)?;
-    data.tokens.iter().flatten().map(|token| token.info()).collect()
+    data.tokens
+        .iter()
+        .flatten()
+        .map(|token| token.info())
+        .collect()
 }
 
 // ---------------------------------------------------------------------
@@ -1677,7 +1869,11 @@ pub struct Notice {
 /// chain registered for it, or else its issuer's name of it
 /// (`tokens_core::name::label`: "PSI", "bridge.open.PSI", "alice.#7").
 pub fn token_label(id: u32, info: &TokenInfo) -> String {
-    let symbol = if info.symbol == 0 { String::new() } else { account_name(info.symbol) };
+    let symbol = if info.symbol == 0 {
+        String::new()
+    } else {
+        account_name(info.symbol)
+    };
     tokens_core::name::label(&symbol, &account_name(info.issuer), info.name.as_ref(), id)
 }
 
@@ -1726,7 +1922,15 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
     }
     for event in events {
         match event {
-            Event::Transferred { token, from, to, amount: raw, memo, by, .. } => {
+            Event::Transferred {
+                token,
+                from,
+                to,
+                amount: raw,
+                memo,
+                by,
+                ..
+            } => {
                 let what = amount(*token, *raw);
                 // Taken by the token's issuer, by its right, from
                 // somewhere I am a party of (and I am not the issuer).
@@ -1734,9 +1938,15 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                     let title = if from.is_own() {
                         format!("The issuer took {what} from you")
                     } else if from.beneficiary == me {
-                        format!("The issuer took {what} that {} held for you", account_name(from.trustee))
+                        format!(
+                            "The issuer took {what} that {} held for you",
+                            account_name(from.trustee)
+                        )
                     } else {
-                        format!("The issuer took {what} that you held for {}", account_name(from.beneficiary))
+                        format!(
+                            "The issuer took {what} that you held for {}",
+                            account_name(from.beneficiary)
+                        )
                     };
                     told.push(notice(title, memo));
                     continue;
@@ -1749,12 +1959,20 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                 // Sent to me, and in my balance. (What I move there
                 // myself comes from an address I am a party of; a mint is
                 // from my own unissued address.)
-                else if to.is_own() && to.trustee == me && from.trustee != me && from.beneficiary != me {
+                else if to.is_own()
+                    && to.trustee == me
+                    && from.trustee != me
+                    && from.beneficiary != me
+                {
                     let by = account_name(from.trustee);
                     told.push(notice(format!("You received {what} from {by}"), memo));
                 }
                 // What I sent and was waiting: accepted by its receiver.
-                else if from.is_pending() && from.trustee == me && to.is_own() && to.trustee == from.beneficiary {
+                else if from.is_pending()
+                    && from.trustee == me
+                    && to.is_own()
+                    && to.trustee == from.beneficiary
+                {
                     let by = account_name(from.beneficiary);
                     told.push(notice(format!("{by} accepted {what}"), ""));
                 }
@@ -1764,16 +1982,26 @@ pub fn notices(me: u64, precisions: &BTreeMap<u32, (u8, String)>, events: &[Even
                 //
                 // A custodian put something into, or took something out
                 // of, what it holds for me.
-                else if !to.is_own() && !to.is_pending() && to.beneficiary == me && to.trustee != me
-                    && from.trustee != me && from.beneficiary != me
+                else if !to.is_own()
+                    && !to.is_pending()
+                    && to.beneficiary == me
+                    && to.trustee != me
+                    && from.trustee != me
+                    && from.beneficiary != me
                 {
                     let by = account_name(to.trustee);
                     told.push(notice(format!("{by} now holds {what} more for you"), memo));
-                } else if !from.is_own() && !from.is_pending() && from.beneficiary == me && from.trustee != me
+                } else if !from.is_own()
+                    && !from.is_pending()
+                    && from.beneficiary == me
+                    && from.trustee != me
                     && !(to.is_own() && to.trustee == me)
                 {
                     let by = account_name(from.trustee);
-                    told.push(notice(format!("{by} took {what} from what it held for you"), memo));
+                    told.push(notice(
+                        format!("{by} took {what} from what it held for you"),
+                        memo,
+                    ));
                 }
             }
             _ => {}
@@ -1834,7 +2062,11 @@ pub fn card(view: &View) -> Card {
     if waiting != 0 {
         lines.push(("Waiting for you".to_string(), waiting.to_string()));
     }
-    Card { title: "Tokens".to_string(), lines, link: WALLET_PATH.to_string() }
+    Card {
+        title: "Tokens".to_string(),
+        lines,
+        link: WALLET_PATH.to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1996,7 +2228,10 @@ struct OwnBalanceData {
 /// user holds none of it.
 pub fn user_balance_from_json(json: &str) -> Result<Option<UserBalanceLine>> {
     let data: OwnBalanceData = data(json)?;
-    let Some((amount, token)) = data.address.and_then(|row| row.token.map(|token| (row.amount, token))) else {
+    let Some((amount, token)) = data
+        .address
+        .and_then(|row| row.token.map(|token| (row.amount, token)))
+    else {
         return Ok(None);
     };
     let own = raw_amount(&amount)?;
@@ -2036,7 +2271,11 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
         issued: amount(info.issued),
         retired: amount(info.retired),
         max_issued: amount(info.max_issued),
-        icon_hash: info.icon.as_ref().map(|hash| to_hex(hash)).unwrap_or_default(),
+        icon_hash: info
+            .icon
+            .as_ref()
+            .map(|hash| to_hex(hash))
+            .unwrap_or_default(),
     }
 }
 
@@ -2047,7 +2286,10 @@ pub fn token_details(id: u32, info: &TokenInfo) -> TokenDetails {
 /// `memos`: what the senders of the waiting transfers said.
 pub fn wallet(view: &View, memos: &Memos) -> WalletData {
     let amount = |token: u32, raw: u64| {
-        decimal::format(raw, view.tokens.get(&token).map_or(0, |info| info.precision))
+        decimal::format(
+            raw,
+            view.tokens.get(&token).map_or(0, |info| info.precision),
+        )
     };
     let frozen = |row: &Row| row.orders & orders::FROZEN != 0;
     let me = Addr::own(view.me);
@@ -2056,7 +2298,11 @@ pub fn wallet(view: &View, memos: &Memos) -> WalletData {
         block: view.block,
         since: view.since,
         moves: view.moves,
-        tokens: view.tokens.iter().map(|(id, info)| token_details(*id, info)).collect(),
+        tokens: view
+            .tokens
+            .iter()
+            .map(|(id, info)| token_details(*id, info))
+            .collect(),
         balances: view
             .holdings()
             .iter()
@@ -2352,7 +2598,10 @@ impl RawHistory {
                 effect,
                 amount: decimal::format(raw_amount(&node.amount)?, precision),
                 memo: node.memo,
-                time: node.block.and_then(|block| block.block_time).unwrap_or_default(),
+                time: node
+                    .block
+                    .and_then(|block| block.block_time)
+                    .unwrap_or_default(),
             });
         }
         // Older entries remain exactly when the service says a page
@@ -2361,7 +2610,11 @@ impl RawHistory {
             Some(oldest) if self.0.page_info.has_previous_page => oldest.cursor.clone(),
             _ => String::new(),
         };
-        let mut page = ActivityPageData { items, next, block: self.1 };
+        let mut page = ActivityPageData {
+            items,
+            next,
+            block: self.1,
+        };
         page.pair_memos();
         Ok(page)
     }
@@ -2408,8 +2661,11 @@ impl ActivityPageData {
     /// (the receiver's, or the refuser's). Gives each ending entry the
     /// sender's memo from the sending entry where the page has both.
     fn pair_memos(&mut self) {
-        let sent: Memos =
-            self.items.iter().filter_map(|line| Some((line.sent()?, line.memo.clone()))).collect();
+        let sent: Memos = self
+            .items
+            .iter()
+            .filter_map(|line| Some((line.sent()?, line.memo.clone())))
+            .collect();
         self.supply_sent_memos(&sent);
     }
 
@@ -2417,8 +2673,12 @@ impl ActivityPageData {
     /// it: their sending memos are asked for with [`sent_memos_query`].
     pub fn unpaired(&self) -> Vec<Waiting> {
         let sent: Vec<Waiting> = self.items.iter().filter_map(|line| line.sent()).collect();
-        let mut ended: Vec<Waiting> =
-            self.items.iter().filter_map(|line| line.ended()).filter(|key| !sent.contains(key)).collect();
+        let mut ended: Vec<Waiting> = self
+            .items
+            .iter()
+            .filter_map(|line| line.ended())
+            .filter(|key| !sent.contains(key))
+            .collect();
         ended.sort_unstable();
         ended.dedup();
         ended

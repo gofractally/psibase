@@ -191,6 +191,8 @@ interface Known {
     /** The pages of another network this page asked the dock for, by this page's own number for each. */
     windows: Map<number, Opened>;
     nextWindow: number;
+    /** What this page asked of the introducer through the dock, and who hears what arrives (`dock.peer`). */
+    peer?: PeerState;
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
@@ -328,6 +330,8 @@ const start = (): Promise<DockHello | null> => {
             if (event.source !== window.parent || event.origin !== origin) return;
             const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; scheme?: unknown; preferences?: unknown; carries?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
             if (!said || said.dock !== DOCK_PROTOCOL) return;
+            // The introducer's, through the dock: the answer to something this page asked, or a blob for this app.
+            if (typeof said.type === "string" && said.type.startsWith("peer-")) return void (state.inDock && peerHeard(peerState(), said));
             // A page of another network this page asked for: the dock's word on what became of it, and its messages.
             if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
                 const asked = state.windows.get(said.id);
@@ -440,6 +444,223 @@ export const takeDockPreferences = (said: unknown) => {
     dockSaidPreferences(said);
 };
 
+// ---------------------------------------------------------------------
+// THE PEER INTRODUCER, through the dock (`dock.peer`).
+//
+// Two accounts that are both online find each other WITHOUT A TRANSACTION: each account's profile names its
+// preferred provider (a node), the dock holds the account's one connection to that node's introducer (the
+// node-local service `x-intro`), and a small sealed blob (an offer and an answer of a direct connection, say) is
+// passed from the one's dock to the other's. Nothing is stored and no block is touched.
+//
+// AN ADDRESS IS (account, app). What this app's page sends reaches the SAME app's page of the other account and
+// no other app's: the dock says which app a blob is from, by the frame it made for it (never by anything a page
+// said), and hands a blob for an app to that app's frame only. A page cannot send as another app.
+//
+// ONLY IN THE DOCK. A page at its own address has no introducer: every call rejects with a `PeerError` whose code
+// is "not-in-dock". There is no second way.
+//
+// WHAT THE OTHER SIDE'S DOCK DOES WITH A BLOB (Home ui/src/peer.ts): from one of the account's contacts, or in
+// answer to something the account's app just sent: handed to the app. From anybody else: a few are let through
+// per sender (a request), the rest dropped, and the sender is told nothing either way. `isPresent` is answered
+// only by the dock of an account that has the asker in its contacts; for everybody else it is `false`, as for an
+// account that is away. The blob should be sealed by the app for the account it is for: the node passes it on
+// and could read what is not.
+
+/** The most bytes of one blob (the node's `maxIntroBlob`). */
+export const PEER_MAX_BYTES = 4096;
+/**
+ * WHERE A NODE WILL SAY ITS STUN AND TURN SERVERS. NOT ASKED TODAY (`ICE_SERVERS_LIVE` is false: no node answers
+ * it yet, and `iceServers` gives empty lists without a request). The one place the address is written.
+ */
+export const ICE_SERVERS_PATH = "/common/ice-servers";
+export const ICE_SERVERS_LIVE = false;
+
+/** What `iceServers` gives: the servers a direct connection may try. Today: none. */
+export interface IceServers {
+    stun: string[];
+    turn: { urls: string | string[]; username: string; credential: string; /** Seconds since 1970: until when the credential holds. */ expires: number }[];
+}
+
+export type PeerErrorCode =
+    /** This page is not in the dock: it has no introducer. */
+    | "not-in-dock"
+    /** The dock in front has no introducer (an older dock), or its node has none. */
+    | "unavailable"
+    /** Nobody is signed in at the dock. */
+    | "signed-out"
+    /** Not an account's name, or not bytes. */
+    | "bad-arguments"
+    /** More than `PEER_MAX_BYTES`. */
+    | "too-large"
+    /** Too many, too fast: try again in a moment. */
+    | "rate"
+    /** That account's provider is another node, which this dock cannot reach yet. */
+    | "unreachable";
+
+export class PeerError extends Error {
+    readonly code: PeerErrorCode;
+    constructor(code: PeerErrorCode, message: string) {
+        super(message);
+        this.name = "PeerError";
+        this.code = code;
+    }
+}
+
+/** A blob from `from` (the node's word for the account, never the blob's), for this app. */
+export interface PeerMessage {
+    from: string;
+    data: Uint8Array;
+}
+
+export interface Peer {
+    /**
+     * THIS APP IS HERE for the account the dock is signed in as: from now, and while this page stays open, blobs
+     * for (account, this app) are handed to it, and the account's contacts may learn that it is here. Resolves
+     * once the dock has taken it. Blobs the dock held for this app while it was closed arrive right after.
+     */
+    present(): Promise<void>;
+    /** No longer here: nothing more is handed to this page. (Closing the page does the same.) */
+    absent(): void;
+    /**
+     * Whether `account` is here for THIS app now. Answered `true` only by the dock of an account that has the
+     * dock's account in ITS contacts; `false` for everybody else, for an account that is away, and when no answer
+     * came in a few seconds. Says nothing of any other app.
+     */
+    isPresent(account: string): Promise<boolean>;
+    /**
+     * Passes `bytes` (at most `PEER_MAX_BYTES`) to `account`'s page of THIS app, if it is here. Resolves when the
+     * node took it: NOT when, or whether, anybody received it (that is not said, to anyone). An answer comes, if
+     * one does, to `onMessage`. Makes this page present first if it is not.
+     */
+    send(account: string, bytes: Uint8Array): Promise<void>;
+    /** Hears the blobs for this app. Returns how to stop hearing. Say `present()` to be sent any. */
+    onMessage(handler: (message: PeerMessage) => void): () => void;
+    /** The STUN and TURN servers a direct connection may try: see `ICE_SERVERS_PATH`. Today: empty lists. */
+    iceServers(): Promise<IceServers>;
+}
+
+type PeerWaits = { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> };
+export interface PeerState {
+    waiting: Map<number, PeerWaits>;
+    nextId: number;
+    handlers: Set<(message: PeerMessage) => void>;
+    presented?: Promise<void>;
+}
+const peerState = (): PeerState => (known().peer ??= { waiting: new Map(), nextId: 1, handlers: new Set() });
+
+/** How long an answer of the dock's is waited for. */
+export const PEER_WAIT_MS = 15_000;
+const PEER_CODES: ReadonlySet<string> = new Set(["unavailable", "signed-out", "bad-arguments", "too-large", "rate", "unreachable"]);
+const ACCOUNT_NAME = /^[a-z][a-z0-9-]{0,9}$/;
+
+/** What the dock said to this page about the introducer (already known to be the dock's word). */
+export const peerHeard = (state: PeerState, said: { type?: unknown; id?: unknown; ok?: unknown; value?: unknown; code?: unknown; message?: unknown; from?: unknown; data?: unknown }) => {
+    if (said.type === "peer-message") {
+        if (typeof said.from !== "string" || !(said.data instanceof Uint8Array)) return;
+        for (const handler of [...state.handlers]) handler({ from: said.from, data: said.data });
+        return;
+    }
+    if (said.type !== "peer-reply" || typeof said.id !== "number") return;
+    const waits = state.waiting.get(said.id);
+    if (!waits) return;
+    state.waiting.delete(said.id);
+    clearTimeout(waits.timer);
+    if (said.ok === true) waits.resolve(said.value);
+    else waits.reject(new PeerError(typeof said.code === "string" && PEER_CODES.has(said.code) ? (said.code as PeerErrorCode) : "unavailable", typeof said.message === "string" ? said.message.slice(0, 200) : "not done"));
+};
+
+/**
+ * The introducer as a page has it. `hello`: what the dock said to this page (null: the page is not in the dock);
+ * `post`: to the dock, and to nobody else.
+ */
+export const peerOf = (deps: { hello(): Promise<DockHello | null>; post(message: object): void; state(): PeerState; ice?(): Promise<IceServers> }): Peer => {
+    const ready = async () => {
+        const hello = await deps.hello();
+        if (!hello) throw new PeerError("not-in-dock", "this page is not in the dock: an app reaches other accounts only through the dock");
+        if (!hello.carries?.includes("peer")) throw new PeerError("unavailable", "this dock has no introducer");
+        if (!hello.account) throw new PeerError("signed-out", "nobody is signed in");
+    };
+    const ask = <T>(op: string, more: object = {}): Promise<T> =>
+        ready().then(
+            () =>
+                new Promise<T>((resolve, reject) => {
+                    const state = deps.state();
+                    const id = state.nextId++;
+                    const timer = setTimeout(() => {
+                        state.waiting.delete(id);
+                        reject(new PeerError("unavailable", "the dock did not answer"));
+                    }, PEER_WAIT_MS);
+                    state.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+                    deps.post({ type: "peer", op, id, ...more });
+                }),
+        );
+    const named = (account: string) => {
+        if (typeof account !== "string" || !ACCOUNT_NAME.test(account) || account.endsWith("-")) throw new PeerError("bad-arguments", "not an account's name");
+    };
+    const peer: Peer = {
+        present() {
+            const state = deps.state();
+            return (state.presented ??= ask<void>("present").then(
+                () => undefined,
+                (why) => {
+                    state.presented = undefined;
+                    throw why;
+                },
+            ));
+        },
+        absent() {
+            const state = deps.state();
+            if (!state.presented) return;
+            state.presented = undefined;
+            deps.post({ type: "peer", op: "absent" });
+        },
+        async isPresent(account) {
+            named(account);
+            return (await ask<unknown>("is-present", { account })) === true;
+        },
+        async send(account, bytes) {
+            named(account);
+            if (!(bytes instanceof Uint8Array)) throw new PeerError("bad-arguments", "not bytes");
+            if (bytes.length > PEER_MAX_BYTES) throw new PeerError("too-large", `more than ${PEER_MAX_BYTES} bytes are not passed on`);
+            await peer.present();
+            // (A copy: what the page holds is its own to change after.)
+            await ask<void>("send", { account, data: bytes.slice() });
+        },
+        onMessage(handler) {
+            const state = deps.state();
+            state.handlers.add(handler);
+            return () => void state.handlers.delete(handler);
+        },
+        async iceServers() {
+            await ready();
+            return deps.ice ? deps.ice() : { stun: [], turn: [] };
+        },
+    };
+    return peer;
+};
+
+/** The node's own word on its STUN and TURN servers, once a node has one (`ICE_SERVERS_LIVE`). */
+const nodeIce = async (): Promise<IceServers> => {
+    const none: IceServers = { stun: [], turn: [] };
+    if (!ICE_SERVERS_LIVE) return none;
+    try {
+        const reply = await fetch(ICE_SERVERS_PATH, { cache: "no-store" });
+        if (!reply.ok) return none;
+        const said = (await reply.json()) as { stun?: unknown; turn?: unknown } | null;
+        const text = (v: unknown): v is string => typeof v === "string" && v.length <= 256;
+        return {
+            stun: Array.isArray(said?.stun) ? said.stun.filter(text).slice(0, 8) : [],
+            turn: Array.isArray(said?.turn)
+                ? said.turn
+                      .filter((t: { urls?: unknown; username?: unknown; credential?: unknown; expires?: unknown } | null): t is IceServers["turn"][number] => !!t && (text(t.urls) || (Array.isArray(t.urls) && t.urls.every(text))) && text(t.username) && text(t.credential) && typeof t.expires === "number")
+                      .slice(0, 8)
+                : [],
+        };
+    } catch {
+        return none;
+    }
+};
+
 export const dock = {
     /** The dock's account name. */
     app: DOCK_APP,
@@ -505,6 +726,11 @@ export const dock = {
     round(want: DockRound) {
         post({ type: "account", want });
     },
+    /**
+     * THE PEER INTRODUCER (see `Peer`): this app's page and the same app's page of another account, both online,
+     * pass each other a small sealed blob through their docks, with no transaction. Only in the dock.
+     */
+    peer: peerOf({ hello: () => start(), post: (message) => post(message), state: () => peerState(), ice: nodeIce }),
     /**
      * NOTHING, since 2026-12-10. It told the dock who this app's own host says is signed in, and the dock asked for
      * one round per app ("Open <App> as <you>") when that was not its account. The dock's account now serves every

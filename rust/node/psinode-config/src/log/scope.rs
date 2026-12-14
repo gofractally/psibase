@@ -42,7 +42,10 @@ fn enter(attributes: impl IntoIterator<Item = (&'static str, Value)>) -> Scope {
         let mut scope = scope.borrow_mut();
         let len = scope.len();
         scope.extend(attributes);
-        Scope { len, _thread: std::marker::PhantomData }
+        Scope {
+            len,
+            _thread: std::marker::PhantomData,
+        }
     })
 }
 
@@ -101,7 +104,10 @@ mod tests {
 
     #[test]
     fn scopes_nest_and_end() {
-        let mut header = BlockHeader { blockNum: 7, ..Default::default() };
+        let mut header = BlockHeader {
+            blockNum: 7,
+            ..Default::default()
+        };
         header.authCode = Some(Vec::new());
         let id = Checksum256::from([7u8; 32]);
         let record = || {

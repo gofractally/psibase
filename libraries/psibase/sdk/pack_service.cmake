@@ -483,7 +483,8 @@ endfunction()
 # - the workspace manifests and lockfiles of those crates (a dependency
 #   from a registry changes only with the lockfile);
 # - WIT a component crate names outside its own directory;
-# - cargo-psibase itself and psitest, which writes the schemas;
+# - cargo-psibase itself and the tester (PSIBASE_TESTER_EXECUTABLE), which
+#   writes the schemas;
 # - what DEPENDS names;
 # - what the run reads that cannot be listed before it: what rustc read
 #   and the content of the package's data directories
@@ -553,6 +554,7 @@ function(cargo_psibase_package)
     file(RELATIVE_PATH depfile-target ${CMAKE_CURRENT_BINARY_DIR} ${stamp})
     file(CONFIGURE OUTPUT ${stamp}.params.cmake @ONLY CONTENT
 "set(CARGO_PSIBASE [[${cargo-psibase}]])
+set(TESTER [[${PSIBASE_TESTER_EXECUTABLE}]])
 set(MANIFEST [[${manifest}]])
 set(TARGET_DIR [[${ARG_TARGET_DIR}]])
 set(PACKAGE [[${PACKAGE_OUTPUT}]])
@@ -577,7 +579,8 @@ set(DATA [[${data}]])
             ${inputs}
             ${stamp}.params.cmake
             ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cargo-psibase-package.cmake
-            ${cargo-psibase} cargo-psibase psitest
+            ${cargo-psibase} cargo-psibase
+            ${PSIBASE_TESTER_EXECUTABLE} psibase-tester
             ${ARG_DEPENDS}
         COMMENT "Packaging ${PACKAGE_NAME} with cargo-psibase"
         VERBATIM
@@ -651,8 +654,8 @@ function(psibase_schema target)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp
         BYPRODUCTS ${_OUTFILE}
-        DEPENDS ${target}
-        COMMAND ${PSITEST_EXECUTABLE} $<TARGET_FILE:${target}-schema-gen> --schema > ${_OUTFILE}
+        DEPENDS ${target} ${PSIBASE_TESTER_EXECUTABLE}
+        COMMAND ${PSIBASE_TESTER_EXECUTABLE} $<TARGET_FILE:${target}-schema-gen> --schema > ${_OUTFILE}
         COMMAND touch ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp
     )
     add_custom_target(${target}-schema ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${target}-schema.json.stamp)

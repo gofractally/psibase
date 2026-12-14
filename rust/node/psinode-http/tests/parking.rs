@@ -56,12 +56,17 @@ fn publish(node: &TestNode, n: u32, booted: bool) {
                 ..Default::default()
             };
             let status = psibase::StatusRow {
+                debug: None,
                 chainId: id(1),
                 current: header.clone(),
-                head: Some(psibase::BlockInfo { header, blockId: id(n) }),
+                head: Some(psibase::BlockInfo {
+                    header,
+                    blockId: id(n),
+                }),
                 consensus: Default::default(),
             };
-            db.kv_put(psibase::StatusRow::DB, &psibase::status_key(), &status).unwrap();
+            db.kv_put(psibase::StatusRow::DB, &psibase::status_key(), &status)
+                .unwrap();
             session.write_revision(&id(n)).unwrap()
         } else {
             shared.get_head().for_block(&id(n))
@@ -80,11 +85,19 @@ fn request(method: &str, target: &str, fields: &str) -> Vec<u8> {
 
 /// A query that names `block`, with more fields.
 fn asking(block: &str, fields: &str) -> Vec<u8> {
-    request("GET", QUERY, &format!("{AT_LEAST_BLOCK_HEADER}: {block}\r\n{fields}"))
+    request(
+        "GET",
+        QUERY,
+        &format!("{AT_LEAST_BLOCK_HEADER}: {block}\r\n{fields}"),
+    )
 }
 
 fn sum(status: &ThreadsStatus, field: impl Fn(&ThreadStats) -> &AtomicU64) -> u64 {
-    status.service.iter().map(|t| field(&t.stats).load(Ordering::Relaxed)).sum()
+    status
+        .service
+        .iter()
+        .map(|t| field(&t.stats).load(Ordering::Relaxed))
+        .sum()
 }
 
 /// parked, at the block, after the wait, session limit, no session, too far
@@ -107,19 +120,27 @@ fn timed(node: &TestNode, raw: &[u8]) -> (Reply, Duration) {
 }
 
 fn waited(reply: &Reply) -> Option<u64> {
-    reply.header(WAITED_HEADER).map(|v| v.parse().expect("milliseconds"))
+    reply
+        .header(WAITED_HEADER)
+        .map(|v| v.parse().expect("milliseconds"))
 }
 
 fn exposed(reply: &Reply, name: &str) -> bool {
-    reply
-        .header(EXPOSE)
-        .is_some_and(|names| names.split(',').any(|n| n.trim().eq_ignore_ascii_case(name)))
+    reply.header(EXPOSE).is_some_and(|names| {
+        names
+            .split(',')
+            .any(|n| n.trim().eq_ignore_ascii_case(name))
+    })
 }
 
 /// Answered at once: the query's answer, in far less than the wait, and
 /// nothing that says it waited.
 fn assert_at_once(what: &str, (reply, took): &(Reply, Duration)) {
-    assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER), "{what}");
+    assert_eq!(
+        (reply.status, reply.text().as_str()),
+        (200, ANSWER),
+        "{what}"
+    );
     assert_eq!(waited(reply), None, "{what}");
     assert!(!exposed(reply, WAITED_HEADER), "{what}");
     assert!(*took < WAIT / 2, "{what}: {took:?}");
@@ -164,8 +185,14 @@ fn a_query_waits_for_the_block_it_names() {
     let (reply, took) = &parked;
     assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
     let ms = waited(reply).expect("Psibase-Waited");
-    assert!(ms >= 300 && Duration::from_millis(ms) <= *took, "waited {ms} ms of {took:?}");
-    assert!(*took < WAIT, "{took:?}: released by the block, not by the end of the wait");
+    assert!(
+        ms >= 300 && Duration::from_millis(ms) <= *took,
+        "waited {ms} ms of {took:?}"
+    );
+    assert!(
+        *took < WAIT,
+        "{took:?}: released by the block, not by the end of the wait"
+    );
     // A page on another origin may read it.
     assert!(exposed(reply, WAITED_HEADER), "{:?}", reply.header(EXPOSE));
     assert_eq!(counters(&status), [1, 1, 0, 0, 0, 0]);
@@ -174,29 +201,44 @@ fn a_query_waits_for_the_block_it_names() {
     // what the node has. The connection serves the next request.
     let mut stream = node.connect();
     let begun = Instant::now();
-    stream.write_all(&asking("7", "Cookie: theme=dark; __Host-SESSION=abc\r\n")).unwrap();
+    stream
+        .write_all(&asking("7", "Cookie: theme=dark; __Host-SESSION=abc\r\n"))
+        .unwrap();
     let reply = read_reply(&mut stream).expect("a reply");
     let took = begun.elapsed();
     assert_eq!((reply.status, reply.text().as_str()), (200, ANSWER));
     let ms = waited(&reply).expect("Psibase-Waited");
-    assert!(ms >= 1500 && Duration::from_millis(ms) <= took, "waited {ms} ms of {took:?}");
+    assert!(
+        ms >= 1500 && Duration::from_millis(ms) <= took,
+        "waited {ms} ms of {took:?}"
+    );
     assert!(took < WAIT + Duration::from_millis(700), "{took:?}");
     assert_eq!(counters(&status), [2, 1, 1, 0, 0, 0]);
     stream.write_all(&asking("6", "")).unwrap();
     let reply = read_reply(&mut stream).expect("a reply on the same connection");
-    assert_eq!((reply.status, reply.text().as_str(), waited(&reply)), (200, ANSWER, None));
+    assert_eq!(
+        (reply.status, reply.text().as_str(), waited(&reply)),
+        (200, ANSWER, None)
+    );
 
     // More than three blocks above the head (6): not waited for.
     assert_at_once("too far", &timed(&node, &asking("10", BEARER)));
     assert_eq!(counters(&status), [2, 1, 1, 0, 0, 1]);
     // No session: not parked.
     assert_at_once("no session", &timed(&node, &asking("7", "")));
-    assert_at_once("no session", &timed(&node, &asking("7", "Cookie: theme=dark\r\n")));
+    assert_at_once(
+        "no session",
+        &timed(&node, &asking("7", "Cookie: theme=dark\r\n")),
+    );
     assert_eq!(counters(&status), [2, 1, 1, 0, 2, 1]);
 
     // What is not a query does not wait, whatever it names: a pushed
     // transaction, another POST, a native endpoint.
-    for (method, target) in [("POST", "/push_transaction"), ("POST", QUERY), ("GET", "/native/admin/status")] {
+    for (method, target) in [
+        ("POST", "/push_transaction"),
+        ("POST", QUERY),
+        ("GET", "/native/admin/status"),
+    ] {
         let fields = format!("{AT_LEAST_BLOCK_HEADER}: 7\r\n{BEARER}");
         let (reply, took) = timed(&node, &request(method, target, &fields));
         assert_eq!(waited(&reply), None, "{method} {target}");
@@ -209,12 +251,16 @@ fn a_query_waits_for_the_block_it_names() {
     // answered when the block comes, each once.
     let limit = MAX_PER_SESSION as u64;
     let (first, ninth) = std::thread::scope(|scope| {
-        let asked: Vec<_> = (0..limit).map(|_| scope.spawn(|| timed(&node, &asking("7", BEARER)))).collect();
+        let asked: Vec<_> = (0..limit)
+            .map(|_| scope.spawn(|| timed(&node, &asking("7", BEARER))))
+            .collect();
         node.eventually("eight are parked", || counters(&status)[0] == 2 + limit);
         let ninth = timed(&node, &asking("7", BEARER));
         // Another session is not held up by this one.
         let other = scope.spawn(|| timed(&node, &asking("7", "Cookie: __Secure-ANON=visitor\r\n")));
-        node.eventually("another session is parked", || counters(&status)[0] == 3 + limit);
+        node.eventually("another session is parked", || {
+            counters(&status)[0] == 3 + limit
+        });
         assert!(asked.iter().all(|a| !a.is_finished()));
         publish(&node, 7, false);
         let mut replies: Vec<_> = asked.into_iter().map(|a| a.join().unwrap()).collect();
@@ -281,7 +327,10 @@ fn an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited
         let answer = timed(&node, &asking(block, ""));
         assert_at_once(block, &answer);
         assert_eq!(stamp(&answer.0), at(5), "{block}");
-        assert_eq!(answer.0.header(EXPOSE), Some("Psibase-Block, Psibase-Block-Id"));
+        assert_eq!(
+            answer.0.header(EXPOSE),
+            Some("Psibase-Block, Psibase-Block-Id")
+        );
     }
     // The head is behind and the request has no session: at once, and the
     // stamp tells the client that it is below what it asked for.
@@ -306,8 +355,59 @@ fn an_answer_is_stamped_with_the_block_it_was_read_at_and_says_only_if_it_waited
         asked.join().unwrap()
     });
     assert_eq!(parked.0.status, 500, "{}", parked.0.text());
+    // The node's answer to a run of `serve` that failed: the refusal of
+    // host-api.md, section 16, with no transaction and no action; the
+    // node's cause 10 (no such code), low byte first.
+    assert_eq!(parked.0.header("Content-Type"), Some("application/json"));
+    assert_eq!(
+        parked.0.text(),
+        r#"{"cause":"node","error":{"trxId":"","actionIndex":null,"service":null,"method":null,"bytes":"0a000000"},"text":"unknown service account: transact+1"}"#
+    );
     assert!(waited(&parked.0).is_some());
     assert_eq!(stamp(&parked.0), (None, None));
     assert_eq!(parked.0.header(EXPOSE), Some(WAITED_HEADER));
     assert_eq!(counters(&status), [1, 1, 0, 0, 1, 0]);
+    // That answer can be read by the page that asked when it is a page of
+    // another host of this network (a browser gives a page nothing of an
+    // answer that does not name it): the page is named, with credentials,
+    // and nobody else is. A page of elsewhere, and a request that names no
+    // page, are told nothing.
+    let from = |origin: &str| {
+        let fields = if origin.is_empty() {
+            String::new()
+        } else {
+            format!("Origin: {origin}\r\n")
+        };
+        let raw = format!(
+            "GET {QUERY} HTTP/1.1\r\nHost: {}\r\n{fields}{BEARER}Content-Length: 0\r\n\r\n",
+            host("tokens")
+        );
+        timed(&node, raw.as_bytes()).0
+    };
+    let sibling = format!("http://{}", host("supervisor"));
+    let answer = from(&sibling);
+    assert_eq!(answer.status, 500, "{}", answer.text());
+    assert_eq!(answer.header("Content-Type"), Some("application/json"));
+    assert_eq!(
+        answer.header("Access-Control-Allow-Origin"),
+        Some(sibling.as_str())
+    );
+    assert_eq!(
+        answer.header("Access-Control-Allow-Credentials"),
+        Some("true")
+    );
+    for other in ["http://elsewhere.example", ""] {
+        let answer = from(other);
+        assert_eq!(answer.status, 500, "{}", answer.text());
+        assert_eq!(
+            answer.header("Access-Control-Allow-Origin"),
+            None,
+            "{other}"
+        );
+        assert_eq!(
+            answer.header("Access-Control-Allow-Credentials"),
+            None,
+            "{other}"
+        );
+    }
 }

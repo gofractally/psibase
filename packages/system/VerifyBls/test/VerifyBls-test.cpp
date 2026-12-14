@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <iostream>
+#include <variant>
 
 using namespace psibase;
 using SystemService::SetCode;
@@ -23,6 +24,28 @@ using SystemService::VerifyPopArgs;
 namespace
 {
    using Bytes = std::vector<char>;
+
+   // The service whose abort failed the transaction: that of the deepest
+   // action in the trace that failed. (Before the host API's new forms a
+   // node wrote it into the error, "service 'x' aborted with message: ";
+   // now the error is the service's own bytes and nothing else.)
+   const ActionTrace* deepestFailed(const ActionTrace& action)
+   {
+      if (!action.error)
+         return nullptr;
+      for (const auto& inner : action.innerTraces)
+         if (auto* below = std::get_if<ActionTrace>(&inner.inner))
+            if (auto* found = deepestFailed(*below))
+               return found;
+      return &action;
+   }
+   AccountNumber abortedIn(const TransactionTrace& trace)
+   {
+      for (const auto& action : trace.actionTraces)
+         if (auto* found = deepestFailed(action))
+            return found->action.service;
+      return {};
+   }
 
    Bytes fromHex(std::string_view hex)
    {
@@ -95,9 +118,10 @@ namespace
          if (!trace.error)
             return {};
          REQUIRE(!trace.error->empty());
-         // Anything but the service's own refusal is a fault of this test.
-         REQUIRE(trace.error->find("'" + VerifyBls::service.str() + "' aborted") !=
-                 std::string::npos);
+         // Anything but the service's own refusal is a fault of this test:
+         // a service's abort (cause 0), and of this service.
+         REQUIRE(trace.cause == std::optional<std::uint8_t>{0});
+         REQUIRE(abortedIn(trace) == VerifyBls::service);
          return *trace.error;
       }
 

@@ -47,6 +47,9 @@ namespace psibase
       bool              isProducing       = false;
       bool              isReadOnly        = false;
       bool              isGenesisBlock    = false;
+      // In the genesis block: the debug status of the genesis record, once
+      // a genesis action has run.
+      std::optional<bool> genesisDebug;
       bool              needGenesisAction = false;
       bool              started           = false;
       bool              active            = false;

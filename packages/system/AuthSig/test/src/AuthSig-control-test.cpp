@@ -143,8 +143,8 @@ namespace
    struct Fixture
    {
       DefaultTestChain t;
-      // The account that creates the others and so is their recovery partner.
-      // It needs no signature.
+      // The account that creates the others and names itself their recovery
+      // partner. It needs no signature.
       AccountNumber partner = t.addAccount(AccountNumber{"partner"});
       AccountNumber other   = t.addAccount(AccountNumber{"somebody"});
 
@@ -158,7 +158,7 @@ namespace
 
       void create(AccountNumber name, const Key& o, const Key& a)
       {
-         REQUIRE(t.from(partner).to<AuthService>().newAccount(name, o.spec(1), a.spec(2)).succeeded());
+         REQUIRE(t.from(partner).to<AuthService>().newAccount(name, o.spec(1), a.spec(2), partner).succeeded());
       }
 
       // A transaction of these actions signed with these keys. A new block
@@ -197,6 +197,19 @@ namespace
          return body;
       }
 
+      // A query with `token`'s session at auth-sig's own host or, where
+      // `through` names an app, through that app's host (`/proxy/auth-sig/...`).
+      std::string graphqlAs(std::string                     query,
+                            std::optional<std::string_view> token,
+                            std::optional<AccountNumber>    through = std::nullopt)
+      {
+         auto res  = through ? t.post(*through, "/proxy/auth-sig/graphql", GraphQLBody{query}, token)
+                             : t.post(AuthService::service, "/graphql", GraphQLBody{query}, token);
+         auto body = std::string(res.body.begin(), res.body.end());
+         UNSCOPED_INFO(body);
+         return body;
+      }
+
       Status status(AccountNumber account)
       {
          auto body = graphql(std::format(R"(query {{ account(name: "{}") {{ {} }} }})",
@@ -216,7 +229,7 @@ namespace
    };
 }  // namespace
 
-TEST_CASE("auth-sig: a new account has both keys and its creator as recovery partner")
+TEST_CASE("auth-sig: a new account has both keys and the recovery partner it was made with")
 {
    Fixture f;
    auto    s = f.status();
@@ -246,7 +259,7 @@ TEST_CASE("auth-sig: a new account has both keys and its creator as recovery par
    Key thief;
    CHECK(f.t.from(f.other)
              .to<AuthService>()
-             .newAccount(f.alice, thief.spec(), thief.spec())
+             .newAccount(f.alice, thief.spec(), thief.spec(), f.other)
              .failed("account already exists"));
    CHECK(f.push(f.as.setKeys(thief.spec(), thief.spec()), f.owner)
              .failed("account already uses auth-sig"));
@@ -263,6 +276,44 @@ TEST_CASE("auth-sig: a new account has both keys and its creator as recovery par
    CHECK(o.active.key == one.pub);
    CHECK(f.push(f.nop(f.other), one).succeeded());
    CHECK(f.unsignedPush(f.nop(f.other)).failed(denied));
+}
+
+TEST_CASE("auth-sig: the recovery partner is who newAccount names, never its sender by itself")
+{
+   Fixture f;
+   Key     key;
+   // Made by `other`, which names `partner`: `partner` is it, and acts as it.
+   AccountNumber named{"namedpartn"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthService>()
+               .newAccount(named, key.spec(), key.spec(), f.partner)
+               .succeeded());
+   CHECK(f.status(named).partner == f.partner);
+   transactor<AuthService> asNamed{named, AuthService::service};
+   REQUIRE(f.push(asNamed.pause(), key).succeeded());
+   CHECK(f.t.from(f.other).to<AuthService>().endPause(named).failed(notPartner));
+   CHECK(f.t.from(f.partner).to<AuthService>().endPause(named).succeeded());
+
+   // Made with no partner named: it has none, whoever sent it.
+   AccountNumber alone{"nopartner1"};
+   REQUIRE(f.t.from(f.other)
+               .to<AuthService>()
+               .newAccount(alone, key.spec(), key.spec(), std::nullopt)
+               .succeeded());
+   CHECK(!f.status(alone).partner);
+
+   // A partner is an account that exists, and not the new account itself.
+   CHECK(f.t.from(f.other)
+             .to<AuthService>()
+             .newAccount(AccountNumber{"selfpartnr"}, key.spec(), key.spec(),
+                         AccountNumber{"selfpartnr"})
+             .failed("an account cannot be its own recovery partner"));
+   CHECK(f.t.from(f.other)
+             .to<AuthService>()
+             .newAccount(AccountNumber{"ghostpartn"}, key.spec(), key.spec(),
+                         AccountNumber{"nosuchacct"})
+             .failed("recovery partner does not exist"));
+   CHECK(!f.t.to<Accounts>().exists(AccountNumber{"ghostpartn"}).returnVal());
 }
 
 TEST_CASE("auth-sig: the active key cannot perform a control action")
@@ -970,23 +1021,35 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
       {
          auto name = AccountNumber{"acct" + std::to_string(1000 + i)};
          expected.insert(name);
-         actions.push_back(create.newAccount(name, key.spec(), key.spec()));
+         actions.push_back(create.newAccount(name, key.spec(), key.spec(), f.partner));
       }
       REQUIRE(f.push(std::move(actions), {}).succeeded());
    }
    transactor<AuthService> createOther{f.other, AuthService::service};
-   REQUIRE(f.push({createOther.newAccount(AccountNumber{"elsewhere1"}, key.spec(), key.spec()),
-                   createOther.newAccount(AccountNumber{"elsewhere2"}, key.spec(), key.spec())},
+   REQUIRE(f.push({createOther.newAccount(AccountNumber{"elsewhere1"}, key.spec(), key.spec(),
+                                          f.other),
+                   createOther.newAccount(AccountNumber{"elsewhere2"}, key.spec(), key.spec(),
+                                          f.other)},
                   {})
                .succeeded());
 
+   // A partner's accounts are the partner's to list: each asks as itself,
+   // signed in to auth-sig's own host.
+   std::map<AccountNumber, std::string> sessions{
+       {f.partner, f.t.login(f.partner, AuthService::service)},
+       {f.other, f.t.login(f.other, AuthService::service)}};
+   auto pageQuery = [&](std::string_view queryName, AccountNumber partner, int first,
+                        const std::optional<std::string>& after)
+   {
+      auto afterArg = after ? std::format(R"(, after: "{}")", *after) : std::string{};
+      return std::format(
+          R"(query {{ {}(partner: "{}", first: {}{}) {{ edges {{ node {{ {} }} }} pageInfo {{ hasNextPage endCursor }} }} }})",
+          queryName, partner.str(), first, afterArg, statusFields);
+   };
    auto page = [&](std::string_view queryName, AccountNumber partner, int first,
                    const std::optional<std::string>& after)
    {
-      auto afterArg = after ? std::format(R"(, after: "{}")", *after) : std::string{};
-      return f.graphql(std::format(
-          R"(query {{ {}(partner: "{}", first: {}{}) {{ edges {{ node {{ {} }} }} pageInfo {{ hasNextPage endCursor }} }} }})",
-          queryName, partner.str(), first, afterArg, statusFields));
+      return f.graphqlAs(pageQuery(queryName, partner, first, after), sessions.at(partner));
    };
 
    const int               pageSize = 40;
@@ -1065,6 +1128,32 @@ TEST_CASE("auth-sig: accounts by recovery partner, paginated")
    CHECK(list[2].node.state == AccountState::frozen);
    REQUIRE(list[2].node.recoveryRequests.size() == 1);
    CHECK(list[2].node.recoveryRequests[0].owner.key == o.pub);
+
+   // WHO IS TOLD (gofractally/psibase#2532): the partner alone. A request
+   // with no session, another account's session, and a request made
+   // through another app's host, whoever is signed in there, are refused
+   // and told no account: neither the partner's accounts nor those that
+   // wait for it.
+   struct Asker
+   {
+      std::string_view                who;
+      std::optional<std::string_view> token;
+      std::optional<AccountNumber>    through;
+   };
+   for (auto queryName : {"accountsByPartner", "requestsForPartner"})
+      for (auto asker :
+           {Asker{"nobody", std::nullopt, std::nullopt},
+            Asker{"another account", sessions.at(f.other), std::nullopt},
+            Asker{"nobody, through another app", std::nullopt, AccountNumber{"tokens"}},
+            Asker{"the partner, through another app", sessions.at(f.partner),
+                  AccountNumber{"tokens"}}})
+      {
+         auto reply = f.graphqlAs(pageQuery(queryName, f.partner, 50, {}), asker.token, asker.through);
+         INFO(queryName << ", " << asker.who << ": " << reply);
+         CHECK(reply.find("permission denied") != std::string::npos);
+         CHECK(reply.find("acct1") == std::string::npos);
+         CHECK(reply.find("alicealice") == std::string::npos);
+      }
 
    auto otherList = waiting(f.other);
    REQUIRE(otherList.size() == 1);

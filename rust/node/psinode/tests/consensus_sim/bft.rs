@@ -53,14 +53,28 @@ fn bft_quorum() {
         let expected = sim.nodes[0].head_id();
         for i in 0..sim.nodes.len() {
             if count == 1 || sim.has_peers(i) {
-                assert_eq!(sim.nodes[i].head_id(), expected, "{producers} producers\n{}", sim.describe());
+                assert_eq!(
+                    sim.nodes[i].head_id(),
+                    expected,
+                    "{producers} producers\n{}",
+                    sim.describe()
+                );
             } else {
-                assert_eq!(sim.nodes[i].head_id(), Checksum256::default(), "{producers} producers\n{}", sim.describe());
+                assert_eq!(
+                    sim.nodes[i].head_id(),
+                    Checksum256::default(),
+                    "{producers} producers\n{}",
+                    sim.describe()
+                );
             }
         }
         sim.assert_head_is_current(0, secs(0));
         let head = sim.nodes[0].head().header;
-        assert!(head.commitNum >= head.blockNum - 2, "{producers} producers\n{}", sim.describe());
+        assert!(
+            head.commitNum >= head.blockNum - 2,
+            "{producers} producers\n{}",
+            sim.describe()
+        );
     }
 }
 
@@ -176,7 +190,9 @@ fn new_consensus_at_view_change() {
     // Advance in increments of 1s to ensure that the first block
     // in the new view contains the new producers.
     sim.settle();
-    let producing = sim.producing().expect("Actually, the producers should come to an agreement immediately");
+    let producing = sim
+        .producing()
+        .expect("Actually, the producers should come to an agreement immediately");
     sim.set_producers(producing, &bft(&["e", "f", "g", "h"]));
     sim.run_for(secs(1));
     // Verify that the test case is actually testing the condition
@@ -273,17 +289,32 @@ fn the_nodes_own_count_of_a_blocks_commits_replaces_the_row_and_reports_it() {
     assert_eq!(node.head_id(), id);
     let chain = &node.node().chain;
     assert_eq!(chain.commit_index(), num, "{}", node.sim.describe());
-    let row = chain.get_block_data(&id).unwrap().expect("the row under the block");
+    let row = chain
+        .get_block_data(&id)
+        .unwrap()
+        .expect("the row under the block");
     assert_ne!(row, planted);
     let counted: BlockConfirm = psio::from_pssz(&row).unwrap();
     assert_eq!(counted.blockNum, num);
-    let producers: Vec<String> = counted.commits.iter().map(|commit| commit.producer.to_string()).collect();
+    let producers: Vec<String> = counted
+        .commits
+        .iter()
+        .map(|commit| commit.producer.to_string())
+        .collect();
     for producer in ["b", "c", "d"] {
         assert!(producers.iter().any(|p| p == producer), "{producers:?}");
     }
     assert!(counted.nextCommits.is_none());
-    assert_eq!((chain.block_data_replaced, chain.block_data_removed), (1, 0));
-    assert_eq!(chain.light_record(psibase::DbId::BlockConfirm, num).unwrap(), Some(row));
+    assert_eq!(
+        (chain.block_data_replaced, chain.block_data_removed),
+        (1, 0)
+    );
+    assert_eq!(
+        chain
+            .light_record(psibase::DbId::BlockConfirm, num)
+            .unwrap(),
+        Some(row)
+    );
     assert_eq!(chain.light_record_errors, 0);
 }
 
@@ -355,7 +386,12 @@ fn truncated_fork_switch() {
     let block1a = make_block(&root, "b", 5);
     let block1b = make_block(&block1a, "b", 5);
     let block1c = make_block(&block1b, "b", 5);
-    let block2 = make_block_trx(&root, "c", 6, set_producers_trx(&bft(&["a", "b", "c", "e"])));
+    let block2 = make_block_trx(
+        &root,
+        "c",
+        6,
+        set_producers_trx(&bft(&["a", "b", "c", "e"])),
+    );
     let invalid = make_block_trx(&block2, "c", 6, invalid_trx());
     node.add_client();
     node.send_block(&block1a);
@@ -412,7 +448,12 @@ fn producer_fork_1() {
     // Force switch to fork 1
     let fork1info = fork1.info();
     for producer in ["b", "c", "d"] {
-        node.send(make_view_change_prepared(producer, 12, &fork1info, &["b", "c", "d"]));
+        node.send(make_view_change_prepared(
+            producer,
+            12,
+            &fork1info,
+            &["b", "c", "d"],
+        ));
     }
     assert_eq!(node.head_id(), fork1info.blockId);
     node.sim.run_for(secs(1));
@@ -446,7 +487,12 @@ fn producer_cancel_fork_switch() {
     assert_eq!(node.head_id(), fork1.id());
     // The next block should be built off fork1
     let id = fork1.id();
-    assert!(node.sim.run_until(secs(30), secs(1), |sim| sim.nodes[0].head_id() != id), "{}", node.sim.describe());
+    assert!(
+        node.sim
+            .run_until(secs(30), secs(1), |sim| sim.nodes[0].head_id() != id),
+        "{}",
+        node.sim.describe()
+    );
     assert_eq!(node.head().header.previous, fork1.id());
     assert_eq!(node.head().header.producer, account("a"));
 }
@@ -487,8 +533,18 @@ fn return_to_previous_fork() {
     assert_eq!(node.head_id(), fork2.id());
     // return to the worse fork
     node.send_block(&fork1b);
-    node.send(make_view_change_prepared("b", 7, &fork1.info(), &["b", "c", "d"]));
-    node.send(make_view_change_prepared("d", 7, &fork1.info(), &["b", "c", "d"]));
+    node.send(make_view_change_prepared(
+        "b",
+        7,
+        &fork1.info(),
+        &["b", "c", "d"],
+    ));
+    node.send(make_view_change_prepared(
+        "d",
+        7,
+        &fork1.info(),
+        &["b", "c", "d"],
+    ));
     node.send(make_prepare(&fork1b, "b"));
     node.send(make_prepare(&fork1b, "d"));
     assert_eq!(node.head_id(), fork1b.id());
@@ -498,8 +554,18 @@ fn return_to_previous_fork() {
     node.send(make_commit(&fork1b, "c"));
     node.send(make_commit(&fork1b, "d"));
 
-    node.send(make_view_change_prepared("b", 8, &fork2.info(), &["b", "c", "d"]));
-    node.send(make_view_change_prepared("c", 8, &fork2.info(), &["b", "c", "d"]));
+    node.send(make_view_change_prepared(
+        "b",
+        8,
+        &fork2.info(),
+        &["b", "c", "d"],
+    ));
+    node.send(make_view_change_prepared(
+        "c",
+        8,
+        &fork2.info(),
+        &["b", "c", "d"],
+    ));
 
     // should switch to fork 2
     assert_eq!(node.head_id(), fork2.id());
@@ -526,9 +592,19 @@ fn highest_view_change_inconsistent_with_commit() {
 
     // This view change refers to a block which conflicts with the committed fork2,
     // but is better than any block referenced by any other view change.
-    node.send(make_view_change_prepared("d", 6, &fork1.info(), &["a", "b", "d"]));
+    node.send(make_view_change_prepared(
+        "d",
+        6,
+        &fork1.info(),
+        &["a", "b", "d"],
+    ));
     // this view change makes term 6 non-viable
-    node.send(make_view_change_prepared("b", 7, &fork2.info(), &["a", "b", "c"]));
+    node.send(make_view_change_prepared(
+        "b",
+        7,
+        &fork2.info(),
+        &["a", "b", "c"],
+    ));
     assert_eq!(node.head_id(), fork2.id());
 }
 
@@ -554,8 +630,18 @@ fn leader_view_change_with_a_term_and_no_block() {
     assert_eq!(node.head_id(), block1.id());
 
     // View 7 is d's. b and c report block1 with its prepares.
-    node.send(make_view_change_prepared("b", 7, &block1.info(), &["a", "b", "c"]));
-    node.send(make_view_change_prepared("c", 7, &block1.info(), &["a", "b", "c"]));
+    node.send(make_view_change_prepared(
+        "b",
+        7,
+        &block1.info(),
+        &["a", "b", "c"],
+    ));
+    node.send(make_view_change_prepared(
+        "c",
+        7,
+        &block1.info(),
+        &["a", "b", "c"],
+    ));
     // d reports no block, prepared in the last view there is.
     let mut lie = view_change("d", 7);
     lie.best_prepared_term = 0xFFFF_FFFF;
@@ -706,8 +792,17 @@ fn offer_proof(who: &[&str]) -> (bool, bool) {
     // A block whose proof does not hold is taken without it
     // (gofractally/psibase#2504): the copy the node holds has no data.
     // (Until that rule the block was refused and its peer dropped.)
-    let held = node.node().chain.get(&block2.id()).unwrap().map(|stored| stored.block.auxConsensusData.is_some());
-    assert_eq!(held, Some(commit == block1.num()), "the data the node holds with the block");
+    let held = node
+        .node()
+        .chain
+        .get(&block2.id())
+        .unwrap()
+        .map(|stored| stored.block.auxConsensusData.is_some());
+    assert_eq!(
+        held,
+        Some(commit == block1.num()),
+        "the data the node holds with the block"
+    );
     (taken, commit == block1.num())
 }
 
@@ -772,7 +867,9 @@ fn snapshot_signatures_count_distinct_producers() {
                 rawData: Vec::new(),
             })
             .collect();
-        chain.verify_snapshot_signatures(&state.producers, &checksum, &signatures).is_ok()
+        chain
+            .verify_snapshot_signatures(&state.producers, &checksum, &signatures)
+            .is_ok()
     };
     assert!(!verify(&["b", "b"]));
     assert!(!verify(&["b", "b", "b"]));
@@ -790,7 +887,9 @@ fn snapshot_signatures_count_distinct_producers() {
 const SEVEN: [&str; 7] = ["a", "b", "c", "d", "e", "f", "g"];
 
 fn terms(sim: &Sim) -> Vec<u32> {
-    (0..sim.nodes.len()).map(|i| sim.node(i).current_term).collect()
+    (0..sim.nodes.len())
+        .map(|i| sim.node(i).current_term)
+        .collect()
 }
 
 /// The issue: a network of seven is stopped node by node, and the leader
@@ -826,7 +925,12 @@ fn bft_a_leader_that_stops_when_one_producer_is_left_does_not_move_it() {
     // all seven are in one term, and the seventh signs
     assert_eq!(terms(&sim), vec![term; 7], "{}", sim.describe());
     for index in 0..7 {
-        assert_eq!(sim.node(index).bft.term_ahead, None, "node {index}\n{}", sim.describe());
+        assert_eq!(
+            sim.node(index).bft.term_ahead,
+            None,
+            "node {index}\n{}",
+            sim.describe()
+        );
     }
     sim.assert_progress(secs(30), 5);
     sim.assert_one_head();
@@ -849,14 +953,27 @@ fn bft_a_leader_that_leaves_a_quorum_behind_is_replaced_at_once() {
     sim.crash(down);
     sim.run_for(secs(3));
     let head = sim.nodes[leader].head().header;
-    assert_eq!(sim.index_of(head.producer), Some(leader), "{}", sim.describe());
+    assert_eq!(
+        sim.index_of(head.producer),
+        Some(leader),
+        "{}",
+        sim.describe()
+    );
     sim.shutdown(leader);
     // Less than any timeout that would notice a leader that is gone
     sim.run_for(secs(2));
     for index in (0..7).filter(|&i| i != leader && i != down) {
         let after = sim.nodes[index].head().header;
-        assert!(sim.node(index).current_term > head.term, "node {index}\n{}", sim.describe());
-        assert!(after.term > head.term && after.blockNum > head.blockNum, "node {index}\n{}", sim.describe());
+        assert!(
+            sim.node(index).current_term > head.term,
+            "node {index}\n{}",
+            sim.describe()
+        );
+        assert!(
+            after.term > head.term && after.blockNum > head.blockNum,
+            "node {index}\n{}",
+            sim.describe()
+        );
         assert_eq!(sim.node(index).bft.leaves_ignored, 0, "node {index}");
     }
     assert_eq!(sim.node(leader).bft.leaves_not_sent, 0);
@@ -876,7 +993,8 @@ fn bft_a_producer_ahead_of_the_network_says_so_and_rejoins_at_the_next_view_chan
     let alone = (leader + 3) % 7;
     sim.partition_by(|i| Some(usize::from(i == alone)));
     assert!(
-        sim.run_until(secs(60), millis(500), |sim| sim.node(alone).current_term > term),
+        sim.run_until(secs(60), millis(500), |sim| sim.node(alone).current_term
+            > term),
         "the timer of the producer that is cut off did not move its view:\n{}",
         sim.describe()
     );
@@ -884,24 +1002,39 @@ fn bft_a_producer_ahead_of_the_network_says_so_and_rejoins_at_the_next_view_chan
     assert_eq!(sim.node(alone).bft.term_ahead, None);
     sim.connect_all();
     assert!(
-        sim.run_until(secs(30), millis(500), |sim| sim.node(alone).bft.term_ahead.is_some()),
+        sim.run_until(secs(30), millis(500), |sim| sim
+            .node(alone)
+            .bft
+            .term_ahead
+            .is_some()),
         "{}",
         sim.describe()
     );
     let said = sim.node(alone).bft.term_ahead.unwrap();
     assert_eq!((said.term, said.committed_term), (ahead, term), "{said:?}");
-    assert!(said.since > 1 && said.since <= sim.node(alone).chain.commit_index(), "{said:?}");
+    assert!(
+        said.since > 1 && said.since <= sim.node(alone).chain.commit_index(),
+        "{said:?}"
+    );
     let status = psinode::status::Status::of(sim.node(alone)).json();
-    let expected = format!("\"termAhead\":{{\"term\":{ahead},\"committedTerm\":{term},\"since\":{}}}", said.since);
+    let expected = format!(
+        "\"termAhead\":{{\"term\":{ahead},\"committedTerm\":{term},\"since\":{}}}",
+        said.since
+    );
     assert!(status.contains(&expected), "{status}");
     for index in (0..7).filter(|&i| i != alone) {
         assert_eq!(sim.node(index).current_term, term, "node {index}");
         assert_eq!(sim.node(index).bft.term_ahead, None, "node {index}");
-        assert!(psinode::status::Status::of(sim.node(index)).json().contains("\"termAhead\":null"));
+        assert!(psinode::status::Status::of(sim.node(index))
+            .json()
+            .contains("\"termAhead\":null"));
     }
     // it stays so while the network runs in the lower term
     sim.run_for(secs(10));
-    assert_eq!(sim.node(alone).bft.term_ahead.map(|a| a.since), Some(said.since));
+    assert_eq!(
+        sim.node(alone).bft.term_ahead.map(|a| a.since),
+        Some(said.since)
+    );
     assert_eq!(sim.node(alone).current_term, ahead);
     // the next view change of the others: their leader leaves
     let leader = sim.index_of(sim.nodes[0].head().header.producer).unwrap();
@@ -910,7 +1043,9 @@ fn bft_a_producer_ahead_of_the_network_says_so_and_rejoins_at_the_next_view_chan
     assert!(
         sim.run_until(secs(60), millis(500), |sim| {
             sim.node(alone).bft.term_ahead.is_none()
-                && (0..7).filter(|&i| i != leader).all(|i| sim.node(i).current_term == sim.node(alone).current_term)
+                && (0..7)
+                    .filter(|&i| i != leader)
+                    .all(|i| sim.node(i).current_term == sim.node(alone).current_term)
         }),
         "{}",
         sim.describe()

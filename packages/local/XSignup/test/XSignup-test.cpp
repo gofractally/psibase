@@ -1,10 +1,12 @@
-// x-signup: accounts created with an owner and an active key, the encrypted
-// account lists, and the node's sponsor acting as recovery partner.
+// x-signup: the invite a new person enters by (gofractally/psibase#2532),
+// the encrypted account lists, and the node's inviting account acting as
+// recovery partner.
 #include <services/local/XSignup.hpp>
 
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <map>
+#include <memory>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/nativeTables.hpp>
 #include <psibase/testerApi.hpp>
@@ -13,8 +15,12 @@
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthNone.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/system/Credentials.hpp>
 #include <services/system/PrivateKeyInfo.hpp>
 #include <services/system/Spki.hpp>
+#include <services/system/VirtualServer.hpp>
+#include <services/user/Invite.hpp>
+#include <services/user/Tokens.hpp>
 #include "Guest.hpp"
 
 using namespace psibase;
@@ -25,10 +31,33 @@ using AuthSig::KeySpec;
 using AuthSig::PrivateKeyInfo;
 using AuthSig::SubjectPublicKeyInfo;
 using TestGuest::Guest;
+using UserService::Quantity;
+using UserService::Tokens;
+using UserService::TokensAddress;
+using UserService::InviteNs::GiftState;
+using UserService::InviteNs::Invite;
+
+namespace TestSignup
+{
+   // The chain service that makes the network's token and switches billing
+   // on, as much of it as is called here (packages/user/Genesis)
+   struct Genesis : psibase::Service
+   {
+      static constexpr auto service = AccountNumber{"genesis"};
+      void                  start();
+      PSIO_REFLECT(Genesis, method(start))
+   };
+}  // namespace TestSignup
+using TestSignup::Genesis;
 
 namespace
 {
-   const auto sponsor = AccountNumber{"sponsor1"};
+   // The account that invites, and the tester's producer, which holds the
+   // network's treasury on a chain with the network's token
+   const auto inviter  = AccountNumber{"signupsvc"};
+   const auto producer = AccountNumber{"firstprod"};
+   // One PSI, in the token's smallest unit (4 decimal places)
+   constexpr std::uint64_t psi = 10000;
 
    struct Key
    {
@@ -45,13 +74,6 @@ namespace
       std::uint64_t     seq;
       PSIO_REFLECT(KeyInput, key, seq)
    };
-   struct CreateRequest
-   {
-      std::string name;
-      KeyInput    owner;
-      KeyInput    active;
-      PSIO_REFLECT(CreateRequest, name, owner, active)
-   };
    struct IssuedTransaction
    {
       std::vector<char> transaction;
@@ -67,14 +89,6 @@ namespace
       std::optional<AccountNumber> account;
       PSIO_REFLECT(StartRequest, provider, browser, resume, purpose, account)
    };
-   struct LinkInfo
-   {
-      std::string                  provider;
-      std::string                  handle;
-      std::optional<AccountNumber> account;
-      std::optional<AccountNumber> pending;
-      PSIO_REFLECT(LinkInfo, provider, handle, account, pending)
-   };
    struct RecoveryInfo
    {
       AccountNumber account;
@@ -84,9 +98,8 @@ namespace
    struct StartReply
    {
       std::string                 url;
-      std::optional<LinkInfo>     link;
       std::optional<RecoveryInfo> recovery;
-      PSIO_REFLECT(StartReply, url, link, recovery)
+      PSIO_REFLECT(StartReply, url, recovery)
    };
    struct ProviderInfo
    {
@@ -99,17 +112,34 @@ namespace
       bool                        open;
       std::vector<ProviderInfo>   providers;
       std::string                 guest;
-      std::optional<LinkInfo>     link;
-      std::vector<AccountNumber>  accounts;
       std::optional<RecoveryInfo> recovery;
-      PSIO_REFLECT(Status, open, providers, guest, link, accounts, recovery)
+      AccountNumber               inviter;
+      std::string                 gift;
+      std::string                 fuel;
+      std::string                 unit;
+      PSIO_REFLECT(Status, open, providers, guest, recovery, inviter, gift, fuel, unit)
    };
-   struct SponsorInfo
+   struct InviterInfo
    {
       AccountNumber account;
       std::string   key;
       bool          ready;
-      PSIO_REFLECT(SponsorInfo, account, key, ready)
+      std::uint32_t made_today;
+      std::uint64_t made_total;
+      std::uint32_t unfinished;
+      PSIO_REFLECT(InviterInfo, account, key, ready, made_today, made_total, unfinished)
+   };
+   // The configuration as GET /config gives it
+   struct ConfigView
+   {
+      bool                         open;
+      AccountNumber                inviter;
+      std::string                  gift;
+      std::optional<std::string>   fuel;
+      std::uint32_t                max_per_day;
+      std::optional<std::uint32_t> max_total;
+      bool                         dev_provider;
+      PSIO_REFLECT(ConfigView, open, inviter, gift, fuel, max_per_day, max_total, dev_provider)
    };
    struct ListReply
    {
@@ -134,13 +164,9 @@ namespace
    };
    struct ErrorBody
    {
-      std::string error;
-      PSIO_REFLECT(ErrorBody, error)
-   };
-   struct TicketReply
-   {
-      std::string ticket;
-      PSIO_REFLECT(TicketReply, ticket)
+      std::string                error;
+      std::optional<std::string> code;
+      PSIO_REFLECT(ErrorBody, error, code)
    };
    struct NameReply
    {
@@ -148,23 +174,6 @@ namespace
       std::string problem;
       bool        taken;
       PSIO_REFLECT(NameReply, ok, problem, taken)
-   };
-   // One line of a finalise answer, whichever kind it is
-   struct FinaliseLine
-   {
-      std::optional<std::string> status;
-      std::optional<bool>        created;
-      std::optional<std::string> account;
-      std::optional<std::string> error;
-      std::optional<std::string> code;
-      PSIO_REFLECT(FinaliseLine, status, created, account, error, code)
-   };
-   struct BeginRequest
-   {
-      std::string provider;
-      std::string app;
-      std::string path;
-      PSIO_REFLECT(BeginRequest, provider, app, path)
    };
    struct BeginReply
    {
@@ -174,20 +183,20 @@ namespace
    };
    struct TicketInfo
    {
-      std::string                  state;
-      std::string                  handle;
-      std::string                  provider;
-      std::string                  app;
-      std::string                  path;
-      std::optional<AccountNumber> account;
-      PSIO_REFLECT(TicketInfo, state, handle, provider, app, path, account)
+      std::string state;
+      std::string handle;
+      std::string provider;
+      PSIO_REFLECT(TicketInfo, state, handle, provider)
    };
-   // What finalise says while a request waits
-   const std::string waitingText = "Waiting for the network to confirm";
+   // What /invite answers when the invite exists
+   struct Invited
+   {
+      std::uint32_t id;
+      std::string   address;
+      PSIO_REFLECT(Invited, id, address)
+   };
    // The service's own pages
    const std::string ownOrigin = "https://x-signup.psibase.io";
-   // The only origin finalise answers: the tester's hosts are under psibase.io
-   const std::string vaultOrigin = "https://vault.psibase.io";
 
    // A body that is already JSON text
    struct RawJson
@@ -226,37 +235,28 @@ namespace
       return result;
    }
 
-   // The lines of a finalise answer. Each ends in a newline.
-   std::vector<FinaliseLine> linesOf(const HttpReply& reply)
+   std::string textOf(const HttpReply& reply)
    {
-      std::vector<FinaliseLine> result;
-      std::string               text(reply.body.begin(), reply.body.end());
-      UNSCOPED_INFO(text);
-      REQUIRE(reply.status == HttpStatus::ok);
-      REQUIRE(reply.contentType == "application/x-ndjson");
-      REQUIRE(!text.empty());
-      REQUIRE(text.back() == '\n');
-      std::size_t start = 0;
-      while (start < text.size())
-      {
-         auto end = text.find('\n', start);
-         result.push_back(psio::from_ijson<FinaliseLine>(text.substr(start, end - start)));
-         start = end + 1;
-      }
-      return result;
+      return std::string(reply.body.begin(), reply.body.end());
    }
 
-   // The code of the error a finalise answer ends with, or nothing
+   // The words and the code of an answer that is an error
+   ErrorBody saidBy(const HttpReply& reply)
+   {
+      UNSCOPED_INFO(textOf(reply));
+      REQUIRE(reply.contentType == "application/json");
+      REQUIRE(reply.status != HttpStatus::ok);
+      return psio::from_ijson<ErrorBody>(textOf(reply));
+   }
    std::string codeOf(const HttpReply& reply)
    {
-      return linesOf(reply).back().code.value_or("");
+      return saidBy(reply).code.value_or("");
    }
-
    std::string errorOf(const HttpReply& reply)
    {
       if (reply.contentType != "application/json" || reply.status == HttpStatus::ok)
-         return std::string(reply.body.begin(), reply.body.end());
-      return psio::from_ijson<ErrorBody>(std::string(reply.body.begin(), reply.body.end())).error;
+         return textOf(reply);
+      return psio::from_ijson<ErrorBody>(textOf(reply)).error;
    }
 
    // What these tests read of an account
@@ -285,30 +285,76 @@ namespace
       PSIO_REFLECT(AccountReply, data)
    };
 
+   // A chain with the network's token: the default packages and Genesis
+   // (which brings the billing service).
+   std::vector<std::string> fundedPackages()
+   {
+      auto packages = DefaultTestChain::defaultPackages();
+      packages.push_back("Genesis");
+      return packages;
+   }
+
+   // `funded`: a network that bills in its token, with an inviting account
+   // that exists with the node's key, has accepted the token and holds
+   // some. Without it (the chain every test shares) nothing bills, and no
+   // invite can be made: what is asked before an invite is the same.
    struct Fixture
    {
-      DefaultTestChain t;
-      int              sent = 0;
+      std::unique_ptr<DefaultTestChain> chain;
+      DefaultTestChain&                 t;
+      int                               sent  = 0;
+      std::uint32_t                     token = 0;
 
-      Fixture()
+      explicit Fixture(bool funded = false)
+          : chain(funded ? std::make_unique<DefaultTestChain>(fundedPackages())
+                         : std::make_unique<DefaultTestChain>()),
+            t(*chain)
       {
          // The service signs from the head block's time: the chain's time
          // is the tester's own, nowhere near the wall clock.
          nextBlock();
-         // A node that creates accounts, with the development provider
-         REQUIRE(t.http(XSignup::service)
-                     .put<HttpReply>("/config",
-                                     RawJson{R"({"open":true,"sponsor":"sponsor1",)"
-                                             R"("dev_provider":true,"providers":[]})"})
-                     .status == HttpStatus::ok);
-         auto info = t.http(XSignup::service).get<SponsorInfo>("/sponsor");
-         REQUIRE(info.account == sponsor);
+         if (funded)
+         {
+            // (`favor` records what a gift invite gives, and the invite
+            // service makes none without it: the Invite package declares
+            // Favor, so the default packages bring it.)
+            // The end of a boot: the treasury, fuel, billing on.
+            // (`genesis::start`, sent as `vserver`: what the boot's last
+            // script does. A transaction is billed to the sender of its
+            // first action: the producer, which `start` gives fuel, and
+            // not `vserver`, which has none once billing is on.)
+            {
+               auto trace = t.pushTransaction(t.makeTransaction(
+                   {transactor<VirtualServer>{producer, VirtualServer::service}.is_billing_enabled(),
+                    transactor<Genesis>{VirtualServer::service, Genesis::service}.start()}));
+               INFO(trace.error.value_or(""));
+               REQUIRE(!trace.error);
+            }
+            REQUIRE(t.from(producer).to<VirtualServer>().is_billing_enabled().returnVal());
+            token = t.from(producer).to<VirtualServer>().get_billing_token().returnVal().value();
+         }
+         // A node that invites, with the development provider
+         configure(R"("open":true,"dev_provider":true)");
+         auto info = t.http(XSignup::service).get<InviterInfo>("/inviter");
+         REQUIRE(info.account == inviter);
          REQUIRE(!info.ready);
+         if (!funded)
+            return;
+         // What an operator does: the account, with the key the node signs
+         // as it with; fuel; its acceptance of the token, which the node
+         // signs; tokens.
          SubjectPublicKeyInfo key{AuthSig::parseSubjectPublicKeyInfo(info.key)};
-         REQUIRE(t.to<AuthSig::AuthSig>()
-                     .newAccount(sponsor, KeySpec::of(key), KeySpec::of(key))
+         REQUIRE(t.from(producer)
+                     .to<AuthSig::AuthSig>()
+                     .newAccount(inviter, KeySpec::of(key), KeySpec::of(key), std::nullopt)
                      .succeeded());
-         REQUIRE(t.http(XSignup::service).get<SponsorInfo>("/sponsor").ready);
+         REQUIRE(t.http(XSignup::service).get<InviterInfo>("/inviter").ready);
+         pay(VirtualServer::fuelAddress(inviter), 1000 * psi);
+         REQUIRE(t.http(XSignup::service)
+                     .post<HttpReply>("/inviter/accept", RawJson{"{}"})
+                     .status == HttpStatus::ok);
+         settle();
+         pay(TokensAddress::own(inviter), 100000 * psi);
       }
 
       // Starts a block, a second after the last. The service dates the
@@ -318,17 +364,41 @@ namespace
       // next few, so a block is started only for a transaction.
       void nextBlock() { t.startBlock(); }
 
+      // The producer pays out of the treasury.
+      void pay(TokensAddress to, std::uint64_t amount)
+      {
+         nextBlock();
+         auto trace = t.from(producer)
+                          .to<Tokens>()
+                          .transfer(token, TokensAddress::own(producer), std::move(to),
+                                    Quantity{amount}, psibase::Memo{""},
+                                    std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0});
+         INFO(trace.trace().error.value_or(""));
+         REQUIRE(trace.succeeded());
+      }
+
+      // The node's configuration: these members, and the inviting account
+      void configure(const std::string& members)
+      {
+         auto reply = t.http(XSignup::service)
+                          .put<HttpReply>("/config",
+                                          RawJson{R"({"inviter":"signupsvc",)" + members + "}"});
+         INFO(textOf(reply));
+         REQUIRE(reply.status == HttpStatus::ok);
+      }
+      // ... with a provider that has pages of its own
+      void configureProvider(bool open)
+      {
+         configure(std::format(R"("open":{},"dev_provider":true,)"
+                               R"("providers":[{{"name":"x","client_id":"cid","client_secret":"sec"}}])",
+                               open ? "true" : "false"));
+      }
+
       auto as(const Guest& guest) { return t.http(XSignup::service).auth_bearer(guest.token); }
 
       Status status(const Guest& guest) { return as(guest).get<Status>("/status"); }
-
-      // Links the guest through the development provider
-      void link(const Guest& guest)
-      {
-         auto reply = as(guest).post<StartReply>("/oauth/start", StartRequest{.provider = "dev"});
-         REQUIRE(reply.link.has_value());
-         REQUIRE(reply.url.empty());
-      }
+      Status status() { return t.http(XSignup::service).get<Status>("/status"); }
+      InviterInfo inviterInfo() { return t.http(XSignup::service).get<InviterInfo>("/inviter"); }
 
       void push(const IssuedTransaction& issued)
       {
@@ -348,16 +418,6 @@ namespace
          auto trace = t.pushTransaction(std::move(trx));
          INFO(trace.error.value_or(""));
          REQUIRE(!trace.error);
-      }
-
-      // A guest becomes the account `name` with these keys
-      void create(const Guest& guest, const std::string& name, const Key& owner, const Key& active)
-      {
-         link(guest);
-         auto issued = as(guest).post<IssuedTransaction>(
-             "/create", CreateRequest{name, {owner.bytes(), 11}, {active.bytes(), 12}});
-         CHECK(issued.valid_seconds > 0);
-         push(issued);
       }
 
       // The account as auth-sig's query service reports it
@@ -430,46 +490,12 @@ namespace
          return cookieOf(json.substr(start, json.find('"', start) - start));
       }
 
-      // A ticket for the guest's sign-up, issued to this browser
-      std::string ticket(const Guest& guest)
-      {
-         auto reply = as(guest).post<HttpReply>("/ticket", RawJson{"{}"});
-         REQUIRE(reply.status == HttpStatus::ok);
-         keep(reply);
-         return psio::from_ijson<TicketReply>(std::string(reply.body.begin(), reply.body.end()))
-             .ticket;
-      }
-
-      // A finalise request as the vault's page sends it, or with another
-      // Origin, or (empty) with none. It shows the cookie this browser holds
-      // for the ticket, or the one given (empty: none).
-      HttpRequest finaliseRequest(const std::string&                json,
-                                  const std::string&                origin = vaultOrigin,
-                                  const std::optional<std::string>& cookie = std::nullopt)
-      {
-         HttpRequestBuilder builder{XSignup::service};
-         if (!origin.empty())
-            builder.header("Origin", origin);
-         if (auto shown = cookie.value_or(cookieFor(json)); !shown.empty())
-            builder.header("Cookie", shown);
-         return builder.post("/finalise", RawJson{json});
-      }
-
-      std::string finaliseBody(const std::string& ticket)
+      std::string ticketBody(const std::string& ticket)
       {
          return std::format(R"({{"ticket":"{}"}})", ticket);
       }
-      std::string finaliseBody(const std::string& ticket,
-                               const std::string& name,
-                               const Key&         owner,
-                               const Key&         active)
-      {
-         return std::format(
-             R"({{"ticket":"{}","name":"{}","owner":{{"key":"{}","seq":11}},"active":{{"key":"{}","seq":12}}}})",
-             ticket, name, hex(owner.bytes()), hex(active.bytes()));
-      }
 
-      // What x-timer does on a node every half second while finalise
+      // What x-timer does on a node every half second while invite
       // requests wait. The tester has no timers.
       void poll()
       {
@@ -484,15 +510,12 @@ namespace
          REQUIRE(!trace.error);
       }
 
-      // A finalise request and its answer. One that waits for its account
-      // is answered when the service next looks.
-      HttpReply finalise(const std::string& json)
+      // What the node took from the service is in a block.
+      void settle()
       {
-         auto pending = t.asyncHttp(finaliseRequest(json));
-         if (auto reply = pending.poll())
-            return *reply;
-         poll();
-         return pending.get();
+         (void)t.http(XSignup::service).get<HttpReply>("/check_name?name=nobody");
+         nextBlock();
+         (void)t.http(XSignup::service).get<HttpReply>("/check_name?name=nobody");
       }
 
       bool taken(const std::string& name)
@@ -502,50 +525,119 @@ namespace
 
       // A request of the service's own pages, or one with another Origin,
       // or (empty) with none
-      HttpReply own(const std::string&                path,
-                    const std::string&                json,
-                    const std::string&                origin = ownOrigin,
-                    const std::optional<std::string>& cookie = std::nullopt)
+      HttpRequest ownRequest(const std::string&                path,
+                             const std::string&                json,
+                             const std::string&                origin = ownOrigin,
+                             const std::optional<std::string>& cookie = std::nullopt)
       {
          HttpRequestBuilder builder{XSignup::service};
          if (!origin.empty())
             builder.header("Origin", origin);
          if (auto shown = cookie.value_or(cookieFor(json)); !shown.empty())
             builder.header("Cookie", shown);
-         auto reply = t.http(builder.post(path, RawJson{json}));
+         return builder.post(path, RawJson{json});
+      }
+      HttpReply own(const std::string&                path,
+                    const std::string&                json,
+                    const std::string&                origin = ownOrigin,
+                    const std::optional<std::string>& cookie = std::nullopt)
+      {
+         auto reply = t.http(ownRequest(path, json, origin, cookie));
          keep(reply);
          return reply;
       }
-      HttpReply begin(const std::string& provider, const std::string& app, const std::string& path)
+      HttpReply begin(const std::string& provider)
       {
-         return own("/begin", psio::to_ijson(BeginRequest{provider, app, path}));
+         return own("/begin", std::format(R"({{"provider":"{}"}})", provider));
       }
-      BeginReply begun(const std::string& provider, const std::string& app, const std::string& path)
+      BeginReply begun(const std::string& provider)
       {
-         auto reply = begin(provider, app, path);
-         INFO(std::string(reply.body.begin(), reply.body.end()));
+         auto reply = begin(provider);
+         INFO(textOf(reply));
          REQUIRE(reply.status == HttpStatus::ok);
-         return psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+         return psio::from_ijson<BeginReply>(textOf(reply));
       }
-      HttpReply info(const std::string& ticket) { return own("/ticket/info", finaliseBody(ticket)); }
+      HttpReply info(const std::string& ticket) { return own("/ticket/info", ticketBody(ticket)); }
       TicketInfo infoOf(const std::string& ticket)
       {
          auto reply = info(ticket);
-         INFO(std::string(reply.body.begin(), reply.body.end()));
+         INFO(textOf(reply));
          REQUIRE(reply.status == HttpStatus::ok);
-         return psio::from_ijson<TicketInfo>(std::string(reply.body.begin(), reply.body.end()));
+         return psio::from_ijson<TicketInfo>(textOf(reply));
       }
-      // The node's configuration, with a provider that has pages of its own
-      void configure(bool open)
+
+      // What the page sends of an invite's key: its fingerprint, and the
+      // key sealed under a secret the page keeps (here: text of that shape)
+      static std::string fingerprintOf(const Key& key)
       {
-         REQUIRE(t.http(XSignup::service)
-                     .put<HttpReply>(
-                         "/config",
-                         RawJson{std::format(
-                             R"({{"open":{},"sponsor":"sponsor1","dev_provider":true,)"
-                             R"("providers":[{{"name":"x","client_id":"cid","client_secret":"sec"}}]}})",
-                             open ? "true" : "false")})
-                     .status == HttpStatus::ok);
+         auto hash = sha256(key.pub.data.data(), key.pub.data.size());
+         return hex(std::vector<char>(hash.begin(), hash.end()));
+      }
+      std::string inviteBody(const std::string& ticket, const Key& key)
+      {
+         return std::format(R"({{"ticket":"{}","fingerprint":"{}","sealed":"{}"}})", ticket,
+                            fingerprintOf(key), std::string(180, 'A'));
+      }
+      // An invite request and its answer. One that waits for its invite is
+      // answered when the service next looks.
+      HttpReply invite(const std::string&                json,
+                       const std::string&                origin = ownOrigin,
+                       const std::optional<std::string>& cookie = std::nullopt)
+      {
+         auto pending = t.asyncHttp(ownRequest("/invite", json, origin, cookie));
+         auto reply   = pending.poll();
+         if (!reply)
+         {
+            poll();
+            reply = pending.get();
+         }
+         keep(*reply);
+         return *reply;
+      }
+      HttpReply invite(const std::string& ticket, const Key& key)
+      {
+         return invite(inviteBody(ticket, key));
+      }
+      Invited invited(const std::string& ticket, const Key& key)
+      {
+         auto reply = invite(ticket, key);
+         INFO(textOf(reply));
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/json");
+         return psio::from_ijson<Invited>(textOf(reply));
+      }
+
+      // The invite service's record of an invite
+      UserService::InviteNs::GiftRecord gift(std::uint32_t id)
+      {
+         auto found = t.from(producer).to<Invite>().getGift(id).returnVal();
+         REQUIRE(found.has_value());
+         return *found;
+      }
+
+      // Whoever holds an invite's key creates the account with it: the one
+      // action, sent as the credential's sender and signed with that key.
+      void accept(const Key& inviteKey, AccountNumber name, const Key& owner, const Key& active)
+      {
+         nextBlock();
+         transactor<Invite> service{Credentials::CREDENTIAL_SENDER, Invite::service};
+         auto               trace = t.pushTransaction(
+             t.makeTransaction({service.newAccount(name, KeySpec{owner.pub, 11, {}},
+                                                   KeySpec{active.pub, 12, {}})},
+                               2 + sent++ % 8),
+             {inviteKey.pair()});
+         INFO(trace.error.value_or(""));
+         REQUIRE(!trace.error);
+      }
+
+      // A sign-up from the first page to the account: the development
+      // provider, the invite, its acceptance.
+      void signUp(AccountNumber name, const Key& owner, const Key& active)
+      {
+         Key  inviteKey;
+         auto ticket = begun("dev").ticket;
+         (void)invited(ticket, inviteKey);
+         accept(inviteKey, name, owner, active);
       }
 
       // A recovery grant for `guest` on `account`, through the development provider
@@ -558,132 +650,285 @@ namespace
    };
 }  // namespace
 
-TEST_CASE("x-signup: an account is created with an owner key and an active key")
+TEST_CASE("x-signup: the node makes the invite of a ticket, and the account it makes is the inviter's to stand by")
 {
-   Fixture f;
-   auto    guest = TestGuest::login(f.t);
-   Key     owner, active;
-   auto    name = AccountNumber{"newcomer1"};
+   Fixture f{true};
+   Key     inviteKey, owner, active;
+   auto    name = AccountNumber{"invited01"};
 
-   // Not before a provider sign-in
+   // What the first page is told: the node invites, who invites, and what
+   // the invite carries (the gift the operator set; one standard buffer of
+   // fuel, since no fuel was set).
+   auto status = f.status();
+   CHECK(status.open);
+   CHECK(status.inviter == inviter);
+   CHECK(status.gift == "100");
+   CHECK(status.unit == "PSI");
+   CHECK(!status.fuel.empty());
+   CHECK(status.fuel != "0");
+
+   auto ticket = f.begun("dev").ticket;
+   CHECK(f.infoOf(ticket).state == "verified");
+   CHECK(f.inviterInfo().made_total == 0);
+
+   // THE INVITE: made by the node as its inviting account, and handed to
+   // the node by the service itself. Nobody pushed anything.
+   auto reply = f.invite(ticket, inviteKey);
+   INFO(textOf(reply));
+   REQUIRE(reply.status == HttpStatus::ok);
+   CHECK(headerOf(reply, "cache-control") == "no-store");
+   // (Read by this host's own page: it names no other origin.)
+   CHECK(headerOf(reply, "access-control-allow-origin").empty());
+   auto made = psio::from_ijson<Invited>(textOf(reply));
+   CHECK(made.id != 0);
+   // The id as the invite's address has it: base 36.
+   CHECK(std::stoull(made.address, nullptr, 36) == made.id);
+   // The link's secret was never sent, and nothing of an answer is one.
+   auto record = f.gift(made.id);
+   CHECK(record.inviter == inviter);
+   CHECK(record.state == GiftState::open);
+   CHECK(record.gift.value == 100 * psi);
+   CHECK(record.fuel.value > 0);
+   CHECK(record.account == AccountNumber{});
+   CHECK(f.inviterInfo().made_total == 1);
+   CHECK(f.inviterInfo().made_today == 1);
+   CHECK(f.inviterInfo().unfinished == 1);
+
+   // Asking again with the same key (a reload of the page) is answered at
+   // once with the same invite, and makes no other.
    {
-      auto reply = f.as(guest).post<HttpReply>(
-          "/create", CreateRequest{"newcomer1", {owner.bytes(), 1}, {active.bytes(), 2}});
-      CHECK(reply.status == HttpStatus::forbidden);
-   }
-   f.link(guest);
-   CHECK(f.status(guest).accounts.empty());
-
-   // The guest uses the node a little before becoming an account.
-   for (int i = 0; i < 2; ++i)
-      REQUIRE(f.t.http(AuthSig::AuthSig::service)
-                  .auth_bearer(guest.token)
-                  .post<HttpReply>("/graphql",
-                                   GraphQLBody{R"(query { account(name: "nobody") { account } })"})
-                  .status == HttpStatus::ok);
-
-   // A key no verifier accepts is refused before anything is signed.
-   {
-      auto bad = owner.bytes();
-      bad.push_back(0);
-      auto reply = f.as(guest).post<HttpReply>(
-          "/create", CreateRequest{"newcomer1", {bad, 1}, {active.bytes(), 2}});
-      CHECK(reply.status == HttpStatus::badRequest);
-      reply = f.as(guest).post<HttpReply>(
-          "/create", CreateRequest{"newcomer1", {owner.bytes(), 1}, {{}, 2}});
-      CHECK(reply.status == HttpStatus::badRequest);
-   }
-
-   // The sequence values may be written as numbers or as decimal strings.
-   auto body = std::format(
-       R"({{"name":"newcomer1","owner":{{"key":"{}","seq":"18446744073709551615"}},"active":{{"key":"{}","seq":7}}}})",
-       hex(owner.bytes()), hex(active.bytes()));
-   auto issued = f.as(guest).post<IssuedTransaction>("/create", RawJson{body});
-   // Held for this guest until it lands
-   CHECK(f.status(guest).link->pending == name);
-   f.push(issued);
-
-   auto record = f.record(name);
-   CHECK(record.owner.key == owner.pub);
-   CHECK(record.owner.seq == 18446744073709551615ull);
-   CHECK(record.active.key == active.pub);
-   CHECK(record.active.seq == 7);
-   // The sponsor created it, and so is its recovery partner.
-   CHECK(record.partner == sponsor);
-   // Neither key is the guest's.
-   CHECK(record.owner.key != guest.pub);
-   CHECK(record.active.key != guest.pub);
-
-   auto status = f.status(guest);
-   REQUIRE(status.link);
-   CHECK(status.link->account == name);
-   CHECK(!status.link->pending);
-   CHECK(status.accounts == std::vector{name});
-   CHECK(!status.recovery);
-
-   // One account per provider identity
-   {
-      Key  o, a;
-      auto reply = f.as(guest).post<HttpReply>(
-          "/create", CreateRequest{"another01", {o.bytes(), 1}, {a.bytes(), 2}});
-      CHECK(reply.status == HttpStatus::conflict);
+      auto pending = f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(ticket, inviteKey)));
+      auto answer  = pending.poll();
+      REQUIRE(answer.has_value());
+      CHECK(psio::from_ijson<Invited>(textOf(*answer)).id == made.id);
+      CHECK(f.inviterInfo().made_total == 1);
    }
 
-   // The account is still this guest's while it is paused or frozen.
-   transactor<AuthSig::AuthSig> as{name, AuthSig::AuthSig::service};
-   f.act(as.pause(), owner);
-   CHECK(f.record(name).state == AccountState::paused);
-   CHECK(f.status(guest).accounts == std::vector{name});
-   f.act(as.freeze(), owner);
-   CHECK(f.status(guest).accounts == std::vector{name});
+   // WHOEVER HOLDS THE INVITE'S KEY MAKES THE ACCOUNT, as with any invite.
+   // This service made none and was told no account's key.
+   CHECK(!f.taken("invited01"));
+   f.accept(inviteKey, name, owner, active);
+   auto account = f.record(name);
+   CHECK(account.owner.key == owner.pub);
+   CHECK(account.owner.seq == 11);
+   CHECK(account.active.key == active.pub);
+   CHECK(account.active.seq == 12);
+   // ITS RECOVERY PARTNER IS THE INVITING ACCOUNT: the invite's maker.
+   CHECK(account.partner == inviter);
+   // The invite's record says to anybody that it was used, and to its
+   // inviter alone which account it made (gofractally/psibase#2532): the
+   // producer, who asks here, is not told. This service asks as the
+   // inviting account and is (below: it names the account).
+   record = f.gift(made.id);
+   CHECK(record.state == GiftState::used);
+   CHECK(record.account == AccountNumber{});
+
+   // ONE IDENTITY, ONE ACCOUNT: the invite was used, and this sign-in gets
+   // no other, with the same key or another.
+   for (const Key& key : {inviteKey, Key{}})
+   {
+      auto again = f.invite(ticket, key);
+      CHECK(again.status == HttpStatus::conflict);
+      auto said = saidBy(again);
+      CHECK(said.code == "has-account");
+      CHECK(said.error.find("invited01") != std::string::npos);
+   }
+   CHECK(f.inviterInfo().made_total == 1);
+
+   // Each sign-up through the development provider is an identity of its
+   // own: another is given another invite.
+   {
+      Key  k;
+      auto next = f.begun("dev").ticket;
+      CHECK(f.invited(next, k).id != made.id);
+      CHECK(f.inviterInfo().made_total == 2);
+   }
 }
 
-TEST_CASE("x-signup: a creation that is taken by another owner key is not this guest's")
+TEST_CASE("x-signup: the operator's limits, in words a page can show")
 {
-   Fixture f;
-   auto    guest = TestGuest::login(f.t);
-   Key     owner, active, thief;
-   auto    name = AccountNumber{"contested1"};
-   f.link(guest);
-   auto issued = f.as(guest).post<IssuedTransaction>(
-       "/create", CreateRequest{"contested1", {owner.bytes(), 1}, {active.bytes(), 2}});
-   // Somebody else creates the name first, with another owner key.
-   REQUIRE(f.t.to<AuthSig::AuthSig>()
-               .newAccount(name, KeySpec::of(thief.pub), KeySpec::of(thief.pub))
-               .succeeded());
-   auto status = f.status(guest);
-   CHECK(status.accounts.empty());
-   CHECK(!status.link->account);
-   CHECK(!status.link->pending);
+   Fixture f{true};
+
+   // Two a day, whoever asks.
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":2)");
+   Key  k1, k2, k3;
+   auto first  = f.invited(f.begun("dev").ticket, k1);
+   auto second = f.invited(f.begun("dev").ticket, k2);
+   CHECK(first.id != second.id);
+   auto third = f.begun("dev").ticket;
+   {
+      auto reply = f.invite(third, k3);
+      CHECK(reply.status == HttpStatus::tooManyRequests);
+      auto said = saidBy(reply);
+      CHECK(said.code == "limit-day");
+      CHECK(said.error == "This network has given out all the invitations it gives in a day. Come "
+                          "back tomorrow, or ask someone who has an account to invite you.");
+      // Nothing was made, and nothing is held against the sign-in.
+      CHECK(f.inviterInfo().made_total == 2);
+   }
+
+   // The day's limit raised, and a limit on all there will ever be.
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":50,"max_total":3)");
+   CHECK(f.invited(third, k3).id != 0);
+   {
+      Key  k;
+      auto reply = f.invite(f.begun("dev").ticket, k);
+      CHECK(reply.status == HttpStatus::tooManyRequests);
+      auto said = saidBy(reply);
+      CHECK(said.code == "limit-total");
+      CHECK(said.error == "This network has given out all the invitations it had to give. Ask "
+                          "someone who has an account to invite you.");
+   }
+   CHECK(f.inviterInfo().made_total == 3);
+
+   // No limit on the total: the default.
+   f.configure(R"("open":true,"dev_provider":true)");
+   auto config = f.t.http(XSignup::service).get<ConfigView>("/config");
+   CHECK(config.max_per_day == 100);
+   CHECK(!config.max_total);
+   CHECK(config.gift == "100");
+   CHECK(!config.fuel);
+   CHECK(config.inviter == inviter);
+
+   // ONE SIGN-IN IS GIVEN A FEW INVITES A DAY. The browser that had the
+   // link's secret is gone, and asks with a new key: the invite nobody used
+   // is taken back and another made, in one transaction.
+   auto ticket = f.begun("dev").ticket;
+   Key  a, b, c, d;
+   auto one = f.invited(ticket, a);
+   auto two = f.invited(ticket, b);
+   CHECK(two.id != one.id);
+   CHECK(f.gift(one.id).state == GiftState::cancelled);
+   CHECK(f.gift(two.id).state == GiftState::open);
+   auto three = f.invited(ticket, c);
+   CHECK(f.gift(two.id).state == GiftState::cancelled);
+   CHECK(f.gift(three.id).state == GiftState::open);
+   {
+      auto reply = f.invite(ticket, d);
+      CHECK(reply.status == HttpStatus::tooManyRequests);
+      CHECK(codeOf(reply) == "limit-identity");
+      CHECK(f.gift(three.id).state == GiftState::open);
+   }
+   // The one that stands is the one that makes the account.
+   Key owner, active;
+   f.accept(c, AccountNumber{"thirdkey1"}, owner, active);
+   CHECK(f.record(AccountNumber{"thirdkey1"}).partner == inviter);
+   // (The keys of the invites taken back open nothing.)
+   {
+      f.nextBlock();
+      transactor<Invite> service{Credentials::CREDENTIAL_SENDER, Invite::service};
+      auto               trace = f.t.pushTransaction(
+          f.t.makeTransaction({service.newAccount(AccountNumber{"firstkey1"},
+                                                  KeySpec{owner.pub, 1, {}},
+                                                  KeySpec{active.pub, 2, {}})}),
+          {a.pair()});
+      CHECK(trace.error.has_value());
+      CHECK(!f.taken("firstkey1"));
+   }
 }
 
-TEST_CASE("x-signup: signing up cannot produce the guest account")
+TEST_CASE("x-signup: what an invite gives is the operator's setting")
 {
-   // `guest` is an account like any other (gofractally/psibase #2307), so
-   // the name is taken; and it is shorter than the names sign-up gives out.
-   Fixture f;
-   auto    visitor = TestGuest::login(f.t);
-   Key     owner, active;
-   AccountNumber name{"guest"};
-   f.link(visitor);
-   auto reply = f.as(visitor).post<HttpReply>(
-       "/create", CreateRequest{name.str(), {owner.bytes(), 1}, {active.bytes(), 2}});
-   CHECK(reply.status == HttpStatus::badRequest);
-   CHECK(errorOf(reply).find("Names need at least") != std::string::npos);
+   Fixture f{true};
 
-   auto status = f.status(visitor);
-   CHECK(status.accounts.empty());
-   CHECK(!status.link->account);
-   CHECK(!status.link->pending);
+   // No gift: the account is given fuel, and nothing to spend.
+   f.configure(R"("open":true,"dev_provider":true,"gift":"0")");
+   CHECK(f.status().gift == "0");
+   CHECK(f.status().open);
+   {
+      Key  k;
+      auto record = f.gift(f.invited(f.begun("dev").ticket, k).id);
+      CHECK(record.gift.value == 0);
+      CHECK(record.fuel.value > 0);
+      // ... and the account is made all the same.
+      Key owner, active;
+      f.accept(k, AccountNumber{"nogift001"}, owner, active);
+      CHECK(f.record(AccountNumber{"nogift001"}).partner == inviter);
+   }
 
-   // The account is as boot made it: it uses auth-none, so it has no
-   // keys, the visitor's or anybody's.
-   CHECK(f.t.to<Accounts>().getAuthOf(name).returnVal() ==
-         AuthNone::service);
+   // A gift and a fuel of the operator's own choosing, with decimal places.
+   f.configure(R"("open":true,"dev_provider":true,"gift":"2.5","fuel":"7")");
+   CHECK(f.status().gift == "2.5");
+   CHECK(f.status().fuel == "7");
+   {
+      Key  k;
+      auto record = f.gift(f.invited(f.begun("dev").ticket, k).id);
+      CHECK(record.gift.value == 2 * psi + psi / 2);
+      CHECK(record.fuel.value == 7 * psi);
+   }
 
-   // The visitor can still sign up under another name.
-   f.create(visitor, "newcomer2", owner, active);
-   CHECK(f.status(visitor).accounts == std::vector{AccountNumber{"newcomer2"}});
+   // What is no setting is refused when it is written, in words.
+   auto put = [&](const std::string& json)
+   { return f.t.http(XSignup::service).put<HttpReply>("/config", RawJson{json}); };
+   for (const std::string bad :
+        {R"({"gift":"lots"})", R"({"gift":"-1"})", R"({"gift":"1."})", R"({"gift":".5"})",
+         R"({"gift":"1.2.3"})", R"({"gift":""})", R"({"fuel":"1e3"})",
+         R"({"gift":"0","fuel":"0"})", R"({"gift":"0.0","fuel":"0.00"})", R"({"inviter":""})",
+         R"({"max_per_day":"many"})", R"(nonsense)"})
+   {
+      INFO(bad);
+      auto reply = put(bad);
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(!errorOf(reply).empty());
+   }
+   // (Nothing of them was kept.)
+   CHECK(f.status().gift == "2.5");
+
+   // More places than the network's token has: the node says it cannot
+   // invite, and makes nothing.
+   f.configure(R"("open":true,"dev_provider":true,"gift":"1.00001")");
+   CHECK(!f.status().open);
+   {
+      Key  k;
+      auto reply = f.invite(f.begun("dev").ticket, k);
+      CHECK(reply.status == HttpStatus::serviceUnavailable);
+      auto said = saidBy(reply);
+      CHECK(said.code == "closed");
+      CHECK(said.error.find("not an amount of the network's token") != std::string::npos);
+   }
+
+   // A node that has stopped inviting begins no sign-up and makes no invite.
+   f.configure(R"("open":true,"dev_provider":true)");
+   auto begunBefore = f.begun("dev").ticket;
+   f.configure(R"("open":false,"dev_provider":true)");
+   CHECK(!f.status().open);
+   CHECK(f.begin("dev").status == HttpStatus::forbidden);
+   {
+      Key  k;
+      auto reply = f.invite(begunBefore, k);
+      CHECK(reply.status == HttpStatus::serviceUnavailable);
+      CHECK(codeOf(reply) == "closed");
+   }
+}
+
+TEST_CASE("x-signup: an invite nobody used gives back what it held, and a used one is deleted")
+{
+   Fixture f{true};
+   Key     usedKey, unusedKey, owner, active;
+   auto    used   = f.invited(f.begun("dev").ticket, usedKey);
+   auto    unused = f.invited(f.begun("dev").ticket, unusedKey);
+   f.accept(usedKey, AccountNumber{"usedone01"}, owner, active);
+   CHECK(f.inviterInfo().unfinished == 2);
+   auto exists = [&](std::uint32_t id)
+   { return f.t.from(producer).to<Invite>().getInvite(id).returnVal().has_value(); };
+   CHECK(exists(used.id));
+   CHECK(exists(unused.id));
+
+   // A week and a little later the unused invite has expired. The next
+   // invite that is asked for looks at those two: the used one's row and
+   // credential are deleted, and what the unused one held is taken back.
+   f.t.startBlock((7 * 24 * 60 * 60 + 60) * 1000);
+   Key  k;
+   auto next = f.invited(f.begun("dev").ticket, k);
+   f.settle();
+   CHECK(!exists(used.id));
+   CHECK(f.gift(used.id).state == GiftState::used);
+   CHECK(!exists(unused.id));
+   CHECK(f.gift(unused.id).state == GiftState::expired);
+   CHECK(exists(next.id));
+   CHECK(f.gift(next.id).state == GiftState::open);
+   // Only the new one is unfinished.
+   CHECK(f.inviterInfo().unfinished == 1);
 }
 
 TEST_CASE("x-signup: encrypted account lists")
@@ -858,16 +1103,17 @@ TEST_CASE("x-signup: one passkey identity keeps few account lists and writes the
    CHECK(write(hoarder, locatorOf(1), 2, 'i').status == HttpStatus::ok);
 }
 
-TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs in again")
+
+TEST_CASE("x-signup: the inviting account acts as recovery partner for a user who signs in again")
 {
-   Fixture f;
-   auto    guest = TestGuest::login(f.t);
+   Fixture f{true};
    Key     owner, active;
    auto    name = AccountNumber{"recoverme"};
-   f.create(guest, "recoverme", owner, active);
+   f.signUp(name, owner, active);
    transactor<AuthSig::AuthSig> as{name, AuthSig::AuthSig::service};
 
-   // The user comes back with another passkey: another guest.
+   // The user comes back with a passkey: a guest.
+   auto guest = TestGuest::login(f.t);
    auto again = TestGuest::login(f.t);
    REQUIRE(again.id != guest.id);
 
@@ -879,33 +1125,40 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
 
    // Nothing without a grant
    CHECK(partner(again, "end-pause", {name}).status == HttpStatus::forbidden);
-   CHECK(partner(guest, "end-pause", {name}).status == HttpStatus::forbidden);
    // nor without a session
    CHECK(f.t.http(XSignup::service)
              .post<HttpReply>("/partner/end-pause", PartnerRequest{name})
              .status == HttpStatus::unauthorized);
    CHECK(!f.status(again).recovery);
 
-   // A sign-in for an account that was not created with it earns nothing.
+   // A sign-in for an account that was not invited with it earns nothing.
    Key stranger;
    auto notOurs = AccountNumber{"notsignup"};
-   REQUIRE(f.t.to<AuthSig::AuthSig>()
-               .newAccount(notOurs, KeySpec::of(stranger.pub), KeySpec::of(stranger.pub))
+   REQUIRE(f.t.from(producer)
+               .to<AuthSig::AuthSig>()
+               .newAccount(notOurs, KeySpec::of(stranger.pub), KeySpec::of(stranger.pub),
+                           std::nullopt)
                .succeeded());
    CHECK(f.recover(again, notOurs).status == HttpStatus::forbidden);
    CHECK(f.recover(again, AccountNumber{"nosuchacct"}).status == HttpStatus::forbidden);
    CHECK(!f.status(again).recovery);
-   // A recovery needs to say for which account.
+   // A guest signs in here for a recovery, and says for which account.
    CHECK(f.as(again)
              .post<HttpReply>("/oauth/start",
                               StartRequest{.provider = "dev", .purpose = "recover"})
              .status == HttpStatus::badRequest);
+   CHECK(f.as(again).post<HttpReply>("/oauth/start", StartRequest{.provider = "dev"}).status ==
+         HttpStatus::badRequest);
+   CHECK(f.as(again)
+             .post<HttpReply>("/oauth/start",
+                              StartRequest{.provider = "dev", .purpose = "signup"})
+             .status == HttpStatus::badRequest);
 
-   // Signing in again with the identity the account was created with does.
+   // Signing in again with the identity the account was invited with does.
    {
       auto reply = f.recover(again, name);
       REQUIRE(reply.status == HttpStatus::ok);
-      auto granted = psio::from_ijson<StartReply>(std::string(reply.body.begin(), reply.body.end()));
+      auto granted = psio::from_ijson<StartReply>(textOf(reply));
       REQUIRE(granted.recovery);
       CHECK(granted.recovery->account == name);
       CHECK(granted.recovery->valid_seconds > 500);
@@ -926,11 +1179,11 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
              .status == HttpStatus::conflict);
    REQUIRE(f.status(again).recovery);
 
-   // The sponsor ends the pause.
+   // The inviting account ends the pause.
    {
       auto reply = partner(again, "end-pause", {name});
       REQUIRE(reply.status == HttpStatus::ok);
-      f.push(psio::from_ijson<IssuedTransaction>(std::string(reply.body.begin(), reply.body.end())));
+      f.push(psio::from_ijson<IssuedTransaction>(textOf(reply)));
    }
    CHECK(f.record(name).state == AccountState::normal);
    // One transaction per grant
@@ -941,7 +1194,7 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
    {
       auto reply = partner(again, "end-pause", {name});
       REQUIRE(reply.status == HttpStatus::ok);
-      f.push(psio::from_ijson<IssuedTransaction>(std::string(reply.body.begin(), reply.body.end())));
+      f.push(psio::from_ijson<IssuedTransaction>(textOf(reply)));
    }
 
    auto issue = [&](const std::string& what, PartnerRequest request)
@@ -950,7 +1203,7 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
       auto reply = partner(again, what, std::move(request));
       INFO(errorOf(reply));
       REQUIRE(reply.status == HttpStatus::ok);
-      f.push(psio::from_ijson<IssuedTransaction>(std::string(reply.body.begin(), reply.body.end())));
+      f.push(psio::from_ijson<IssuedTransaction>(textOf(reply)));
    };
 
    // A pending owner change: rejected, then confirmed.
@@ -971,8 +1224,6 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
    CHECK(record.active.key == active2.pub);
    // Confirmed by the partner: the old owner key has no window.
    CHECK(record.priorOwners.empty());
-   // The account is still this identity's, with its new owner key.
-   CHECK(f.status(guest).accounts == std::vector{name});
 
    // A freeze, released with new keys.
    transactor<AuthSig::AuthSig> as2{name, AuthSig::AuthSig::service};
@@ -992,7 +1243,7 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
    CHECK(record.active.key == active3.pub);
    CHECK(record.active.seq == 22);
 
-   // Once the sponsor is no longer the account's partner, it does nothing for it.
+   // Once the inviting account is no longer the account's partner, it does nothing for it.
    transactor<AuthSig::AuthSig> as3{name, AuthSig::AuthSig::service};
    f.act(as3.requestPartnerChange(std::nullopt), owner3);
    issue("confirm", {name});
@@ -1007,288 +1258,6 @@ TEST_CASE("x-signup: the sponsor acts as recovery partner for a user who signs i
    CHECK(f.record(name).state == AccountState::paused);
 }
 
-TEST_CASE("x-signup: the node creates the account of a ticket")
-{
-   Fixture f;
-   auto    guest = TestGuest::login(f.t);
-   Key     owner, active;
-   auto    name = AccountNumber{"finalise1"};
-
-   // A ticket takes a guest session, as /create does.
-   CHECK(f.t.http(XSignup::service).post<HttpReply>("/ticket", RawJson{"{}"}).status ==
-         HttpStatus::unauthorized);
-
-   f.link(guest);
-   auto ticket = f.ticket(guest);
-   CHECK(ticket.size() == 43);
-   CHECK(f.ticket(guest) != ticket);
-
-   // Asked before anything was: there is nothing to report.
-   CHECK(codeOf(f.finalise(f.finaliseBody(ticket))) == "not-confirmed");
-
-   auto body  = f.finaliseBody(ticket, "finalise1", owner, active);
-   auto reply = f.finalise(body);
-   auto lines = linesOf(reply);
-   REQUIRE(lines.size() == 2);
-   CHECK(lines[0].status == waitingText);
-   CHECK(lines[1].created == true);
-   CHECK(lines[1].account == "finalise1");
-   CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
-   CHECK(headerOf(reply, "cache-control") == "no-store");
-   // The vault's page asks with the ticket's cookie.
-   CHECK(headerOf(reply, "access-control-allow-credentials") == "true");
-
-   // The account exists, with the keys that were given. Nobody pushed
-   // anything: the node took the transaction from the service.
-   auto record = f.record(name);
-   CHECK(record.owner.key == owner.pub);
-   CHECK(record.owner.seq == 11);
-   CHECK(record.active.key == active.pub);
-   CHECK(record.active.seq == 12);
-   CHECK(record.partner == sponsor);
-   auto status = f.status(guest);
-   CHECK(status.accounts == std::vector{name});
-   REQUIRE(status.link);
-   CHECK(status.link->account == name);
-   CHECK(!status.link->pending);
-
-   // Asking again, with the same body or with the ticket alone, is
-   // answered at once with the same result.
-   for (const auto& again : {body, f.finaliseBody(ticket)})
-   {
-      auto pending = f.t.asyncHttp(f.finaliseRequest(again));
-      auto answer  = pending.poll();
-      REQUIRE(answer.has_value());
-      auto told = linesOf(*answer);
-      REQUIRE(told.size() == 1);
-      CHECK(told[0].created == true);
-      CHECK(told[0].account == "finalise1");
-   }
-
-   // Another name and other keys with the same ticket: the first one's
-   // result, and no second account.
-   {
-      Key  o, a;
-      auto told = linesOf(f.finalise(f.finaliseBody(ticket, "finalise2", o, a)));
-      CHECK(told.back().created == true);
-      CHECK(told.back().account == "finalise1");
-      CHECK(!f.taken("finalise2"));
-      CHECK(f.record(name).owner.key == owner.pub);
-   }
-
-   // Another ticket of the same sign-in does not make a second account either.
-   {
-      Key  o, a;
-      auto other = f.ticket(guest);
-      auto told  = f.finalise(f.finaliseBody(other, "finalise3", o, a));
-      CHECK(codeOf(told) == "not-verified");
-      CHECK(!f.taken("finalise3"));
-   }
-   // Nor does /create, which sees the account the ticket made.
-   {
-      Key  o, a;
-      auto told = f.as(guest).post<HttpReply>(
-          "/create", CreateRequest{"finalise4", {o.bytes(), 1}, {a.bytes(), 2}});
-      CHECK(told.status == HttpStatus::conflict);
-   }
-}
-
-TEST_CASE("x-signup: finalise answers the vault's pages only")
-{
-   Fixture f;
-   auto    guest = TestGuest::login(f.t);
-   Key     owner, active;
-   f.link(guest);
-   auto ticket = f.ticket(guest);
-   auto body   = f.finaliseBody(ticket, "vaultonly1", owner, active);
-
-   // Any other origin, or none: refused, with nothing a browser would let
-   // a page read.
-   for (const std::string origin :
-        {"", "https://supervisor.psibase.io", "https://psibase.io", "https://evil.psibase.io",
-         "http://vault.psibase.io", "https://vault.psibase.io:8080",
-         "https://vault.psibase.io.evil.example", "https://x-signup.psibase.io", "null"})
-   {
-      INFO(origin);
-      auto reply = f.t.http(f.finaliseRequest(body, origin));
-      CHECK(reply.status == HttpStatus::forbidden);
-      CHECK(headerOf(reply, "access-control-allow-origin").empty());
-      CHECK(headerOf(reply, "access-control-allow-credentials").empty());
-
-      HttpRequestBuilder builder{XSignup::service};
-      if (!origin.empty())
-         builder.header("Origin", origin);
-      auto preflight = f.t.http(builder.header("Access-Control-Request-Method", "POST")
-                                    .header("Access-Control-Request-Headers", "content-type")
-                                    .request("OPTIONS", "/finalise"));
-      CHECK(preflight.status == HttpStatus::forbidden);
-      CHECK(headerOf(preflight, "access-control-allow-origin").empty());
-      CHECK(headerOf(preflight, "access-control-allow-credentials").empty());
-   }
-   CHECK(!f.taken("vaultonly1"));
-   CHECK(!f.status(guest).link->pending);
-
-   // The preflight of the vault's page
-   {
-      HttpRequestBuilder builder{XSignup::service};
-      auto               preflight =
-          f.t.http(builder.header("Origin", vaultOrigin)
-                       .header("Access-Control-Request-Method", "POST")
-                       .header("Access-Control-Request-Headers", "content-type")
-                       .request("OPTIONS", "/finalise"));
-      CHECK(preflight.status == HttpStatus::ok);
-      CHECK(headerOf(preflight, "access-control-allow-origin") == vaultOrigin);
-      CHECK(headerOf(preflight, "access-control-allow-methods") == "POST");
-      CHECK(headerOf(preflight, "access-control-allow-headers") == "content-type");
-      // With credentials: the origin by name, never `*`.
-      CHECK(headerOf(preflight, "access-control-allow-credentials") == "true");
-   }
-
-   // A body that is not a finalise request is the one thing answered 400.
-   for (const std::string bad :
-        {std::string{"nonsense"}, std::string{"{}"},
-         std::format(R"({{"ticket":"{}","name":"vaultonly1"}})", ticket),
-         std::format(R"({{"ticket":"{}","name":"vaultonly1","owner":{{"key":"00","seq":1}},"active":{{"key":"00","seq":1}}}})",
-                     ticket)})
-   {
-      INFO(bad);
-      auto reply = f.t.http(f.finaliseRequest(bad));
-      CHECK(reply.status == HttpStatus::badRequest);
-      CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
-   }
-   CHECK(!f.taken("vaultonly1"));
-
-   // The old routes still answer the supervisor's pages, and not the vault's.
-   auto old = f.t.http(XSignup::service).header("Origin", vaultOrigin).get<HttpReply>("/status");
-   CHECK(headerOf(old, "access-control-allow-origin").empty());
-   old = f.t.http(XSignup::service)
-             .header("Origin", "https://supervisor.psibase.io")
-             .get<HttpReply>("/status");
-   CHECK(headerOf(old, "access-control-allow-origin") == "https://supervisor.psibase.io");
-}
-
-TEST_CASE("x-signup: what finalise refuses, and that the ticket lives on")
-{
-   Fixture f;
-   Key     owner, active;
-
-   // No such ticket
-   CHECK(codeOf(f.finalise(f.finaliseBody(std::string(43, 'A'), "refused01", owner, active))) ==
-         "ticket-unknown");
-   CHECK(codeOf(f.finalise(f.finaliseBody("abc", "refused01", owner, active))) ==
-         "ticket-unknown");
-   CHECK(codeOf(f.finalise(f.finaliseBody(std::string(43, 'A')))) == "ticket-unknown");
-
-   // A ticket made before the provider step is complete
-   auto early  = TestGuest::login(f.t);
-   auto ticket = f.ticket(early);
-   CHECK(codeOf(f.finalise(f.finaliseBody(ticket, "refused01", owner, active))) == "not-verified");
-   CHECK(codeOf(f.finalise(f.finaliseBody(ticket))) == "not-verified");
-   CHECK(!f.taken("refused01"));
-   // ... is good once it is.
-   f.link(early);
-
-   // A name that is taken, and names that cannot be accounts
-   {
-      auto reply = f.finalise(f.finaliseBody(ticket, sponsor.str(), owner, active));
-      auto lines = linesOf(reply);
-      REQUIRE(lines.size() == 1);
-      CHECK(lines[0].code == "name-taken");
-      CHECK(lines[0].error.value_or("").find("taken") != std::string::npos);
-      CHECK(headerOf(reply, "access-control-allow-origin") == vaultOrigin);
-      // Asked where the sign-up stands: that error.
-      CHECK(codeOf(f.finalise(f.finaliseBody(ticket))) == "name-taken");
-   }
-   for (const std::string bad : {"short", "x-refused1", "refused01-", "Refused01"})
-   {
-      INFO(bad);
-      CHECK(codeOf(f.finalise(f.finaliseBody(ticket, bad, owner, active))) == "name-invalid");
-   }
-   CHECK(!f.status(early).link->pending);
-
-   // A node that has stopped creating accounts
-   auto config = [&](bool open)
-   {
-      REQUIRE(f.t.http(XSignup::service)
-                  .put<HttpReply>("/config",
-                                  RawJson{std::format(R"({{"open":{},"sponsor":"sponsor1",)"
-                                                      R"("dev_provider":true,"providers":[]}})",
-                                                      open ? "true" : "false")})
-                  .status == HttpStatus::ok);
-   };
-   config(false);
-   CHECK(codeOf(f.finalise(f.finaliseBody(ticket, "refused01", owner, active))) == "closed");
-   CHECK(!f.taken("refused01"));
-   config(true);
-
-   // After all of that the ticket still makes its account.
-   auto lines = linesOf(f.finalise(f.finaliseBody(ticket, "refused01", owner, active)));
-   CHECK(lines.back().created == true);
-   CHECK(lines.back().account == "refused01");
-   CHECK(f.record(AccountNumber{"refused01"}).owner.key == owner.pub);
-   CHECK(f.status(early).accounts == std::vector{AccountNumber{"refused01"}});
-}
-
-TEST_CASE("x-signup: finalise requests for one ticket wait together, up to a bound")
-{
-   Fixture f;
-   auto    guest = TestGuest::login(f.t);
-   Key     owner, active, owner2, active2;
-   f.link(guest);
-   auto ticket = f.ticket(guest);
-
-   // Nothing the service hands to the node is run until the test says so.
-   f.t.setAutoRun(false);
-   std::vector<AsyncHttpReply> waiting;
-   // The first request signs and hands in a transaction, and waits.
-   waiting.push_back(
-       f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket, "together1", owner, active))));
-   // A second, for another name with other keys, waits for the first one's.
-   waiting.push_back(
-       f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket, "together2", owner2, active2))));
-   // As many wait as may: 64.
-   while (waiting.size() < 64)
-      waiting.push_back(f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket))));
-   // One more is told at once to ask again.
-   {
-      auto over   = f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket)));
-      auto answer = over.poll();
-      REQUIRE(answer.has_value());
-      CHECK(codeOf(*answer) == "not-confirmed");
-   }
-   // The account does not exist yet: a look answers nobody.
-   f.poll();
-   CHECK(!waiting.front().poll().has_value());
-   CHECK(!waiting.back().poll().has_value());
-   CHECK(f.status(guest).link->pending == AccountNumber{"together1"});
-
-   // The node runs what it was handed.
-   f.t.runAll();
-   f.t.setAutoRun(true);
-   f.poll();
-   for (std::size_t i = 0; i < waiting.size(); ++i)
-   {
-      INFO(i);
-      auto answer = waiting[i].poll();
-      REQUIRE(answer.has_value());
-      auto lines = linesOf(*answer);
-      REQUIRE(lines.size() == 2);
-      CHECK(lines[0].status == waitingText);
-      CHECK(lines[1].created == true);
-      CHECK(lines[1].account == "together1");
-   }
-   // One account, with the first request's keys.
-   CHECK(f.record(AccountNumber{"together1"}).owner.key == owner.pub);
-   CHECK(!f.taken("together2"));
-   CHECK(f.status(guest).accounts == std::vector{AccountNumber{"together1"}});
-
-   // Nothing waits any more: a new request is answered at once.
-   auto after  = f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(ticket)));
-   auto answer = after.poll();
-   REQUIRE(answer.has_value());
-   CHECK(linesOf(*answer).back().created == true);
-}
-
 TEST_CASE("x-signup: the service's own pages")
 {
    Fixture f;
@@ -1300,9 +1269,9 @@ TEST_CASE("x-signup: the service's own pages")
 
    using Pairs = std::vector<std::pair<std::string, std::string>>;
    for (const auto& [path, script] : Pairs{{"/", "/how.js"},
-                                           {"/name", "/name.js"},
+                                           {"/ready", "/ready.js"},
                                            {"/?app=homepage&path=%2F", "/how.js"},
-                                           {"/name?ticket=abc", "/name.js"}})
+                                           {"/ready?ticket=abc", "/ready.js"}})
    {
       INFO(path);
       auto reply = get(path);
@@ -1311,13 +1280,13 @@ TEST_CASE("x-signup: the service's own pages")
       CHECK(headerOf(reply, "content-security-policy") == policy);
       CHECK(headerOf(reply, "referrer-policy") == "no-referrer");
       CHECK(headerOf(reply, "cache-control") == "no-cache");
-      std::string text(reply.body.begin(), reply.body.end());
+      auto text = textOf(reply);
       CHECK(text.starts_with("<!doctype html>"));
       CHECK(text.find("src=\"" + script + "\"") != std::string::npos);
       CHECK(text.find("href=\"/signup.css\"") != std::string::npos);
    }
    for (const auto& [path, type] : Pairs{{"/how.js", "text/javascript"},
-                                         {"/name.js", "text/javascript"},
+                                         {"/ready.js", "text/javascript"},
                                          {"/common.js", "text/javascript"},
                                          {"/signup.css", "text/css"}})
    {
@@ -1331,30 +1300,41 @@ TEST_CASE("x-signup: the service's own pages")
    }
    // The scripts ask what the service answers.
    {
-      auto        reply = get("/how.js");
-      std::string text(reply.body.begin(), reply.body.end());
-      CHECK(text.find("\"/begin\"") != std::string::npos);
-      reply = get("/name.js");
-      text.assign(reply.body.begin(), reply.body.end());
+      CHECK(textOf(get("/how.js")).find("\"/begin\"") != std::string::npos);
+      auto text = textOf(get("/ready.js"));
       CHECK(text.find("\"/ticket/info\"") != std::string::npos);
+      CHECK(text.find("\"/invite\"") != std::string::npos);
+      // The page that asks for the invite sends the key's fingerprint and
+      // the sealed key, and never the link's secret.
+      CHECK(text.find("{ ticket, fingerprint: key.fingerprint, sealed: key.sealed }") !=
+            std::string::npos);
    }
    CHECK(get("/other.js").status == HttpStatus::notFound);
-   CHECK(get("/name.html").status == HttpStatus::notFound);
+   CHECK(get("/ready.html").status == HttpStatus::notFound);
+   // What made accounts here is gone: the name page, and the routes that
+   // took an account's keys.
+   CHECK(get("/name").status == HttpStatus::notFound);
+   CHECK(get("/name.js").status == HttpStatus::notFound);
+   for (const std::string gone : {"/create", "/finalise", "/ticket"})
+   {
+      INFO(gone);
+      auto guest = TestGuest::login(f.t);
+      CHECK(f.as(guest).post<HttpReply>(gone, RawJson{"{}"}).status == HttpStatus::notFound);
+   }
 }
 
 TEST_CASE("x-signup: a sign-up begun on the service's own page")
 {
    Fixture f;
-   Key     owner, active;
 
    // The first request: no session; the development provider has no page
    // and answers at once. The ticket is issued to this browser.
-   auto reply = f.begin("dev", "homepage", "/welcome?from=menu");
+   auto reply = f.begin("dev");
    REQUIRE(reply.status == HttpStatus::ok);
    CHECK(headerOf(reply, "set-cookie").starts_with("__Host-SIGNUP-T-"));
    CHECK(headerOf(reply, "cache-control") == "no-store");
    CHECK(headerOf(reply, "access-control-allow-origin").empty());
-   auto begun = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   auto begun = psio::from_ijson<BeginReply>(textOf(reply));
    CHECK(begun.ticket.size() == 43);
    CHECK(!begun.url);
 
@@ -1362,92 +1342,72 @@ TEST_CASE("x-signup: a sign-up begun on the service's own page")
    CHECK(info.state == "verified");
    CHECK(info.handle == "developer");
    CHECK(info.provider == "Development sign-in (no identity check)");
-   CHECK(info.app == "homepage");
-   CHECK(info.path == "/welcome?from=menu");
-   CHECK(!info.account);
-
-   // The vault's page finalises it.
-   auto lines =
-       linesOf(f.finalise(f.finaliseBody(begun.ticket, "begun0001", owner, active)));
-   CHECK(lines.front().status == waitingText);
-   CHECK(lines.back().created == true);
-   CHECK(lines.back().account == "begun0001");
-   CHECK(f.record(AccountNumber{"begun0001"}).owner.key == owner.pub);
-   info = f.infoOf(begun.ticket);
-   CHECK(info.state == "created");
-   CHECK(info.account == AccountNumber{"begun0001"});
-   CHECK(info.app == "homepage");
-
-   // Each sign-up through the development provider is an identity of its
-   // own: another makes another account.
-   {
-      Key  o, a;
-      auto next = f.begun("dev", "homepage", "/");
-      CHECK(next.ticket != begun.ticket);
-      CHECK(linesOf(f.finalise(f.finaliseBody(next.ticket, "begun0002", o, a))).back().created ==
-            true);
-   }
 
    // Only the service's own pages ask.
+   Key k;
    for (const std::string origin :
         {"", "https://vault.psibase.io", "https://supervisor.psibase.io", "https://psibase.io",
-         "http://x-signup.psibase.io", "https://x-signup.psibase.io:8080",
-         "https://x-signup.psibase.io.evil.example"})
+         "https://invite.psibase.io", "http://x-signup.psibase.io",
+         "https://x-signup.psibase.io:8080", "https://x-signup.psibase.io.evil.example"})
    {
       INFO(origin);
-      CHECK(f.own("/begin", R"({"provider":"dev","app":"homepage","path":"/"})", origin).status ==
+      CHECK(f.own("/begin", R"({"provider":"dev"})", origin).status == HttpStatus::forbidden);
+      CHECK(f.own("/ticket/info", f.ticketBody(begun.ticket), origin).status ==
             HttpStatus::forbidden);
-      CHECK(f.own("/ticket/info", f.finaliseBody(begun.ticket), origin).status ==
+      CHECK(f.own("/invite", f.inviteBody(begun.ticket, k), origin).status ==
             HttpStatus::forbidden);
    }
 
-   // What is not an app, a page of one, or a way this node offers
-   for (const std::string app : {"", "Homepage", "home_page", "9lives", "home.page",
-                                 "abcdefghijklmnopqrs", "home page"})
-   {
-      INFO(app);
-      CHECK(f.begin("dev", app, "/").status == HttpStatus::badRequest);
-   }
-   for (const std::string path :
-        {std::string{}, std::string{"welcome"}, std::string{"//evil.example/"},
-         std::string{"/a\\b"}, std::string{"/a\nb"}, std::string{"https://evil.example/"},
-         "/" + std::string(2048, 'a')})
-   {
-      INFO(path);
-      CHECK(f.begin("dev", "homepage", path).status == HttpStatus::badRequest);
-   }
-   CHECK(f.begin("nobody", "homepage", "/").status == HttpStatus::notFound);
+   // What is no way this node offers, and what is no request
+   CHECK(f.begin("nobody").status == HttpStatus::notFound);
    CHECK(f.own("/begin", "nonsense").status == HttpStatus::badRequest);
-   CHECK(f.own("/begin", R"({"provider":"dev"})").status == HttpStatus::badRequest);
 
    // A ticket that is not known
    CHECK(f.info(std::string(43, 'A')).status == HttpStatus::notFound);
    CHECK(f.info("abc").status == HttpStatus::notFound);
    CHECK(f.own("/ticket/info", "{}").status == HttpStatus::badRequest);
+   CHECK(codeOf(f.invite(std::string(43, 'A'), k)) == "ticket-unknown");
 
-   // A ticket of the sign-in page's flow names no app.
+   // What is no invite's key
+   for (const std::string body :
+        {f.ticketBody(begun.ticket),
+         std::format(R"({{"ticket":"{}","fingerprint":"abc","sealed":"{}"}})", begun.ticket,
+                     std::string(180, 'A')),
+         std::format(R"({{"ticket":"{}","fingerprint":"{}","sealed":"short"}})", begun.ticket,
+                     Fixture::fingerprintOf(k)),
+         std::format(R"({{"ticket":"{}","fingerprint":"{}","sealed":"{}"}})", begun.ticket,
+                     Fixture::fingerprintOf(k), std::string(180, '<')),
+         std::string{"nonsense"}})
    {
-      auto guest = TestGuest::login(f.t);
-      auto told  = f.infoOf(f.ticket(guest));
-      CHECK(told.state == "started");
-      CHECK(told.app.empty());
-      CHECK(told.handle.empty());
-      CHECK(told.provider.empty());
+      INFO(body);
+      CHECK(f.own("/invite", body).status == HttpStatus::badRequest);
    }
 
-   // A node that has stopped creating accounts begins none.
-   f.configure(false);
-   reply = f.begin("dev", "homepage", "/");
+   // THIS NETWORK BILLS IN NO TOKEN, and its inviting account does not
+   // exist: the first page is told the node is not inviting, and no invite
+   // is made, in words.
+   CHECK(!f.status().open);
+   {
+      auto asked = f.invite(begun.ticket, k);
+      CHECK(asked.status == HttpStatus::serviceUnavailable);
+      auto said = saidBy(asked);
+      CHECK(said.code == "closed");
+      CHECK(said.error == "This network isn't inviting new accounts right now.");
+   }
+
+   // A node that has stopped inviting begins none.
+   f.configureProvider(false);
+   reply = f.begin("dev");
    CHECK(reply.status == HttpStatus::forbidden);
-   CHECK(errorOf(reply).find("not creating accounts") != std::string::npos);
+   CHECK(errorOf(reply).find("isn't inviting new accounts") != std::string::npos);
    // What was begun can still be asked about.
-   CHECK(f.infoOf(begun.ticket).state == "created");
+   CHECK(f.infoOf(begun.ticket).state == "verified");
 }
 
 TEST_CASE("x-signup: the ticket rides the provider's round trip")
 {
    Fixture f;
-   f.configure(true);
+   f.configureProvider(true);
    auto stateOf = [](const std::string& url)
    {
       auto pos = url.find("&state=");
@@ -1471,22 +1431,21 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
       std::string cookie;  // "name=value"
       std::string attributes;
    };
-   auto begin = [&](const std::string& path)
+   auto begin = [&]
    {
-      auto reply = f.begin("x", "homepage", path);
+      auto reply = f.begin("x");
       REQUIRE(reply.status == HttpStatus::ok);
-      Begun result{
-          psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()))};
-      auto set  = headerOf(reply, "set-cookie");
-      auto end  = set.find(';');
+      Begun result{psio::from_ijson<BeginReply>(textOf(reply))};
+      auto  set = headerOf(reply, "set-cookie");
+      auto  end = set.find(';');
       REQUIRE(end != std::string::npos);
       result.cookie     = set.substr(0, end);
       result.attributes = set.substr(end);
       return result;
    };
-   const std::string back = "/?app=homepage&path=%2Fwelcome%3Ffrom%3Dmenu&provider_error=";
+   const std::string back = "/?provider_error=";
 
-   auto mine  = begin("/welcome?from=menu");
+   auto mine  = begin();
    auto begun = mine.told;
    // The browser that begins is given a secret of its own, for this host
    // only, that no script reads, and that comes back with a navigation
@@ -1497,11 +1456,11 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(mine.attributes == "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600");
    // The development provider has no round trip, and sets none: only the
    // cookie of its ticket.
-   CHECK(cookiesOf(f.begin("dev", "homepage", "/")).size() == 1);
-   CHECK(headerOf(f.begin("dev", "homepage", "/"), "set-cookie").starts_with("__Host-SIGNUP-T-"));
+   CHECK(cookiesOf(f.begin("dev")).size() == 1);
+   CHECK(headerOf(f.begin("dev"), "set-cookie").starts_with("__Host-SIGNUP-T-"));
    // A round trip's answer sets both: its own first, then the ticket's.
    {
-      auto set = cookiesOf(f.begin("x", "homepage", "/"));
+      auto set = cookiesOf(f.begin("x"));
       REQUIRE(set.size() == 2);
       CHECK(!set[0].starts_with("__Host-SIGNUP-T-"));
       CHECK(set[1].starts_with("__Host-SIGNUP-T-"));
@@ -1516,17 +1475,18 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(info.state == "started");
    CHECK(info.handle.empty());
    CHECK(info.provider.empty());
-   CHECK(info.app == "homepage");
 
-   // A ticket whose provider step is not complete makes no account.
+   // A ticket whose provider step is not complete is given no invite.
    {
-      Key o, a;
-      CHECK(codeOf(f.finalise(f.finaliseBody(begun.ticket, "ridden001", o, a))) == "not-verified");
+      Key  k;
+      auto reply = f.invite(begun.ticket, k);
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(codeOf(reply) == "not-verified");
    }
 
    // A second sign-up, begun in another tab or another browser, has a
    // cookie of its own beside the first.
-   auto other = begin("/welcome?from=menu");
+   auto other = begin();
    CHECK(other.cookie.substr(0, 22) != mine.cookie.substr(0, 22));
    auto state      = stateOf(*begun.url);
    auto otherState = stateOf(*other.told.url);
@@ -1551,8 +1511,8 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(f.infoOf(begun.ticket).state == "started");
 
    // The browser that began still completes its round trip. Here the
-   // visitor said no at the provider: back to the first page, which is
-   // given the app and the page again, and the cookie is cleared.
+   // visitor said no at the provider: back to the first page, and the
+   // cookie is cleared.
    auto reply = callback("error=access_denied&state=" + state, mine.cookie + "; " + other.cookie);
    CHECK(reply.status == HttpStatus::seeOther);
    CHECK(headerOf(reply, "location") == back + "cancelled");
@@ -1560,7 +1520,7 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(headerOf(reply, "set-cookie") ==
          nameOf(mine.cookie) + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0");
    // The round trip is over: its state is good once, and coming here
-   // again goes to the first page, with the app to go back to.
+   // again goes to the first page.
    reply = callback("code=abc&state=" + state, mine.cookie);
    CHECK(reply.status == HttpStatus::seeOther);
    CHECK(headerOf(reply, "location") == back + "unknown");
@@ -1573,19 +1533,22 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
    CHECK(headerOf(reply, "location") == back + "cancelled");
    CHECK(headerOf(reply, "set-cookie").starts_with(nameOf(other.cookie) + "=;"));
 
-   // A state nobody was given: the first page, with no app to name.
+   // A state nobody was given: the first page.
    reply = callback("code=abc&state=" + std::string(64, 'a'));
    CHECK(reply.status == HttpStatus::seeOther);
    CHECK(headerOf(reply, "location") == "/?provider_error=unknown");
    reply = callback("code=abc", mine.cookie);
    CHECK(headerOf(reply, "location") == "/?provider_error=unknown");
 
-   // The sign-in page's own round trip is as it was: its state comes back
-   // to the sign-in page.
+   // The sign-in page's own round trip (a recovery) is as it was: its
+   // state comes back to the sign-in page.
    {
       auto guest = TestGuest::login(f.t);
       auto start = f.as(guest).post<StartReply>(
-          "/oauth/start", StartRequest{.provider = "x", .browser = std::string(64, 'b')});
+          "/oauth/start", StartRequest{.provider = "x",
+                                       .browser  = std::string(64, 'b'),
+                                       .purpose  = "recover",
+                                       .account  = AccountNumber{"somebody1"}});
       reply = callback("code=abc&state=" + stateOf(start.url));
       CHECK(reply.status == HttpStatus::found);
       CHECK(headerOf(reply, "location").find("sign-in.html?step=account&state=") !=
@@ -1600,8 +1563,8 @@ TEST_CASE("x-signup: the ticket rides the provider's round trip")
 
 TEST_CASE("x-signup: a ticket counts only in the browser it was issued to")
 {
-   Fixture f;
-   Key     owner, active;
+   Fixture f{true};
+   Key     inviteKey;
    auto    nameOf  = [](const std::string& cookie) { return cookie.substr(0, cookie.find('=')); };
    auto    valueOf = [](const std::string& cookie) { return cookie.substr(cookie.find('=') + 1); };
    auto    page    = [&](const std::string& ticket, const std::string& cookie)
@@ -1609,16 +1572,16 @@ TEST_CASE("x-signup: a ticket counts only in the browser it was issued to")
       auto client = f.t.http(XSignup::service);
       if (!cookie.empty())
          client.header("Cookie", cookie);
-      return client.get<HttpReply>("/name?ticket=" + ticket);
+      return client.get<HttpReply>("/ready?ticket=" + ticket);
    };
    const std::string attributes = "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=3600";
 
    // The ticket comes with a secret of its own, for this host only, that
    // no script reads, for as long as the ticket lives. Its name comes from
    // the ticket; the secret is in the cookie and nowhere else.
-   auto reply = f.begin("dev", "homepage", "/welcome");
+   auto reply = f.begin("dev");
    REQUIRE(reply.status == HttpStatus::ok);
-   auto mine = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   auto mine = psio::from_ijson<BeginReply>(textOf(reply));
    auto set  = cookiesOf(reply);
    REQUIRE(set.size() == 1);
    auto mineCookie = set[0].substr(0, set[0].find(';'));
@@ -1626,56 +1589,50 @@ TEST_CASE("x-signup: a ticket counts only in the browser it was issued to")
    CHECK(nameOf(mineCookie).size() == std::string("__Host-SIGNUP-T-").size() + 8);
    CHECK(valueOf(mineCookie).size() == 43);
    CHECK(set[0].substr(mineCookie.size()) == attributes);
-   CHECK(std::string(reply.body.begin(), reply.body.end()).find(valueOf(mineCookie)) ==
-         std::string::npos);
+   CHECK(textOf(reply).find(valueOf(mineCookie)) == std::string::npos);
    CHECK(f.cookieOf(mine.ticket) == mineCookie);
 
    // Somebody else's sign-up, verified as them, whose ticket this browser
    // is handed in a link: this browser holds its own cookie, not that one.
-   reply       = f.begin("dev", "homepage", "/welcome");
-   auto theirs = psio::from_ijson<BeginReply>(std::string(reply.body.begin(), reply.body.end()));
+   reply            = f.begin("dev");
+   auto theirs      = psio::from_ijson<BeginReply>(textOf(reply));
    auto theirCookie = f.cookieOf(theirs.ticket);
    REQUIRE(!theirCookie.empty());
    CHECK(nameOf(theirCookie) != nameOf(mineCookie));
    CHECK(valueOf(theirCookie) != valueOf(mineCookie));
 
-   const std::string back = "/?app=homepage&path=%2Fwelcome&provider_error=other-browser";
+   const std::string back = "/?provider_error=other-browser";
    for (const std::string cookie :
         {std::string{}, mineCookie, nameOf(theirCookie) + "=" + valueOf(mineCookie),
          nameOf(theirCookie) + "=", nameOf(theirCookie) + "=" + std::string(43, 'A'),
          nameOf(mineCookie) + "=" + valueOf(theirCookie)})
    {
       INFO(cookie);
-      // The name page: the first page instead, which says so.
+      // The page that asks for the invite: the first page instead, which says so.
       auto shown = page(theirs.ticket, cookie);
       CHECK(shown.status == HttpStatus::seeOther);
       CHECK(headerOf(shown, "location") == back);
       CHECK(cookiesOf(shown).empty());
       CHECK(shown.body.empty());
-      // What the name page asks: nothing of the ticket.
-      auto told = f.own("/ticket/info", f.finaliseBody(theirs.ticket), ownOrigin, cookie);
+      // What that page asks: nothing of the ticket.
+      auto told = f.own("/ticket/info", f.ticketBody(theirs.ticket), ownOrigin, cookie);
       CHECK(told.status == HttpStatus::forbidden);
-      auto said = psio::from_ijson<FinaliseLine>(std::string(told.body.begin(), told.body.end()));
+      auto said = saidBy(told);
       CHECK(said.code == "other-browser");
-      CHECK(said.error.value_or("").find("another browser") != std::string::npos);
-      CHECK(std::string(told.body.begin(), told.body.end()).find("developer") == std::string::npos);
+      CHECK(said.error.find("another browser") != std::string::npos);
+      CHECK(textOf(told).find("developer") == std::string::npos);
       CHECK(cookiesOf(told).empty());
-      // The vault's page: no account, and the ticket is not touched.
-      for (const auto& body : {f.finaliseBody(theirs.ticket),
-                               f.finaliseBody(theirs.ticket, "handed001", owner, active)})
-      {
-         auto pending = f.t.asyncHttp(f.finaliseRequest(body, vaultOrigin, cookie));
-         auto answer  = pending.poll();
-         REQUIRE(answer.has_value());
-         auto lines = linesOf(*answer);
-         REQUIRE(lines.size() == 1);
-         CHECK(lines[0].code == "other-browser");
-         CHECK(headerOf(*answer, "access-control-allow-origin") == vaultOrigin);
-         CHECK(headerOf(*answer, "access-control-allow-credentials") == "true");
-         CHECK(cookiesOf(*answer).empty());
-      }
-      CHECK(!f.taken("handed001"));
+      // NO INVITE, and the ticket is not touched: the identity's one
+      // invite does not go to whoever was handed the ticket.
+      auto pending =
+          f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(theirs.ticket, inviteKey), ownOrigin, cookie));
+      auto answer = pending.poll();
+      REQUIRE(answer.has_value());
+      CHECK(answer->status == HttpStatus::forbidden);
+      CHECK(codeOf(*answer) == "other-browser");
+      CHECK(cookiesOf(*answer).empty());
    }
+   CHECK(f.inviterInfo().made_total == 0);
 
    // In the browser it was issued to, each step is taken, and sets the
    // cookie again, unchanged, for the time the ticket has left.
@@ -1683,29 +1640,25 @@ TEST_CASE("x-signup: a ticket counts only in the browser it was issued to")
    CHECK(shown.status == HttpStatus::ok);
    CHECK(shown.contentType == "text/html");
    CHECK(cookiesOf(shown) == std::vector{theirCookie + attributes});
-   CHECK(std::string(shown.body.begin(), shown.body.end()).find(valueOf(theirCookie)) ==
-         std::string::npos);
+   CHECK(textOf(shown).find(valueOf(theirCookie)) == std::string::npos);
    // (Among the cookies of other sign-ups, as a browser sends them.)
    CHECK(page(theirs.ticket, mineCookie + "; " + theirCookie).status == HttpStatus::ok);
    auto told = f.info(theirs.ticket);
    CHECK(told.status == HttpStatus::ok);
    CHECK(cookiesOf(told) == std::vector{theirCookie + attributes});
-   CHECK(std::string(told.body.begin(), told.body.end()).find(valueOf(theirCookie)) ==
-         std::string::npos);
+   CHECK(textOf(told).find(valueOf(theirCookie)) == std::string::npos);
    CHECK(f.infoOf(theirs.ticket).state == "verified");
+   auto made = f.invite(theirs.ticket, inviteKey);
+   CHECK(made.status == HttpStatus::ok);
+   CHECK(f.inviterInfo().made_total == 1);
+   // The cookie is kept when the invite exists: asking again is answered.
    {
-      auto pending = f.t.asyncHttp(f.finaliseRequest(f.finaliseBody(theirs.ticket)));
+      auto pending = f.t.asyncHttp(f.ownRequest("/invite", f.inviteBody(theirs.ticket, inviteKey)));
       auto answer  = pending.poll();
       REQUIRE(answer.has_value());
-      CHECK(codeOf(*answer) == "not-confirmed");
+      CHECK(answer->status == HttpStatus::ok);
       CHECK(cookiesOf(*answer) == std::vector{theirCookie + attributes});
    }
-   auto lines = linesOf(f.finalise(f.finaliseBody(theirs.ticket, "handed002", owner, active)));
-   CHECK(lines.back().created == true);
-   CHECK(lines.back().account == "handed002");
-   // The cookie is kept when the account exists: asking again is answered.
-   CHECK(f.infoOf(theirs.ticket).state == "created");
-   CHECK(linesOf(f.finalise(f.finaliseBody(theirs.ticket))).back().created == true);
    CHECK(page(theirs.ticket, theirCookie).status == HttpStatus::ok);
    CHECK(page(theirs.ticket, "").status == HttpStatus::seeOther);
 
@@ -1713,72 +1666,450 @@ TEST_CASE("x-signup: a ticket counts only in the browser it was issued to")
    CHECK(page(std::string(43, 'A'), "").status == HttpStatus::ok);
    CHECK(page("abc", "").status == HttpStatus::ok);
    CHECK(cookiesOf(page(std::string(43, 'A'), mineCookie)).empty());
-
-   // A ticket of the sign-in page's flow is issued to the browser that
-   // asks for it, in the same way: the supervisor's page asks with
-   // credentials, and is answered by name.
-   {
-      auto       guest      = TestGuest::login(f.t);
-      const auto supervisor = std::string{"https://supervisor.psibase.io"};
-      f.link(guest);
-      auto issued =
-          f.as(guest).header("Origin", supervisor).post<HttpReply>("/ticket", RawJson{"{}"});
-      REQUIRE(issued.status == HttpStatus::ok);
-      auto ticket =
-          psio::from_ijson<TicketReply>(std::string(issued.body.begin(), issued.body.end())).ticket;
-      auto given = cookiesOf(issued);
-      REQUIRE(given.size() == 1);
-      auto cookie = given[0].substr(0, given[0].find(';'));
-      CHECK(nameOf(cookie) == Fixture::ticketCookieName(ticket));
-      CHECK(given[0].substr(cookie.size()) == attributes);
-      CHECK(headerOf(issued, "access-control-allow-origin") == supervisor);
-      CHECK(headerOf(issued, "access-control-allow-credentials") == "true");
-      auto preflight = f.t.http(HttpRequestBuilder{XSignup::service}
-                                    .header("Origin", supervisor)
-                                    .header("Access-Control-Request-Method", "POST")
-                                    .header("Access-Control-Request-Headers", "authorization")
-                                    .request("OPTIONS", "/ticket"));
-      CHECK(headerOf(preflight, "access-control-allow-origin") == supervisor);
-      CHECK(headerOf(preflight, "access-control-allow-credentials") == "true");
-      // No other origin is, and no other route of the sign-in page.
-      auto elsewhere =
-          f.as(guest).header("Origin", vaultOrigin).post<HttpReply>("/ticket", RawJson{"{}"});
-      CHECK(headerOf(elsewhere, "access-control-allow-origin").empty());
-      CHECK(headerOf(elsewhere, "access-control-allow-credentials").empty());
-      auto status = f.as(guest).header("Origin", supervisor).get<HttpReply>("/status");
-      CHECK(headerOf(status, "access-control-allow-credentials").empty());
-
-      // Verified already (the guest has a link), and good only with its cookie.
-      for (const std::string shownCookie : {std::string{}, mineCookie})
-      {
-         auto pending = f.t.asyncHttp(f.finaliseRequest(
-             f.finaliseBody(ticket, "handed003", owner, active), vaultOrigin, shownCookie));
-         auto answer  = pending.poll();
-         REQUIRE(answer.has_value());
-         CHECK(codeOf(*answer) == "other-browser");
-      }
-      CHECK(!f.taken("handed003"));
-      CHECK(codeOf(f.t.http(f.finaliseRequest(f.finaliseBody(ticket), vaultOrigin, cookie))) ==
-            "not-confirmed");
-   }
 }
 
 TEST_CASE("x-signup: tickets whose provider step is not complete are bounded")
 {
    Fixture f;
-   f.configure(true);
+   f.configureProvider(true);
    // As many as may be kept, and one more.
-   auto first  = f.begun("x", "homepage", "/").ticket;
-   auto second = f.begun("x", "homepage", "/").ticket;
+   auto first  = f.begun("x").ticket;
+   auto second = f.begun("x").ticket;
    for (int i = 2; i < 4096; ++i)
-      REQUIRE(f.begin("x", "homepage", "/").status == HttpStatus::ok);
-   auto last = f.begun("x", "homepage", "/").ticket;
+      REQUIRE(f.begin("x").status == HttpStatus::ok);
+   auto last = f.begun("x").ticket;
    // The one that would have expired first made room.
    CHECK(f.info(first).status == HttpStatus::notFound);
    CHECK(f.infoOf(second).state == "started");
    CHECK(f.infoOf(last).state == "started");
    // A ticket that is verified does not count: the development provider's
    // are, and the unverified ones stay.
-   CHECK(f.infoOf(f.begun("dev", "homepage", "/").ticket).state == "verified");
+   CHECK(f.infoOf(f.begun("dev").ticket).state == "verified");
    CHECK(f.infoOf(second).state == "started");
+}
+
+namespace
+{
+   struct Arrival
+   {
+      std::optional<std::string> next;
+      PSIO_REFLECT(Arrival, next)
+   };
+   const std::string inviteOrigin = "https://invite.psibase.io";
+
+   // Text as a JSON string
+   std::string quoted(std::string_view text)
+   {
+      std::string out = "\"";
+      for (unsigned char c : text)
+         if (c == '"' || c == '\\')
+            out += std::string{'\\'} + static_cast<char>(c);
+         else if (c < 0x20)
+            out += std::format("\\u{:04x}", c);
+         else
+            out += static_cast<char>(c);
+      return out + "\"";
+   }
+
+   // A query value read out of an address, once
+   std::string decoded(std::string_view text)
+   {
+      auto        digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+      std::string out;
+      for (std::size_t i = 0; i < text.size(); ++i)
+         if (text[i] == '%' && i + 2 < text.size())
+         {
+            out += static_cast<char>(digit(text[i + 1]) * 16 + digit(text[i + 2]));
+            i += 2;
+         }
+         else
+            out += text[i];
+      return out;
+   }
+
+   // A sign-up begun with a destination, as far as its invite
+   struct Carried
+   {
+      std::string ticket;
+      Invited     invite;
+   };
+   Carried carry(Fixture& f, const std::optional<std::string>& next)
+   {
+      auto reply = f.own("/begin", next ? R"({"provider":"dev","next":)" + quoted(*next) + "}"
+                                        : std::string{R"({"provider":"dev"})"});
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      auto ticket = psio::from_ijson<BeginReply>(textOf(reply)).ticket;
+      Key  key;
+      // Whatever it was begun with, the sign-up has its invite.
+      return {ticket, f.invited(ticket, key)};
+   }
+
+   // What the invite's page is told for an invite's arrival
+   HttpReply arrival(Fixture&           f,
+                     const std::string& address,
+                     const std::string& cookie,
+                     const std::string& origin = inviteOrigin)
+   {
+      HttpRequestBuilder builder{XSignup::service};
+      if (!origin.empty())
+         builder.header("Origin", origin);
+      if (!cookie.empty())
+         builder.header("Cookie", cookie);
+      return f.t.http(builder.get("/arrival?invite=" + address));
+   }
+   std::optional<std::string> nextOf(Fixture& f, const Carried& made)
+   {
+      auto reply = arrival(f, made.invite.address, f.cookieOf(made.ticket));
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      REQUIRE(reply.contentType == "application/json");
+      return psio::from_ijson<Arrival>(textOf(reply)).next;
+   }
+}  // namespace
+
+TEST_CASE("x-signup: where the visitor was going is carried from the first request to the arrival")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":1000,"gift":"1","fuel":"1")");
+
+   // A destination: an app's name, `/`, a page. It comes back as ONE query
+   // value, and reading that value out of an address once gives the text.
+   {
+      auto made = carry(f, "chat/a b?c=d&e%");
+      auto next = nextOf(f, made);
+      REQUIRE(next.has_value());
+      CHECK(*next == "chat/a%20b%3Fc%3Dd%26e%25");
+   }
+   const std::string good[] = {
+       "chat/",
+       "tokens/pending",
+       "x-admin/",
+       "chat/room 5/\xc3\xbcn\xc3\xaf\xc2\xa9\xc3\xb8""d\xc3\xa9/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e/\xf0\x9f\x98\x80?a=1&b=2&c=100%&d=%41%2F%25&e=x:y;z,+'\"<>[]{}|^`",
+       "a-b-c9/.hidden/a..b/...?next=other/..&u=../x",
+       "chat/" + std::string(507, 'p'),
+   };
+   for (const auto& text : good)
+   {
+      INFO(text);
+      auto next = nextOf(f, carry(f, text));
+      REQUIRE(next.has_value());
+      CHECK(decoded(*next) == text);
+      // One value: nothing in it ends the value or starts another.
+      CHECK(next->find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                    "0123456789-._~/%") == std::string::npos);
+   }
+
+   // Anything else is no destination: it is dropped, nothing is said, and
+   // the sign-up has its invite all the same (`carry` requires it).
+   const std::string refused[] = {
+       "",
+       "chat",
+       "/chat/room",
+       "https://evil.example/x",
+       "javascript:alert(1)/",
+       "//evil.example/x",
+       "chat//evil.example",
+       "chat/a//b",
+       "evil.example/x",
+       "chat:8080/x",
+       "chat.evil.example:443/x",
+       "user@chat/x",
+       "chat/user@evil.example",
+       "chat/a\\b",
+       "chat\\/a",
+       "\\\\evil.example/x",
+       "chat/../other",
+       "chat/a/..",
+       "chat/a/../b?c",
+       "chat/%2e%2e/b",
+       "chat/.%2E/b",
+       "chat/a\nb",
+       "chat/a\tb",
+       std::string{"chat/a\0b", 8},
+       "chat/a\x7f",
+       "chat/a\xc2\x85",
+       "Chat/a",
+       "CHAT/a",
+       "9chat/a",
+       "-chat/a",
+       "ch_at/a",
+       "ch at/a",
+       "anamethatismuchtoolongforanaccount/a",
+       "chat/" + std::string(508, 'p'),
+       "chat/" + std::string(2000, 'p'),
+   };
+   for (const auto& text : refused)
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+   // Bytes that are not text at all are not a request of this host's pages
+   // (a browser writes none): refused whole, as any body that is not JSON.
+   for (const std::string& bytes :
+        std::vector<std::string>{"chat/\xff\xfe", "chat/\xed\xa0\x80", "chat/\xc0\xaf"})
+   {
+      INFO(bytes);
+      auto reply = f.own("/begin", R"({"provider":"dev","next":)" + quoted(bytes) + "}");
+      CHECK(reply.status == HttpStatus::badRequest);
+      CHECK(cookiesOf(reply).empty());
+   }
+   // No destination named, or one that is not text: none carried.
+   CHECK(!nextOf(f, carry(f, std::nullopt)).has_value());
+   {
+      auto reply = f.own("/begin", R"({"provider":"dev","next":null})");
+      CHECK(reply.status == HttpStatus::ok);
+   }
+
+   // WHO IS TOLD. The invite's own page, in the browser that began the
+   // sign-up the invite was made for; nobody else, and nothing by what an
+   // address says.
+   auto mine   = carry(f, "chat/room");
+   auto theirs = carry(f, "tokens/pending");
+   auto cookie = f.cookieOf(mine.ticket);
+   {
+      auto reply = arrival(f, mine.invite.address, cookie);
+      CHECK(headerOf(reply, "Access-Control-Allow-Origin") == inviteOrigin);
+      CHECK(headerOf(reply, "Access-Control-Allow-Credentials") == "true");
+      CHECK(headerOf(reply, "Cache-Control") == "no-store");
+      CHECK(psio::from_ijson<Arrival>(textOf(reply)).next == std::optional<std::string>{"chat/room"});
+   }
+   auto told = [&](const std::string& address, const std::string& shown)
+   {
+      auto reply = arrival(f, address, shown);
+      INFO(textOf(reply));
+      REQUIRE(reply.status == HttpStatus::ok);
+      return psio::from_ijson<Arrival>(textOf(reply)).next;
+   };
+   // Another browser: no cookie, another sign-up's cookie, a cookie somebody wrote.
+   CHECK(!told(mine.invite.address, "").has_value());
+   CHECK(!told(mine.invite.address, f.cookieOf(theirs.ticket)).has_value());
+   CHECK(!told(mine.invite.address,
+               Fixture::ticketCookieName(mine.ticket) + "=" + std::string(43, 'A'))
+              .has_value());
+   // Another invite's address with this sign-up's cookie: that invite's
+   // destination is its own sign-up's, and this cookie is not that one's.
+   CHECK(!told(theirs.invite.address, cookie).has_value());
+   CHECK(told(theirs.invite.address, cookie + "; " + f.cookieOf(theirs.ticket)) ==
+         std::optional<std::string>{"tokens/pending"});
+   // An address is the invite's id and no more: nothing appended to it is read.
+   for (const std::string& address : std::vector<std::string>{
+            "", "0", "zzzzzzzz", "ZZ", "1&next=chat/evil",
+            mine.invite.address + "%26next%3Devil/x", mine.invite.address + "&next=evil/x"})
+   {
+      INFO(address);
+      auto next = told(address, cookie);
+      CHECK((!next || *next == "chat/room"));
+   }
+   // Asked by any page but the invite's: refused, and that page is not let read it.
+   for (std::string origin : {"", "https://x-signup.psibase.io", "https://evil.psibase.io",
+                              "https://invite.psibase.io.evil.example", "http://invite.psibase.io"})
+   {
+      INFO(origin);
+      auto reply = arrival(f, mine.invite.address, cookie, origin);
+      CHECK(reply.status == HttpStatus::forbidden);
+      CHECK(headerOf(reply, "Access-Control-Allow-Origin").empty());
+      CHECK(textOf(reply).find("chat/room") == std::string::npos);
+   }
+
+   // CHECKED AGAIN AS IT LEAVES: what is stored is not believed for being
+   // stored. The ticket's row, changed underneath the service to something
+   // that is no destination, gives none.
+   auto key = std::tuple{XSignup::service, std::uint16_t{7}, std::uint8_t{0}, mine.ticket};
+   auto row = f.t.kvGet<SignupTicket>(DbId::subjective, key);
+   REQUIRE(row.has_value());
+   CHECK(row->next == "chat/room");
+   for (const std::string& bad : std::vector<std::string>{
+            "https://evil.example/x", "//evil.example/x", "chat/../x", "chat/a#b", "chat/a\\b",
+            "chat/user@evil", "chat/" + std::string(600, 'p')})
+   {
+      INFO(bad);
+      row->next = bad;
+      f.t.kvPut(DbId::subjective, key, *row);
+      CHECK(!told(mine.invite.address, cookie).has_value());
+   }
+   row->next = "chat/other room";
+   f.t.kvPut(DbId::subjective, key, *row);
+   CHECK(told(mine.invite.address, cookie) == std::optional<std::string>{"chat/other%20room"});
+}
+
+// A FRAGMENT IS CUT OFF, and what is before it is the destination. A
+// fragment never leaves a browser in a request, so a destination loses
+// nothing by it; the rest is held to every rule as before.
+TEST_CASE("x-signup: a destination's fragment is cut off and the rest is carried")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"max_per_day":1000,"gift":"1","fuel":"1")");
+
+   // Fault caught: a `#` anywhere refuses the whole value, so a link to a
+   // page with a query and a fragment arrives nowhere.
+   {
+      auto next = nextOf(f, carry(f, "home/@exchange/x?y=1#z"));
+      REQUIRE(next.has_value());
+      CHECK(*next == "home/%40exchange/x%3Fy%3D1");
+      CHECK(decoded(*next) == "home/@exchange/x?y=1");
+   }
+   // THE DOCK'S ADDRESS OF AN APP'S PAGE is `home/@<app>/<page>`: an `@`
+   // that begins a segment of the path is part of a page. Fault caught: any
+   // `@` refuses the value, so no page in the dock is a destination. One
+   // anywhere else (`user@host`, in the query) is refused as before.
+   CHECK(nextOf(f, carry(f, "home/@exchange/x")) ==
+         std::optional<std::string>{"home/%40exchange/x"});
+   for (const std::string& text : std::vector<std::string>{
+            "chat/user@evil.example", "chat/a@", "chat/@a@b", "user@chat/x", "@chat/x",
+            "chat/x?u=/@a", "chat/x?@a"})
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+
+   // Fault caught: the cut is made at the last `#`, or the fragment is kept.
+   CHECK(nextOf(f, carry(f, "chat/a#b#c")) == std::optional<std::string>{"chat/a"});
+   CHECK(nextOf(f, carry(f, "chat/a?b#c")) == std::optional<std::string>{"chat/a%3Fb"});
+   CHECK(nextOf(f, carry(f, "chat/#")) == std::optional<std::string>{"chat/"});
+
+   // Fault caught: what is left of an app alone is taken for a destination.
+   // An app's name with no `/` is none today (`chat`), so `home#z` is none.
+   CHECK(!nextOf(f, carry(f, "home#z")).has_value());
+   CHECK(!nextOf(f, carry(f, "#home/x")).has_value());
+
+   // Fault caught: the text is percent decoded a second time before the
+   // cut. A `#` written `%23` in the text (`%2523` in an address) is three
+   // characters of the page, carried as they are.
+   {
+      auto next = nextOf(f, carry(f, "home/x%23z"));
+      REQUIRE(next.has_value());
+      CHECK(*next == "home/x%2523z");
+      CHECK(decoded(*next) == "home/x%23z");
+   }
+
+   // Fault caught: the cut comes before the other rules are asked of the
+   // rest, and so lets by what they refuse; or a fragment hides the length.
+   for (const std::string& text : std::vector<std::string>{
+            "https://evil.example/x#y", "//evil.example/x#y", "chat/../other#y", "chat/a\\b#y",
+            "chat/user@evil.example#y", "chat/a//b#y", "chat/" + std::string(508, 'p') + "#y"})
+   {
+      INFO(text);
+      CHECK(!nextOf(f, carry(f, text)).has_value());
+   }
+   // (The fragment is not counted: 512 bytes of destination, and a fragment after.)
+   {
+      auto text = "chat/" + std::string(507, 'p');
+      CHECK(nextOf(f, carry(f, text + "#" + std::string(100, 'f'))) == std::optional<std::string>{text});
+   }
+}
+
+namespace
+{
+   // What GET /inviter says the inviting account holds
+   struct InviterFunds
+   {
+      AccountNumber                account;
+      bool                         ready;
+      std::uint64_t                made_total;
+      std::optional<std::string>   balance;
+      std::optional<std::string>   deposit;
+      std::optional<std::string>   fuel;
+      std::optional<std::string>   invite_cost;
+      std::optional<std::string>   unit;
+      std::optional<std::uint64_t> covers;
+      PSIO_REFLECT(InviterFunds, account, ready, made_total, balance, deposit, fuel, invite_cost, unit, covers)
+   };
+
+   // A decimal of the network's token (four places) in its smallest unit
+   std::uint64_t unitsIn(const std::optional<std::string>& said)
+   {
+      REQUIRE(said.has_value());
+      auto          point = said->find('.');
+      std::uint64_t whole = std::stoull(said->substr(0, point));
+      std::string   rest  = point == std::string::npos ? "" : said->substr(point + 1);
+      REQUIRE(rest.size() <= 4);
+      rest.resize(4, '0');
+      return whole * psi + std::stoull(rest);
+   }
+}  // namespace
+
+TEST_CASE("x-signup: the operator is told what the inviting account holds and how many invites that funds")
+{
+   Fixture f{true};
+   f.configure(R"("open":true,"dev_provider":true,"gift":"2.5","fuel":"7")");
+   auto funds = [&] { return f.t.http(XSignup::service).get<InviterFunds>("/inviter"); };
+
+   // What the invite service takes for an invite beyond what it gives
+   auto reserve = f.t.from(producer).to<Invite>().getGiftCost().returnVal().value;
+   REQUIRE(reserve > 0);
+   const std::uint64_t each = 2 * psi + psi / 2 + 7 * psi + reserve;
+
+   // As the fixture left it: all of what it was sent is in its balance,
+   // nothing in its deposit, and its fuel is what it was sent less what
+   // accepting the token cost.
+   auto before = funds();
+   CHECK(before.ready);
+   CHECK(before.unit == std::optional<std::string>{"PSI"});
+   CHECK(unitsIn(before.balance) == 100000 * psi);
+   CHECK(unitsIn(before.deposit) == 0);
+   CHECK(unitsIn(before.fuel) > 0);
+   CHECK(unitsIn(before.fuel) <= 1000 * psi);
+   CHECK(unitsIn(before.invite_cost) == each);
+   // How many more invites: the least of what the balance with the
+   // deposit pays for, and of what the fuel carries (a transaction that
+   // makes an invite is reckoned at what the one that uses it is).
+   auto covered = [&](const InviterFunds& now)
+   {
+      return std::min((unitsIn(now.balance) + unitsIn(now.deposit)) / each,
+                      unitsIn(now.fuel) / reserve);
+   };
+   REQUIRE(before.covers.has_value());
+   CHECK(*before.covers == covered(before));
+   CHECK(*before.covers > 0);
+
+   // After each invite: the balance is lower by exactly what one takes,
+   // the deposit is empty again, the fuel is lower by what the
+   // transaction cost.
+   auto last = before;
+   for (int n = 1; n <= 3; ++n)
+   {
+      Key k;
+      (void)f.invited(f.begun("dev").ticket, k);
+      f.settle();
+      auto now = funds();
+      INFO(n);
+      CHECK(now.made_total == static_cast<std::uint64_t>(n));
+      CHECK(unitsIn(now.balance) == 100000 * psi - n * each);
+      CHECK(unitsIn(now.deposit) == 0);
+      CHECK(unitsIn(now.fuel) < unitsIn(last.fuel));
+      REQUIRE(now.covers.has_value());
+      CHECK(*now.covers == covered(now));
+      CHECK(*now.covers <= *last.covers);
+      last = now;
+   }
+
+   // An account that is nearly dry: what it has left pays for two.
+   f.configure(std::format(R"("open":true,"dev_provider":true,"gift":"{}","fuel":"7")",
+                           (unitsIn(last.balance) - 2 * (7 * psi + reserve)) / (2 * psi) - 1));
+   auto low = funds();
+   CHECK(low.covers == std::optional<std::uint64_t>{2});
+   {
+      Key k;
+      (void)f.invited(f.begun("dev").ticket, k);
+      f.settle();
+   }
+   CHECK(funds().covers == std::optional<std::uint64_t>{1});
+
+   // A visitor is told none of it.
+   {
+      HttpRequestBuilder visitor{XSignup::service};
+      visitor.header("X-Forwarded-For", "203.0.113.9");
+      auto reply = f.t.http(visitor.get("/inviter"));
+      CHECK(reply.status == HttpStatus::unauthorized);
+      CHECK(textOf(reply).find("balance") == std::string::npos);
+   }
+
+   // Before there is an account to ask as, the figures are left out and
+   // the rest is said as before.
+   Fixture bare;
+   auto    none = bare.t.http(XSignup::service).get<InviterFunds>("/inviter");
+   CHECK(!none.ready);
+   CHECK(!none.balance.has_value());
+   CHECK(!none.covers.has_value());
 }

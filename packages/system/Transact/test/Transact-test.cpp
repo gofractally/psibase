@@ -127,6 +127,44 @@ namespace
       return t.asyncPost(Transact::service, "/push_transaction?wait_for=" + std::string{level},
                          body);
    }
+
+   std::string hexOfBytes(std::string_view bytes)
+   {
+      static constexpr char digits[] = "0123456789abcdef";
+      std::string           result;
+      for (auto byte : bytes)
+      {
+         auto b = static_cast<unsigned char>(byte);
+         result.push_back(digits[b >> 4]);
+         result.push_back(digits[b & 15]);
+      }
+      return result;
+   }
+
+   // A push that RTransact refuses itself before anything is kept for it:
+   // status 500 and the refusal as the whole body, with the id, the words
+   // and no action (doc/consensus/host-api.md, section 16).
+   PushRefusal ownRefusalOf(const HttpReply& reply, std::string_view words)
+   {
+      const std::string body{reply.body.begin(), reply.body.end()};
+      INFO(body);
+      CHECK(reply.status == HttpStatus::internalServerError);
+      REQUIRE(reply.contentType == "application/json");
+      auto refusal = psio::from_json<PushRefusal>(body);
+      CHECK(refusal.cause == "service");
+      CHECK(refusal.error.trxId.size() == 64);
+      CHECK(!refusal.error.actionIndex);
+      CHECK(!refusal.error.service);
+      CHECK(!refusal.error.method);
+      CHECK(refusal.error.bytes == hexOfBytes(words));
+      CHECK(refusal.text == words);
+      // The text itself: an optional member with no value is written as
+      // the reply's other optional members are
+      CHECK(body == "{\"cause\":\"service\",\"error\":{\"trxId\":\"" + refusal.error.trxId +
+                        "\",\"actionIndex\":null,\"service\":null,\"method\":null,\"bytes\":\"" +
+                        hexOfBytes(words) + "\"},\"text\":\"" + std::string{words} + "\"}");
+      return refusal;
+   }
 }  // namespace
 
 struct LoginInterface
@@ -324,6 +362,7 @@ TEST_CASE("Test push_transaction")
          auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
                              PsszBody{std::move(trx)});
          CHECK(reply.status == HttpStatus::internalServerError);
+         ownRefusalOf(reply, "proofs and claims must have same size");
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
                AuthSig::AuthSig::service);
       }
@@ -333,6 +372,7 @@ TEST_CASE("Test push_transaction")
          auto reply = t.post(Transact::service, "/push_transaction?wait_for=block",
                              PsszBody{std::move(trx)});
          CHECK(reply.status == HttpStatus::internalServerError);
+         ownRefusalOf(reply, "proofs and claims must have same size");
          CHECK(t.from(Accounts::service).to<Accounts>().getAuthOf(alice).returnVal() ==
                AuthSig::AuthSig::service);
       }
@@ -636,6 +676,23 @@ TEST_CASE("A pushed transaction is included only after its speculative run has p
                  PsszBody{t.signTransaction(
                      t.makeTransaction({accounts.setAuthServ(AuthAny::service)}))});
       CHECK(refused.status == HttpStatus::internalServerError);
+      // (Transact's refusal, its abort inside the request: the answer is
+      // the node's for a failed run of serve, the same object as a push
+      // this service refuses itself, with no id and no action
+      // (doc/consensus/host-api.md, section 16).)
+      {
+         const std::string body{refused.body.begin(), refused.body.end()};
+         INFO(body);
+         REQUIRE(refused.contentType == "application/json");
+         auto refusal = psio::from_json<PushRefusal>(body);
+         CHECK(refusal.cause == "service");
+         CHECK(refusal.error.trxId.empty());
+         CHECK(!refusal.error.actionIndex);
+         CHECK(!refusal.error.service);
+         CHECK(!refusal.error.method);
+         CHECK(!refusal.text.empty());
+         CHECK(refusal.error.bytes == hexOfBytes(refusal.text));
+      }
       // Sent by an existing account and reading the new one: accepted, and
       // dropped when its speculative run fails.
       auto secondReply = push(t.signTransaction(t.makeTransaction({system.getAuthOf(bob)})));
@@ -716,6 +773,26 @@ TEST_CASE("Test stats")
    CHECK(stats.failed == 0);
    CHECK(stats.succeeded == 1);
    CHECK(stats.expired == 0);
+}
+
+// HttpServer answers a service's /graphql by asking its /pql, and asks
+// with no socket: the reply is HttpServer's to send. A query reads no
+// socket, so it is answered. Only a push that waits needs one. (The
+// service asked for a socket before every route, and each such query was
+// answered 500 "Missing socket".)
+TEST_CASE("A query is answered when it comes with no socket")
+{
+   DefaultTestChain t;
+   for (std::string_view query :
+        {"query { __typename }", "query { snapshotInfo { snapshotInterval } }"})
+   {
+      auto reply = t.post(Transact::service, "/graphql", GraphQLBody{query});
+      std::string body{reply.body.begin(), reply.body.end()};
+      INFO(query << ": " << body);
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(body.find("\"data\"") != std::string::npos);
+      CHECK(body.find("Missing socket") == std::string::npos);
+   }
 }
 
 TEST_CASE("Test runAs")
@@ -1188,6 +1265,7 @@ TEST_CASE("Test transaction size")
             INFO("size: " << size);
             auto reply = post(size).poll();
             REQUIRE(!!reply);
+            INFO(std::string_view(reply->body.data(), std::min<std::size_t>(reply->body.size(), 300)));
             CHECK(reply->status == HttpStatus::contentTooLarge);
             CHECK(std::string_view{reply->body.data(), reply->body.size()}.contains(
                 "push_transaction accepts at most 5242880 bytes"));
@@ -1652,6 +1730,119 @@ TEST_CASE("push_transaction: a failed trial ends a wait for `block` or `final` a
    CHECK(*answer.error != "");
 }
 
+// THE REFUSAL (doc/consensus/host-api.md, section 16): the reply of a failed
+// trial says who refused the transaction and with what, in one object that
+// is the same in the JSON reply and in the packed one.
+TEST_CASE("push_transaction: a failed trial's reply says who refused it and with what")
+{
+   DefaultTestChain t;
+   t.addAccount("alice");
+   auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
+   auto binary   = GENERATE(false, true);
+   INFO((binary ? "the packed reply" : "the JSON reply"));
+   // The JSON text of the reply, where that is what was asked for
+   std::string json;
+   auto        push = [&](const SignedTransaction& trx)
+   {
+      HttpRequestBuilder request;
+      if (binary)
+         request.header(HttpHeader{"Accept", "application/octet-stream"});
+      t.setAutoRun(false);
+      auto reply = t.asyncHttp(std::move(request).post(
+          Transact::service, "/push_transaction?wait_for=speculative", PsszBody{trx}));
+      REQUIRE(t.runQueueItem());
+      auto got = reply.get();
+      REQUIRE(got.status == HttpStatus::ok);
+      if (binary)
+         return psio::from_pssz<PushReply>(got.body);
+      json = textOf(got);
+      return unpackReply<PushReply>(std::move(got));
+   };
+   SECTION("a service's abort: the action of the transaction that failed")
+   {
+      // The second action creates an account that exists
+      auto trx = t.signTransaction(t.makeTransaction(
+          {accounts.newAccount("bob"_a, AuthAny::service, NewAccountMode::requireNew),
+           accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}));
+      auto answer = push(trx);
+      CHECK(answer.level == "speculative");
+      CHECK(answer.outcome == "trial_failed");
+      REQUIRE(!!answer.error);
+      REQUIRE(!!answer.trace);
+      // The trace keeps the cause as the number: 0, a service's abort
+      CHECK(answer.trace->cause == std::optional<std::uint8_t>{0});
+      CHECK(answer.trace->error == answer.error);
+      REQUIRE(!!answer.refusal);
+      CHECK(*answer.refusal ==
+            PushRefusal{.cause = "service",
+                        .error = {.trxId       = idOf(trx),
+                                  .actionIndex = 1,
+                                  .service     = "accounts",
+                                  .method      = "newaccount",
+                                  .bytes       = hexOfBytes(*answer.error)},
+                        .text  = *answer.error});
+      if (!binary)
+      {
+         INFO(json);
+         CHECK(json.ends_with(
+             ",\"refusal\":{\"cause\":\"service\",\"error\":{\"trxId\":\"" + idOf(trx) +
+             "\",\"actionIndex\":1,\"service\":\"accounts\",\"method\":\"newaccount\",\"bytes\":\"" +
+             hexOfBytes(*answer.error) + "\"},\"text\":\"" + *answer.error + "\"}}"));
+      }
+   }
+   SECTION("the node's cause: the code, and the node's text")
+   {
+      // The second action is for an account that has no service: it is
+      // the node that refuses the call
+      auto trx = t.signTransaction(t.makeTransaction(
+          {accounts.newAccount("bob"_a, AuthAny::service, NewAccountMode::requireNew),
+           Action{.sender  = Accounts::service,
+                  .service = "alice"_a,
+                  .method  = MethodNumber{"nop"}}}));
+      auto answer = push(trx);
+      CHECK(answer.outcome == "trial_failed");
+      REQUIRE(!!answer.error);
+      REQUIRE(!!answer.trace);
+      REQUIRE(!!answer.trace->cause);
+      const auto code = *answer.trace->cause;
+      CHECK(code != 0);
+      // The code as a u32, low byte first; the number is nowhere else
+      const char packed[4] = {static_cast<char>(code), 0, 0, 0};
+      REQUIRE(!!answer.refusal);
+      CHECK(*answer.error != "");
+      CHECK(*answer.refusal ==
+            PushRefusal{.cause = "node",
+                        .error = {.trxId       = idOf(trx),
+                                  .actionIndex = 1,
+                                  .service     = "alice",
+                                  .method      = "nop",
+                                  .bytes       = hexOfBytes({packed, 4})},
+                        .text  = *answer.error});
+      if (!binary)
+      {
+         INFO(json);
+         CHECK(json.ends_with(
+             ",\"refusal\":{\"cause\":\"node\",\"error\":{\"trxId\":\"" + idOf(trx) +
+             "\",\"actionIndex\":1,\"service\":\"alice\",\"method\":\"nop\",\"bytes\":\"" +
+             hexOfBytes({packed, 4}) + "\"},\"text\":\"" + *answer.error + "\"}}"));
+      }
+   }
+   SECTION("a trial that passed has none")
+   {
+      auto trx = t.signTransaction(t.makeTransaction(
+          {accounts.newAccount("bob"_a, AuthAny::service, NewAccountMode::requireNew)}));
+      auto answer = push(trx);
+      CHECK(answer.outcome == "ok");
+      CHECK(!answer.error);
+      CHECK(!answer.refusal);
+      if (!binary)
+      {
+         INFO(json);
+         CHECK(json.ends_with(",\"error\":null,\"refusal\":null}"));
+      }
+   }
+}
+
 TEST_CASE("push_transaction: the trial passed and the block refused it: `failed`, never the trial")
 {
    DefaultTestChain t;
@@ -1687,6 +1878,14 @@ TEST_CASE("push_transaction: the trial passed and the block refused it: `failed`
    CHECK(*answer.error == *trace->error);
    REQUIRE(!!answer.trace);
    CHECK(answer.trace->error == trace->error);
+   // The block's trace has the cause, a service's abort (Accounts refused
+   // the second): the same number in the reply as in the trace the push
+   // into the block returned. A `failed` reply carries no refusal
+   REQUIRE(!!trace->cause);
+   REQUIRE(!!answer.trace->cause);
+   CHECK(int{*answer.trace->cause} == int{*trace->cause});
+   CHECK(int{*answer.trace->cause} == 0);
+   CHECK(!answer.refusal);
    // The first is answered when its block ends
    CHECK(!firstReply.poll());
    t.finishBlock();
@@ -1982,6 +2181,13 @@ namespace
       REQUIRE(!!answer->error);
       INFO(*answer->error);
       CHECK(answer->error->contains("duplicate transaction"));
+      // The words alone, and the refusal with the id and no action
+      CHECK(*answer->error == "duplicate transaction");
+      REQUIRE(!!answer->refusal);
+      CHECK(*answer->refusal == PushRefusal{.cause = "service",
+                                            .error = {.trxId = idOf(trx),
+                                                      .bytes = hexOfBytes(*answer->error)},
+                                            .text  = *answer->error});
    }
 }  // namespace
 
@@ -2750,6 +2956,8 @@ TEST_CASE("RTransact: a pending sequenced transaction that a later one passed is
    CHECK(!answer.trace);
    REQUIRE(!!answer.error);
    CHECK(*answer.error == "A later transaction of this account was applied; sign it again.");
+   // (an `expired` reply carries no refusal)
+   CHECK(!answer.refusal);
    // It is not handed to the node any more,
    t.startBlock();
    CHECK(!t.pushNextTransaction());
@@ -2758,6 +2966,10 @@ TEST_CASE("RTransact: a pending sequenced transaction that a later one passed is
    CHECK(again.status != HttpStatus::ok);
    CHECK(textOf(again).contains("is not above the last of alice"));
    CHECK(textOf(again).contains("this or a later transaction of the account was applied"));
+   // The refusal, with the id: the words are its bytes and its text
+   REQUIRE(again.contentType == "application/json");
+   auto refusal = psio::from_json<PushRefusal>(textOf(again));
+   CHECK(ownRefusalOf(again, refusal.text).error.trxId == idOf(lower));
 }
 
 TEST_CASE("RTransact: a sequenced transaction is known once its sequence is used; a pending one lives by its reference block")
@@ -2846,6 +3058,7 @@ namespace
       CHECK(textOf(*got).contains("transaction sequence " + std::to_string(sequence) +
                                   " is not above the last of alice, " + std::to_string(sequence)));
       CHECK(textOf(*got).contains("this or a later transaction of the account was applied"));
+      ownRefusalOf(*got, txSequenceUsed("alice"_a, sequence, sequence));
       // Nothing is kept for it: no block is offered it again.
       t.startBlock();
       CHECK(!t.pushNextTransaction());

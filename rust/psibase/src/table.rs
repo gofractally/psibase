@@ -10,15 +10,15 @@ use psio::pssz::{PsszPack, PsszUnpack};
 use psio::Pssz;
 
 use crate::{
-    get_key_bytes, kv_get_bytes, kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes,
-    kv_put, kv_put_bytes, kv_remove, kv_remove_bytes, AccountNumber, DbId, KvHandle,
-    KvMode, RawKey,
+    kv_get_bytes, kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, kv_put, kv_put_bytes,
+    kv_remove, kv_remove_bytes, AccountNumber, DbId, KvHandle, KvMode, RawKey,
 };
 
 custom_error! {
     #[allow(clippy::enum_variant_names)] pub Error
 
-    DuplicatedKey       = "Duplicated secondary key",
+    // (the words of the C++ table for the same refusal)
+    DuplicatedKey       = "key already exists",
 }
 
 /// Whether a table of `service` in `db` is the running service's own.
@@ -198,7 +198,8 @@ pub trait Table<Record: TableRecord>: Sized {
 
         let secondary_keys = value.get_secondary_keys();
 
-        let old_record: Option<Record> = kv_get_bytes(self.handle(), pk).map(|row| decode_row(self.is_own(), &row));
+        let old_record: Option<Record> =
+            kv_get_bytes(self.handle(), pk).map(|row| decode_row(self.is_own(), &row));
 
         if let Some(old_record) = old_record {
             self.replace_secondary_keys(pk, &secondary_keys, old_record)
@@ -238,9 +239,14 @@ pub trait Table<Record: TableRecord>: Sized {
         // removed and put back with every put of the record: two writes,
         // and a row told to the payer as removed and added, for a record
         // whose indexed members were not touched.)
-        let changed = |i: usize| i >= old_keys.len() || i >= new_keys.len() || old_keys[i] != new_keys[i];
-        let non_existing_new_keys: Vec<&Vec<u8>> =
-            new_keys.iter().enumerate().filter(|(i, _)| changed(*i)).map(|(_, k)| k).collect();
+        let changed =
+            |i: usize| i >= old_keys.len() || i >= new_keys.len() || old_keys[i] != new_keys[i];
+        let non_existing_new_keys: Vec<&Vec<u8>> = new_keys
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| changed(*i))
+            .map(|(_, k)| k)
+            .collect();
 
         self.check_unique_keys(&non_existing_new_keys[..])?;
         for (i, key) in old_keys.iter().enumerate() {
@@ -457,8 +463,8 @@ impl<'a, Key: KeyPack, Record: TableRecord> Iterator for TableIter<'a, Key, Reco
             self.table_index.prefix.len() as u32,
         );
 
-        if let Some(value) = value {
-            self.front_key = Some(RawKey::new(get_key_bytes()));
+        if let Some((found, value)) = value {
+            self.front_key = Some(RawKey::new(found));
 
             if self.back_key.is_some() && self.front_key >= self.back_key {
                 // println!(">>> front cursor met back cursor, it's the end");
@@ -508,8 +514,8 @@ impl<'a, Key: KeyPack, Record: TableRecord> DoubleEndedIterator for TableIter<'a
             kv_max_bytes(&self.table_index.db, &self.table_index.prefix)
         };
 
-        if let Some(value) = value {
-            self.back_key = Some(RawKey::new(get_key_bytes()));
+        if let Some((found, value)) = value {
+            self.back_key = Some(RawKey::new(found));
 
             // if self.front_key.is_some() {
             //     println!(

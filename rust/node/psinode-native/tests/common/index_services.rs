@@ -10,46 +10,114 @@ pub fn account(name: &str) -> AccountNumber {
 }
 
 pub const IMPORTS: &str = r#"
-  (import "env" "getCurrentAction" (func $getCurrentAction (result i32)))
-  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i32)))
+  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i64)))
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
   (import "env" "kvOpenAt" (func $kvOpenAt (param i32 i32 i32 i32) (result i32)))
-  (import "env" "importHandles" (func $importHandles (result i32)))
+  (import "env" "importHandles" (func $importHandles (param i32 i32) (result i64)))
   (import "env" "exportHandles" (func $exportHandles (param i32 i32)))
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
-  (import "env" "kvGet" (func $kvGet (param i32 i32 i32) (result i32)))
-  (import "env" "kvGreaterEqual" (func $kvGreaterEqual (param i32 i32 i32 i32) (result i32)))
-  (import "env" "kvLessThan" (func $kvLessThan (param i32 i32 i32 i32) (result i32)))
-  (import "env" "kvMax" (func $kvMax (param i32 i32 i32) (result i32)))
-  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32)))
+  (import "env" "kvGet" (func $kvGet (param i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "kvScan" (func $kvScan (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i64)))
+  (import "env" "kvPut" (func $kvPutFlags (param i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
+  (import "env" "kvRemoveRange" (func $kvRemoveRange (param i32 i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvClose" (func $kvClose (param i32)))
   (import "env" "indexEvent" (func $indexEvent (param i64 i32 i64 i32 i32 i32 i32 i32) (result i32)))
   (import "env" "indexSetRoot" (func $indexSetRoot (param i32 i32)))
   (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
   (import "env" "setMaxCpuTime" (func $setMaxCpuTime (param i64)))
   (import "env" "indexGasStated" (func $indexGasStated (result i64)))
-  (import "env" "call" (func $call (param i32 i32 i64) (result i32)))
+  (import "env" "call" (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
 "#;
+
+/// Where a test service has the action it was called with, packed as an
+/// `Action`: `called` is given the action's three numbers, and its data is
+/// placed where `psibase_alloc` says, which is behind the packed action's
+/// fixed part. [`entry`] writes both.
+pub const ACTION_AT: usize = 1024;
+
+/// A packed action without data, and where its sender, service and method
+/// are in it.
+fn packed_action() -> (Vec<u8>, [usize; 3]) {
+    let marks = [
+        0x0123_4567_89ab_cdefu64,
+        0x1122_3344_5566_7788,
+        0x99aa_bbcc_ddee_ff00,
+    ];
+    let action = |data: &[u8]| {
+        psio::to_pssz(&Action {
+            sender: AccountNumber::new(marks[0]),
+            service: AccountNumber::new(marks[1]),
+            method: psibase::MethodNumber::new(marks[2]),
+            rawData: data.to_vec().into(),
+        })
+    };
+    let empty = action(&[]);
+    // (the data is the last thing of a packed action, and nothing before
+    // it depends on its size)
+    let with = action(b"the data");
+    assert!(
+        with.starts_with(&empty) && with.ends_with(b"the data") && with.len() == empty.len() + 8
+    );
+    let at = marks.map(|mark| {
+        empty
+            .windows(8)
+            .position(|window| window == mark.to_le_bytes())
+            .expect("in the packed action")
+    });
+    (empty, at)
+}
+
+/// Where the method is in the packed action at [`ACTION_AT`].
+pub fn method_at() -> usize {
+    ACTION_AT + packed_action().1[2]
+}
+
+/// The entry of a test service, for a module that defines
+/// `$called (param $self i64) (param $sender i64) (param $size i32)`: the
+/// service's own account, who called it, and the size of the packed
+/// action at [`ACTION_AT`].
+/// `kvPut` without flags is `$kvPut`.
+pub fn entry() -> String {
+    let (empty, [sender_at, service_at, method_at]) = packed_action();
+    let (bytes, fixed) = escaped(&empty);
+    format!(
+        r#"
+  (data (i32.const {ACTION_AT}) "{bytes}")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const {data_at}))
+  (func (export "called") (param i64 i64 i64 i32 i32)
+    (i64.store align=1 (i32.const {sender_at}) (local.get 0))
+    (i64.store align=1 (i32.const {service_at}) (local.get 1))
+    (i64.store align=1 (i32.const {method_at}) (local.get 2))
+    (call $called (local.get 1) (local.get 0) (i32.add (i32.const {fixed}) (local.get 4))))
+  (func $kvPut (param i32 i32 i32 i32 i32)
+    (drop (call $kvPutFlags (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (i32.const 0))))
+"#,
+        data_at = ACTION_AT + fixed,
+        sender_at = ACTION_AT + sender_at,
+        service_at = ACTION_AT + service_at,
+        method_at = ACTION_AT + method_at,
+    )
+}
 
 /// The standard database of the service, as an ordinary service's library
 /// opens it: a call to `db::open(service, prefix, mode)` with the
 /// service's own account as the prefix, then `importHandles`. `$own` is
-/// given the service's account (the first argument of `called`) and
-/// returns the handle. No test index service names a database: on an
-/// index thread the node gives the thread's `events` database for it.
+/// given the service's account and returns the handle. No test index
+/// service names a database: on an index thread the node gives the
+/// thread's `events` database for it.
 pub fn own() -> String {
     use psibase::ServiceWrapper;
     const AT: usize = 60000;
-    let sender = AccountNumber::new(0x0123_4567_89ab_cdef);
     let prefix = [0xa1u8, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
-    let mut action = psibase::services::db::Wrapper::pack().open(DbId::Service, prefix.to_vec(), 3);
-    action.sender = sender;
-    let packed = psio::to_pssz(&action);
-    let find = |bytes: &[u8]| packed.windows(8).position(|window| window == bytes).expect("in the packed action");
-    let sender_at = AT + find(&sender.value.to_le_bytes());
-    let prefix_at = AT + find(&prefix);
-    let bytes: String = packed.iter().map(|byte| format!("\\{byte:02x}")).collect();
+    let action = psibase::services::db::Wrapper::pack().open(DbId::Service, prefix.to_vec(), 3);
+    let args: &[u8] = &action.rawData;
+    let prefix_at = AT
+        + args
+            .windows(8)
+            .position(|window| window == prefix)
+            .expect("in the arguments");
+    let (bytes, len) = escaped(args);
     let key: String = (0..8)
         .map(|i| {
             format!(
@@ -64,27 +132,40 @@ pub fn own() -> String {
   (data (i32.const {AT}) "{bytes}")
   (func $own (param $self i64) (result i32)
     (local $size i32)
-    (i64.store (i32.const {sender_at}) (local.get $self))
     {key}
-    (if (i32.lt_s (call $call (i32.const {AT}) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable))
-    (local.set $size (call $importHandles))
-    (drop (call $getResult (i32.const 61000) (local.get $size) (i32.const 0)))
+    (if (i64.lt_s
+          (call $call (local.get $self) (i64.const {service}) (i64.const {method})
+                      (i32.const {AT}) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64))
+          (i64.const 0))
+      (then unreachable))
+    (local.set $size (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256))))
     ;; (one handle was given: the last of the list)
     (i32.load (i32.add (i32.const 60996) (local.get $size))))
 "#,
-        len = packed.len(),
+        service = action.service.value as i64,
+        method = action.method.value as i64,
     )
 }
 
-/// A module from its text. `$own` is put before its memory.
+/// A module from its text. `$own` is put before its memory, and
+/// [`entry`] with it if the module defines `$called`.
 pub fn assemble(text: String) -> Vec<u8> {
     let at = text.find("(memory (export \"memory\")").expect("a memory");
-    wat::parse_str(format!("{}{}{}", &text[..at], own(), &text[at..])).unwrap()
+    let entry = if text.contains("(func $called ") {
+        entry()
+    } else {
+        String::new()
+    };
+    wat::parse_str(format!("{}{}{}{}", &text[..at], own(), entry, &text[at..]))
+        .unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Bytes as the text of a data segment, and how many.
 pub fn escaped(bytes: &[u8]) -> (String, usize) {
-    (bytes.iter().map(|byte| format!("\\{byte:02x}")).collect(), bytes.len())
+    (
+        bytes.iter().map(|byte| format!("\\{byte:02x}")).collect(),
+        bytes.len(),
+    )
 }
 
 /// The key of a service's row in an `events` database: the service's
@@ -112,19 +193,15 @@ pub fn store(_db: DbId, root: bool) -> Vec<u8> {
   (memory (export "memory") 2)
   (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (local $h i32) (local $size i32)
+  (func $called (param $self i64) (param $sender i64) (param $size i32)
+    (local $h i32)
     ;; (opened once: the instance, and the handle with it, is kept for
     ;; the block)
     (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
+      (then (global.set $opened (call $own (local.get $self)))))
     (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 1)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 24) (i32.const 4) (i32.const 0)))))
-    (local.set $size (call $getCurrentAction))
-    (drop (call $getResult (i32.const 1024) (local.get $size) (i32.const 0)))
+    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (i32.store8 (i32.const 23) (i32.const 101))
     (call $kvPut (local.get $h) (i32.const 23) (i32.const 5) (i32.const 1024) (local.get $size))
     (i32.store (i32.const 24) (i32.add (i32.load (i32.const 24)) (i32.const 1)))
@@ -150,15 +227,11 @@ pub fn tree(trap_at: u32, turns: u32) -> Vec<u8> {
   (data (i32.const 16) "nb")
   (func $load (param $key i32) (param $to i32)
     (i32.store (local.get $to) (i32.const 0))
-    (if (i32.ne (call $kvGet (global.get $opened) (local.get $key) (i32.const 1)) (i32.const -1))
-      (then (drop (call $getResult (local.get $to) (i32.const 4) (i32.const 0))))))
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+    (drop (call $kvGet (global.get $opened) (local.get $key) (i32.const 1) (local.get $to) (i32.const 4) (i32.const 0))))
+  (func $called (param $self i64) (param $sender i64) (param $size i32)
     (local $i i32) (local $x i32)
-    ;; (the action: sender, service, method, data)
-    (drop (call $getResult (i32.const 1024) (call $getCurrentAction) (i32.const 0)))
     (if (i32.eq (global.get $opened) (i32.const -1))
-      (then (global.set $opened (call $own (local.get 0)))))
+      (then (global.set $opened (call $own (local.get $self)))))
     (call $load (i32.const 16) (i32.const 64))
     (call $load (i32.const 17) (i32.const 68))
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block}))
@@ -180,17 +253,7 @@ pub fn tree(trap_at: u32, turns: u32) -> Vec<u8> {
         (call $indexSetRoot (i32.const 64) (i32.const 32))))))
 "#,
         end_block = psibase::MethodNumber::from("endBlock").value as i64,
-        // (where a packed action has its method)
-        method_at = 1024 + {
-            let marker = psibase::MethodNumber::new(0x0123_4567_89ab_cdef);
-            let packed = psio::to_pssz(&Action {
-                sender: AccountNumber::default(),
-                service: AccountNumber::default(),
-                method: marker,
-                rawData: Vec::new().into(),
-            });
-            packed.windows(8).position(|bytes| bytes == marker.value.to_le_bytes()).expect("the method")
-        },
+        method_at = method_at(),
     ))
 }
 
@@ -203,9 +266,8 @@ pub fn failing(_db: DbId, how: &str) -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 16) "x")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (call $kvPut (call $own (local.get 0))
+  (func $called (param $self i64) (param $sender i64) (param $size i32)
+    (call $kvPut (call $own (local.get $self))
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
     {how}))
 "#,
@@ -231,8 +293,7 @@ pub fn emitting(requests: &[(u64, u32, &str)]) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 32) "k1")
   (data (i32.const 40) "hello")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param $self i64) (param $sender i64) (param $size i32)
     {calls}))
 "#
     ))
@@ -258,9 +319,8 @@ pub fn requesting(requests: &[(u64, u32, &str)], peek: Option<&[u8]>) -> Vec<u8>
     let read = if peek.is_some() {
         format!(
             r#"(i32.store (i32.const 200) (i32.const -1))
-    (if (i32.ne (call $kvGet (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 1))
-                  (i32.const 224) (i32.const {key_len})) (i32.const -1))
-      (then (drop (call $getResult (i32.const 200) (i32.const 4) (i32.const 0)))))"#,
+    (drop (call $kvGet (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 1))
+            (i32.const 224) (i32.const {key_len}) (i32.const 200) (i32.const 4) (i32.const 0)))"#,
             db = DbId::Events3 as u32
         )
     } else {
@@ -274,9 +334,8 @@ pub fn requesting(requests: &[(u64, u32, &str)], peek: Option<&[u8]>) -> Vec<u8>
   (data (i32.const 32) "k1")
   (data (i32.const 40) "hello")
   (data (i32.const 224) "{key}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64))
-  (func (export "processTransaction")
+  (func $called (param $self i64) (param $sender i64) (param $size i32))
+  (func (export "processTransaction") (param i32 i32)
     {read}
     {calls}))
 "#
@@ -292,9 +351,14 @@ pub const SHA256_IMPORT: &str = r#"(import "env" "sha256" (func $sha256 (param i
 /// the digest written at `out`, and fails by a trap if it is not
 /// `expected`.
 pub fn sha256_check(ptr: u32, len: u32, out: u32, expected: &[u8; 32]) -> String {
-    let mut text = format!("(call $sha256 (i32.const {ptr}) (i32.const {len}) (i32.const {out}))\n");
+    let mut text =
+        format!("(call $sha256 (i32.const {ptr}) (i32.const {len}) (i32.const {out}))\n");
     for i in 0..4u32 {
-        let word = i64::from_le_bytes(expected[8 * i as usize..8 * i as usize + 8].try_into().unwrap());
+        let word = i64::from_le_bytes(
+            expected[8 * i as usize..8 * i as usize + 8]
+                .try_into()
+                .unwrap(),
+        );
         text += &format!(
             "(if (i64.ne (i64.load align=1 (i32.const {})) (i64.const {word})) (then unreachable))\n",
             out + 8 * i
@@ -345,9 +409,9 @@ pub fn hashing(wrong: bool, requests: &[(u64, u32, &str)]) -> Vec<u8> {
   (data (i32.const 2000) "{pattern}")
   (func $check
     {checks})
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64) (call $check))
-  (func (export "processTransaction")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 4096))
+  (func (export "called") (param i64 i64 i64 i32 i32) (call $check))
+  (func (export "processTransaction") (param i32 i32)
     (call $check)
     {calls}))
 "#,

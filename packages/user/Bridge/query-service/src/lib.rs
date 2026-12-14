@@ -14,7 +14,9 @@ fn unhex(text: &str, most: usize) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || text.len() > 2 * most || !text.is_ascii() {
         return None;
     }
-    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok())
+        .collect()
 }
 
 fn unhex32(text: &str) -> Option<[u8; 32]> {
@@ -266,7 +268,10 @@ pub const VIA_HEADER: &str = "X-Psibase-Via";
 
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
-    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
 }
 
 /// The most transfers one `sentBy` gives.
@@ -323,19 +328,41 @@ mod service {
         if home_name.is_empty() {
             return 0;
         }
-        let Some(group) = bridge::tables::GroupTable::with_service(bridge::SERVICE).get_index_pk().get(&row.homeChain) else { return 0 };
-        psibase::services::tokens::Wrapper::call().getNamed(bridge::SERVICE, group.group, home_name.to_string()).filter(|other| *other != row.token).unwrap_or(0)
+        let Some(group) = bridge::tables::GroupTable::with_service(bridge::SERVICE)
+            .get_index_pk()
+            .get(&row.homeChain)
+        else {
+            return 0;
+        };
+        psibase::services::tokens::Wrapper::call()
+            .getNamed(bridge::SERVICE, group.group, home_name.to_string())
+            .filter(|other| *other != row.token)
+            .unwrap_or(0)
     }
 
     fn home_row(row: &bridge::tables::WrappedRow) -> Home {
-        let heard = bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&row.token);
+        let heard = bridge::tables::HeardTable::with_service(bridge::SERVICE)
+            .get_index_pk()
+            .get(&row.token);
         Home {
             home_chain: hex(&row.homeChain),
             home_token: row.homeToken,
             token: row.token,
-            home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
-            same_name: same_name(row, heard.as_ref().map(|heard| heard.homeName.as_str()).unwrap_or_default()),
-            home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
+            home_name: heard
+                .as_ref()
+                .map(|heard| heard.homeName.clone())
+                .unwrap_or_default(),
+            same_name: same_name(
+                row,
+                heard
+                    .as_ref()
+                    .map(|heard| heard.homeName.as_str())
+                    .unwrap_or_default(),
+            ),
+            home_issuer: heard
+                .filter(|heard| heard.homeIssuer.value != 0)
+                .map(|heard| heard.homeIssuer.to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -361,26 +388,43 @@ mod service {
     impl Query {
         /// The local token that stands for a token of another chain, if
         /// one has arrived. `homeChain`: that chain's id (hex).
-        async fn wrapped(&self, home_chain: String, home_token: u32) -> async_graphql::Result<Option<u32>> {
-            Ok(table().get_index_by_home().get(&(chain_of(&home_chain)?, home_token)).map(|row| row.token))
+        async fn wrapped(
+            &self,
+            home_chain: String,
+            home_token: u32,
+        ) -> async_graphql::Result<Option<u32>> {
+            Ok(table()
+                .get_index_by_home()
+                .get(&(chain_of(&home_chain)?, home_token))
+                .map(|row| row.token))
         }
 
         /// The home chain and token of a wrapped token; nothing for a
         /// token of this chain.
         async fn home(&self, local_token: u32) -> Option<Home> {
-            table().get_index_pk().get(&local_token).map(|row| home_row(&row))
+            table()
+                .get_index_pk()
+                .get(&local_token)
+                .map(|row| home_row(&row))
         }
 
         /// What a transfer of a token OF THIS CHAIN would say of it: its
         /// name here (empty: none) and its issuer. Null: no such token.
         async fn named(&self, token: u32) -> Option<Named> {
             let record = psibase::services::tokens::Wrapper::call().getToken(token)?;
-            Some(Named { name: bridge::chain::home_name(token).unwrap_or_default(), issuer: record.issuer.to_string() })
+            Some(Named {
+                name: bridge::chain::home_name(token).unwrap_or_default(),
+                issuer: record.issuer.to_string(),
+            })
         }
 
         /// Every wrapped token here.
         async fn wrapped_tokens(&self) -> Vec<Home> {
-            table().get_index_pk().iter().map(|row| home_row(&row)).collect()
+            table()
+                .get_index_pk()
+                .iter()
+                .map(|row| home_row(&row))
+                .collect()
         }
 
         /// What is locked of a token of this chain for another chain
@@ -390,7 +434,9 @@ mod service {
             // A chain whose id shares its first 16 bytes with the vault's
             // chain has no vault: nothing is locked for it.
             let tag = bridge_core::vault_tag(&chain);
-            let row = VaultTable::with_service(bridge::SERVICE).get_index_pk().get(&((tag >> 64) as u64, tag as u64));
+            let row = VaultTable::with_service(bridge::SERVICE)
+                .get_index_pk()
+                .get(&((tag >> 64) as u64, tag as u64));
             if row.map(|row| row.chain) != Some(chain) {
                 return Ok("0".into());
             }
@@ -407,14 +453,21 @@ mod service {
         async fn supply(&self, local_token: u32) -> Option<String> {
             table().get_index_pk().get(&local_token)?;
             let row = tokens::Wrapper::call().getToken(local_token)?;
-            let pool = tokens::Wrapper::call().getEscrow(local_token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
-            Some(bridge_core::wrapped_supply(row.issued, row.retired, pool.amount.value).to_string())
+            let pool = tokens::Wrapper::call().getEscrow(
+                local_token,
+                bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)),
+            );
+            Some(
+                bridge_core::wrapped_supply(row.issued, row.retired, pool.amount.value).to_string(),
+            )
         }
 
         /// The channel this chain's producers endorsed for a chain (hex
         /// id), in hex: the one the bridge receives on. Null: none.
         async fn channel(&self, chain: String) -> async_graphql::Result<Option<String>> {
-            Ok(relay::Wrapper::call().endorsed(chain_of(&chain)?).map(|channel| hex(&channel)))
+            Ok(relay::Wrapper::call()
+                .endorsed(chain_of(&chain)?)
+                .map(|channel| hex(&channel)))
         }
 
         /// THE CHAINS SOMETHING HAS CROSSED TO OR FROM (hex ids, at most
@@ -427,13 +480,21 @@ mod service {
             let mut from = ([0u8; 32], 0u32);
             // (One row is read for each chain: the next is looked for past the last token of the one before.)
             while chains.len() < 50 {
-                let Some(row) = table.get_index_pk().range(from..).next() else { break };
+                let Some(row) = table.get_index_pk().range(from..).next() else {
+                    break;
+                };
                 chains.push(row.chain);
                 from = (row.chain, u32::MAX);
                 if row.token == u32::MAX {
                     break;
                 }
-                let Some(next) = table.get_index_pk().range((row.chain, u32::MAX)..).find(|other| other.chain != row.chain) else { break };
+                let Some(next) = table
+                    .get_index_pk()
+                    .range((row.chain, u32::MAX)..)
+                    .find(|other| other.chain != row.chain)
+                else {
+                    break;
+                };
                 from = (next.chain, 0);
             }
             chains.iter().map(|chain| hex(chain)).collect()
@@ -444,13 +505,24 @@ mod service {
         /// `channel` (hex) if that is a channel of that chain. With the
         /// tokens that crossed (at most 20) and their totals. PUBLIC.
         /// Null: relay holds no such channel.
-        async fn network(&self, chain: String, channel: Option<String>) -> async_graphql::Result<Option<NetworkSeen>> {
+        async fn network(
+            &self,
+            chain: String,
+            channel: Option<String>,
+        ) -> async_graphql::Result<Option<NetworkSeen>> {
             let id = chain_of(&chain)?;
             let asked = match channel {
                 Some(channel) => Some(chain_of(&channel)?),
                 None => None,
             };
-            let Some(row) = relay::Wrapper::call().endorsed(id).or(asked).and_then(|channel| relay::Wrapper::call().channel(channel)).filter(|row| row.chain == id) else { return Ok(None) };
+            let Some(row) = relay::Wrapper::call()
+                .endorsed(id)
+                .or(asked)
+                .and_then(|channel| relay::Wrapper::call().channel(channel))
+                .filter(|row| row.chain == id)
+            else {
+                return Ok(None);
+            };
             Ok(Some(NetworkSeen {
                 chain: hex(&row.chain),
                 channel: hex(&row.channel),
@@ -464,24 +536,57 @@ mod service {
                     .range((row.chain, 0u32)..=(row.chain, u32::MAX))
                     .take(20)
                     .map(|totals| {
-                        let home = table().get_index_pk().get(&totals.token).filter(|home| home.homeChain == row.chain);
-                        let heard = home.as_ref().and_then(|_| bridge::tables::HeardTable::with_service(bridge::SERVICE).get_index_pk().get(&totals.token));
+                        let home = table()
+                            .get_index_pk()
+                            .get(&totals.token)
+                            .filter(|home| home.homeChain == row.chain);
+                        let heard = home.as_ref().and_then(|_| {
+                            bridge::tables::HeardTable::with_service(bridge::SERVICE)
+                                .get_index_pk()
+                                .get(&totals.token)
+                        });
                         let standing = match &home {
                             Some(_) => tokens::Wrapper::call()
                                 .getToken(totals.token)
                                 .map(|token| {
-                                    let pool = tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::pool(bridge::SERVICE.value)));
-                                    bridge_core::wrapped_supply(token.issued, token.retired, pool.amount.value)
+                                    let pool = tokens::Wrapper::call().getEscrow(
+                                        totals.token,
+                                        bridge::chain::address(&bridge_core::pool(
+                                            bridge::SERVICE.value,
+                                        )),
+                                    );
+                                    bridge_core::wrapped_supply(
+                                        token.issued,
+                                        token.retired,
+                                        pool.amount.value,
+                                    )
                                 })
                                 .unwrap_or(0),
-                            None => tokens::Wrapper::call().getEscrow(totals.token, bridge::chain::address(&bridge_core::vault(bridge::SERVICE.value, &row.chain))).amount.value,
+                            None => {
+                                tokens::Wrapper::call()
+                                    .getEscrow(
+                                        totals.token,
+                                        bridge::chain::address(&bridge_core::vault(
+                                            bridge::SERVICE.value,
+                                            &row.chain,
+                                        )),
+                                    )
+                                    .amount
+                                    .value
+                            }
                         };
                         NetworkToken {
                             token: totals.token,
                             wrapped: home.is_some(),
                             home_token: home.as_ref().map_or(0, |home| home.homeToken),
-                            home_name: heard.as_ref().map(|heard| heard.homeName.clone()).unwrap_or_default(),
-                            home_issuer: heard.filter(|heard| heard.homeIssuer.value != 0).map(|heard| heard.homeIssuer.to_string()).unwrap_or_default(),
+                            home_name: heard
+                                .as_ref()
+                                .map(|heard| heard.homeName.clone())
+                                .unwrap_or_default(),
+                            home_issuer: heard
+                                .filter(|heard| heard.homeIssuer.value != 0)
+                                .map(|heard| heard.homeIssuer.to_string())
+                                .unwrap_or_default(),
                             standing: standing.to_string(),
                             totals: token_totals(&totals),
                         }
@@ -508,8 +613,12 @@ mod service {
         /// followed on that channel: where a proof handed over by the
         /// sending chain's page must start. Null: no such channel.
         async fn follows(&self, chain: String) -> async_graphql::Result<Option<u32>> {
-            let Some(channel) = relay::Wrapper::call().endorsed(chain_of(&chain)?) else { return Ok(None) };
-            Ok(relay::Wrapper::call().channel(channel).map(|row| row.changes))
+            let Some(channel) = relay::Wrapper::call().endorsed(chain_of(&chain)?) else {
+                return Ok(None);
+            };
+            Ok(relay::Wrapper::call()
+                .channel(channel)
+                .map(|row| row.changes))
         }
 
         /// THE BODY OF A MESSAGE THE BRIDGE SENT (hex), by the chain it is
@@ -518,24 +627,44 @@ mod service {
         /// (history, which a node may prune). The name and arguments are
         /// the ones every service that sends over relay answers, so that
         /// a carrier can ask any of them.
-        async fn relay_body(&self, to_chain: String, seq: String) -> async_graphql::Result<Option<String>> {
+        async fn relay_body(
+            &self,
+            to_chain: String,
+            seq: String,
+        ) -> async_graphql::Result<Option<String>> {
             let to_chain = hex(&chain_of(&to_chain)?);
-            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
-            let query = "SELECT * FROM \"history.bridge.sent\" WHERE CAST(seq AS TEXT) = ?".to_string();
-            let reply = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![seq.to_string().into()]);
-            let rows: Vec<serde_json::Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
-            Ok(rows.iter().find(|row| digits(&row["toChain"]).to_lowercase() == to_chain).map(|row| digits(&row["body"]).to_lowercase()))
+            let seq: u64 = seq
+                .parse()
+                .map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
+            let query =
+                "SELECT * FROM \"history.bridge.sent\" WHERE CAST(seq AS TEXT) = ?".to_string();
+            let reply = psibase::services::r_events::Wrapper::call()
+                .sqlQuery(query, vec![seq.to_string().into()]);
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+            Ok(rows
+                .iter()
+                .find(|row| digits(&row["toChain"]).to_lowercase() == to_chain)
+                .map(|row| digits(&row["body"]).to_lowercase()))
         }
 
         /// The transfers of this chain that were voided where they were
         /// for, by the notices received: on one channel (hex) from number
         /// `first` on, or (no channel named) on every channel; the lowest
         /// first, at most 50. `refund(channel, seq, body)` gives one back.
-        async fn voided(&self, channel: Option<String>, first: Option<String>) -> async_graphql::Result<Vec<VoidSeen>> {
-            let first: u64 = first.map_or(Ok(0), |text| text.parse()).map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
+        async fn voided(
+            &self,
+            channel: Option<String>,
+            first: Option<String>,
+        ) -> async_graphql::Result<Vec<VoidSeen>> {
+            let first: u64 = first
+                .map_or(Ok(0), |text| text.parse())
+                .map_err(|_| async_graphql::Error::new("a number is decimal text"))?;
             let (from, to) = match channel {
                 Some(channel) => {
-                    let channel = chain_of(&channel).map_err(|_| async_graphql::Error::new("a channel id is 32 bytes of hex"))?;
+                    let channel = chain_of(&channel).map_err(|_| {
+                        async_graphql::Error::new("a channel id is 32 bytes of hex")
+                    })?;
                     ((channel, first), (channel, u64::MAX))
                 }
                 None => (([0u8; 32], 0), ([0xffu8; 32], u64::MAX)),
@@ -544,7 +673,13 @@ mod service {
                 .get_index_pk()
                 .range(from..=to)
                 .take(MAX_ROWS)
-                .map(|row| VoidSeen { channel: hex(&row.channel), to_chain: hex(&row.chain), seq: row.seq.to_string(), body_hash: hex(&row.bodyHash), refunded: row.paid })
+                .map(|row| VoidSeen {
+                    channel: hex(&row.channel),
+                    to_chain: hex(&row.chain),
+                    seq: row.seq.to_string(),
+                    body_hash: hex(&row.bodyHash),
+                    refunded: row.paid,
+                })
                 .collect())
         }
 
@@ -553,12 +688,27 @@ mod service {
         /// rules' own reads, and nothing moved. And what the body says.
         /// It says nothing of the record: whether it is proven, has
         /// expired or was processed is relay's to answer.
-        async fn judged(&self, from_chain: String, from_service: AccountNumber, body: String) -> async_graphql::Result<Judged> {
+        async fn judged(
+            &self,
+            from_chain: String,
+            from_service: AccountNumber,
+            body: String,
+        ) -> async_graphql::Result<Judged> {
             let from = chain_of(&from_chain)?;
-            let bytes = unhex(&body, 2048).ok_or_else(|| async_graphql::Error::new("a body is hex, at most 2048 bytes"))?;
+            let bytes = unhex(&body, 2048)
+                .ok_or_else(|| async_graphql::Error::new("a body is hex, at most 2048 bytes"))?;
             let (would, reason) = would(&from, from_service, &bytes);
-            let why = if reason == 0 { String::new() } else { bridge_core::reason::words(reason).to_string() };
-            Ok(Judged { would: would.to_string(), reason, why, said: said(&bytes) })
+            let why = if reason == 0 {
+                String::new()
+            } else {
+                bridge_core::reason::words(reason).to_string()
+            };
+            Ok(Judged {
+                would: would.to_string(),
+                reason,
+                why,
+                said: said(&bytes),
+            })
         }
 
         /// Whether deposits of a token are open at the bridge: `open` was
@@ -567,7 +717,9 @@ mod service {
         /// sender asks before the first send of a token: where it is
         /// false, `open(token)` goes first in the same transaction.
         async fn opened(&self, token: u32) -> bool {
-            tokens::Wrapper::call().getOffer(token, bridge::SERVICE, bridge_core::KIND_DEPOSIT).is_some()
+            tokens::Wrapper::call()
+                .getOffer(token, bridge::SERVICE, bridge_core::KIND_DEPOSIT)
+                .is_some()
         }
 
         /// Whether this chain's producers have endorsed a channel for a
@@ -601,15 +753,27 @@ mod service {
         /// token; nothing is written for a transfer.
         async fn deposits(&self, user: AccountNumber) -> async_graphql::Result<Vec<Held>> {
             self.own(user)?;
-            let deposit = bridge::chain::address(&bridge_core::deposit(bridge::SERVICE.value, user.value));
-            let mut tokens: Vec<(u32, bool)> = table().get_index_pk().iter().map(|row| (row.token, true)).collect();
+            let deposit =
+                bridge::chain::address(&bridge_core::deposit(bridge::SERVICE.value, user.value));
+            let mut tokens: Vec<(u32, bool)> = table()
+                .get_index_pk()
+                .iter()
+                .map(|row| (row.token, true))
+                .collect();
             let opened = OpenedTable::with_service(bridge::SERVICE);
             tokens.extend(opened.get_index_pk().iter().map(|row| (row.token, false)));
             let mut held = Vec::new();
             for (token, wrapped) in tokens {
-                let amount = tokens::Wrapper::call().getEscrow(token, deposit.clone()).amount.value;
+                let amount = tokens::Wrapper::call()
+                    .getEscrow(token, deposit.clone())
+                    .amount
+                    .value;
                 if amount > 0 {
-                    held.push(Held { token, amount: amount.to_string(), wrapped });
+                    held.push(Held {
+                        token,
+                        amount: amount.to_string(),
+                        wrapped,
+                    });
                 }
             }
             held.sort_by_key(|row| row.token);
@@ -620,15 +784,21 @@ mod service {
         /// at most `first` (and at most 100) of the stored `sent` events
         /// that name it as their sender. From the node's history, which a
         /// node may prune. The user only.
-        async fn sent_by(&self, user: AccountNumber, first: u32) -> async_graphql::Result<Vec<SentTransfer>> {
+        async fn sent_by(
+            &self,
+            user: AccountNumber,
+            first: u32,
+        ) -> async_graphql::Result<Vec<SentTransfer>> {
             self.own(user)?;
             let limit = (first as usize).min(MAX_SENT);
             if limit == 0 {
                 return Ok(Vec::new());
             }
             let query = format!("SELECT ROWID, * FROM \"history.bridge.sent\" WHERE sender = ? ORDER BY ROWID DESC LIMIT {limit}");
-            let reply = psibase::services::r_events::Wrapper::call().sqlQuery(query, vec![user.to_string().into()]);
-            let rows: Vec<serde_json::Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+            let reply = psibase::services::r_events::Wrapper::call()
+                .sqlQuery(query, vec![user.to_string().into()]);
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
             Ok(rows
                 .iter()
                 .map(|row| SentTransfer {
@@ -645,14 +815,21 @@ mod service {
     }
 
     #[action]
-    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        _socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         // An account's own rows are answered to that account, on this
         // service's own host, and not to a request another app's page
         // made through the node. Everything else is public: the other
         // chain's page reads it with no session here.
         let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
-        let user = (!crate::came_through_another_app(&request) && request.host.eq_ignore_ascii_case(&format!("bridge.{root}"))).then_some(user).flatten();
+        let user = (!crate::came_through_another_app(&request)
+            && request.host.eq_ignore_ascii_case(&format!("bridge.{root}")))
+        .then_some(user)
+        .flatten();
         // The queries, then the site: the pages, the client plugin and the
         // terminal view are the folder `site` of this account's files in
         // the file store (`site-store = "files"` in ../service/Cargo.toml),

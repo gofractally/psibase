@@ -28,12 +28,15 @@ import { isAppName, takeFor, takeOwnLogin } from "./transit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 
 import { VaultError } from "./core";
+import { accountNumber } from "./derive";
 import { type Epochs, grantOf, grantSigning, heldFor } from "./enter/kept";
 import { believed } from "./enter/believed";
 import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
-import { chainId, openBytes, sealBytes, settingsKeyOf } from "./session";
+import { MAX_LABEL, childPublic, isLabel } from "./app-keys";
+import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
+import { type AppKeyRef, MAX_APP_ITEMS, accountKeysOf, appDecap, appPubOf, keyAnswerOf, keyAnswerOpenedOf, keyAskOf, appSign, appXpubOf, chainId, openBytes, rootsOf, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -343,9 +346,65 @@ export type KeyStoreOp =
      * origin is the only one this frame answers.
      */
     | { op: "ks/arrived"; app: string }
+    /**
+     * THE ACCOUNT'S KEY ROOTS AND ITS KEY IN AN APP (key-roots.ts; README, "Key roots"). NOTHING HERE ANSWERS A
+     * PRIVATE KEY, of a root or of an app: the answers are public keys, a KDF's output for one sealed box, and
+     * signatures. Hex throughout. WHICH APP is the caller's word and the caller is Supervisor's `host` alone
+     * (answer.ts): it names the app of the plugin that asked, as it loaded it, never from what a plugin says.
+     * Nobody is asked anything: a locked vault answers `locked`; one whose passkey has not been used here since
+     * the vault secret came from it, `locked` with `passkey: true`.
+     *
+     * WHERE: only where this frame works on the vault's own storage. NO GRANT CARRIES A ROOT OR AN APP'S KEY (the
+     * published root and one app's private key give the root), so under an app's pages in a browser that keeps
+     * this origin's storage apart there is nothing to do these with: `ks/roots`, `ks/app-decap` and `ks/app-sign`
+     * answer `not-here` with `partition: true` there, whatever grant is kept.
+     *
+     * - `ks/roots`: the account's two PUBLIC roots, 65 bytes each, as `key-roots` holds them.
+     * - `ks/app-public`: the public keys in `app` of ANY account, from roots the caller read from the directory.
+     *   Public arithmetic, checked: no secret is used, so it is answered anywhere. `roots: null` is the directory's
+     *   "no roots": refused with `no-roots`; no other key is ever answered in a root's place.
+     * - `ks/app-decap`: for each one-time key of a box sealed to the account's key in `app`, the box's secret,
+     *   bound to the item's `context` (the app's message type and schema version, at most 256 bytes).
+     * - `ks/app-sign`: for each digest, a signature under the account's signing key in `app`, bound to `context`.
+     * `expected`: the app's public key the caller derived from the chain's row; if this device's passkey makes
+     * another (a second passkey), `expected-public-key-mismatch`. At most 256 items a call.
+     */
+    | { op: "ks/roots"; account: string }
+    | { op: "ks/app-public"; account: string; app: string; roots: { enc: string; sig: string } | null }
+    | { op: "ks/app-decap"; account: string; app: string; expected?: string; key?: KeyRefSaid; items: { eph: string; context: string }[] }
+    /**
+     * EACH APP'S KEYS FROM ITS OWN EXTENSION OF THE MASTER (app-keys.ts; packages/user/KeyRoots/APP-KEYS-DESIGN.md).
+     * As above: the caller is Supervisor's `host` alone and names the app by its own stamp; nothing answered is a
+     * private key, an extension or the master; only where the vault's own storage is.
+     *
+     * - `ks/account-keys`: what the platform publishes for the account, once: its first-contact extended public key.
+     * - `ks/app-pub`: the 33-byte public key of the account's plain key in `app` under `label`.
+     * - `ks/app-xpub`: the 65-byte extended public key of the account's extended key in `app` under `label`.
+     * - `ks/child-public`: a child's public key from ANY published extended key. Public arithmetic: no secret, anywhere.
+     * - `ks/app-decap` with `key`: which of the account's keys in `app` the boxes were sealed to (session.ts
+     *   `AppKeyRef`; none: the form before this one, the `enc` root's child).
+     */
+    | { op: "ks/account-keys"; account: string }
+    /**
+     * THE ASK (ask.ts; the design's 6C), hex throughout. `ks/key-ask`: the 49 bytes to put beside a message to `to`
+     * in `app` (`firstContact`: `to`'s row, as the host read it; `nonce`: 16 fresh random bytes of the host's).
+     * `ks/key-answer`: the vault's own key in `app` under `enc`, of `kind` (1 plain, 2 extended), sealed for the one
+     * who asked: to put beside the person's own reply. `ks/key-answer-open`: what `from`'s answer says, or
+     * `opened: false`. Every value in and out is public; nothing of the caller's is sealed or signed.
+     */
+    | { op: "ks/key-ask"; account: string; to: string; firstContact: string; app: string; nonce: string }
+    | { op: "ks/key-answer"; account: string; app: string; kind: number; ask: string }
+    | { op: "ks/key-answer-open"; account: string; from: string; firstContact: string; app: string; answer: string }
+    | { op: "ks/app-pub"; account: string; app: string; label: string }
+    | { op: "ks/app-xpub"; account: string; app: string; label: string }
+    | { op: "ks/child-public"; xpub: string; child: string }
+    | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
     /** A key the caller holds, to be kept from now on. */
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
+
+/** A key of the account's in an app, as a request names it: `child` is a decimal number. */
+export type KeyRefSaid = { kind: "plain"; label: string } | { kind: "child"; label: string; child: string } | { kind: "first-contact" };
 
 /** The settings key comes from the passkey, and this vault has not been opened with it since that was so. */
 const noPortable = (account: string) =>
@@ -356,7 +415,7 @@ const noPortable = (account: string) =>
  * nobody. From P, the vault secret from the passkey (session.ts `settingsKeyOf`).
  */
 const appKey = async (account: string, app: string, direct: boolean, epochs: Epochs): Promise<Uint8Array> => {
-    if (!isAppName(app)) throw new VaultError("invalid-input", "the app is not named");
+    appOf(app);
     const chain = await chainId();
     if (direct) {
         const v = await store.recall(store.vaultId(bytesToHex(chain), account));
@@ -373,6 +432,69 @@ const appKey = async (account: string, app: string, direct: boolean, epochs: Epo
     // (A grant made while P was not in the vault carries no settings key: 32 zero bytes. enter/make-grant.ts.)
     if (grant.settingsKey.every((b) => b === 0)) throw noPortable(account);
     return grant.settingsKey;
+};
+
+/** V of `account`'s vault, for the key roots: only on the vault's own storage. The caller wipes it. */
+const vaultForRoots = async (account: string, direct: boolean): Promise<Uint8Array> => {
+    if (accountNumber(account) === 0n) throw new VaultError("invalid-input", "the account is not named");
+    // (No grant carries a root or an app's key: there is nothing here to make one from.)
+    if (!direct) throw new VaultError("not-here", "the account's key roots are used only where the vault's own storage is, which this browser keeps apart from this page", { account, partition: true });
+    const v = await store.recall(store.vaultId(bytesToHex(await chainId()), account));
+    if (!v) throw new VaultError("locked", "the vault is locked", { account });
+    return v;
+};
+
+const HEX = /^(?:[0-9a-f]{2})*$/;
+const bytesOf = (value: unknown, length: number | undefined, what: string): Uint8Array => {
+    if (typeof value !== "string" || !HEX.test(value) || (length !== undefined && value.length !== 2 * length)) throw new VaultError("invalid-input", `${what} is not ${length ?? "some"} bytes of hex`);
+    return hexToBytes(value);
+};
+const contextOf = (value: unknown): Uint8Array => {
+    const context = bytesOf(value, undefined, "a context");
+    if (context.length > MAX_CONTEXT) throw new VaultError("invalid-input", `a context is at most ${MAX_CONTEXT} bytes`);
+    return context;
+};
+const itemsOf = <T>(items: unknown, each: (item: Record<string, unknown>) => T): T[] => {
+    if (!Array.isArray(items) || items.length === 0 || items.length > MAX_APP_ITEMS) throw new VaultError("invalid-input", `1 to ${MAX_APP_ITEMS} items at once`);
+    return items.map((item) => each((item ?? {}) as Record<string, unknown>));
+};
+/**
+ * AN APP IS AN ACCOUNT'S NAME AND NOTHING ELSE, checked before the vault is opened by every operation that takes
+ * one. So no key is ever derived for a label that is not an app: the platform's own labels (`psibase/...`, the
+ * coordinator's among them) are no account's name and can never be asked for here.
+ */
+const appOf = (value: unknown): string => {
+    if (!isAppName(value) || accountNumber(value) === 0n) throw new VaultError("invalid-input", "the app is not an account's name");
+    return value;
+};
+const labelOf = (value: unknown): string => {
+    if (!isLabel(value)) throw new VaultError("invalid-input", `a label is 1 to ${MAX_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit`);
+    return value;
+};
+/** A child's selector: a decimal number from 1 to 2^64 - 1. */
+const selectorOf = (value: unknown): bigint => {
+    if (typeof value !== "string" || !/^[1-9][0-9]{0,19}$/.test(value) || BigInt(value) >= 1n << 64n) throw new VaultError("invalid-input", "a child is a number from 1 to 2^64 - 1, in decimal");
+    return BigInt(value);
+};
+const keyRefOf = (value: unknown): AppKeyRef => {
+    if (value === undefined) return { kind: "root" };
+    const said = (value ?? {}) as Record<string, unknown>;
+    switch (said.kind) {
+        case "plain":
+            return { kind: "plain", label: labelOf(said.label) };
+        case "child":
+            return { kind: "child", label: labelOf(said.label), child: selectorOf(said.child) };
+        case "first-contact":
+            return { kind: "first-contact" };
+        default:
+            throw new VaultError("invalid-input", "a key is the app's plain key, a child of its extended key, or its first-contact key");
+    }
+};
+/** What key-roots.ts refuses is the caller's input (a point that is not one), said as that. */
+const asVault = (e: unknown): never => {
+    if (e instanceof VaultError) throw e;
+    if (e instanceof KeyRootError) throw new VaultError("invalid-input", e.message, { reason: e.code });
+    throw e;
 };
 
 export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Promise<unknown> => {
@@ -416,7 +538,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/seal":
         case "ks/open": {
             const account = String(request.account);
-            const app = String(request.app);
+            const app = appOf(request.app);
             const key = await appKey(account, app, direct, epochs);
             try {
                 if (request.op === "ks/seal") return { sealed: bytesToHex(await sealBytes(key, account, app, request.name, hexToBytes(String(request.data)))) };
@@ -427,6 +549,113 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
                 key.fill(0);
             }
         }
+        case "ks/roots": {
+            const account = String(request.account);
+            const v = await vaultForRoots(account, direct);
+            const roots = await rootsOf(account, v).finally(() => v.fill(0));
+            if (!roots) throw noPortable(account);
+            return { enc: bytesToHex(roots.enc), sig: bytesToHex(roots.sig) };
+        }
+        case "ks/app-public": {
+            appOf(request.app);
+            if (accountNumber(String(request.account)) === 0n) throw new VaultError("invalid-input", "the account is not named");
+            // The directory's "no roots". NOTHING ELSE IS A ROOT: not the account's signing key, not a key of the caller's.
+            if (request.roots === null || request.roots === undefined) throw new VaultError("no-roots", `${String(request.account)} has published no key roots: nothing can be sealed to it`, { account: String(request.account) });
+            try {
+                const app = appNumber(request.app);
+                return {
+                    enc: bytesToHex(appPublic(decodeXpub(bytesOf(request.roots.enc, 65, "a root")), app)),
+                    sig: bytesToHex(appPublic(decodeXpub(bytesOf(request.roots.sig, 65, "a root")), app)),
+                };
+            } catch (e) {
+                return asVault(e);
+            }
+        }
+        case "ks/app-decap":
+        case "ks/app-sign": {
+            const account = String(request.account);
+            const app = appOf(request.app);
+            const expected = request.expected === undefined ? undefined : bytesOf(request.expected, 33, "the expected key");
+            // (Read and bounded before the vault is opened.)
+            const decap = request.op === "ks/app-decap" ? itemsOf(request.items, (item) => ({ eph: bytesOf(item.eph, 33, "a one-time key"), context: contextOf(item.context) })) : undefined;
+            const sign = request.op === "ks/app-sign" ? itemsOf(request.items, (item) => ({ digest: bytesOf(item.digest, 32, "a digest"), context: contextOf(item.context) })) : undefined;
+            const key = decap ? keyRefOf(request.op === "ks/app-decap" ? request.key : undefined) : undefined;
+            const v = await vaultForRoots(account, direct);
+            try {
+                const out = decap ? await appDecap(account, app, v, decap, expected, key) : await appSign(account, app, v, sign!, expected);
+                if (!out) throw noPortable(account);
+                return decap ? { secrets: out.map(bytesToHex) } : { signatures: out.map(bytesToHex) };
+            } catch (e) {
+                return asVault(e);
+            } finally {
+                v.fill(0);
+            }
+        }
+        case "ks/account-keys": {
+            const account = String(request.account);
+            const v = await vaultForRoots(account, direct);
+            const keys = await accountKeysOf(account, v).finally(() => v.fill(0));
+            if (!keys) throw noPortable(account);
+            return { firstContact: bytesToHex(keys.firstContact) };
+        }
+        case "ks/key-ask":
+        case "ks/key-answer":
+        case "ks/key-answer-open": {
+            const account = String(request.account);
+            const app = appOf(request.app);
+            // (Read and bounded before the vault is opened.)
+            const other = request.op === "ks/key-ask" ? request.to : request.op === "ks/key-answer-open" ? request.from : undefined;
+            if (request.op !== "ks/key-answer" && (typeof other !== "string" || accountNumber(other) === 0n)) throw new VaultError("invalid-input", "the other account is not named");
+            const first = request.op === "ks/key-answer" ? undefined : bytesOf(request.firstContact, 65, "a first-contact key");
+            const nonce = request.op === "ks/key-ask" ? bytesOf(request.nonce, 16, "an ask's random bytes") : undefined;
+            const asked = request.op === "ks/key-answer" ? bytesOf(request.ask, 49, "an ask") : undefined;
+            if (request.op === "ks/key-answer" && request.kind !== 1 && request.kind !== 2) throw new VaultError("invalid-input", "a key is plain (1) or extended (2)");
+            const answered = request.op === "ks/key-answer-open" ? bytesOf(request.answer, undefined, "an answer") : undefined;
+            if (answered && answered.length !== 66 && answered.length !== 98) throw new VaultError("invalid-input", "an answer is 66 or 98 bytes");
+            const v = await vaultForRoots(account, direct);
+            try {
+                if (request.op === "ks/key-ask") {
+                    const out = await keyAskOf(account, v, other as string, first!, app, nonce!);
+                    if (!out) throw noPortable(account);
+                    return { ask: bytesToHex(out) };
+                }
+                if (request.op === "ks/key-answer") {
+                    const out = await keyAnswerOf(account, v, app, request.kind as 1 | 2, asked!);
+                    if (!out) throw noPortable(account);
+                    return { answer: bytesToHex(out) };
+                }
+                const out = await keyAnswerOpenedOf(account, v, other as string, first!, app, answered!);
+                if (out === undefined) throw noPortable(account);
+                return out ? { opened: true, kind: out.kind, key: bytesToHex(out.key) } : { opened: false };
+            } catch (e) {
+                return asVault(e);
+            } finally {
+                v.fill(0);
+            }
+        }
+        case "ks/app-pub":
+        case "ks/app-xpub": {
+            const account = String(request.account);
+            const app = appOf(request.app);
+            // (Read and bounded before the vault is opened.)
+            const label = labelOf(request.label);
+            const v = await vaultForRoots(account, direct);
+            try {
+                const out = request.op === "ks/app-pub" ? await appPubOf(account, app, v, label) : await appXpubOf(account, app, v, label);
+                if (!out) throw noPortable(account);
+                return { key: bytesToHex(out) };
+            } catch (e) {
+                return asVault(e);
+            } finally {
+                v.fill(0);
+            }
+        }
+        case "ks/child-public":
+            try {
+                return { key: bytesToHex(childPublic(decodeXpub(bytesOf(request.xpub, 65, "an extended public key")), selectorOf(request.child))) };
+            } catch (e) {
+                return asVault(e);
+            }
         case "ks/import":
             return { publicKey: await keepGivenKey(request.privateKey) };
         case "ks/delete":

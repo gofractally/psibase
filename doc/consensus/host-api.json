@@ -1,0 +1,751 @@
+{
+ "description": "The host functions a service may import and the functions it must export, with the numbers both nodes build from. One file for both nodes, both SDKs and tools/check-wasm-imports.py; doc/consensus/host-api.md is the prose and quotes this file. gate: 'chain' = any service; 'local' = node-local services only; 'debug' = a service on a chain only when the chain's debug status is set, a node-local service always. indexGas: what an index service's call pays per call ('HOST_CALL', 'DATABASE_CALL', 'free'), or 'refused'; the per-byte and per-row amounts are in numbers. exports: 'required' always | never (optional) | 'arguments' (needed to be called with arguments or to use the alloc form; when present its type must be this one). A number's status is 'set' or 'proposed' (waits for a measurement or a ruling; null = not yet stated). 'arguments' on an import names its parameters in order and is for readers only. causes: the node's fixed codes, what a pusher is handed as the bytes of an error whose cause is the node (a u32, low byte first); one code for each kind of failure the node raises, and no text.",
+ "numbers": {
+  "HOST_CALL": {
+   "value": 500,
+   "status": "set"
+  },
+  "DATABASE_CALL": {
+   "value": 5000,
+   "status": "set"
+  },
+  "HOST_BYTE": {
+   "value": 1,
+   "status": "set"
+  },
+  "SHA256_BYTE": {
+   "value": 20,
+   "status": "set"
+  },
+  "SCAN_ROW": {
+   "value": 1000,
+   "status": "proposed"
+  },
+  "REMOVE_ROW": {
+   "value": 2500,
+   "status": "proposed"
+  },
+  "MAX_SCAN_ROWS": {
+   "value": 64,
+   "status": "set"
+  },
+  "MAX_REMOVE_ROWS": {
+   "value": 1024,
+   "status": "proposed"
+  },
+  "SCAN_RESULT_FIXED": {
+   "value": 17,
+   "status": "set"
+  },
+  "MAX_SCAN_KEY": {
+   "value": 128,
+   "status": "set"
+  },
+  "MAX_SCAN_VALUE": {
+   "value": 15728640,
+   "status": "set"
+  },
+  "STACK_USAGE_FOR_CALL": {
+   "value": 4096,
+   "status": "set"
+  },
+  "MAX_ABORT_BYTES": {
+   "value": null,
+   "status": "proposed"
+  },
+  "MAX_ARGS_BYTES": {
+   "value": null,
+   "status": "proposed"
+  },
+  "MAX_OPEN_HANDLES": {
+   "value": null,
+   "status": "proposed"
+  },
+  "MAX_FILE_READ": {
+   "value": 8388608,
+   "status": "set"
+  }
+ },
+ "imports": [
+  {
+   "module": "env",
+   "name": "getResult",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL",
+   "arguments": "(dest, destSize, offset): the remainder of the last non-database result"
+  },
+  {
+   "module": "env",
+   "name": "writeConsole",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "debug",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "abortMessage",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "free",
+   "arguments": "the page's abort(ptr, len): bytes, kept as bytes"
+  },
+  {
+   "module": "env",
+   "name": "clockTimeGet",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "getRandom",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "setMaxCpuTime",
+   "params": [
+    "i64"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "call",
+   "params": [
+    "i64",
+    "i64",
+    "i64",
+    "i32",
+    "i32",
+    "i64",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL",
+   "arguments": "(sender, service, method, args, argsLen, flags, dest, destSize)"
+  },
+  {
+   "module": "env",
+   "name": "setRetval",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvOpen",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "kvOpenAt",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvClose",
+   "params": [
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "exportHandles",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "importHandles",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL",
+   "arguments": "(dest, destSize)"
+  },
+  {
+   "module": "env",
+   "name": "kvPut",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, key, keyLen, value, valueLen, flags)"
+  },
+  {
+   "module": "env",
+   "name": "kvRemove",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvRemoveRange",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, lower, lowerLen, upper, upperLen, flags, maxRows)"
+  },
+  {
+   "module": "env",
+   "name": "kvGet",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, key, keyLen, dest, destSize, offset)"
+  },
+  {
+   "module": "env",
+   "name": "kvScan",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, lower, lowerLen, upper, upperLen, flags, dest, destSize, maxRows, maxValue)"
+  },
+  {
+   "module": "env",
+   "name": "kvGetStorageUsage",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(dest, destSize)"
+  },
+  {
+   "module": "env",
+   "name": "checkoutSubjective",
+   "params": [],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "commitSubjective",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "abortSubjective",
+   "params": [],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketOpen",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketSend",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketSetFlags",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "readFile",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused",
+   "arguments": "(path, pathLen, dest, destSize)"
+  },
+  {
+   "module": "env",
+   "name": "emitEvent",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "sha256",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "indexEvent",
+   "params": [
+    "i64",
+    "i32",
+    "i64",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "indexSetRoot",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "indexGasStated",
+   "params": [],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileAppend",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileCommit",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileRemove",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileSize",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "local",
+   "indexGas": "refused",
+   "arguments": "(name, nameLen, pending): the size itself, -1 for no file"
+  },
+  {
+   "module": "env",
+   "name": "fileRead",
+   "params": [
+    "i32",
+    "i32",
+    "i64",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "local",
+   "indexGas": "refused",
+   "arguments": "(name, nameLen, offset, dest, destSize): at most MAX_FILE_READ bytes a call; -1 for no file"
+  },
+  {
+   "module": "env",
+   "name": "socketSubscribe",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "eventsRegion",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "eventsWait",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "vault",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused",
+   "arguments": "(request, requestLen): a packed vault Request; the packed Reply is the result (getResult) and its size is returned"
+  }
+ ],
+ "exports": [
+  {
+   "name": "called",
+   "params": [
+    "i64",
+    "i64",
+    "i64",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "always"
+  },
+  {
+   "name": "psibase_alloc",
+   "params": [
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "required": "arguments"
+  },
+  {
+   "name": "start",
+   "params": [
+    "i64"
+   ],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "serve",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "processTransaction",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "recv",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "close",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "never"
+  }
+ ],
+ "causes": [
+  {
+   "code": 1,
+   "name": "timeout",
+   "meaning": "the run's time ran out"
+  },
+  {
+   "code": 2,
+   "name": "stack",
+   "meaning": "the stack budget or the depth of calls is exhausted, in wasm or before an export the node calls (psibase_alloc, a callee)"
+  },
+  {
+   "code": 3,
+   "name": "trap",
+   "meaning": "the wasm trapped: unreachable, memory or table out of bounds, a bad indirect call, integer division or conversion"
+  },
+  {
+   "code": 4,
+   "name": "memory",
+   "meaning": "the instance could not be given the memory or the table it asked for"
+  },
+  {
+   "code": 5,
+   "name": "storage",
+   "meaning": "the store has no room for a write"
+  },
+  {
+   "code": 6,
+   "name": "gas",
+   "meaning": "an index service's gas ran out"
+  },
+  {
+   "code": 7,
+   "name": "refused",
+   "meaning": "a host call that this code may not make here: its run mode, its privileges, a database or handle it may not use that way, any call but abortMessage while psibase_alloc runs, any call but abortMessage or a UI event after it was told of an abort, a return from an entry after it was told of an abort"
+  },
+  {
+   "code": 8,
+   "name": "argument",
+   "meaning": "an argument of a host call that the definition refuses: memory the call was pointed at that is not the instance's, a destination in the alloc form that is not 0, a destination or a cap smaller than the call's least answer, unknown flags, a row limit of 0, a key or a value over the size limit, arguments or abort bytes over their limit"
+  },
+  {
+   "code": 9,
+   "name": "alloc",
+   "meaning": "psibase_alloc is needed and the module does not export it, or what it returned does not lie inside the instance's memory"
+  },
+  {
+   "code": 10,
+   "name": "code",
+   "meaning": "the service that was to run has no code, or its code has no such entry"
+  },
+  {
+   "code": 11,
+   "name": "limit",
+   "meaning": "a limit of the transaction or of the instance other than those above: services in a transaction, open handles"
+  },
+  {
+   "code": 12,
+   "name": "node",
+   "meaning": "this node failed (its store, its engine): it says nothing of the transaction, and another node may apply it"
+  }
+ ]
+}

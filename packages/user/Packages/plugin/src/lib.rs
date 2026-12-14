@@ -19,7 +19,6 @@ use exports::packages::plugin::queries::Guest as Queries;
 use setcode::plugin::api as SetCode;
 use sites::plugin::api as Sites;
 
-
 use psibase::services::packages::PackageSource;
 use psibase::{
     fetch_all_schemas, make_refs, method, solve_dependencies, AccountNumber, Action,
@@ -394,7 +393,9 @@ fn apply_packages<
             // already is not stored again).
             let groups = psibase::package_actions(
                 package,
-                old_manifest.as_ref().map(|(manifest, name)| (manifest, name.as_str())),
+                old_manifest
+                    .as_ref()
+                    .map(|(manifest, name)| (manifest, name.as_str())),
                 Some(&mut uploader),
                 sender,
                 compression_level,
@@ -408,7 +409,8 @@ fn apply_packages<
             // The file trees and folders of a site kept in Files name the
             // uploaded chunks and each other: in order, before the
             // package's own transaction.
-            out.push_all(std::mem::take(&mut uploader.structure)).unwrap();
+            out.push_all(std::mem::take(&mut uploader.structure))
+                .unwrap();
             out.push_all(groups).unwrap();
         }
     }
@@ -442,8 +444,8 @@ impl Queries for PackagesPlugin {
             .collect())
     }
     fn get_schema(service: String) -> Result<Option<String>, HostTypes::Error> {
-        let service = AccountNumber::from_exact(&service)
-            .map_err(|e| ErrorType::JsonError(e.to_string()))?;
+        let service =
+            AccountNumber::from_exact(&service).map_err(|e| ErrorType::JsonError(e.to_string()))?;
         Ok(Server::get_json(&format!("/schema?service={service}")).ok())
     }
 }
@@ -518,7 +520,9 @@ impl PrivateApi for PackagesPlugin {
 
         let mut upload_builder = TransactionBuilder::new(
             action_limit,
-            |actions: Vec<Action>| -> Result<Vec<u8>, anyhow::Error> { Ok(psio::to_pssz(&actions)) },
+            |actions: Vec<Action>| -> Result<Vec<u8>, anyhow::Error> {
+                Ok(psio::to_pssz(&actions))
+            },
         );
         let mut packages = packages
             .into_iter()
@@ -577,7 +581,8 @@ impl PrivateApi for PackagesPlugin {
         for action in tx {
             if action.service == SitesService::SERVICE && action.method == method!("storeSys") {
                 let data =
-                    psio::from_pssz::<SitesService::action_structs::storeSys>(&action.rawData).unwrap();
+                    psio::from_pssz::<SitesService::action_structs::storeSys>(&action.rawData)
+                        .unwrap();
                 let file = Sites::File {
                     path: data.path.to_string_lossy().into_owned(),
                     content_type: data.contentType,
@@ -592,7 +597,8 @@ impl PrivateApi for PackagesPlugin {
                 && action.method == method!("stageCode")
             {
                 let data =
-                    psio::from_pssz::<SetCodeService::action_structs::stageCode>(&action.rawData).unwrap();
+                    psio::from_pssz::<SetCodeService::action_structs::stageCode>(&action.rawData)
+                        .unwrap();
                 assert!(data.vmType == 0);
                 assert!(data.vmVersion == 0);
                 SetCode::stage_service_code(&data.service.to_string(), data.id, &data.code)

@@ -43,11 +43,15 @@ fn flatten(message: Message, out: &mut Vec<Message>) {
 /// parts (doc/consensus/block-sections.md, section 12).
 fn signed_header(message: &Message) -> Option<(BlockHeader, Vec<u8>)> {
     match message {
-        Message::Block(BlockMessage { block }) | Message::BlockHeader(BlockHeaderMessage { block }) => {
+        Message::Block(BlockMessage { block })
+        | Message::BlockHeader(BlockHeaderMessage { block }) => {
             let signed = block.decode().unwrap();
             Some((signed.block.header, signed.signature))
         }
-        Message::BlockParts(m) => Some((psibase::stored_header(&m.block).unwrap(), m.signature.clone())),
+        Message::BlockParts(m) => Some((
+            psibase::stored_header(&m.block).unwrap(),
+            m.signature.clone(),
+        )),
         _ => None,
     }
 }
@@ -78,7 +82,11 @@ fn kind(claim: &Claim) -> String {
     format!(
         "{} {}",
         claim.service,
-        if point == 33 { "compressed" } else { "uncompressed" }
+        if point == 33 {
+            "compressed"
+        } else {
+            "uncompressed"
+        }
     )
 }
 
@@ -97,13 +105,18 @@ fn blocks_signed_with_every_kind_of_key() {
             (
                 k["label"].as_str().unwrap().to_string(),
                 Claim {
-                    service: AccountNumber::from_exact(k["claim"]["service"].as_str().unwrap()).unwrap(),
+                    service: AccountNumber::from_exact(k["claim"]["service"].as_str().unwrap())
+                        .unwrap(),
                     rawData: unhex(k["claim"]["rawData"].as_str().unwrap()),
                 },
             )
         })
         .collect();
-    assert_eq!(claims.len(), 9, "the capture changes the producer key nine times");
+    assert_eq!(
+        claims.len(),
+        9,
+        "the capture changes the producer key nine times"
+    );
 
     let records = capture::read(&fixtures().join("tap-a.reduced.p2pcap.gz")).unwrap();
     let mut blocks_by_key: BTreeMap<String, usize> = BTreeMap::new();
@@ -122,7 +135,8 @@ fn blocks_signed_with_every_kind_of_key() {
                 let matching: Vec<&String> = claims
                     .iter()
                     .filter(|(_, claim)| {
-                        psinode_prover::verify(&claim.rawData, preimage.as_ref(), &block_signature).is_ok()
+                        psinode_prover::verify(&claim.rawData, preimage.as_ref(), &block_signature)
+                            .is_ok()
                     })
                     .map(|(label, _)| label)
                     .collect();
@@ -148,7 +162,11 @@ fn blocks_signed_with_every_kind_of_key() {
                 }
                 let preimage = StateSignatureInfo::new(&m.state);
                 assert_eq!(
-                    psinode_prover::verify(&m.signature.claim.rawData, preimage.as_ref(), &m.signature.rawData),
+                    psinode_prover::verify(
+                        &m.signature.claim.rawData,
+                        preimage.as_ref(),
+                        &m.signature.rawData
+                    ),
                     Ok(()),
                     "state checksum of block {}",
                     get_block_num(&m.blockId)
@@ -174,7 +192,10 @@ fn blocks_signed_with_every_kind_of_key() {
         "verify-br1 compressed",
         "verify-br1 uncompressed",
     ] {
-        assert!(state_by_kind.get(kind).copied().unwrap_or(0) >= 1, "state checksums signed with {kind}");
+        assert!(
+            state_by_kind.get(kind).copied().unwrap_or(0) >= 1,
+            "state checksums signed with {kind}"
+        );
     }
 }
 
@@ -235,7 +256,9 @@ fn difftest_fixtures_verify() {
                                 preimage.as_ref(),
                                 &signature.rawData,
                             )
-                            .unwrap_or_else(|e| panic!("{}: snapshot signature: {e}", path.display()));
+                            .unwrap_or_else(|e| {
+                                panic!("{}: snapshot signature: {e}", path.display())
+                            });
                             *counts.entry("snapshot verify").or_default() += 1;
                         }
                     }
@@ -246,7 +269,8 @@ fn difftest_fixtures_verify() {
                         }
                         let preimage = BlockSignatureInfo::new(&block_id(&header));
                         if claims.iter().any(|claim| {
-                            psinode_prover::verify(&claim.rawData, preimage.as_ref(), &signature).is_ok()
+                            psinode_prover::verify(&claim.rawData, preimage.as_ref(), &signature)
+                                .is_ok()
                         }) {
                             *counts.entry("block").or_default() += 1;
                         } else {

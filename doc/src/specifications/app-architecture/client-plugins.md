@@ -1001,6 +1001,24 @@ only the key, the port and the nonce.
 {"v":1,"chain":"<the network's chain id, hex>","account":"alice","keyType":"secp256k1","privateKey":"<WIF, or a PKCS #8 PEM document>","expires":<seconds since 1970>}
 ```
 
+A record of an account that has **key roots** (an account of a passkey: its key in every app
+is derived from two roots its passkey makes; `packages/user/Vault/README.md`, "Key roots")
+carries one more member, after `expires`:
+
+```json
+"roots":{"enc":"<64 bytes, hex>","sig":"<64 bytes, hex>"}
+```
+
+each the root's private key (32 bytes) followed by its chain code (32): the root things are
+sealed to, and the root that signs. The terminal hands them to its vault process, which holds
+them in memory only (no file, no passphrase and no keychain entry holds them; there is no
+export of them; they are gone when that process ends, and the next sign-in through the browser
+hands them over again) and answers its plugins' `app_decap` and `app_sign` from them, as the
+browser's vault does. An account handed over without the member (one signed in from a key file has no roots)
+is signed in, and a plugin that asks for its key in an app is told `vault-locked`, with the way
+on. What the member gives whoever opens the record is more than the signing key and outlives
+it: the account's key in every app, which replacing the signing key does not take back.
+
 `expires` should be a few minutes ahead. It limits how long a sealed record that was made but
 not delivered (a tab left open, a text copied and not pasted) can still sign a terminal in: a
 record past it is refused. The TERMINAL's clock judges it (the page's clock only wrote it), so

@@ -28,7 +28,10 @@ pub struct Db {
 impl Db {
     pub fn open(mode: KvMode) -> Db {
         let prefix = psio::to_key(&SERVICE);
-        Db { handle: KvHandle::new(DbId::Service, &prefix, mode), prefix }
+        Db {
+            handle: KvHandle::new(DbId::Service, &prefix, mode),
+            prefix,
+        }
     }
 
     fn full(&self, key: &[u8]) -> Vec<u8> {
@@ -53,20 +56,25 @@ impl Read for Db {
     // `from` to the end of that prefix. A prefix with no end (every byte
     // 255) is the empty upper bound, which is none.
     fn next(&self, from: &[u8], prefix: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-        let end = psio::key::key_prefix_upper_bound(&self.full(&from[..prefix])).unwrap_or_default();
+        let end =
+            psio::key::key_prefix_upper_bound(&self.full(&from[..prefix])).unwrap_or_default();
         self.found(kv_first(&self.handle, &self.full(from), &end))
     }
     // The rows that start with `before[..prefix]` before `before`: from the
     // prefix itself, the least key that starts with it, to `before`. The
     // upper bound is never the empty one: it holds the service's account.
     fn prev(&self, before: &[u8], prefix: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-        self.found(kv_last(&self.handle, &self.full(&before[..prefix]), &self.full(before)))
+        self.found(kv_last(
+            &self.handle,
+            &self.full(&before[..prefix]),
+            &self.full(before),
+        ))
     }
 }
 
 impl Store for Db {
     fn put(&mut self, key: &[u8], value: &[u8]) {
-        kv_put_bytes(&self.handle, &self.full(key), value)
+        kv_put_bytes(&self.handle, &self.full(key), value);
     }
     fn remove(&mut self, key: &[u8]) {
         kv_remove_bytes(&self.handle, &self.full(key))
@@ -91,8 +99,8 @@ pub mod service {
 
     /// The block's time, in seconds. One field of the header, read where it lies.
     fn now() -> u32 {
-        let action = psio::to_pssz(&Transact::pack_from(get_service()).currentBlock());
-        let header = get_result_bytes(call_or_abort(&action, 0));
+        let act = Transact::pack_from(get_service()).currentBlock();
+        let header = call_or_abort(act.sender, act.service, act.method, &act.rawData, 0);
         use psibase::BlockHeaderPsszAccessors;
         let time = psio::PsszView::<BlockHeader>::trusted(&header).time();
         let micros = i64::from_le_bytes(time.bytes()[..8].try_into().unwrap());
@@ -117,7 +125,11 @@ pub mod service {
     }
 
     fn body(brotli: bool, textLen: u16, bytes: Vec<u8>) -> Body {
-        Body { brotli, text_len: textLen, bytes }
+        Body {
+            brotli,
+            text_len: textLen,
+            bytes,
+        }
     }
 
     fn hash(bytes: &[u8]) -> u128 {
@@ -131,7 +143,14 @@ pub mod service {
 
     /// The sender becomes the community's owner, admin and member 1. Its id.
     #[action]
-    fn createCommunity(slug: String, flags: u8, hue: u16, glyph: String, name: String, description: String) -> u32 {
+    fn createCommunity(
+        slug: String,
+        flags: u8,
+        hue: u16,
+        glyph: String,
+        name: String,
+        description: String,
+    ) -> u32 {
         act(|a| a.create_community(slug, flags, hue, glyph, name, description))
     }
 
@@ -148,7 +167,14 @@ pub mod service {
 
     /// Makes or changes one category, 1 to 32. Admins.
     #[action]
-    fn setCategory(community: u32, category: u8, hue: u16, flags: u8, name: String, description: String) {
+    fn setCategory(
+        community: u32,
+        category: u8,
+        hue: u16,
+        flags: u8,
+        name: String,
+        description: String,
+    ) {
         act(|a| a.set_category(community, category, hue, flags, name, description))
     }
 
@@ -244,19 +270,51 @@ pub mod service {
 
     /// The topic's id.
     #[action]
-    fn newTopic(community: u32, category: u8, title: String, brotli: bool, textLen: u16, body: Vec<u8>) -> u32 {
-        act(|a| a.new_topic(community, category, title, self::body(brotli, textLen, body))).topic
+    fn newTopic(
+        community: u32,
+        category: u8,
+        title: String,
+        brotli: bool,
+        textLen: u16,
+        body: Vec<u8>,
+    ) -> u32 {
+        act(|a| {
+            a.new_topic(
+                community,
+                category,
+                title,
+                self::body(brotli, textLen, body),
+            )
+        })
+        .topic
     }
 
     /// The post's number. `replyTo` 0: the topic. A mention of an account
     /// that is not a member is dropped.
     #[action]
-    fn reply(community: u32, topic: u32, replyTo: u16, mentions: Vec<AccountNumber>, brotli: bool, textLen: u16, body: Vec<u8>) -> u16 {
+    fn reply(
+        community: u32,
+        topic: u32,
+        replyTo: u16,
+        mentions: Vec<AccountNumber>,
+        brotli: bool,
+        textLen: u16,
+        body: Vec<u8>,
+    ) -> u16 {
         if mentions.len() > forum_core::rows::bound::MENTIONS {
             abort_message("at most 8 mentions");
         }
         let mentions: Vec<u64> = mentions.iter().map(|account| account.value).collect();
-        act(|a| a.reply(community, topic, replyTo, &mentions, self::body(brotli, textLen, body))).post
+        act(|a| {
+            a.reply(
+                community,
+                topic,
+                replyTo,
+                &mentions,
+                self::body(brotli, textLen, body),
+            )
+        })
+        .post
     }
 
     #[action]

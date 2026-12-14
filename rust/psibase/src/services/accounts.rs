@@ -2,10 +2,11 @@
 
 use crate::AccountNumber;
 
-
 pub const MIN_ALLOWED_ACCOUNT_LENGTH: u8 = 8;
 // TODO: tables
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub struct Account {
     pub accountNum: AccountNumber,
     pub authService: AccountNumber,

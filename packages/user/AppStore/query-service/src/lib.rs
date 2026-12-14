@@ -169,24 +169,44 @@ mod service {
     }
 
     fn count(app: AccountNumber) -> u64 {
-        CountTable::with_service(STORE).get_index_pk().get(&app).map_or(0, |row| row.added)
+        CountTable::with_service(STORE)
+            .get_index_pk()
+            .get(&app)
+            .map_or(0, |row| row.added)
     }
 
     fn rating_row(app: AccountNumber) -> Rating {
-        RatingTable::with_service(STORE).get_index_pk().get(&app).unwrap_or_else(|| Rating::of(app))
+        RatingTable::with_service(STORE)
+            .get_index_pk()
+            .get(&app)
+            .unwrap_or_else(|| Rating::of(app))
     }
 
     fn rating(app: AccountNumber) -> RatingSummary {
         let row = rating_row(app);
-        RatingSummary { reviews: row.reviews(), tenths: row.tenths(), average: crate::average_says(row.tenths()), bars: row.bars().into_iter().rev().collect() }
+        RatingSummary {
+            reviews: row.reviews(),
+            tenths: row.tenths(),
+            average: crate::average_says(row.tenths()),
+            bars: row.bars().into_iter().rev().collect(),
+        }
     }
 
     fn review_node(row: Review) -> ReviewNode {
-        ReviewNode { account: row.account.to_string(), name: listing::display_name(row.account), stars: row.stars as u32, time: row.time, text: row.text }
+        ReviewNode {
+            account: row.account.to_string(),
+            name: listing::display_name(row.account),
+            stars: row.stars as u32,
+            time: row.time,
+            text: row.text,
+        }
     }
 
     fn review_of(app: AccountNumber, account: AccountNumber) -> Option<ReviewNode> {
-        ReviewTable::with_service(STORE).get_index_pk().get(&(app, account)).map(review_node)
+        ReviewTable::with_service(STORE)
+            .get_index_pk()
+            .get(&(app, account))
+            .map(review_node)
     }
 
     /// The card of a row, or nothing where the row is no longer true.
@@ -201,7 +221,11 @@ mod service {
             account: row.app.to_string(),
             name: row.name.clone(),
             line: row.line.clone(),
-            category: CATEGORIES.get(row.category as usize).copied().unwrap_or("tools").to_string(),
+            category: CATEGORIES
+                .get(row.category as usize)
+                .copied()
+                .unwrap_or("tools")
+                .to_string(),
             icon: listing::icon(row).is_some(),
             banner: listing::banner(row).is_some(),
             version: row.folder_id.clone(),
@@ -217,17 +241,67 @@ mod service {
         /// The apps of the account that asks: the pre-added ones it did
         /// not remove, then the ones it added. At most 200.
         fn mine(&self) -> Result<Vec<AccountNumber>, String> {
-            let Some(user) = self.user else { return Err("sign in to see your apps".to_string()) };
+            let Some(user) = self.user else {
+                return Err("sign in to see your apps".to_string());
+            };
             let hidden = HiddenTable::with_service(STORE);
-            let mut apps: Vec<AccountNumber> = pre_added(STORE).into_iter().filter(|app| hidden.get_index_pk().get(&(user, *app)).is_none()).collect();
+            let mut apps: Vec<AccountNumber> = pre_added(STORE)
+                .into_iter()
+                .filter(|app| hidden.get_index_pk().get(&(user, *app)).is_none())
+                .collect();
             let from_pre = apps.len();
-            for row in AddedTable::with_service(STORE).get_index_pk().range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX))).take(MAX_MINE) {
+            for row in AddedTable::with_service(STORE)
+                .get_index_pk()
+                .range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX)))
+                .take(MAX_MINE)
+            {
                 if !apps[..from_pre].contains(&row.app) {
                     apps.push(row.app);
                 }
             }
             Ok(apps)
         }
+    }
+
+    /// The block of the newest of the store's history events `event`: of
+    /// `account`'s own (`added`, `shown`: each carries the account in its
+    /// column `account`, which the package indexes), or, with no account,
+    /// of them all (`preAddedSet`, of which there is one for each change
+    /// of the network's list). 0: there is none. One row is come to: the
+    /// newest. Its block is the node's own record of blocks (the newest
+    /// `blockStart` at or before the event), as Exchange reads the block
+    /// of a trade.
+    fn last_block_of(event: &str, account: Option<AccountNumber>) -> u32 {
+        let of = if account.is_some() {
+            "WHERE account = ? "
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT r.id AS id, b.blockNum AS block FROM \
+             (SELECT ROWID AS id FROM \"history.appstore.{event}\" {of}\
+             ORDER BY ROWID DESC LIMIT 1) r \
+             LEFT JOIN \"history.transact.blockStart\" b ON b.ROWID=(\
+             SELECT ROWID FROM \"history.transact.blockStart\" \
+             WHERE ROWID<=r.id ORDER BY ROWID DESC LIMIT 1)"
+        );
+        let json = psibase::services::r_events::Wrapper::call().sqlQuery(
+            sql,
+            account
+                .iter()
+                .map(|account| account.to_string().into())
+                .collect(),
+        );
+        let rows: serde_json::Value = serde_json::from_slice(&json).unwrap_or_default();
+        let number = |value: &serde_json::Value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+        };
+        rows.get(0)
+            .and_then(|row| number(&row["block"]))
+            .and_then(|block| u32::try_from(block).ok())
+            .unwrap_or(0)
     }
 
     /// What a field that can refuse answers: the refusal is the field's
@@ -246,7 +320,13 @@ mod service {
         /// The listed apps in the order of their names: all, those of one
         /// `category`, those whose name starts with `search`. At most 48
         /// at a time; `after`: the cursor of the last one had.
-        fn apps(&self, category: Option<String>, search: Option<String>, first: Option<u32>, after: Option<String>) -> Answer<CardPage> {
+        fn apps(
+            &self,
+            category: Option<String>,
+            search: Option<String>,
+            first: Option<u32>,
+            after: Option<String>,
+        ) -> Answer<CardPage> {
             let first = (first.unwrap_or(24) as usize).clamp(1, MAX_PAGE);
             let prefix = name_key(search.as_deref().unwrap_or(""));
             if prefix.len() > appstore::MAX_NAME {
@@ -254,15 +334,21 @@ mod service {
             }
             let category = match category.as_deref() {
                 None | Some("") => None,
-                Some(name) => Some(category_of(name).ok_or_else(|| "not a category of the store".to_string())?),
+                Some(name) => Some(
+                    category_of(name).ok_or_else(|| "not a category of the store".to_string())?,
+                ),
             };
             // The cursor is the account of the last card: its row says where the walk goes on.
             let table = ListingTable::with_service(STORE);
             let from = match after.as_deref().filter(|c| !c.is_empty()) {
                 None => (prefix.clone(), AccountNumber::new(0)),
                 Some(cursor) => {
-                    let app = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
-                    let row = table.get_index_pk().get(&app).ok_or_else(|| "that app is no longer listed: start again".to_string())?;
+                    let app = AccountNumber::from_exact(cursor)
+                        .map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table
+                        .get_index_pk()
+                        .get(&app)
+                        .ok_or_else(|| "that app is no longer listed: start again".to_string())?;
                     (row.name_key, AccountNumber::new(app.value + 1))
                 }
             };
@@ -280,7 +366,10 @@ mod service {
                 }
                 page.end_cursor = row.app.to_string();
                 if let Some(node) = card(&row, &pre) {
-                    page.edges.push(CardEdge { cursor: row.app.to_string(), node });
+                    page.edges.push(CardEdge {
+                        cursor: row.app.to_string(),
+                        node,
+                    });
                 }
                 true
             };
@@ -293,7 +382,10 @@ mod service {
                     }
                 }
                 Some(category) => {
-                    for row in table.get_index_by_category().range((category, from.0, from.1)..(category + 1, String::new(), AccountNumber::new(0))) {
+                    for row in table.get_index_by_category().range(
+                        (category, from.0, from.1)
+                            ..(category + 1, String::new(), AccountNumber::new(0)),
+                    ) {
                         if !take(row) {
                             break;
                         }
@@ -307,7 +399,9 @@ mod service {
         /// longer true.
         fn app(&self, account: String) -> Option<AppPage> {
             let account = AccountNumber::from_exact(&account).ok()?;
-            let row = ListingTable::with_service(STORE).get_index_pk().get(&account)?;
+            let row = ListingTable::with_service(STORE)
+                .get_index_pk()
+                .get(&account)?;
             let pre = pre_added(STORE);
             let card = card(&row, &pre)?;
             let manifest = listing::manifest(&row);
@@ -316,7 +410,11 @@ mod service {
                 .iter()
                 .map(|(account, reason)| Dependency {
                     account: account.to_string(),
-                    name: ListingTable::with_service(STORE).get_index_pk().get(account).map(|row| row.name).unwrap_or_default(),
+                    name: ListingTable::with_service(STORE)
+                        .get_index_pk()
+                        .get(account)
+                        .map(|row| row.name)
+                        .unwrap_or_default(),
                     reason: reason.clone(),
                 })
                 .collect();
@@ -333,6 +431,31 @@ mod service {
                 my_review: self.user.and_then(|user| review_of(account, user)),
                 card,
             })
+        }
+
+        /// The number of the block in which the list `account` sees
+        /// (`myApps`, `dock`) last changed: by its own act (it added an
+        /// app, removed one, hid a pre-added one or took it back), or
+        /// because the apps everybody has were set anew (`setPreAdded`),
+        /// whichever is later. 0: neither ever happened (or the node keeps
+        /// no events that far back). PUBLIC, of any account, with or
+        /// without a session: a page that kept an account's list asks this
+        /// one number to know whether what it kept is still so
+        /// (gofractally/psibase#2315).
+        ///
+        /// A BLOCK NUMBER AND NOT A HASH OF THE LIST: the list is the
+        /// account's own, and a hash of a small set lets anybody test a
+        /// guess of what is in it. The number says only when.
+        ///
+        /// NO ROW IS KEPT FOR IT: it is read from the events the changes
+        /// emit already (`added` and `shown`, by the index over their
+        /// account; `preAddedSet`, the newest).
+        fn myAppsStamp(&self, account: String) -> Answer<u32> {
+            let account = AccountNumber::from_exact(&account)
+                .map_err(|_| "that is not an account".to_string())?;
+            Ok(last_block_of("added", Some(account))
+                .max(last_block_of("shown", Some(account)))
+                .max(last_block_of("preAddedSet", None)))
         }
 
         /// The apps of the account that asks: the pre-added ones it did
@@ -354,22 +477,26 @@ mod service {
                 .mine()?
                 .into_iter()
                 .map(|app| {
-                    table.get_index_pk().get(&app).and_then(|row| card(&row, &pre)).unwrap_or_else(|| Card {
-                        account: app.to_string(),
-                        name: String::new(),
-                        line: String::new(),
-                        category: String::new(),
-                        icon: false,
-                        banner: false,
-                        version: String::new(),
-                        control: String::new(),
-                        added: 0,
-                        pre_added: pre.contains(&app),
-                        published: 0,
-                        updated: 0,
-                        reviews: 0,
-                        rating: 0,
-                    })
+                    table
+                        .get_index_pk()
+                        .get(&app)
+                        .and_then(|row| card(&row, &pre))
+                        .unwrap_or_else(|| Card {
+                            account: app.to_string(),
+                            name: String::new(),
+                            line: String::new(),
+                            category: String::new(),
+                            icon: false,
+                            banner: false,
+                            version: String::new(),
+                            control: String::new(),
+                            added: 0,
+                            pre_added: pre.contains(&app),
+                            published: 0,
+                            updated: 0,
+                            reviews: 0,
+                            rating: 0,
+                        })
                 })
                 .collect())
         }
@@ -379,21 +506,37 @@ mod service {
         fn featured(&self) -> Vec<Card> {
             let pre = pre_added(STORE);
             let table = ListingTable::with_service(STORE);
-            FeaturedTable::with_service(STORE).get_index_pk().get(&()).map(|row| row.apps).unwrap_or_default().iter().filter_map(|app| card(&table.get_index_pk().get(app)?, &pre)).collect()
+            FeaturedTable::with_service(STORE)
+                .get_index_pk()
+                .get(&())
+                .map(|row| row.apps)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|app| card(&table.get_index_pk().get(app)?, &pre))
+                .collect()
         }
 
         /// How `app` is rated: the count, the average, and how many
         /// reviews gave each number of stars.
         fn rating(&self, app: String) -> Answer<RatingSummary> {
-            Ok(rating(AccountNumber::from_exact(&app).map_err(|_| "that is not an account".to_string())?))
+            Ok(rating(
+                AccountNumber::from_exact(&app)
+                    .map_err(|_| "that is not an account".to_string())?,
+            ))
         }
 
         /// The reviews of `app`, newest first, at most 20 at a time;
         /// `after`: the `endCursor` of the page before. Public: every
         /// review is shown to everybody, whether or not its author still
         /// has the app.
-        fn reviews(&self, app: String, first: Option<u32>, after: Option<String>) -> Answer<ReviewPage> {
-            let app = AccountNumber::from_exact(&app).map_err(|_| "that is not an account".to_string())?;
+        fn reviews(
+            &self,
+            app: String,
+            first: Option<u32>,
+            after: Option<String>,
+        ) -> Answer<ReviewPage> {
+            let app = AccountNumber::from_exact(&app)
+                .map_err(|_| "that is not an account".to_string())?;
             let first = (first.unwrap_or(MAX_REVIEWS as u32) as usize).clamp(1, MAX_REVIEWS);
             let table = ReviewTable::with_service(STORE);
             // The cursor is the account of the last review given: its row says where the walk goes on.
@@ -401,8 +544,12 @@ mod service {
             let upper = match after.as_deref().filter(|c| !c.is_empty()) {
                 None => Included((app, u32::MAX, AccountNumber::new(u64::MAX))),
                 Some(cursor) => {
-                    let account = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
-                    let row = table.get_index_pk().get(&(app, account)).ok_or_else(|| "that review is no longer there: start again".to_string())?;
+                    let account = AccountNumber::from_exact(cursor)
+                        .map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table
+                        .get_index_pk()
+                        .get(&(app, account))
+                        .ok_or_else(|| "that review is no longer there: start again".to_string())?;
                     Excluded((app, row.time, account))
                 }
             };
@@ -433,16 +580,25 @@ mod service {
     }
 
     #[action]
-    fn serveSys(request: HttpRequest, _socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        _socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if get_sender() != http_server::SERVICE {
             abort_message("only the HTTP service may call serveSys");
         }
         // A request passed on from another app's page carries that app's
         // visitor: it is answered as nobody.
-        let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
+        let passed_on = request
+            .headers
+            .iter()
+            .any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
         // The pictures, then the queries (`POST /pql`, `GET /pql-schema`);
         // anything else is a file of the store's own site, kept in Files.
-        listing::serve(&request).or_else(|| serve_pql(&request, &Query { user })).or_else(|| psibase::serve_site(&request, "site"))
+        listing::serve(&request)
+            .or_else(|| serve_pql(&request, &Query { user }))
+            .or_else(|| psibase::serve_site(&request, "site"))
     }
 }

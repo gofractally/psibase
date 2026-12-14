@@ -67,7 +67,10 @@ impl Cid {
         Cid { codec: RAW, digest }
     }
     pub fn node(digest: Digest) -> Cid {
-        Cid { codec: DAG_PB, digest }
+        Cid {
+            codec: DAG_PB,
+            digest,
+        }
     }
     /// The id of a file that is one chunk.
     pub fn of_chunk(bytes: &[u8]) -> Cid {
@@ -85,10 +88,18 @@ impl Cid {
         out
     }
     pub fn from_bytes(bytes: &[u8]) -> Option<Cid> {
-        if bytes.len() != 36 || bytes[0] != 1 || bytes[2] != 0x12 || bytes[3] != 0x20 || (bytes[1] != RAW && bytes[1] != DAG_PB) {
+        if bytes.len() != 36
+            || bytes[0] != 1
+            || bytes[2] != 0x12
+            || bytes[3] != 0x20
+            || (bytes[1] != RAW && bytes[1] != DAG_PB)
+        {
             return None;
         }
-        Some(Cid { codec: bytes[1], digest: bytes[4..].try_into().ok()? })
+        Some(Cid {
+            codec: bytes[1],
+            digest: bytes[4..].try_into().ok()?,
+        })
     }
     /// The text form: `b`, then base32 in lower case without padding.
     pub fn parse(text: &str) -> Option<Cid> {
@@ -146,7 +157,9 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.len() % 2 != 0 || !text.is_ascii() {
         return None;
     }
-    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok())
+        .collect()
 }
 pub fn digest_of_hex(text: &str) -> Option<Digest> {
     unhex(text)?.try_into().ok()
@@ -221,11 +234,21 @@ pub struct NodeSpec {
 /// before parents, and the file's handle. One chunk: no node, and the
 /// handle is the chunk's own id.
 pub fn build_tree(chunks: &[(Digest, u32)]) -> (Cid, Vec<NodeSpec>) {
-    assert!(!chunks.is_empty(), "a file has at least one chunk (an empty file has one empty chunk)");
+    assert!(
+        !chunks.is_empty(),
+        "a file has at least one chunk (an empty file has one empty chunk)"
+    );
     if chunks.len() == 1 {
         return (Cid::raw(chunks[0].0), Vec::new());
     }
-    let mut level: Vec<Link> = chunks.iter().map(|(d, n)| Link { cid: Cid::raw(*d), size: *n as u64, tsize: *n as u64 }).collect();
+    let mut level: Vec<Link> = chunks
+        .iter()
+        .map(|(d, n)| Link {
+            cid: Cid::raw(*d),
+            size: *n as u64,
+            tsize: *n as u64,
+        })
+        .collect();
     let mut nodes = Vec::new();
     let mut depth = 1u8;
     loop {
@@ -235,8 +258,18 @@ pub fn build_tree(chunks: &[(Digest, u32)]) -> (Cid, Vec<NodeSpec>) {
             let digest = sha256(&bytes);
             let size = group.iter().map(|l| l.size).sum();
             let tsize = bytes.len() as u64 + group.iter().map(|l| l.tsize).sum::<u64>();
-            nodes.push(NodeSpec { digest, depth, children: group.iter().map(|l| l.cid.digest).collect(), size, tsize });
-            above.push(Link { cid: Cid::node(digest), size, tsize });
+            nodes.push(NodeSpec {
+                digest,
+                depth,
+                children: group.iter().map(|l| l.cid.digest).collect(),
+                size,
+                tsize,
+            });
+            above.push(Link {
+                cid: Cid::node(digest),
+                size,
+                tsize,
+            });
         }
         if above.len() == 1 {
             return (above[0].cid, nodes);
@@ -249,7 +282,14 @@ pub fn build_tree(chunks: &[(Digest, u32)]) -> (Cid, Vec<NodeSpec>) {
 /// The handle of a file of these bytes (which are all in memory: for
 /// tests and small files; an uploader hashes chunk by chunk).
 pub fn handle_of(bytes: &[u8]) -> Cid {
-    let chunks: Vec<(Digest, u32)> = if bytes.is_empty() { vec![(sha256(&[]), 0)] } else { bytes.chunks(CHUNK).map(|c| (sha256(c), c.len() as u32)).collect() };
+    let chunks: Vec<(Digest, u32)> = if bytes.is_empty() {
+        vec![(sha256(&[]), 0)]
+    } else {
+        bytes
+            .chunks(CHUNK)
+            .map(|c| (sha256(c), c.len() as u32))
+            .collect()
+    };
     build_tree(&chunks).0
 }
 
@@ -306,8 +346,20 @@ impl Entry {
     /// `app.js.br` is the entry `app.js`, compressed.
     pub fn of_link(link: &str, cid: Cid, tsize: u64, kind: u8) -> Entry {
         match link.strip_suffix(BR_ENDING).filter(|_| kind == FILE) {
-            Some(name) => Entry { name: name.to_string(), cid, tsize, kind, encoding: BR },
-            None => Entry { name: link.to_string(), cid, tsize, kind, encoding: PLAIN },
+            Some(name) => Entry {
+                name: name.to_string(),
+                cid,
+                tsize,
+                kind,
+                encoding: BR,
+            },
+            None => Entry {
+                name: link.to_string(),
+                cid,
+                tsize,
+                kind,
+                encoding: PLAIN,
+            },
         }
     }
 
@@ -321,7 +373,12 @@ impl Entry {
     }
 
     fn link_len(&self) -> usize {
-        self.name.len() + if self.encoding == BR { BR_ENDING.len() } else { 0 }
+        self.name.len()
+            + if self.encoding == BR {
+                BR_ENDING.len()
+            } else {
+                0
+            }
     }
 }
 
@@ -334,11 +391,15 @@ impl Entry {
 /// and the links are in the order of THOSE names (which is the order of
 /// the entries unless one is compressed: `a.js.br` comes after `a.js.a`).
 pub fn folder_node(entries: &[Entry]) -> Vec<u8> {
-    let mut links: Vec<(std::borrow::Cow<'_, str>, &Entry)> = entries.iter().map(|entry| (entry.link_name(), entry)).collect();
+    let mut links: Vec<(std::borrow::Cow<'_, str>, &Entry)> = entries
+        .iter()
+        .map(|entry| (entry.link_name(), entry))
+        .collect();
     if entries.iter().any(|entry| entry.encoding != PLAIN) {
         links.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     }
-    let mut out = Vec::with_capacity(links.iter().map(|(name, _)| name.len() + 56).sum::<usize>() + 4);
+    let mut out =
+        Vec::with_capacity(links.iter().map(|(name, _)| name.len() + 56).sum::<usize>() + 4);
     for (name, entry) in &links {
         let mut body = Vec::with_capacity(name.len() + 52);
         body.extend_from_slice(&[0x0a, 36]);
@@ -367,14 +428,21 @@ pub const fn link_bytes(name: usize, tsize: u64) -> usize {
 /// what the profile measures to decide that a directory is too large to
 /// be one node.
 pub fn folder_bytes(entries: &[Entry]) -> usize {
-    FOLDER_DATA_BYTES + entries.iter().map(|e| link_bytes(e.link_len(), e.tsize)).sum::<usize>()
+    FOLDER_DATA_BYTES
+        + entries
+            .iter()
+            .map(|e| link_bytes(e.link_len(), e.tsize))
+            .sum::<usize>()
 }
 
 /// A folder's content id, and the bytes of every block under it, itself
 /// included: what a link to it says.
 pub fn folder_id(entries: &[Entry]) -> (Cid, u64) {
     let bytes = folder_node(entries);
-    (Cid::node(sha256(&bytes)), bytes.len() as u64 + entries.iter().map(|e| e.tsize).sum::<u64>())
+    (
+        Cid::node(sha256(&bytes)),
+        bytes.len() as u64 + entries.iter().map(|e| e.tsize).sum::<u64>(),
+    )
 }
 
 /// Puts entries in a folder's order: the bytes of their names, ascending.
@@ -433,14 +501,23 @@ pub struct Stored {
 /// of the names' bytes, and nothing else. No room is declared for later
 /// fields. The bound on the number of entries is what [`MAX_FOLDER_BYTES`]
 /// allows the least links ([`MAX_ENTRIES`]).
-pub type StoredFolder = psio::pssz::BoundedMap<psio::pssz::BoundedRawString<NAME_MAX>, Stored, MAX_ENTRIES>;
+pub type StoredFolder =
+    psio::pssz::BoundedMap<psio::pssz::BoundedRawString<NAME_MAX>, Stored, MAX_ENTRIES>;
 pub type FolderView<'a> = psio::PsszView<'a, StoredFolder, psio::Pssz>;
 
 /// The stored form of entries that are in order and pass [`folder_fault`].
 pub fn folder_pack(entries: &[Entry]) -> Vec<u8> {
     let mut map = StoredFolder::default();
     for entry in entries {
-        map.0.insert(psio::pssz::BoundedRawString(entry.name.as_bytes().to_vec()), Stored { id: entry.cid.to_bytes(), size: entry.tsize, kind: entry.kind, encoding: entry.encoding });
+        map.0.insert(
+            psio::pssz::BoundedRawString(entry.name.as_bytes().to_vec()),
+            Stored {
+                id: entry.cid.to_bytes(),
+                size: entry.tsize,
+                kind: entry.kind,
+                encoding: entry.encoding,
+            },
+        );
     }
     psio::to_pssz(&map)
 }
@@ -457,7 +534,13 @@ pub fn entry_at(view: &FolderView<'_>, i: usize) -> Entry {
     let name = String::from_utf8_lossy(row.key().bytes()).into_owned();
     let value = row.value();
     let id = value.field::<0>();
-    Entry { name, cid: Cid::from_bytes(id.bytes()).expect("a stored folder's entry is a content id"), tsize: value.field::<1>().get(), kind: value.field::<2>().get(), encoding: value.field::<3>().get() }
+    Entry {
+        name,
+        cid: Cid::from_bytes(id.bytes()).expect("a stored folder's entry is a content id"),
+        tsize: value.field::<1>().get(),
+        kind: value.field::<2>().get(),
+        encoding: value.field::<3>().get(),
+    }
 }
 
 /// The first entry whose name is not before `name`: a binary search over
@@ -556,20 +639,147 @@ pub const SHOWN_TEXT: &str = "text/plain; charset=utf-8";
 
 /// The names that are text without an ending saying so.
 const TEXT_NAMES: &[&str] = &[
-    "readme", "license", "licence", "copying", "notice", "authors", "contributors", "changelog", "changes", "todo", "version", "makefile", "dockerfile", "gemfile", "rakefile", "procfile", "justfile",
+    "readme",
+    "license",
+    "licence",
+    "copying",
+    "notice",
+    "authors",
+    "contributors",
+    "changelog",
+    "changes",
+    "todo",
+    "version",
+    "makefile",
+    "dockerfile",
+    "gemfile",
+    "rakefile",
+    "procfile",
+    "justfile",
 ];
 
 /// The endings that are text or source: shown as text.
 const TEXT_ENDINGS: &[&str] = &[
     // Plain text, documents, data, settings.
-    "txt", "text", "log", "md", "markdown", "rst", "adoc", "tex", "bib", "csv", "tsv", "json", "jsonl", "ndjson", "json5", "geojson", "map", "xml", "xsd", "xsl", "yaml", "yml", "toml", "ini", "cfg",
-    "conf", "properties", "env", "lock", "editorconfig", "gitignore", "gitattributes", "gitmodules", "diff", "patch", "srt", "vtt",
+    "txt",
+    "text",
+    "log",
+    "md",
+    "markdown",
+    "rst",
+    "adoc",
+    "tex",
+    "bib",
+    "csv",
+    "tsv",
+    "json",
+    "jsonl",
+    "ndjson",
+    "json5",
+    "geojson",
+    "map",
+    "xml",
+    "xsd",
+    "xsl",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "env",
+    "lock",
+    "editorconfig",
+    "gitignore",
+    "gitattributes",
+    "gitmodules",
+    "diff",
+    "patch",
+    "srt",
+    "vtt",
     // What a browser would run or lay out if it were given its own type: its text, here.
-    "html", "htm", "xhtml", "css", "scss", "sass", "less", "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte",
+    "html",
+    "htm",
+    "xhtml",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "js",
+    "mjs",
+    "cjs",
+    "jsx",
+    "ts",
+    "mts",
+    "cts",
+    "tsx",
+    "vue",
+    "svelte",
     // Source.
-    "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "ipp", "inl", "m", "mm", "rs", "go", "py", "pyi", "rb", "php", "pl", "pm", "java", "kt", "kts", "scala", "swift", "cs", "fs", "lua", "r", "jl",
-    "dart", "zig", "nim", "hs", "ml", "mli", "ex", "exs", "erl", "clj", "lisp", "el", "sol", "asm", "s", "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "sql", "graphql", "gql", "proto", "wit",
-    "wat", "cmake", "mk", "gradle", "nix", "tf",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "cxx",
+    "hpp",
+    "hh",
+    "hxx",
+    "ipp",
+    "inl",
+    "m",
+    "mm",
+    "rs",
+    "go",
+    "py",
+    "pyi",
+    "rb",
+    "php",
+    "pl",
+    "pm",
+    "java",
+    "kt",
+    "kts",
+    "scala",
+    "swift",
+    "cs",
+    "fs",
+    "lua",
+    "r",
+    "jl",
+    "dart",
+    "zig",
+    "nim",
+    "hs",
+    "ml",
+    "mli",
+    "ex",
+    "exs",
+    "erl",
+    "clj",
+    "lisp",
+    "el",
+    "sol",
+    "asm",
+    "s",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "ps1",
+    "bat",
+    "cmd",
+    "sql",
+    "graphql",
+    "gql",
+    "proto",
+    "wit",
+    "wat",
+    "cmake",
+    "mk",
+    "gradle",
+    "nix",
+    "tf",
 ];
 
 /// How a file is answered on the Files app's origin, from the end of its
@@ -590,7 +800,10 @@ pub fn shown_as(name: &str) -> Shown {
         None => TEXT_NAMES.contains(&lower.as_str()),
     };
     if text {
-        return Shown { content_type: SHOWN_TEXT, inline: true };
+        return Shown {
+            content_type: SHOWN_TEXT,
+            inline: true,
+        };
     }
     let content_type = match ending.unwrap_or("") {
         "bmp" => "image/bmp",
@@ -601,15 +814,24 @@ pub fn shown_as(name: &str) -> Shown {
         "m4v" => "video/mp4",
         _ => content_type_of(name),
     };
-    let inline = content_type == "application/pdf" || ["image/", "audio/", "video/"].iter().any(|kind| content_type.starts_with(kind));
-    Shown { content_type, inline }
+    let inline = content_type == "application/pdf"
+        || ["image/", "audio/", "video/"]
+            .iter()
+            .any(|kind| content_type.starts_with(kind));
+    Shown {
+        content_type,
+        inline,
+    }
 }
 
 /// What a link to a file of these chunks says: its handle, and the bytes
 /// of every block of it (`Tsize`).
 pub fn file_link(chunks: &[(Digest, u32)]) -> (Cid, u64) {
     let (root, nodes) = build_tree(chunks);
-    (root, nodes.last().map_or(chunks[0].1 as u64, |node| node.tsize))
+    (
+        root,
+        nodes.last().map_or(chunks[0].1 as u64, |node| node.tsize),
+    )
 }
 
 /// A folder to be stored: its id, what a link to it says, its entries in order.
@@ -639,7 +861,11 @@ impl Tree {
     }
 
     fn build(&self, out: &mut Vec<FolderSpec>) -> Result<(Cid, u64), &'static str> {
-        let mut entries: Vec<Entry> = self.files.iter().map(|(name, (cid, tsize))| Entry::of_link(name, *cid, *tsize, FILE)).collect();
+        let mut entries: Vec<Entry> = self
+            .files
+            .iter()
+            .map(|(name, (cid, tsize))| Entry::of_link(name, *cid, *tsize, FILE))
+            .collect();
         for (name, tree) in &self.folders {
             let (cid, tsize) = tree.build(out)?;
             entries.push(Entry::of_link(name, cid, tsize, FOLDER));
@@ -650,7 +876,11 @@ impl Tree {
         }
         let (cid, tsize) = folder_id(&entries);
         if !out.iter().any(|folder| folder.cid == cid) {
-            out.push(FolderSpec { cid, tsize, entries });
+            out.push(FolderSpec {
+                cid,
+                tsize,
+                entries,
+            });
         }
         Ok((cid, tsize))
     }
@@ -663,14 +893,19 @@ impl Tree {
 /// (`assets/app.js.br`), as everywhere a name is given to the store. Each folder is
 /// there once, every folder after the folders it names; the last is the
 /// tree's top.
-pub fn build_folders(files: &[(String, Cid, u64)], empty: &[String]) -> Result<Vec<FolderSpec>, &'static str> {
+pub fn build_folders(
+    files: &[(String, Cid, u64)],
+    empty: &[String],
+) -> Result<Vec<FolderSpec>, &'static str> {
     let mut top = Tree::default();
     for path in empty {
         top.folder(&split_path(path)?)?;
     }
     for (path, cid, tsize) in files {
         let names = split_path(path)?;
-        let Some((name, above)) = names.split_last() else { return Err("a file needs a name") };
+        let Some((name, above)) = names.split_last() else {
+            return Err("a file needs a name");
+        };
         let folder = top.folder(above)?;
         if folder.folders.contains_key(*name) {
             return Err("a name is a file and a folder");
@@ -706,7 +941,15 @@ pub const APP_PAGES: &str = "site";
 /// they are: the code by where it runs, the store's listing, the manifest,
 /// the profile and the terms of service. Any other path of the app's site is a page, found
 /// under `APP_PAGES`; so no page can answer for one of these.
-pub const APP_RESERVED: &[&str] = &["server", "client", "cli", "appstore", APP_MANIFEST, "profile.json", APP_TERMS];
+pub const APP_RESERVED: &[&str] = &[
+    "server",
+    "client",
+    "cli",
+    "appstore",
+    APP_MANIFEST,
+    "profile.json",
+    APP_TERMS,
+];
 /// The app's terms of service, at the top of its folder.
 pub const APP_TERMS: &str = "terms-of-service.md";
 
@@ -767,7 +1010,8 @@ pub mod site_policy {
     /// A `_csp-paths` longer than this is not read (and so closes the site).
     pub const MAX_PATHS: u64 = 65_536;
     /// What every reply of a site carries whose `_csp-paths` cannot be read.
-    pub const UNREADABLE: &str = "default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';";
+    pub const UNREADABLE: &str =
+        "default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';";
 
     /// Whether `text` can be a header's value: printable, on one line.
     pub fn usable(text: &str) -> bool {
@@ -788,8 +1032,17 @@ pub mod site_policy {
         /// None: not a JSON object of path to policy, each path beginning
         /// with `/` and each policy a usable header value.
         pub fn read(bytes: &[u8]) -> Option<Paths> {
-            let map: std::collections::BTreeMap<String, String> = serde_json::from_slice(bytes).ok()?;
-            map.iter().all(|(path, policy)| path.starts_with('/') && usable(policy.trim())).then(|| Paths(map.into_iter().map(|(path, policy)| (path, policy.trim().to_string())).collect()))
+            let map: std::collections::BTreeMap<String, String> =
+                serde_json::from_slice(bytes).ok()?;
+            map.iter()
+                .all(|(path, policy)| path.starts_with('/') && usable(policy.trim()))
+                .then(|| {
+                    Paths(
+                        map.into_iter()
+                            .map(|(path, policy)| (path, policy.trim().to_string()))
+                            .collect(),
+                    )
+                })
         }
 
         /// The entry for the file at `path` (which begins with `/`).
@@ -797,7 +1050,11 @@ pub mod site_policy {
             if let Some(policy) = self.0.get(path).filter(|_| !path.ends_with('/')) {
                 return Some(policy);
             }
-            self.0.iter().filter(|(prefix, _)| prefix.ends_with('/') && path.starts_with(prefix.as_str())).max_by_key(|(prefix, _)| prefix.len()).map(|(_, policy)| policy.as_str())
+            self.0
+                .iter()
+                .filter(|(prefix, _)| prefix.ends_with('/') && path.starts_with(prefix.as_str()))
+                .max_by_key(|(prefix, _)| prefix.len())
+                .map(|(_, policy)| policy.as_str())
         }
     }
 
@@ -807,7 +1064,12 @@ pub mod site_policy {
     /// `site`: the same of `_csp`. EITHER FILE, THERE AND NOT USABLE,
     /// CLOSES THE SITE ([`UNREADABLE`]): a developer who wrote a policy
     /// is never quietly given the default in its place.
-    pub fn of(path: &str, paths: Option<Option<&Paths>>, site: Option<Option<&str>>, default: &str) -> String {
+    pub fn of(
+        path: &str,
+        paths: Option<Option<&Paths>>,
+        site: Option<Option<&str>>,
+        default: &str,
+    ) -> String {
         let site = match site {
             Some(None) => return UNREADABLE.to_string(),
             Some(Some(site)) => Some(site),
@@ -845,7 +1107,9 @@ pub mod site_policy {
             return false;
         }
         let name = path.rsplit('/').next().unwrap_or("");
-        let Some((stem, _)) = name.rsplit_once('.') else { return false };
+        let Some((stem, _)) = name.rsplit_once('.') else {
+            return false;
+        };
         let stem = stem.as_bytes();
         if stem.len() < 10 {
             return false;
@@ -855,7 +1119,11 @@ pub mod site_policy {
             return false;
         }
         let hash = &stem[stem.len() - 8..];
-        hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+        hash.iter()
+            .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+            && hash
+                .iter()
+                .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
     }
 
     /// Whether the address of a request names the content it is answered
@@ -871,10 +1139,27 @@ pub mod site_policy {
     /// its visitors on that copy of the page for a year after it was
     /// replaced. (`sites` has the same `?v=` rule without this exception:
     /// that half is its owners'.)
-    pub fn names_content(query: Option<&str>, sent: &str, id: &str, own_name: bool) -> bool {
+    ///
+    /// A HASHED NAME COUNTS ONLY IF THE SITE'S BUILD LISTED IT (`listed`,
+    /// asked only for a name of that shape: the site's `_immutable.txt`,
+    /// gofractally/psibase#2315). The shape alone does not say a file is
+    /// never replaced under its name: `assets/photo-20240101.jpg` has it.
+    pub fn names_content(
+        query: Option<&str>,
+        sent: &str,
+        id: &str,
+        own_name: bool,
+        listed: impl FnOnce() -> bool,
+    ) -> bool {
         let document = super::content_type_of(sent.rsplit('/').next().unwrap_or("")) == "text/html";
-        let versioned = !document && query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
-        versioned || (own_name && has_hashed_name(sent))
+        let versioned = !document
+            && query.is_some_and(|query| {
+                query.split('&').any(|part| {
+                    part.strip_prefix("v=")
+                        .is_some_and(|v| v.eq_ignore_ascii_case(id))
+                })
+            });
+        versioned || (own_name && has_hashed_name(sent) && listed())
     }
 
     /// A FILE STORED COMPRESSED, SENT DECODED (to a client that does not
@@ -893,14 +1178,22 @@ pub mod site_policy {
         #[test]
         fn a_files_path_is_of_its_names_and_a_csp_that_cannot_be_used_closes_the_site() {
             // (`split_path` drops empty names: every spelling of a path is one list of names.)
-            for written in ["/frame.html", "//frame.html", "/frame.html/", "///frame.html//"] {
+            for written in [
+                "/frame.html",
+                "//frame.html",
+                "/frame.html/",
+                "///frame.html//",
+            ] {
                 assert_eq!(sent_path(&crate_split(written)), "/frame.html", "{written}");
             }
             assert_eq!(sent_path(&crate_split("//docs//a.html")), "/docs/a.html");
             assert_eq!(sent_path(&[]), "/");
             let paths = Paths::read(br#"{ "/frame.html": "A" }"#).unwrap();
             // `_csp` there and not usable: closed, whatever else the site has.
-            assert_eq!(of("/frame.html", Some(Some(&paths)), Some(None), "DEFAULT"), UNREADABLE);
+            assert_eq!(
+                of("/frame.html", Some(Some(&paths)), Some(None), "DEFAULT"),
+                UNREADABLE
+            );
             assert_eq!(of("/index.html", None, Some(None), "DEFAULT"), UNREADABLE);
             assert_eq!(of("/index.html", None, None, "DEFAULT"), "DEFAULT");
         }
@@ -911,14 +1204,28 @@ pub mod site_policy {
 
         #[test]
         fn an_address_that_names_its_content_is_kept_but_never_a_document_by_its_id() {
-            assert!(has_hashed_name("/assets/index-B7hKq2Lx.js") && !has_hashed_name("/js/index-B7hKq2Lx.js") && !has_hashed_name("/assets/lowercase-abcdefgh.js"));
-            assert!(names_content(None, "/assets/index-B7hKq2Lx.js", "id", true));
-            assert!(!names_content(None, "/assets/index-B7hKq2Lx.js", "id", false), "the page sent in place of a path that names nothing");
-            assert!(names_content(Some("v=ID"), "/module.wasm", "id", true) && names_content(Some("a=1&v=id"), "/app.js", "id", true));
-            assert!(!names_content(Some("v=other"), "/app.js", "id", true));
+            assert!(
+                has_hashed_name("/assets/index-B7hKq2Lx.js")
+                    && !has_hashed_name("/js/index-B7hKq2Lx.js")
+                    && !has_hashed_name("/assets/lowercase-abcdefgh.js")
+            );
+            assert!(names_content(None, "/assets/index-B7hKq2Lx.js", "id", true, || true));
+            // A hashed name the site's build did not list is asked about each time; and the list is
+            // not read for a name without the shape.
+            assert!(!names_content(None, "/assets/index-B7hKq2Lx.js", "id", true, || false));
+            assert!(!names_content(None, "/js/app.js", "id", true, || panic!("the list was read")));
+            assert!(
+                !names_content(None, "/assets/index-B7hKq2Lx.js", "id", false, || true),
+                "the page sent in place of a path that names nothing"
+            );
+            assert!(
+                names_content(Some("v=ID"), "/module.wasm", "id", true, || true)
+                    && names_content(Some("a=1&v=id"), "/app.js", "id", true, || true)
+            );
+            assert!(!names_content(Some("v=other"), "/app.js", "id", true, || true));
             // A document is never kept by `?v=`: not by its own name, not as an index page, not as the single page.
             for sent in ["/frame.html", "/index.html", "/docs/index.html", "/old.htm"] {
-                assert!(!names_content(Some("v=id"), sent, "id", true), "{sent}");
+                assert!(!names_content(Some("v=id"), sent, "id", true, || true), "{sent}");
             }
         }
 
@@ -933,23 +1240,46 @@ pub mod site_policy {
             assert_eq!(of("/index.html"), "S");
             // A folder's entry is not a file's: `/docs` is no path under `/docs/`.
             assert_eq!(of("/docs"), "S");
-            assert_eq!(super::of("/index.html", Some(Some(&paths)), None, "DEFAULT"), "DEFAULT");
-            assert_eq!(super::of("/frame.html", None, Some(Some("S")), "DEFAULT"), "S");
+            assert_eq!(
+                super::of("/index.html", Some(Some(&paths)), None, "DEFAULT"),
+                "DEFAULT"
+            );
+            assert_eq!(
+                super::of("/frame.html", None, Some(Some("S")), "DEFAULT"),
+                "S"
+            );
             assert_eq!(super::of("/frame.html", None, None, "DEFAULT"), "DEFAULT");
         }
 
         #[test]
         fn a_file_that_cannot_be_read_closes_the_site() {
-            for bad in [&b"not json"[..], br#"["/a"]"#, br#"{ "a.html": "x" }"#, br#"{ "/a.html": "two\nlines" }"#, br#"{ "/a.html": "" }"#, br#"{ "/a.html": 3 }"#] {
-                assert!(Paths::read(bad).is_none(), "{}", String::from_utf8_lossy(bad));
+            for bad in [
+                &b"not json"[..],
+                br#"["/a"]"#,
+                br#"{ "a.html": "x" }"#,
+                br#"{ "/a.html": "two\nlines" }"#,
+                br#"{ "/a.html": "" }"#,
+                br#"{ "/a.html": 3 }"#,
+            ] {
+                assert!(
+                    Paths::read(bad).is_none(),
+                    "{}",
+                    String::from_utf8_lossy(bad)
+                );
             }
-            assert_eq!(of("/anything", Some(None), Some(Some("S")), "DEFAULT"), UNREADABLE);
+            assert_eq!(
+                of("/anything", Some(None), Some(Some("S")), "DEFAULT"),
+                UNREADABLE
+            );
             assert!(Paths::read(b"{}").is_some());
         }
 
         #[test]
         fn the_sites_policy_is_one_usable_line() {
-            assert_eq!(site(b" default-src 'self'; \n").as_deref(), Some("default-src 'self';"));
+            assert_eq!(
+                site(b" default-src 'self'; \n").as_deref(),
+                Some("default-src 'self';")
+            );
             assert!(site(b"a\nb").is_none() && site(b"").is_none() && site(&[0xff]).is_none());
         }
     }
@@ -972,11 +1302,18 @@ pub mod compress {
     /// Names with these endings are stored as they are: their content is
     /// compressed already, and stored raw a byte range of the file is a
     /// byte range of what is stored (media seeking, resumed downloads).
-    pub const NOT_COMPRESSED: &[&str] =
-        &["png", "jpg", "jpeg", "gif", "webp", "avif", "mp3", "mp4", "m4v", "webm", "mov", "ogg", "opus", "m4a", "flac", "zip", "gz", "br", "zst", "woff", "woff2", "pdf"];
+    pub const NOT_COMPRESSED: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "avif", "mp3", "mp4", "m4v", "webm", "mov", "ogg",
+        "opus", "m4a", "flac", "zip", "gz", "br", "zst", "woff", "woff2", "pdf",
+    ];
     /// A site's settings (SITES.md) are read by the query service itself,
     /// which does not decompress: stored as they are.
-    pub const READ_BY_THE_SERVICE: &[&str] = &["_spa", "_csp", super::site_policy::PATHS_FILE];
+    pub const READ_BY_THE_SERVICE: &[&str] = &[
+        "_spa",
+        "_csp",
+        super::site_policy::PATHS_FILE,
+        "_immutable.txt",
+    ];
     /// A file is stored compressed only if that saves at least this much
     /// of it, in percent.
     pub const LEAST_SAVING: u64 = 5;
@@ -1018,10 +1355,17 @@ pub mod compress {
 
     impl Compressor {
         pub fn new(quality: u32) -> Compressor {
-            Compressor(brotli::CompressorWriter::new(Vec::new(), 1 << 16, quality, WINDOW))
+            Compressor(brotli::CompressorWriter::new(
+                Vec::new(),
+                1 << 16,
+                quality,
+                WINDOW,
+            ))
         }
         pub fn write(&mut self, bytes: &[u8]) {
-            self.0.write_all(bytes).expect("writing to memory does not fail");
+            self.0
+                .write_all(bytes)
+                .expect("writing to memory does not fail");
         }
         /// The compressed bytes so far that are not needed to go on.
         pub fn len(&self) -> usize {
@@ -1050,7 +1394,8 @@ pub mod compress {
         if !candidate(name) || bytes.is_empty() {
             return None;
         }
-        Some(compress(bytes, quality)).filter(|compressed| worth(bytes.len() as u64, compressed.len() as u64))
+        Some(compress(bytes, quality))
+            .filter(|compressed| worth(bytes.len() as u64, compressed.len() as u64))
     }
 
     /// A Brotli stream being read back, piece by piece (a download kept
@@ -1064,13 +1409,17 @@ pub mod compress {
         /// The file's next bytes, from the stream's next bytes. Err: it is
         /// not a Brotli stream.
         pub fn write(&mut self, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
-            self.0.write_all(bytes).map_err(|_| "the stored bytes are not a Brotli stream")?;
+            self.0
+                .write_all(bytes)
+                .map_err(|_| "the stored bytes are not a Brotli stream")?;
             Ok(std::mem::take(self.0.get_mut()))
         }
         /// After the last piece: the bytes that were still to come. Err:
         /// the stream ends before the file does.
         pub fn finish(mut self) -> Result<Vec<u8>, &'static str> {
-            self.0.close().map_err(|_| "the stored bytes end before the Brotli stream does")?;
+            self.0
+                .close()
+                .map_err(|_| "the stored bytes end before the Brotli stream does")?;
             Ok(std::mem::take(self.0.get_mut()))
         }
     }
@@ -1105,7 +1454,10 @@ pub mod compress {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             if self.out.len() + bytes.len() > self.most {
                 self.over = true;
-                return Err(std::io::Error::new(std::io::ErrorKind::Other, "more than the bytes allowed"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "more than the bytes allowed",
+                ));
             }
             self.out.extend_from_slice(bytes);
             Ok(bytes.len())
@@ -1118,8 +1470,21 @@ pub mod compress {
     /// The file a Brotli stream is of, if it is of at most `most` bytes.
     /// Decoding STOPS at `most`.
     pub fn decompress_up_to(stored: &[u8], most: usize) -> Result<Vec<u8>, NotDecoded> {
-        let mut decoder = brotli::DecompressorWriter::new(Capped { out: Vec::new(), most, over: false }, 1 << 16);
-        let why = |decoder: &mut brotli::DecompressorWriter<Capped>| if decoder.get_mut().over { NotDecoded::TooLarge } else { NotDecoded::NotBrotli };
+        let mut decoder = brotli::DecompressorWriter::new(
+            Capped {
+                out: Vec::new(),
+                most,
+                over: false,
+            },
+            1 << 16,
+        );
+        let why = |decoder: &mut brotli::DecompressorWriter<Capped>| {
+            if decoder.get_mut().over {
+                NotDecoded::TooLarge
+            } else {
+                NotDecoded::NotBrotli
+            }
+        };
         if decoder.write_all(stored).is_err() {
             return Err(why(&mut decoder));
         }
@@ -1144,7 +1509,8 @@ pub mod compress {
             let coding = words.next().unwrap_or("").to_ascii_lowercase();
             let refused = words.any(|word| {
                 let word = word.to_ascii_lowercase();
-                word.strip_prefix("q=").is_some_and(|q| q.parse::<f32>().map_or(false, |q| q == 0.0))
+                word.strip_prefix("q=")
+                    .is_some_and(|q| q.parse::<f32>().map_or(false, |q| q == 0.0))
             });
             match coding.as_str() {
                 "br" => return !refused,
@@ -1164,7 +1530,14 @@ pub mod compress {
             let mut out = Vec::with_capacity(size + 64);
             let mut i = 0u32;
             while out.len() < size {
-                out.extend_from_slice(format!("export const value{i} = compute({}, \"{}\");\n", i.wrapping_mul(2654435761) % 977, i % 13).as_bytes());
+                out.extend_from_slice(
+                    format!(
+                        "export const value{i} = compute({}, \"{}\");\n",
+                        i.wrapping_mul(2654435761) % 977,
+                        i % 13
+                    )
+                    .as_bytes(),
+                );
                 i += 1;
             }
             out.truncate(size);
@@ -1175,14 +1548,31 @@ pub mod compress {
         fn what_is_compressed_already_is_stored_as_it_is() {
             for ending in NOT_COMPRESSED {
                 assert!(!candidate(&format!("a.{ending}")), "{ending}");
-                assert!(!candidate(&format!("site/media/A.{}", ending.to_uppercase())), "{ending}");
+                assert!(
+                    !candidate(&format!("site/media/A.{}", ending.to_uppercase())),
+                    "{ending}"
+                );
             }
             assert_eq!(NOT_COMPRESSED.len(), 22);
-            for name in ["index.html", "app.js", "site.css", "client/client-plugin.wasm", "data.json", "draw.svg", "notes.txt", "README", "font.ttf", "a.tar", "icon.ico", "song.wav"] {
+            for name in [
+                "index.html",
+                "app.js",
+                "site.css",
+                "client/client-plugin.wasm",
+                "data.json",
+                "draw.svg",
+                "notes.txt",
+                "README",
+                "font.ttf",
+                "a.tar",
+                "icon.ico",
+                "song.wav",
+            ] {
                 assert!(candidate(name), "{name}");
             }
             // The settings of a site are read by the service, which does not decompress.
             assert!(!candidate("_csp") && !candidate("/site/_spa") && candidate("_csp.txt"));
+            assert!(!candidate("/site/_immutable.txt"));
             // A candidate that does not compress is stored as it is; one that does, compressed.
             let mut seed = 0x2545_f491_4f6c_dd1du64;
             let noise: Vec<u8> = (0..100_000)
@@ -1195,7 +1585,10 @@ pub mod compress {
                 .collect();
             assert!(stored_form("blob.bin", &noise, BEST).is_none());
             assert!(stored_form("app.js", &text(100_000), BEST).is_some());
-            assert!(stored_form("app.zip", &text(100_000), BEST).is_none(), "the name decides first");
+            assert!(
+                stored_form("app.zip", &text(100_000), BEST).is_none(),
+                "the name decides first"
+            );
             assert!(stored_form("empty.js", b"", BEST).is_none());
         }
 
@@ -1219,7 +1612,11 @@ pub mod compress {
                     }
                     let file = text(size);
                     let stored = compress(&file, quality);
-                    assert_eq!(decompress(&stored, usize::MAX).as_deref(), Some(&file[..]), "{size} at {quality}");
+                    assert_eq!(
+                        decompress(&stored, usize::MAX).as_deref(),
+                        Some(&file[..]),
+                        "{size} at {quality}"
+                    );
                     // Piece by piece, as a download reads it: chunk by chunk.
                     let mut reader = Decompressor::new();
                     let mut back = Vec::new();
@@ -1231,9 +1628,19 @@ pub mod compress {
                 }
             }
             let stored = compress(&text(50_000), BEST);
-            assert!(decompress(&stored, 49_999).is_none(), "more than was allowed");
-            assert!(decompress(&stored[..stored.len() - 5], usize::MAX).is_none(), "cut short");
-            assert!(decompress(b"this is not a Brotli stream at all, it is a sentence", usize::MAX).is_none());
+            assert!(
+                decompress(&stored, 49_999).is_none(),
+                "more than was allowed"
+            );
+            assert!(
+                decompress(&stored[..stored.len() - 5], usize::MAX).is_none(),
+                "cut short"
+            );
+            assert!(decompress(
+                b"this is not a Brotli stream at all, it is a sentence",
+                usize::MAX
+            )
+            .is_none());
         }
 
         /// What makes an identical second install upload nothing, and the
@@ -1251,16 +1658,40 @@ pub mod compress {
                 }
                 assert_eq!(compressor.finish(), whole, "in pieces of {piece}");
             }
-            assert_eq!(super::super::handle_of(&compress(&file, BEST)), super::super::handle_of(&whole));
-            assert_ne!(compress(&file, INTERACTIVE), whole, "another quality is other bytes (and another id)");
+            assert_eq!(
+                super::super::handle_of(&compress(&file, BEST)),
+                super::super::handle_of(&whole)
+            );
+            assert_ne!(
+                compress(&file, INTERACTIVE),
+                whole,
+                "another quality is other bytes (and another id)"
+            );
         }
 
         #[test]
         fn a_request_says_whether_it_takes_brotli() {
-            for yes in ["br", "gzip, deflate, br, zstd", "gzip, BR;q=0.8", "*", "gzip;q=1.0, *;q=0.5", "br;q=0.001"] {
+            for yes in [
+                "br",
+                "gzip, deflate, br, zstd",
+                "gzip, BR;q=0.8",
+                "*",
+                "gzip;q=1.0, *;q=0.5",
+                "br;q=0.001",
+            ] {
                 assert!(accepts_br(yes), "{yes}");
             }
-            for no in ["", "gzip", "gzip, deflate", "identity", "br;q=0", "br; q=0.0, gzip", "*;q=0", "brotli", "gzip, *;q=0"] {
+            for no in [
+                "",
+                "gzip",
+                "gzip, deflate",
+                "identity",
+                "br;q=0",
+                "br; q=0.0, gzip",
+                "*;q=0",
+                "brotli",
+                "gzip, *;q=0",
+            ] {
                 assert!(!accepts_br(no), "{no}");
             }
             assert!(!accepts_br("*, br;q=0"), "br is refused by name");
@@ -1271,7 +1702,9 @@ pub mod compress {
 /// The test inputs of `vectors/vectors.json`: byte `i` is the top byte of
 /// `i * 2654435761` (mod 2^32).
 pub fn pattern(size: usize) -> Vec<u8> {
-    (0..size).map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect()
+    (0..size)
+        .map(|i| ((i as u32).wrapping_mul(0x9e37_79b1) >> 24) as u8)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1282,27 +1715,72 @@ mod tests {
     /// ipfs-unixfs-importer 17.1.1, each set up for the profile
     /// `unixfs-v1-2025` in two ways, agree on every one.
     pub const VECTORS: &[(usize, &str)] = &[
-        (0, "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"),
-        (1, "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu"),
-        (1000, "bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm"),
-        (1048575, "bafkreier2yx5dueo7mav2tptofagkmdc5pfv55jeeer76ne36uhaxstila"),
-        (1048576, "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm"),
-        (1048577, "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde"),
-        (2097152, "bafybeigud4d2hbjksewzbbxoiveg4w2lqr7khnjuz3bijzytkeg3ulahce"),
-        (5242881, "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4"),
-        (182452224, "bafybeidts55gce4zcfzxee57y5lh4ol36gdcnced5w7nosx4vslo7j3n74"),
-        (182452225, "bafybeiah6mmh5e6vdchrzq7co35vpv6f3dqqltpgynenyurskda2ggotiq"),
-        (183500800, "bafybeiewzr345nx3a2b35fekul3p2jcrnh3ljbyfcf6j7b7eaw7wnwvlqe"),
-        (1073741824, "bafybeibq2vi6j5x77hyqdf4cxtd2lgvb7362l34oxlqqjvjtn5vcv7bvby"),
-        (1073741825, "bafybeictnnqhe7payl7apczmljskej2ks5bvtcbw2uf6j6snyeydxafr5i"),
-        (1074790400, "bafybeiglr6g7k36bgguxa2t4767oyxd5m2wbsm5u7ca5ufymvxsuqo3vmm"),
+        (
+            0,
+            "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
+        ),
+        (
+            1,
+            "bafkreidogqfzz75tpkmjzjke425xqcrmpcib2p5tg44hnbirumdbpl5adu",
+        ),
+        (
+            1000,
+            "bafkreia7yxjfhl547jit4v4dozbgovkttat55e7lxe4ujjuwnxqa3kumfm",
+        ),
+        (
+            1048575,
+            "bafkreier2yx5dueo7mav2tptofagkmdc5pfv55jeeer76ne36uhaxstila",
+        ),
+        (
+            1048576,
+            "bafkreigkmbztslxhdw6ruljvnq6kuiz7r6bivyl7r6f2qvyo4nerxyjivm",
+        ),
+        (
+            1048577,
+            "bafybeicazqphgjf4g4qf4skxzdrp4q4ggibd5eun436hnrf7iftnvy4pde",
+        ),
+        (
+            2097152,
+            "bafybeigud4d2hbjksewzbbxoiveg4w2lqr7khnjuz3bijzytkeg3ulahce",
+        ),
+        (
+            5242881,
+            "bafybeidxyp5rabiw4wmk6oz7tdprglbfkvpwbw3toyccyns5n2ohbihyf4",
+        ),
+        (
+            182452224,
+            "bafybeidts55gce4zcfzxee57y5lh4ol36gdcnced5w7nosx4vslo7j3n74",
+        ),
+        (
+            182452225,
+            "bafybeiah6mmh5e6vdchrzq7co35vpv6f3dqqltpgynenyurskda2ggotiq",
+        ),
+        (
+            183500800,
+            "bafybeiewzr345nx3a2b35fekul3p2jcrnh3ljbyfcf6j7b7eaw7wnwvlqe",
+        ),
+        (
+            1073741824,
+            "bafybeibq2vi6j5x77hyqdf4cxtd2lgvb7362l34oxlqqjvjtn5vcv7bvby",
+        ),
+        (
+            1073741825,
+            "bafybeictnnqhe7payl7apczmljskej2ks5bvtcbw2uf6j6snyeydxafr5i",
+        ),
+        (
+            1074790400,
+            "bafybeiglr6g7k36bgguxa2t4767oyxd5m2wbsm5u7ca5ufymvxsuqo3vmm",
+        ),
     ];
 
     #[test]
     fn the_vectors_file_and_this_table_are_the_same() {
         let text = include_str!("../../vectors/vectors.json");
         for (size, cid) in VECTORS {
-            assert!(text.contains(&format!("\"size\": {size},")) && text.contains(cid), "{size}");
+            assert!(
+                text.contains(&format!("\"size\": {size},")) && text.contains(cid),
+                "{size}"
+            );
         }
         assert_eq!(text.matches("\"cid\"").count(), VECTORS.len());
     }
@@ -1311,7 +1789,11 @@ mod tests {
     /// byte k * 2^20: only k mod 4096 is in the pattern.)
     fn pattern_chunk(k: u32, len: usize) -> Digest {
         let at = (k % 4096) << 20;
-        sha256(&(0..len as u32).map(|i| ((at | i).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect::<Vec<u8>>())
+        sha256(
+            &(0..len as u32)
+                .map(|i| ((at | i).wrapping_mul(0x9e37_79b1) >> 24) as u8)
+                .collect::<Vec<u8>>(),
+        )
     }
 
     /// The chunks of `size` bytes of a fill, given the hashes of its whole chunks.
@@ -1324,7 +1806,14 @@ mod tests {
         (0..count)
             .map(|k| {
                 if k + 1 == count && tail != CHUNK {
-                    (if zeros { sha256(&vec![0u8; tail]) } else { pattern_chunk(k as u32, tail) }, tail as u32)
+                    (
+                        if zeros {
+                            sha256(&vec![0u8; tail])
+                        } else {
+                            pattern_chunk(k as u32, tail)
+                        },
+                        tail as u32,
+                    )
                 } else {
                     (whole(k), CHUNK as u32)
                 }
@@ -1348,12 +1837,28 @@ mod tests {
             if *size <= 6 * CHUNK {
                 assert_eq!(handle_of(&pattern(*size)).to_string(), *cid, "{size} bytes");
             }
-            shapes.push((chunks.len(), nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>()));
+            shapes.push((
+                chunks.len(),
+                nodes
+                    .iter()
+                    .map(|n| (n.depth, n.children.len()))
+                    .collect::<Vec<_>>(),
+            ));
         }
         // One full node at exactly 1,024 chunks; a root over two nodes at one more.
-        assert!(shapes.contains(&(175, vec![(1, 175)])), "175 chunks are one node");
+        assert!(
+            shapes.contains(&(175, vec![(1, 175)])),
+            "175 chunks are one node"
+        );
         assert!(shapes.contains(&(1024, vec![(1, 1024)])));
-        assert_eq!(shapes.iter().filter(|shape| **shape == (1025, vec![(1, 1024), (1, 1), (2, 2)])).count(), 2, "1,024 MiB + 1 and 1,025 MiB");
+        assert_eq!(
+            shapes
+                .iter()
+                .filter(|shape| **shape == (1025, vec![(1, 1024), (1, 1), (2, 2)]))
+                .count(),
+            2,
+            "1,024 MiB + 1 and 1,025 MiB"
+        );
     }
 
     /// `vectors/deep.json`: large files, which the same two
@@ -1383,22 +1888,42 @@ mod tests {
     }
 
     fn large(fill: &str) {
-        let deep: serde_json::Value = serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
+        let deep: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
         let cases = deep["vectors"].as_array().unwrap();
         assert!(cases.len() >= 3);
         let cases: Vec<_> = cases.iter().filter(|case| case["fill"] == fill).collect();
         assert!(!cases.is_empty());
         let zeros = fill == "zeros";
         let of_zeros = sha256(&vec![0u8; CHUNK]);
-        let of_pattern: Vec<Digest> = if zeros { Vec::new() } else { (0..4096u32).map(|k| pattern_chunk(k, CHUNK)).collect() };
+        let of_pattern: Vec<Digest> = if zeros {
+            Vec::new()
+        } else {
+            (0..4096u32).map(|k| pattern_chunk(k, CHUNK)).collect()
+        };
         for case in cases {
             let size = case["size"].as_u64().unwrap();
-            let chunks = chunks_of(size, zeros, &|k| if zeros { of_zeros } else { of_pattern[k as usize % 4096] });
+            let chunks = chunks_of(size, zeros, &|k| {
+                if zeros {
+                    of_zeros
+                } else {
+                    of_pattern[k as usize % 4096]
+                }
+            });
             assert_eq!(chunks.len() as u64, case["chunks"].as_u64().unwrap());
             assert!(chunks.len() > MAX_LINKS, "a tree");
             let (root, nodes) = build_tree(&chunks);
-            assert_eq!(root.to_string(), case["cid"].as_str().unwrap(), "{} bytes of {}", size, case["fill"]);
-            assert_eq!(nodes.last().unwrap().depth as u64, case["levels"].as_u64().unwrap());
+            assert_eq!(
+                root.to_string(),
+                case["cid"].as_str().unwrap(),
+                "{} bytes of {}",
+                size,
+                case["fill"]
+            );
+            assert_eq!(
+                nodes.last().unwrap().depth as u64,
+                case["levels"].as_u64().unwrap()
+            );
             assert_eq!(nodes.last().unwrap().depth, levels_of(chunks.len() as u64));
             assert_eq!(nodes.last().unwrap().size, size);
         }
@@ -1413,19 +1938,44 @@ mod tests {
         let of_zeros = sha256(&vec![0u8; CHUNK]);
         let two = vec![(of_zeros, CHUNK as u32); MAX_LINKS * MAX_LINKS];
         let (_, nodes) = build_tree(&two);
-        assert_eq!((nodes.len(), nodes.last().unwrap().depth, nodes.last().unwrap().children.len()), (MAX_LINKS + 1, 2, MAX_LINKS));
+        assert_eq!(
+            (
+                nodes.len(),
+                nodes.last().unwrap().depth,
+                nodes.last().unwrap().children.len()
+            ),
+            (MAX_LINKS + 1, 2, MAX_LINKS)
+        );
         let three = vec![(of_zeros, CHUNK as u32); MAX_LINKS * MAX_LINKS + 1];
         let (root, nodes) = build_tree(&three);
-        let shape = |depth: u8| nodes.iter().filter(|n| n.depth == depth).map(|n| n.children.len()).collect::<Vec<_>>();
+        let shape = |depth: u8| {
+            nodes
+                .iter()
+                .filter(|n| n.depth == depth)
+                .map(|n| n.children.len())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(shape(1).len(), MAX_LINKS + 1);
         assert!(shape(1)[..MAX_LINKS].iter().all(|n| *n == MAX_LINKS) && shape(1)[MAX_LINKS] == 1);
         assert_eq!(shape(2), vec![MAX_LINKS, 1]);
         assert_eq!(shape(3), vec![2]);
-        assert_eq!(nodes.last().unwrap().size, (MAX_LINKS * MAX_LINKS + 1) as u64 * CHUNK as u64);
-        let deep: serde_json::Value = serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
-        let cases: Vec<_> = deep["vectors"].as_array().unwrap().iter().filter(|case| case["levels"] == 3).collect();
+        assert_eq!(
+            nodes.last().unwrap().size,
+            (MAX_LINKS * MAX_LINKS + 1) as u64 * CHUNK as u64
+        );
+        let deep: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/deep.json")).unwrap();
+        let cases: Vec<_> = deep["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|case| case["levels"] == 3)
+            .collect();
         assert_eq!(cases.len(), 1);
-        assert_eq!((cases[0]["fill"].as_str(), cases[0]["chunks"].as_u64()), (Some("zeros"), Some((MAX_LINKS * MAX_LINKS + 1) as u64)));
+        assert_eq!(
+            (cases[0]["fill"].as_str(), cases[0]["chunks"].as_u64()),
+            (Some("zeros"), Some((MAX_LINKS * MAX_LINKS + 1) as u64))
+        );
         assert_eq!(root.to_string(), cases[0]["cid"].as_str().unwrap());
     }
 
@@ -1437,20 +1987,41 @@ mod tests {
         let good = VECTORS[1].1;
         assert!(Cid::parse(&good.to_uppercase()).is_none());
         assert!(Cid::parse(&good[..58]).is_none());
-        assert!(Cid::parse(&format!("{}b", &good[..58])).is_none(), "trailing bits");
+        assert!(
+            Cid::parse(&format!("{}b", &good[..58])).is_none(),
+            "trailing bits"
+        );
         assert!(Cid::parse("QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn").is_none());
         // `echo "hello world" | ipfs add --cid-version=1 --raw-leaves` (the id x-ipfs's test names too).
-        assert_eq!(Cid::of_chunk(b"hello world\n").to_string(), "bafkreifjjcie6lypi6ny7amxnfftagclbuxndqonfipmb64f2km2devei4");
+        assert_eq!(
+            Cid::of_chunk(b"hello world\n").to_string(),
+            "bafkreifjjcie6lypi6ny7amxnfftagclbuxndqonfipmb64f2km2devei4"
+        );
     }
 
     #[test]
     fn a_tree_of_1025_chunks_has_two_nodes_under_its_root() {
-        let chunks: Vec<(Digest, u32)> = (0..1025u32).map(|i| (sha256(&i.to_le_bytes()), CHUNK as u32)).collect();
+        let chunks: Vec<(Digest, u32)> = (0..1025u32)
+            .map(|i| (sha256(&i.to_le_bytes()), CHUNK as u32))
+            .collect();
         let (root, nodes) = build_tree(&chunks[..1024]);
-        assert_eq!(nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>(), vec![(1, 1024)], "1,024 chunks: one full node");
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|n| (n.depth, n.children.len()))
+                .collect::<Vec<_>>(),
+            vec![(1, 1024)],
+            "1,024 chunks: one full node"
+        );
         assert_eq!(root, Cid::node(nodes[0].digest));
         let (root, nodes) = build_tree(&chunks);
-        assert_eq!(nodes.iter().map(|n| (n.depth, n.children.len())).collect::<Vec<_>>(), vec![(1, 1024), (1, 1), (2, 2)]);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|n| (n.depth, n.children.len()))
+                .collect::<Vec<_>>(),
+            vec![(1, 1024), (1, 1), (2, 2)]
+        );
         assert_eq!(root, Cid::node(nodes[2].digest));
         assert_eq!(nodes[2].size, 1025 * CHUNK as u64);
         // The old width is nothing special: 174 and 175 chunks are one node each.
@@ -1461,7 +2032,14 @@ mod tests {
 
     fn link_of(size: usize) -> (Cid, u64) {
         let bytes = pattern(size);
-        let chunks: Vec<(Digest, u32)> = if bytes.is_empty() { vec![(sha256(&[]), 0)] } else { bytes.chunks(CHUNK).map(|c| (sha256(c), c.len() as u32)).collect() };
+        let chunks: Vec<(Digest, u32)> = if bytes.is_empty() {
+            vec![(sha256(&[]), 0)]
+        } else {
+            bytes
+                .chunks(CHUNK)
+                .map(|c| (sha256(c), c.len() as u32))
+                .collect()
+        };
         file_link(&chunks)
     }
 
@@ -1473,23 +2051,50 @@ mod tests {
             for i in 0..repeat["count"].as_u64().unwrap() {
                 files.push((format!("f{i:06}"), one.0, one.1));
             }
-            files.push(("z".repeat(repeat["last"].as_u64().unwrap() as usize), one.0, one.1));
+            files.push((
+                "z".repeat(repeat["last"].as_u64().unwrap() as usize),
+                one.0,
+                one.1,
+            ));
             return (files, Vec::new());
         }
         for file in case["files"].as_array().unwrap() {
             let (cid, tsize) = link_of(file[1].as_u64().unwrap() as usize);
             files.push((file[0].as_str().unwrap().to_string(), cid, tsize));
         }
-        (files, case["folders"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect())
+        (
+            files,
+            case["folders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f.as_str().unwrap().to_string())
+                .collect(),
+        )
     }
 
     #[test]
     fn a_folders_id_is_the_content_id_the_ipfs_tools_compute() {
-        let vectors: serde_json::Value = serde_json::from_str(include_str!("../../vectors/folders.json")).unwrap();
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/folders.json")).unwrap();
         let cases = vectors["folders"].as_array().unwrap();
         assert_eq!(cases.len(), 8);
-        assert_eq!(cases.iter().filter(|case| case.get("refused").is_some()).count(), 2);
-        assert_eq!(cases.iter().filter(|case| case.get("repeat").is_some() && case.get("refused").is_none()).map(|case| case["bytes"].as_u64().unwrap()).collect::<Vec<_>>(), vec![262_143, 262_144], "one byte under the bound, and at it");
+        assert_eq!(
+            cases
+                .iter()
+                .filter(|case| case.get("refused").is_some())
+                .count(),
+            2
+        );
+        assert_eq!(
+            cases
+                .iter()
+                .filter(|case| case.get("repeat").is_some() && case.get("refused").is_none())
+                .map(|case| case["bytes"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![262_143, 262_144],
+            "one byte under the bound, and at it"
+        );
         for case in cases {
             let (files, empty) = case_tree(case);
             let name = case["name"].as_str().unwrap();
@@ -1497,14 +2102,36 @@ mod tests {
                 // More than the bound (one byte more, in the first such case): the
                 // tools make a sharded directory (the id in the file is theirs,
                 // not the one node's), and it is refused here.
-                assert!(build_folders(&files, &empty).unwrap_err().contains("too large"), "{name}");
-                let mut entries: Vec<Entry> = files.iter().map(|(name, cid, tsize)| Entry { name: name.clone(), cid: *cid, tsize: *tsize, kind: FILE, encoding: PLAIN }).collect();
+                assert!(
+                    build_folders(&files, &empty)
+                        .unwrap_err()
+                        .contains("too large"),
+                    "{name}"
+                );
+                let mut entries: Vec<Entry> = files
+                    .iter()
+                    .map(|(name, cid, tsize)| Entry {
+                        name: name.clone(),
+                        cid: *cid,
+                        tsize: *tsize,
+                        kind: FILE,
+                        encoding: PLAIN,
+                    })
+                    .collect();
                 sort_entries(&mut entries);
-                assert_eq!(folder_bytes(&entries) as u64, case["bytes"].as_u64().unwrap(), "{name}");
+                assert_eq!(
+                    folder_bytes(&entries) as u64,
+                    case["bytes"].as_u64().unwrap(),
+                    "{name}"
+                );
                 assert_eq!(folder_node(&entries).len(), folder_bytes(&entries));
                 assert!(folder_bytes(&entries) > MAX_FOLDER_BYTES);
                 assert_eq!(folder_fault(&entries), Some("a folder is too large: as one IPFS directory node it is more than 262144 bytes (make folders inside it)"));
-                assert_ne!(folder_id(&entries).0.to_string(), case["cid"].as_str().unwrap(), "{name}");
+                assert_ne!(
+                    folder_id(&entries).0.to_string(),
+                    case["cid"].as_str().unwrap(),
+                    "{name}"
+                );
                 continue;
             }
             let folders = build_folders(&files, &empty).unwrap();
@@ -1512,7 +2139,11 @@ mod tests {
             assert_eq!(top.cid.to_string(), case["cid"].as_str().unwrap(), "{name}");
             // Byte for byte the block kubo stores (which is what x-ipfs keeps under the same id).
             if let Some(block) = case.get("block") {
-                assert_eq!(hex(&folder_node(&top.entries)), block.as_str().unwrap(), "{name}");
+                assert_eq!(
+                    hex(&folder_node(&top.entries)),
+                    block.as_str().unwrap(),
+                    "{name}"
+                );
             }
             // The stored form gives the same entries back, in the same order, and so the same id.
             for folder in &folders {
@@ -1525,17 +2156,36 @@ mod tests {
                 }
                 assert_eq!(find(&view, "not there"), None);
                 assert_eq!(lower_bound(&view, ""), 0);
-                assert_eq!(lower_bound(&view, "\u{10ffff}\u{10ffff}"), folder.entries.len());
+                assert_eq!(
+                    lower_bound(&view, "\u{10ffff}\u{10ffff}"),
+                    folder.entries.len()
+                );
             }
             if case.get("repeat").is_some() {
-                assert_eq!(folder_bytes(&top.entries) as u64, case["bytes"].as_u64().unwrap(), "{name}");
-                assert_eq!(folder_node(&top.entries).len(), folder_bytes(&top.entries), "{name}");
+                assert_eq!(
+                    folder_bytes(&top.entries) as u64,
+                    case["bytes"].as_u64().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    folder_node(&top.entries).len(),
+                    folder_bytes(&top.entries),
+                    "{name}"
+                );
                 assert!(folder_bytes(&top.entries) <= MAX_FOLDER_BYTES);
-                println!("{name}: {} entries, {} bytes as dag-pb, {} bytes stored", top.entries.len(), folder_node(&top.entries).len(), folder_pack(&top.entries).len());
+                println!(
+                    "{name}: {} entries, {} bytes as dag-pb, {} bytes stored",
+                    top.entries.len(),
+                    folder_node(&top.entries).len(),
+                    folder_pack(&top.entries).len()
+                );
             }
         }
         // The empty folder: the id every IPFS tool gives it.
-        assert_eq!(folder_id(&[]).0.to_string(), "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354");
+        assert_eq!(
+            folder_id(&[]).0.to_string(),
+            "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354"
+        );
         assert_eq!(folder_node(&[]), [0x0a, 0x02, 0x08, 0x01]);
     }
 
@@ -1545,22 +2195,48 @@ mod tests {
     #[test]
     fn a_folders_bound_is_the_bytes_of_its_node() {
         let x = Cid::of_chunk(b"x");
-        let entry = |name: String, tsize: u64, encoding: u8| Entry { name, cid: x, tsize, kind: FILE, encoding };
+        let entry = |name: String, tsize: u64, encoding: u8| Entry {
+            name,
+            cid: x,
+            tsize,
+            kind: FILE,
+            encoding,
+        };
         assert_eq!(link_bytes(1, 0), MIN_LINK_BYTES);
         assert_eq!(MAX_ENTRIES, 5825);
-        for (name, tsize) in [(1usize, 0u64), (1, 127), (1, 128), (7, 1), (85, 1), (86, 1), (127, 1), (128, 1), (255, u64::MAX), (40, 1 << 40)] {
+        for (name, tsize) in [
+            (1usize, 0u64),
+            (1, 127),
+            (1, 128),
+            (7, 1),
+            (85, 1),
+            (86, 1),
+            (127, 1),
+            (128, 1),
+            (255, u64::MAX),
+            (40, 1 << 40),
+        ] {
             let one = [entry("n".repeat(name), tsize, PLAIN)];
-            assert_eq!(folder_node(&one).len(), FOLDER_DATA_BYTES + link_bytes(name, tsize), "{name} {tsize}");
+            assert_eq!(
+                folder_node(&one).len(),
+                FOLDER_DATA_BYTES + link_bytes(name, tsize),
+                "{name} {tsize}"
+            );
             assert_eq!(folder_bytes(&one), folder_node(&one).len());
         }
         // The same names and ids under or over the bound by what the links NAME: a larger Tsize is a longer link.
         let names = |count: usize, tsize: u64, last: usize| {
-            let mut entries: Vec<Entry> = (0..count).map(|i| entry(format!("f{i:06}"), tsize, PLAIN)).collect();
+            let mut entries: Vec<Entry> = (0..count)
+                .map(|i| entry(format!("f{i:06}"), tsize, PLAIN))
+                .collect();
             entries.push(entry("z".repeat(last), tsize, PLAIN));
             entries
         };
         let at = names(5138, 1, 58);
-        assert_eq!((folder_bytes(&at), folder_fault(&at)), (MAX_FOLDER_BYTES, None));
+        assert_eq!(
+            (folder_bytes(&at), folder_fault(&at)),
+            (MAX_FOLDER_BYTES, None)
+        );
         let mut larger = at.clone();
         larger[0].tsize = 128;
         assert_eq!(folder_bytes(&larger), MAX_FOLDER_BYTES + 1);
@@ -1568,7 +2244,10 @@ mod tests {
         // A compressed file's link is three bytes longer than its name.
         let mut compressed = names(5138, 1, 55);
         compressed.last_mut().unwrap().encoding = BR;
-        assert_eq!((folder_bytes(&compressed), folder_fault(&compressed)), (MAX_FOLDER_BYTES, None));
+        assert_eq!(
+            (folder_bytes(&compressed), folder_fault(&compressed)),
+            (MAX_FOLDER_BYTES, None)
+        );
         compressed[0].encoding = BR;
         assert_eq!(folder_bytes(&compressed), MAX_FOLDER_BYTES + 3);
         assert!(folder_fault(&compressed).is_some());
@@ -1576,7 +2255,10 @@ mod tests {
         // The most entries a folder can have: every name of one byte there
         // is (93), then names of two, each naming an empty file (the least
         // link). Its stored row is the largest row a folder can be.
-        let mut most: Vec<Entry> = (0x20u8..0x7f).filter(|b| *b != b'/' && *b != b'.').map(|b| entry((b as char).to_string(), 0, PLAIN)).collect();
+        let mut most: Vec<Entry> = (0x20u8..0x7f)
+            .filter(|b| *b != b'/' && *b != b'.')
+            .map(|b| entry((b as char).to_string(), 0, PLAIN))
+            .collect();
         assert_eq!(most.len(), 93);
         'full: for a in 0x21u8..0x7f {
             for b in 0x21u8..0x7f {
@@ -1599,28 +2281,61 @@ mod tests {
         // An entry is at most 10 bytes more in the row than in the node:
         // no folder's row is more than the node's bound and that.
         assert!(stored.len() <= MAX_FOLDER_BYTES + 10 * MAX_ENTRIES + 16);
-        assert!(MAX_FOLDER_BYTES + 10 * MAX_ENTRIES + 16 < 8 * 1024 * 1024 / 26, "a 26th of the 8 MiB a value may be");
+        assert!(
+            MAX_FOLDER_BYTES + 10 * MAX_ENTRIES + 16 < 8 * 1024 * 1024 / 26,
+            "a 26th of the 8 MiB a value may be"
+        );
     }
 
     #[test]
     fn a_folder_is_in_the_order_of_its_names_bytes_whatever_order_it_was_given_in() {
         let x = Cid::of_chunk(b"x");
         let names = ["b", "a", "B", "\u{e9}", "a.b", "ab", "a-b", "~", "_"];
-        let mut entries: Vec<Entry> = names.iter().map(|name| Entry { name: name.to_string(), cid: x, tsize: 1, kind: FILE, encoding: PLAIN }).collect();
+        let mut entries: Vec<Entry> = names
+            .iter()
+            .map(|name| Entry {
+                name: name.to_string(),
+                cid: x,
+                tsize: 1,
+                kind: FILE,
+                encoding: PLAIN,
+            })
+            .collect();
         // The stored map sorts by psio's key order of the name; the IPFS form by the name's bytes: the same order.
         let stored = folder_unpack(&folder_pack(&entries));
         sort_entries(&mut entries);
         assert_eq!(stored, entries);
-        assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["B", "_", "a", "a-b", "a.b", "ab", "b", "~", "\u{e9}"]);
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["B", "_", "a", "a-b", "a.b", "ab", "b", "~", "\u{e9}"]
+        );
         assert!(folder_fault(&entries).is_none());
         entries.swap(0, 1);
         assert_eq!(folder_fault(&entries), Some("a name is in a folder once"));
         // A prefix sorts before what it is a prefix of, in both orders.
-        let mut two = vec![Entry { name: "ab".into(), cid: x, tsize: 1, kind: FILE, encoding: PLAIN }, Entry { name: "a".into(), cid: x, tsize: 1, kind: FOLDER, encoding: PLAIN }];
+        let mut two = vec![
+            Entry {
+                name: "ab".into(),
+                cid: x,
+                tsize: 1,
+                kind: FILE,
+                encoding: PLAIN,
+            },
+            Entry {
+                name: "a".into(),
+                cid: x,
+                tsize: 1,
+                kind: FOLDER,
+                encoding: PLAIN,
+            },
+        ];
         assert_eq!(folder_unpack(&folder_pack(&two))[0].name, "a");
         sort_entries(&mut two);
         assert_eq!((two[0].name.as_str(), two[0].kind), ("a", FOLDER));
-        assert!(build_folders(&[("a/b".into(), x, 1), ("a".into(), x, 1)], &[]).is_err(), "a name is a file or a folder, not both");
+        assert!(
+            build_folders(&[("a/b".into(), x, 1), ("a".into(), x, 1)], &[]).is_err(),
+            "a name is a file or a folder, not both"
+        );
     }
 
     /// To the IPFS tools a compressed file is a file named `app.js.br`
@@ -1634,40 +2349,121 @@ mod tests {
         let x = Cid::of_chunk(b"x");
         let y = Cid::of_chunk(b"yy");
         // As it is given to the store: by the names of the IPFS form.
-        let folders = build_folders(&[("app.js.br".into(), x, 1), ("app.js.a".into(), y, 2), ("app.css".into(), y, 2), ("img/logo.png".into(), x, 1)], &[]).unwrap();
+        let folders = build_folders(
+            &[
+                ("app.js.br".into(), x, 1),
+                ("app.js.a".into(), y, 2),
+                ("app.css".into(), y, 2),
+                ("img/logo.png".into(), x, 1),
+            ],
+            &[],
+        )
+        .unwrap();
         let top = folders.last().unwrap();
-        let named: Vec<(&str, u8)> = top.entries.iter().map(|e| (e.name.as_str(), e.encoding)).collect();
-        assert_eq!(named, vec![("app.css", PLAIN), ("app.js", BR), ("app.js.a", PLAIN), ("img", PLAIN)], "stored under the name it is asked for by");
+        let named: Vec<(&str, u8)> = top
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.encoding))
+            .collect();
+        assert_eq!(
+            named,
+            vec![
+                ("app.css", PLAIN),
+                ("app.js", BR),
+                ("app.js.a", PLAIN),
+                ("img", PLAIN)
+            ],
+            "stored under the name it is asked for by"
+        );
         // The IPFS form: the same directory with the compressed file named app.js.br, in the order of THOSE names.
         let as_ipfs = |links: &[(&str, Cid, u64, u8)]| {
-            let plain: Vec<Entry> = links.iter().map(|(name, cid, tsize, kind)| Entry { name: name.to_string(), cid: *cid, tsize: *tsize, kind: *kind, encoding: PLAIN }).collect();
+            let plain: Vec<Entry> = links
+                .iter()
+                .map(|(name, cid, tsize, kind)| Entry {
+                    name: name.to_string(),
+                    cid: *cid,
+                    tsize: *tsize,
+                    kind: *kind,
+                    encoding: PLAIN,
+                })
+                .collect();
             folder_node(&plain)
         };
         let img = &folders[0];
-        assert_eq!(folder_node(&top.entries), as_ipfs(&[("app.css", y, 2, FILE), ("app.js.a", y, 2, FILE), ("app.js.br", x, 1, FILE), ("img", img.cid, img.tsize, FOLDER)]));
+        assert_eq!(
+            folder_node(&top.entries),
+            as_ipfs(&[
+                ("app.css", y, 2, FILE),
+                ("app.js.a", y, 2, FILE),
+                ("app.js.br", x, 1, FILE),
+                ("img", img.cid, img.tsize, FOLDER)
+            ])
+        );
         // A compressed file counts in the node as its link is named: `app.js.br`, 9 bytes.
         assert_eq!(folder_bytes(&top.entries), folder_node(&top.entries).len());
-        assert_eq!(folder_bytes(&top.entries), FOLDER_DATA_BYTES + link_bytes(7, 2) + link_bytes(8, 2) + link_bytes(9, 1) + link_bytes(3, img.tsize));
+        assert_eq!(
+            folder_bytes(&top.entries),
+            FOLDER_DATA_BYTES
+                + link_bytes(7, 2)
+                + link_bytes(8, 2)
+                + link_bytes(9, 1)
+                + link_bytes(3, img.tsize)
+        );
         // The stored form gives the entries back, encoding and all, and so the same id.
         let stored = folder_pack(&top.entries);
         assert_eq!(folder_unpack(&stored), top.entries);
         assert_eq!(folder_id(&folder_unpack(&stored)).0, top.cid);
         let view = folder_view(&stored);
-        assert_eq!(find(&view, "app.js").map(|at| entry_at(&view, at).encoding), Some(BR));
+        assert_eq!(
+            find(&view, "app.js").map(|at| entry_at(&view, at).encoding),
+            Some(BR)
+        );
         assert_eq!(find(&view, "app.js.br"), None);
         // The encoding is part of what the id covers: the same name and id, not compressed, is another folder.
-        let plain = build_folders(&[("app.js".into(), x, 1), ("app.js.a".into(), y, 2), ("app.css".into(), y, 2), ("img/logo.png".into(), x, 1)], &[]).unwrap();
+        let plain = build_folders(
+            &[
+                ("app.js".into(), x, 1),
+                ("app.js.a".into(), y, 2),
+                ("app.css".into(), y, 2),
+                ("img/logo.png".into(), x, 1),
+            ],
+            &[],
+        )
+        .unwrap();
         assert_ne!(plain.last().unwrap().cid, top.cid);
 
         // ONE entry for one link, and one link for one entry: nothing else can be `app.js.br`.
-        let entry = |name: &str, kind: u8, encoding: u8| Entry { name: name.into(), cid: x, tsize: 1, kind, encoding };
-        assert!(folder_fault(&[entry("app.js.br", FILE, PLAIN)]).unwrap().contains("ends in .br"));
-        assert!(folder_fault(&[entry("old.br", FOLDER, PLAIN)]).unwrap().contains("ends in .br"));
-        assert_eq!(folder_fault(&[entry("docs", FOLDER, BR)]), Some("a folder is not compressed"));
+        let entry = |name: &str, kind: u8, encoding: u8| Entry {
+            name: name.into(),
+            cid: x,
+            tsize: 1,
+            kind,
+            encoding,
+        };
+        assert!(folder_fault(&[entry("app.js.br", FILE, PLAIN)])
+            .unwrap()
+            .contains("ends in .br"));
+        assert!(folder_fault(&[entry("old.br", FOLDER, PLAIN)])
+            .unwrap()
+            .contains("ends in .br"));
+        assert_eq!(
+            folder_fault(&[entry("docs", FOLDER, BR)]),
+            Some("a folder is not compressed")
+        );
         assert!(folder_fault(&[entry("a", FILE, 2)]).is_some());
-        assert!(folder_fault(&[entry("a.br", FILE, BR)]).is_none(), "the compressed form of a file named a.br: its link is a.br.br");
-        assert_eq!(Entry::of_link("a.br.br", x, 1, FILE), entry("a.br", FILE, BR));
-        assert_eq!(Entry::of_link("old.br", x, 1, FOLDER), entry("old.br", FOLDER, PLAIN), "a folder's name is its name (and such a folder is refused)");
+        assert!(
+            folder_fault(&[entry("a.br", FILE, BR)]).is_none(),
+            "the compressed form of a file named a.br: its link is a.br.br"
+        );
+        assert_eq!(
+            Entry::of_link("a.br.br", x, 1, FILE),
+            entry("a.br", FILE, BR)
+        );
+        assert_eq!(
+            Entry::of_link("old.br", x, 1, FOLDER),
+            entry("old.br", FOLDER, PLAIN),
+            "a folder's name is its name (and such a folder is refused)"
+        );
         assert!(folder_fault(&[entry(&"n".repeat(252), FILE, BR)]).is_none());
         assert!(folder_fault(&[entry(&"n".repeat(253), FILE, BR)]).is_some());
         // The same name twice, once compressed: refused, as any name twice.
@@ -1681,8 +2477,14 @@ mod tests {
     fn a_files_type_is_read_from_the_end_of_its_name() {
         assert_eq!(content_type_of("index.html"), "text/html");
         assert_eq!(content_type_of("APP.JS"), "text/javascript");
-        assert_eq!(content_type_of("client/client-plugin.wasm"), "application/wasm");
-        assert_eq!(content_type_of("manifest.webmanifest"), "application/manifest+json");
+        assert_eq!(
+            content_type_of("client/client-plugin.wasm"),
+            "application/wasm"
+        );
+        assert_eq!(
+            content_type_of("manifest.webmanifest"),
+            "application/manifest+json"
+        );
         assert_eq!(content_type_of("sw.js"), "text/javascript");
         assert_eq!(content_type_of("a.tar.unknown"), "application/octet-stream");
         assert_eq!(content_type_of("README"), "application/octet-stream");
@@ -1690,26 +2492,92 @@ mod tests {
 
     #[test]
     fn on_the_files_origin_text_is_shown_as_text_and_nothing_is_a_page_or_a_script() {
-        let text = Shown { content_type: SHOWN_TEXT, inline: true };
-        for name in ["hello.cpp", "lib.rs", "main.PY", "notes.md", "data.json", "Cargo.toml", "a.yaml", "a.txt", "README", "Makefile", ".gitignore", "index.html", "app.js", "site.css", "page.xhtml", "feed.xml"] {
+        let text = Shown {
+            content_type: SHOWN_TEXT,
+            inline: true,
+        };
+        for name in [
+            "hello.cpp",
+            "lib.rs",
+            "main.PY",
+            "notes.md",
+            "data.json",
+            "Cargo.toml",
+            "a.yaml",
+            "a.txt",
+            "README",
+            "Makefile",
+            ".gitignore",
+            "index.html",
+            "app.js",
+            "site.css",
+            "page.xhtml",
+            "feed.xml",
+        ] {
             assert_eq!(shown_as(name), text, "{name}");
         }
-        for (name, kind) in [("logo.png", "image/png"), ("a.JPG", "image/jpeg"), ("draw.svg", "image/svg+xml"), ("paper.pdf", "application/pdf"), ("song.mp3", "audio/mpeg"), ("clip.mp4", "video/mp4"), ("clip.mov", "video/quicktime")] {
-            assert_eq!(shown_as(name), Shown { content_type: kind, inline: true }, "{name}");
+        for (name, kind) in [
+            ("logo.png", "image/png"),
+            ("a.JPG", "image/jpeg"),
+            ("draw.svg", "image/svg+xml"),
+            ("paper.pdf", "application/pdf"),
+            ("song.mp3", "audio/mpeg"),
+            ("clip.mp4", "video/mp4"),
+            ("clip.mov", "video/quicktime"),
+        ] {
+            assert_eq!(
+                shown_as(name),
+                Shown {
+                    content_type: kind,
+                    inline: true
+                },
+                "{name}"
+            );
         }
-        for (name, kind) in [("blob.xyz", "application/octet-stream"), ("", "application/octet-stream"), ("noending", "application/octet-stream"), ("a.zip", "application/zip"), ("m.wasm", "application/wasm"), ("f.woff2", "font/woff2")] {
-            assert_eq!(shown_as(name), Shown { content_type: kind, inline: false }, "{name}");
+        for (name, kind) in [
+            ("blob.xyz", "application/octet-stream"),
+            ("", "application/octet-stream"),
+            ("noending", "application/octet-stream"),
+            ("a.zip", "application/zip"),
+            ("m.wasm", "application/wasm"),
+            ("f.woff2", "font/woff2"),
+        ] {
+            assert_eq!(
+                shown_as(name),
+                Shown {
+                    content_type: kind,
+                    inline: false
+                },
+                "{name}"
+            );
         }
         // Whatever the name: never a type a browser runs or lays out as this origin's page.
-        for name in TEXT_ENDINGS.iter().map(|e| format!("x.{e}")).chain(["x.html".to_string(), "x.wasm".to_string(), "x".to_string()]) {
+        for name in TEXT_ENDINGS.iter().map(|e| format!("x.{e}")).chain([
+            "x.html".to_string(),
+            "x.wasm".to_string(),
+            "x".to_string(),
+        ]) {
             let kind = shown_as(&name).content_type;
-            assert!(!["text/html", "text/javascript", "text/css", "application/xhtml+xml", "application/xml"].contains(&kind), "{name}: {kind}");
+            assert!(
+                ![
+                    "text/html",
+                    "text/javascript",
+                    "text/css",
+                    "application/xhtml+xml",
+                    "application/xml"
+                ]
+                .contains(&kind),
+                "{name}: {kind}"
+            );
         }
     }
 
     #[test]
     fn a_path_is_names_between_slashes() {
-        assert_eq!(split_path("/site/css/a.css").unwrap(), vec!["site", "css", "a.css"]);
+        assert_eq!(
+            split_path("/site/css/a.css").unwrap(),
+            vec!["site", "css", "a.css"]
+        );
         assert!(split_path("/").unwrap().is_empty());
         assert!(split_path("/a/../b").is_err());
         assert!(split_path(&"/x".repeat(17)).is_err());
@@ -1789,7 +2657,9 @@ pub mod cost {
         fn the_rows_are_these_lengths_under_the_rule_given() {
             // No rule of the node's here: a row is its bytes, so each
             // figure is the lengths of the rows.
-            let plain = Rows { cost: |key, value| key + value };
+            let plain = Rows {
+                cost: |key, value| key + value,
+            };
             assert_eq!(plain.row(0), 0);
             assert_eq!(plain.chunk_row(), 85);
             assert_eq!(plain.hold_row(), 94);
@@ -1798,7 +2668,16 @@ pub mod cost {
             assert_eq!(plain.folder_rows(10), 52 + 93);
             // Whatever the rule is, it is asked once for each row.
             let each = Rows { cost: |_, _| 1 };
-            assert_eq!((each.chunk_rows(1000), each.chunk_row(), each.node_rows(3), each.folder_rows(10), each.hold_row()), (2, 1, 2, 2, 1));
+            assert_eq!(
+                (
+                    each.chunk_rows(1000),
+                    each.chunk_row(),
+                    each.node_rows(3),
+                    each.folder_rows(10),
+                    each.hold_row()
+                ),
+                (2, 1, 2, 2, 1)
+            );
         }
     }
 }

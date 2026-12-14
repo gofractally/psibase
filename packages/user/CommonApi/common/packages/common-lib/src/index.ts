@@ -1,5 +1,7 @@
 export * from "./key-conversions";
 export * from "./rpc";
+// A refusal (a refused push, a query whose run failed): who refused, which action, the bytes, the words.
+export * from "./refusal";
 // A transaction's header: the head block's time and the two modes of replay protection.
 export * from "./tapos";
 export * from "./verifier";
@@ -24,8 +26,10 @@ export * from "./client-plugin";
 // sign in, switch and sign out.
 export * from "./account";
 // An app's page in the dock (`home.<network>`): packages/user/Supervisor/DOCK-APPS.md.
-export { type DockScheme, type DockWindow, dockOrigin, ownsTab, takeDockPreferences } from "./dock";
+export { type DockScheme, type DockWindow, type Peer, type PeerMessage, type PeerErrorCode, type IceServers, PeerError, PEER_MAX_BYTES, dockOrigin, ownsTab, takeDockPreferences } from "./dock";
 // The user's preferences (appearance first), which every page honours: DOCK-APPS.md, "The user's preferences".
 export { type Appearance, type PreferencesListener, type Scheme, type UserPreferences, DEFAULT_PREFERENCES, keepPreferences, lacksPreferences, learnPreferences, preferences } from "./preferences";
 // An app's settings for a user: a sealed file in the user's own files (DOCK-APPS.md, "An app's settings").
 export { type Settings, type SettingsCache, type SettingsFile, type SettingsOptions, type SettingsSeal, APPS_FOLDER, openSettings, settingsPath } from "./settings";
+// Content ids: the id of bytes or of a stream, as the chain's Files and the IPFS tools compute it (also `@psibase/common-lib/cid`).
+export { CHUNK, FileId, LINKS, cidBytes, cidFromText, cidText, fileCid, fileTop, rawCid, sha256 } from "./cid";

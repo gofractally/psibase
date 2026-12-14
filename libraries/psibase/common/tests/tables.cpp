@@ -137,33 +137,34 @@ namespace
    };
    std::map<std::vector<char>, std::vector<char>, KeyLess> store;
    std::vector<std::vector<char>>                          handles{{}};
-   std::vector<char>                                       lastResult;
-   std::vector<char>                                       lastKey;
-   // The row at `pos` is the result if its key, as the handle sees it, starts
-   // with the first `matchKeySize` bytes of `key`.
-   uint32_t found(psibase::KvHandle db,
-                  decltype(store)::const_iterator pos,
-                  const char*                     key,
-                  uint32_t                        matchKeySize)
-   {
-      const auto& prefix = handles.at(static_cast<std::uint32_t>(db));
-      lastResult.clear();
-      lastKey.clear();
-      if (pos == store.end() || pos->first.size() < prefix.size() + matchKeySize ||
-          !std::equal(prefix.begin(), prefix.end(), pos->first.begin()) ||
-          !std::equal(key, key + matchKeySize, pos->first.begin() + prefix.size()))
-         return -1;
-      lastKey.assign(pos->first.begin() + prefix.size(), pos->first.end());
-      lastResult = pos->second;
-      return lastResult.size();
-   }
    std::vector<char> storeKey(psibase::KvHandle db, const char* key, std::uint32_t len)
    {
       auto result = handles.at(static_cast<std::uint32_t>(db));
       result.insert(result.end(), key, key + len);
       return result;
    }
+   // The first key after every key that starts with `prefix`; empty: none
+   std::vector<char> prefixEnd(std::vector<char> prefix)
+   {
+      while (!prefix.empty() && static_cast<unsigned char>(prefix.back()) == 0xff)
+         prefix.pop_back();
+      if (!prefix.empty())
+         ++prefix.back();
+      return prefix;
+   }
+   void put32(std::vector<char>& out, std::uint32_t value)
+   {
+      for (int i = 0; i < 4; ++i)
+         out.push_back(static_cast<char>(value >> (8 * i)));
+   }
+   void set32(std::vector<char>& out, std::size_t pos, std::uint32_t value)
+   {
+      for (int i = 0; i < 4; ++i)
+         out[pos + i] = static_cast<char>(value >> (8 * i));
+   }
 }  // namespace
+// The host calls Table.hpp makes, by the rules of doc/consensus/host-api.md.
+// The SDK gives a destination of its own each time (destSize > 0).
 namespace psibase::raw
 {
    KvHandle kvOpenAt(KvHandle db, const char* prefix, uint32_t len, KvMode)
@@ -171,59 +172,142 @@ namespace psibase::raw
       handles.push_back(storeKey(db, prefix, len));
       return static_cast<KvHandle>(handles.size() - 1);
    }
-   void     kvClose(KvHandle) {}
-   uint32_t getResult(const char* dest, uint32_t destSize, uint32_t offset)
+   void         kvClose(KvHandle) {}
+   std::int64_t kvGet(KvHandle      db,
+                      const char*   key,
+                      std::uint32_t keyLen,
+                      char*         dest,
+                      std::int32_t  destSize,
+                      std::uint32_t offset)
    {
-      if (offset < lastResult.size())
-         std::memcpy(const_cast<char*>(dest), lastResult.data() + offset,
-                     std::min<std::size_t>(destSize, lastResult.size() - offset));
-      return lastResult.size();
-   }
-   uint32_t kvGet(KvHandle db, const char* key, uint32_t keyLen)
-   {
+      REQUIRE(destSize > 0);
       auto pos = store.find(storeKey(db, key, keyLen));
       if (pos == store.end())
          return -1;
-      lastResult = pos->second;
-      return lastResult.size();
+      const auto& value = pos->second;
+      if (offset < value.size())
+         std::memcpy(dest, value.data() + offset,
+                     std::min<std::size_t>(destSize, value.size() - offset));
+      return value.size();
    }
-   uint32_t getKey(const char* dest, uint32_t destSize)
+   std::int64_t kvScan(KvHandle      db,
+                       const char*   lower,
+                       std::uint32_t lowerLen,
+                       const char*   upper,
+                       std::uint32_t upperLen,
+                       std::uint32_t flags,
+                       char*         dest,
+                       std::int32_t  destSize,
+                       std::uint32_t maxRows,
+                       std::uint32_t maxValue)
    {
-      std::memcpy(const_cast<char*>(dest), lastKey.data(),
-                  std::min<std::size_t>(destSize, lastKey.size()));
-      return lastKey.size();
-   }
-   uint32_t kvGreaterEqual(KvHandle db, const char* key, uint32_t keyLen, uint32_t matchKeySize)
-   {
-      return found(db, store.lower_bound(storeKey(db, key, keyLen)), key, matchKeySize);
-   }
-   uint32_t kvLessThan(KvHandle db, const char* key, uint32_t keyLen, uint32_t matchKeySize)
-   {
-      auto pos = store.lower_bound(storeKey(db, key, keyLen));
-      if (pos == store.begin())
-         return found(db, store.end(), key, matchKeySize);
-      return found(db, --pos, key, matchKeySize);
-   }
-   uint32_t kvMax(KvHandle db, const char* key, uint32_t keyLen)
-   {
-      // The last key that starts with `key`: the one before the first key
-      // beyond every key with that prefix
-      auto bound = storeKey(db, key, keyLen);
-      while (!bound.empty() && static_cast<unsigned char>(bound.back()) == 0xff)
-         bound.pop_back();
-      auto pos = store.end();
-      if (!bound.empty())
+      REQUIRE(destSize >= 17);
+      REQUIRE(maxRows != 0);
+      REQUIRE((flags & ~7u) == 0);
+      const std::uint32_t space  = destSize;
+      const auto&         prefix = handles.at(static_cast<std::uint32_t>(db));
+      // The rows of the range, under the handle's prefix
+      auto low   = storeKey(db, lower, lowerLen);
+      auto first = (flags & 2) ? store.upper_bound(low) : store.lower_bound(low);
+      auto last  = store.end();
+      if (upperLen == 0)
       {
-         ++bound.back();
-         pos = store.lower_bound(bound);
+         if (auto end = prefixEnd(prefix); !end.empty())
+            last = store.lower_bound(end);
       }
-      if (pos == store.begin())
-         return found(db, store.end(), key, keyLen);
-      return found(db, --pos, key, keyLen);
+      else
+      {
+         auto high = storeKey(db, upper, upperLen);
+         last      = (flags & 4) ? store.upper_bound(high) : store.lower_bound(high);
+      }
+      std::vector<decltype(store)::const_iterator> range;
+      if (last == store.end() || (first != store.end() && !KeyLess{}(last->first, first->first)))
+         for (auto pos = first; pos != last; ++pos)
+            range.push_back(pos);
+      if (flags & 1)
+         std::reverse(range.begin(), range.end());
+      // As many as were asked for and fit
+      maxRows            = std::min<std::uint32_t>(maxRows, 64);
+      bool          more = false;
+      std::uint32_t need = 0;
+      std::uint32_t size = 17;
+      std::size_t   rows = 0;
+      for (auto pos : range)
+      {
+         auto copied = std::min<std::uint32_t>(pos->second.size(), maxValue);
+         auto with   = size + 4 + 2 + static_cast<std::uint32_t>(pos->first.size() - prefix.size()) +
+                       (maxValue != 0 ? 4 + copied : 0);
+         if (with > space)
+         {
+            more = true;
+            need = with;
+            break;
+         }
+         size = with;
+         ++rows;
+         // Stopped by maxRows: true without looking further
+         // (doc/consensus/host-api.md, section 2)
+         if (rows == maxRows)
+         {
+            more = true;
+            break;
+         }
+      }
+      range.resize(rows);
+      // The packed ScanResult (doc/consensus/host-api-vectors/scan-result.json)
+      std::vector<char> packed;
+      packed.push_back(more ? 1 : 0);
+      put32(packed, need);
+      put32(packed, 17);
+      put32(packed, 0);
+      put32(packed, 0);
+      for (auto pos : range)
+         put32(packed, pos->second.size());
+      set32(packed, 9, packed.size());
+      std::uint32_t at = 2 * rows;
+      for (auto pos : range)
+      {
+         packed.push_back(static_cast<char>(at));
+         packed.push_back(static_cast<char>(at >> 8));
+         at += pos->first.size() - prefix.size();
+      }
+      for (auto pos : range)
+         packed.insert(packed.end(), pos->first.begin() + prefix.size(), pos->first.end());
+      set32(packed, 13, packed.size());
+      if (maxValue != 0)
+      {
+         at = 4 * rows;
+         for (auto pos : range)
+         {
+            put32(packed, at);
+            at += std::min<std::uint32_t>(pos->second.size(), maxValue);
+         }
+         for (auto pos : range)
+            packed.insert(packed.end(), pos->second.begin(),
+                          pos->second.begin() + std::min<std::uint32_t>(pos->second.size(), maxValue));
+      }
+      REQUIRE(packed.size() == size);
+      std::memcpy(dest, packed.data(), packed.size());
+      return packed.size();
    }
-   void kvPut(KvHandle db, const char* key, uint32_t keyLen, const char* value, uint32_t valueLen)
+   // Returns the size the row had, or -1 if there was none; an insert only
+   // (flags 1) writes nothing where a row is, an update only (2) nothing
+   // where none is
+   std::int64_t kvPut(KvHandle      db,
+                      const char*   key,
+                      std::uint32_t keyLen,
+                      const char*   value,
+                      std::uint32_t valueLen,
+                      std::uint32_t flags)
    {
-      store[storeKey(db, key, keyLen)].assign(value, value + valueLen);
+      REQUIRE(flags <= 2);
+      auto               storeAt = storeKey(db, key, keyLen);
+      auto               pos     = store.find(storeAt);
+      const std::int64_t was     = pos == store.end() ? -1 : std::int64_t(pos->second.size());
+      if ((flags == 1 && was >= 0) || (flags == 2 && was < 0))
+         return was;
+      store[storeAt].assign(value, value + valueLen);
+      return was;
    }
    void kvRemove(KvHandle db, const char* key, uint32_t keyLen)
    {
@@ -305,6 +389,74 @@ TEST_CASE("tables: a row is stored packed and read back, by value and by view", 
    table.erase(std::uint32_t{8});
    table.erase(std::uint32_t{9});
    CHECK(store.empty());
+}
+
+TEST_CASE("tables: a value is read by a key that is still in the answer buffer", "[tables]")
+{
+   // A key a search found is a view of the SDK's one answer buffer, and a
+   // value longer than that buffer takes two reads: the second must still
+   // have the key, which the first would have written over.
+   store.clear();
+   const psibase::KvHandle db{0};
+   const std::vector<char> key{'k', 'e', 'y'};
+   std::vector<char>       value(3 * psibase::internal::answerRoom().size());
+   for (std::size_t i = 0; i < value.size(); ++i)
+      value[i] = static_cast<char>(7 * i + (i >> 8));
+   psibase::raw::kvPut(db, key.data(), key.size(), value.data(), value.size(), 0);
+
+   auto found = psibase::kvGreaterEqualRow(db, std::span<const char>{}, 0, 0);
+   REQUIRE(found.has_value());
+   REQUIRE(std::ranges::equal(found->key, key));
+   REQUIRE(psibase::internal::inAnswerRoom(found->key.data()));
+   CHECK(found->valueSize == value.size());
+   auto read = psibase::kvGetRaw(db, found->key);
+   REQUIRE(read.has_value());
+   CHECK(*read == value);
+
+   // A key of the caller's own is read the short way, as before
+   CHECK(!psibase::internal::inAnswerRoom(key.data()));
+   CHECK(psibase::kvGetRaw(db, key) == value);
+   CHECK(!psibase::kvGetRaw(db, std::span<const char>{"kez", 3}).has_value());
+   store.clear();
+}
+
+// The row limit's `more` (doc/consensus/host-api.md, section 2): true
+// whenever maxRows stopped the scan, without looking further. A range of
+// exactly maxRows rows says there is more, and the next call returns no row.
+TEST_CASE("tables: a scan of exactly the rows asked for says there is more", "[tables]")
+{
+   store.clear();
+   const psibase::KvHandle db{0};
+   for (char key : {'a', 'b', 'c'})
+      psibase::raw::kvPut(db, &key, 1, &key, 1, 0);
+   char room[256];
+   auto scan = [&](std::string_view lower, std::uint32_t flags, std::uint32_t maxRows)
+   {
+      auto size = psibase::raw::kvScan(db, lower.data(), lower.size(), nullptr, 0, flags, room,
+                                       sizeof(room), maxRows, 16);
+      return psibase::ScanResultView{std::span<const char>{room, static_cast<std::size_t>(size)}};
+   };
+   // Fewer rows than asked for: the range is done
+   auto all = scan("", 0, 4);
+   CHECK(all.size() == 3);
+   CHECK(!all.more());
+   // Exactly the rows asked for: stopped by maxRows
+   auto three = scan("", 0, 3);
+   CHECK(three.size() == 3);
+   CHECK(three.more());
+   CHECK(three.need() == 0);
+   // ... and the next call, from after the last key, returns no row
+   auto after = scan("c", 2, 3);
+   CHECK(after.empty());
+   CHECK(!after.more());
+   // One row asked for of three, and of the last one
+   auto one = scan("", 0, 1);
+   CHECK(one.size() == 1);
+   CHECK(one.more());
+   auto last = scan("c", 0, 1);
+   CHECK(last.size() == 1);
+   CHECK(last.more());
+   store.clear();
 }
 #endif
 

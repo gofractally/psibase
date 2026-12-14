@@ -13,7 +13,14 @@ mod service {
 
     /// Holds an answer to a calculation done by an account `id`
     #[table(name = "AnswerTable", index = 0)]
-    #[derive(SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        SimpleObject,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Answer {
         /// The account responsible for the calculation
         #[primary_key]
@@ -51,7 +58,16 @@ mod service {
         result: i32,
     }
 
-    #[derive(SimpleObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        SimpleObject,
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ExampleRecord {
         count: u32,
         value: i32,
@@ -295,9 +311,7 @@ fn test_arith(chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// a row of the service's own table is read trusted.
 #[psibase::test_case(packages("TestContract2"))]
 fn test_two_modes(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    use psibase::{
-        method_raw, Action, Memo, MethodNumber, Push, SignedTransaction, Transaction,
-    };
+    use psibase::{method_raw, Action, Memo, MethodNumber, Push, SignedTransaction, Transaction};
 
     let longest = Memo::new("a".repeat(80)).unwrap();
     Wrapper::push(&chain).note(1, longest.clone()).get()?;
@@ -326,7 +340,9 @@ fn test_two_modes(chain: psibase::Chain) -> Result<(), psibase::Error> {
         proofs: Default::default(),
         subjectiveData: None,
     });
-    let error = trace.error_text().expect("an 81-byte memo is refused at dispatch");
+    let error = trace
+        .error_text()
+        .expect("an 81-byte memo is refused at dispatch");
     println!("refused: {error}");
     chain.start_block();
 
@@ -382,7 +398,9 @@ fn test_two_modes(chain: psibase::Chain) -> Result<(), psibase::Error> {
         tags: vec!["ab".to_string(), "cde".to_string()],
     });
     assert_eq!(tags.len(), 25);
-    Wrapper::push(&chain).store_tag_bytes(7, tags.clone()).get()?;
+    Wrapper::push(&chain)
+        .store_tag_bytes(7, tags.clone())
+        .get()?;
     assert_eq!(Wrapper::push(&chain).tag_count(7).get()?, 2);
     for (id, at, byte) in [(8u32, 12usize, 0xffu8), (9, 15, 0x7f)] {
         let mut count = tags.clone();

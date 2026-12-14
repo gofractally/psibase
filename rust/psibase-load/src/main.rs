@@ -57,7 +57,12 @@ enum WaitFor {
 #[clap(author, version, about, long_about = None)]
 struct Args {
     /// The node's root URL, e.g. http://psibase.localhost:8080/
-    #[clap(short = 'a', long, value_name = "URL", default_value = "http://psibase.localhost:8080/")]
+    #[clap(
+        short = 'a',
+        long,
+        value_name = "URL",
+        default_value = "http://psibase.localhost:8080/"
+    )]
     api: url::Url,
 
     /// Connect to this address whatever the host names in the URL resolve to
@@ -224,7 +229,10 @@ fn make_client(args: &Args, forwarded: Option<String>) -> Result<reqwest::Client
         .pool_idle_timeout(None)
         .tcp_nodelay(true);
     if let Some(addr) = args.connect {
-        let host = args.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
+        let host = args
+            .api
+            .host_str()
+            .ok_or_else(|| anyhow!("--api has no host"))?;
         builder = builder.resolve(host, addr);
         for service in ["transact", args.service.as_str()] {
             builder = builder.resolve(&format!("{}.{}", service, host), addr);
@@ -274,7 +282,10 @@ async fn one_request(request: reqwest::RequestBuilder, push: bool) -> Result<(),
         match reply.get("outcome").and_then(|outcome| outcome.as_str()) {
             Some("ok") => {}
             Some(outcome) => {
-                let words = reply.get("error").and_then(|e| e.as_str()).unwrap_or(outcome);
+                let words = reply
+                    .get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or(outcome);
                 return Err(failure_kind(words));
             }
             None => return Err("reply names no outcome".to_string()),
@@ -453,7 +464,8 @@ async fn sustained(
     drop(sender);
 
     let refresher = {
-        let (head, stop, client, api) = (head.clone(), stop.clone(), client.clone(), args.api.clone());
+        let (head, stop, client, api) =
+            (head.clone(), stop.clone(), client.clone(), args.api.clone());
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -561,7 +573,10 @@ async fn main() -> Result<(), anyhow::Error> {
     let mut clients = Vec::new();
     if let Some(base) = args.forwarded_per_connection {
         for i in 0..args.connections {
-            clients.push(make_client(&args, Some(forwarded_address(base, i).to_string()))?);
+            clients.push(make_client(
+                &args,
+                Some(forwarded_address(base, i).to_string()),
+            )?);
         }
     }
     let per_connection = !clients.is_empty();
@@ -609,8 +624,7 @@ async fn main() -> Result<(), anyhow::Error> {
             )?;
             let mut sequence = 0usize;
             if args.duration > 0.0 {
-                let (stats, more) =
-                    sustained(&args, &client, push_url.clone(), run_id).await?;
+                let (stats, more) = sustained(&args, &client, push_url.clone(), run_id).await?;
                 pushing = stats.busy;
                 total.merge(stats);
                 sustained_result = Some(more);
@@ -725,12 +739,24 @@ mod tests {
     #[test]
     fn expire_seconds_is_at_most_the_margin_of_the_hash_mode() {
         // The default, and anything up to it
-        assert_eq!(Args::try_parse_from(["psibase-load"]).unwrap().expire_seconds, 8);
-        assert_eq!(Args::try_parse_from(["psibase-load", "--expire-seconds", "3"]).unwrap().expire_seconds, 3);
+        assert_eq!(
+            Args::try_parse_from(["psibase-load"])
+                .unwrap()
+                .expire_seconds,
+            8
+        );
+        assert_eq!(
+            Args::try_parse_from(["psibase-load", "--expire-seconds", "3"])
+                .unwrap()
+                .expire_seconds,
+            3
+        );
         // What the option was given before the window (30, 60): refused,
         // and the message names the limit
         for refused in ["9", "30", "60", "0"] {
-            let error = Args::try_parse_from(["psibase-load", "--expire-seconds", refused]).unwrap_err().to_string();
+            let error = Args::try_parse_from(["psibase-load", "--expire-seconds", refused])
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("--expire-seconds"), "{error}");
             assert!(error.contains("1 to 8 seconds"), "{error}");
         }

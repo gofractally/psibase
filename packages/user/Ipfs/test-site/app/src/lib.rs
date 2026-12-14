@@ -10,7 +10,17 @@
 pub mod tables {
     /// The folder the pages are served from: one row.
     #[table(name = "DocRootTable", index = 0)]
-    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Default,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct DocRoot {
         pub folder: String,
     }
@@ -36,13 +46,29 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if request.path() == "/api" {
-            return Some(HttpReply { status: 200, contentType: "text/plain".into(), body: b"the app's own answer".to_vec().into(), headers: Vec::new() });
+            return Some(HttpReply {
+                status: 200,
+                contentType: "text/plain".into(),
+                body: b"the app's own answer".to_vec().into(),
+                headers: Vec::new(),
+            });
         }
         // An answer of its own with status 404: it is this app's answer (the http service sends it as it is).
         // Other answers of its own: each is sent as it is, whatever the folder holds.
-        let own = |status: u16, headers: Vec<HttpHeader>| Some(HttpReply { status, contentType: "text/plain".into(), body: Vec::new().into(), headers });
+        let own = |status: u16, headers: Vec<HttpHeader>| {
+            Some(HttpReply {
+                status,
+                contentType: "text/plain".into(),
+                body: Vec::new().into(),
+                headers,
+            })
+        };
         let path: String = request.path().to_string();
         match &path[..] {
             "/api/moved" => return own(302, vec![HttpHeader::new("Location", "/api")]),
@@ -51,9 +77,17 @@ pub mod service {
             _ => {}
         }
         if request.path().starts_with("/api/") {
-            return Some(HttpReply { status: 404, contentType: "application/json".into(), body: br#"{"error":"no such order"}"#.to_vec().into(), headers: Vec::new() });
+            return Some(HttpReply {
+                status: 404,
+                contentType: "application/json".into(),
+                body: br#"{"error":"no such order"}"#.to_vec().into(),
+                headers: Vec::new(),
+            });
         }
-        let folder = DocRootTable::read().get_index_pk().get(&()).map_or("site".to_string(), |row| row.folder);
+        let folder = DocRootTable::read()
+            .get_index_pk()
+            .get(&())
+            .map_or("site".to_string(), |row| row.folder);
         serve_site(&request, &folder)
     }
 }

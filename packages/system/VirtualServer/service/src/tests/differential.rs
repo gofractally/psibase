@@ -131,14 +131,13 @@ use super::helpers::{buy_fuel, initial_setup, send, Tokens, FEES};
 use super::query::{get_disk_state, get_network_vars, get_server_specs};
 use crate::tables::tables::BufferConfig;
 use crate::Wrapper;
-use psibase::services::tokens::Address;
 use psibase::services::token_types::{Quantity, TID};
+use psibase::services::tokens::Address;
 use psibase::services::virtual_server::fuel_address;
 use psibase::{
     account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, CodeByHashRow, CodeRow,
     DbId, InnerTraceEnum, KvHandle, KvMode, Push, ServiceWrapper, SignedTransaction, Table,
-    Transaction,
-    TransactionTrace, CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX,
+    Transaction, TransactionTrace, CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX,
 };
 
 /// The commit the baseline is built from and the sha256 of the build
@@ -156,7 +155,10 @@ fn fixtures() -> Result<(Vec<u8>, Vec<u8>), String> {
     // A LANDING RUN sets VSERVER_BASELINE_REQUIRED=1: then the test may
     // not be skipped for want of the baseline, it fails.
     if let (Err(why), Ok(strict)) = (&baseline, std::env::var("VSERVER_BASELINE_REQUIRED")) {
-        assert!(strict != "1", "{why}; and VSERVER_BASELINE_REQUIRED=1 says this run may not skip it");
+        assert!(
+            strict != "1",
+            "{why}; and VSERVER_BASELINE_REQUIRED=1 says this run may not skip it"
+        );
     }
     let baseline = baseline?;
     // From here on the test was asked for: what is wrong is an error.
@@ -330,32 +332,86 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
 
     // Billing: its configuration, the producer's fuel, on.
     did("init_billing", own().init_billing(FEES, token).trace, None);
-    did("init_billing again", own().init_billing(FEES, token).trace, Some("Billing already initialized"));
-    did("fund producer", send(chain, token, alice, PRODUCER_ACCOUNT, 60_000_0000).trace, None);
-    did("producer's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, 10_000_0000).trace, None);
-    did("refresh_res, billing off", Wrapper::push_from(chain, alice).refresh_res().trace, None);
+    did(
+        "init_billing again",
+        own().init_billing(FEES, token).trace,
+        Some("Billing already initialized"),
+    );
+    did(
+        "fund producer",
+        send(chain, token, alice, PRODUCER_ACCOUNT, 60_000_0000).trace,
+        None,
+    );
+    did(
+        "producer's fuel",
+        buy_fuel(
+            chain,
+            token,
+            PRODUCER_ACCOUNT,
+            PRODUCER_ACCOUNT,
+            10_000_0000,
+        )
+        .trace,
+        None,
+    );
+    did(
+        "refresh_res, billing off",
+        Wrapper::push_from(chain, alice).refresh_res().trace,
+        None,
+    );
     did("enable_billing", own().enable_billing().trace, None);
     did("enable_billing again", own().enable_billing().trace, None);
-    did("alice's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).trace, None);
-    did("bob's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, bob, 1_000_0000).trace, None);
+    did(
+        "alice's fuel",
+        buy_fuel(chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).trace,
+        None,
+    );
+    did(
+        "bob's fuel",
+        buy_fuel(chain, token, PRODUCER_ACCOUNT, bob, 1_000_0000).trace,
+        None,
+    );
 
     // A transfer; a second, past the rows the first one made.
     did("transfer", send(chain, token, alice, bob, 1).trace, None);
-    did("transfer again", send(chain, token, alice, bob, 1).trace, None);
+    did(
+        "transfer again",
+        send(chain, token, alice, bob, 1).trace,
+        None,
+    );
 
     // A row written and then freed, billing on: charged, then refunded.
-    let buffer = BufferConfig { threshold_percent: 0, capacity: 0 };
-    did("disk write", Wrapper::push_from(chain, alice).conf_buffer(Some(buffer)).trace, None);
-    did("disk free", Wrapper::push_from(chain, alice).conf_buffer(None).trace, None);
+    let buffer = BufferConfig {
+        threshold_percent: 0,
+        capacity: 0,
+    };
+    did(
+        "disk write",
+        Wrapper::push_from(chain, alice)
+            .conf_buffer(Some(buffer))
+            .trace,
+        None,
+    );
+    did(
+        "disk free",
+        Wrapper::push_from(chain, alice).conf_buffer(None).trace,
+        None,
+    );
     // Written and freed in one transaction, with a transfer between.
-    let buffer = BufferConfig { threshold_percent: 0, capacity: 0 };
+    let buffer = BufferConfig {
+        threshold_percent: 0,
+        capacity: 0,
+    };
     did(
         "disk write and free in one",
-        push_all(chain, vec![
-            Wrapper::pack_from(alice).conf_buffer(Some(buffer)),
-            transfer(token, alice, Address::own(bob), 2),
-            Wrapper::pack_from(alice).conf_buffer(None),
-        ]),
+        push_all(
+            chain,
+            vec![
+                Wrapper::pack_from(alice).conf_buffer(Some(buffer)),
+                transfer(token, alice, Address::own(bob), 2),
+                Wrapper::pack_from(alice).conf_buffer(None),
+            ],
+        ),
         None,
     );
 
@@ -364,56 +420,98 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     did(
         "fund a reserve",
         Tokens::push_from(chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), games, 500_0000u64.into(), "".into(), vec![], 0, 0)
+            .transfer(
+                token,
+                Address::own(PRODUCER_ACCOUNT),
+                games,
+                500_0000u64.into(),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
             .trace,
         None,
     );
     did(
         "billed to the reserve",
-        push_all(chain, vec![
-            Wrapper::pack_from(alice).bill_to_sub("games".into()),
-            transfer(token, alice, Address::own(bob), 3),
-        ]),
+        push_all(
+            chain,
+            vec![
+                Wrapper::pack_from(alice).bill_to_sub("games".into()),
+                transfer(token, alice, Address::own(bob), 3),
+            ],
+        ),
         None,
     );
     // ... a reserve that holds nothing is refused
     did(
         "billed to an empty reserve",
-        push_all(chain, vec![
-            Wrapper::pack_from(alice).bill_to_sub("none".into()),
-            transfer(token, alice, Address::own(bob), 3),
-        ]),
+        push_all(
+            chain,
+            vec![
+                Wrapper::pack_from(alice).bill_to_sub("none".into()),
+                transfer(token, alice, Address::own(bob), 3),
+            ],
+        ),
         Some(REFUSED),
     );
     // The reserve emptied into the main fuel, by the account being billed;
     // and again, empty.
-    did("del_res_sub", Wrapper::push_from(chain, alice).del_res_sub("games".into()).trace, None);
-    did("del_res_sub, empty", Wrapper::push_from(chain, alice).del_res_sub("games".into()).trace, None);
+    did(
+        "del_res_sub",
+        Wrapper::push_from(chain, alice)
+            .del_res_sub("games".into())
+            .trace,
+        None,
+    );
+    did(
+        "del_res_sub, empty",
+        Wrapper::push_from(chain, alice)
+            .del_res_sub("games".into())
+            .trace,
+        None,
+    );
     // Emptied while it is the one being billed.
     did(
         "refund a reserve",
         Tokens::push_from(chain, PRODUCER_ACCOUNT)
-            .transfer(token, Address::own(PRODUCER_ACCOUNT), fuel_address(alice, Some("games")), 500_0000u64.into(), "".into(), vec![], 0, 0)
+            .transfer(
+                token,
+                Address::own(PRODUCER_ACCOUNT),
+                fuel_address(alice, Some("games")),
+                500_0000u64.into(),
+                "".into(),
+                vec![],
+                0,
+                0,
+            )
             .trace,
         None,
     );
     did(
         "del_res_sub of the reserve being billed",
-        push_all(chain, vec![
-            Wrapper::pack_from(alice).bill_to_sub("games".into()),
-            Wrapper::pack_from(alice).del_res_sub("games".into()),
-        ]),
+        push_all(
+            chain,
+            vec![
+                Wrapper::pack_from(alice).bill_to_sub("games".into()),
+                Wrapper::pack_from(alice).del_res_sub("games".into()),
+            ],
+        ),
         Some("cannot delete a sub-account that has pending billing"),
     );
 
     // Fuel bought inside the transaction it pays for.
     did(
         "refresh_res",
-        push_all(chain, vec![
-            transfer(token, alice, fuel_address(alice, None), 10_0000),
-            Wrapper::pack_from(alice).refresh_res(),
-            transfer(token, alice, Address::own(bob), 4),
-        ]),
+        push_all(
+            chain,
+            vec![
+                transfer(token, alice, fuel_address(alice, None), 10_0000),
+                Wrapper::pack_from(alice).refresh_res(),
+                transfer(token, alice, Address::own(bob), 4),
+            ],
+        ),
         None,
     );
 
@@ -428,16 +526,41 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     let mut specs = get_server_specs(chain);
     specs.storage_bytes *= 2;
     did("set_specs", own().set_specs(specs).trace, None);
-    did("set_network_variables", own().set_network_variables(vars).trace, None);
+    did(
+        "set_network_variables",
+        own().set_network_variables(vars).trace,
+        None,
+    );
     let decrease = get_disk_state(chain).max_reserve.quantity.value / 2;
-    did("reduce_disk_budget", own().reduce_disk_budget(Quantity::from(decrease)).trace, None);
+    did(
+        "reduce_disk_budget",
+        own().reduce_disk_budget(Quantity::from(decrease)).trace,
+        None,
+    );
     did("net_min_unit", own().net_min_unit(16).trace, None);
     did("cpu_blocks_avg", own().cpu_blocks_avg(3).trace, None);
     did("net_rates", own().net_rates(300, 900).trace, None);
-    did("transfer at the new prices", send(chain, token, alice, bob, 5).trace, None);
-    let buffer = BufferConfig { threshold_percent: 0, capacity: 0 };
-    did("disk write at the new prices", Wrapper::push_from(chain, bob).conf_buffer(Some(buffer)).trace, None);
-    did("disk free at the new prices", Wrapper::push_from(chain, bob).conf_buffer(None).trace, None);
+    did(
+        "transfer at the new prices",
+        send(chain, token, alice, bob, 5).trace,
+        None,
+    );
+    let buffer = BufferConfig {
+        threshold_percent: 0,
+        capacity: 0,
+    };
+    did(
+        "disk write at the new prices",
+        Wrapper::push_from(chain, bob)
+            .conf_buffer(Some(buffer))
+            .trace,
+        None,
+    );
+    did(
+        "disk free at the new prices",
+        Wrapper::push_from(chain, bob).conf_buffer(None).trace,
+        None,
+    );
 
     // Blocks, past two multiples of ten: `notifyBlock` reports every tenth.
     for _ in 0..21 {
@@ -445,21 +568,57 @@ fn run(chain: &Chain, token: TID) -> Vec<(&'static str, TransactionTrace)> {
     }
 
     // An account without fuel, charged for bandwidth and for CPU: refused.
-    did("no fuel: bandwidth", as_transact().useNetSys(carol, 100).trace, Some(REFUSED));
-    did("no fuel: CPU", as_transact().useCpuSys(carol, 1).trace, Some(REFUSED));
+    did(
+        "no fuel: bandwidth",
+        as_transact().useNetSys(carol, 100).trace,
+        Some(REFUSED),
+    );
+    did(
+        "no fuel: CPU",
+        as_transact().useCpuSys(carol, 1).trace,
+        Some(REFUSED),
+    );
     // (Storage is charged at settlement from what the transaction really
     // stored, gofractally/psibase#2437: there is no notice of a write to
     // send by hand. `tests/storage.rs` has the refusal at settlement.)
-    did("no fuel: her own transaction", Wrapper::push_from(chain, carol).conf_buffer(None).trace, Some(REFUSED));
+    did(
+        "no fuel: her own transaction",
+        Wrapper::push_from(chain, carol).conf_buffer(None).trace,
+        Some(REFUSED),
+    );
     // ... and a little fuel, which the first charge leaves too little of
-    did("carol's fuel", buy_fuel(chain, token, PRODUCER_ACCOUNT, carol, 1).trace, None);
-    did("too little fuel: CPU", as_transact().useCpuSys(carol, 1).trace, None);
-    did("too little fuel: CPU again", as_transact().useCpuSys(carol, 1).trace, Some(REFUSED));
+    did(
+        "carol's fuel",
+        buy_fuel(chain, token, PRODUCER_ACCOUNT, carol, 1).trace,
+        None,
+    );
+    did(
+        "too little fuel: CPU",
+        as_transact().useCpuSys(carol, 1).trace,
+        None,
+    );
+    did(
+        "too little fuel: CPU again",
+        as_transact().useCpuSys(carol, 1).trace,
+        Some(REFUSED),
+    );
 
     // The fees, paid out; and a last transfer after everything.
-    did("pay_fees", Wrapper::push_from(chain, bob).pay_fees().trace, None);
-    did("pay_fees, nothing owed", Wrapper::push_from(chain, bob).pay_fees().trace, None);
-    did("last transfer", send(chain, token, bob, alice, 1).trace, None);
+    did(
+        "pay_fees",
+        Wrapper::push_from(chain, bob).pay_fees().trace,
+        None,
+    );
+    did(
+        "pay_fees, nothing owed",
+        Wrapper::push_from(chain, bob).pay_fees().trace,
+        None,
+    );
+    did(
+        "last transfer",
+        send(chain, token, bob, alice, 1).trace,
+        None,
+    );
     chain.finish_block();
     traces
 }
@@ -494,20 +653,41 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
     keep_what_was_written(&new);
     keep_what_was_written(&old);
     let code_of_account = |chain: &Chain, account: AccountNumber| {
-        let key = CodeRow { codeNum: account, flags: 0, codeHash: Default::default(), vmType: 0, vmVersion: 0 }.key();
-        chain.kv_get::<CodeRow, _>(DbId::Native, &key).unwrap().unwrap().codeHash
+        let key = CodeRow {
+            codeNum: account,
+            flags: 0,
+            codeHash: Default::default(),
+            vmType: 0,
+            vmVersion: 0,
+        }
+        .key();
+        chain
+            .kv_get::<CodeRow, _>(DbId::Native, &key)
+            .unwrap()
+            .unwrap()
+            .codeHash
     };
     let code_of = |chain: &Chain| code_of_account(chain, Wrapper::SERVICE);
     assert_eq!(code_of(&old), psibase::sha256(&old_service));
-    assert_ne!(code_of(&new), code_of(&old), "the pinned service is the service under test");
+    assert_ne!(
+        code_of(&new),
+        code_of(&old),
+        "the pinned service is the service under test"
+    );
 
     let new_traces = run(&new, token);
     let old_traces = run(&old, token);
     // Each copy ran the code it was given, to the end.
     assert_eq!(code_of(&old), psibase::sha256(&old_service));
     assert_ne!(code_of(&new), code_of(&old));
-    assert_eq!(code_of_account(&new, CPU_LIMIT), psibase::sha256(&mock_cpu_limit));
-    assert_eq!(code_of_account(&old, CPU_LIMIT), psibase::sha256(&mock_cpu_limit));
+    assert_eq!(
+        code_of_account(&new, CPU_LIMIT),
+        psibase::sha256(&mock_cpu_limit)
+    );
+    assert_eq!(
+        code_of_account(&old, CPU_LIMIT),
+        psibase::sha256(&mock_cpu_limit)
+    );
 
     // Every transaction: the same calls with the same arguments, the same
     // values returned, the same errors.
@@ -536,7 +716,11 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
         new_events.iter().any(|e| e.service == Wrapper::SERVICE),
         "the service emitted nothing"
     );
-    assert_eq!(new_events.len(), old_events.len(), "a different number of events");
+    assert_eq!(
+        new_events.len(),
+        old_events.len(),
+        "a different number of events"
+    );
     for (i, (a, b)) in new_events.iter().zip(&old_events).enumerate() {
         assert!(
             (a.blockNum, a.service, a.kind, &a.event) == (b.blockNum, b.service, b.kind, &b.event),
@@ -551,7 +735,14 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
     // Every row of the chain's state, of every service, and the blocks
     // themselves. Left out: the rows that say which code the service is.
     let code_row = psio::to_key(
-        &CodeRow { codeNum: Wrapper::SERVICE, flags: 0, codeHash: Default::default(), vmType: 0, vmVersion: 0 }.key(),
+        &CodeRow {
+            codeNum: Wrapper::SERVICE,
+            flags: 0,
+            codeHash: Default::default(),
+            vmType: 0,
+            vmVersion: 0,
+        }
+        .key(),
     );
     let code_by_hash = psio::to_key(&(CODE_BY_HASH_TABLE, NATIVE_TABLE_PRIMARY_INDEX));
     for db in [DbId::Service, DbId::Native, DbId::WriteOnly, DbId::BlockLog] {
@@ -560,7 +751,10 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
         };
         let now: Vec<_> = rows(&new, db).into_iter().filter(keep).collect();
         let before: Vec<_> = rows(&old, db).into_iter().filter(keep).collect();
-        assert!(now.len() > 10 || matches!(db, DbId::WriteOnly), "{db:?} was not read");
+        assert!(
+            now.len() > 10 || matches!(db, DbId::WriteOnly),
+            "{db:?} was not read"
+        );
         for (a, b) in now.iter().zip(&before) {
             assert!(
                 a == b,
@@ -571,7 +765,11 @@ fn the_service_does_what_it_did_before_its_reads_were_removed(
                 psio::to_hex(&b.0),
             );
         }
-        assert_eq!(now.len(), before.len(), "{db:?}: a different number of rows");
+        assert_eq!(
+            now.len(),
+            before.len(),
+            "{db:?}: a different number of rows"
+        );
     }
     Ok(())
 }

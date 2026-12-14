@@ -12,6 +12,29 @@ export default defineConfig({
     },
     plugins: [
         {
+            // `/_immutable.txt`: the files this build named by their content, one
+            // path a line. The site's server keeps a file for good only if
+            // it is on this list (packages/user/Ipfs/SITES.md). THE SAME
+            // RULE as `immutableList` in packages/vite.shared.ts, which this
+            // page's build does not load.
+            name: "immutable-list",
+            generateBundle: {
+                order: "post" as const,
+                handler(_: unknown, bundle: Record<string, unknown>) {
+                    const hashed = (name: string) => {
+                        const match = /(?:^|\/)assets\/(?:.*\/)?[^/]*[-.]([A-Za-z0-9_-]{8})\.[^./]+$/.exec(name);
+                        return !!match && /[0-9A-Z]/.test(match[1]);
+                    };
+                    const names = Object.keys(bundle).filter(hashed).sort();
+                    (this as unknown as { emitFile: (file: object) => void }).emitFile({
+                        type: "asset",
+                        fileName: "_immutable.txt",
+                        source: names.map((name) => `${name}\n`).join(""),
+                    });
+                },
+            },
+        },
+        {
             // The welcome page carries its own small sheet in itself: the app's one stylesheet is not asked for there.
             name: "welcome-has-its-own-sheet",
             transformIndexHtml: {

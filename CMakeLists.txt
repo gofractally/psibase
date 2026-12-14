@@ -58,6 +58,60 @@ endif()
 set(USER_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/user/target)
 set(SYSTEM_WORKSPACE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/packages/system/target)
 
+# The tester: the program that runs test modules (t-*, rs-test-*) and the
+# schema generators of the package build.
+#
+#   -DPSIBASE_TESTER=rust   psitest-rs, of the Rust node workspace (rust/node)
+#   -DPSIBASE_TESTER=cpp    psitest (programs/psitest)
+#
+# Everything that runs the tester runs ${PSIBASE_TESTER_EXECUTABLE} and
+# depends on the target psibase-tester; a test adds
+# ${PSIBASE_TESTER_ENVIRONMENT} to its environment. Nothing names psitest or
+# psitest-rs directly, and nothing is copied: psitest-rs runs from the cargo
+# target directory, where no packages are beside it, so its tests are told
+# where the build's packages are (PSIBASE_DATADIR).
+#
+# With rust, psitest (C++) is not part of `all`, is not installed, and its
+# own tests are not registered.
+set(PSIBASE_TESTER rust CACHE STRING "The tester the build and its tests run: rust (psitest-rs) or cpp (psitest)")
+set_property(CACHE PSIBASE_TESTER PROPERTY STRINGS rust cpp)
+if(NOT PSIBASE_TESTER MATCHES "^(rust|cpp)$")
+    message(FATAL_ERROR "PSIBASE_TESTER is '${PSIBASE_TESTER}': it is rust (psitest-rs) or cpp (psitest)")
+endif()
+
+# The Rust node workspace's tools (psinode-rs, psinode-replay, psitest-rs) are
+# built by one cargo command into one target directory. The ctest entry
+# rust-node-build-node (rust/CMakeLists.txt) runs the same command: built
+# with other packages or features, cargo would link psitest-rs again each
+# time the other command ran, and everything made with it would be made
+# again.
+set(PSIBASE_RUST_NODE_TARGET ${CMAKE_CURRENT_BINARY_DIR}/rust/rust-node-target)
+set(PSIBASE_RUST_NODE_BUILD_COMMAND
+    cargo build -r --locked --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/rust/node/Cargo.toml
+        --target-dir ${PSIBASE_RUST_NODE_TARGET}
+        -p psinode -p psinode-replay -p psitest --features psinode/crash-points)
+
+if(PSIBASE_TESTER STREQUAL "rust")
+    set(PSIBASE_TESTER_EXECUTABLE ${PSIBASE_RUST_NODE_TARGET}/release/psitest-rs)
+    set(PSIBASE_TESTER_ENVIRONMENT PSIBASE_DATADIR=${CMAKE_CURRENT_BINARY_DIR}/share/psibase)
+    # Cargo is asked every time (it alone knows every input) and leaves the
+    # program as it is when nothing changed, so nothing made with it is made
+    # again.
+    add_custom_target(psibase-tester
+        COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
+        BYPRODUCTS ${PSIBASE_TESTER_EXECUTABLE}
+        COMMENT "Building psitest-rs (the Rust node workspace)"
+        VERBATIM
+    )
+    install(PROGRAMS ${PSIBASE_TESTER_EXECUTABLE} TYPE BIN COMPONENT Tester)
+else()
+    set(PSIBASE_TESTER_EXECUTABLE ${CMAKE_CURRENT_BINARY_DIR}/psitest)
+    set(PSIBASE_TESTER_ENVIRONMENT)
+    add_custom_target(psibase-tester)
+    add_dependencies(psibase-tester psitest)
+endif()
+message(STATUS "psibase tester: ${PSIBASE_TESTER} (${PSIBASE_TESTER_EXECUTABLE})")
+
 add_subdirectory(native)
 add_subdirectory(rust)
 file(APPEND ${CMAKE_BINARY_DIR}/CTestTestfile.cmake "subdirs(\"native\" \"rust\")\n")
@@ -434,7 +488,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
-        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
+        XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk ServerId
         UiEmitter VerifyMirror Nest Calls GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
@@ -443,7 +497,7 @@ if(DEFINED WASI_SDK_PREFIX)
 
     ExternalProject_Add(wasm
         SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/wasm
-        DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psitest
+        DEPENDS ${wasm-deps} wasm-botan wasm-secp256k1 wasm-bearssl wasm-blst wasm-catch2 psibase-tester
         BINARY_DIR wasm
         INSTALL_COMMAND ""
         BUILD_ALWAYS 1
@@ -470,7 +524,8 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
             -DCMAKE_INSTALL_INCLUDEDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/include
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
-            -DPSITEST_EXECUTABLE=$<TARGET_FILE:psitest>
+            -DPSIBASE_TESTER=${PSIBASE_TESTER}
+            -DPSIBASE_TESTER_EXECUTABLE=${PSIBASE_TESTER_EXECUTABLE}
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
             -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
@@ -598,7 +653,7 @@ ExternalProject_Add(SupervisorWasm
 # Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
 # from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining)
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge Forum:forum Invite:invite Favor:favor Home:home Mining:mining Chat:chat KeyRoots:key-roots KeyNotes/notes-x:notes-x KeyNotes/notes-y:notes-y)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
@@ -606,9 +661,11 @@ foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 APP_DIR ${APP_TUPLE})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 APP_CRATE ${APP_TUPLE})
     set(CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/client/client-plugin.wasm)
+    # Cargo names the module after the crate with `_` for each `-` (key-roots).
+    string(REPLACE "-" "_" APP_MODULE ${APP_CRATE})
     list(APPEND CLIENT_PLUGIN_BUILD -p ${APP_CRATE}-client-plugin)
     list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist)
-    list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/${APP_CRATE}_client_plugin.wasm ${CLIENT_PLUGIN_FILE})
+    list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/${APP_MODULE}_client_plugin.wasm ${CLIENT_PLUGIN_FILE})
     list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
     set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
 endforeach()
@@ -634,7 +691,7 @@ set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plu
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
-set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor)
+set(CLI_VIEW_APPS Tokens:tokens Symbol:symbol Profiles:profiles Bridge:bridge Forum:forum Invite:invite Favor:favor Chat:chat)
 set(CLI_VIEW_BUILD cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLI_VIEW_COPIES "")
 set(CLI_VIEW_FILES "")
@@ -653,6 +710,11 @@ set(CLI_HOST_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/host/dist/cli-ho
 # gofractally/psibase#2506): a module that imports nothing, which the page's
 # background threads load. It goes beside the app's client plugin.
 set(MINING_MINER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Mining/client-plugin/dist/miner.wasm)
+# Key notes' terminal view (packages/user/KeyNotes/cli-view): one module,
+# the `/cli/cli.wasm` of both of its apps, notes-x and notes-y.
+set(KEY_NOTES_CLI_VIEW_FILES
+    ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
+    ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm)
 ExternalProject_Add(ClientPlugins
     SOURCE_DIR          ${CMAKE_CURRENT_SOURCE_DIR}/packages/user
     CONFIGURE_COMMAND   ""
@@ -672,7 +734,10 @@ ExternalProject_Add(ClientPlugins
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/cli_host.wasm ${CLI_HOST_FILE}
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p mining-miner
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/mining_miner.wasm ${MINING_MINER_FILE}
-    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
+    COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} -p key-notes-cli-view
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-x/client-plugin/dist/cli/cli.wasm
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/key_notes_cli_view.wasm ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/KeyNotes/notes-y/client-plugin/dist/cli/cli.wasm
+    BUILD_BYPRODUCTS    ${MINING_MINER_FILE} ${KEY_NOTES_CLI_VIEW_FILES} ${CLIENT_PLUGIN_FILES} ${CONTACTS_CLI_VIEW_FILE} ${WWW_CLIENT_PLUGIN_FILE} ${WWW_CLI_VIEW_FILE} ${IPFS_CLI_VIEW_FILE} ${CLI_VIEW_FILES} ${CLI_HOST_FILE}
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
@@ -869,7 +934,7 @@ psibase_package(
     NAME Kvtests
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "KvStore tests"
-    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Chainmail(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Host(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "SetCode(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)"
     SERVICE kvtests
         SITE ${Plugins_OUTPUT_FILE_kvtests} /plugin.wasm
     DEPENDS ${Plugins_DEP}
@@ -951,12 +1016,6 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AuthRecover.psi
     PATH packages/system/AuthRecover
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
-)
-
-cargo_psibase_package(
-    OUTPUT ${SERVICE_DIR}/Chainmail.psi
-    PATH packages/user/Chainmail
-    TARGET_DIR ${USER_WORKSPACE_TARGET}
 )
 
 cargo_psibase_package(
@@ -1078,8 +1137,36 @@ cargo_psibase_package(
     DEPENDS ${Forum_js_DEP} ClientPlugins
 )
 
+# Key roots: the `key-roots` service (each account's two extended public
+# keys), its query service and its client plugin, which is its whole site.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/KeyRoots.psi
+    PATH packages/user/KeyRoots
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
+)
+
+# Key notes: the demonstration of key roots (notes-x, notes-y), each with its
+# one page (packages/user/KeyNotes/site), client plugin and terminal view.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/KeyNotes.psi
+    PATH packages/user/KeyNotes
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ClientPlugins
+)
+
+# Chat: the `chat` service and its query service, with its page
+# (packages/user/Chat/ui), client plugin and terminal view as its site's
+# files. In no default package set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Chat.psi
+    PATH packages/user/Chat
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Chat_js_DEP} ClientPlugins
+)
+
 # The app store (gofractally/psibase#2485): the `appstore` service, its query
-# service, its client plugin and its pages. In no default package set yet.
+# service, its client plugin and its pages. In every default set that has Home.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AppStore.psi
     PATH packages/user/AppStore
@@ -1730,8 +1817,8 @@ add_custom_command(
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
         --manifest-path ${INVITE_PQL_MANIFEST}
         --target-dir ${USER_WORKSPACE_TARGET}
-        --psitest ${CMAKE_CURRENT_BINARY_DIR}/psitest
-    DEPENDS cargo-psibase psitest ${INVITE_PQL_INPUTS}
+        --psitest ${PSIBASE_TESTER_EXECUTABLE}
+    DEPENDS cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} psibase-tester ${INVITE_PQL_INPUTS}
     VERBATIM
 )
 add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA})
@@ -1741,7 +1828,10 @@ psibase_package(
     NAME InviteService
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)"
+    # Credentials: the service issues, reads and consumes a credential for
+    # every invite (Invite.cpp `to<Credentials>()`); without `cred-sys` no
+    # invite can be made or used.
+    PACKAGE_DEPENDS "AccountsService(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)"
     SERVICE invite
         WASM ${CMAKE_CURRENT_BINARY_DIR}/Invite.wasm
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Invite-schema.json
@@ -1765,12 +1855,17 @@ psibase_package(
 # `ipfs`, which the service's server names, RInvite.cpp `serveSite`), as
 # Forum's is; `sites` is deprecated and nothing is put there
 # (packages/user/Ipfs/SITES.md).
+# Favor: a gift invite, the only kind the app makes, is refused on a chain
+# without `favor` (Invite.cpp `favorDNE`), and its favor is recorded there
+# when it is used. It is named here and not on InviteService, so that Favor's
+# own tests can put the invite service on a chain and deploy the `favor` of
+# their tree beside it.
 psibase_package(
     OUTPUT ${SERVICE_DIR}/Invite.psi
     NAME Invite
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)" "Favor(^${PSIBASE_VERSION}.0)"
     SERVICE invite
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/ui/dist/* /
         SITE ${ClientPlugin_FILE_invite} /client/client-plugin.wasm
@@ -1785,7 +1880,10 @@ psibase_package(
     OUTPUT ${SERVICE_DIR}/Supervisor.psi
     NAME Supervisor
     VERSION ${PSIBASE_VERSION}.0
-    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)"
+    # Vault: every key operation and the passkey sign-in are asked of the
+    # vault's frame (ui/src/vault-client.ts, main.ts). Vault names Supervisor
+    # in turn; neither's installation calls the other.
+    PACKAGE_DEPENDS "Nft(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "DynLd(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     SERVICE supervisor
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Supervisor/ui/dist/* /
         SITE ${SUPERVISOR_WASM} /supervisor.wasm
@@ -1831,7 +1929,6 @@ psibase_package(
         "StagedTx(^${PSIBASE_VERSION}.0)" 
         "Transact(^${PSIBASE_VERSION}.0)"
         "SetCode(^${PSIBASE_VERSION}.0)"
-        "Chainmail(^${PSIBASE_VERSION}.0)"
         "ClientData(^${PSIBASE_VERSION}.0)"
         "Permissions(^${PSIBASE_VERSION}.0)"
     SERVICE workshop
@@ -1866,7 +1963,6 @@ psibase_package(
         "Symbol(^${PSIBASE_VERSION})"
         "Tokens(^${PSIBASE_VERSION})"
         "VirtualServer(^${PSIBASE_VERSION})"
-        "Chainmail(^${PSIBASE_VERSION})"
         "ClientData(^${PSIBASE_VERSION})"
     SERVICE config
         # The site is kept in Files (the folder `site` of the account's files; packages/user/Ipfs/SITES.md).
@@ -2124,6 +2220,22 @@ psibase_package(
     DEPENDS wasm
 )
 
+# The peer introducer. NOT one of XDefault's: a node offers it when its operator installs it
+# (`psibase install --local XIntro`).
+psibase_package(
+    OUTPUT ${SERVICE_DIR}/XIntro.psi
+    NAME XIntro
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Introduces two online accounts of one app to each other: passes a small sealed blob between their live connections and keeps nothing"
+    LOCAL
+    SERVICE x-intro
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XIntro.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XIntro-schema.json
+        FLAGS isPrivileged
+        SERVER x-intro
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${SERVICE_DIR}/XTimer.psi
     NAME XTimer
@@ -2155,12 +2267,15 @@ psibase_package(
     NAME DevDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with development-only apps, insecure authentication, and no governance."
-    # The apps the landing page shows someone signed in (gofractally/psibase#2438)
-    # are here and in no production set: Ipfs (Files), Favor, Exchange,
-    # Contacts, Profiles.
-    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
-                    Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis
+    # Of the apps the landing page shows someone signed in
+    # (gofractally/psibase#2438), Exchange is here and in no production set.
+    # AppStore: Home's welcome and its dock ask the store's client plugin, so
+    # a development chain has the store from its boot. Everything the AppStore
+    # package depends on (Accounts AuthDelegate AuthSig Events EventsService
+    # HttpServer Ipfs Profiles Transact) is in this set already.
+    PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
+                    Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
 )
 
 psibase_package(
@@ -2168,9 +2283,20 @@ psibase_package(
     NAME ProdDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps, secure authentication, and no governance."
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Evaluations Events Explorer Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Genesis
+    # KeyRoots (each account's key roots, published on the person's press
+    # in the dock's account panel) keeps its site, one client-plugin file,
+    # in Files: Ipfs is here for it.
+    # Home, AppStore, Favor, Contacts: a person gets an account by an invite
+    # and lands in Home, under which every app runs and which asks the store
+    # for its apps; a gift invite is refused on a chain without Favor; the
+    # welcome walks profiles, contacts, favor. Everything the four declare is
+    # in this set already (EventsService through Events). The tester boots
+    # this set and signs an account up by invite
+    # (packages/user/Favor/service/src/invite_tests.rs).
+    # AuthAny is NOT here and must not be: an account on it is anybody's.
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
+                    Docs DiffAdjust Evaluations Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
 )
 
 psibase_package(
@@ -2178,9 +2304,11 @@ psibase_package(
     NAME PrivDefault
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Network initializes with production-ready apps and a single-provider private system token."
-    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Config CpuLimit Credentials Db
-                    Docs DiffAdjust Events Explorer Host HostLoginPrompt HttpServer Invite Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli SingleProd
+    # KeyRoots, and Ipfs for its site, as in ProdDefault; Home, AppStore,
+    # Favor and Contacts as in ProdDefault, and no AuthAny.
+    PACKAGE_DEPENDS Accounts Aes AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db
+                    Docs DiffAdjust Events Explorer Favor Host HostLoginPrompt HttpServer Invite Ipfs Kdf KeyRoots Nft Packages Permissions Producers Profiles Registry ReservedNames
+                    Sites SetCode StagedTx Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home SingleProd AppStore
 )
 
 psibase_package(
@@ -2248,10 +2376,10 @@ function(write_package_index target dir reserve)
 endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
-    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
+    Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
-    XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -2270,7 +2398,6 @@ install(
           ${SERVICE_DIR}/Branding.psi
           ${SERVICE_DIR}/BrotliCodec.psi
           ${SERVICE_DIR}/BrotliSvc.psi
-          ${SERVICE_DIR}/Chainmail.psi
           ${SERVICE_DIR}/ClientData.psi
           ${SERVICE_DIR}/CommonApi.psi
           ${SERVICE_DIR}/Credentials.psi
@@ -2317,7 +2444,11 @@ install(
           ${SERVICE_DIR}/Producers.psi
           ${SERVICE_DIR}/Profiles.psi
           ${SERVICE_DIR}/Forum.psi
+          ${SERVICE_DIR}/Chat.psi
+          ${SERVICE_DIR}/KeyRoots.psi
+          ${SERVICE_DIR}/KeyNotes.psi
           ${SERVICE_DIR}/Contacts.psi
+          ${SERVICE_DIR}/Provider.psi
           ${SERVICE_DIR}/Registry.psi
           ${SERVICE_DIR}/ReservedNames.psi
           ${SERVICE_DIR}/SetCode.psi
@@ -2348,6 +2479,7 @@ install(
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi
           ${SERVICE_DIR}/XEvents.psi
+          ${SERVICE_DIR}/XIntro.psi
           ${SERVICE_DIR}/XIndex.psi
           ${SERVICE_DIR}/XHttp.psi
           ${SERVICE_DIR}/XIpfs.psi
@@ -2528,6 +2660,20 @@ psibase_package(
     DEPENDS wasm
 )
 
+# Asks the node's vault what a test hands it (the host function `vault`)
+psibase_package(
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XVaultAsk.psi
+    NAME XVaultAsk
+    VERSION ${PSIBASE_VERSION}.0
+    DESCRIPTION "Asks the node's vault, for tests"
+    LOCAL
+    SERVICE x-vaultask
+        WASM ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk.wasm
+        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XVaultAsk-schema.json
+        SERVER x-vaultask
+    DEPENDS wasm
+)
+
 psibase_package(
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/test-packages/XWithServer.psi
     NAME XWithServer
@@ -2584,7 +2730,7 @@ psibase_package(
     DEPENDS wasm
 )
 
-write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XWithServer UiEmitter VerifyMirror Nest Calls)
+write_package_index(test-index ${CMAKE_CURRENT_BINARY_DIR}/test-packages 0 PSubjective Counter AsyncQuery SubjectiveCounter KeepSocket Loop XSocketList WSEcho XDelay XVaultAsk XWithServer UiEmitter VerifyMirror Nest Calls)
 
 ExternalProject_Add(
     reserved-names

@@ -36,23 +36,24 @@ namespace
    std::optional<std::uint64_t> fileSize(const std::string& name, bool pending = false)
    {
       auto n = raw::fileSize(name.data(), name.size(), pending);
-      if (n == 0xffffffffu)
+      if (n < 0)
          return std::nullopt;
-      auto          bytes = getResult(n);
-      std::uint64_t size  = 0;
-      for (int i = 0; i < 8 && i < static_cast<int>(bytes.size()); ++i)
-         size |= std::uint64_t(static_cast<unsigned char>(bytes[i])) << (8 * i);
-      return size;
+      return static_cast<std::uint64_t>(n);
    }
 
    std::optional<std::vector<char>> fileRead(const std::string& name,
                                              std::uint64_t      offset,
                                              std::uint32_t      length)
    {
-      auto n = raw::fileRead(name.data(), name.size(), offset, length);
-      if (n == 0xffffffffu)
+      // The room given is the length asked for (one call returns at most
+      // 8 MiB). A destination has room: none would ask the node to
+      // allocate.
+      std::vector<char> result(std::clamp<std::uint32_t>(length, 1, 0x7fff'ffffu));
+      auto n = raw::fileRead(name.data(), name.size(), offset, result.data(), result.size());
+      if (n < 0)
          return std::nullopt;
-      return getResult(n);
+      result.resize(std::min<std::uint64_t>(n, length));
+      return result;
    }
 
    bool fileAppend(const std::string& name, const std::vector<char>& data)

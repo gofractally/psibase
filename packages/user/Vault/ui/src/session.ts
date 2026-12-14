@@ -3,8 +3,11 @@
 import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-import { ERASABLE, IMPORTED, Keys, cleanPhrase } from "./core";
-import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
+import { ERASABLE, IMPORTED, Keys, VaultError, cleanPhrase } from "./core";
+import { accountNumber, portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
+import { type AnswerKind, answer as answerAsk, answerSecret, ask as makeAsk, openAnswer } from "./ask";
+import { type Whose, childPrivate, extendedPrivate, extensionOf, firstContactPrivate, masterFrom, plainPrivate, publicKeyOf } from "./app-keys";
+import { type AppScope, type RootKind, type Xprv, appNumber, appPrivate, appPublic, decapsulate, encodeXpub, publicOf, rootPrivate, signFor } from "./key-roots";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -231,6 +234,204 @@ export const settingsKeyOf = async (account: string, app: string, v: Uint8Array)
         ps.fill(0);
     }
 };
+
+// ------------------------------------------- the account's key roots
+//
+// THE ACCOUNT'S KEY ROOTS AND ITS KEY IN EVERY APP (key-roots.ts; README, "Key roots"). The two root private keys
+// are made here from P each time they are needed, used and wiped; they are stored nowhere. NOTHING HERE RETURNS A
+// PRIVATE KEY: what goes back is the two PUBLIC roots, a KDF's output for one sealed box, or a signature. No grant
+// carries a root or an app's key, so all of this works only where the vault's own storage is (keystore.ts).
+// From P and never from a V that is not P: undefined where P is not in this vault yet.
+
+const withRoot = async <T>(account: string, v: Uint8Array, kind: RootKind, run: (root: Xprv) => T): Promise<T | undefined> => {
+    const chain = await chainId();
+    const p = await store.portableOf(await idOf(account), v, portableWrapKey(v, { chainId: chain, account }));
+    if (!p) return undefined;
+    let root: Xprv | undefined;
+    try {
+        root = rootPrivate(p, chain, account, kind);
+        return run(root);
+    } finally {
+        p.fill(0);
+        root?.key.fill(0);
+        root?.chainCode.fill(0);
+    }
+};
+
+/** The account's two PUBLIC roots, as the chain holds them (65 bytes each). `v`: the caller's, and the caller wipes it. */
+export const rootsOf = async (account: string, v: Uint8Array): Promise<{ enc: Uint8Array; sig: Uint8Array } | undefined> => {
+    const enc = await withRoot(account, v, "enc", (root) => encodeXpub(publicOf(root)));
+    const sig = await withRoot(account, v, "sig", (root) => encodeXpub(publicOf(root)));
+    return enc && sig ? { enc, sig } : undefined;
+};
+
+/** The most boxes opened, or digests signed, in one call. */
+export const MAX_APP_ITEMS = 256;
+
+const withAppKey = async <T>(account: string, app: string, v: Uint8Array, kind: RootKind, expected: Uint8Array | undefined, run: (secret: Uint8Array, scope: AppScope) => T): Promise<T | undefined> => {
+    const scope: AppScope = { chainId: await chainId(), account: accountNumber(account), app: appNumber(app) };
+    return withRoot(account, v, kind, (root) => {
+        // What the caller made from the chain's row, if it says: this passkey's root must be the published one.
+        if (expected && !same(appPublic(publicOf(root), scope.app), expected)) throw new VaultError("expected-public-key-mismatch", "this device's passkey is not the one the account's key roots were made with");
+        const secret = appPrivate(root, scope.app);
+        try {
+            return run(secret, scope);
+        } finally {
+            secret.fill(0);
+        }
+    });
+};
+
+// ------------------------------- each app's keys, from its own extension
+//
+// EACH APP'S KEYS FROM ITS OWN PRIVATE EXTENSION OF THE MASTER (app-keys.ts; packages/user/KeyRoots/
+// APP-KEYS-DESIGN.md). The master is made here from P each time it is needed, used and wiped, like the roots. WHAT
+// GOES BACK: a public key, an extended public key, or a KDF's output for one sealed box. Never the master, an
+// extension or a private key.
+
+/** The generation of the app-keys master: 0. There is no other, and nothing stores or carries one. */
+export const GENERATION = 0;
+
+/**
+ * WHICH KEY of the account in an app a box was sealed to:
+ * - `plain`: the app's own key under a label (what it published; nobody can compute it from anything published);
+ * - `child`: a child of the app's own extended key under a label;
+ * - `first-contact`: the app's child of the account's first-contact key (for a box sealed before the account ever
+ *   opened the app);
+ * - `root`: the app's child of the account's `enc` key root. THE FORM BEFORE THIS ONE: it goes with the root.
+ */
+export type AppKeyRef = { kind: "root" } | { kind: "plain"; label: string } | { kind: "child"; label: string; child: bigint } | { kind: "first-contact" };
+
+const withMaster = async <T>(account: string, v: Uint8Array, run: (m: Uint8Array, whose: Whose) => T): Promise<T | undefined> => {
+    const chain = await chainId();
+    const p = await store.portableOf(await idOf(account), v, portableWrapKey(v, { chainId: chain, account }));
+    if (!p) return undefined;
+    const whose: Whose = { chainId: chain, account: accountNumber(account) };
+    let m: Uint8Array | undefined;
+    try {
+        m = masterFrom(p, whose, GENERATION);
+        return run(m, whose);
+    } finally {
+        p.fill(0);
+        m?.fill(0);
+    }
+};
+
+const withExtension = <T>(account: string, app: string, v: Uint8Array, run: (e: Uint8Array, whose: Whose, app: bigint) => T): Promise<T | undefined> =>
+    withMaster(account, v, (m, whose) => {
+        const number = appNumber(app);
+        const e = extensionOf(m, whose, number);
+        try {
+            return run(e, whose, number);
+        } finally {
+            e.fill(0);
+        }
+    });
+
+/** What the platform publishes for the ACCOUNT, once: its first-contact extended public key (65 bytes). Undefined: P is not here yet. */
+export const accountKeysOf = (account: string, v: Uint8Array): Promise<{ firstContact: Uint8Array } | undefined> =>
+    withMaster(account, v, (m, whose) => {
+        const first = firstContactPrivate(m, whose);
+        try {
+            return { firstContact: encodeXpub(publicOf(first)) };
+        } finally {
+            first.key.fill(0);
+            first.chainCode.fill(0);
+        }
+    });
+
+/**
+ * THE ASK (ask.ts; the design's 6C). Each answers public values and nothing else; undefined: P is not here yet.
+ * (`answer` uses the master only before its first wait: withMaster wipes it when the call returns.)
+ */
+export const keyAskOf = (account: string, v: Uint8Array, asked: string, firstContact: Uint8Array, app: string, nonce: Uint8Array): Promise<Uint8Array | undefined> =>
+    withMaster(account, v, (m, whose) => makeAsk(m, whose, accountNumber(asked), firstContact, appNumber(app), nonce));
+export const keyAnswerOf = async (account: string, v: Uint8Array, app: string, kind: AnswerKind, asked: Uint8Array): Promise<Uint8Array | undefined> => {
+    const made = await withMaster(account, v, (m, whose) => ({ answer: answerAsk(m, whose, appNumber(app), kind, asked) }));
+    return made ? made.answer : undefined;
+};
+/** `null`: not the asked account's answer to this account's ask about this app. */
+export const keyAnswerOpenedOf = async (account: string, v: Uint8Array, asked: string, firstContact: Uint8Array, app: string, answered: Uint8Array): Promise<{ kind: AnswerKind; key: Uint8Array } | null | undefined> => {
+    const under = await withMaster(account, v, (m, whose) => ({ secret: answerSecret(m, whose, accountNumber(asked), firstContact, appNumber(app), answered) }));
+    if (!under) return undefined;
+    return (await openAnswer(under.secret, answered)) ?? null;
+};
+
+/** THE PUBLIC KEY (33 bytes) of the account's plain key in `app` under `label`. Undefined: P is not here yet. */
+export const appPubOf = (account: string, app: string, v: Uint8Array, label: string): Promise<Uint8Array | undefined> =>
+    withExtension(account, app, v, (e, whose, number) => {
+        const d = plainPrivate(e, whose, number, label);
+        try {
+            return publicKeyOf(d);
+        } finally {
+            d.fill(0);
+        }
+    });
+
+/** THE EXTENDED PUBLIC KEY (65 bytes) of the account's extended key in `app` under `label`. Undefined: P is not here yet. */
+export const appXpubOf = (account: string, app: string, v: Uint8Array, label: string): Promise<Uint8Array | undefined> =>
+    withExtension(account, app, v, (e, whose, number) => {
+        const x = extendedPrivate(e, whose, number, label);
+        try {
+            return encodeXpub(publicOf(x));
+        } finally {
+            x.key.fill(0);
+            x.chainCode.fill(0);
+        }
+    });
+
+/** The private key `key` names, of `account` in `app`: made, handed to `run`, wiped. */
+const withKey = <T>(account: string, app: string, v: Uint8Array, key: Exclude<AppKeyRef, { kind: "root" }>, expected: Uint8Array | undefined, run: (secret: Uint8Array, scope: AppScope) => T): Promise<T | undefined> =>
+    withMaster(account, v, (m, whose) => {
+        const number = appNumber(app);
+        let d: Uint8Array;
+        if (key.kind === "first-contact") {
+            const first = firstContactPrivate(m, whose);
+            try {
+                d = childPrivate(first, number);
+            } finally {
+                first.key.fill(0);
+                first.chainCode.fill(0);
+            }
+        } else {
+            const e = extensionOf(m, whose, number);
+            try {
+                if (key.kind === "plain") d = plainPrivate(e, whose, number, key.label);
+                else {
+                    const x = extendedPrivate(e, whose, number, key.label);
+                    try {
+                        d = childPrivate(x, key.child);
+                    } finally {
+                        x.key.fill(0);
+                        x.chainCode.fill(0);
+                    }
+                }
+            } finally {
+                e.fill(0);
+            }
+        }
+        try {
+            // What the caller read from the chain's row, if it says: this passkey's key must be the published one.
+            if (expected && !same(publicKeyOf(d), expected)) throw new VaultError("expected-public-key-mismatch", "this device's passkey is not the one the account's keys were made with");
+            return run(d, { chainId: whose.chainId, account: whose.account, app: number });
+        } finally {
+            d.fill(0);
+        }
+    });
+
+/**
+ * FOR EACH ONE-TIME KEY, THE SECRET OF ITS BOX (a KDF's output, bound to the network, the account, `app` and the
+ * item's context): what the app opens that one box with. Never the shared point and never a private key. `key`:
+ * which of the account's keys in `app` the boxes were sealed to. Undefined: P is not in this vault yet.
+ */
+export const appDecap = (account: string, app: string, v: Uint8Array, items: { eph: Uint8Array; context: Uint8Array }[], expected?: Uint8Array, key: AppKeyRef = { kind: "root" }): Promise<Uint8Array[] | undefined> =>
+    key.kind === "root"
+        ? withAppKey(account, app, v, "enc", expected, (secret, scope) => items.map((item) => decapsulate(secret, scope, item.context, item.eph)))
+        : withKey(account, app, v, key, expected, (secret, scope) => items.map((item) => decapsulate(secret, scope, item.context, item.eph)));
+
+/** A SIGNATURE FOR EACH DIGEST under the account's signing key in `app`, for the item's context. Undefined: P is not here yet. */
+export const appSign = (account: string, app: string, v: Uint8Array, items: { digest: Uint8Array; context: Uint8Array }[], expected?: Uint8Array): Promise<Uint8Array[] | undefined> =>
+    withAppKey(account, app, v, "sig", expected, (secret, scope) => items.map((item) => signFor(secret, scope, item.context, item.digest)));
 
 // ------------------------------------------------- an app's data, sealed
 //

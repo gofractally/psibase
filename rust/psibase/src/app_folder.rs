@@ -28,7 +28,10 @@
 use crate::files_format::Digest;
 pub use crate::files_format::{APP_MANIFEST, APP_PAGES};
 use crate::services::{ipfs, setcode};
-use crate::{new_account_owned_action, preapprove_action, reg_server, AccountNumber, Action, ServiceWrapper, Subaccount};
+use crate::{
+    new_account_owned_action, preapprove_action, reg_server, AccountNumber, Action, ServiceWrapper,
+    Subaccount,
+};
 use std::collections::BTreeMap;
 
 /// Where an app folder's code is: by where it runs, on the chain.
@@ -57,10 +60,17 @@ pub fn code_sub(path: &str) -> Option<u8> {
         "validate" => Some(VALIDATOR_SUB),
         _ => {
             let digits = name.strip_prefix("index")?;
-            if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            if digits.is_empty()
+                || digits.starts_with('0')
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
                 return None;
             }
-            digits.parse::<u8>().ok().filter(|n| (1..=252).contains(n)).map(|n| n + 1)
+            digits
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=252).contains(n))
+                .map(|n| n + 1)
         }
     }
 }
@@ -100,7 +110,11 @@ pub struct AppSite {
     pub single_page: bool,
     /// The site's Content-Security-Policy: the text of the pages folder's
     /// file `_csp`. None: it has none, and the default policy applies.
-    #[serde(rename = "content-policy", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "content-policy",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub content_policy: Option<String>,
 }
 
@@ -140,9 +154,12 @@ fn target_of(sub: u8) -> String {
 impl AppManifest {
     /// Reads and checks a `psibase.json`.
     pub fn parse(text: &str) -> Result<AppManifest, anyhow::Error> {
-        let manifest: AppManifest = serde_json::from_str(text).map_err(|e| anyhow::anyhow!("{APP_MANIFEST}: {e}"))?;
+        let manifest: AppManifest =
+            serde_json::from_str(text).map_err(|e| anyhow::anyhow!("{APP_MANIFEST}: {e}"))?;
         if let Some(account) = &manifest.account {
-            let number = AccountNumber::from_exact(account).map_err(|_| anyhow::anyhow!("{APP_MANIFEST}: account: {account:?} is not an account name"))?;
+            let number = AccountNumber::from_exact(account).map_err(|_| {
+                anyhow::anyhow!("{APP_MANIFEST}: account: {account:?} is not an account name")
+            })?;
             if number.is_subaccount() {
                 return Err(anyhow::anyhow!("{APP_MANIFEST}: account: the app's account is a primary account, not {account}"));
             }
@@ -170,9 +187,17 @@ impl AppManifest {
             return Err(anyhow::anyhow!("{APP_MANIFEST}: an app with code says which account it was built for (\"account\")"));
         }
         for (account, dependency) in &manifest.dependencies {
-            AccountNumber::from_exact(account).map_err(|_| anyhow::anyhow!("{APP_MANIFEST}: dependencies: {account:?} is not an account name"))?;
-            if dependency.schema.as_ref().is_some_and(|schema| crate::files_format::digest_of_hex(schema).is_none()) {
-                return Err(anyhow::anyhow!("{APP_MANIFEST}: dependencies: the schema of {account} is a sha-256 in hex"));
+            AccountNumber::from_exact(account).map_err(|_| {
+                anyhow::anyhow!("{APP_MANIFEST}: dependencies: {account:?} is not an account name")
+            })?;
+            if dependency
+                .schema
+                .as_ref()
+                .is_some_and(|schema| crate::files_format::digest_of_hex(schema).is_none())
+            {
+                return Err(anyhow::anyhow!(
+                    "{APP_MANIFEST}: dependencies: the schema of {account} is a sha-256 in hex"
+                ));
             }
         }
         Ok(manifest)
@@ -182,7 +207,11 @@ impl AppManifest {
     /// its query service; 2 and up: its index services; 255: a validator)
     /// and the file's path in the folder, in the order of the numbers.
     pub fn code_files(&self) -> Vec<(u8, String)> {
-        let mut out: Vec<(u8, String)> = self.code.keys().filter_map(|path| Some((code_sub(path)?, path.clone()))).collect();
+        let mut out: Vec<(u8, String)> = self
+            .code
+            .keys()
+            .filter_map(|path| Some((code_sub(path)?, path.clone())))
+            .collect();
         out.sort();
         out
     }
@@ -202,9 +231,18 @@ impl AppManifest {
     /// Holds what `psibase.json` says to the folder it is in (`files`:
     /// path within the folder, as `/site/index.html`, and bytes) and to
     /// the account that deploys it. The fault, in words.
-    pub fn check_folder(&self, account: AccountNumber, files: &[(String, Vec<u8>)]) -> Result<(), anyhow::Error> {
+    pub fn check_folder(
+        &self,
+        account: AccountNumber,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<(), anyhow::Error> {
         self.check_account(account)?;
-        let file = |path: &str| files.iter().find(|(name, _)| name.strip_prefix('/') == Some(path)).map(|(_, bytes)| bytes);
+        let file = |path: &str| {
+            files
+                .iter()
+                .find(|(name, _)| name.strip_prefix('/') == Some(path))
+                .map(|(_, bytes)| bytes)
+        };
         for (_, path) in self.code_files() {
             match file(&path) {
                 None => return Err(anyhow::anyhow!("{APP_MANIFEST} names the code file {path}, and the folder has none")),
@@ -218,7 +256,9 @@ impl AppManifest {
         }
         // What is under server/ and is not said.
         for (name, _) in files {
-            let Some(path) = name.strip_prefix('/') else { continue };
+            let Some(path) = name.strip_prefix('/') else {
+                continue;
+            };
             if !path.starts_with("server/") {
                 continue;
             }
@@ -233,7 +273,8 @@ impl AppManifest {
             }
         }
         let spa = file(&format!("{APP_PAGES}/{SPA_FILE}")).is_some();
-        let csp = file(&format!("{APP_PAGES}/{CSP_FILE}")).map(|bytes| String::from_utf8_lossy(bytes).trim().to_string());
+        let csp = file(&format!("{APP_PAGES}/{CSP_FILE}"))
+            .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string());
         let said = self.site.clone().unwrap_or_default();
         if spa != said.single_page {
             return Err(anyhow::anyhow!(
@@ -290,7 +331,12 @@ impl CodeState {
 /// nothing if it exists), and the query service (`+1`) is
 /// registered as the account's server. Then `ipfs.deploy`. Code that did
 /// not change gets no action at all, and the chain skips it too.
-pub fn deploy_actions(account: AccountNumber, folder: &str, manifest: &AppManifest, code: &[CodeState]) -> Vec<Action> {
+pub fn deploy_actions(
+    account: AccountNumber,
+    folder: &str,
+    manifest: &AppManifest,
+    code: &[CodeState],
+) -> Vec<Action> {
     let mut actions = Vec::new();
     for file in code.iter().filter(|file| file.changed()) {
         let target = code_account(account, file.sub);
@@ -306,7 +352,11 @@ pub fn deploy_actions(account: AccountNumber, folder: &str, manifest: &AppManife
         // (VM type 0 and the chain's default version: what `ipfs.deploy` sets the code under.)
         actions.push(setcode::Wrapper::pack_from(account).authCode(target, file.hash, 0, 0));
     }
-    let files = manifest.code_files().into_iter().map(|(sub, name)| ipfs::CodeFile { sub, name }).collect();
+    let files = manifest
+        .code_files()
+        .into_iter()
+        .map(|(sub, name)| ipfs::CodeFile { sub, name })
+        .collect();
     // (The folder itself becomes the account's `/site`.)
     actions.push(ipfs::Wrapper::pack_from(account).deploy(folder.to_string(), files, true));
     actions
@@ -329,45 +379,109 @@ mod tests {
     fn the_name_of_a_file_under_server_says_which_account_it_is_the_code_of() {
         assert_eq!(code_sub("server/service.wasm"), Some(0));
         assert_eq!(code_sub("server/query.wasm"), Some(1));
-        assert_eq!((code_sub("server/index1.wasm"), code_sub("server/index2.wasm"), code_sub("server/index252.wasm")), (Some(2), Some(3), Some(253)));
+        assert_eq!(
+            (
+                code_sub("server/index1.wasm"),
+                code_sub("server/index2.wasm"),
+                code_sub("server/index252.wasm")
+            ),
+            (Some(2), Some(3), Some(253))
+        );
         assert_eq!(code_sub("server/validate.wasm"), Some(255));
-        for not_code in ["server/nodelocal.wasm", "server/index0.wasm", "server/index01.wasm", "server/index253.wasm", "server/index.wasm", "service.wasm", "client/client-plugin.wasm", "server/service.wasm.br", "server/sub/service.wasm"] {
+        for not_code in [
+            "server/nodelocal.wasm",
+            "server/index0.wasm",
+            "server/index01.wasm",
+            "server/index253.wasm",
+            "server/index.wasm",
+            "service.wasm",
+            "client/client-plugin.wasm",
+            "server/service.wasm.br",
+            "server/sub/service.wasm",
+        ] {
             assert_eq!(code_sub(not_code), None, "{not_code}");
         }
-        assert_eq!(schema_file("server/service.wasm"), "server/service.schema.json");
-        assert_eq!(schema_file("client/client-plugin.wasm.br"), "client/client-plugin.schema.json");
+        assert_eq!(
+            schema_file("server/service.wasm"),
+            "server/service.schema.json"
+        );
+        assert_eq!(
+            schema_file("client/client-plugin.wasm.br"),
+            "client/client-plugin.schema.json"
+        );
 
         let manifest = AppManifest::parse(FULL).unwrap();
         assert_eq!(
             manifest.code_files(),
-            vec![(0, "server/service.wasm".to_string()), (1, "server/query.wasm".to_string()), (2, "server/index1.wasm".to_string()), (3, "server/index2.wasm".to_string()), (255, "server/validate.wasm".to_string())]
+            vec![
+                (0, "server/service.wasm".to_string()),
+                (1, "server/query.wasm".to_string()),
+                (2, "server/index1.wasm".to_string()),
+                (3, "server/index2.wasm".to_string()),
+                (255, "server/validate.wasm".to_string())
+            ]
         );
         assert_eq!(code_account(account!("forum"), 1).to_string(), "forum+1");
-        assert_eq!(code_account(account!("forum"), 255).to_string(), "forum+255");
+        assert_eq!(
+            code_account(account!("forum"), 255).to_string(),
+            "forum+255"
+        );
         // Pages only: nothing need be said.
         assert_eq!(AppManifest::parse("{}").unwrap().code_files(), vec![]);
         // Written again, it reads as it was.
-        assert_eq!(AppManifest::parse(&serde_json::to_string(&manifest).unwrap()).unwrap(), manifest);
+        assert_eq!(
+            AppManifest::parse(&serde_json::to_string(&manifest).unwrap()).unwrap(),
+            manifest
+        );
     }
 
     #[test]
     fn a_manifest_that_is_not_one_is_refused_in_words() {
         let fault = |text: &str| AppManifest::parse(text).unwrap_err().to_string();
         assert!(fault("{").starts_with("psibase.json: "));
-        assert!(fault(r#"{"acount":"a"}"#).contains("unknown field"), "a mistyped member is not passed over");
-        assert!(fault(r#"{"name":"A"}"#).contains("unknown field"), "the name is in profile.json");
+        assert!(
+            fault(r#"{"acount":"a"}"#).contains("unknown field"),
+            "a mistyped member is not passed over"
+        );
+        assert!(
+            fault(r#"{"name":"A"}"#).contains("unknown field"),
+            "the name is in profile.json"
+        );
         let compressed = fault(r#"{"account":"a","code":{"server/service.wasm.br":""}}"#);
-        assert!(compressed.contains("server/service.wasm.br is compressed code, which cannot be deployed yet") && compressed.contains("as compiled, server/service.wasm"), "{compressed}");
-        assert!(fault(r#"{"account":"a","code":{"service.wasm":""}}"#).contains("is not a code file's place"));
-        assert!(fault(r#"{"account":"a","code":{"server/a.js":""}}"#).contains("is not a code file's place"));
-        assert!(fault(r#"{"account":"a","code":{"server/nodelocal.wasm":"+9"}}"#).contains("a node's operator installs it"));
-        assert!(fault(r#"{"account":"a","code":{"server/query.wasm":""}}"#).contains("server/query.wasm is the code of \"+1\" (its name says so), not of \"\""));
-        assert!(fault(r#"{"account":"a","code":{"server/index1.wasm":"+1"}}"#).contains("is the code of \"+2\""));
-        assert!(fault(r#"{"code":{"server/service.wasm":""}}"#).contains("which account it was built for"));
+        assert!(
+            compressed.contains(
+                "server/service.wasm.br is compressed code, which cannot be deployed yet"
+            ) && compressed.contains("as compiled, server/service.wasm"),
+            "{compressed}"
+        );
+        assert!(fault(r#"{"account":"a","code":{"service.wasm":""}}"#)
+            .contains("is not a code file's place"));
+        assert!(fault(r#"{"account":"a","code":{"server/a.js":""}}"#)
+            .contains("is not a code file's place"));
+        assert!(
+            fault(r#"{"account":"a","code":{"server/nodelocal.wasm":"+9"}}"#)
+                .contains("a node's operator installs it")
+        );
+        assert!(fault(r#"{"account":"a","code":{"server/query.wasm":""}}"#)
+            .contains("server/query.wasm is the code of \"+1\" (its name says so), not of \"\""));
+        assert!(
+            fault(r#"{"account":"a","code":{"server/index1.wasm":"+1"}}"#)
+                .contains("is the code of \"+2\"")
+        );
+        assert!(fault(r#"{"code":{"server/service.wasm":""}}"#)
+            .contains("which account it was built for"));
         assert!(fault(r#"{"account":"a+1"}"#).contains("a primary account"));
-        assert_eq!(fault(r#"{"account":"To Do"}"#), "psibase.json: account: \"To Do\" is not an account name");
-        assert_eq!(fault(r#"{"dependencies":{"http-server":{}}}"#), "psibase.json: dependencies: \"http-server\" is not an account name");
-        assert!(fault(r#"{"dependencies":{"tokens":"it moves tokens"}}"#).starts_with("psibase.json: "));
+        assert_eq!(
+            fault(r#"{"account":"To Do"}"#),
+            "psibase.json: account: \"To Do\" is not an account name"
+        );
+        assert_eq!(
+            fault(r#"{"dependencies":{"http-server":{}}}"#),
+            "psibase.json: dependencies: \"http-server\" is not an account name"
+        );
+        assert!(
+            fault(r#"{"dependencies":{"tokens":"it moves tokens"}}"#).starts_with("psibase.json: ")
+        );
         assert!(fault(r#"{"dependencies":{"tokens":{"schema":"xyz"}}}"#).contains("sha-256 in hex"));
     }
 
@@ -398,27 +512,65 @@ mod tests {
         let fault = |account: AccountNumber, change: &dyn Fn(&mut Vec<(String, Vec<u8>)>)| {
             let mut files = folder();
             change(&mut files);
-            manifest.check_folder(account, &files).unwrap_err().to_string()
+            manifest
+                .check_folder(account, &files)
+                .unwrap_err()
+                .to_string()
         };
-        let without = |name: &'static str| move |files: &mut Vec<(String, Vec<u8>)>| files.retain(|(path, _)| path != name);
-        let with = |name: &'static str, bytes: &'static [u8]| move |files: &mut Vec<(String, Vec<u8>)>| files.push((name.to_string(), bytes.to_vec()));
+        let without = |name: &'static str| {
+            move |files: &mut Vec<(String, Vec<u8>)>| files.retain(|(path, _)| path != name)
+        };
+        let with = |name: &'static str, bytes: &'static [u8]| {
+            move |files: &mut Vec<(String, Vec<u8>)>| files.push((name.to_string(), bytes.to_vec()))
+        };
         // Code built for one account does not run as another.
-        assert!(fault(account!("mytasks"), &|_| {}).contains("was built for the account forum, not mytasks"));
-        assert!(fault(forum, &without("/server/query.wasm")).contains("names the code file server/query.wasm, and the folder has none"));
+        assert!(fault(account!("mytasks"), &|_| {})
+            .contains("was built for the account forum, not mytasks"));
+        assert!(fault(forum, &without("/server/query.wasm"))
+            .contains("names the code file server/query.wasm, and the folder has none"));
         // EACH CODE FILE HAS ITS SCHEMA BESIDE IT.
         assert!(fault(forum, &without("/server/query.schema.json")).contains("the code file server/query.wasm has no schema beside it: the folder must hold server/query.schema.json"));
         // A compressed module under a .wasm name is not a module; one under its own name is refused by name.
-        assert!(fault(forum, &|files| files.iter_mut().find(|(path, _)| path == "/server/service.wasm").unwrap().1 = b"\x1b\x00brotli".to_vec()).contains("the code file server/service.wasm is not a WebAssembly module as compiled"));
-        assert!(fault(forum, &with("/server/index3.wasm.br", b"x")).contains("server/index3.wasm.br is compressed code, which cannot be deployed yet"));
+        assert!(fault(forum, &|files| files
+            .iter_mut()
+            .find(|(path, _)| path == "/server/service.wasm")
+            .unwrap()
+            .1 = b"\x1b\x00brotli".to_vec())
+        .contains("the code file server/service.wasm is not a WebAssembly module as compiled"));
+        assert!(fault(forum, &with("/server/index3.wasm.br", b"x"))
+            .contains("server/index3.wasm.br is compressed code, which cannot be deployed yet"));
         // A code file the manifest does not say.
         assert!(fault(forum, &with("/server/index3.wasm", b"\0asm")).contains("the folder holds the code file server/index3.wasm, and psibase.json does not name it"));
         // The settings are the files.
-        assert!(fault(forum, &without("/site/_spa")).contains("says single-page is true, and the folder has no file site/_spa"));
-        assert!(fault(forum, &without("/site/_csp")).contains("content-policy is not the text of the folder's file site/_csp (there is no such file)"));
-        assert!(fault(forum, &|files| files.iter_mut().find(|(path, _)| path == "/site/_csp").unwrap().1 = b"default-src 'none';".to_vec()).contains("(they differ)"));
+        assert!(fault(forum, &without("/site/_spa"))
+            .contains("says single-page is true, and the folder has no file site/_spa"));
+        assert!(fault(forum, &without("/site/_csp")).contains(
+            "content-policy is not the text of the folder's file site/_csp (there is no such file)"
+        ));
+        assert!(fault(forum, &|files| files
+            .iter_mut()
+            .find(|(path, _)| path == "/site/_csp")
+            .unwrap()
+            .1 = b"default-src 'none';".to_vec())
+        .contains("(they differ)"));
         let pages = AppManifest::parse("{}").unwrap();
-        assert!(pages.check_folder(account!("anyone"), &[("/site/index.html".to_string(), b"x".to_vec())]).is_ok());
-        assert!(pages.check_folder(account!("anyone"), &[("/site/index.html".to_string(), b"x".to_vec()), ("/site/_spa".to_string(), Vec::new())]).unwrap_err().to_string().contains("says single-page is false, and the folder has a file site/_spa"));
+        assert!(pages
+            .check_folder(
+                account!("anyone"),
+                &[("/site/index.html".to_string(), b"x".to_vec())]
+            )
+            .is_ok());
+        assert!(pages
+            .check_folder(
+                account!("anyone"),
+                &[
+                    ("/site/index.html".to_string(), b"x".to_vec()),
+                    ("/site/_spa".to_string(), Vec::new())
+                ]
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("says single-page is false, and the folder has a file site/_spa"));
     }
 
     fn method(name: &str) -> MethodNumber {
@@ -426,7 +578,10 @@ mod tests {
     }
 
     fn names(actions: &[Action]) -> Vec<(String, String)> {
-        actions.iter().map(|action| (action.sender.to_string(), action.method.to_string())).collect()
+        actions
+            .iter()
+            .map(|action| (action.sender.to_string(), action.method.to_string()))
+            .collect()
     }
 
     #[test]
@@ -434,7 +589,18 @@ mod tests {
         let manifest = AppManifest::parse(r#"{"account":"forum","code":{"server/service.wasm":"","server/query.wasm":"+1","server/index1.wasm":"+2","server/validate.wasm":"+255"}}"#).unwrap();
         let app = account!("forum");
         let state = |runs: [Option<Digest>; 4]| -> Vec<CodeState> {
-            manifest.code_files().into_iter().zip(runs).enumerate().map(|(i, ((sub, name), runs))| CodeState { sub, name, hash: [i as u8 + 1; 32], runs }).collect()
+            manifest
+                .code_files()
+                .into_iter()
+                .zip(runs)
+                .enumerate()
+                .map(|(i, ((sub, name), runs))| CodeState {
+                    sub,
+                    name,
+                    hash: [i as u8 + 1; 32],
+                    runs,
+                })
+                .collect()
         };
 
         // THE FIRST DEPLOY: nothing runs. The sub-accounts are made, the query service is registered, everything is consented to.
@@ -457,21 +623,54 @@ mod tests {
                 m("forum", "deploy")
             ]
         );
-        let consents: Vec<(AccountNumber, Digest, u8, u8)> = first.iter().filter(|action| action.method == method("authCode")).map(|action| psio::from_pssz(&action.rawData).unwrap()).collect();
-        assert_eq!(consents, vec![(app, [1; 32], 0, 0), (account!("forum+1"), [2; 32], 0, 0), (account!("forum+2"), [3; 32], 0, 0), (account!("forum+255"), [4; 32], 0, 0)]);
-        let (folder, code, site): (String, Vec<ipfs::CodeFile>, bool) = psio::from_pssz(&first.last().unwrap().rawData).unwrap();
+        let consents: Vec<(AccountNumber, Digest, u8, u8)> = first
+            .iter()
+            .filter(|action| action.method == method("authCode"))
+            .map(|action| psio::from_pssz(&action.rawData).unwrap())
+            .collect();
+        assert_eq!(
+            consents,
+            vec![
+                (app, [1; 32], 0, 0),
+                (account!("forum+1"), [2; 32], 0, 0),
+                (account!("forum+2"), [3; 32], 0, 0),
+                (account!("forum+255"), [4; 32], 0, 0)
+            ]
+        );
+        let (folder, code, site): (String, Vec<ipfs::CodeFile>, bool) =
+            psio::from_pssz(&first.last().unwrap().rawData).unwrap();
         assert_eq!((folder.as_str(), site), ("/forum-1", true));
         assert_eq!(
-            code.iter().map(|file| (file.sub, file.name.as_str())).collect::<Vec<_>>(),
-            vec![(0, "server/service.wasm"), (1, "server/query.wasm"), (2, "server/index1.wasm"), (255, "server/validate.wasm")]
+            code.iter()
+                .map(|file| (file.sub, file.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, "server/service.wasm"),
+                (1, "server/query.wasm"),
+                (2, "server/index1.wasm"),
+                (255, "server/validate.wasm")
+            ]
         );
 
         // ONLY THE SERVICE CHANGED: one consent. The deploy still names every code file: the chain skips what runs.
-        let second = deploy_actions(app, "/forum-2", &manifest, &state([Some([9; 32]), Some([2; 32]), Some([3; 32]), Some([4; 32])]));
-        assert_eq!(names(&second), vec![m("forum", "authCode"), m("forum", "deploy")]);
+        let second = deploy_actions(
+            app,
+            "/forum-2",
+            &manifest,
+            &state([Some([9; 32]), Some([2; 32]), Some([3; 32]), Some([4; 32])]),
+        );
+        assert_eq!(
+            names(&second),
+            vec![m("forum", "authCode"), m("forum", "deploy")]
+        );
 
         // ONLY PAGES CHANGED: the deploy alone.
-        let third = deploy_actions(app, "/forum-3", &manifest, &state([Some([1; 32]), Some([2; 32]), Some([3; 32]), Some([4; 32])]));
+        let third = deploy_actions(
+            app,
+            "/forum-3",
+            &manifest,
+            &state([Some([1; 32]), Some([2; 32]), Some([3; 32]), Some([4; 32])]),
+        );
         assert_eq!(names(&third), vec![m("forum", "deploy")]);
         assert!(third.iter().all(|action| action.sender == app));
     }

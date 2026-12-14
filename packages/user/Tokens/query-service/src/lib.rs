@@ -56,7 +56,10 @@ pub fn site_file(request: &psibase::HttpRequest) -> Option<psibase::HttpReply> {
 
 /// Whether the request was made by another app's page, through the node.
 pub fn came_through_another_app(request: &psibase::HttpRequest) -> bool {
-    request.headers.iter().any(|header| header.matches(VIA_HEADER))
+    request
+        .headers
+        .iter()
+        .any(|header| header.matches(VIA_HEADER))
 }
 
 /// Added to the history's condition to leave out what one trustee's
@@ -118,7 +121,12 @@ pub fn one_address(
     if !(tag.is_empty() || (tag.len() == 32 && tag.bytes().all(|b| b.is_ascii_hexdigit()))) {
         return Err("a tag is empty or 32 hex digits");
     }
-    Ok(Some((trustee, beneficiary, kind.unwrap_or(tokens_core::kind::NONE), tag.to_ascii_lowercase())))
+    Ok(Some((
+        trustee,
+        beneficiary,
+        kind.unwrap_or(tokens_core::kind::NONE),
+        tag.to_ascii_lowercase(),
+    )))
 }
 
 /// The refusal of an issuer's question about what is not its own.
@@ -130,7 +138,18 @@ pub fn page_size(asked: Option<i32>) -> Option<i32> {
 }
 
 /// One row a trustee holds for somebody else, as `heldBy` answers it.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct HeldRow {
     pub token_id: u32,
     pub beneficiary: psibase::AccountNumber,
@@ -143,7 +162,18 @@ pub struct HeldRow {
 }
 
 /// Where a page of `heldBy` starts: after this row of the trustee's list.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct HeldKey {
     pub token_id: u32,
     pub beneficiary: psibase::AccountNumber,
@@ -153,7 +183,18 @@ pub struct HeldKey {
 
 /// A page of `heldBy`: rows in the list's order (token, beneficiary, kind,
 /// tag), and whether there are more after them.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct HeldPage {
     pub rows: Vec<HeldRow>,
     pub more: bool,
@@ -174,7 +215,12 @@ pub const NOT_THE_TRUSTEE: &str =
 /// `trustee_tag` index (declared at install: the trustee, kind and tag of
 /// either side, with the token) and costs what it returns, however much
 /// else the trustee has done.
-pub fn events_of(trustee: &str, token: Option<u32>, kind: Option<u8>, tag: Option<&str>) -> (String, Vec<String>) {
+pub fn events_of(
+    trustee: &str,
+    token: Option<u32>,
+    kind: Option<u8>,
+    tag: Option<&str>,
+) -> (String, Vec<String>) {
     if let (Some(token), Some(kind), Some(tag)) = (token, kind, tag) {
         return (
             format!("trustee_tag_0 = ? AND trustee_tag_1 = ? AND trustee_tag_2 = ? AND token_id = {token}"),
@@ -212,11 +258,11 @@ mod service {
     use crate::pages::{self, connection, cursor};
     use crate::types::{Activity, AddressRow, Token};
     use crate::{page_size, DEFAULT_PAGE, MAX_IDS};
-    use psio::graphql::Connection;
-    use psibase::pql::EventConnection;
     use core::ops::Bound;
+    use psibase::pql::EventConnection;
     use psibase::services::http_server;
     use psibase::*;
+    use psio::graphql::Connection;
     use tokens::chain::Chain;
     use tokens::tables::tables::TokenTable;
     use tokens_core::ledger::{Addr, Ledger, LedgerRead};
@@ -231,7 +277,9 @@ mod service {
     /// Whether `asker` is the issuer of a token that was created letting
     /// its issuer read every balance and transfer of it.
     fn sees_all(chain: &Chain, token: u32, asker: u64) -> bool {
-        chain.token(token).is_some_and(|t| t.issuer == asker && t.flags & tokens_core::token_flag::ISSUER_SEES_ALL != 0)
+        chain.token(token).is_some_and(|t| {
+            t.issuer == asker && t.flags & tokens_core::token_flag::ISSUER_SEES_ALL != 0
+        })
     }
 
     fn head_block() -> u32 {
@@ -295,7 +343,10 @@ mod service {
             after: Option<String>,
         ) -> Answer<Connection<AddressRow>> {
             self.check_user_auth(user)?;
-            let (after, before) = (cursor(&after, pages::row_from_cursor)?, cursor(&before, pages::row_from_cursor)?);
+            let (after, before) = (
+                cursor(&after, pages::row_from_cursor)?,
+                cursor(&before, pages::row_from_cursor)?,
+            );
             let within = match (tokenId, trustee.map(|trustee| trustee.value)) {
                 // From after the last key a lower account could have (an
                 // account's number is never 0) to this trustee's last.
@@ -303,9 +354,10 @@ mod service {
                     Bound::Excluded((token, trustee.saturating_sub(1), u8::MAX, u128::MAX)),
                     Bound::Included((token, trustee, u8::MAX, u128::MAX)),
                 ),
-                (Some(token), None) => {
-                    (Bound::Included((token, 0, 0, 0)), Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)))
-                }
+                (Some(token), None) => (
+                    Bound::Included((token, 0, 0, 0)),
+                    Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                ),
                 (None, Some(_)) => return Err("`trustee` needs `tokenId`".into()),
                 (None, None) => (Bound::Unbounded, Bound::Unbounded),
             };
@@ -338,11 +390,15 @@ mod service {
             after: Option<String>,
         ) -> Answer<Connection<AddressRow>> {
             self.check_user_auth(user)?;
-            let (after, before) = (cursor(&after, pages::row_from_cursor)?, cursor(&before, pages::row_from_cursor)?);
+            let (after, before) = (
+                cursor(&after, pages::row_from_cursor)?,
+                cursor(&before, pages::row_from_cursor)?,
+            );
             let within = match tokenId {
-                Some(token) => {
-                    (Bound::Included((token, 0, 0, 0)), Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)))
-                }
+                Some(token) => (
+                    Bound::Included((token, 0, 0, 0)),
+                    Bound::Included((token, u64::MAX, u8::MAX, u128::MAX)),
+                ),
                 None => (Bound::Unbounded, Bound::Unbounded),
             };
             let slice = pages::slice(first, last, after, before, within)?;
@@ -354,7 +410,11 @@ mod service {
                 before.is_some(),
                 pages::row_cursor,
                 |(token, beneficiary, kind, tag), row| {
-                    AddressRow::new(token, &Addr::tagged(user.value, beneficiary, kind, tag), &row)
+                    AddressRow::new(
+                        token,
+                        &Addr::tagged(user.value, beneficiary, kind, tag),
+                        &row,
+                    )
                 },
             ))
         }
@@ -386,12 +446,20 @@ mod service {
             // issuer says: the answer is the token service's own read,
             // made for the asker (`readAs`), which asks the issuer. Such a
             // row has no terms or orders here: only an amount.
-            if let (Some(asker), true) =
-                (asker, chain.token(tokenId).is_some_and(|t| t.proxies & tokens_core::proxy::READ != 0))
-            {
+            if let (Some(asker), true) = (
+                asker,
+                chain
+                    .token(tokenId)
+                    .is_some_and(|t| t.proxies & tokens_core::proxy::READ != 0),
+            ) {
                 let address = tokens::Address::of(&addr);
-                let held = tokens::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
-                let row = tokens_core::ledger::Row { amount: held.amount.value, terms: held.terms, orders: held.orders };
+                let held =
+                    tokens::Wrapper::call().readAs(tokenId, AccountNumber::new(asker), address);
+                let row = tokens_core::ledger::Row {
+                    amount: held.amount.value,
+                    terms: held.terms,
+                    orders: held.orders,
+                };
                 return Ok(held.exists.then(|| AddressRow::new(tokenId, &addr, &row)));
             }
             if !asker.is_some_and(|asker| addr.has(asker) || sees_all(&chain, tokenId, asker)) {
@@ -399,7 +467,9 @@ mod service {
                     "permission denied: an address is read by its trustee and its beneficiary, and by the issuer of a token created to let its issuer see all".into(),
                 );
             }
-            Ok(chain.at(tokenId, &addr).map(|row| AddressRow::new(tokenId, &addr, &row)))
+            Ok(chain
+                .at(tokenId, &addr)
+                .map(|row| AddressRow::new(tokenId, &addr, &row)))
         }
 
         /// What `account` offers, as a trustee, for a kind of escrow in
@@ -498,15 +568,28 @@ mod service {
             after: Option<String>,
         ) -> Answer<Connection<Token>> {
             self.check_user_auth(user)?;
-            let (after, before) =
-                (cursor(&after, pages::token_from_cursor)?, cursor(&before, pages::token_from_cursor)?);
-            let slice = pages::slice(first, last, after, before, (Bound::Unbounded, Bound::Unbounded))?;
+            let (after, before) = (
+                cursor(&after, pages::token_from_cursor)?,
+                cursor(&before, pages::token_from_cursor)?,
+            );
+            let slice = pages::slice(
+                first,
+                last,
+                after,
+                before,
+                (Bound::Unbounded, Bound::Unbounded),
+            )?;
             let chain = ledger();
             let rows = chain.issued_by(user.value, &slice);
-            let (previous, next) =
-                if slice.from_end { (rows.more, before.is_some()) } else { (after.is_some(), rows.more) };
+            let (previous, next) = if slice.from_end {
+                (rows.more, before.is_some())
+            } else {
+                (after.is_some(), rows.more)
+            };
             Ok(Connection::new(
-                rows.rows.into_iter().filter_map(|(id, ())| Some((pages::token_cursor(&id), read_token(&chain, id)?))),
+                rows.rows.into_iter().filter_map(|(id, ())| {
+                    Some((pages::token_cursor(&id), read_token(&chain, id)?))
+                }),
                 previous,
                 next,
             ))
@@ -525,7 +608,9 @@ mod service {
                     "permission denied: what an issuer recorded for an account is told to that account and to the issuer".into(),
                 );
             }
-            Ok(tokens_core::Holder::to_u8(chain.holder(tokenId, account.value)))
+            Ok(tokens_core::Holder::to_u8(
+                chain.holder(tokenId, account.value),
+            ))
         }
 
         /// THE HOLDERS OF A TOKEN, FOR ITS ISSUER, where the token was
@@ -546,14 +631,25 @@ mod service {
             if !sees_all(&chain, tokenId, user.value) {
                 return Err(crate::NOT_SEEN.into());
             }
-            let after = cursor(&after, |text| AccountNumber::from_exact(text).ok().map(|a| a.value))?;
-            let slice = pages::slice(first, None, after, None, (Bound::Unbounded, Bound::Unbounded))?;
+            let after = cursor(&after, |text| {
+                AccountNumber::from_exact(text).ok().map(|a| a.value)
+            })?;
+            let slice = pages::slice(
+                first,
+                None,
+                after,
+                None,
+                (Bound::Unbounded, Bound::Unbounded),
+            )?;
             let rows = chain.holders_of(tokenId, &slice);
             Ok(Connection::new(
                 rows.rows.into_iter().filter_map(|(account, ())| {
                     let addr = Addr::own(account);
                     let row = chain.at(tokenId, &addr)?;
-                    Some((AccountNumber::new(account).to_string(), AddressRow::new(tokenId, &addr, &row)))
+                    Some((
+                        AccountNumber::new(account).to_string(),
+                        AddressRow::new(tokenId, &addr, &row),
+                    ))
                 }),
                 after.is_some(),
                 rows.more,
@@ -623,9 +719,17 @@ mod service {
             let query = if sees_all(&ledger(), tokenId, user.value) {
                 query.condition(format!("token_id = {tokenId}"))
             } else {
-                query.condition_with_params(format!("token_id = {tokenId} AND account = ?"), vec![user.to_string()])
+                query.condition_with_params(
+                    format!("token_id = {tokenId} AND account = ?"),
+                    vec![user.to_string()],
+                )
             };
-            query.first(first).last(last).before(before).after(after).pql()
+            query
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .pql()
         }
 
         /// The block this answer was read at: the head block. `history`
@@ -699,7 +803,12 @@ mod service {
                 return EventQuery::new("history.tokens.transferred")
                     .condition_with_params(
                         format!("{} AND token_id = {token}", crate::ONE_ADDRESS),
-                        vec![trustee.to_string(), beneficiary.to_string(), kind.to_string(), tag],
+                        vec![
+                            trustee.to_string(),
+                            beneficiary.to_string(),
+                            kind.to_string(),
+                            tag,
+                        ],
                     )
                     .first(first)
                     .last(last)
@@ -753,7 +862,11 @@ mod service {
     /// keeps its balances with its issuer: it has no rows here; ask
     /// `tokens.getEscrow` for one address of it.)
     #[action]
-    fn heldBy(trustee: AccountNumber, after: Option<crate::HeldKey>, limit: u32) -> crate::HeldPage {
+    fn heldBy(
+        trustee: AccountNumber,
+        after: Option<crate::HeldKey>,
+        limit: u32,
+    ) -> crate::HeldPage {
         asks_as(trustee);
         let limit = (limit as usize).min(MAX_IDS);
         let slice = match after {
@@ -761,7 +874,10 @@ mod service {
                 let Some(tag) = tokens::tag_value(&key.tag) else {
                     abort_message("a tag is empty or 32 hex digits");
                 };
-                tokens_core::ledger::Slice::after((key.token_id, key.beneficiary.value, key.kind, tag), limit)
+                tokens_core::ledger::Slice::after(
+                    (key.token_id, key.beneficiary.value, key.kind, tag),
+                    limit,
+                )
             }
             None => tokens_core::ledger::Slice::first(limit),
         };
@@ -815,7 +931,8 @@ mod service {
             }
         }
         let limit = (limit as usize).min(MAX_IDS);
-        let (condition, params) = crate::events_of(&trustee.to_string(), token_id, kind, tag.as_deref());
+        let (condition, params) =
+            crate::events_of(&trustee.to_string(), token_id, kind, tag.as_deref());
         let query = format!(
             "SELECT ROWID, * FROM \"history.tokens.transferred\" WHERE {condition} AND ROWID > {after} ORDER BY ROWID ASC LIMIT {limit}"
         );
@@ -881,36 +998,71 @@ mod tests {
             body: Vec::new().into(),
         };
         assert!(!came_through_another_app(&request(vec![])));
-        assert!(!came_through_another_app(&request(vec![psibase::HttpHeader::new("Accept", "*/*")])));
-        assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("X-Psibase-Via", "storeapp")])));
+        assert!(!came_through_another_app(&request(vec![
+            psibase::HttpHeader::new("Accept", "*/*")
+        ])));
+        assert!(came_through_another_app(&request(vec![
+            psibase::HttpHeader::new("X-Psibase-Via", "storeapp")
+        ])));
         // A header's name is matched whatever its case.
-        assert!(came_through_another_app(&request(vec![psibase::HttpHeader::new("x-psibase-via", "storeapp")])));
+        assert!(came_through_another_app(&request(vec![
+            psibase::HttpHeader::new("x-psibase-via", "storeapp")
+        ])));
     }
 
     #[test]
     fn the_condition_that_leaves_a_trustees_own_use_out_names_the_kind_as_a_number() {
         let condition = not_held_use(31);
         assert_eq!(condition.matches('?').count(), 6);
-        assert!(condition.contains("from_kind = 31 ") && condition.contains("to_kind = 31 "), "{condition}");
+        assert!(
+            condition.contains("from_kind = 31 ") && condition.contains("to_kind = 31 "),
+            "{condition}"
+        );
         assert_eq!(tokens_core::kind::NONE, 0);
     }
 
     #[test]
     fn one_address_is_the_users_own_or_one_it_is_party_to() {
-        let (alice, bob, exchange) = (psibase::account!("alice"), psibase::account!("bob"), psibase::account!("exchange"));
+        let (alice, bob, exchange) = (
+            psibase::account!("alice"),
+            psibase::account!("bob"),
+            psibase::account!("exchange"),
+        );
         let tag = "736176696e6773000000000000000000";
         // Nothing named: the whole history, no address.
         assert_eq!(one_address(alice, None, None, None, None), Ok(None));
         // Her own balance, an account she named, and what an app holds for her.
-        assert_eq!(one_address(alice, None, None, Some(0), None), Ok(Some((alice, alice, 0, String::new()))));
-        assert_eq!(one_address(alice, None, None, Some(16), Some(tag)), Ok(Some((alice, alice, 16, tag.to_string()))));
-        assert_eq!(one_address(alice, Some(exchange), None, Some(16), None), Ok(Some((exchange, alice, 16, String::new()))));
+        assert_eq!(
+            one_address(alice, None, None, Some(0), None),
+            Ok(Some((alice, alice, 0, String::new())))
+        );
+        assert_eq!(
+            one_address(alice, None, None, Some(16), Some(tag)),
+            Ok(Some((alice, alice, 16, tag.to_string())))
+        );
+        assert_eq!(
+            one_address(alice, Some(exchange), None, Some(16), None),
+            Ok(Some((exchange, alice, 16, String::new())))
+        );
         // A trustee asks about what it holds for one beneficiary.
-        assert_eq!(one_address(exchange, None, Some(alice), Some(16), None), Ok(Some((exchange, alice, 16, String::new()))));
+        assert_eq!(
+            one_address(exchange, None, Some(alice), Some(16), None),
+            Ok(Some((exchange, alice, 16, String::new())))
+        );
         // Not about an address the asker is no party to.
-        assert!(one_address(bob, Some(exchange), Some(alice), Some(16), None).unwrap_err().starts_with("permission denied"));
+        assert!(
+            one_address(bob, Some(exchange), Some(alice), Some(16), None)
+                .unwrap_err()
+                .starts_with("permission denied")
+        );
         // A tag is written one way, whatever case it was asked in.
-        assert_eq!(one_address(alice, None, None, Some(16), Some(&tag.to_uppercase())).unwrap().unwrap().3, tag);
+        assert_eq!(
+            one_address(alice, None, None, Some(16), Some(&tag.to_uppercase()))
+                .unwrap()
+                .unwrap()
+                .3,
+            tag
+        );
         assert!(one_address(alice, None, None, Some(16), Some("savings")).is_err());
         assert_eq!(ONE_ADDRESS.matches('?').count(), 4);
     }

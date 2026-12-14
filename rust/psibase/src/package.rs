@@ -8,9 +8,9 @@ use crate::site_files::{remove_site_action, SitePlan};
 use crate::{
     action_data_from_json, action_handlers_recording, nested_calls, new_account_owned_action,
     preapprove_action, reg_server, set_code_action, solve_dependencies, version_match,
-    AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService,
-    MethodNumber, NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference,
-    SchemaFetcher, ServiceSchema, ServiceWrapper, Version,
+    AccountNumber, Action, AnyPublicKey, Checksum256, CodeRow, GenesisService, MethodNumber,
+    NullSchemaFetcher, PackageDisposition, PackageOp, PackagePreference, SchemaFetcher,
+    ServiceSchema, ServiceWrapper, Version,
 };
 use anyhow::{anyhow, Context};
 use async_trait::async_trait;
@@ -136,7 +136,18 @@ pub struct PackageExport {
     pub service: AccountNumber,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Meta {
     pub name: String,
     pub version: String,
@@ -420,7 +431,11 @@ impl PrettyAction {
             rawData: raw_data,
         })
     }
-    pub fn parse_data_as<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz> + DeserializeOwned>(&self) -> Result<T, anyhow::Error> {
+    pub fn parse_data_as<
+        T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz> + DeserializeOwned,
+    >(
+        &self,
+    ) -> Result<T, anyhow::Error> {
         if let Some(raw_data) = &self.raw_data {
             Ok(psio::from_pssz::<T>(raw_data)?)
         } else if let Some(data) = &self.data {
@@ -766,7 +781,13 @@ impl<R: Read + Seek> PackagedService<R> {
         for (account, index) in &self.site {
             let mut file = self.archive.by_index(*index)?;
             let name = file.name()?.to_string();
-            let path = site_re.captures(&name).unwrap().get(1).unwrap().as_str().to_string();
+            let path = site_re
+                .captures(&name)
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .as_str()
+                .to_string();
             let content = read(&mut file)?;
             match by_account.iter_mut().find(|(a, _)| a == account) {
                 Some((_, files)) => files.push((path, content)),
@@ -1520,7 +1541,9 @@ impl PackageManifest {
         out: &mut T,
     ) -> Result<(), anyhow::Error> {
         for file in &self.data {
-            out.push_action(sites::Wrapper::pack_from(file.account).remove(file.filename.clone().into()))?;
+            out.push_action(
+                sites::Wrapper::pack_from(file.account).remove(file.filename.clone().into()),
+            )?;
         }
         for account in self.site_accounts() {
             out.push_action(remove_site_action(account))?;
@@ -2384,10 +2407,7 @@ impl EssentialServices {
     /// The services that have to be found among the packages whose
     /// services are `present`: the required ones and whichever of the
     /// optional ones a package provides.
-    pub fn for_packages<'a>(
-        &self,
-        present: impl IntoIterator<Item = &'a AccountNumber>,
-    ) -> Self {
+    pub fn for_packages<'a>(&self, present: impl IntoIterator<Item = &'a AccountNumber>) -> Self {
         let mut result = Self {
             remaining: self.remaining.clone(),
             if_present: Vec::new(),

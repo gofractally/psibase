@@ -7,7 +7,7 @@ use crate::key_table;
 use crate::types;
 use bindings::host::client::api as Client;
 use ecies::{decrypt, encrypt};
-use psibase::{AccountNumber};
+use psibase::AccountNumber;
 
 use crate::bindings::host::types::types::Error;
 use crate::graphql::{fetch_and_decode, fetch_key_history, fetch_user_settings};

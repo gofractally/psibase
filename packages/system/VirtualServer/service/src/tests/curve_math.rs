@@ -3,18 +3,19 @@
 
 use crate::tables::capacity_limit_pricing::{mul_div, validate_curve_params, Curve};
 use crate::tables::disk::{
-    account_surge, account_surge_ppm, basis_share, decay, give_back_split, in_use_share, network_surge,
+    account_surge, account_surge_ppm, basis_share, decay, give_back_split, in_use_share,
+    network_surge,
 };
 
 /// (budget, capacity, D)
 fn test_curves() -> [(u64, u64, u64); 6] {
     [
-        (1_000_000, 1_000_000, 10),              // Some sample curve
-        (1, 1, 1),                               // The minimal curve
-        (1_000_000, 1_000_000, 1),               // D = 1
+        (1_000_000, 1_000_000, 10),                 // Some sample curve
+        (1, 1, 1),                                  // The minimal curve
+        (1_000_000, 1_000_000, 1),                  // D = 1
         (210_000_000_000_0000, 19_000_000_000, 15), // The default: 21 billion tokens of 4 decimals, 19 GB
-        (67_280_421_310_721, u64::MAX, 274_176), // A maximal curve
-        (u64::MAX, 67_280_421_310_721, 274_176), // A maximal curve
+        (67_280_421_310_721, u64::MAX, 274_176),    // A maximal curve
+        (u64::MAX, 67_280_421_310_721, 274_176),    // A maximal curve
     ]
 }
 
@@ -25,7 +26,10 @@ fn empty(max_reserve: u64, max_capacity: u64, d: u64) -> Curve {
 /// The curve after `amount` bytes were taken and paid for.
 fn after_take(c: &Curve, amount: u64, max_reserve: u64, max_capacity: u64, d: u64) -> (Curve, u64) {
     let cost = c.cost_of(amount);
-    (Curve::new(c.x + cost, c.y - amount, max_reserve, max_capacity, d), cost)
+    (
+        Curve::new(c.x + cost, c.y - amount, max_reserve, max_capacity, d),
+        cost,
+    )
 }
 
 // TAKING EVERYTHING COSTS THE BUDGET, or a hair less: the last byte has a
@@ -38,7 +42,10 @@ fn the_whole_capacity_costs_the_budget() {
         assert!(all <= max_reserve, "{all} > {max_reserve}");
         // Within the rounding of the offsets (x0 and y0 are floored).
         let slack = max_reserve / 100 + d + 1;
-        assert!(max_reserve - all <= slack, "curve ({max_reserve}, {max_capacity}, {d}): all = {all}");
+        assert!(
+            max_reserve - all <= slack,
+            "curve ({max_reserve}, {max_capacity}, {d}): all = {all}"
+        );
     }
 }
 
@@ -53,7 +60,10 @@ fn the_price_rises_as_less_is_left() {
         let (later, first) = after_take(&c, amount * 6, max_reserve, max_capacity, d);
         let early = c.cost_of(amount);
         let late = later.cost_of(amount);
-        assert!(late >= early, "({max_reserve}, {max_capacity}, {d}): {late} < {early}");
+        assert!(
+            late >= early,
+            "({max_reserve}, {max_capacity}, {d}): {late} < {early}"
+        );
         assert!(first >= early);
         assert!(later.spot_price() >= c.spot_price());
     }
@@ -74,7 +84,14 @@ fn a_take_returned_releases_what_it_cost_and_no_more() {
             // In two halves, no more than in one.
             let half = amount / 2;
             let first = taken.release_of(half);
-            let rest = Curve::new(taken.x - first, taken.y + half, max_reserve, max_capacity, d).release_of(amount - half);
+            let rest = Curve::new(
+                taken.x - first,
+                taken.y + half,
+                max_reserve,
+                max_capacity,
+                d,
+            )
+            .release_of(amount - half);
             assert!(first + rest <= cost);
         }
     }
@@ -242,14 +259,23 @@ fn the_account_surge_grows_with_the_excess() {
     assert_eq!(account_surge(1000, 4_000_000, 0, allowance, factor), 0);
     // From the allowance to twice it: the excess runs from 0 to the
     // allowance, mean a half: half the curve's price.
-    assert_eq!(account_surge(1000, 4_000_000, 4_000_000, allowance, factor), 500);
+    assert_eq!(
+        account_surge(1000, 4_000_000, 4_000_000, allowance, factor),
+        500
+    );
     // From twice to three times: mean excess 1.5 allowances.
-    assert_eq!(account_surge(1000, 4_000_000, 8_000_000, allowance, factor), 1500);
+    assert_eq!(
+        account_surge(1000, 4_000_000, 8_000_000, allowance, factor),
+        1500
+    );
     // Straddling: 8 MB from nothing; the last 4 MB are above, mean excess
     // over all 8 MB is a quarter of the allowance.
     assert_eq!(account_surge(1000, 8_000_000, 0, allowance, factor), 250);
     // A factor of a half halves it; no allowance or no factor: none.
-    assert_eq!(account_surge(1000, 4_000_000, 4_000_000, allowance, 500_000), 250);
+    assert_eq!(
+        account_surge(1000, 4_000_000, 4_000_000, allowance, 500_000),
+        250
+    );
     assert_eq!(account_surge(1000, 4_000_000, 4_000_000, 0, factor), 0);
     assert_eq!(account_surge(1000, 4_000_000, 4_000_000, allowance, 0), 0);
     // In two parts what it is in one (at the same price per byte).

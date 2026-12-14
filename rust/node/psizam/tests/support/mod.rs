@@ -59,6 +59,7 @@ pub fn line(result: &Result<Admitted, Refusal>, scope: Scope) -> String {
 pub fn scope_name(scope: Scope) -> &'static str {
     match scope {
         Scope::Chain => "service",
+        Scope::DebugChain => "debug",
         Scope::Local => "local",
         Scope::Module => "module",
     }
@@ -67,6 +68,7 @@ pub fn scope_name(scope: Scope) -> &'static str {
 pub fn scope_letter(scope: Scope) -> char {
     match scope {
         Scope::Chain => 'C',
+        Scope::DebugChain => 'D',
         Scope::Local => 'L',
         Scope::Module => 'M',
     }
@@ -437,7 +439,7 @@ fn name(text: &str) -> Vec<u8> {
 pub type FunctionBody = (Vec<(u32, u8)>, Vec<u8>);
 
 /// A module in parts, encoded canonically. The default is the smallest
-/// service: `start` (i64) and `called` (i64, i64), both empty.
+/// service: `start` (i64) and `called` (i64, i64, i64, i32, i32), both empty.
 #[derive(Clone)]
 pub struct Builder {
     pub types: Vec<(Vec<u8>, Vec<u8>)>,
@@ -464,7 +466,7 @@ pub struct Builder {
 impl Builder {
     pub fn service() -> Self {
         Builder {
-            types: vec![(vec![I64], vec![]), (vec![I64, I64], vec![])],
+            types: vec![(vec![I64], vec![]), (vec![I64, I64, I64, I32, I32], vec![])],
             imports: Vec::new(),
             functions: vec![0, 1],
             tables: Vec::new(),
@@ -810,22 +812,24 @@ pub fn probes() -> Vec<Case> {
     {
         // type size: 1 + (2 + 1) for start + (2 + 2) for called = 8
         let b = Builder::service();
-        for (limit, ok) in [(9, true), (8, true), (7, false)] {
+        // (the largest type of the smallest service is `called`'s)
+        for (limit, ok) in [(12, true), (11, true), (10, false)] {
             add(
-                format!("type-size-8-of-{limit}"),
+                format!("type-size-11-of-{limit}"),
                 &b,
                 &[("max_type_size", limit)],
                 Some(ok),
             );
         }
     }
-    for (n, ok) in around(3) {
+    // (above the five of `called`)
+    for (n, ok) in around(6) {
         let mut b = Builder::service();
         b.function(&vec![I32; n as usize], &[], &[], vec![]);
         add(
-            format!("params-{n}-of-3"),
+            format!("params-{n}-of-6"),
             &b,
-            &[("max_function_params", 3)],
+            &[("max_function_params", 6)],
             Some(ok),
         );
     }

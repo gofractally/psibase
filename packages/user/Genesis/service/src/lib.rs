@@ -7,10 +7,10 @@
 //! * the accounts that act from the first block (the producers, `root`, and
 //!   `accounts`, as which the command line approves a new account's name)
 //!   given fuel, and the first producer a treasury;
-//! * the rest held here to fund new accounts: the node's sign-up service
-//!   creates an account and, in the same transaction, calls `welcome`, which
-//!   sends the account 100 PSI that wait for it (they are its own once it
-//!   has accepted PSI's terms and claimed them) and a full buffer of fuel.
+//! * the rest held here, given to nobody, until a producer releases it
+//!   (`release`). No sign-up draws on it: a new account enters by an invite
+//!   and is given what the invite carries, at its inviter's cost
+//!   (gofractally/psibase#2532).
 //!
 //! The setup runs once, from this package's scripts, each step as the
 //! service whose authority it needs. `start` is in the package's postboot
@@ -40,17 +40,6 @@ pub const SYMBOL_SALE_LENGTHS: std::ops::RangeInclusive<u8> = 3..=7;
 pub const SYMBOL_SALE_PRICE: u64 = 5 * PSI;
 pub const SYMBOL_SALE_TARGET: u32 = 24;
 
-/// What `welcome` sends a new account to spend: it waits, held by this
-/// service for the account, until the account accepts PSI and claims it.
-/// As fuel it gives one
-/// standard resource buffer, whatever that costs at the time
-/// (`vserver.std_buffer_cost`): the pages refill an account's fuel from its
-/// balance when it is below a fifth of its buffer, so an account given less
-/// than that would have its first action from a page move its balance into
-/// fuel, and an amount fixed here would mean something else with every
-/// change of the prices.
-pub const WELCOME_BALANCE: u64 = 100 * PSI;
-
 /// What the first producer is given to spend at boot: the network's first
 /// treasury.
 pub const TREASURY: u64 = 10_000_000 * PSI;
@@ -63,17 +52,13 @@ pub const ROOT_FUEL: u64 = 1_000_000 * PSI;
 /// the transaction's first action (approving the name) is sent as `accounts`,
 /// which is therefore the account billed.
 pub const ACCOUNTS_FUEL: u64 = 100_000 * PSI;
-/// The fuel a sign-up sponsor is kept at: it is topped up to this with every
-/// account it creates, since creating accounts is what it spends fuel on.
-pub const SPONSOR_FUEL: u64 = 1_000 * PSI;
 
 #[psibase::service(name = "genesis", tables = "tables::tables")]
 pub mod service {
-    use crate::tables::tables::{ConfigRow, ConfigTable, SponsorRow, SponsorTable};
+    use crate::tables::tables::{ConfigRow, ConfigTable};
     use crate::{
-        ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SPONSOR_FUEL, SYMBOL,
+        ACCOUNTS_FUEL, MAX_ISSUED, PRECISION, PRODUCER_FUEL, PSI, ROOT_FUEL, SYMBOL,
         SYMBOL_SALE_LENGTHS, SYMBOL_SALE_PRICE, SYMBOL_SALE_TARGET, TREASURY,
-        WELCOME_BALANCE,
     };
     use psibase::services::{
         accounts::Wrapper as Accounts,
@@ -81,7 +66,7 @@ pub mod service {
         producers::{self, Wrapper as Producers},
         symbol::Wrapper as Symbol,
         token_types::{Precision, Quantity},
-        tokens::{Address, Wrapper as Tokens, FLAG_WAIT, STATE_ACCEPT},
+        tokens::{Address, Wrapper as Tokens, STATE_ACCEPT},
         virtual_server::{fuel_address, Wrapper as VirtualServer},
     };
     use psibase::*;
@@ -98,13 +83,24 @@ pub mod service {
     }
 
     fn held() -> u64 {
-        Tokens::call().getBalance(config().token, Wrapper::SERVICE).value
+        Tokens::call()
+            .getBalance(config().token, Wrapper::SERVICE)
+            .value
     }
 
     /// Moves `amount` from what this service holds to `to`.
     fn pay(token: u32, to: Address, amount: u64, memo: &str) {
         if amount > 0 {
-            Tokens::call().transfer(token, own(), to, Quantity::new(amount), memo.into(), Vec::new(), 0, 0);
+            Tokens::call().transfer(
+                token,
+                own(),
+                to,
+                Quantity::new(amount),
+                memo.into(),
+                Vec::new(),
+                0,
+                0,
+            );
         }
     }
 
@@ -119,7 +115,10 @@ pub mod service {
     fn create_token() {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         let table = ConfigTable::read_write();
-        assert!(table.get_index_pk().get(&()).is_none(), "the default token already exists");
+        assert!(
+            table.get_index_pk().get(&()).is_none(),
+            "the default token already exists"
+        );
 
         // (With its issuer's name of it, "PSI": the network's token is
         // `genesis.PSI` beside its symbol, and by itself on a chain that
@@ -145,7 +144,12 @@ pub mod service {
         for setting in 0..=2u8 {
             Tokens::call().setTokenConf(token, setting, true);
         }
-        table.put(&ConfigRow { token, started: false }).unwrap();
+        table
+            .put(&ConfigRow {
+                token,
+                started: false,
+            })
+            .unwrap();
     }
 
     /// Puts the symbol `psi` on the default token, makes it the token
@@ -162,7 +166,11 @@ pub mod service {
             Nft::call().debit(symbol.ownerNft, "".into());
         }
         // The symbol service holds a symbol's NFT while the symbol is in use.
-        Nft::call().credit(symbol.ownerNft, Symbol::SERVICE, "symbol for a token".into());
+        Nft::call().credit(
+            symbol.ownerNft,
+            Symbol::SERVICE,
+            "symbol for a token".into(),
+        );
         Symbol::call().assign(token, SYMBOL);
         Symbol::call_as(Symbol::SERVICE).setSaleToken(token);
         // And the shop is opened: symbols of these lengths are on sale.
@@ -212,7 +220,7 @@ pub mod service {
         if let Some(first) = producers.first() {
             // The treasury lands in the producer's balance: it accepts the
             // token. This is an acceptance made AS another account, which
-            // `welcome` no longer makes for anybody: it is left here because
+            // nothing else here makes for anybody: it is left here because
             // the first producer is the network's own account, set up by
             // the boot before anybody exists, and the treasury is the
             // network's to place (gofractally/psibase#2404).
@@ -232,7 +240,11 @@ pub mod service {
     /// `/token/terms.txt`. Every other request goes to the site.
     #[action]
     #[allow(non_snake_case, unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         tokens_terms::serve(&request)
     }
 
@@ -242,105 +254,36 @@ pub mod service {
         ConfigTable::read().get_index_pk().get(&()).map(|c| c.token)
     }
 
-    /// What is left to fund new accounts with.
+    /// What this service still holds: the PSI given to nobody.
     #[action]
     fn get_remaining() -> Quantity {
         Quantity::new(held())
     }
 
-    /// Lets `account` fund the accounts it creates (`welcome`), or stops it.
-    /// A sponsor is given fuel, since creating accounts is what it spends
-    /// fuel on. For a producer, or this service.
+    /// Pays `amount` of what this service still holds to `to`. For a
+    /// producer, or this service; nothing else moves what is left after the
+    /// boot, and nothing moves it by itself.
+    ///
+    /// It is an ordinary payment of PSI to the account `to`: it lands in the
+    /// balance of an account that accepts PSI, and waits for one that has
+    /// not accepted it, as every payment to that account does. Nothing is
+    /// accepted for anybody.
     #[action]
-    fn set_sponsor(account: AccountNumber, enabled: bool) {
+    fn release(to: AccountNumber, amount: Quantity) {
         let sender = get_sender();
         assert!(
             sender == get_service() || Producers::call().getProducers().contains(&sender),
-            "only a producer names a sign-up sponsor",
+            "only a producer releases what the genesis service holds",
         );
-        let table = SponsorTable::read_write();
-        if enabled {
-            assert!(Accounts::call().exists(account), "no such account");
-            table.put(&SponsorRow { account }).unwrap();
-            fuel(config().token, account, SPONSOR_FUEL);
-        } else {
-            table.erase(&account);
-        }
-    }
-
-    /// Whether `account` is a sign-up sponsor.
-    #[action]
-    fn is_sponsor(account: AccountNumber) -> bool {
-        SponsorTable::read().get_index_pk().get(&account).is_some()
-    }
-
-    /// Funds an account the sender has just created: 100 PSI that WAIT for
-    /// it, and one standard resource buffer of fuel. For a sign-up sponsor,
-    /// in the transaction that creates the account.
-    ///
-    /// NOTHING IS ACCEPTED FOR THE ACCOUNT, and nothing lands in its
-    /// balance (gofractally/psibase#2404: nothing lands in an account's own
-    /// balance without that account's act, and holding a token means having
-    /// accepted its issuer's terms). The 100 PSI is a transfer that waits:
-    /// it sits at `{genesis, account, waiting}`, held by this service for
-    /// the account, until the account accepts PSI's terms (this service's
-    /// page `/token/psi/terms`, or the wallet's accept step) and takes it.
-    /// The account's own balance of PSI is 0 until then. As with every
-    /// transfer that waits, the sender (this service) may take it back
-    /// while it is unclaimed; no action of this service does.
-    ///
-    /// The fuel is held by `vserver` for the account (`{vserver, account,
-    /// fuel}`): a beneficiary need not have accepted a token for a trustee
-    /// to hold it for it, so the account can send transactions from its
-    /// first minute, the one that accepts PSI among them.
-    ///
-    /// The sponsor's own fuel is topped back up, so that it can go on
-    /// creating accounts. When what this service holds does not cover all of
-    /// it, the action fails, and with it the sign-up.
-    #[action]
-    fn welcome(account: AccountNumber) {
-        let sponsor = get_sender();
-        assert!(
-            SponsorTable::read().get_index_pk().get(&sponsor).is_some(),
-            "only a sign-up sponsor funds new accounts",
-        );
-        assert!(Accounts::call().exists(account), "no such account");
-        let token = config().token;
-
-        // The sponsor's own fuel, asked of the billing service as the
-        // sponsor (which is told its own and nobody else's): its fuel and
-        // what waits in its fuel escrow, two figures
-        // (gofractally/psibase#2408). The escrow alone would read as empty
-        // whenever a refill has taken it into the fuel, and the sponsor
-        // would be topped up every time.
-        let has = VirtualServer::call_from(sponsor).get_resources(sponsor);
-        let sponsor_fuel = has.fuel.saturating_add(has.escrow);
-        let top_up = SPONSOR_FUEL.saturating_sub(sponsor_fuel);
-        let welcome_fuel = VirtualServer::call().std_buffer_cost().value;
-        let needed = WELCOME_BALANCE + welcome_fuel + top_up;
+        assert!(amount.value > 0, "nothing to release");
+        assert!(Accounts::call().exists(to), "no such account");
         let left = held();
-        if left < needed {
+        if left < amount.value {
             abort_message(&format!(
-                "the funds for new accounts are used up: {left} left of the {needed} a new account takes (in 1/{PSI} PSI)"
+                "more than the genesis service holds: {left} left (in 1/{PSI} PSI)"
             ));
         }
-
-        // The welcome payment WAITS, whatever the account's settings (the
-        // flag): this service accepts nothing as the account and sets
-        // nothing for it. The account claims it by its own two acts:
-        // accepting PSI, and the transfer out of the waiting address.
-        Tokens::call().transfer(
-            token,
-            own(),
-            Address::own(account),
-            Quantity::new(WELCOME_BALANCE),
-            "Welcome".into(),
-            Vec::new(),
-            FLAG_WAIT,
-            0,
-        );
-        fuel(token, account, welcome_fuel);
-        fuel(token, sponsor, top_up);
+        pay(config().token, Address::own(to), amount.value, "release");
     }
 }
 

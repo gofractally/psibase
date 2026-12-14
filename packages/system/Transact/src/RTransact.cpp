@@ -156,25 +156,41 @@ namespace
    // an applied transaction does. (Without that record the node cannot
    // say which it was, this transaction or a later one: the words say
    // both, and the account's `applied` events say which.)
-   void refuseSuperseded(const Checksum256& id, psio::pssz_view<Transaction> trx)
+   //
+   // The words of the refusal, or none.
+   std::optional<std::string> supersededRefusal(const Checksum256&           id,
+                                                psio::pssz_view<Transaction> trx)
    {
       if (!isSequenced(trx) || trx.actions().size() == 0)
-         return;
+         return {};
       AccountNumber sender   = trx.actions()[0].sender();
       auto          sequence = sequenceOf(trx);
       auto          last     = lastSequence(sender);
       if (sequence > std::int64_t{last})
-         return;
+         return {};
       if (RTransact::WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id))
-         return;
-      abortMessage(txSequenceUsed(sender, sequence, last));
+         return {};
+      return txSequenceUsed(sender, sequence, last);
+   }
+
+   constexpr std::string_view proofsAndClaimsWords = "proofs and claims must have same size";
+
+   // What this service itself refuses a transaction with before anything
+   // is run or kept for it: the words, or none. (What Transact refuses in
+   // checkFirstAuth, an expiry, a duplicate, an authorization, is
+   // Transact's abort inside the caller's run and is not known here.)
+   std::optional<std::string> ownRefusal(const Checksum256&                 id,
+                                         psio::pssz_view<SignedTransaction> trx)
+   {
+      if (trx.transaction()->claims().size() != trx.proofs().size())
+         return std::string{proofsAndClaimsWords};
+      return supersededRefusal(id, *trx.transaction());
    }
 
    bool validateTransaction(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
    {
-      check(trx.transaction()->claims().size() == trx.proofs().size(),
-            "proofs and claims must have same size");
-      refuseSuperseded(id, *trx.transaction());
+      if (auto words = ownRefusal(id, trx))
+         abortMessage(*words);
       return to<Transact>().checkFirstAuth(id, *trx.transaction());
    }
 
@@ -369,8 +385,9 @@ namespace
       {
          std::vector<ActionTrace>        actionTraces;
          std::optional<std::string_view> error;
+         std::optional<std::uint8_t>     cause;
       };
-      PSIO_REFLECT(TransactionTrace, actionTraces, error)
+      PSIO_REFLECT(TransactionTrace, actionTraces, error, cause)
    }  // namespace refs
    using ActionRef           = refs::Action;
    using ActionTraceRef      = refs::ActionTrace;
@@ -429,6 +446,7 @@ namespace
       {
          TransactionTraceRef pruned;
          pruned.error = (*this)(trace.error());
+         pruned.cause = trace.cause().unpack();
          pruned.actionTraces.reserve(trace.actionTraces().size());
          for (const auto& at : trace.actionTraces())
          {
@@ -530,6 +548,7 @@ namespace
              psio::bytes(trace).size(), maxFullTraceSize, RTransact::service.str())}});
       if (auto error = trace.error())
          result.error = std::string{static_cast<std::string_view>(*error)};
+      result.cause = trace.cause().unpack();
       return result;
    }
 
@@ -834,6 +853,9 @@ namespace
       std::optional<psio::pssz_view<psibase::TransactionTrace>> trace   = {};
       // For an outcome that is not ok and has no trace to take it from
       std::string_view error = {};
+      // A failed trial: the action of the transaction that failed, where
+      // the trace and the transaction said which (failedPushAction)
+      std::optional<PushRefusalAction> action = {};
    };
 
    // PushReply over a pruned trace: the same on the wire
@@ -846,8 +868,9 @@ namespace
       std::optional<PushBlock>           block;
       std::optional<TransactionTraceRef> trace;
       std::optional<std::string_view>    error;
+      std::optional<PushRefusal>         refusal;
    };
-   PSIO_REFLECT(PushReplyRef, level, outcome, id, head, block, trace, error)
+   PSIO_REFLECT(PushReplyRef, level, outcome, id, head, block, trace, error, refusal)
 
    PushReplyRef makeReply(const psibase::Checksum256& id, const Answer& answer)
    {
@@ -866,6 +889,14 @@ namespace
             reply.error = answer.error;
          else
             reply.error = std::string_view{"The transaction failed."};
+         // A failed trial says who refused it and with what: the refusal,
+         // made in ONE place (makePushRefusal) as the body of a push this
+         // service refuses itself is. The words are this service's own
+         // where there is no failed trace (a duplicate). What failed in a
+         // block or expired carries none: the block's trace, where there
+         // is one, has the cause (doc/consensus/host-api.md, section 16).
+         if (answer.outcome == outcomeTrialFailed)
+            reply.refusal = makePushRefusal(id, answer.trace, *reply.error, answer.action);
       }
       return reply;
    }
@@ -973,9 +1004,13 @@ namespace
    // (`trialRun`) it is the head this run reads. A signature check is
    // another run and may read a later head: there, the head is the one
    // that was kept when the trial ended (keepTrial), or it is not said.
+   //
+   // `action` is the action of the transaction that failed, where the
+   // trace is the trial's and said which (reportSpeculativeFailure).
    void sendTrialFailed(const psibase::Checksum256&                 id,
                         psio::pssz_view<psibase::TransactionTrace> trace,
-                        bool                                        trialRun)
+                        bool                                        trialRun,
+                        const std::optional<PushRefusalAction>&     action = {})
    {
       std::optional<PushBlock> head;
       if (trialRun)
@@ -985,7 +1020,8 @@ namespace
       sendReply(id, Answer{.level   = PushLevel::speculative,
                            .outcome = outcomeTrialFailed,
                            .head    = head,
-                           .trace   = trace});
+                           .trace   = trace,
+                           .action  = action});
    }
 
    // The trial has passed and the signatures are checked: whoever waits
@@ -1040,10 +1076,9 @@ namespace
    }
 
    // What a trial of a transaction that is in the chain is refused with
-   // (Transact's words as the node reports them): a duplicate reads the
-   // same whether a trial found it or a lookup did.
-   constexpr std::string_view duplicateWords =
-       "service 'transact' aborted with message: duplicate transaction";
+   // (Transact's words, which are all the node reports of its abort): a
+   // duplicate reads the same whether a trial found it or a lookup did.
+   constexpr std::string_view duplicateWords = "duplicate transaction";
 
    // IN THE CHAIN, AND NO RECORD OF IT HERE (gofractally/psibase#2511).
    // The record of an application (TxSuccessTable) is made only when
@@ -1067,7 +1102,7 @@ namespace
    // transaction itself, only its account's last sequence, and the same
    // state there (in the chain, no record here) is a sequence that is
    // used up: a push of it is refused before anything is kept
-   // (`refuseSuperseded`), and one that waits when the block ends is told
+   // (`supersededRefusal`), and one that waits when the block ends is told
    // then (`answerSuperseded`), both in words that say what the node
    // knows. Asked about a sequenced transaction this is false.
    template <typename Applied, typename Success>
@@ -1256,15 +1291,28 @@ namespace
       }
    }
 
-   void reportSpeculativeFailure(psio::pssz_view<TransactionTrace> trace,
+   //
+   // `failedAction`, where the trace is the trial's own: which action of
+   // the transaction failed. It is read here, for whoever waits, because
+   // the transaction is at hand only until it is forgotten below. (A
+   // lookup of the stored row. A node that keeps no trace of calls shows
+   // none, and the refusal then names no action.)
+   void reportSpeculativeFailure(psio::pssz_view<TransactionTrace>  trace,
                                  const Checksum256&                 id,
-                                 std::optional<Checksum256>&        errorTxId)
+                                 std::optional<Checksum256>&        errorTxId,
+                                 std::optional<PushRefusalAction>*  failedAction = nullptr)
    {
       auto clients = RTransact{}.open<TraceClientTable>();
-      RTransact{}.open<TransactionDataTable>().erase(id);
+      auto data    = RTransact{}.open<TransactionDataTable>();
+      const bool waited = clients.get(id).has_value();
+      if (waited && failedAction)
+         if (auto row = data.getView(id))
+            *failedAction =
+                failedPushAction(trace, *(*row)->trx().transaction(), Transact::service);
+      data.erase(id);
       incFailedCount();
       // Whoever waits is told at once, at every level (sendTrialFailed)
-      if (clients.get(id))
+      if (waited)
          errorTxId = id;
    }
 
@@ -1846,11 +1894,14 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
    std::optional<Checksum256> errorTxId;
    std::optional<Checksum256> broadcastTxId;
    std::optional<Checksum256> passedTxId;
+   // Of a trial that failed: the action of the transaction that did
+   std::optional<PushRefusalAction> failedAction;
    PSIBASE_SUBJECTIVE_TX
    {
       errorTxId.reset();
       broadcastTxId.reset();
       passedTxId.reset();
+      failedAction.reset();
       to<XRun>().finish(id);
       if (auto row = speculative.get(id))
       {
@@ -1931,13 +1982,13 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                check(false,
                      "Speculative execution should be cancelled when a transaction is dropped");
             }
-            reportSpeculativeFailure(trace, row->txid, errorTxId);
+            reportSpeculativeFailure(trace, row->txid, errorTxId, &failedAction);
          }
       }
    }
    if (errorTxId)
    {
-      sendTrialFailed(*errorTxId, trace, true);
+      sendTrialFailed(*errorTxId, trace, true, failedAction);
    }
    // Handed to the producers first, answered second: see onVerify.
    if (broadcastTxId)
@@ -2110,7 +2161,7 @@ namespace
       // record of that here: nothing is left to wait for, and whoever
       // waits is told now (appliedUnrecorded). (Not sequenced: a
       // sequenced transaction in that state was refused before it came
-      // here, `refuseSuperseded`.)
+      // here, `supersededRefusal`.)
       if (!result && !isSequenced(*trx.transaction()))
       {
          auto state = WriteOnly{RTransact::service, KvMode::read};
@@ -3020,7 +3071,9 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
    };
 
    check(getSender() == HttpServer::service, "Wrong sender");
-   check(socket.has_value(), "Missing socket");
+   // A request may come with no socket: HttpServer's virtual /graphql
+   // asks a service that way (HttpServer.cpp, `ask`). Only a push that
+   // waits needs one (below); every other route answers in this call.
    auto target = request.path();
    if (target == "/push_transaction")
    {
@@ -3109,8 +3162,22 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
       }
       auto id          = psibase::sha256(packed.data(), packed.size());
       bool json        = acceptJson(request.headers);
+      // A push this service refuses itself, before anything is run or
+      // kept for it: status 500 and the refusal, whatever the client
+      // accepts (doc/consensus/host-api.md, section 16). There is no
+      // trace: the refusal is this service's, and its bytes are the words.
+      auto refused = [&](std::string_view words)
+      {
+         HttpReply result{.status      = HttpStatus::internalServerError,
+                          .contentType = "application/json",
+                          .headers     = allowCorsSubdomains(request)};
+         psio::to_ijson(makePushRefusal(id, std::nullopt, words), result.body);
+         return result;
+      };
       if (*level == PushLevel::none)
       {
+         if (auto words = ownRefusal(id, trx))
+            return refused(*words);
          // Accepted, and nothing more is said: not tried yet.
          bool enforceAuth = validateTransaction(id, trx);
          pushTransaction(id, trx, enforceAuth);
@@ -3125,6 +3192,9 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
             result.body = psio::to_pssz(reply);
          return result;
       }
+      // From here the reply is sent later, to the request's socket, when
+      // the transaction has got as far as the client asked to wait.
+      check(socket.has_value(), "Missing socket");
       auto client      = TraceClientInfo{*socket, json, static_cast<std::uint8_t>(*level)};
       // A transaction that asked to be tried at or after a block this node
       // has not reached is held until it has, and nothing here looks at it
@@ -3149,6 +3219,8 @@ std::optional<HttpReply> RTransact::serveSys(psio::pssz_view<psibase::HttpReques
          case Hold::no:
             break;
       }
+      if (auto words = ownRefusal(id, trx))
+         return refused(*words);
       bool enforceAuth = validateTransaction(id, trx);
       pushTransaction(id, trx, enforceAuth, std::move(client));
       return {};

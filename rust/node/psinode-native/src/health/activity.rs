@@ -51,10 +51,17 @@ pub struct Totals {
 pub fn line(before: &Totals, now: &Totals, elapsed: Duration) -> Option<String> {
     let blocks = now.blocks.wrapping_sub(before.blocks);
     let transactions = now.transactions.wrapping_sub(before.transactions);
-    let transactions_failed = now.transactions_failed.wrapping_sub(before.transactions_failed);
+    let transactions_failed = now
+        .transactions_failed
+        .wrapping_sub(before.transactions_failed);
     let requests = now.requests.wrapping_sub(before.requests);
     let requests_failed = now.requests_failed.wrapping_sub(before.requests_failed);
-    if blocks == 0 && transactions == 0 && transactions_failed == 0 && requests == 0 && requests_failed == 0 {
+    if blocks == 0
+        && transactions == 0
+        && transactions_failed == 0
+        && requests == 0
+        && requests_failed == 0
+    {
         return None;
     }
     let mut line = format!(
@@ -108,9 +115,15 @@ impl ActivityLog {
         mut read: Box<dyn FnMut() -> Totals + Send>,
         write: Box<dyn Fn(&str) + Send>,
     ) -> ActivityLog {
-        let shared = Arc::new(Shared { stop: Mutex::new(false), wake: Condvar::new() });
+        let shared = Arc::new(Shared {
+            stop: Mutex::new(false),
+            wake: Condvar::new(),
+        });
         if interval.is_zero() {
-            return ActivityLog { shared, thread: None };
+            return ActivityLog {
+                shared,
+                thread: None,
+            };
         }
         let thread = {
             let shared = shared.clone();
@@ -129,7 +142,11 @@ impl ActivityLog {
                             if left.is_zero() {
                                 break;
                             }
-                            stop = shared.wake.wait_timeout(stop, left).unwrap_or_else(|e| e.into_inner()).0;
+                            stop = shared
+                                .wake
+                                .wait_timeout(stop, left)
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
                         }
                         drop(stop);
                         let now = read();
@@ -168,7 +185,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    fn totals(blocks: u64, transactions: u64, failed: u64, requests: u64, requests_failed: u64, slowest: (u32, u32)) -> Totals {
+    fn totals(
+        blocks: u64,
+        transactions: u64,
+        failed: u64,
+        requests: u64,
+        requests_failed: u64,
+        slowest: (u32, u32),
+    ) -> Totals {
         Totals {
             blocks,
             transactions,
@@ -205,8 +229,13 @@ mod tests {
             Some("Chain activity: 1 blocks, 1 transactions, 0 failed transactions, 0 requests, 0 failed requests, slowest block 50 µs, in 1 s")
         );
         // a failure alone is told
-        let fourth = Totals { transactions_failed: 4, ..third };
-        assert!(line(&third, &fourth, Duration::from_secs(60)).unwrap().contains(" 1 failed transactions, "));
+        let fourth = Totals {
+            transactions_failed: 4,
+            ..third
+        };
+        assert!(line(&third, &fourth, Duration::from_secs(60))
+            .unwrap()
+            .contains(" 1 failed transactions, "));
     }
 
     #[test]
@@ -247,16 +276,28 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         log.stop();
         let lines = lines.lock().unwrap();
-        assert_eq!(lines.len(), 1, "one line for the one interval in which something happened: {lines:?}");
+        assert_eq!(
+            lines.len(),
+            1,
+            "one line for the one interval in which something happened: {lines:?}"
+        );
         assert!(lines[0].starts_with("Chain activity: 5 blocks, 5 transactions, 0 failed transactions, 0 requests, 0 failed requests, in "));
     }
 
     #[test]
     fn stopping_does_not_wait_for_the_interval_and_zero_starts_no_thread() {
         let started = Instant::now();
-        let mut log = ActivityLog::start(Duration::from_secs(3600), Box::new(Totals::default), Box::new(|_| {}));
+        let mut log = ActivityLog::start(
+            Duration::from_secs(3600),
+            Box::new(Totals::default),
+            Box::new(|_| {}),
+        );
         log.stop();
-        let off = ActivityLog::start(Duration::ZERO, Box::new(|| panic!("not read")), Box::new(|_| {}));
+        let off = ActivityLog::start(
+            Duration::ZERO,
+            Box::new(|| panic!("not read")),
+            Box::new(|_| {}),
+        );
         assert!(off.thread.is_none());
         drop(off);
         assert!(started.elapsed() < Duration::from_secs(5));

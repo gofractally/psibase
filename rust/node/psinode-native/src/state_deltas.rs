@@ -132,7 +132,10 @@ pub fn read_stored(directory: &Path, block_id: &Checksum256) -> Result<Option<Ve
     match std::fs::read(file_of(directory, block_id)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::msg(format!("state delta of block {}: {e}", psio::hex::to_hex(block_id)))),
+        Err(e) => Err(Error::msg(format!(
+            "state delta of block {}: {e}",
+            psio::hex::to_hex(block_id)
+        ))),
     }
 }
 
@@ -265,13 +268,19 @@ impl StateDeltas {
     pub fn begin(&self, database: &Database, base: ConstRevisionPtr) -> Result<PendingDelta> {
         let (records, receive_records) = channel();
         let (closed, receive_closed) = channel();
-        let slot = Arc::new(Slot { made: Mutex::new(None), ready: Condvar::new() });
+        let slot = Arc::new(Slot {
+            made: Mutex::new(None),
+            ready: Condvar::new(),
+        });
         // Blocks whose delta was named and whose file is written need no
         // slot any more.
         {
             let known = self.shared.known.borrow();
             self.shared.pending.borrow_mut().retain(|block_id, slot| {
-                let stored = matches!(&*slot.made.lock().unwrap_or_else(|e| e.into_inner()), Some(Ok((_, None))));
+                let stored = matches!(
+                    &*slot.made.lock().unwrap_or_else(|e| e.into_inner()),
+                    Some(Ok((_, None)))
+                );
                 !(stored && known.0.contains_key(block_id))
             });
         }
@@ -279,9 +288,18 @@ impl StateDeltas {
         self.jobs
             .as_ref()
             .expect("there until dropped")
-            .send(Job { base, records: receive_records, closed: receive_closed, slot: slot.clone() })
+            .send(Job {
+                base,
+                records: receive_records,
+                closed: receive_closed,
+                slot: slot.clone(),
+            })
             .map_err(|_| Error::msg("the state delta thread has stopped"))?;
-        Ok(PendingDelta { closed, slot, owner: self.shared.clone() })
+        Ok(PendingDelta {
+            closed,
+            slot,
+            owner: self.shared.clone(),
+        })
     }
 
     fn remember(&self, block_id: &Checksum256, reference: StateDeltaRef) {
@@ -315,7 +333,12 @@ impl StateDeltas {
         drop(made);
         let mut totals = self.shared.totals.borrow_mut();
         totals.waited += started.elapsed();
-        let (made, bytes) = result.map_err(|e| Error::msg(format!("state delta of block {}: {e}", psio::hex::to_hex(block_id))))?;
+        let (made, bytes) = result.map_err(|e| {
+            Error::msg(format!(
+                "state delta of block {}: {e}",
+                psio::hex::to_hex(block_id)
+            ))
+        })?;
         if self.shared.known.borrow().0.get(block_id).is_none() {
             totals.blocks += 1;
             totals.delta_bytes += made.reference.size;
@@ -387,7 +410,12 @@ impl StateDeltas {
         self.settle(block_id, true)?;
         match &self.shared.directory {
             Some(directory) => read_stored(directory, block_id),
-            None => Ok(self.shared.memory.borrow().get(block_id).map(|bytes| bytes.to_vec())),
+            None => Ok(self
+                .shared
+                .memory
+                .borrow()
+                .get(block_id)
+                .map(|bytes| bytes.to_vec())),
         }
     }
 
@@ -458,7 +486,12 @@ fn next_of<T>(channel: &Receiver<T>, stopping: &AtomicBool) -> Option<T> {
     }
 }
 
-fn delta_thread(database: SharedDatabaseRef, directory: Option<PathBuf>, queue: Receiver<Job>, stopping: Arc<AtomicBool>) {
+fn delta_thread(
+    database: SharedDatabaseRef,
+    directory: Option<PathBuf>,
+    queue: Receiver<Job>,
+    stopping: Arc<AtomicBool>,
+) {
     let shared = match database.attach() {
         Ok(shared) => shared,
         Err(e) => {
@@ -508,7 +541,11 @@ fn publish(slot: &Slot, result: std::result::Result<(Made, Option<Arc<Vec<u8>>>)
 /// One block: the records behind the mark as they come, the value before
 /// each row once, and at the close the canonical bytes and what names
 /// them.
-fn make(shared: &crate::db::SharedDatabase, job: Job, stopping: &AtomicBool) -> Result<Option<(Made, Vec<u8>, Checksum256)>> {
+fn make(
+    shared: &crate::db::SharedDatabase,
+    job: Job,
+    stopping: &AtomicBool,
+) -> Result<Option<(Made, Vec<u8>, Checksum256)>> {
     let before = Database::new(shared.clone(), job.base);
     let _reading = before.start_read()?;
     let mut rows: BTreeMap<(u32, Vec<u8>), Row> = BTreeMap::new();
@@ -524,7 +561,8 @@ fn make(shared: &crate::db::SharedDatabase, job: Job, stopping: &AtomicBool) -> 
             // The rows are kept, and so written, by the database's number
             // in the delta (`state_delta::number_of`): native before service.
             let db = DbId::from_u32(database as u32).expect("a database the log's writer knows");
-            let database = state_delta::number_of(db).expect("the log holds writes to covered databases only");
+            let database =
+                state_delta::number_of(db).expect("the log holds writes to covered databases only");
             // A row written again: its last record stands.
             if let Some(row) = rows.get_mut(&(database, key.to_vec())) {
                 row.after = value.map(<[u8]>::to_vec);
@@ -532,7 +570,13 @@ fn make(shared: &crate::db::SharedDatabase, job: Job, stopping: &AtomicBool) -> 
             }
             match before.kv_get_raw(db, key) {
                 Ok(value_before) => {
-                    rows.insert((database, key.to_vec()), Row { before: value_before, after: value.map(<[u8]>::to_vec) });
+                    rows.insert(
+                        (database, key.to_vec()),
+                        Row {
+                            before: value_before,
+                            after: value.map(<[u8]>::to_vec),
+                        },
+                    );
                 }
                 Err(e) => failed = Some(e.into()),
             }
@@ -549,13 +593,30 @@ fn make(shared: &crate::db::SharedDatabase, job: Job, stopping: &AtomicBool) -> 
     let block_num = psibase::get_block_num(&block_id);
     let mut writer = state_delta::Writer::new(block_num, block_num);
     for ((database, key), row) in &rows {
-        writer.change(*database, &Change { key, before: row.before.as_deref(), after: row.after.as_deref() });
+        writer.change(
+            *database,
+            &Change {
+                key,
+                before: row.before.as_deref(),
+                after: row.after.as_deref(),
+            },
+        );
     }
     let records = writer.counts;
     let bytes = writer.finish();
     let reference = state_delta::reference(&bytes);
     time += started.elapsed();
-    Ok(Some((Made { reference, records, writes, written_bytes, thread_time: time }, bytes, block_id)))
+    Ok(Some((
+        Made {
+            reference,
+            records,
+            writes,
+            written_bytes,
+            thread_time: time,
+        },
+        bytes,
+        block_id,
+    )))
 }
 
 /// What applying a delta did.
@@ -575,7 +636,11 @@ pub struct Applied {
 pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
     let malformed = |e: state_delta::Malformed| Error::msg(e.to_string());
     let mut reader = Reader::new(bytes).map_err(malformed)?;
-    let mut applied = Applied { first_block: reader.first_block, last_block: reader.last_block, records: [0; 3] };
+    let mut applied = Applied {
+        first_block: reader.first_block,
+        last_block: reader.last_block,
+        records: [0; 3],
+    };
     // The reader has refused every number the form does not define. Of
     // those it defines this node applies all but `events0` (2), which
     // here is the history index, each node's own.
@@ -589,7 +654,11 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
     };
     while let Some(record) = reader.next().map_err(malformed)? {
         match record {
-            Record::Put { database: db, key, value } => {
+            Record::Put {
+                database: db,
+                key,
+                value,
+            } => {
                 let db = covered(db)?;
                 if db == DbId::Native {
                     crate::native_functions::verify_native_row_of_delta(key, Some(value))?;
@@ -605,12 +674,22 @@ pub fn apply(database: &Database, bytes: &[u8]) -> Result<Applied> {
                 database.kv_remove_raw(db, key)?;
                 applied.records[1] += 1;
             }
-            Record::Part { database: db, key, len, runs } => {
+            Record::Part {
+                database: db,
+                key,
+                len,
+                runs,
+            } => {
                 let db = covered(db)?;
                 let Some(before) = database.kv_get_raw(db, key)? else {
-                    return Err(Error::msg("state delta: a part record of a row that is not there"));
+                    return Err(Error::msg(
+                        "state delta: a part record of a row that is not there",
+                    ));
                 };
-                check(before.len() == len, "state delta: a part record of a row whose value has another length")?;
+                check(
+                    before.len() == len,
+                    "state delta: a part record of a row whose value has another length",
+                )?;
                 let after = state_delta::apply_part(&before, len, runs).map_err(malformed)?;
                 if db == DbId::Native {
                     crate::native_functions::verify_native_row_of_delta(key, Some(&after))?;
@@ -643,11 +722,17 @@ pub struct Joined {
 /// doc/consensus/header-v2.md), not of a header read from them and packed
 /// again. `false` as well where those bytes are not exactly a header's.
 fn head_id_is_of_its_header(database: &Database) -> Result<bool> {
-    let Some(row) = database.kv_get_raw(psibase::StatusRow::DB, &psio::to_key(&psibase::status_key()))? else {
+    let Some(row) = database.kv_get_raw(
+        psibase::StatusRow::DB,
+        &psio::to_key(&psibase::status_key()),
+    )?
+    else {
         return Ok(false);
     };
     Ok(match psibase::packed_status_head(&row) {
-        Ok(Some((header, id))) => psibase::packed_header_block_id(header).is_ok_and(|of_bytes| of_bytes == id),
+        Ok(Some((header, id))) => {
+            psibase::packed_header_block_id(header).is_ok_and(|of_bytes| of_bytes == id)
+        }
         _ => false,
     })
 }
@@ -733,7 +818,10 @@ pub fn apply_block_deltas(
                 Some(head) => head.header.blockNum + 1,
                 None => 2,
             };
-            check(next_header.blockNum == block_num + 1, "state delta: the header is not of the block after the delta's")?;
+            check(
+                next_header.blockNum == block_num + 1,
+                "state delta: the header is not of the block after the delta's",
+            )?;
             let one = database.start_write(writer.clone())?;
             let applied = apply(&database, bytes)?;
             check(
@@ -744,7 +832,10 @@ pub fn apply_block_deltas(
             let Some(new_head) = after.as_ref().and_then(|status| status.head.clone()) else {
                 return Err(Error::msg("state delta: the state has no head block"));
             };
-            check(new_head.header.blockNum == block_num, "state delta: the state is not the state of the delta's block")?;
+            check(
+                new_head.header.blockNum == block_num,
+                "state delta: the state is not the state of the delta's block",
+            )?;
             // The block must build on the one whose state this is: a delta
             // of another fork's block of the same number is named by that
             // fork's header as well as this one is by its own.
@@ -758,9 +849,14 @@ pub fn apply_block_deltas(
                 new_head.blockId == next_header.previous,
                 "state delta: the state is not the state of the block the next header builds on",
             )?;
-            check(head_id_is_of_its_header(&database)?, "state delta: the state's head has another id than its header")?;
+            check(
+                head_id_is_of_its_header(&database)?,
+                "state delta: the state's head has another id than its header",
+            )?;
             let after = after.expect("checked");
-            let changed = status.as_ref().is_none_or(|before| before.consensus != after.consensus);
+            let changed = status
+                .as_ref()
+                .is_none_or(|before| before.consensus != after.consensus);
             if changed && head.is_some() {
                 // It begins a transaction of its own: taken back here
                 // (the nested session is abandoned) and applied again.
@@ -772,7 +868,9 @@ pub fn apply_block_deltas(
             // (`BlockContext::start`, `write_revision`): the auth services
             // of the outgoing producers are there while a consensus change
             // is under way, from the block that begins it.
-            let had_next = status.as_ref().is_some_and(|status| status.consensus.next.is_some());
+            let had_next = status
+                .as_ref()
+                .is_some_and(|status| status.consensus.next.is_some());
             if after.consensus.next.is_none() {
                 database.set_prev_auth_services(None)?;
             } else if !had_next
@@ -788,7 +886,11 @@ pub fn apply_block_deltas(
                     .map_err(|e| Error::msg(format!("{}: {e}", directory.display())))?;
             }
             lap(2);
-            total.first_block = if total.last_block == 0 { applied.first_block } else { total.first_block };
+            total.first_block = if total.last_block == 0 {
+                applied.first_block
+            } else {
+                total.first_block
+            };
             total.last_block = applied.last_block;
             for (sum, n) in total.records.iter_mut().zip(applied.records) {
                 *sum += n;
@@ -816,7 +918,11 @@ pub fn apply_block_deltas(
     let Some(head) = result_head else {
         return Err(Error::msg("state delta: no delta to apply"));
     };
-    Ok(Joined { head, applied: total, times })
+    Ok(Joined {
+        head,
+        applied: total,
+        times,
+    })
 }
 
 /// Joining from a delta set (`doc/consensus/state-deltas.md`, section
@@ -888,30 +994,54 @@ fn apply_set_naming(
     let database = Rc::new(Database::new(shared.clone(), shared.get_head()));
     let session = database.start_write_owned(writer.clone())?;
     let status: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
-    check(status.is_none(), "delta set: this store has a state already")?;
+    check(
+        status.is_none(),
+        "delta set: this store has a state already",
+    )?;
     check(!deltas.is_empty(), "delta set: no delta")?;
-    let mut total = Applied { first_block: 2, ..Default::default() };
+    let mut total = Applied {
+        first_block: 2,
+        ..Default::default()
+    };
     let mut next = 2u32;
     for bytes in deltas {
         let applied = apply(&database, bytes)?;
-        check(applied.first_block == next, "delta set: a delta does not begin after the one before it")?;
-        next = applied.last_block.checked_add(1).ok_or_else(|| Error::msg("delta set: a range that ends at the last block number"))?;
+        check(
+            applied.first_block == next,
+            "delta set: a delta does not begin after the one before it",
+        )?;
+        next = applied
+            .last_block
+            .checked_add(1)
+            .ok_or_else(|| Error::msg("delta set: a range that ends at the last block number"))?;
         total.last_block = applied.last_block;
         for (sum, n) in total.records.iter_mut().zip(applied.records) {
             *sum += n;
         }
     }
-    check(total.last_block == checkpoint, "delta set: the deltas do not end at the checkpoint")?;
+    check(
+        total.last_block == checkpoint,
+        "delta set: the deltas do not end at the checkpoint",
+    )?;
     let after: Option<StatusRow> = database.kv_get(StatusRow::DB, &status_key())?;
     let Some(head) = after.as_ref().and_then(|status| status.head.clone()) else {
         return Err(Error::msg("delta set: the state has no head block"));
     };
-    check(head.header.blockNum == checkpoint, "delta set: the state is not the state of the checkpoint")?;
-    check(head_id_is_of_its_header(&database)?, "delta set: the state's head has another id than its header")?;
+    check(
+        head.header.blockNum == checkpoint,
+        "delta set: the state is not the state of the checkpoint",
+    )?;
+    check(
+        head_id_is_of_its_header(&database)?,
+        "delta set: the state's head has another id than its header",
+    )?;
     // The light tree of a block within a change of consensus holds the
     // auth services of the outgoing producers as they were when the
     // change began: a set does not carry them.
-    check(after.expect("checked").consensus.next.is_none(), SET_WITHIN_CHANGE)?;
+    check(
+        after.expect("checked").consensus.next.is_none(),
+        SET_WITHIN_CHANGE,
+    )?;
     database.set_prev_auth_services(None)?;
     let named = match head_delta {
         Some(head_delta) => {
@@ -926,7 +1056,8 @@ fn apply_set_naming(
                 "delta set: the delta of the checkpoint's block is not the one the header of the next block names",
             )?;
             check(
-                head_delta.next_header.blockNum == checkpoint.wrapping_add(1) && head_delta.next_header.previous == head.blockId,
+                head_delta.next_header.blockNum == checkpoint.wrapping_add(1)
+                    && head_delta.next_header.previous == head.blockId,
                 "delta set: the state is not the state of the block the next header builds on",
             )?;
             if let Some(directory) = head_delta.store {
@@ -948,7 +1079,11 @@ fn apply_set_naming(
     }
     shared.remove_revisions(writer, &head.blockId)?;
     times[4] = at.elapsed();
-    Ok(Joined { head, applied: total, times })
+    Ok(Joined {
+        head,
+        applied: total,
+        times,
+    })
 }
 
 /// The last step of joining by deltas: the node's own rows that say where
@@ -959,11 +1094,16 @@ pub fn finish_join(
     writer: &crate::db::WriterPtr,
     head: &psibase::BlockInfo,
 ) -> Result<()> {
-    let row = psibase::LogTruncateRow { start: head.header.blockNum };
+    let row = psibase::LogTruncateRow {
+        start: head.header.blockNum,
+    };
     system_context.shared_database.kv_write_subjective(
         writer,
         psibase::LogTruncateRow::DB,
-        &[crate::db::SubjectiveWrite { key: psio::to_key(&row.key()), value: Some(psio::to_pssz(&row)) }],
+        &[crate::db::SubjectiveWrite {
+            key: psio::to_key(&row.key()),
+            value: Some(psio::to_pssz(&row)),
+        }],
     )?;
     Ok(())
 }

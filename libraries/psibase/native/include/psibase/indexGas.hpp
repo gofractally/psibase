@@ -21,13 +21,18 @@ namespace psibase
       /// costs besides its bytes.
       inline constexpr std::uint64_t hostCall = 500;
       /// For a call that reads or writes the database (kvPut, kvRemove,
-      /// kvGet, kvGreaterEqual, kvLessThan, kvMax): in place of hostCall.
+      /// kvGet, kvScan, kvRemoveRange): in place of hostCall.
       inline constexpr std::uint64_t databaseCall = 5'000;
       /// For each byte of a key or a value that a database call is given
       /// or finds, and for each byte any other call copies in or out.
       inline constexpr std::uint64_t hostByte = 1;
       /// For each byte sha256 is given, in place of hostByte.
       inline constexpr std::uint64_t sha256Byte = 20;
+      /// For each row a kvScan returns, besides its bytes.
+      inline constexpr std::uint64_t scanRow = 1'000;
+      /// For each row a kvRemoveRange removes, besides the bytes of its
+      /// key.
+      inline constexpr std::uint64_t removeRow = 2'500;
 
       /// What an index service's call of a host function is held to.
       struct Rule
@@ -51,9 +56,7 @@ namespace psibase
       /// it by.
       inline constexpr NamedRule rules[] = {
           // What the event was given, and what it leaves
-          {"getCurrentAction", charged(hostCall)},
           {"getResult", charged(hostCall)},
-          {"getKey", charged(hostCall)},
           {"setRetval", charged(hostCall)},
           {"writeConsole", charged(hostCall)},
           {"abortMessage", charged(0)},
@@ -68,9 +71,8 @@ namespace psibase
           {"kvPut", charged(databaseCall)},
           {"kvRemove", charged(databaseCall)},
           {"kvGet", charged(databaseCall)},
-          {"kvGreaterEqual", charged(databaseCall)},
-          {"kvLessThan", charged(databaseCall)},
-          {"kvMax", charged(databaseCall)},
+          {"kvScan", charged(databaseCall)},
+          {"kvRemoveRange", charged(databaseCall)},
           // The root, for a service that cannot fail (nothing is counted
           // there)
           {"indexSetRoot", charged(hostCall)},
@@ -105,6 +107,7 @@ namespace psibase
           {"indexGasStated", {}},
           {"eventsRegion", {}},
           {"eventsWait", {}},
+          {"vault", {}},
       };
       /// A name that is not in the list is refused.
       constexpr Rule rule(std::string_view name)

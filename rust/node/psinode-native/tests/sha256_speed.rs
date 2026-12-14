@@ -28,13 +28,19 @@ fn how_fast_this_build_hashes() {
     let us = best_of(200, || {
         std::hint::black_box(psibase::sha256(std::hint::black_box(&bytes)));
     });
-    println!("psibase::sha256, {LEN} bytes: {us:.0} us, {:.0} MB/s", rate(us, LEN));
+    println!(
+        "psibase::sha256, {LEN} bytes: {us:.0} us, {:.0} MB/s",
+        rate(us, LEN)
+    );
 
     let us = best_of(200, || {
         use sha2_11::Digest;
         std::hint::black_box(sha2_11::Sha256::digest(std::hint::black_box(&bytes)));
     });
-    println!("sha2 0.11 (the host function sha256), {LEN} bytes: {us:.0} us, {:.0} MB/s", rate(us, LEN));
+    println!(
+        "sha2 0.11 (the host function sha256), {LEN} bytes: {us:.0} us, {:.0} MB/s",
+        rate(us, LEN)
+    );
 
     // trxHash: a thousand transactions of 302 bytes, no subjective data.
     let transactions: Vec<&[u8]> = bytes.chunks(302).collect();
@@ -45,7 +51,11 @@ fn how_fast_this_build_hashes() {
         }
         std::hint::black_box(hashes.trx_hash());
     });
-    println!("BlockHashes (trxHash) over {} transactions: {us:.0} us, {:.0} MB/s", transactions.len(), rate(us, LEN));
+    println!(
+        "BlockHashes (trxHash) over {} transactions: {us:.0} us, {:.0} MB/s",
+        transactions.len(),
+        rate(us, LEN)
+    );
 
     // A merkle node: 64 bytes, one at a time.
     let nodes = LEN / 64;
@@ -54,5 +64,8 @@ fn how_fast_this_build_hashes() {
             std::hint::black_box(psibase::sha256(std::hint::black_box(node)));
         }
     });
-    println!("psibase::sha256, {nodes} inputs of 64 bytes: {us:.0} us, {:.0} ns each", us * 1000.0 / nodes as f64);
+    println!(
+        "psibase::sha256, {nodes} inputs of 64 bytes: {us:.0} us, {:.0} ns each",
+        us * 1000.0 / nodes as f64
+    );
 }

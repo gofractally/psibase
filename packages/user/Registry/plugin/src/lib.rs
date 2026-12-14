@@ -5,8 +5,8 @@ use bindings::*;
 mod types;
 
 use crate::trust::*;
-use bindings::registry::plugin::types::AppMetadata;
 use ::registry::action_structs::*;
+use bindings::registry::plugin::types::AppMetadata;
 use exports::registry::plugin::authorized::Guest as Authorized;
 use exports::registry::plugin::developer::Guest as Developer;
 use host::http::api as Server;
@@ -51,15 +51,22 @@ impl Developer for RegistryPlugin {
         assert_authorized_with_whitelist(FunctionName::publish, vec!["workshop".to_string()])
             .unwrap();
 
-        Transact::add_action_to_transaction(<publish as psio::interface::Method>::NAME, &psio::to_pssz(&publish {})).unwrap();
+        Transact::add_action_to_transaction(
+            <publish as psio::interface::Method>::NAME,
+            &psio::to_pssz(&publish {}),
+        )
+        .unwrap();
     }
 
     fn unpublish() {
         assert_authorized_with_whitelist(FunctionName::unpublish, vec!["workshop".to_string()])
             .unwrap();
 
-        Transact::add_action_to_transaction(<unpublish as psio::interface::Method>::NAME, &psio::to_pssz(&unpublish {}))
-            .unwrap();
+        Transact::add_action_to_transaction(
+            <unpublish as psio::interface::Method>::NAME,
+            &psio::to_pssz(&unpublish {}),
+        )
+        .unwrap();
     }
 }
 

@@ -105,7 +105,9 @@ auto makeBoot(const ConsensusData& producers, bool ec) -> std::vector<SignedTran
            Action{.sender  = AccountNumber{"psibase"},  // ignored
                   .service = AccountNumber{"psibase"},  // ignored
                   .method  = MethodNumber{"boot"},
-                  .rawData = psio::to_pssz(GenesisActionData{.services = services})}}}}});
+                  // (a debug chain: the services import writeConsole)
+                  .rawData = psio::to_pssz(
+                      GenesisActionData{.services = services, .debug = true})}}}}});
    result.push_back({psio::shared_pssz<Transaction>{
        Transaction{.tapos   = {.expiration = TimePointSec{Seconds(2)}},
                    .actions = {transactor<Producers>(Producers::service, Producers::service)

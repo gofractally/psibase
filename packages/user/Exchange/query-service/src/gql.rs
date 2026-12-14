@@ -32,14 +32,14 @@
 use async_graphql::connection::{Connection, Edge};
 use async_graphql::{Object, OutputType, SimpleObject};
 use core::ops::Bound;
-use exchange_core::claims;
 use exchange::custody::{book_of, funds_of, STATE_CANCELLED, STATE_FIRM};
 use exchange::tables::tables::*;
+use exchange_core::claims;
 use psibase::services::tokens::{Wrapper as Tokens, FROZEN};
 use psibase::{AccountNumber, ServiceWrapper, Table};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use serde_json::Value;
 
 /// The most rows one page has, whatever is asked for.
 pub const MAX_ROWS: usize = 100;
@@ -298,7 +298,11 @@ fn token_lookup(id: u32) -> Option<Token> {
     let found = Tokens::call().getToken(id).map(|t| Token {
         id: t.id,
         precision: t.precision,
-        symbol: if t.symbol.value == 0 { String::new() } else { t.symbol.to_string() },
+        symbol: if t.symbol.value == 0 {
+            String::new()
+        } else {
+            t.symbol.to_string()
+        },
         issuer: t.issuer.to_string(),
         firm: exchange::custody::is_firm(&t),
         settings: t.flags,
@@ -312,7 +316,10 @@ fn token_lookup(id: u32) -> Option<Token> {
 }
 
 fn token_details(id: u32) -> Token {
-    token_lookup(id).unwrap_or(Token { id, ..Token::default() })
+    token_lookup(id).unwrap_or(Token {
+        id,
+        ..Token::default()
+    })
 }
 
 /// A book's token as the service's `ledger::look` finds it: (what the
@@ -320,10 +327,18 @@ fn token_details(id: u32) -> Token {
 /// row holds, whether the row is frozen). The book's own row (a point
 /// read) and the ledger's `getEscrow` (a call).
 fn looked(market: u64, token: u32) -> (u64, u64, u8, u64, bool) {
-    let e = EscrowTable::with_service(exchange::SERVICE).get_index_pk().get(&(market, token));
+    let e = EscrowTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&(market, token));
     let (owed, short, state) = e.map_or((0, 0, 0), |e| (e.balance, e.short, e.state));
     let row = Tokens::call().getEscrow(token, book_of(market));
-    (owed, short, state, row.amount.value, row.orders & FROZEN != 0)
+    (
+        owed,
+        short,
+        state,
+        row.amount.value,
+        row.orders & FROZEN != 0,
+    )
 }
 
 /// Whether the book's funds of one of its tokens are whole (the service's
@@ -332,7 +347,10 @@ fn looked(market: u64, token: u32) -> (u64, u64, u8, u64, bool) {
 /// details, asked once a request, say now).
 fn funded(market: u64, token: u32) -> bool {
     let (owed, _, state, actual, frozen) = looked(market, token);
-    state & STATE_CANCELLED == 0 && !frozen && actual >= owed && token_lookup(token).is_some_and(|t| !t.cancelled)
+    state & STATE_CANCELLED == 0
+        && !frozen
+        && actual >= owed
+        && token_lookup(token).is_some_and(|t| !t.cancelled)
 }
 
 /// What `collect` would pay `o`'s owner now (the service's
@@ -341,14 +359,21 @@ fn funded(market: u64, token: u32) -> bool {
 /// is paid, and what was written down once the row holds everything.
 fn collect_now(o: &Owed) -> u64 {
     let (owed, short, state, actual, frozen) = looked(o.market, o.token);
-    if state & STATE_CANCELLED != 0 || frozen || token_lookup(o.token).map_or(true, |t| t.cancelled) {
+    if state & STATE_CANCELLED != 0 || frozen || token_lookup(o.token).map_or(true, |t| t.cancelled)
+    {
         return 0;
     }
-    if state & STATE_FIRM == 0 && Tokens::call().getEscrow(o.token, funds_of(o.owner)).orders & FROZEN != 0 {
+    if state & STATE_FIRM == 0
+        && Tokens::call().getEscrow(o.token, funds_of(o.owner)).orders & FROZEN != 0
+    {
         return 0;
     }
     let (now, _) = claims::part(o.amount, actual, owed, short);
-    now + if claims::written_down_is_due(actual, owed) { o.short } else { 0 }
+    now + if claims::written_down_is_due(actual, owed) {
+        o.short
+    } else {
+        0
+    }
 }
 
 /// One market with its two tokens. THE READS OF ONE NODE: the market's
@@ -357,7 +382,9 @@ fn collect_now(o: &Owed) -> u64 {
 /// the ledger holds for the book what its accounts say, for each token
 /// (two point reads and two calls). A list's rows are made without it.
 fn market_of(id: u64, backing: bool) -> Option<Market> {
-    let m = MarketTable::with_service(exchange::SERVICE).get_index_pk().get(&id)?;
+    let m = MarketTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&id)?;
     Some(Market {
         id: id.to_string(),
         base: m.base,
@@ -385,8 +412,12 @@ fn market_of(id: u64, backing: bool) -> Option<Market> {
 }
 
 fn order_of(p: &Maker) -> Option<Order> {
-    let g = PoolTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
-    let m = MarketTable::with_service(exchange::SERVICE).get_index_pk().get(&p.market)?;
+    let g = PoolTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&p.generation)?;
+    let m = MarketTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&p.market)?;
     if g.shares == 0 {
         return None;
     }
@@ -420,8 +451,14 @@ fn order_of(p: &Maker) -> Option<Order> {
 }
 
 fn loan_of(p: &Borrower) -> Option<LoanPosition> {
-    let g = LoanTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
-    let claim = if g.active { 0 } else { claims::loan_claim(p.units, g.original_surplus, g.original_units) };
+    let g = LoanTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&p.generation)?;
+    let claim = if g.active {
+        0
+    } else {
+        claims::loan_claim(p.units, g.original_surplus, g.original_units)
+    };
     Some(LoanPosition {
         market: p.market.to_string(),
         long: p.long,
@@ -436,14 +473,21 @@ fn loan_of(p: &Borrower) -> Option<LoanPosition> {
 }
 
 fn stop_of(p: &StopPosition) -> Option<Stop> {
-    let pool = StopPoolTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
+    let pool = StopPoolTable::with_service(exchange::SERVICE)
+        .get_index_pk()
+        .get(&p.generation)?;
     let batch = match pool.batch {
-        Some(id) => Some(StopBatchTable::with_service(exchange::SERVICE).get_index_pk().get(&id)?),
+        Some(id) => Some(
+            StopBatchTable::with_service(exchange::SERVICE)
+                .get_index_pk()
+                .get(&id)?,
+        ),
         None => None,
     };
     let (remaining, refund, output, status) = match &batch {
         Some(b) if b.input_total > 0 => {
-            let (refund, output) = claims::stop_claim(p.shares, b.refund_total, b.output_total, b.input_total);
+            let (refund, output) =
+                claims::stop_claim(p.shares, b.refund_total, b.output_total, b.input_total);
             let status = if refund == 0 {
                 "filled"
             } else if output == 0 {
@@ -503,11 +547,17 @@ pub fn page<R, N: OutputType>(
     if from_end {
         taken.reverse();
     }
-    let (previous, next) = if from_end { (more, had_before) } else { (had_after, more) };
+    let (previous, next) = if from_end {
+        (more, had_before)
+    } else {
+        (had_after, more)
+    };
     let mut connection = Connection::new(previous, next);
-    connection
-        .edges
-        .extend(taken.iter().filter_map(|row| Some(Edge::new(cursor(row), node(row)?))));
+    connection.edges.extend(
+        taken
+            .iter()
+            .filter_map(|row| Some(Edge::new(cursor(row), node(row)?))),
+    );
     Ok(connection)
 }
 
@@ -520,7 +570,10 @@ fn number(text: &str) -> Option<u64> {
 
 /// A cursor a caller gave, read with `read`: one that is not a key of the
 /// list is refused, not taken for the list's start.
-pub fn cursor<K>(given: &Option<String>, read: impl Fn(&str) -> Option<K>) -> Result<Option<K>, &'static str> {
+pub fn cursor<K>(
+    given: &Option<String>,
+    read: impl Fn(&str) -> Option<K>,
+) -> Result<Option<K>, &'static str> {
     match given {
         None => Ok(None),
         Some(text) => read(text).map(Some).ok_or("not a cursor of this list"),
@@ -575,7 +628,9 @@ fn owed_in(user: AccountNumber, token: u32) -> (u64, u64) {
         .range((user, 0, 0)..=(user, u64::MAX, u32::MAX))
         .take(MAX_ROWS)
         .filter(|o| o.token == token)
-        .fold((0, 0), |(owed, short), o| (owed.saturating_add(o.amount), short.saturating_add(o.short)))
+        .fold((0, 0), |(owed, short), o| {
+            (owed.saturating_add(o.amount), short.saturating_add(o.short))
+        })
 }
 
 /// The most tokens one `funds` query names: each is a call.
@@ -600,7 +655,10 @@ fn claim_from_cursor(text: &str) -> Option<ClaimKey> {
         "s" => number(key).map(ClaimKey::Stop),
         "w" => {
             let (market, token) = key.split_once('/')?;
-            Some(ClaimKey::Owed(number(market)?, u32::try_from(number(token)?).ok()?))
+            Some(ClaimKey::Owed(
+                number(market)?,
+                u32::try_from(number(token)?).ok()?,
+            ))
         }
         _ => None,
     }
@@ -628,7 +686,13 @@ impl ClaimRow {
     fn claim(&self) -> Option<Claim> {
         let markets = MarketTable::with_service(exchange::SERVICE);
         let market = |id: u64| markets.get_index_pk().get(&id);
-        let made = |action: &str, m: &exchange::tables::tables::Market, side: bool, price: u64, generation: u64, base: u64, quote: u64| Claim {
+        let made = |action: &str,
+                    m: &exchange::tables::tables::Market,
+                    side: bool,
+                    price: u64,
+                    generation: u64,
+                    base: u64,
+                    quote: u64| Claim {
             action: action.to_string(),
             market: m.id.to_string(),
             side,
@@ -642,41 +706,93 @@ impl ClaimRow {
         match self {
             ClaimRow::Order(p) => {
                 let m = market(p.market)?;
-                let g = PoolTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
+                let g = PoolTable::with_service(exchange::SERVICE)
+                    .get_index_pk()
+                    .get(&p.generation)?;
                 let paid = claims::proceeds(p.shares, g.index.get(), p.debt.get())?;
                 // A bid is paid in base, an ask in quote.
                 let (base, quote) = if p.bid { (paid, 0) } else { (0, paid) };
-                Some(made("settle", &m, p.bid, p.price, p.generation, base, quote))
+                Some(made(
+                    "settle",
+                    &m,
+                    p.bid,
+                    p.price,
+                    p.generation,
+                    base,
+                    quote,
+                ))
             }
             ClaimRow::Loan(p) => {
                 let m = market(p.market)?;
-                let g = LoanTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
-                let paid = if g.active { 0 } else { claims::loan_claim(p.units, g.original_surplus, g.original_units) };
+                let g = LoanTable::with_service(exchange::SERVICE)
+                    .get_index_pk()
+                    .get(&p.generation)?;
+                let paid = if g.active {
+                    0
+                } else {
+                    claims::loan_claim(p.units, g.original_surplus, g.original_units)
+                };
                 // A long's surplus is quote, a short's base.
                 let (base, quote) = if p.long { (0, paid) } else { (paid, 0) };
-                Some(made("claim", &m, p.long, p.price, p.generation, base, quote))
+                Some(made(
+                    "claim",
+                    &m,
+                    p.long,
+                    p.price,
+                    p.generation,
+                    base,
+                    quote,
+                ))
             }
             ClaimRow::Stop(p) => {
-                let pool = StopPoolTable::with_service(exchange::SERVICE).get_index_pk().get(&p.generation)?;
+                let pool = StopPoolTable::with_service(exchange::SERVICE)
+                    .get_index_pk()
+                    .get(&p.generation)?;
                 let m = market(pool.market)?;
                 let (refund, output) = match pool.batch {
                     Some(id) => {
-                        let b = StopBatchTable::with_service(exchange::SERVICE).get_index_pk().get(&id)?;
+                        let b = StopBatchTable::with_service(exchange::SERVICE)
+                            .get_index_pk()
+                            .get(&id)?;
                         claims::stop_claim(p.shares, b.refund_total, b.output_total, b.input_total)
                     }
                     None => (0, 0),
                 };
                 // The refund is of its input, the output is the other token.
-                let (base, quote) = if pool.sell_base { (refund, output) } else { (output, refund) };
-                Some(made("claimstop", &m, pool.sell_base, 0, p.generation, base, quote))
+                let (base, quote) = if pool.sell_base {
+                    (refund, output)
+                } else {
+                    (output, refund)
+                };
+                Some(made(
+                    "claimstop",
+                    &m,
+                    pool.sell_base,
+                    0,
+                    p.generation,
+                    base,
+                    quote,
+                ))
             }
             ClaimRow::Owed(o) => {
                 let m = market(o.market)?;
                 // Nothing where `collect` would be refused now: a client
                 // that collects everything leaves the row for later.
                 let paid = collect_now(o);
-                let (base, quote) = if o.token == m.base { (paid, 0) } else { (0, paid) };
-                Some(made("collect", &m, o.token == m.base, 0, o.token as u64, base, quote))
+                let (base, quote) = if o.token == m.base {
+                    (paid, 0)
+                } else {
+                    (0, paid)
+                };
+                Some(made(
+                    "collect",
+                    &m,
+                    o.token == m.base,
+                    0,
+                    o.token as u64,
+                    base,
+                    quote,
+                ))
             }
         }
     }
@@ -782,8 +898,20 @@ impl Query {
         let index = table.get_index_pk();
         let rows = index.range((lower(after, 0), upper(before, u64::MAX)));
         // A small page where no size is given.
-        let first = if first.is_none() && last.is_none() { Some(DEFAULT_MARKETS) } else { first };
-        page(rows, first, last, after.is_some(), before.is_some(), |m| m.id.to_string(), |m| market_of(m.id, false))
+        let first = if first.is_none() && last.is_none() {
+            Some(DEFAULT_MARKETS)
+        } else {
+            first
+        };
+        page(
+            rows,
+            first,
+            last,
+            after.is_some(),
+            before.is_some(),
+            |m| m.id.to_string(),
+            |m| market_of(m.id, false),
+        )
     }
 
     /// One side of a market's book, the best price first: what all makers
@@ -814,7 +942,9 @@ impl Query {
             before.is_some(),
             |b| b.priority.to_string(),
             |b| {
-                let p = PoolTable::with_service(exchange::SERVICE).get_index_pk().get(&b.generation)?;
+                let p = PoolTable::with_service(exchange::SERVICE)
+                    .get_index_pk()
+                    .get(&b.generation)?;
                 Some(Level {
                     market: p.market.to_string(),
                     bid: p.bid,
@@ -857,8 +987,10 @@ impl Query {
         }
         // The service's read: newest first, strictly older than its
         // `before` and strictly newer than its `after`.
-        let text = exchange::trades::read(id, limit as u32, after, before).map_err(async_graphql::Error::new)?;
-        let answer: Value = serde_json::from_str(&text).map_err(|_| "the history's answer is not JSON")?;
+        let text = exchange::trades::read(id, limit as u32, after, before)
+            .map_err(async_graphql::Error::new)?;
+        let answer: Value =
+            serde_json::from_str(&text).map_err(|_| "the history's answer is not JSON")?;
         connection.has_next_page = !answer["next_before"].is_null();
         for row in answer["trades"].as_array().into_iter().flatten() {
             let event_id = digits(&row["event_id"]);
@@ -902,7 +1034,11 @@ impl Query {
         let (limit, _) = page_size(first, None)?;
         // After the open bar: every completed one, from the newest.
         let after_open = after.as_deref() == Some("open");
-        let older_than = if after_open { None } else { cursor(&after, number)? };
+        let older_than = if after_open {
+            None
+        } else {
+            cursor(&after, number)?
+        };
         let mut connection = Connection::new(after.is_some(), false);
         if limit == 0 {
             return Ok(connection);
@@ -911,8 +1047,10 @@ impl Query {
         // and counts it in the page: one more is asked for where it is
         // then left out.
         let asked = (limit as u32 + after_open as u32).min(exchange::candles::MAX_PAGE);
-        let text = exchange::candles::read(id, interval, asked, older_than).map_err(async_graphql::Error::new)?;
-        let answer: Value = serde_json::from_str(&text).map_err(|_| "the history's answer is not JSON")?;
+        let text = exchange::candles::read(id, interval, asked, older_than)
+            .map_err(async_graphql::Error::new)?;
+        let answer: Value =
+            serde_json::from_str(&text).map_err(|_| "the history's answer is not JSON")?;
         connection.has_next_page = !answer["next_before"].is_null();
         for row in answer["candles"].as_array().into_iter().flatten() {
             let complete = row["complete"] == true;
@@ -923,7 +1061,11 @@ impl Query {
                 connection.has_next_page = true;
                 break;
             }
-            let at = if complete { digits(&row["event_id"]) } else { "open".to_string() };
+            let at = if complete {
+                digits(&row["event_id"])
+            } else {
+                "open".to_string()
+            };
             connection.edges.push(Edge::new(
                 at,
                 Candle {
@@ -952,14 +1094,21 @@ impl Query {
     /// (`offer(token)`, which anybody may call, and `create` calls). A
     /// deposit of a token not yet offered is refused by the ledger.
     async fn token_offered(&self, id: u32) -> async_graphql::Result<bool> {
-        Ok(OfferedTable::with_service(exchange::SERVICE).get_index_pk().get(&id).is_some())
+        Ok(OfferedTable::with_service(exchange::SERVICE)
+            .get_index_pk()
+            .get(&id)
+            .is_some())
     }
 
     /// What the exchange holds for `user` in each of the tokens named (at
     /// most 16): its trading balances. The user only. One call a token;
     /// the tokens of an account are not listed (the exchange keeps no list
     /// of them): a client names the tokens of the markets it shows.
-    async fn funds(&self, user: AccountNumber, token_ids: Vec<u32>) -> async_graphql::Result<Vec<Funds>> {
+    async fn funds(
+        &self,
+        user: AccountNumber,
+        token_ids: Vec<u32>,
+    ) -> async_graphql::Result<Vec<Funds>> {
         self.own(user)?;
         if token_ids.len() > MAX_FUNDS {
             return Err("at most 16 tokens a query".into());
@@ -1008,9 +1157,12 @@ impl Query {
         if limit == 0 {
             return Ok(connection);
         }
-        let reply = psibase::services::r_events::Wrapper::call()
-            .sqlQuery(history_sql(market, limit, after), vec![user.to_string().into()]);
-        let rows: Vec<Value> = serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
+        let reply = psibase::services::r_events::Wrapper::call().sqlQuery(
+            history_sql(market, limit, after),
+            vec![user.to_string().into()],
+        );
+        let rows: Vec<Value> =
+            serde_json::from_slice(&reply).map_err(|_| "the history's answer is not JSON")?;
         connection.has_next_page = rows.len() > limit;
         for row in rows.iter().take(limit) {
             let event_id = digits(&row["event_id"]);
@@ -1060,7 +1212,9 @@ impl Query {
         // own list, at the start of a later one, nowhere in an earlier one.
         let (orders_from, loans_from, stops_from, owed_from) = match after {
             None => (Some(None), Some(None), Some(None), Some(None)),
-            Some(ClaimKey::Order(m, s, p)) => (Some(Some((m, s, p))), Some(None), Some(None), Some(None)),
+            Some(ClaimKey::Order(m, s, p)) => {
+                (Some(Some((m, s, p))), Some(None), Some(None), Some(None))
+            }
             Some(ClaimKey::Loan(m, s, p)) => (None, Some(Some((m, s, p))), Some(None), Some(None)),
             Some(ClaimKey::Stop(g)) => (None, None, Some(Some(g)), Some(None)),
             Some(ClaimKey::Owed(m, t)) => (None, None, None, Some(Some((m, t)))),
@@ -1070,36 +1224,59 @@ impl Query {
         let makers = MakerTable::with_service(exchange::SERVICE);
         let borrowers = BorrowerTable::with_service(exchange::SERVICE);
         let stops = StopPositionTable::with_service(exchange::SERVICE);
-        let (maker_index, borrower_index, stop_index) = (makers.get_index_pk(), borrowers.get_index_pk(), stops.get_index_pk());
+        let (maker_index, borrower_index, stop_index) = (
+            makers.get_index_pk(),
+            borrowers.get_index_pk(),
+            stops.get_index_pk(),
+        );
         let end = (user, u64::MAX, true, u64::MAX);
         let orders = orders_from.into_iter().flat_map(|from| {
             maker_index
-                .range((lower(from.map(|(m, s, p)| (user, m, s, p)), (user, 0, false, 0)), Bound::Included(end)))
+                .range((
+                    lower(from.map(|(m, s, p)| (user, m, s, p)), (user, 0, false, 0)),
+                    Bound::Included(end),
+                ))
                 .map(ClaimRow::Order)
         });
         let loans = loans_from.into_iter().flat_map(|from| {
             borrower_index
-                .range((lower(from.map(|(m, s, p)| (user, m, s, p)), (user, 0, false, 0)), Bound::Included(end)))
+                .range((
+                    lower(from.map(|(m, s, p)| (user, m, s, p)), (user, 0, false, 0)),
+                    Bound::Included(end),
+                ))
                 .map(ClaimRow::Loan)
         });
         let stops = stops_from.into_iter().flat_map(|from| {
             stop_index
-                .range((lower(from.map(|g| (user, g)), (user, 0)), Bound::Included((user, u64::MAX))))
+                .range((
+                    lower(from.map(|g| (user, g)), (user, 0)),
+                    Bound::Included((user, u64::MAX)),
+                ))
                 .map(ClaimRow::Stop)
         });
         let owed = owed_from.into_iter().flat_map(|from| {
             owed_index
-                .range((lower(from.map(|(m, t)| (user, m, t)), (user, 0, 0)), Bound::Included((user, u64::MAX, u32::MAX))))
+                .range((
+                    lower(from.map(|(m, t)| (user, m, t)), (user, 0, 0)),
+                    Bound::Included((user, u64::MAX, u32::MAX)),
+                ))
                 .map(ClaimRow::Owed)
         });
         let (limit, _) = page_size(first, None)?;
-        let mut taken: Vec<ClaimRow> = orders.chain(loans).chain(stops).chain(owed).take(limit + 1).collect();
+        let mut taken: Vec<ClaimRow> = orders
+            .chain(loans)
+            .chain(stops)
+            .chain(owed)
+            .take(limit + 1)
+            .collect();
         let more = taken.len() > limit;
         taken.truncate(limit);
         let mut connection = Connection::new(after.is_some(), more);
-        connection
-            .edges
-            .extend(taken.iter().filter_map(|row| Some(Edge::new(row.cursor(), row.claim()?))));
+        connection.edges.extend(
+            taken
+                .iter()
+                .filter_map(|row| Some(Edge::new(row.cursor(), row.claim()?))),
+        );
         Ok(connection)
     }
 
@@ -1116,13 +1293,22 @@ impl Query {
     ) -> async_graphql::Result<Connection<String, Order>> {
         self.own(user)?;
         let within = market.map(market_id).transpose()?;
-        let (after, before) = (cursor(&after, side_from_cursor)?, cursor(&before, side_from_cursor)?);
+        let (after, before) = (
+            cursor(&after, side_from_cursor)?,
+            cursor(&before, side_from_cursor)?,
+        );
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = MakerTable::with_service(exchange::SERVICE);
         let index = table.get_index_pk();
         let rows = index.range((
-            lower(after.map(|(m, s, p)| (user, m, s, p)), (user, low, false, 0)),
-            upper(before.map(|(m, s, p)| (user, m, s, p)), (user, high, true, u64::MAX)),
+            lower(
+                after.map(|(m, s, p)| (user, m, s, p)),
+                (user, low, false, 0),
+            ),
+            upper(
+                before.map(|(m, s, p)| (user, m, s, p)),
+                (user, high, true, u64::MAX),
+            ),
         ));
         page(
             rows.filter(|r| within.map_or(true, |m| r.market == m)),
@@ -1136,10 +1322,19 @@ impl Query {
     }
 
     /// One of `user`'s orders by its key; null if there is none. The user only.
-    async fn order(&self, user: AccountNumber, market: u64, bid: bool, price: u64) -> async_graphql::Result<Option<Order>> {
+    async fn order(
+        &self,
+        user: AccountNumber,
+        market: u64,
+        bid: bool,
+        price: u64,
+    ) -> async_graphql::Result<Option<Order>> {
         self.own(user)?;
         let key = (user, market_id(market)?, bid, price);
-        Ok(MakerTable::with_service(exchange::SERVICE).get_index_pk().get(&key).and_then(|p| order_of(&p)))
+        Ok(MakerTable::with_service(exchange::SERVICE)
+            .get_index_pk()
+            .get(&key)
+            .and_then(|p| order_of(&p)))
     }
 
     /// `user`'s loans, by market, direction and price; with `market`,
@@ -1155,13 +1350,22 @@ impl Query {
     ) -> async_graphql::Result<Connection<String, LoanPosition>> {
         self.own(user)?;
         let within = market.map(market_id).transpose()?;
-        let (after, before) = (cursor(&after, side_from_cursor)?, cursor(&before, side_from_cursor)?);
+        let (after, before) = (
+            cursor(&after, side_from_cursor)?,
+            cursor(&before, side_from_cursor)?,
+        );
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = BorrowerTable::with_service(exchange::SERVICE);
         let index = table.get_index_pk();
         let rows = index.range((
-            lower(after.map(|(m, s, p)| (user, m, s, p)), (user, low, false, 0)),
-            upper(before.map(|(m, s, p)| (user, m, s, p)), (user, high, true, u64::MAX)),
+            lower(
+                after.map(|(m, s, p)| (user, m, s, p)),
+                (user, low, false, 0),
+            ),
+            upper(
+                before.map(|(m, s, p)| (user, m, s, p)),
+                (user, high, true, u64::MAX),
+            ),
         ));
         page(
             rows.filter(|r| within.map_or(true, |m| r.market == m)),
@@ -1175,10 +1379,19 @@ impl Query {
     }
 
     /// One of `user`'s loans by its key; null if there is none. The user only.
-    async fn loan(&self, user: AccountNumber, market: u64, long: bool, price: u64) -> async_graphql::Result<Option<LoanPosition>> {
+    async fn loan(
+        &self,
+        user: AccountNumber,
+        market: u64,
+        long: bool,
+        price: u64,
+    ) -> async_graphql::Result<Option<LoanPosition>> {
         self.own(user)?;
         let key = (user, market_id(market)?, long, price);
-        Ok(BorrowerTable::with_service(exchange::SERVICE).get_index_pk().get(&key).and_then(|p| loan_of(&p)))
+        Ok(BorrowerTable::with_service(exchange::SERVICE)
+            .get_index_pk()
+            .get(&key)
+            .and_then(|p| loan_of(&p)))
     }
 
     /// What `user` lent, by market and token side; with `market`, that
@@ -1194,7 +1407,10 @@ impl Query {
     ) -> async_graphql::Result<Connection<String, LenderPosition>> {
         self.own(user)?;
         let within = market.map(market_id).transpose()?;
-        let (after, before) = (cursor(&after, lender_from_cursor)?, cursor(&before, lender_from_cursor)?);
+        let (after, before) = (
+            cursor(&after, lender_from_cursor)?,
+            cursor(&before, lender_from_cursor)?,
+        );
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = LenderTable::with_service(exchange::SERVICE);
         let index = table.get_index_pk();
@@ -1209,7 +1425,13 @@ impl Query {
             after.is_some(),
             before.is_some(),
             |r| format!("{}/{}", r.market, r.base as u8),
-            |r| Some(LenderPosition { market: r.market.to_string(), base: r.base, shares: r.shares.to_string() }),
+            |r| {
+                Some(LenderPosition {
+                    market: r.market.to_string(),
+                    base: r.base,
+                    shares: r.shares.to_string(),
+                })
+            },
         )
     }
 
@@ -1230,7 +1452,10 @@ impl Query {
         let (low, high) = within.map_or((0, u64::MAX), |m| (m, m));
         let table = LiquidityTable::with_service(exchange::SERVICE);
         let index = table.get_index_pk();
-        let rows = index.range((lower(after.map(|m| (user, m)), (user, low)), upper(before.map(|m| (user, m)), (user, high))));
+        let rows = index.range((
+            lower(after.map(|m| (user, m)), (user, low)),
+            upper(before.map(|m| (user, m)), (user, high)),
+        ));
         page(
             rows,
             first,
@@ -1238,7 +1463,12 @@ impl Query {
             after.is_some(),
             before.is_some(),
             |r| r.market.to_string(),
-            |r| Some(LiquidityPosition { market: r.market.to_string(), shares: r.shares.to_string() }),
+            |r| {
+                Some(LiquidityPosition {
+                    market: r.market.to_string(),
+                    shares: r.shares.to_string(),
+                })
+            },
         )
     }
 
@@ -1260,16 +1490,34 @@ impl Query {
         // The list runs from the highest number down: what is after a
         // cursor in it is below that number in the table.
         let rows = index
-            .range((lower(before.map(|g| (user, g)), (user, 0)), upper(after.map(|g| (user, g)), (user, u64::MAX))))
+            .range((
+                lower(before.map(|g| (user, g)), (user, 0)),
+                upper(after.map(|g| (user, g)), (user, u64::MAX)),
+            ))
             .rev();
-        page(rows, first, last, after.is_some(), before.is_some(), |r| r.generation.to_string(), stop_of)
+        page(
+            rows,
+            first,
+            last,
+            after.is_some(),
+            before.is_some(),
+            |r| r.generation.to_string(),
+            stop_of,
+        )
     }
 
     /// One of `user`'s stops by its number; null if there is none. The user only.
-    async fn stop(&self, user: AccountNumber, generation: u64) -> async_graphql::Result<Option<Stop>> {
+    async fn stop(
+        &self,
+        user: AccountNumber,
+        generation: u64,
+    ) -> async_graphql::Result<Option<Stop>> {
         self.own(user)?;
         let key = (user, generation);
-        Ok(StopPositionTable::with_service(exchange::SERVICE).get_index_pk().get(&key).and_then(|p| stop_of(&p)))
+        Ok(StopPositionTable::with_service(exchange::SERVICE)
+            .get_index_pk()
+            .get(&key)
+            .and_then(|p| stop_of(&p)))
     }
 }
 
@@ -1286,8 +1534,23 @@ mod tests {
         c.edges.iter().map(|e| e.node.n).collect()
     }
 
-    fn of(rows: std::ops::Range<u32>, first: Option<i32>, last: Option<i32>, after: bool, before: bool) -> Connection<String, N> {
-        page(rows, first, last, after, before, |n| n.to_string(), |n| Some(N { n: *n })).unwrap()
+    fn of(
+        rows: std::ops::Range<u32>,
+        first: Option<i32>,
+        last: Option<i32>,
+        after: bool,
+        before: bool,
+    ) -> Connection<String, N> {
+        page(
+            rows,
+            first,
+            last,
+            after,
+            before,
+            |n| n.to_string(),
+            |n| Some(N { n: *n }),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -1314,18 +1577,40 @@ mod tests {
         assert_eq!(page_size(None, Some(7)), Ok((7, true)));
         assert_eq!(page_size(None, None), Ok((MAX_ROWS, false)));
         assert!(page_size(Some(1), Some(1)).is_err());
-        assert_eq!(numbers(&of(0..500, Some(1000), None, false, false)).len(), MAX_ROWS);
+        assert_eq!(
+            numbers(&of(0..500, Some(1000), None, false, false)).len(),
+            MAX_ROWS
+        );
     }
 
     #[test]
     fn a_cursor_is_the_rows_key_and_what_is_not_a_key_is_refused() {
-        assert_eq!(side_from_cursor(&side_cursor(7, true, 99)), Some((7, true, 99)));
+        assert_eq!(
+            side_from_cursor(&side_cursor(7, true, 99)),
+            Some((7, true, 99))
+        );
         assert_eq!(side_from_cursor("7/0/1"), Some((7, false, 1)));
-        for bad in ["", "7", "7/2/1", "7/1", "7/1/1/1", "-7/1/1", "+7/1/1", "7/1/x", "999999999999999999999/1/1"] {
+        for bad in [
+            "",
+            "7",
+            "7/2/1",
+            "7/1",
+            "7/1/1/1",
+            "-7/1/1",
+            "+7/1/1",
+            "7/1/x",
+            "999999999999999999999/1/1",
+        ] {
             assert_eq!(side_from_cursor(bad), None, "{bad}");
         }
-        assert_eq!(claim_from_cursor("o:7/1/99"), Some(ClaimKey::Order(7, true, 99)));
-        assert_eq!(claim_from_cursor("l:7/0/99"), Some(ClaimKey::Loan(7, false, 99)));
+        assert_eq!(
+            claim_from_cursor("o:7/1/99"),
+            Some(ClaimKey::Order(7, true, 99))
+        );
+        assert_eq!(
+            claim_from_cursor("l:7/0/99"),
+            Some(ClaimKey::Loan(7, false, 99))
+        );
         assert_eq!(claim_from_cursor("s:12"), Some(ClaimKey::Stop(12)));
         for bad in ["", "7/1/99", "x:7/1/99", "s:7/1/99", "o:12", "s:", "s:-1"] {
             assert_eq!(claim_from_cursor(bad), None, "{bad}");
@@ -1333,7 +1618,10 @@ mod tests {
         assert_eq!(lender_from_cursor("3/1"), Some((3, true)));
         assert_eq!(lender_from_cursor("3/2"), None);
         assert_eq!(number("+1"), None);
-        assert_eq!(cursor(&Some("nope".to_string()), number), Err("not a cursor of this list"));
+        assert_eq!(
+            cursor(&Some("nope".to_string()), number),
+            Err("not a cursor of this list")
+        );
         assert_eq!(cursor(&None, number), Ok(None));
     }
 }

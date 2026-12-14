@@ -34,11 +34,6 @@ use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
 use std::sync::Arc;
 
-
-
-
-
-
 /// The account whose number is `more` above that of `name`: it shares the
 /// first 7 bytes of its key (what the tests' services have no name for).
 fn beside(name: &str, more: u64) -> AccountNumber {
@@ -53,8 +48,15 @@ fn scoped(rows: &Map) -> Map {
     let failed = psio::to_key(&psibase::failed_index_event_prefix());
     let mut out = Map::new();
     for (key, value) in rows {
-        let key = if key.starts_with(&failed) { key.clone() } else { key[8..].to_vec() };
-        assert!(out.insert(key, value.clone()).is_none(), "two services' rows under one name");
+        let key = if key.starts_with(&failed) {
+            key.clone()
+        } else {
+            key[8..].to_vec()
+        };
+        assert!(
+            out.insert(key, value.clone()).is_none(),
+            "two services' rows under one name"
+        );
     }
     out
 }
@@ -67,7 +69,6 @@ fn rows_of(rows: &Map, service: &str) -> Map {
         .map(|(key, value)| (key[8..].to_vec(), value.clone()))
         .collect()
 }
-
 
 /// What a transaction asks of the index services.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -167,7 +168,13 @@ enum Load {
 /// `events3` and makes the index requests of `load`.
 fn transact(load: Load) -> Vec<u8> {
     if load == Load::Sha {
-        return hashing(false, &[(1_000_000_000, 3, "idxsha"), (1_000_000_000, 2, "idxshabad")]);
+        return hashing(
+            false,
+            &[
+                (1_000_000_000, 3, "idxsha"),
+                (1_000_000_000, 2, "idxshabad"),
+            ],
+        );
     }
     let request = |gas: u64, thread: u32, service: &str, key: (u32, u32), value: (u32, u32)| {
         format!(
@@ -189,7 +196,8 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
-        Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
+        // (zeros, clear of where the transaction is placed)
+        Load::Key(len) => request(second, 3, "idxa", (8192, len), (40, 5)),
         Load::Stated(first, _, _) => request(first, 3, "idxa", (32, 2), (40, 5)),
         Load::Span(ptr, len, flags) => {
             let call = request(second, 3, "idxa", (32, 2), (ptr, len));
@@ -199,86 +207,152 @@ fn transact(load: Load) -> Vec<u8> {
         }
         _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
-    let (reader, reader_len) = escaped(&psio::to_pssz(&Action {
-        sender: psibase::TRANSACTION_SERVICE,
-        service: beside("idxown", if load == Load::Outside(true) { 2 } else { 1 }),
-        method: psibase::MethodNumber::from("read"),
-        rawData: Vec::new().into(),
-    }));
+    let reader = beside("idxown", if load == Load::Outside(true) { 2 } else { 1 });
     let mut rest = String::new();
     let mut more_data = String::new();
     if let Load::Requests(count, thread, service, gas) = load {
         for _ in 1..count {
-            rest += &format!("(drop {})\n", request(gas, thread, service, (32, 2), (40, 5)));
+            rest += &format!(
+                "(drop {})\n",
+                request(gas, thread, service, (32, 2), (40, 5))
+            );
         }
     } else if load == Load::Expiry {
         // (the table's prefix is 11 zero bytes: at 352; and at 368 ten
         // of them and a 1, the first key above the table)
-        rest += "(i32.store (i32.const 400) (call $kvGreaterEqual (local.get $h) (i32.const 352) (i32.const 11) (i32.const 11)))\n";
-        rest += "(i32.store (i32.const 404) (call $kvMax (local.get $h) (i32.const 352) (i32.const 11)))\n";
-        rest += "(i32.store (i32.const 408) (call $kvLessThan (local.get $h) (i32.const 368) (i32.const 11) (i32.const 10)))\n";
+        // The first row of the table, its last, and the last below the
+        // key above it with ten bytes of the prefix: each by a scan of
+        // one row (`$scan`: the row's size, or -1)
+        rest += "(i32.store (i32.const 400) (call $scan (local.get $h) (i32.const 352) (i32.const 11) (i32.const 368) (i32.const 11) (i32.const 0)))\n";
+        rest += "(i32.store (i32.const 404) (call $scan (local.get $h) (i32.const 352) (i32.const 11) (i32.const 368) (i32.const 11) (i32.const 1)))\n";
+        rest += "(i32.store (i32.const 408) (call $scan (local.get $h) (i32.const 352) (i32.const 10) (i32.const 368) (i32.const 11) (i32.const 1)))\n";
         rest += &format!(
-            "(i32.store (i32.const 412) (call $kvGet (local.get $h) (i32.const 320) (i32.const {})))\n",
+            "(i32.store (i32.const 412) (i32.wrap_i64 (call $kvGet (local.get $h) (i32.const 320) (i32.const {}) (i32.const 5300) (i32.const 600) (i32.const 0))))\n",
             psio::to_key(&psibase::failed_index_event_key(3, 2)).len()
         );
-        rest += &format!("(drop {})\n", request(second, 2, "idxb", (48, 1), (400, 16)));
         rest += &format!(
-            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
+            "(drop {})\n",
+            request(second, 2, "idxb", (48, 1), (400, 16))
+        );
+        rest += &format!(
+            "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (drop {})))\n",
             request(second, 3, "idxfail", (48, 1), (40, 5))
         );
     } else if load == Load::Open {
-        rest += &format!("(drop {})\n", request(second, 3, "idxpeek", (48, 1), (40, 5)));
-        rest += &format!("(drop {})\n", request(second, 3, "idxnum", (48, 1), (40, 5)));
-        rest += &format!("(drop {})\n", request(second, 3, "idxnumdb", (48, 1), (40, 5)));
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxpeek", (48, 1), (40, 5))
+        );
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxnum", (48, 1), (40, 5))
+        );
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxnumdb", (48, 1), (40, 5))
+        );
     } else if let Load::Outside(_) = load {
         // (a call to the service that reads `idxown`'s rows from outside)
         rest += &format!(
-            "(if (i32.lt_s (call $call (i32.const 2100) (i32.const {reader_len}) (i64.const 0)) (i32.const 0)) (then unreachable))\n"
+            "(if (i64.lt_s (call $call (i64.const {}) (i64.const {}) (i64.const {}) (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 5300) (i32.const 64)) (i64.const 0)) (then unreachable))\n",
+            psibase::TRANSACTION_SERVICE.value as i64,
+            reader.value as i64,
+            psibase::MethodNumber::from("read").value as i64,
         );
     } else if load == Load::Recorded {
-        rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
-        rest += &format!("(drop {})\n", request(second, 3, "idxfail", (48, 1), (40, 5)));
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 2, "idxb", (208, 4), (200, 4))
+        );
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxfail", (48, 1), (40, 5))
+        );
         rest += &format!("(drop {})\n", request(0, 1, "idxtree", (49, 1), (40, 5)));
-        let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+        let row = psibase::IndexConfigRow {
+            eventRootService: account("idxtree"),
+            ..Default::default()
+        };
         let (key, key_len) = escaped(&psio::to_key(&row.key()));
         let (value, value_len) = escaped(&psio::to_pssz(&row));
-        more_data += &format!("(data (i32.const 3000) \"{key}\")\n(data (i32.const 3100) \"{value}\")\n");
+        more_data +=
+            &format!("(data (i32.const 3000) \"{key}\")\n(data (i32.const 3100) \"{value}\")\n");
         rest += &format!(
-            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 3000) (i32.const {key_len}) (i32.const 3100) (i32.const {value_len}))))\n",
+            "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 3000) (i32.const {key_len}) (i32.const 3100) (i32.const {value_len}))))\n",
             native = DbId::Native as u32,
         );
     } else if load == Load::Memory {
-        rest += &format!("(drop {})\n", request(second, 2, "idxmem", (48, 1), (40, 5)));
-        rest += &format!("(drop {})\n", request(second, 3, "idxmemf", (48, 1), (40, 5)));
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 2, "idxmem", (48, 1), (40, 5))
+        );
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 3, "idxmemf", (48, 1), (40, 5))
+        );
         // (a transaction without actions is far smaller)
         // (and one with a larger action never ends: the wall clock of the
         // node that produces stops it, after 1 ms)
-        rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
-        rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Span(..) | Load::Stated(..) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
+        rest += "(if (i32.gt_u (local.get $size) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
+        rest += "(if (i32.gt_u (local.get $size) (i32.const 800)) (then unreachable))\n";
+    } else if !matches!(
+        load,
+        Load::One
+            | Load::Key(_)
+            | Load::Span(..)
+            | Load::Stated(..)
+            | Load::Forge
+            | Load::Slow
+            | Load::Calls
+            | Load::Expiry
+            | Load::Fails(_)
+            | Load::RootValue(_)
+            | Load::Tree(..)
+            | Load::Rooting(_)
+            | Load::Open
+            | Load::Outside(_)
+            | Load::Requests(..)
+            | Load::Bench(_)
+            | Load::SlowIfAction
+    ) {
         // B: its key is A's event number, its value what was read
-        rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
+        rest += &format!(
+            "(drop {})\n",
+            request(second, 2, "idxb", (208, 4), (200, 4))
+        );
         if load != Load::Three {
-            rest += &format!("(drop {})\n", request(second, 3, "idxfail", (48, 1), (40, 5)));
+            rest += &format!(
+                "(drop {})\n",
+                request(second, 3, "idxfail", (48, 1), (40, 5))
+            );
         }
         rest += &format!("(drop {})\n", request(0, 1, "idxroot", (49, 1), (40, 5)));
     }
     if load == Load::SlowIfAction {
         rest += &format!(
-            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
+            "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (drop {})))\n",
             request(20_000_000, 2, "idxslow", (48, 1), (40, 5))
         );
     }
     if let Load::Stated(_, gas, sum) = load {
         rest += &format!("(drop {})\n", request(gas, 3, "idxa", (32, 2), (40, 5)));
-        rest += &format!("(if (i64.ne (call $indexGasStated) (i64.const {})) (then unreachable))\n", sum as i64);
+        rest += &format!(
+            "(if (i64.ne (call $indexGasStated) (i64.const {})) (then unreachable))\n",
+            sum as i64
+        );
     }
     if load == Load::Billed {
         rest += "(i64.store (i32.const 400) (call $indexGasStated))\n";
-        rest += &format!("(drop {})\n", request(999_999, 2, "idxb", (48, 1), (400, 8)));
+        rest += &format!(
+            "(drop {})\n",
+            request(999_999, 2, "idxb", (48, 1), (400, 8))
+        );
     }
     if load == Load::WithSlow {
-        rest += &format!("(drop {})\n", request(20_000_000, 2, "idxslow", (50, 1), (40, 5)));
+        rest += &format!(
+            "(drop {})\n",
+            request(20_000_000, 2, "idxslow", (50, 1), (40, 5))
+        );
     }
     assemble(format!(
         r#"
@@ -292,24 +366,27 @@ fn transact(load: Load) -> Vec<u8> {
   (data (i32.const 224) "{count_key}")
   (data (i32.const 320) "{failed_key}")
   (data (i32.const 378) "\01")
-  (data (i32.const 2100) "{reader}")
   {more_data}
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64))
-  (func (export "processTransaction")
+  ;; One row of a range, from its start or (flags 1) from its end: the
+  ;; size of its value, or -1 if the range has no row
+  (func $scan (param $h i32) (param $lo i32) (param $lolen i32) (param $hi i32) (param $hilen i32) (param $flags i32) (result i32)
+    (i32.store align=1 (i32.const 5017) (i32.const -1))
+    (drop (call $kvScan (local.get $h) (local.get $lo) (local.get $lolen) (local.get $hi) (local.get $hilen)
+            (local.get $flags) (i32.const 5000) (i32.const 256) (i32.const 1) (i32.const 0)))
+    (i32.load align=1 (i32.const 5017)))
+  (func $called (param i64 i64 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
     (local $h i32)
     ;; What `events3` holds now: the count of `idxa`, or -1
     (i32.store (i32.const 200) (i32.const -1))
     (local.set $h (call $kvOpen (i32.const {events1}) (i32.const 0) (i32.const 0) (i32.const 1)))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 224) (i32.const 9)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 200) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (i32.const 224) (i32.const 9) (i32.const 200) (i32.const 4) (i32.const 0)))
     (i32.store (i32.const 208) {a})
     {rest}))
 "#,
         events1 = DbId::Events3 as u32,
         // (`idxa`'s count, by the key it has in the database)
         count_key = escaped(&key_of("idxa", b"n")).0,
-        reader = reader,
         failed_key = psio::to_key(&psibase::failed_index_event_key(3, 2))
             .iter()
             .map(|byte| format!("\\{byte:02x}"))
@@ -317,15 +394,15 @@ fn transact(load: Load) -> Vec<u8> {
     ))
 }
 
-
-
 /// An index service that counts its events in a global and in its memory
 /// and stores both counts for each event, under `e` and the number of
 /// rows before it. `fail_at`: it fails, after it has stored, when its
 /// count is that.
 fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
     let fail = match fail_at {
-        Some(count) => format!("(if (i32.eq (global.get $g) (i32.const {count})) (then unreachable))"),
+        Some(count) => {
+            format!("(if (i32.eq (global.get $g) (i32.const {count})) (then unreachable))")
+        }
         None => String::new(),
     };
     assemble(format!(
@@ -336,8 +413,7 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
   (global $g (mut i32) (i32.const 0))
   (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $h i32)
     ;; (opened once: the instance, and the handle with it, is kept for
     ;; the block)
@@ -345,8 +421,7 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
       (then (global.set $opened (call $own (local.get 0)))))
     (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 1)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 24) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (global.set $g (i32.add (global.get $g) (i32.const 1)))
     (i32.store (i32.const 100) (global.get $g))
     (i32.store (i32.const 104) (i32.add (i32.load (i32.const 104)) (i32.const 1)))
@@ -363,17 +438,21 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
 /// its count in the global and its count in memory.
 fn remembered(rows: &Map) -> Vec<(u32, u32)> {
     let rows = &scoped(rows);
-    let count = rows.get(&b"n"[..]).map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
+    let count = rows
+        .get(&b"n"[..])
+        .map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
     (0..count)
         .map(|i| {
             let mut key = vec![b'e'];
             key.extend(i.to_le_bytes());
             let row = &rows[&key];
-            (u32::from_le_bytes(row[..4].try_into().unwrap()), u32::from_le_bytes(row[4..8].try_into().unwrap()))
+            (
+                u32::from_le_bytes(row[..4].try_into().unwrap()),
+                u32::from_le_bytes(row[4..8].try_into().unwrap()),
+            )
         })
         .collect()
 }
-
 
 /// What `idxbench` can be made to do: a name, how many turns an event
 /// makes, what it does once before them, and what it does each turn. `$h`
@@ -381,7 +460,6 @@ fn remembered(rows: &Map) -> Vec<(u32, u32)> {
 /// 1024 and a value at 65536.
 const BENCH: &[(&str, u32, &str, &str)] = &[
     ("a turn of the loop and nothing else", 200_000, "", ""),
-    ("getCurrentAction", 5_000, "", "(drop (call $getCurrentAction))"),
     ("kvOpenAt and kvClose", 5_000, "", "(call $kvClose (call $kvOpenAt (local.get $h) (i32.const 0) (i32.const 0) (i32.const 1)))"),
     (
         "kvPut, a new key each turn, value of 8 bytes",
@@ -396,43 +474,43 @@ const BENCH: &[(&str, u32, &str, &str)] = &[
         "kvGet, value of 8 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
         "kvGet, value of 4,096 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
-        "kvGet and getResult, value of 4,096 bytes",
+        "kvGet, value of 4,096 bytes, all of it",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8))) (drop (call $getResult (i32.const 65536) (i32.const 4096) (i32.const 0)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 4096) (i32.const 0)))",
     ),
     (
         "kvGet, value of 1 MiB",
         20,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 1048576))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
         "kvGet, no such key",
         2_000,
         "",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
-        "kvGreaterEqual, value of 8 bytes",
+        "kvScan of one row, value of 8 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
-        "(drop (call $kvGreaterEqual (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0)))",
+        "(drop (call $kvScan (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 1200000) (i32.const 256) (i32.const 1) (i32.const 8)))",
     ),
     (
-        "kvMax, value of 8 bytes",
+        "kvScan of one row from the end, value of 8 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
-        "(drop (call $kvMax (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvScan (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 1200000) (i32.const 256) (i32.const 1) (i32.const 8)))",
     ),
     (
         "kvPut and kvRemove, value of 8 bytes",
@@ -453,7 +531,11 @@ fn bench(_db: DbId, case: usize) -> Vec<u8> {
     let (_, turns, before, each) = BENCH[case];
     // (only a case that hashes imports the hash: the others, and the
     // genesis of every other test, are what they were)
-    let more = if each.contains("$sha256") { SHA256_IMPORT } else { "" };
+    let more = if each.contains("$sha256") {
+        SHA256_IMPORT
+    } else {
+        ""
+    };
     assemble(format!(
         r#"
 (module
@@ -461,8 +543,7 @@ fn bench(_db: DbId, case: usize) -> Vec<u8> {
   {more}
   (memory (export "memory") 32)
   (data (i32.const 1024) "k")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $h i32) (local $i i32)
     (local.set $h (call $own (local.get 0)))
     {before}
@@ -484,8 +565,7 @@ fn slow(_db: DbId) -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 16) "y")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (call $kvPut (call $own (local.get 0))
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
     (loop $forever (br $forever))))
@@ -504,8 +584,7 @@ fn spinning(_db: DbId, turns: u64) -> Vec<u8> {
   (memory (export "memory") 1)
   (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "s")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $i i64)
     (if (i32.eq (global.get $opened) (i32.const -1))
       (then (global.set $opened (call $own (local.get 0)))))
@@ -516,7 +595,6 @@ fn spinning(_db: DbId, turns: u64) -> Vec<u8> {
 "#,
     ))
 }
-
 
 /// TEST ONLY, for a live chain: a privileged service whose every action
 /// writes this configuration row to the native database. No package has
@@ -531,8 +609,7 @@ fn configuring(row: &psibase::IndexConfigRow) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 100) "{key}")
   (data (i32.const 1000) "{value}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2))
       (i32.const 100) (i32.const {key_len}) (i32.const 1000) (i32.const {value_len}))))
 "#,
@@ -559,14 +636,28 @@ fn querying() -> Vec<u8> {
         body: body.to_vec(),
         headers: Vec::new(),
     }));
-    let body_at = 1000 + reply.windows(16).position(|bytes| bytes == body).expect("the body");
-    let reply: Vec<u8> = reply.iter().map(|byte| if *byte == 0xee { 0xff } else { *byte }).collect();
+    // (the action it is called with is placed at `ACTION_AT`, 1024, and an
+    // HTTP request is some kilobytes: the service's own bytes are far above)
+    let body_at = 40000
+        + reply
+            .windows(16)
+            .position(|bytes| bytes == body)
+            .expect("the body");
+    let reply: Vec<u8> = reply
+        .iter()
+        .map(|byte| if *byte == 0xee { 0xff } else { *byte })
+        .collect();
     let (reply, reply_len) = escaped(&reply);
+    let register_call;
     let (register, register_len) = {
         use psibase::ServiceWrapper;
-        let mut action = psibase::services::http_server::Wrapper::pack().registerServer(account("idxquery"));
-        action.sender = account("idxquery");
-        escaped(&psio::to_pssz(&action))
+        let action =
+            psibase::services::http_server::Wrapper::pack().registerServer(account("idxquery"));
+        register_call = format!(
+            "(i64.const {}) (i64.const {})",
+            action.service.value as i64, action.method.value as i64
+        );
+        escaped(&action.rawData)
     };
     let read: String = [
         (DbId::Events1, key_of("idxtree", b"n")),
@@ -591,23 +682,21 @@ fn querying() -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (data (i32.const 1000) "{reply}")
-  (data (i32.const 3000) "{register}")
+  (data (i32.const 40000) "{reply}")
+  (data (i32.const 50000) "{register}")
   (func $read (param $db i32) (param $key i32) (param $len i32) (param $to i32)
     (local $h i32)
     (local.set $h (call $kvOpen (local.get $db) (i32.const 0) (i32.const 0) (i32.const 1)))
-    (if (i32.ne (call $kvGet (local.get $h) (local.get $key) (local.get $len)) (i32.const -1))
-      (then (drop (call $getResult (local.get $to) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (local.get $key) (local.get $len) (local.get $to) (i32.const 4) (i32.const 0)))
     (call $kvClose (local.get $h)))
   {read}
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (if (i64.eq (local.get 1) (i64.const {prod}))
       (then
-        (if (i32.lt_s (call $call (i32.const 3000) (i32.const {register_len}) (i64.const 0)) (i32.const 0)) (then unreachable))
+        (if (i64.lt_s (call $call (local.get 0) {register_call} (i32.const 50000) (i32.const {register_len}) (i64.const 0) (i32.const 61000) (i32.const 64)) (i64.const 0)) (then unreachable))
         (return)))
     (call $read0) (call $read1) (call $read2) (call $read3)
-    (call $setRetval (i32.const 1000) (i32.const {reply_len}))))
+    (call $setRetval (i32.const 40000) (i32.const {reply_len}))))
 "#,
         prod = account("prod").value as i64,
     ))
@@ -620,16 +709,27 @@ fn querying() -> Vec<u8> {
 #[test]
 #[ignore]
 fn write_live_services() {
-    let directory = std::path::PathBuf::from(std::env::var("PSINODE_INDEX_LIVE_WASM").expect("PSINODE_INDEX_LIVE_WASM"));
-    let turns: u64 = std::env::var("PSINODE_INDEX_LIVE_TURNS").map_or(700_000_000, |turns| turns.parse().unwrap());
+    let directory = std::path::PathBuf::from(
+        std::env::var("PSINODE_INDEX_LIVE_WASM").expect("PSINODE_INDEX_LIVE_WASM"),
+    );
+    let turns: u64 = std::env::var("PSINODE_INDEX_LIVE_TURNS")
+        .map_or(700_000_000, |turns| turns.parse().unwrap());
     // (a turn of its loop is 8 operators)
     let gas = 9 * turns + 1_000_000;
     let second = 1_000_000_000u64;
-    let root = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+    let root = psibase::IndexConfigRow {
+        eventRootService: account("idxtree"),
+        ..Default::default()
+    };
     // A service built with the service library (`rust/test_indexer`), if
     // the run has one.
     let library = std::env::var("PSINODE_INDEX_LIVE_LIB").ok();
-    let mut asked = vec![(second, 3, "idxa"), (second, 2, "idxb"), (2_000_000, 3, "idxfail"), (0, 1, "idxtree")];
+    let mut asked = vec![
+        (second, 3, "idxa"),
+        (second, 2, "idxb"),
+        (2_000_000, 3, "idxfail"),
+        (0, 1, "idxtree"),
+    ];
     if let Some(path) = &library {
         asked.push((second, 3, "idxlib"));
         std::fs::copy(path, directory.join("idxlib.wasm")).unwrap();
@@ -664,22 +764,58 @@ fn write_live_services() {
         ("idxquery", CodeRow::IS_PRIVILEGED),
     ] {
         let action = psibase::services::setcode::Wrapper::pack().setFlags(account(name), flags);
-        std::fs::write(directory.join(format!("{name}.setFlags")), psio::hex::to_hex(&action.rawData)).unwrap();
+        std::fs::write(
+            directory.join(format!("{name}.setFlags")),
+            psio::hex::to_hex(&action.rawData),
+        )
+        .unwrap();
     }
     for (name, key) in [("idxb", "n"), ("idxa", "n")] {
-        std::fs::write(directory.join(format!("{name}.count")), psio::hex::to_hex(key_of(name, key.as_bytes()))).unwrap();
+        std::fs::write(
+            directory.join(format!("{name}.count")),
+            psio::hex::to_hex(key_of(name, key.as_bytes())),
+        )
+        .unwrap();
     }
     // The data of `transact::setSnapTime(1)`: the producers sign a state
     // checkpoint every second.
     let action = psibase::services::transact::Wrapper::pack().setSnapTime(1);
-    std::fs::write(directory.join("setSnapTime"), psio::hex::to_hex(&action.rawData)).unwrap();
+    std::fs::write(
+        directory.join("setSnapTime"),
+        psio::hex::to_hex(&action.rawData),
+    )
+    .unwrap();
     // (the keys of the rows the run looks for)
-    std::fs::write(directory.join("idxtree.ends"), psio::hex::to_hex(key_of("idxtree", b"b"))).unwrap();
-    std::fs::write(directory.join("idxtree.count"), psio::hex::to_hex(key_of("idxtree", b"n"))).unwrap();
-    std::fs::write(directory.join("idxlib.prefix"), psio::hex::to_hex(psio::to_key(&account("idxlib")))).unwrap();
-    std::fs::write(directory.join("status.key"), psio::hex::to_hex(psio::to_key(&psibase::status_key()))).unwrap();
-    std::fs::write(directory.join("native.db"), (DbId::Native as u32).to_string()).unwrap();
-    std::fs::write(directory.join("failed.prefix"), psio::hex::to_hex(psio::to_key(&psibase::failed_index_event_prefix()))).unwrap();
+    std::fs::write(
+        directory.join("idxtree.ends"),
+        psio::hex::to_hex(key_of("idxtree", b"b")),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("idxtree.count"),
+        psio::hex::to_hex(key_of("idxtree", b"n")),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("idxlib.prefix"),
+        psio::hex::to_hex(psio::to_key(&account("idxlib"))),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("status.key"),
+        psio::hex::to_hex(psio::to_key(&psibase::status_key())),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("native.db"),
+        (DbId::Native as u32).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("failed.prefix"),
+        psio::hex::to_hex(psio::to_key(&psibase::failed_index_event_prefix())),
+    )
+    .unwrap();
 }
 
 /// An index service `caller` that asks for a part of the standard database
@@ -687,19 +823,22 @@ fn write_live_services() {
 /// service's library makes (`db::open`). `db`: the database it names.
 fn opening(caller: &str, db: DbId, prefix: &[u8]) -> Vec<u8> {
     use psibase::ServiceWrapper;
-    let mut action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), 3);
-    action.sender = account(caller);
-    let (bytes, len) = escaped(&psio::to_pssz(&action));
+    let action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), 3);
+    let _ = caller;
+    let (bytes, len) = escaped(&action.rawData);
+    let to = format!(
+        "(i64.const {}) (i64.const {})",
+        action.service.value as i64, action.method.value as i64
+    );
     assemble(format!(
         r#"
 (module
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 2000) "{bytes}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (drop (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)))
-    (drop (call $importHandles))
+  (func $called (param i64 i64 i32)
+    (drop (call $call (local.get 0) {to} (i32.const 2000) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64)))
+    (drop (call $importHandles (i32.const 61000) (i32.const 256)))
     (call $kvPut (i32.const 0) (i32.const 2000) (i32.const 1) (i32.const 2000) (i32.const 1))))
 "#,
     ))
@@ -707,22 +846,18 @@ fn opening(caller: &str, db: DbId, prefix: &[u8]) -> Vec<u8> {
 
 /// An index service that calls another service (`idxa`).
 fn calling(caller: &str) -> Vec<u8> {
-    let (bytes, len) = escaped(&psio::to_pssz(&Action {
-        sender: account(caller),
-        service: account("idxa"),
-        method: psibase::MethodNumber::from("index"),
-        rawData: Vec::new().into(),
-    }));
+    let _ = caller;
     assemble(format!(
         r#"
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (data (i32.const 2000) "{bytes}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (drop (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)))))
+  (func $called (param i64 i64 i32)
+    (drop (call $call (local.get 0) (i64.const {idxa}) (i64.const {index})
+            (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 61000) (i32.const 64)))))
 "#,
+        idxa = account("idxa").value as i64,
+        index = psibase::MethodNumber::from("index").value as i64,
     ))
 }
 
@@ -733,8 +868,7 @@ fn numbering(db: DbId) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (drop (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))))
 "#,
         db = db as u32,
@@ -747,14 +881,7 @@ fn numbering(db: DbId) -> Vec<u8> {
 /// fails, after it has stored the new count and reported it. Its
 /// `endBlock` does nothing.
 fn rooting(fails_at: u32) -> Vec<u8> {
-    let marker = psibase::MethodNumber::new(0x0123_4567_89ab_cdef);
-    let packed = psio::to_pssz(&Action {
-        sender: AccountNumber::default(),
-        service: AccountNumber::default(),
-        method: marker,
-        rawData: Vec::new().into(),
-    });
-    let method_at = 1024 + packed.windows(8).position(|bytes| bytes == marker.value.to_le_bytes()).expect("the method");
+    let method_at = method_at();
     assemble(format!(
         r#"
 (module
@@ -763,16 +890,13 @@ fn rooting(fails_at: u32) -> Vec<u8> {
   (global $opened (mut i32) (i32.const -1))
   (global $seen (mut i32) (i32.const 0))
   (data (i32.const 16) "n")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (drop (call $getResult (i32.const 1024) (call $getCurrentAction) (i32.const 0)))
+  (func $called (param i64 i64 i32)
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block})) (then (return)))
     (if (i32.eq (global.get $opened) (i32.const -1))
       (then (global.set $opened (call $own (local.get 0)))))
     (global.set $seen (i32.add (global.get $seen) (i32.const 1)))
     (i32.store (i32.const 64) (i32.const 0))
-    (if (i32.ne (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 64) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
     (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
     (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
     (call $indexSetRoot (i32.const 64) (i32.const 32))
@@ -791,10 +915,20 @@ fn rooting(fails_at: u32) -> Vec<u8> {
 fn opener() -> Vec<u8> {
     let marker = 0xdead_beefu32;
     let list = psio::to_pssz(&vec![marker]);
-    let handle_at = 400 + list.windows(4).position(|bytes| bytes == marker.to_le_bytes()).unwrap();
+    let handle_at = 400
+        + list
+            .windows(4)
+            .position(|bytes| bytes == marker.to_le_bytes())
+            .unwrap();
     let (list, list_len) = escaped(&list);
     let key: String = (0..7)
-        .map(|i| format!("(i64.store8 (i32.const {}) (i64.shr_u (local.get 1) (i64.const {})))\n", 100 + i, 56 - 8 * i))
+        .map(|i| {
+            format!(
+                "(i64.store8 (i32.const {}) (i64.shr_u (local.get 1) (i64.const {})))\n",
+                100 + i,
+                56 - 8 * i
+            )
+        })
         .collect();
     assemble(format!(
         r#"
@@ -802,8 +936,7 @@ fn opener() -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 400) "{list}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     {key}
     (i32.store (i32.const {handle_at})
       (call $kvOpen (i32.const {db}) (i32.const 100) (i32.const 7)
@@ -822,9 +955,13 @@ fn opener() -> Vec<u8> {
 fn reading(me: AccountNumber) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let own = psio::to_key(&account("idxown"));
-    let mut action = psibase::services::db::Wrapper::pack().open(DbId::Events3, own[..7].to_vec(), 1);
-    action.sender = me;
-    let (bytes, len) = escaped(&psio::to_pssz(&action));
+    let action = psibase::services::db::Wrapper::pack().open(DbId::Events3, own[..7].to_vec(), 1);
+    let _ = me;
+    let (bytes, len) = escaped(&action.rawData);
+    let to = format!(
+        "(i64.const {}) (i64.const {})",
+        action.service.value as i64, action.method.value as i64
+    );
     let (key, _) = escaped(&[own[7], b'n']);
     assemble(format!(
         r#"
@@ -834,16 +971,13 @@ fn reading(me: AccountNumber) -> Vec<u8> {
   (data (i32.const 32) "k1")
   (data (i32.const 2000) "{bytes}")
   (data (i32.const 2300) "{key}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $size i32) (local $h i32)
-    (if (i32.lt_s (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable))
-    (local.set $size (call $importHandles))
-    (drop (call $getResult (i32.const 61000) (local.get $size) (i32.const 0)))
+    (if (i64.lt_s (call $call (local.get 0) {to} (i32.const 2000) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64)) (i64.const 0)) (then unreachable))
+    (local.set $size (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256))))
     (local.set $h (i32.load (i32.add (i32.const 60996) (local.get $size))))
     (i32.store (i32.const 200) (i32.const -1))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 2300) (i32.const 2)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 200) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (i32.const 2300) (i32.const 2) (i32.const 200) (i32.const 4) (i32.const 0)))
     (drop (call $indexEvent (i64.const 1000000000) (i32.const 2) (i64.const {idxb}) (i32.const 32) (i32.const 2) (i32.const 200) (i32.const 4) (i32.const 0)))))
 "#,
         idxb = account("idxb").value as i64,
@@ -882,6 +1016,7 @@ fn genesis(load: Load) -> SignedTransaction {
     };
     let privileged = CodeRow::IS_PRIVILEGED;
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![
             GenesisService {
@@ -907,7 +1042,11 @@ fn genesis(load: Load) -> SignedTransaction {
                     },
                 ),
             ),
-            service("idxroot", CodeRow::INDEX_CANNOT_FAIL, store(DbId::Events1, true)),
+            service(
+                "idxroot",
+                CodeRow::INDEX_CANNOT_FAIL,
+                store(DbId::Events1, true),
+            ),
             // (no privileged flag: the standard database needs none)
             service(
                 "idxtree",
@@ -927,30 +1066,74 @@ fn genesis(load: Load) -> SignedTransaction {
             // An ordinary service: no flag, and the standard database
             service("idxown", 0, store(DbId::Events3, false)),
             // (asks for `idxown`'s rows)
-            service("idxpeek", 0, opening("idxpeek", DbId::Service, &psio::to_key(&account("idxown")))),
+            service(
+                "idxpeek",
+                0,
+                opening("idxpeek", DbId::Service, &psio::to_key(&account("idxown"))),
+            ),
             // (privileged, and names a database)
             service("idxnum", privileged, numbering(DbId::Events3)),
             // (names its own thread's database in the standard call)
-            service("idxnumdb", 0, opening("idxnumdb", DbId::Events3, &psio::to_key(&account("idxnumdb")))),
+            service(
+                "idxnumdb",
+                0,
+                opening(
+                    "idxnumdb",
+                    DbId::Events3,
+                    &psio::to_key(&account("idxnumdb")),
+                ),
+            ),
             // The stand-in for `db`, and two services beside `idxown`
             // that read its rows from outside
             service("db", privileged, opener()),
-            GenesisService { service: beside("idxown", 1), flags: 0, vmType: 0, vmVersion: 1, code: reading(beside("idxown", 1)) },
-            GenesisService { service: beside("idxown", 2), flags: 0, vmType: 0, vmVersion: 1, code: reading(beside("idxown", 2)) },
+            GenesisService {
+                service: beside("idxown", 1),
+                flags: 0,
+                vmType: 0,
+                vmVersion: 1,
+                code: reading(beside("idxown", 1)),
+            },
+            GenesisService {
+                service: beside("idxown", 2),
+                flags: 0,
+                vmType: 0,
+                vmVersion: 1,
+                code: reading(beside("idxown", 2)),
+            },
             service("idxmem", 0, remembering(DbId::Events2, None)),
             service("idxmemf", 0, remembering(DbId::Events3, Some(3))),
-            service("idxbench", 0, bench(DbId::Events3, if let Load::Bench(case) = load { case } else { 0 })),
+            service(
+                "idxbench",
+                0,
+                bench(
+                    DbId::Events3,
+                    if let Load::Bench(case) = load {
+                        case
+                    } else {
+                        0
+                    },
+                ),
+            ),
         ],
     };
     let mut data = data;
     if load == Load::Sha {
         // (the flag of a verify service: proof verification runs no other)
-        data.services.push(service("idxsha", CodeRow::IS_VERIFY, hashing(false, &[])));
-        data.services.push(service("idxshabad", CodeRow::IS_VERIFY, hashing(true, &[])));
+        data.services
+            .push(service("idxsha", CodeRow::IS_VERIFY, hashing(false, &[])));
+        data.services
+            .push(service("idxshabad", CodeRow::IS_VERIFY, hashing(true, &[])));
     }
     if load == Load::Library {
         // A service built with the service library and not by this test
-        data.services.push(service("idxlib", 0, std::fs::read(std::env::var("PSINODE_TEST_INDEXER_WASM").expect("PSINODE_TEST_INDEXER_WASM")).unwrap()));
+        data.services.push(service(
+            "idxlib",
+            0,
+            std::fs::read(
+                std::env::var("PSINODE_TEST_INDEXER_WASM").expect("PSINODE_TEST_INDEXER_WASM"),
+            )
+            .unwrap(),
+        ));
     }
     signed(Transaction {
         tapos: Default::default(),
@@ -1036,7 +1219,8 @@ struct Node {
 /// under 30 MB either way, so nothing leaks). On a machine short of memory
 /// the full parallel run could not map its files.
 struct Turn;
-static TURNS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(4), std::sync::Condvar::new());
+static TURNS: (std::sync::Mutex<usize>, std::sync::Condvar) =
+    (std::sync::Mutex::new(4), std::sync::Condvar::new());
 thread_local! {
     static TURN: std::cell::RefCell<Option<Turn>> = const { std::cell::RefCell::new(None) };
 }
@@ -1071,7 +1255,16 @@ impl Node {
     /// The node stops and starts again on what it stored: a new process
     /// would have none of its instances, module caches or threads.
     fn restart(self, mode: Mode) -> Node {
-        let Node { _scratch: scratch, system_context, shared, writer, revision, next, head_id, .. } = self;
+        let Node {
+            _scratch: scratch,
+            system_context,
+            shared,
+            writer,
+            revision,
+            next,
+            head_id,
+            ..
+        } = self;
         shared.set_head(&writer, revision).unwrap();
         drop(writer);
         drop(system_context);
@@ -1083,8 +1276,16 @@ impl Node {
     }
 
     fn open(scratch: Scratch, mode: Mode, how: OpenMode) -> Node {
-        let shared = SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), how).unwrap();
-        let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+        let shared = SharedDatabase::open(
+            &scratch.join("node"),
+            &DatabaseConfig::with_sizes(1 << 28),
+            how,
+        )
+        .unwrap();
+        let system_context = Rc::new(SystemContext::new(
+            shared.clone(),
+            WasmCache::new(16, None).unwrap(),
+        ));
         let watchdog = Arc::new(WatchdogManager::new());
         *system_context.watchdog_manager.borrow_mut() = Some(watchdog.clone());
         let spawn = match mode {
@@ -1092,7 +1293,11 @@ impl Node {
                 let database = shared.share();
                 let watchdog = watchdog.clone();
                 Some(Spawn::Threads(Arc::new(move |metered| {
-                    let cache = if metered { WasmCache::metered(16, None)? } else { WasmCache::new(16, None)? };
+                    let cache = if metered {
+                        WasmCache::metered(16, None)?
+                    } else {
+                        WasmCache::new(16, None)?
+                    };
                     let mut context = SystemContext::new(database.attach()?, cache);
                     context.trace = false;
                     if !metered {
@@ -1104,7 +1309,11 @@ impl Node {
             Mode::Inline => {
                 let database = shared.clone();
                 Some(Spawn::Inline(Box::new(move |metered| {
-                    let cache = if metered { WasmCache::metered(16, None)? } else { WasmCache::new(16, None)? };
+                    let cache = if metered {
+                        WasmCache::metered(16, None)?
+                    } else {
+                        WasmCache::new(16, None)?
+                    };
                     let mut context = SystemContext::new(database.clone(), cache);
                     context.trace = false;
                     Ok(context)
@@ -1117,13 +1326,23 @@ impl Node {
         }
         let writer = shared.create_writer();
         let revision = shared.get_head();
-        Node { _scratch: scratch, system_context, shared, writer, revision, next: 0, last_root: None, head_id: None }
+        Node {
+            _scratch: scratch,
+            system_context,
+            shared,
+            writer,
+            revision,
+            next: 0,
+            last_root: None,
+            head_id: None,
+        }
     }
 
     /// The node makes a state delta of every block from here on and
     /// names it in the next header (kept in memory).
     fn with_deltas(mut self) -> Node {
-        let deltas = psinode_native::state_deltas::StateDeltas::new(self.shared.share(), None).unwrap();
+        let deltas =
+            psinode_native::state_deltas::StateDeltas::new(self.shared.share(), None).unwrap();
         *self.system_context.state_deltas.borrow_mut() = Some(Rc::new(deltas));
         self.head_id = None;
         self
@@ -1137,7 +1356,13 @@ impl Node {
     /// own delta of the block before; on any other node a block that is
     /// applied (`given`) keeps what its header names.
     fn context(&self, producing: bool, given: Option<&Block>) -> Rc<BlockContext> {
-        let bc = BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), producing).unwrap();
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            producing,
+        )
+        .unwrap();
         bc.keep_ui_events.set(true);
         if self.system_context.state_deltas.borrow().is_some() {
             let previous = self.head_id.map(|id| self.deltas().reference(&id).unwrap());
@@ -1165,7 +1390,11 @@ impl Node {
             .unwrap();
         self.revision = revision;
         self.head_id = Some(id);
-        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
+        self.last_root = bc
+            .index_result
+            .borrow()
+            .as_ref()
+            .and_then(|(root, _)| *root);
         (bc.current.borrow().clone(), id)
     }
 
@@ -1188,9 +1417,14 @@ impl Node {
     }
 
     /// Produces a block of these transactions at `time`.
-    fn produce_at(&mut self, time: BlockTime, transactions: Vec<SignedTransaction>) -> (Block, Checksum256) {
+    fn produce_at(
+        &mut self,
+        time: BlockTime,
+        transactions: Vec<SignedTransaction>,
+    ) -> (Block, Checksum256) {
         let bc = self.context(true, None);
-        bc.start(Some(time), AccountNumber::default(), 0, 0).unwrap();
+        bc.start(Some(time), AccountNumber::default(), 0, 0)
+            .unwrap();
         for transaction in transactions {
             let (trace, result) = bc.push_transaction(transaction, true, true);
             result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
@@ -1201,9 +1435,15 @@ impl Node {
     /// Produces a block of `count` transactions at whose start the
     /// chain's configuration was set to `row` (as the node, not by a
     /// transaction).
-    fn produce_setting(&mut self, row: &psibase::IndexConfigRow, count: u32) -> (Block, Checksum256) {
+    fn produce_setting(
+        &mut self,
+        row: &psibase::IndexConfigRow,
+        count: u32,
+    ) -> (Block, Checksum256) {
         let bc = self.begin();
-        bc.db.kv_put(psibase::IndexConfigRow::DB, &row.key(), row).unwrap();
+        bc.db
+            .kv_put(psibase::IndexConfigRow::DB, &row.key(), row)
+            .unwrap();
         for _ in 0..count {
             self.next += 1;
             let (trace, result) = bc.push_transaction(transaction(self.next), true, true);
@@ -1219,10 +1459,16 @@ impl Node {
 
     /// Applies a block in which the chain's limits were set to `row` (the
     /// tests write the row as the node, not by a transaction).
-    fn apply_setting(&mut self, block: &Block, row: Option<psibase::IndexConfigRow>) -> Result<Checksum256, String> {
+    fn apply_setting(
+        &mut self,
+        block: &Block,
+        row: Option<psibase::IndexConfigRow>,
+    ) -> Result<Checksum256, String> {
         self.apply_changing(block, &|bc| {
             if let Some(row) = &row {
-                bc.db.kv_put(psibase::IndexConfigRow::DB, &row.key(), row).unwrap();
+                bc.db
+                    .kv_put(psibase::IndexConfigRow::DB, &row.key(), row)
+                    .unwrap();
             }
         })
     }
@@ -1233,16 +1479,25 @@ impl Node {
         let bc = self.context(false, Some(block));
         bc.start_block(block.clone())?;
         bc.exec_all_in_block()?;
-        let (revision, id) = bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
+        let (revision, id) =
+            bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
         self.revision = revision;
         self.head_id = Some(id);
-        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
+        self.last_root = bc
+            .index_result
+            .borrow()
+            .as_ref()
+            .and_then(|(root, _)| *root);
         Ok(id)
     }
 
     /// Applies a block at whose start `change` was made to the chain's
     /// state (as the node, not by a transaction).
-    fn apply_changing(&mut self, block: &Block, change: &dyn Fn(&BlockContext)) -> Result<Checksum256, String> {
+    fn apply_changing(
+        &mut self,
+        block: &Block,
+        change: &dyn Fn(&BlockContext),
+    ) -> Result<Checksum256, String> {
         let bc = self.context(false, Some(block));
         bc.start_block(block.clone()).map_err(|e| e.to_string())?;
         change(&bc);
@@ -1252,7 +1507,11 @@ impl Node {
             .map_err(|e| e.to_string())?;
         self.revision = revision;
         self.head_id = Some(id);
-        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
+        self.last_root = bc
+            .index_result
+            .borrow()
+            .as_ref()
+            .and_then(|(root, _)| *root);
         Ok(id)
     }
 
@@ -1275,17 +1534,31 @@ impl Node {
     /// The rows of `events3` (the ordinary services of most loads),
     /// `events2` and `events1` (the services that cannot fail).
     fn events(&self) -> [Map; 3] {
-        [self.rows(DbId::Events3), self.rows(DbId::Events2), self.rows(DbId::Events1)]
+        [
+            self.rows(DbId::Events3),
+            self.rows(DbId::Events2),
+            self.rows(DbId::Events1),
+        ]
     }
 }
 
 /// What an index service was given: the arguments of `index`.
-type Given = (AccountNumber, Vec<u8>, Option<Vec<u8>>, u32, u64, u32, BlockTime);
+type Given = (
+    AccountNumber,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    u32,
+    u64,
+    u32,
+    BlockTime,
+);
 
 /// The actions a `store` service kept, in the order it was given them.
 fn stored(rows: &Map) -> Vec<Given> {
     let rows = &scoped(rows);
-    let count = rows.get(&b"n"[..]).map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
+    let count = rows
+        .get(&b"n"[..])
+        .map_or(0, |n| u32::from_le_bytes(n[..].try_into().unwrap()));
     (0..count)
         .map(|i| {
             let mut key = vec![b'e'];
@@ -1302,7 +1575,9 @@ fn stored(rows: &Map) -> Vec<Given> {
 fn record_of(block: &Block) -> Option<(u32, Vec<u32>)> {
     let record = block.failedEvents.as_ref()?;
     let (count, words) = unpack_record(record).ok()?;
-    let failed = (0..count).filter(|n| words[*n as usize / 64] >> (n % 64) & 1 != 0).collect();
+    let failed = (0..count)
+        .filter(|n| words[*n as usize / 64] >> (n % 64) & 1 != 0)
+        .collect();
     Some((count, failed))
 }
 
@@ -1332,7 +1607,10 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
         // (`idxfail`) failed and nothing else.
         let (count, failed) = record_of(&block).expect("a record");
         assert_eq!(count, 4 * PER_BLOCK);
-        assert_eq!(failed, (0..PER_BLOCK).map(|t| 4 * t + 2).collect::<Vec<_>>());
+        assert_eq!(
+            failed,
+            (0..PER_BLOCK).map(|t| 4 * t + 2).collect::<Vec<_>>()
+        );
         // The header's event root is not the index threads' unless a node
         // is told so
         assert_eq!(block.header.eventMerkleRoot, [0u8; 32]);
@@ -1353,10 +1631,21 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
         // `idxa`: every request, in event order; nothing of `idxfail`
         let a = stored(&events[0]);
         assert_eq!(a.len() as u32, done);
-        assert!(!events[0].contains_key(&b"x"[..]), "a failed event left a row");
+        assert!(
+            !events[0].contains_key(&b"x"[..]),
+            "a failed event left a row"
+        );
         // The table of failed events: a row for each event the blocks'
         // records mark, in the database the event was for, and no other
-        let failed: Vec<_> = (0..done).map(|i| (3 + i / PER_BLOCK, 4 * (i % PER_BLOCK) + 2, account("idxfail"))).collect();
+        let failed: Vec<_> = (0..done)
+            .map(|i| {
+                (
+                    3 + i / PER_BLOCK,
+                    4 * (i % PER_BLOCK) + 2,
+                    account("idxfail"),
+                )
+            })
+            .collect();
         assert_eq!(failed_events(&events[0]), failed);
         assert!(failed_events(&events[1]).is_empty() && failed_events(&events[2]).is_empty());
         assert_eq!(events[0].len() as u32, done + 1 + done);
@@ -1380,7 +1669,11 @@ fn threads_the_chain_thread_and_a_node_that_follows_reach_the_same_result() {
             assert_eq!(given.1, (4 * (i % PER_BLOCK)).to_le_bytes());
             let before = i / PER_BLOCK * PER_BLOCK;
             let seen = if before == 0 { u32::MAX } else { before };
-            assert_eq!(given.2.as_deref(), Some(&seen.to_le_bytes()[..]), "event {i}");
+            assert_eq!(
+                given.2.as_deref(),
+                Some(&seen.to_le_bytes()[..]),
+                "event {i}"
+            );
         }
         // This chain names no root service: what `idxroot` reports is
         // not kept, and the header's root is not the index threads'
@@ -1438,14 +1731,21 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
     follower.apply(&genesis_block).unwrap();
     follower_inline.apply(&genesis_block).unwrap();
     let mut chain = vec![(genesis_block, None)];
-    let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+    let row = psibase::IndexConfigRow {
+        eventRootService: account("idxtree"),
+        ..Default::default()
+    };
     let root_of = |count: u32, ends: u32| {
         let mut root = [0u8; 32];
         root[..4].copy_from_slice(&count.to_le_bytes());
         root[4..8].copy_from_slice(&ends.to_le_bytes());
         root
     };
-    let ends = |node: &Node| scoped(&node.rows(DbId::Events1)).get(&b"b"[..]).map(|b| u32::from_le_bytes(b[..].try_into().unwrap()));
+    let ends = |node: &Node| {
+        scoped(&node.rows(DbId::Events1))
+            .get(&b"b"[..])
+            .map(|b| u32::from_le_bytes(b[..].try_into().unwrap()))
+    };
 
     // The block that names the service is not ended by it, and its root
     // is not the service's (which reports one at each of its 2 events)
@@ -1453,14 +1753,26 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
     assert_eq!(block.header.eventMerkleRoot, [0u8; 32]);
     assert_eq!((threads.last_root, ends(&threads)), (None, None));
     assert_eq!(inline.produce_setting(&row, 2).1, id);
-    assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
-    assert_eq!(follower_inline.apply_setting(&block, Some(row.clone())).unwrap(), id);
+    assert_eq!(
+        follower.apply_setting(&block, Some(row.clone())).unwrap(),
+        id
+    );
+    assert_eq!(
+        follower_inline
+            .apply_setting(&block, Some(row.clone()))
+            .unwrap(),
+        id
+    );
     chain.push((block, Some(row.clone())));
 
     // From the next block on: 3 events, none, 1 event
     for (transactions, count, ended) in [(3, 5, 1), (0, 5, 2), (1, 6, 3)] {
         let (block, id) = threads.produce(transactions);
-        assert_eq!(block.header.eventMerkleRoot, root_of(count, ended), "{transactions} transactions");
+        assert_eq!(
+            block.header.eventMerkleRoot,
+            root_of(count, ended),
+            "{transactions} transactions"
+        );
         assert_eq!(threads.last_root, Some(root_of(count, ended)));
         assert_eq!(ends(&threads), Some(ended));
         // (the end of a block is not an event: nothing failed, so no
@@ -1495,14 +1807,32 @@ fn the_root_service_ends_every_block_and_its_root_is_the_headers() {
 #[ignore]
 fn measure_the_end_of_a_block() {
     const BLOCKS: u32 = 500;
-    let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+    let row = psibase::IndexConfigRow {
+        eventRootService: account("idxtree"),
+        ..Default::default()
+    };
     for (name, mode, turns, named) in [
-        ("threads, no root service          ", Mode::Threads, 0, false),
+        (
+            "threads, no root service          ",
+            Mode::Threads,
+            0,
+            false,
+        ),
         ("threads, endBlock                 ", Mode::Threads, 0, true),
-        ("threads, endBlock and 20,000 turns", Mode::Threads, 20_000, true),
+        (
+            "threads, endBlock and 20,000 turns",
+            Mode::Threads,
+            20_000,
+            true,
+        ),
         ("inline,  no root service          ", Mode::Inline, 0, false),
         ("inline,  endBlock                 ", Mode::Inline, 0, true),
-        ("inline,  endBlock and 20,000 turns", Mode::Inline, 20_000, true),
+        (
+            "inline,  endBlock and 20,000 turns",
+            Mode::Inline,
+            20_000,
+            true,
+        ),
     ] {
         let mut node = Node::new("end-cost", mode);
         node.produce_genesis(Load::Tree(0, turns));
@@ -1543,10 +1873,16 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
     let (genesis_block, _) = node.produce_genesis(load);
     inline.produce_genesis(load);
     follower.apply(&genesis_block).unwrap();
-    let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+    let row = psibase::IndexConfigRow {
+        eventRootService: account("idxtree"),
+        ..Default::default()
+    };
     let (block, id) = node.produce_setting(&row, 0);
     assert_eq!(inline.produce_setting(&row, 0).1, id);
-    assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
+    assert_eq!(
+        follower.apply_setting(&block, Some(row.clone())).unwrap(),
+        id
+    );
     let root_of = |count: u32, ends: u32| {
         let mut root = [0u8; 32];
         root[..4].copy_from_slice(&count.to_le_bytes());
@@ -1564,8 +1900,13 @@ fn an_end_of_block_that_fails_leaves_the_root_as_it_was() {
         (1, root_of(5, 2), 2),
     ] {
         let (block, id) = node.produce(transactions);
-        assert_eq!(block.header.eventMerkleRoot, root, "{transactions} transactions");
-        let ends = scoped(&node.rows(DbId::Events1)).get(&b"b"[..]).map(|b| u32::from_le_bytes(b[..].try_into().unwrap()));
+        assert_eq!(
+            block.header.eventMerkleRoot, root,
+            "{transactions} transactions"
+        );
+        let ends = scoped(&node.rows(DbId::Events1))
+            .get(&b"b"[..])
+            .map(|b| u32::from_le_bytes(b[..].try_into().unwrap()));
         assert_eq!(ends, Some(ended));
         assert_eq!(inline.produce(transactions).1, id);
         assert_eq!(follower.apply(&block).unwrap(), id);
@@ -1626,18 +1967,29 @@ fn a_failed_event_leaves_the_root_as_it_was() {
         let (genesis_block, _) = node.produce_genesis(load);
         inline.produce_genesis(load);
         follower.apply(&genesis_block).unwrap();
-        let row = psibase::IndexConfigRow { eventRootService: account("idxtree"), ..Default::default() };
+        let row = psibase::IndexConfigRow {
+            eventRootService: account("idxtree"),
+            ..Default::default()
+        };
         let (block, id) = node.produce_setting(&row, 0);
         assert_eq!(inline.produce_setting(&row, 0).1, id);
-        assert_eq!(follower.apply_setting(&block, Some(row.clone())).unwrap(), id);
+        assert_eq!(
+            follower.apply_setting(&block, Some(row.clone())).unwrap(),
+            id
+        );
         for (transactions, root, stored) in blocks {
             let (block, id) = node.produce(transactions);
-            assert_eq!(block.header.eventMerkleRoot, root, "{fails_at}: {transactions} transactions");
+            assert_eq!(
+                block.header.eventMerkleRoot, root,
+                "{fails_at}: {transactions} transactions"
+            );
             // Nothing is marked for a service that cannot fail, and it
             // has no row in the table of failed events
             assert_eq!(record_of(&block), None);
             assert!(failed_events(&node.rows(DbId::Events1)).is_empty());
-            let count = scoped(&node.rows(DbId::Events1)).get(&b"n"[..]).map(|n| u32::from_le_bytes(n[..].try_into().unwrap()));
+            let count = scoped(&node.rows(DbId::Events1))
+                .get(&b"n"[..])
+                .map(|n| u32::from_le_bytes(n[..].try_into().unwrap()));
             assert_eq!(count, stored);
             assert_eq!(inline.produce(transactions).1, id);
             assert_eq!(follower.apply(&block).unwrap(), id);
@@ -1659,7 +2011,10 @@ fn an_ordinary_service_is_an_index_service_with_its_standard_database() {
     assert_eq!(record_of(&block).unwrap(), (8, vec![1, 2, 3, 5, 6, 7]));
     let events3 = node.rows(DbId::Events3);
     assert_eq!(
-        failed_events(&events3).iter().map(|row| row.2).collect::<Vec<_>>(),
+        failed_events(&events3)
+            .iter()
+            .map(|row| row.2)
+            .collect::<Vec<_>>(),
         ["idxpeek", "idxnum", "idxnumdb", "idxpeek", "idxnum", "idxnumdb"].map(account)
     );
     // `idxown`'s rows: its count and its two events, under its account,
@@ -1670,7 +2025,10 @@ fn an_ordinary_service_is_an_index_service_with_its_standard_database() {
     assert_eq!(events3.len(), 3 + 6);
     assert!(events3.contains_key(&key_of("idxown", b"n")));
     // Nothing of it is in the `service` database, or in another thread's
-    assert!(node.rows(DbId::Service).keys().all(|key| !key.starts_with(&psio::to_key(&account("idxown")))));
+    assert!(node
+        .rows(DbId::Service)
+        .keys()
+        .all(|key| !key.starts_with(&psio::to_key(&account("idxown")))));
     assert!(node.rows(DbId::Events2).is_empty() && node.rows(DbId::Events1).is_empty());
     assert_eq!(follower.apply(&block).unwrap(), id);
     assert_eq!(follower.events(), node.events());
@@ -1707,12 +2065,21 @@ fn a_service_built_with_the_library_is_an_index_service() {
     assert_eq!(events3.len(), own.len() + failed_events(&events3).len());
     // (`rows_of` gives the keys without the account)
     let table = |index: u16| psio::to_key(&(index, 0u8));
-    let counts: Vec<_> = own.iter().filter(|(key, _)| key.starts_with(&table(0))).collect();
+    let counts: Vec<_> = own
+        .iter()
+        .filter(|(key, _)| key.starts_with(&table(0)))
+        .collect();
     assert_eq!(counts.len(), 1);
     // (`CountRow { id, count }`, two fixed members of 4 bytes)
     assert_eq!(counts[0].1[counts[0].1.len() - 4..], 5u32.to_le_bytes());
-    assert_eq!(own.keys().filter(|key| key.starts_with(&table(1))).count(), 5);
-    assert!(node.rows(DbId::Service).keys().all(|key| !key.starts_with(&psio::to_key(&account("idxlib")))));
+    assert_eq!(
+        own.keys().filter(|key| key.starts_with(&table(1))).count(),
+        5
+    );
+    assert!(node
+        .rows(DbId::Service)
+        .keys()
+        .all(|key| !key.starts_with(&psio::to_key(&account("idxlib")))));
     assert_eq!(follower.apply(&first).unwrap(), first_id);
     assert_eq!(follower.apply(&second).unwrap(), second_id);
     assert_eq!(follower.events(), node.events());
@@ -1735,8 +2102,18 @@ fn a_service_without_a_flag_reads_its_index_from_outside() {
     let (second, second_id) = node.produce(1);
     // What the reader saw of `idxown`'s count: nothing in the first
     // block (for both transactions), then the 2 that block left
-    let seen: Vec<Vec<u8>> = stored(&node.rows(DbId::Events2)).into_iter().map(|given| given.2.unwrap()).collect();
-    assert_eq!(seen, [u32::MAX.to_le_bytes().to_vec(), u32::MAX.to_le_bytes().to_vec(), 2u32.to_le_bytes().to_vec()]);
+    let seen: Vec<Vec<u8>> = stored(&node.rows(DbId::Events2))
+        .into_iter()
+        .map(|given| given.2.unwrap())
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            u32::MAX.to_le_bytes().to_vec(),
+            u32::MAX.to_le_bytes().to_vec(),
+            2u32.to_le_bytes().to_vec()
+        ]
+    );
     assert_eq!(follower.apply(&first).unwrap(), first_id);
     assert_eq!(follower.apply(&second).unwrap(), second_id);
 
@@ -1746,7 +2123,10 @@ fn a_service_without_a_flag_reads_its_index_from_outside() {
     let bc = writer.begin();
     let (_, result) = bc.push_transaction(transaction(1), true, true);
     let error = result.unwrap_err().to_string();
-    assert!(error.contains("an events database is written by its index thread only"), "{error}");
+    assert!(
+        error.contains("an events database is written by its index thread only"),
+        "{error}"
+    );
 }
 
 /// The state checksum producers sign, and a snapshot sent to another
@@ -1763,7 +2143,8 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     let mut inline = Node::new("checksum-inline", Mode::Inline);
     node.produce_genesis(Load::Standard);
     inline.produce_genesis(Load::Standard);
-    let checksum = |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
+    let checksum =
+        |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
     // Nothing was indexed: the checksum is the two roots, as before
     let before = checksum(&node);
     assert_eq!(before.eventsRoots, None);
@@ -1787,11 +2168,16 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
 
     // A row of the table of failed events from two hours before, which
     // no block has removed yet: it is state like any row
-    let time = node.rows(DbId::Events3)
+    let time = node
+        .rows(DbId::Events3)
         .iter()
         .find_map(|(key, value)| {
             key.starts_with(&psio::to_key(&psibase::failed_index_event_prefix()))
-                .then(|| psio::from_pssz::<psibase::FailedIndexEventRow>(value).unwrap().blockTime)
+                .then(|| {
+                    psio::from_pssz::<psibase::FailedIndexEventRow>(value)
+                        .unwrap()
+                        .blockTime
+                })
         })
         .expect("a failed event");
     let old = psibase::FailedIndexEventRow {
@@ -1808,7 +2194,9 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     {
         let database = Database::new(node.shared.clone(), node.revision.clone());
         let session = database.start_write(node.writer.clone()).unwrap();
-        database.kv_put_raw(DbId::Events3, &old_key, &psio::to_pssz(&old)).unwrap();
+        database
+            .kv_put_raw(DbId::Events3, &old_key, &psio::to_pssz(&old))
+            .unwrap();
         node.revision = database.get_modified_revision().unwrap();
         drop(session);
     }
@@ -1816,7 +2204,10 @@ fn the_state_checksum_and_a_snapshot_cover_the_events_databases() {
     assert_ne!(root(&node, DbId::Events3), roots.events3);
     let with_old = checksum(&node);
     assert_ne!(with_old, with);
-    assert_eq!(with_old.eventsRoots.clone().unwrap().events3, root(&node, DbId::Events3));
+    assert_eq!(
+        with_old.eventsRoots.clone().unwrap().events3,
+        root(&node, DbId::Events3)
+    );
 
     // What is sent to a node that joins: `service`, `native`, then the
     // three, every row
@@ -1861,35 +2252,102 @@ fn a_block_whose_record_is_not_valid_is_refused() {
     // event (`00`), `0c 00`, the word, no more
     let good = block.failedEvents.clone().unwrap();
     // (the section, and in no transaction's subjective data)
-    assert!(block.subjectiveData.iter().flatten().all(|item| *item != good));
+    assert!(block
+        .subjectiveData
+        .iter()
+        .flatten()
+        .all(|item| *item != good));
     assert_eq!(good, [0, 12, 0, 0b11, 0b0100_0100, 0b0100]);
 
     // No record: it says that no event failed
-    let error = follower("record-none").apply(&with_record(None)).unwrap_err();
-    assert!(error.contains("event 2 of the block is not in its record of failed events"), "{error}");
+    let error = follower("record-none")
+        .apply(&with_record(None))
+        .unwrap_err();
+    assert!(
+        error.contains("event 2 of the block is not in its record of failed events"),
+        "{error}"
+    );
     // The other meaning of the bits than the one with fewer set
-    let error = follower("record-turned").apply(&with_record(Some(vec![1, 12, 0, 0b11, 0b1011_1011, 0b1011]))).unwrap_err();
+    let error = follower("record-turned")
+        .apply(&with_record(Some(vec![
+            1,
+            12,
+            0,
+            0b11,
+            0b1011_1011,
+            0b1011,
+        ])))
+        .unwrap_err();
     assert!(error.contains("is not valid"), "{error}");
     // Another count
-    let error = follower("record-count").apply(&with_record(Some(vec![0, 11, 0, 0b11, 0b0100_0100, 0b0100]))).unwrap_err();
-    assert!(error.contains("does not match its index requests"), "{error}");
+    let error = follower("record-count")
+        .apply(&with_record(Some(vec![
+            0,
+            11,
+            0,
+            0b11,
+            0b0100_0100,
+            0b0100,
+        ])))
+        .unwrap_err();
+    assert!(
+        error.contains("does not match its index requests"),
+        "{error}"
+    );
     // Not the one form (a zero byte written out)
-    let error = follower("record-form").apply(&with_record(Some(vec![0, 12, 0, 0b111, 0b0100_0100, 0b0100, 0]))).unwrap_err();
+    let error = follower("record-form")
+        .apply(&with_record(Some(vec![
+            0,
+            12,
+            0,
+            0b111,
+            0b0100_0100,
+            0b0100,
+            0,
+        ])))
+        .unwrap_err();
     assert!(error.contains("is not valid"), "{error}");
     // An event of the service that cannot fail (event 3) marked
-    let error = follower("record-cannot-fail").apply(&with_record(Some(vec![0, 12, 0, 0b11, 0b0100_1100, 0b0100]))).unwrap_err();
+    let error = follower("record-cannot-fail")
+        .apply(&with_record(Some(vec![
+            0,
+            12,
+            0,
+            0b11,
+            0b0100_1100,
+            0b0100,
+        ])))
+        .unwrap_err();
     assert!(error.contains("cannot fail"), "{error}");
     // An event that fails here and that the record does not mark (event
     // 2, `idxfail`'s): the node cannot have the index the block's producer
     // says it has
-    let error = follower("record-unmarked").apply(&with_record(Some(vec![0, 12, 0, 0b11, 0b0100_0000, 0b0100]))).unwrap_err();
+    let error = follower("record-unmarked")
+        .apply(&with_record(Some(vec![
+            0,
+            12,
+            0,
+            0b11,
+            0b0100_0000,
+            0b0100,
+        ])))
+        .unwrap_err();
     assert!(
         error.contains("event 2 of the block is not in its record of failed events and failed in index service idxfail here"),
         "{error}"
     );
     // An event marked that does not fail (event 0): a producer cannot
     // fail an event by its own word
-    let error = follower("record-marked").apply(&with_record(Some(vec![0, 12, 0, 0b11, 0b0100_0101, 0b0100]))).unwrap_err();
+    let error = follower("record-marked")
+        .apply(&with_record(Some(vec![
+            0,
+            12,
+            0,
+            0b11,
+            0b0100_0101,
+            0b0100,
+        ])))
+        .unwrap_err();
     assert!(
         error.contains("the block's record of failed events marks event 0 and index service idxa indexed it here"),
         "{error}"
@@ -1902,8 +2360,13 @@ fn a_block_whose_record_is_not_valid_is_refused() {
     };
     let mut changed = genesis_one.clone();
     changed.failedEvents = Some(vec![1, 1, 0, 0, 0]);
-    let error = Node::new("record-empty", Mode::Threads).apply(&changed).unwrap_err();
-    assert!(error.contains("does not match its index requests"), "{error}");
+    let error = Node::new("record-empty", Mode::Threads)
+        .apply(&changed)
+        .unwrap_err();
+    assert!(
+        error.contains("does not match its index requests"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1941,11 +2404,20 @@ fn a_block_given_up_leaves_nothing_and_forks_have_their_own_events() {
     // A block on fork A reads fork A's events (the value `idxb` is given)
     node.revision = fork_a;
     node.produce(1);
-    let seen = stored(&node.rows(DbId::Events2)).last().unwrap().2.clone().unwrap();
+    let seen = stored(&node.rows(DbId::Events2))
+        .last()
+        .unwrap()
+        .2
+        .clone()
+        .unwrap();
     assert_eq!(seen, 6u32.to_le_bytes());
     // The stored entries are what a node reads after a restart: the same
     // parts under each block's id
-    let reread = node.shared.get_revision(&node.writer, &id_b).unwrap().unwrap();
+    let reread = node
+        .shared
+        .get_revision(&node.writer, &id_b)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored(&node.rows_at(&reread, DbId::Events3)).len(), 9);
 }
 
@@ -1978,7 +2450,10 @@ fn an_event_out_of_gas_fails_the_same_on_every_node() {
     // its events is in the table of failed events of its database
     let events2 = follower.rows(DbId::Events2);
     assert!(!events2.contains_key(&b"y"[..]));
-    assert_eq!(failed_events(&events2), [(3, 4, account("idxslow")), (3, 9, account("idxslow"))]);
+    assert_eq!(
+        failed_events(&events2),
+        [(3, 4, account("idxslow")), (3, 9, account("idxslow"))]
+    );
     assert_eq!(
         failed_events(&follower.rows(DbId::Events3)),
         [(3, 2, account("idxfail")), (3, 7, account("idxfail"))]
@@ -2010,11 +2485,17 @@ fn a_host_call_is_paid_in_gas() {
     // `idxa` reads its action, opens its database, and reads and writes
     // rows. Less than one database call: it fails at the first, with all
     // its gas gone.
-    assert_eq!(run("gas-short", DATABASE_CALL - 1), (Some((1, vec![0])), DATABASE_CALL - 1));
+    assert_eq!(
+        run("gas-short", DATABASE_CALL - 1),
+        (Some((1, vec![0])), DATABASE_CALL - 1)
+    );
     // Enough: what it used is mostly what the host took
     let (record, used) = run("gas-enough", 1_000_000);
     assert_eq!(record, None);
-    assert!(used > 2 * DATABASE_CALL + 2 * HOST_CALL && used < 10 * DATABASE_CALL, "{used}");
+    assert!(
+        used > 2 * DATABASE_CALL + 2 * HOST_CALL && used < 10 * DATABASE_CALL,
+        "{used}"
+    );
 }
 
 /// A failure that is the node's and not the event's (here: the engine
@@ -2039,14 +2520,18 @@ fn a_failure_of_the_node_is_not_the_events() {
     ] {
         assert!(is_node_failure(&Error::from(DbError::Storage(storage))));
     }
-    assert!(!is_node_failure(&Error::from(DbError::Message("the table of failed events is written by the node only".into()))));
+    assert!(!is_node_failure(&Error::from(DbError::Message(
+        "the table of failed events is written by the node only".into()
+    ))));
     assert!(is_node_failure(&Error::Timeout));
     assert!(is_node_failure(&Error::Deferred(String::new())));
     assert!(!is_node_failure(&Error::msg("a trap, an abort, a refusal")));
     // What the engine reports that is no outcome of the code
     use psizam::engine::CallError;
     assert!(is_node_failure(&CallError::Engine("x".into()).into()));
-    assert!(is_node_failure(&CallError::Instantiation("x".into()).into()));
+    assert!(is_node_failure(
+        &CallError::Instantiation("x".into()).into()
+    ));
     assert!(!is_node_failure(&CallError::NoExport("x".into()).into()));
 
     for mode in [Mode::Threads, Mode::Inline] {
@@ -2065,7 +2550,10 @@ fn a_failure_of_the_node_is_not_the_events() {
             .map(|_| ())
             .unwrap_err()
             .to_string();
-        assert!(error.contains("index thread 2 could not run") && error.contains("the engine failed"), "{error}");
+        assert!(
+            error.contains("index thread 2 could not run") && error.contains("the engine failed"),
+            "{error}"
+        );
         drop(bc);
         assert_eq!(producer.events(), before);
         // Without it the block is produced, and a node whose engine
@@ -2095,7 +2583,10 @@ fn a_failure_of_the_node_is_not_the_events() {
             .map(|_| ())
             .unwrap_err()
             .to_string();
-        assert!(error.contains("index thread 2 could not run") && error.contains("the store failed"), "{error}");
+        assert!(
+            error.contains("index thread 2 could not run") && error.contains("the store failed"),
+            "{error}"
+        );
         drop(bc);
         assert_eq!(producer.events(), before);
         producer.threads().storage_fails_at.set(None);
@@ -2105,7 +2596,10 @@ fn a_failure_of_the_node_is_not_the_events() {
         assert_eq!(record_of(&block).unwrap().1, [2]);
         follower.threads().storage_fails_at.set(Some(1));
         let error = follower.apply(&block).unwrap_err();
-        assert!(error.contains("index thread 2 could not run") && error.contains("the store failed"), "{error}");
+        assert!(
+            error.contains("index thread 2 could not run") && error.contains("the store failed"),
+            "{error}"
+        );
         follower.threads().storage_fails_at.set(None);
         assert_eq!(follower.apply(&block).unwrap(), id);
         assert_eq!(follower.events(), producer.events());
@@ -2135,14 +2629,20 @@ fn a_threads_failure_keeps_its_kind_through_the_join() {
         let error = follower.apply_typed(&block).unwrap_err();
         follower.threads().store_full_at.set(None);
         assert!(error.is_storage_full(), "{mode:?}: {error:?}");
-        assert!(error.to_string().contains("index thread 2 could not run"), "{error}");
+        assert!(
+            error.to_string().contains("index thread 2 could not run"),
+            "{error}"
+        );
 
         // The store fails otherwise (an I/O error)
         follower.threads().storage_fails_at.set(Some(1));
         let error = follower.apply_typed(&block).unwrap_err();
         follower.threads().storage_fails_at.set(None);
         assert!(matches!(error, Error::Storage(_)), "{mode:?}: {error:?}");
-        assert!(error.to_string().contains("index thread 2 could not run"), "{error}");
+        assert!(
+            error.to_string().contains("index thread 2 could not run"),
+            "{error}"
+        );
 
         // The engine fails under an event
         follower.threads().engine_fails_at.set(Some(1));
@@ -2154,7 +2654,12 @@ fn a_threads_failure_keeps_its_kind_through_the_join() {
         follower.threads().begin_fails.set(true);
         let error = follower.apply_typed(&block).unwrap_err();
         follower.threads().begin_fails.set(false);
-        assert!(is_node_failure(&error) && !error.is_storage_full() && !matches!(error, Error::Storage(_)), "{mode:?}: {error:?}");
+        assert!(
+            is_node_failure(&error)
+                && !error.is_storage_full()
+                && !matches!(error, Error::Storage(_)),
+            "{mode:?}: {error:?}"
+        );
         assert!(error.to_string().contains("could not run"), "{error}");
 
         // Nothing was marked or written, and the block is taken
@@ -2185,7 +2690,10 @@ fn an_index_service_cannot_call_another_service() {
     let mut other = Node::new("calls-unmarked", Mode::Threads);
     other.apply(&genesis_block).unwrap();
     let error = other.apply(&unmarked).unwrap_err();
-    assert!(error.contains("an index service cannot call another service"), "{error}");
+    assert!(
+        error.contains("an index service cannot call another service"),
+        "{error}"
+    );
 }
 
 /// One index thread is for the index services that cannot fail. Its events
@@ -2194,9 +2702,15 @@ fn an_index_service_cannot_call_another_service() {
 #[test]
 fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     assert_eq!(psibase::IndexConfigRow::CANNOT_FAIL_INDEX_THREAD, 1);
-    assert_eq!(psibase::IndexConfigRow::default().maxCannotFailEventsPerTransaction, 7);
+    assert_eq!(
+        psibase::IndexConfigRow::default().maxCannotFailEventsPerTransaction,
+        7
+    );
     // (the owner, 2026-12-09: "1000 is fine. value size of 1024")
-    assert_eq!(psibase::IndexConfigRow::default().maxCannotFailEventsPerBlock, 1000);
+    assert_eq!(
+        psibase::IndexConfigRow::default().maxCannotFailEventsPerBlock,
+        1000
+    );
     assert_eq!(psibase::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE, 1024);
     let second = 1_000_000_000u64;
     let attempt = |name: &str, load: Load| -> Result<(), String> {
@@ -2209,9 +2723,15 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     // Another service is not indexed there, and one that cannot fail is
     // indexed nowhere else
     let error = attempt("class-other", Load::Requests(1, 1, "idxa", 0)).unwrap_err();
-    assert!(error.contains("only an index service that cannot fail is indexed on the thread"), "{error}");
+    assert!(
+        error.contains("only an index service that cannot fail is indexed on the thread"),
+        "{error}"
+    );
     let error = attempt("class-elsewhere", Load::Requests(1, 3, "idxroot", second)).unwrap_err();
-    assert!(error.contains("is indexed on the thread of the services that cannot fail only"), "{error}");
+    assert!(
+        error.contains("is indexed on the thread of the services that cannot fail only"),
+        "{error}"
+    );
     // No gas is stated there
     let error = attempt("class-gas", Load::Requests(1, 1, "idxroot", 1)).unwrap_err();
     assert!(error.contains("states no gas"), "{error}");
@@ -2219,11 +2739,17 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     // A value of 1,024 bytes and no more; another thread takes more
     attempt("class-value", Load::RootValue(1024)).unwrap();
     let error = attempt("class-value-over", Load::RootValue(1025)).unwrap_err();
-    assert!(error.contains("index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (1024)"), "{error}");
+    assert!(
+        error.contains("index request value exceeds MAX_CANNOT_FAIL_EVENT_VALUE (1024)"),
+        "{error}"
+    );
     attempt("class-value-other", Load::Fails(1025)).unwrap();
     attempt("class-seven", Load::Requests(7, 1, "idxroot", 0)).unwrap();
     let error = attempt("class-eight", Load::Requests(8, 1, "idxroot", 0)).unwrap_err();
-    assert!(error.contains("transaction exceeds maxCannotFailEventsPerTransaction (7)"), "{error}");
+    assert!(
+        error.contains("transaction exceeds maxCannotFailEventsPerTransaction (7)"),
+        "{error}"
+    );
 
     // The producers set other limits: 3 a transaction, 7 a block. They
     // hold from the next block on.
@@ -2236,9 +2762,14 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
         maxCannotFailEventsPerTransaction: per_transaction,
         ..Default::default()
     };
-    let set = |node: &mut Node, row: psibase::IndexConfigRow, transactions: u32| -> Result<(Block, Checksum256), String> {
+    let set = |node: &mut Node,
+               row: psibase::IndexConfigRow,
+               transactions: u32|
+     -> Result<(Block, Checksum256), String> {
         let bc = node.begin();
-        bc.db.kv_put(psibase::IndexConfigRow::DB, &row.key(), &row).unwrap();
+        bc.db
+            .kv_put(psibase::IndexConfigRow::DB, &row.key(), &row)
+            .unwrap();
         for _ in 0..transactions {
             node.next += 1;
             let (_, result) = bc.push_transaction(transaction(node.next), true, true);
@@ -2249,16 +2780,25 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     // The block that sets 2 a transaction is still held to 7: its
     // transaction of 3 is taken
     let (block, id) = set(&mut producer, limits(7, 2), 1).unwrap();
-    assert_eq!(follower.apply_setting(&block, Some(limits(7, 2))).unwrap(), id);
+    assert_eq!(
+        follower.apply_setting(&block, Some(limits(7, 2))).unwrap(),
+        id
+    );
     // The next block is held to 2
     let bc = producer.begin();
     let (_, result) = bc.push_transaction(transaction(100), true, true);
     let error = result.unwrap_err().to_string();
-    assert!(error.contains("transaction exceeds maxCannotFailEventsPerTransaction (2)"), "{error}");
+    assert!(
+        error.contains("transaction exceeds maxCannotFailEventsPerTransaction (2)"),
+        "{error}"
+    );
     drop(bc);
     // 3 a transaction and 7 a block, from the block after this one
     let (block, id) = set(&mut producer, limits(7, 3), 0).unwrap();
-    assert_eq!(follower.apply_setting(&block, Some(limits(7, 3))).unwrap(), id);
+    assert_eq!(
+        follower.apply_setting(&block, Some(limits(7, 3))).unwrap(),
+        id
+    );
 
     // A block has room for two such transactions. The node that produces
     // puts the third off: it is not in the block, and it is in the next.
@@ -2270,7 +2810,10 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     }
     let (_, result) = bc.push_transaction(transaction(202), true, true);
     let error = result.unwrap_err();
-    assert!(matches!(error, psinode_native::error::Error::Deferred(_)), "{error}");
+    assert!(
+        matches!(error, psinode_native::error::Error::Deferred(_)),
+        "{error}"
+    );
     bc.defer_uncompiled_code.set(false);
     let (block, id) = producer.finish(&bc);
     assert_eq!(block.transactions.len(), 2);
@@ -2290,7 +2833,10 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     let (genesis_block, _) = cheat.produce_genesis(Load::Requests(3, 1, "idxroot", 0));
     honest.apply(&genesis_block).unwrap();
     let (block, id) = set(&mut cheat, limits(7, 3), 0).unwrap();
-    assert_eq!(honest.apply_setting(&block, Some(limits(7, 3))).unwrap(), id);
+    assert_eq!(
+        honest.apply_setting(&block, Some(limits(7, 3))).unwrap(),
+        id
+    );
     let bc = cheat.begin();
     bc.max_cannot_fail_for_test(100, 3);
     for n in 0..3 {
@@ -2299,7 +2845,10 @@ fn the_thread_of_the_services_that_cannot_fail_takes_only_them_and_so_many() {
     }
     let (block, _) = cheat.finish(&bc);
     let error = honest.apply(&block).unwrap_err();
-    assert!(error.contains("block exceeds maxCannotFailEventsPerBlock (7)"), "{error}");
+    assert!(
+        error.contains("block exceeds maxCannotFailEventsPerBlock (7)"),
+        "{error}"
+    );
 }
 
 /// The trial run of a transaction runs its index requests too, on the
@@ -2314,14 +2863,25 @@ fn a_trial_run_measures_index_requests_and_keeps_nothing() {
 
     // The trial: a block that is never closed, whose index requests go to
     // no index thread
-    let bc = BlockContext::new(&node.system_context, node.revision.clone(), node.writer.clone(), true).unwrap();
+    let bc = BlockContext::new(
+        &node.system_context,
+        node.revision.clone(),
+        node.writer.clone(),
+        true,
+    )
+    .unwrap();
     bc.start(None, AccountNumber::default(), 0, 0).unwrap();
     *bc.trial_index.borrow_mut() = Some(Vec::new());
     let (trace, result) = bc.push_transaction(transaction(1), true, true);
     result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
     let samples = bc.run_trial_index().unwrap();
     drop(bc);
-    let by = |name: &str| *samples.iter().find(|sample| sample.service == account(name)).unwrap();
+    let by = |name: &str| {
+        *samples
+            .iter()
+            .find(|sample| sample.service == account(name))
+            .unwrap()
+    };
     assert_eq!(samples.len(), 4);
     assert!(!by("idxa").failed && by("idxa").gas_used > 0 && by("idxa").ns > 0);
     assert!(by("idxfail").failed);
@@ -2332,13 +2892,19 @@ fn a_trial_run_measures_index_requests_and_keeps_nothing() {
     assert_eq!(node.events(), before);
     assert!(node.threads().reputation().is_empty());
     let threads = node.threads();
-    assert_eq!(threads.estimates.get(by("idxa").key).unwrap().gas_used, by("idxa").gas_used);
+    assert_eq!(
+        threads.estimates.get(by("idxa").key).unwrap().gas_used,
+        by("idxa").gas_used
+    );
 
     // The same transaction in a block: the same requests, the same gas
     node.produce(1);
     let reputation = threads.reputation();
     let a = reputation[&account("idxa")];
-    assert_eq!((a.events, a.failed, a.gas_used), (1, 0, by("idxa").gas_used));
+    assert_eq!(
+        (a.events, a.failed, a.gas_used),
+        (1, 0, by("idxa").gas_used)
+    );
     assert_eq!(a.gas_ratio(), Some((1.0, 0.0)));
     assert!(a.ns_per_gas().unwrap() > 0.0);
     assert_eq!(reputation[&account("idxfail")].failed, 1);
@@ -2370,26 +2936,36 @@ fn a_trial_run_beside_an_open_block_neither_waits_nor_is_seen() {
     let trials = Arc::new(AtomicU32::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let worker = {
-        let handle = node.threads().trial_indexing().expect("index threads that are threads");
+        let handle = node
+            .threads()
+            .trial_indexing()
+            .expect("index threads that are threads");
         let database = node.shared.share();
         // (the state the open block is built on)
         let revision = node.revision.clone();
         let (trials, stop) = (trials.clone(), stop.clone());
         std::thread::spawn(move || {
-            let system_context =
-                Rc::new(SystemContext::new(database.attach().unwrap(), WasmCache::new(16, None).unwrap()));
-            *system_context.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::for_trials(handle)));
+            let system_context = Rc::new(SystemContext::new(
+                database.attach().unwrap(),
+                WasmCache::new(16, None).unwrap(),
+            ));
+            *system_context.index_threads.borrow_mut() =
+                Some(Rc::new(IndexThreads::for_trials(handle)));
             let writer = system_context.shared_database.create_writer();
             let mut n = 0;
             let mut threads_seen = std::collections::BTreeSet::new();
             while !stop.load(Ordering::Acquire) {
                 n = n % COUNT + 1;
-                let bc = BlockContext::new(&system_context, revision.clone(), writer.clone(), true).unwrap();
+                let bc = BlockContext::new(&system_context, revision.clone(), writer.clone(), true)
+                    .unwrap();
                 // (as a block would be begun: were index work begun from
                 // this thread, its requests would go to index threads)
                 bc.keep_ui_events.set(true);
                 bc.start(None, AccountNumber::default(), 0, 0).unwrap();
-                assert!(bc.index_progress(2).is_none(), "a thread that tries transactions has no index threads");
+                assert!(
+                    bc.index_progress(2).is_none(),
+                    "a thread that tries transactions has no index threads"
+                );
                 *bc.trial_index.borrow_mut() = Some(Vec::new());
                 let (trace, result) = bc.push_transaction(transaction(n), true, true);
                 result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
@@ -2423,7 +2999,10 @@ fn a_trial_run_beside_an_open_block_neither_waits_nor_is_seen() {
     assert_eq!(threads_seen.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
     let count = record_of(&block).unwrap().0;
     assert_eq!(count, COUNT * 5);
-    assert!(done < count - 5, "thread 2 had finished ({done} of {count}) before three trial runs had");
+    assert!(
+        done < count - 5,
+        "thread 2 had finished ({done} of {count}) before three trial runs had"
+    );
 
     // The block is the block of a node where no trial ran, and its
     // `events` databases are the same
@@ -2438,7 +3017,10 @@ fn a_trial_run_beside_an_open_block_neither_waits_nor_is_seen() {
     assert!(alone.threads().estimates.is_empty());
     // What the node shows
     let perf = node.threads().perf_json();
-    assert!(perf.contains("\"service\":\"idxslow\"") && perf.contains("\"gasRatio\":1.000"), "{perf}");
+    assert!(
+        perf.contains("\"service\":\"idxslow\"") && perf.contains("\"gasRatio\":1.000"),
+        "{perf}"
+    );
 }
 
 /// The node that produces a block puts off a transaction from its queue
@@ -2479,14 +3061,20 @@ fn a_producer_puts_off_what_an_index_thread_has_no_time_for() {
     result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
     let waiting = Instant::now() + Duration::from_secs(60);
     while bc.index_backlog_ns(2).unwrap() != 0 {
-        assert!(Instant::now() < waiting, "the thread's backlog was not given back");
+        assert!(
+            Instant::now() < waiting,
+            "the thread's backlog was not given back"
+        );
         std::thread::yield_now();
     }
     // No time for it (the block must be closed within the reserve): put
     // off, and not in the block
     bc.set_index_deadline(Instant::now() + Duration::from_millis(5));
     let (_, result) = bc.push_transaction(transaction(2), true, true);
-    assert!(matches!(result.unwrap_err(), psinode_native::error::Error::Deferred(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        psinode_native::error::Error::Deferred(_)
+    ));
     assert_eq!(threads.postponed.get(), 1);
     assert_eq!(bc.index_backlog_ns(2), Some(0));
     // Not from the queue (a node's own transaction, a block applied):
@@ -2514,7 +3102,10 @@ fn a_producer_puts_off_what_an_index_thread_has_no_time_for() {
     assert_eq!((stats.events, stats.failed), (3, 3));
     let allowed = threads.estimate_ns(&request);
     let own_ceiling = (GAS as f64 * stats.ns_per_gas().unwrap()) as u64;
-    assert!(allowed <= own_ceiling && allowed as f64 >= stats.mean_ns() * 0.99, "{allowed} {own_ceiling}");
+    assert!(
+        allowed <= own_ceiling && allowed as f64 >= stats.mean_ns() * 0.99,
+        "{allowed} {own_ceiling}"
+    );
 }
 
 /// A transaction that is put off does not hold back the ones behind it:
@@ -2534,14 +3125,20 @@ fn a_transaction_put_off_does_not_hold_back_the_next() {
     // request of 20,000,000 gas (6 ms at the dearest rate)
     bc.set_index_deadline(Instant::now() + Duration::from_millis(5));
     let (_, result) = bc.push_transaction(failing_transaction(1), true, true);
-    assert!(matches!(result.unwrap_err(), psinode_native::error::Error::Deferred(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        psinode_native::error::Error::Deferred(_)
+    ));
     // The next asks only for an event of a service that cannot fail,
     // which is limited by count and not by time: taken
     let (trace, result) = bc.push_transaction(transaction(2), true, true);
     result.unwrap_or_else(|e| panic!("{e}\n{trace}"));
     // and the one put off is put off again, as often as it is offered
     let (_, result) = bc.push_transaction(failing_transaction(1), true, true);
-    assert!(matches!(result.unwrap_err(), psinode_native::error::Error::Deferred(_)));
+    assert!(matches!(
+        result.unwrap_err(),
+        psinode_native::error::Error::Deferred(_)
+    ));
     bc.defer_uncompiled_code.set(false);
     let (block, id) = producer.finish(&bc);
     assert_eq!(block.transactions.len(), 1);
@@ -2670,14 +3267,16 @@ fn a_failed_event_is_read_for_an_hour() {
     // and it is not on a node that has dropped it
     blocks.push(producer.produce_at(failed_at + minutes(62), vec![transaction(4)]));
 
-    // What each transaction read: by kvGreaterEqual, kvMax, kvLessThan
+    // What each transaction read: by a scan from the start, from the end, below a key
     // and kvGet
     let read = |node: &Node| -> Vec<[i32; 4]> {
         stored(&node.rows(DbId::Events2))
             .iter()
             .map(|given| {
                 let value = given.2.as_ref().unwrap();
-                std::array::from_fn(|i| i32::from_le_bytes(value[4 * i..4 * i + 4].try_into().unwrap()))
+                std::array::from_fn(|i| {
+                    i32::from_le_bytes(value[4 * i..4 * i + 4].try_into().unwrap())
+                })
             })
             .collect()
     };
@@ -2685,7 +3284,11 @@ fn a_failed_event_is_read_for_an_hour() {
 
     for (n, (block, id)) in blocks.iter().enumerate() {
         assert_eq!(follower.apply(block).unwrap(), *id);
-        let transactions = vec![if n == 0 { failing_transaction(1) } else { transaction(n as u32 + 1) }];
+        let transactions = vec![if n == 0 {
+            failing_transaction(1)
+        } else {
+            transaction(n as u32 + 1)
+        }];
         assert_eq!(inline.produce_at(block.header.time, transactions).1, *id);
     }
     assert_eq!(follower.events(), producer.events());
@@ -2762,7 +3365,8 @@ fn sha256_is_the_same_in_every_kind_of_run() {
         ("proof verification", DbMode::verify()),
     ] {
         assert_eq!(run_in(mode, "idxsha"), None, "{name}");
-        let error = run_in(mode, "idxshabad").unwrap_or_else(|| panic!("{name}: a wrong digest was taken"));
+        let error =
+            run_in(mode, "idxshabad").unwrap_or_else(|| panic!("{name}: a wrong digest was taken"));
         assert!(error.contains("unreachable"), "{name}: {error}");
     }
 
@@ -2773,14 +3377,19 @@ fn sha256_is_the_same_in_every_kind_of_run() {
         let transaction = Transaction {
             tapos: Default::default(),
             actions: Vec::new(),
-            claims: vec![Claim { service: account(service), rawData: Vec::new() }],
+            claims: vec![Claim {
+                service: account(service),
+                rawData: Vec::new(),
+            }],
         };
         let trx = Rc::new(SignedTransaction {
             transaction: psio::pssz::Nested::new(&transaction).unwrap(),
             proofs: vec![Vec::new()],
             subjectiveData: None,
         });
-        bc.verify_proof_limited(&trx, 0, None, None, &Checksum256::default()).1.map_err(|e| e.to_string())
+        bc.verify_proof_limited(&trx, 0, None, None, &Checksum256::default())
+            .1
+            .map_err(|e| e.to_string())
     };
     assert_eq!(verify("idxsha"), Ok(()));
     let error = verify("idxshabad").unwrap_err();
@@ -2800,7 +3409,11 @@ fn recorded_lines(node: &Node, block: &Block, id: &Checksum256) -> Vec<String> {
     };
     let num = block.header.blockNum;
     let mut lines = vec![
-        format!("block\t{num}\t{}\t{}", hex(id.as_ref()), hex(&psio::to_pssz(block))),
+        format!(
+            "block\t{num}\t{}\t{}",
+            hex(id.as_ref()),
+            hex(&psio::to_pssz(block))
+        ),
         format!(
             "header\t{num}\t{}\t{}\t{}\t{}",
             block.header.time.ticks(),
@@ -2812,17 +3425,33 @@ fn recorded_lines(node: &Node, block: &Block, id: &Checksum256) -> Vec<String> {
     lines.push(match record_of(block) {
         Some((count, failed)) => format!(
             "record\t{num}\t{count}\t{}",
-            if failed.is_empty() { "-".to_string() } else { failed.iter().map(u32::to_string).collect::<Vec<_>>().join(",") }
+            if failed.is_empty() {
+                "-".to_string()
+            } else {
+                failed
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            }
         ),
         None => format!("record\t{num}\tnone\t-"),
     });
     for db in [DbId::Events1, DbId::Events2, DbId::Events3] {
         for (key, value) in node.rows(db) {
-            lines.push(format!("row\t{num}\t{}\t{}\t{}", db as u32, hex(&key), hex(&value)));
+            lines.push(format!(
+                "row\t{num}\t{}\t{}\t{}",
+                db as u32,
+                hex(&key),
+                hex(&value)
+            ));
         }
     }
     let checksum = build_state_checksum(&node.system_context, &node.revision).unwrap();
-    lines.push(format!("checksum\t{num}\t{}", hex(&psio::to_pssz(&checksum))));
+    lines.push(format!(
+        "checksum\t{num}\t{}",
+        hex(&psio::to_pssz(&checksum))
+    ));
     lines
 }
 
@@ -2866,7 +3495,10 @@ fn recorded_blocks_vectors() {
 ";
     let time = |seconds: i64| BlockTime::from_ticks(1_700_000_000_000_000 + seconds * 1_000_000);
     let plan: Vec<(BlockTime, Vec<SignedTransaction>)> = vec![
-        (time(0), vec![failing_transaction(1), transaction(2), transaction(3)]),
+        (
+            time(0),
+            vec![failing_transaction(1), transaction(2), transaction(3)],
+        ),
         (time(1), vec![transaction(4), transaction(5)]),
         (time(2), Vec::new()),
         (time(2 + 61 * 60), vec![transaction(6)]),
@@ -2880,24 +3512,36 @@ fn recorded_blocks_vectors() {
         lines.extend(recorded_lines(&producer, &block, &id));
     }
     let text = format!("{HEAD}{}\n", lines.join("\n"));
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/index-block-vectors.txt");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/index-block-vectors.txt");
     if std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some() {
         std::fs::write(&path, &text).unwrap();
     }
     let recorded = std::fs::read_to_string(&path).expect("tests/data/index-block-vectors.txt");
-    assert!(recorded == text, "the blocks produced are not the recorded ones");
+    assert!(
+        recorded == text,
+        "the blocks produced are not the recorded ones"
+    );
 
     // What the chain is meant to show is in the file
     let field = |line: &str, n: usize| line.split('\t').nth(n).unwrap().to_string();
     let of = |kind: &str, num: u32| -> Vec<String> {
         recorded
             .lines()
-            .filter(|line| field(line, 0) == kind && line.split('\t').nth(1) == Some(&num.to_string()))
+            .filter(|line| {
+                field(line, 0) == kind && line.split('\t').nth(1) == Some(&num.to_string())
+            })
             .map(str::to_string)
             .collect()
     };
-    let failed_prefix = psio::hex::to_hex_lower(&psio::to_key(&psibase::failed_index_event_prefix()));
-    let failed_rows = |num: u32| of("row", num).iter().filter(|line| field(line, 3).starts_with(&failed_prefix)).count();
+    let failed_prefix =
+        psio::hex::to_hex_lower(&psio::to_key(&psibase::failed_index_event_prefix()));
+    let failed_rows = |num: u32| {
+        of("row", num)
+            .iter()
+            .filter(|line| field(line, 3).starts_with(&failed_prefix))
+            .count()
+    };
     assert_eq!(of("record", 2)[0], "record\t2\tnone\t-");
     assert_eq!(of("record", 3)[0], "record\t3\t12\t2,6,10");
     assert_eq!(of("record", 4)[0], "record\t4\t8\t2,6");
@@ -2915,18 +3559,37 @@ fn recorded_blocks_vectors() {
     // The file's bytes, on two nodes that never saw the producer
     for mode in [Mode::Threads, Mode::Inline] {
         let mut node = Node::new(&format!("recorded-{mode:?}"), mode);
-        let mut expected = recorded.lines().filter(|line| !line.starts_with('#')).peekable();
+        let mut expected = recorded
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .peekable();
         let mut blocks = 0;
         while let Some(line) = expected.next() {
             assert_eq!(field(line, 0), "block");
-            let block: Block = psio::from_pssz(&psio::hex::from_hex(&field(line, 3)).unwrap()).unwrap();
-            let id = node.apply(&block).unwrap_or_else(|e| panic!("block {}: {e}", block.header.blockNum));
+            let block: Block =
+                psio::from_pssz(&psio::hex::from_hex(&field(line, 3)).unwrap()).unwrap();
+            let id = node
+                .apply(&block)
+                .unwrap_or_else(|e| panic!("block {}: {e}", block.header.blockNum));
             let mut ours = recorded_lines(&node, &block, &id).into_iter();
             assert_eq!(ours.next().as_deref(), Some(line));
-            while expected.peek().is_some_and(|line| !line.starts_with("block\t")) {
-                assert_eq!(ours.next().as_deref(), expected.next(), "{mode:?}, block {}", block.header.blockNum);
+            while expected
+                .peek()
+                .is_some_and(|line| !line.starts_with("block\t"))
+            {
+                assert_eq!(
+                    ours.next().as_deref(),
+                    expected.next(),
+                    "{mode:?}, block {}",
+                    block.header.blockNum
+                );
             }
-            assert_eq!(ours.next(), None, "{mode:?}, block {}: a line more than the file has", block.header.blockNum);
+            assert_eq!(
+                ours.next(),
+                None,
+                "{mode:?}, block {}: a line more than the file has",
+                block.header.blockNum
+            );
             blocks += 1;
         }
         assert_eq!(blocks, 5);
@@ -2949,7 +3612,13 @@ fn recorded_blocks_vectors() {
 fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
     use psinode_native::fork_db::build_state_checksum;
     const FAILED: u32 = 200;
-    assert_eq!((psibase::FAILED_INDEX_EVENT_REMOVALS, psibase::FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE), (64, 2));
+    assert_eq!(
+        (
+            psibase::FAILED_INDEX_EVENT_REMOVALS,
+            psibase::FAILED_INDEX_EVENT_REMOVALS_PER_FAILURE
+        ),
+        (64, 2)
+    );
     let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
     let mut producer = Node::new("removal", Mode::Threads);
     let mut inline = Node::new("removal-inline", Mode::Inline);
@@ -2960,11 +3629,16 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
     follower.apply(&genesis_block).unwrap();
     stopped.apply(&genesis_block).unwrap();
     let failed_rows = |node: &Node| failed_events(&node.rows(DbId::Events3));
-    let checksum = |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
+    let checksum =
+        |node: &Node| build_state_checksum(&node.system_context, &node.revision).unwrap();
     let t0 = genesis_block.header.time + minutes(1);
 
     // (time, transactions, rows of the table in `events3` after the block)
-    let failing = |from: u32, count: u32| (from..from + count).map(failing_transaction).collect::<Vec<_>>();
+    let failing = |from: u32, count: u32| {
+        (from..from + count)
+            .map(failing_transaction)
+            .collect::<Vec<_>>()
+    };
     let plan: Vec<(psibase::BlockTime, Vec<SignedTransaction>, usize)> = vec![
         // Block 3: 200 events fail
         (t0, failing(1, FAILED), 200),
@@ -2997,7 +3671,10 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
         // The same bytes on every node, and the same signed checksum
         let expected = producer.events();
         let signed = checksum(&producer);
-        for node in [&inline, &follower, &stopped].into_iter().chain(joined.as_ref()) {
+        for node in [&inline, &follower, &stopped]
+            .into_iter()
+            .chain(joined.as_ref())
+        {
             assert_eq!(node.events(), expected, "block {}", n + 3);
             assert_eq!(checksum(node), signed, "block {}", n + 3);
         }
@@ -3013,7 +3690,7 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
     // Removed from the start of the table: what is left is the last row
     assert_eq!(failed_rows(&producer), [(6, 2, account("idxfail"))]);
 
-    // What the transactions read by kvGreaterEqual, kvMax, kvLessThan
+    // What the transactions read by a scan from the start, from the end, below a key
     // (the table's range) and kvGet (the row of block 3, event 2): the
     // size of a row, or -1
     let size = psio::to_pssz(&psibase::FailedIndexEventRow {
@@ -3032,7 +3709,9 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
             .iter()
             .map(|given| {
                 let value = given.2.as_ref().unwrap();
-                std::array::from_fn(|i| i32::from_le_bytes(value[4 * i..4 * i + 4].try_into().unwrap()))
+                std::array::from_fn(|i| {
+                    i32::from_le_bytes(value[4 * i..4 * i + 4].try_into().unwrap())
+                })
             })
             .collect()
     };
@@ -3040,7 +3719,10 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
     assert_eq!(reads.len(), FAILED as usize + 4);
     // (block 3 reads the block before it, which has no row)
     assert!(reads[..FAILED as usize].iter().all(|read| *read == [-1; 4]));
-    assert_eq!(reads[FAILED as usize..], [[size; 4], [-1; 4], [-1; 4], [size, size, size, -1]]);
+    assert_eq!(
+        reads[FAILED as usize..],
+        [[size; 4], [-1; 4], [-1; 4], [size, size, size, -1]]
+    );
 }
 
 /// The table of failed events is the node's: a service's write to it is
@@ -3087,7 +3769,10 @@ fn an_instance_lives_for_a_block_on_every_node() {
     // `idxmem`: ten events a block, counted 1 to 10 in the global and in
     // memory, and from 1 again in the next block.
     let per_block: Vec<(u32, u32)> = (1..=2 * PER_BLOCK).map(|n| (n, n)).collect();
-    assert_eq!(remembered(&straight.rows(DbId::Events2)), per_block.repeat(BLOCKS));
+    assert_eq!(
+        remembered(&straight.rows(DbId::Events2)),
+        per_block.repeat(BLOCKS)
+    );
     // `idxmemf`: five events a block. Its third fails and leaves nothing,
     // in the database or in memory: the fourth is counted 1.
     assert_eq!(
@@ -3145,7 +3830,10 @@ fn only_an_applied_transaction_reaches_an_index_service() {
             // clock of the node that produces stops it
             let (_, result) = bc.push_transaction(endless_transaction(n), true, true);
             let error = result.unwrap_err().to_string();
-            assert!(error.contains("timed out") || error.contains("imeout"), "{error}");
+            assert!(
+                error.contains("timed out") || error.contains("imeout"),
+                "{error}"
+            );
         } else if n % 2 == 0 {
             // It makes its three index requests and then fails
             let (_, result) = bc.push_transaction(failing_transaction(n), true, true);
@@ -3166,7 +3854,10 @@ fn only_an_applied_transaction_reaches_an_index_service() {
         remembered(&producer.rows(DbId::Events2)),
         (1..=2 * applied).map(|n| (n, n)).collect::<Vec<_>>()
     );
-    assert_eq!(remembered(&producer.rows(DbId::Events3)), [(1, 1), (2, 2), (1, 1), (2, 2)]);
+    assert_eq!(
+        remembered(&producer.rows(DbId::Events3)),
+        [(1, 1), (2, 2), (1, 1), (2, 2)]
+    );
     assert_eq!(follower.apply(&block).unwrap(), id);
     assert_eq!(follower.events(), producer.events());
 }
@@ -3191,9 +3882,17 @@ fn events_are_indexed_while_the_block_is_built_and_the_join_waits_for_the_rest()
     // the last request for thread 1 is event 34, for thread 2 event 33,
     // for thread 3 event 35.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let done = || (1..=3).map(|thread| bc.index_progress(thread).unwrap()).collect::<Vec<_>>();
+    let done = || {
+        (1..=3)
+            .map(|thread| bc.index_progress(thread).unwrap())
+            .collect::<Vec<_>>()
+    };
     while done() != [36, 34, 35] {
-        assert!(std::time::Instant::now() < deadline, "not indexed while the block is open: {:?}", done());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not indexed while the block is open: {:?}",
+            done()
+        );
         std::thread::yield_now();
     }
     // One more transaction and the block is closed at once: the join waits
@@ -3254,7 +3953,9 @@ fn a_key_is_at_most_64_bytes() {
     assert!(record_of(&block).is_none());
     assert_eq!(node.threads().stats().requests, 1);
     let stored = node.rows(DbId::Events3);
-    assert!(stored.values().any(|row| row.windows(64).any(|w| w == [0u8; 64])));
+    assert!(stored
+        .values()
+        .any(|row| row.windows(64).any(|w| w == [0u8; 64])));
 
     let mut node = Node::new("key-65", Mode::Threads);
     node.produce_genesis(Load::Key(65));
@@ -3272,23 +3973,91 @@ fn measure_the_join() {
     const BLOCKS: u32 = 40;
     const PER_BLOCK: u32 = 500;
     for (name, mode, load) in [
-        ("no index threads, 1 request a transaction", Mode::None, Load::One),
-        ("chain thread,     1 request a transaction", Mode::Inline, Load::One),
-        ("index threads,    1 request a transaction", Mode::Threads, Load::One),
-        ("no index threads, 4 requests a transaction", Mode::None, Load::Standard),
-        ("chain thread,     4 requests a transaction", Mode::Inline, Load::Standard),
-        ("index threads,    4 requests a transaction", Mode::Threads, Load::Standard),
-        ("chain thread,     4 requests, one aborts     ", Mode::Inline, Load::Aborts),
-        ("index threads,    4 requests, one aborts     ", Mode::Threads, Load::Aborts),
-        ("chain thread,     4 requests, none fails     ", Mode::Inline, Load::Returns),
-        ("index threads,    4 requests, none fails     ", Mode::Threads, Load::Returns),
-        ("chain thread,     1 request, out of 1M gas   ", Mode::Inline, Load::Slow),
-        ("index threads,    1 request, out of 1M gas   ", Mode::Threads, Load::Slow),
-        ("index threads,    1 request, fails, value of 5 bytes", Mode::Threads, Load::Fails(5)),
-        ("index threads,    1 request, fails, value at the limit", Mode::Threads, Load::Fails(psinode_native::native_functions::MAX_UI_EVENT_SIZE as u32)),
-        ("no index threads, 3 requests, none fails    ", Mode::None, Load::Three),
-        ("chain thread,     3 requests, none fails    ", Mode::Inline, Load::Three),
-        ("index threads,    3 requests, none fails    ", Mode::Threads, Load::Three),
+        (
+            "no index threads, 1 request a transaction",
+            Mode::None,
+            Load::One,
+        ),
+        (
+            "chain thread,     1 request a transaction",
+            Mode::Inline,
+            Load::One,
+        ),
+        (
+            "index threads,    1 request a transaction",
+            Mode::Threads,
+            Load::One,
+        ),
+        (
+            "no index threads, 4 requests a transaction",
+            Mode::None,
+            Load::Standard,
+        ),
+        (
+            "chain thread,     4 requests a transaction",
+            Mode::Inline,
+            Load::Standard,
+        ),
+        (
+            "index threads,    4 requests a transaction",
+            Mode::Threads,
+            Load::Standard,
+        ),
+        (
+            "chain thread,     4 requests, one aborts     ",
+            Mode::Inline,
+            Load::Aborts,
+        ),
+        (
+            "index threads,    4 requests, one aborts     ",
+            Mode::Threads,
+            Load::Aborts,
+        ),
+        (
+            "chain thread,     4 requests, none fails     ",
+            Mode::Inline,
+            Load::Returns,
+        ),
+        (
+            "index threads,    4 requests, none fails     ",
+            Mode::Threads,
+            Load::Returns,
+        ),
+        (
+            "chain thread,     1 request, out of 1M gas   ",
+            Mode::Inline,
+            Load::Slow,
+        ),
+        (
+            "index threads,    1 request, out of 1M gas   ",
+            Mode::Threads,
+            Load::Slow,
+        ),
+        (
+            "index threads,    1 request, fails, value of 5 bytes",
+            Mode::Threads,
+            Load::Fails(5),
+        ),
+        (
+            "index threads,    1 request, fails, value at the limit",
+            Mode::Threads,
+            Load::Fails(psinode_native::native_functions::MAX_UI_EVENT_SIZE as u32),
+        ),
+        (
+            "no index threads, 3 requests, none fails    ",
+            Mode::None,
+            Load::Three,
+        ),
+        (
+            "chain thread,     3 requests, none fails    ",
+            Mode::Inline,
+            Load::Three,
+        ),
+        (
+            "index threads,    3 requests, none fails    ",
+            Mode::Threads,
+            Load::Three,
+        ),
     ] {
         let mut node = Node::new("measure", mode);
         node.produce_genesis(load);
@@ -3296,7 +4065,11 @@ fn measure_the_join() {
         node.produce(PER_BLOCK);
         let before = (mode != Mode::None).then(|| node.threads().stats());
         // (each event of the slow load takes its millisecond)
-        let (blocks, per_block) = if load == Load::Slow { (4, 250) } else { (BLOCKS, PER_BLOCK) };
+        let (blocks, per_block) = if load == Load::Slow {
+            (4, 250)
+        } else {
+            (BLOCKS, PER_BLOCK)
+        };
         let began = std::time::Instant::now();
         for _ in 0..blocks {
             node.produce(per_block);
@@ -3327,7 +4100,8 @@ fn measure_the_join() {
             );
             let parts = after.parts;
             if parts.failed_events != 0 {
-                let each = |d: std::time::Duration| d.as_secs_f64() * 1e6 / parts.failed_events as f64;
+                let each =
+                    |d: std::time::Duration| d.as_secs_f64() * 1e6 / parts.failed_events as f64;
                 println!(
                     "    a failed event: the call up to its failure {:6.2} us, new instance {:5.2} us, start {:5.2} us, dropping the instance {:5.2} us, the row of failed events {:5.2} us; a new execution context {:5.2} us (each of {} instances)",
                     each(parts.run),
@@ -3402,26 +4176,42 @@ fn changes(before: &Map, after: &Map) -> Changes {
 /// What a delta holds for each database: for each key, the value after
 /// (`None`: a remove record). `before`: the rows before, by the delta's
 /// database number, for the part records.
-fn delta_rows(bytes: &[u8], before: &dyn Fn(u32, &[u8]) -> Option<Vec<u8>>) -> std::collections::BTreeMap<u32, Changes> {
+fn delta_rows(
+    bytes: &[u8],
+    before: &dyn Fn(u32, &[u8]) -> Option<Vec<u8>>,
+) -> std::collections::BTreeMap<u32, Changes> {
     use psinode_native::state_delta::{apply_part, Reader, Record};
     let mut out: std::collections::BTreeMap<u32, Changes> = Default::default();
     let mut reader = Reader::new(bytes).unwrap();
     while let Some(record) = reader.next().unwrap() {
         match record {
-            Record::Put { database, key, value } => {
-                out.entry(database).or_default().insert(key.to_vec(), Some(value.to_vec()));
+            Record::Put {
+                database,
+                key,
+                value,
+            } => {
+                out.entry(database)
+                    .or_default()
+                    .insert(key.to_vec(), Some(value.to_vec()));
             }
             Record::Remove { database, key } => {
                 out.entry(database).or_default().insert(key.to_vec(), None);
             }
-            Record::Part { database, key, len, runs } => {
+            Record::Part {
+                database,
+                key,
+                len,
+                runs,
+            } => {
                 // (the rows of `native` and `service` are not looked at)
                 if database < 3 {
                     continue;
                 }
                 let value = before(database, key).expect("a part record of a row that is there");
                 let value = apply_part(&value, len, runs).unwrap();
-                out.entry(database).or_default().insert(key.to_vec(), Some(value));
+                out.entry(database)
+                    .or_default()
+                    .insert(key.to_vec(), Some(value));
             }
         }
     }
@@ -3444,7 +4234,11 @@ fn delta_rows(bytes: &[u8], before: &dyn Fn(u32, &[u8]) -> Option<Vec<u8>>) -> s
 /// the deltas alone, which runs no service, holds the same three
 /// databases byte for byte and the same roots in the state checksum, and
 /// then runs the next block like any other node.
-fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<SignedTransaction>)>) -> [usize; 3] {
+fn built_from_deltas(
+    name: &str,
+    load: Load,
+    plan: Vec<(psibase::BlockTime, Vec<SignedTransaction>)>,
+) -> [usize; 3] {
     use psinode_native::fork_db::build_state_checksum;
     use psinode_native::state_deltas::apply_block_deltas;
     let events_dbs = [DbId::Events1, DbId::Events2, DbId::Events3];
@@ -3457,7 +4251,12 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
     assert_eq!(genesis_block.header.previousDelta, None);
     assert_eq!(inline.produce_genesis(load).1, genesis_id);
     assert_eq!(follower.apply(&genesis_block).unwrap(), genesis_id);
-    let state = |node: &Node| (events_dbs.map(|db| node.rows(db)), build_state_checksum(&node.system_context, &node.revision).unwrap());
+    let state = |node: &Node| {
+        (
+            events_dbs.map(|db| node.rows(db)),
+            build_state_checksum(&node.system_context, &node.revision).unwrap(),
+        )
+    };
     chain.push((genesis_block, genesis_id, state(&producer)));
     // How many records of each kind of change the deltas held for the
     // three databases: puts of new rows, rows changed, removals
@@ -3467,11 +4266,24 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
         let previous_id = chain.last().unwrap().1;
         let (block, id) = producer.produce_at(time, transactions.clone());
         // The header names the delta of the block before
-        assert_eq!(block.header.previousDelta, Some(producer.deltas().reference(&previous_id).unwrap()));
+        assert_eq!(
+            block.header.previousDelta,
+            Some(producer.deltas().reference(&previous_id).unwrap())
+        );
         // The same delta, so the same header, where the chain thread
         // does the index work and on a node that follows
-        assert_eq!(inline.produce_at(time, transactions).1, id, "block {}", block.header.blockNum);
-        assert_eq!(follower.apply(&block).unwrap(), id, "block {}", block.header.blockNum);
+        assert_eq!(
+            inline.produce_at(time, transactions).1,
+            id,
+            "block {}",
+            block.header.blockNum
+        );
+        assert_eq!(
+            follower.apply(&block).unwrap(),
+            id,
+            "block {}",
+            block.header.blockNum
+        );
         let after = state(&producer);
         assert_eq!(state(&inline), after);
         assert_eq!(state(&follower), after);
@@ -3481,7 +4293,9 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
         let bytes = producer.deltas().bytes(&id).unwrap().unwrap();
         assert_eq!(inline.deltas().bytes(&id).unwrap().unwrap(), bytes);
         assert_eq!(follower.deltas().bytes(&id).unwrap().unwrap(), bytes);
-        let held = delta_rows(&bytes, &|database, key| before.0[database as usize - 3].get(key).cloned());
+        let held = delta_rows(&bytes, &|database, key| {
+            before.0[database as usize - 3].get(key).cloned()
+        });
         for (i, db) in events_dbs.iter().enumerate() {
             let number = psinode_native::state_delta::number_of(*db).unwrap();
             assert_eq!(number, 3 + i as u32);
@@ -3489,10 +4303,20 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
             let held = held.get(&number).cloned().unwrap_or_default();
             // (a row written with the value it had is a record too)
             for (key, value) in &held {
-                assert_eq!(value.as_ref(), after.0[i].get(key), "block {} database {number}", block.header.blockNum);
+                assert_eq!(
+                    value.as_ref(),
+                    after.0[i].get(key),
+                    "block {} database {number}",
+                    block.header.blockNum
+                );
             }
             for (key, value) in &changed {
-                assert_eq!(held.get(key), Some(value), "block {} database {number}", block.header.blockNum);
+                assert_eq!(
+                    held.get(key),
+                    Some(value),
+                    "block {} database {number}",
+                    block.header.blockNum
+                );
                 match (before.0[i].contains_key(key), value) {
                     (false, Some(_)) => seen[0] += 1,
                     (true, Some(_)) => seen[1] += 1,
@@ -3512,8 +4336,11 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
         .iter()
         .map(|(_, id, _)| producer.deltas().bytes(id).unwrap().unwrap())
         .collect();
-    let given: Vec<(&[u8], &psibase::BlockHeader)> =
-        deltas.iter().zip(&chain[1..]).map(|(bytes, (next, _, _))| (&bytes[..], &next.header)).collect();
+    let given: Vec<(&[u8], &psibase::BlockHeader)> = deltas
+        .iter()
+        .zip(&chain[1..])
+        .map(|(bytes, (next, _, _))| (&bytes[..], &next.header))
+        .collect();
     let joined = apply_block_deltas(&joiner.system_context, &joiner.writer, &given, None).unwrap();
     let (last_block, last_id, last_state) = chain.last().unwrap();
     let (_, joined_id, joined_state) = &chain[chain.len() - 2];
@@ -3521,8 +4348,14 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
     joiner.revision = joiner.shared.get_head();
     joiner.head_id = Some(*joined_id);
     let built = state(&joiner);
-    assert_eq!(built.0, joined_state.0, "the events databases of a node built from deltas");
-    assert_eq!(built.1, joined_state.1, "the state checksum of a node built from deltas");
+    assert_eq!(
+        built.0, joined_state.0,
+        "the events databases of a node built from deltas"
+    );
+    assert_eq!(
+        built.1, joined_state.1,
+        "the state checksum of a node built from deltas"
+    );
     assert!(built.1.eventsRoots.is_some());
     // It runs the next block on its index threads like any other node
     assert_eq!(joiner.apply(last_block).unwrap(), *last_id);
@@ -3545,7 +4378,11 @@ fn built_from_deltas(name: &str, load: Load, plan: Vec<(psibase::BlockTime, Vec<
 fn a_node_built_from_deltas_has_the_same_events_databases() {
     let minutes = |n: i64| psibase::MicroSeconds::from_ticks(n * 60_000_000);
     let t0 = psibase::BlockTime::from_ticks(1_800_000_000_000_000);
-    let failing = |from: u32, count: u32| (from..from + count).map(failing_transaction).collect::<Vec<_>>();
+    let failing = |from: u32, count: u32| {
+        (from..from + count)
+            .map(failing_transaction)
+            .collect::<Vec<_>>()
+    };
     // The table of failed events: 200 rows added, erased an hour later
     // and removed by the blocks after (64 a block, and two more for each
     // event the block fails)
@@ -3571,7 +4408,14 @@ fn a_node_built_from_deltas_has_the_same_events_databases() {
     let seen = built_from_deltas(
         "deltas-standard",
         Load::Standard,
-        (1..=5u32).map(|n| (t0 + minutes(n as i64), (0..n).map(|i| transaction(10 * n + i)).collect())).collect(),
+        (1..=5u32)
+            .map(|n| {
+                (
+                    t0 + minutes(n as i64),
+                    (0..n).map(|i| transaction(10 * n + i)).collect(),
+                )
+            })
+            .collect(),
     );
     assert!(seen[0] > 0, "{seen:?}");
 }
@@ -3588,7 +4432,8 @@ fn a_node_built_from_deltas_has_the_same_events_databases() {
 fn index_refusal_vectors() {
     use psinode_native::error::Error;
     use psinode_native::index_threads::check_index_request;
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/index-refusal-vectors.txt");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/index-refusal-vectors.txt");
     let recorded = std::fs::read_to_string(&path).expect("tests/data/index-refusal-vectors.txt");
     let write = std::env::var_os("PSINODE_WRITE_INDEX_VECTORS").is_some();
 
@@ -3615,7 +4460,13 @@ fn index_refusal_vectors() {
         assert_ne!(account.value, 0);
         account
     };
-    let row_of = |account: AccountNumber, flags: u64| CodeRow { codeNum: account, flags, codeHash: [1; 32], vmType: 0, vmVersion: 0 };
+    let row_of = |account: AccountNumber, flags: u64| CodeRow {
+        codeNum: account,
+        flags,
+        codeHash: [1; 32],
+        vmType: 0,
+        vmVersion: 0,
+    };
 
     let mut node = Node::new("refusal-vectors", Mode::None);
     node.produce_genesis(Load::One);
@@ -3650,10 +4501,21 @@ fn index_refusal_vectors() {
         match f[0] {
             "call" => {
                 assert_eq!(f.len(), 15, "line {at}");
-                let n = |i: usize| -> u32 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
-                let (thread, gas, key_len, value_len, flags) = (n(1), f[3].parse::<u64>().unwrap(), n(4), n(5), n(6));
-                let (events, events_trx, cannot_fail, cannot_fail_trx, per_trx, per_block) = (n(7), n(8), n(9), n(10), n(11), n(12));
-                assert!(events_trx <= events && cannot_fail_trx <= cannot_fail && cannot_fail <= events && cannot_fail_trx <= events_trx, "line {at}: counts");
+                let n = |i: usize| -> u32 {
+                    f[i].parse()
+                        .unwrap_or_else(|_| panic!("line {at}, field {}", i + 1))
+                };
+                let (thread, gas, key_len, value_len, flags) =
+                    (n(1), f[3].parse::<u64>().unwrap(), n(4), n(5), n(6));
+                let (events, events_trx, cannot_fail, cannot_fail_trx, per_trx, per_block) =
+                    (n(7), n(8), n(9), n(10), n(11), n(12));
+                assert!(
+                    events_trx <= events
+                        && cannot_fail_trx <= cannot_fail
+                        && cannot_fail <= events
+                        && cannot_fail_trx <= events_trx,
+                    "line {at}: counts"
+                );
                 let service = target(f[2]);
                 let key = vec![7u8; key_len as usize];
                 let value = vec![9u8; value_len as usize];
@@ -3661,10 +4523,15 @@ fn index_refusal_vectors() {
                     bc.max_cannot_fail_for_test(per_block, per_trx);
                     bc.index_counts_for_test(events, events_trx, cannot_fail, cannot_fail_trx);
                     bc.defer_uncompiled_code.set(producing);
-                    let result = check_index_request(thread, gas, key_len, value_len, flags).and_then(|()| {
-                        let value = if flags & 1 != 0 { None } else { Some(value.as_slice()) };
-                        bc.emit_index_event(emitter, gas, thread, service, &key, value)
-                    });
+                    let result = check_index_request(thread, gas, key_len, value_len, flags)
+                        .and_then(|()| {
+                            let value = if flags & 1 != 0 {
+                                None
+                            } else {
+                                Some(value.as_slice())
+                            };
+                            bc.emit_index_event(emitter, gas, thread, service, &key, value)
+                        });
                     match result {
                         Ok(number) => {
                             assert_eq!(number, events, "line {at}: the number of the request");
@@ -3690,14 +4557,21 @@ fn index_refusal_vectors() {
                     }
                     text.push('\n');
                 } else {
-                    assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
+                    assert_eq!(
+                        comment.unwrap_or(""),
+                        error,
+                        "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)"
+                    );
                 }
             }
             "span" => {
                 // The host function itself, in a transaction of a block:
                 // `transact` has one page of memory and makes the call.
                 assert_eq!(f.len(), 8, "line {at}");
-                let n = |i: usize| -> u32 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
+                let n = |i: usize| -> u32 {
+                    f[i].parse()
+                        .unwrap_or_else(|_| panic!("line {at}, field {}", i + 1))
+                };
                 assert_eq!(n(1), 65536, "line {at}: the test's transact has one page");
                 assert_eq!((n(2), n(3)), (32, 2), "line {at}: the test's key");
                 let mut node = Node::new(&format!("refusal-span-{at}"), Mode::None);
@@ -3706,7 +4580,10 @@ fn index_refusal_vectors() {
                 let (_, result) = bc.push_transaction(transaction(1), true, true);
                 let (applies, error) = match result {
                     Ok(_) => ("accept", String::new()),
-                    Err(e) => ("refuse", e.to_string().lines().next().unwrap_or("").to_string()),
+                    Err(e) => (
+                        "refuse",
+                        e.to_string().lines().next().unwrap_or("").to_string(),
+                    ),
                 };
                 assert_eq!(applies, f[7], "line {at}: {line}\n{error}");
                 spans += 1;
@@ -3718,23 +4595,40 @@ fn index_refusal_vectors() {
                     }
                     text.push('\n');
                 } else {
-                    assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
+                    assert_eq!(
+                        comment.unwrap_or(""),
+                        error,
+                        "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)"
+                    );
                 }
             }
             "stated" => {
                 // Two requests of a transaction and what `indexGasStated`
                 // says after them: the transaction fails on any other sum.
                 assert_eq!(f.len(), 4, "line {at}");
-                let n = |i: usize| -> u64 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
+                let n = |i: usize| -> u64 {
+                    f[i].parse()
+                        .unwrap_or_else(|_| panic!("line {at}, field {}", i + 1))
+                };
                 let run = |name: &str, sum: u64| {
                     let mut node = Node::new(&format!("refusal-stated-{at}-{name}"), Mode::None);
                     node.produce_genesis(Load::Stated(n(1), n(2), sum));
                     let bc = node.begin();
-                    bc.push_transaction(transaction(1), true, true).1.map_err(|e| e.to_string())
+                    bc.push_transaction(transaction(1), true, true)
+                        .1
+                        .map_err(|e| e.to_string())
                 };
                 run("sum", n(3)).unwrap_or_else(|e| panic!("line {at}: {line}\n{e}"));
                 // (the test can tell: any other number fails it)
-                assert!(run("other", n(1).wrapping_add(n(2)).wrapping_add(u64::from(n(1).checked_add(n(2)).is_some()))).is_err(), "line {at}");
+                assert!(
+                    run(
+                        "other",
+                        n(1).wrapping_add(n(2))
+                            .wrapping_add(u64::from(n(1).checked_add(n(2)).is_some()))
+                    )
+                    .is_err(),
+                    "line {at}"
+                );
                 stated += 1;
                 text += line;
                 text.push('\n');
@@ -3755,13 +4649,18 @@ fn index_refusal_vectors() {
                 *bc.trial_index.borrow_mut() = Some(Vec::new());
                 bc.call_start_block().unwrap();
                 if block == 2 {
-                    bc.push_transaction(genesis(Load::One), false, true).1.unwrap();
+                    bc.push_transaction(genesis(Load::One), false, true)
+                        .1
+                        .unwrap();
                 }
                 for n in 1..=2 {
                     bc.push_transaction(transaction(n), true, true).1.unwrap();
                 }
                 let requests = bc.trial_index.borrow_mut().take().unwrap();
-                let numbers: Vec<String> = requests.iter().map(|(_, request)| request.trx_num.to_string()).collect();
+                let numbers: Vec<String> = requests
+                    .iter()
+                    .map(|(_, request)| request.trx_num.to_string())
+                    .collect();
                 assert_eq!(numbers.join(","), f[2], "line {at}: {line}");
                 numbered += 1;
                 text += line;
@@ -3774,7 +4673,10 @@ fn index_refusal_vectors() {
                         let row = row_of(account("idxvec"), flags);
                         let bytes = psio::to_pssz(&row);
                         if write {
-                            text += &format!("code\trow\t{flags}\t{}\n", psio::hex::to_hex(&bytes).to_lowercase());
+                            text += &format!(
+                                "code\trow\t{flags}\t{}\n",
+                                psio::hex::to_hex(&bytes).to_lowercase()
+                            );
                             continue;
                         }
                         assert_eq!(psio::hex::to_hex(&bytes).to_lowercase(), f[3], "line {at}");
@@ -3792,8 +4694,15 @@ fn index_refusal_vectors() {
                         assert_eq!(mask & CodeRow::INDEX_CANNOT_FAIL, 0, "line {at}");
                     }
                     "name" => {
-                        let info = psibase::ServiceInfo { flags: vec![f[2].to_string()], ..Default::default() };
-                        assert_eq!(info.parse_flags(), f[3].parse::<u64>().unwrap(), "line {at}");
+                        let info = psibase::ServiceInfo {
+                            flags: vec![f[2].to_string()],
+                            ..Default::default()
+                        };
+                        assert_eq!(
+                            info.parse_flags(),
+                            f[3].parse::<u64>().unwrap(),
+                            "line {at}"
+                        );
                         assert_eq!(info.parse_flags(), CodeRow::INDEX_CANNOT_FAIL, "line {at}");
                     }
                     other => panic!("line {at}: {other}"),
@@ -3808,8 +4717,14 @@ fn index_refusal_vectors() {
         std::fs::write(&path, &text).unwrap();
     }
     // (the file has every rule: see its sections)
-    assert!(calls >= 140 && refused >= 60 && postponed >= 10, "{calls} calls, {refused} refused, {postponed} postponed");
+    assert!(
+        calls >= 140 && refused >= 60 && postponed >= 10,
+        "{calls} calls, {refused} refused, {postponed} postponed"
+    );
     assert!(spans >= 4, "{spans} span lines");
-    assert!(stated >= 3 && numbered == 2, "{stated} stated lines, {numbered} trx lines");
+    assert!(
+        stated >= 3 && numbered == 2,
+        "{stated} stated lines, {numbered} trx lines"
+    );
     println!("index-refusal-vectors: {calls} calls, {refused} refused on every node, {postponed} postponed by a producer");
 }

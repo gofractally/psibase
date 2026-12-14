@@ -16,6 +16,9 @@ use std::cell::RefCell;
 struct Book {
     screen: Option<Screen>,
     mine: Option<api::Profile>,
+    /// The user's preferred provider (a node's origin); empty: none named.
+    /// Shown here; it is changed on Profiles' page.
+    provider: String,
     granted: Vec<api::Granted>,
     more: bool,
     selected: usize,
@@ -56,14 +59,19 @@ fn when(seconds: u64) -> String {
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let (d, m) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
     let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
     format!("{y:04}-{m:02}-{d:02}")
 }
 
 fn redraw() {
     with(|b| {
-        let Some(mut screen) = b.screen.take() else { return };
+        let Some(mut screen) = b.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
             let dim = Style::new().fg(Color::DarkGray);
@@ -117,6 +125,7 @@ fn redraw() {
                     lines.push(Line::from(format!("  Account        {}", mine.account)));
                     lines.push(Line::from(format!("  Display name   {}", or(&mine.display_name))));
                     lines.push(Line::from(format!("  About you      {}", or(&mine.bio))));
+                    lines.push(Line::from(format!("  Provider       {}", or(&b.provider))));
                 }
             }
             lines.push(Line::from(""));
@@ -180,11 +189,13 @@ async fn load() -> Result<()> {
     watcher
         .run(|| async {
             let mine = plugin().my_profile().await?;
+            let provider = plugin().provider(mine.account.clone()).await?;
             let granted = plugin().permissions(Page::first(20)).await?;
             let waiting = plugin().requests(Page::first(20)).await?;
             with(|b| {
                 b.waiting = waiting.edges.into_iter().map(|e| e.node).collect();
                 b.mine = Some(mine);
+                b.provider = provider;
                 b.more = granted.page_info.has_next_page;
                 b.granted = granted.edges.into_iter().map(|e| e.node).collect();
                 b.selected = b.selected.min(b.granted.len().saturating_sub(1));
@@ -269,11 +280,18 @@ impl ViewHandler for View {
                     }
                 }),
                 "Enter" => {
-                    let Some((fields, _)) = with(|b| b.edit.take()) else { return Ok(()) };
+                    let Some((fields, _)) = with(|b| b.edit.take()) else {
+                        return Ok(());
+                    };
                     say(Ok("Saving…".to_string()));
                     let [name, bio] = fields;
                     let result = plugin().set_profile(name, bio).await;
-                    say(result.map(|id| format!("Saved  ·  transaction {}…", id.chars().take(12).collect::<String>())));
+                    say(result.map(|id| {
+                        format!(
+                            "Saved  ·  transaction {}…",
+                            id.chars().take(12).collect::<String>()
+                        )
+                    }));
                     reload().await;
                 }
                 "Backspace" => with(|b| {
@@ -288,7 +306,8 @@ impl ViewHandler for View {
                 }),
                 _ => {}
             }
-            term::client().hint(with(|b| if b.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
+            term::client()
+                .hint(with(|b| if b.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
             redraw();
             return Ok(());
         }
@@ -308,7 +327,9 @@ impl ViewHandler for View {
                 }
             }
             "Up" | "k" => with(|b| b.selected = b.selected.saturating_sub(1)),
-            "Down" | "j" => with(|b| b.selected = (b.selected + 1).min(b.granted.len().saturating_sub(1))),
+            "Down" | "j" => {
+                with(|b| b.selected = (b.selected + 1).min(b.granted.len().saturating_sub(1)))
+            }
             "r" => {
                 // A request that waited (it could not be presented when it
                 // was made): decide it now.
@@ -320,7 +341,11 @@ impl ViewHandler for View {
             "x" => {
                 if let Some(app) = with(|b| b.granted.get(b.selected).map(|g| g.app.clone())) {
                     let result = plugin().revoke(app.clone()).await;
-                    say(result.map(|_| format!("{app} may no longer read profiles: it is asked about again next time")));
+                    say(result.map(|_| {
+                        format!(
+                            "{app} may no longer read profiles: it is asked about again next time"
+                        )
+                    }));
                     reload().await;
                 }
             }

@@ -1,0 +1,26 @@
+# The `verify-k1` service in Rust: the same claims and proofs accepted and
+# refused, with the same texts, as ../src/VerifyK1.cpp. A workspace of its own
+# until it is wired into the build.
+[package]
+name = "verify-k1-service"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase = { path = "../../../../rust/psibase", version = "0.29.0" }
+psibase_service = { path = "../../../../rust/psibase_service", version = "0.29.0" }
+psibase_macros = { path = "../../../../rust/psibase_macros", version = "0.29.0" }
+serde = { version = "1.0.208", features = ["derive"] }
+# ECDSA, pure Rust. The version the node's prover pins.
+k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa"] }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true
+codegen-units = 1

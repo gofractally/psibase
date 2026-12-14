@@ -103,6 +103,12 @@ pub struct Settings {
     /// node starts (`http::Http::prepare`), as the C++ reads them: with or
     /// without a TLS listener, a file that cannot be used stops the node.
     pub tls: Option<TlsFiles>,
+    /// `tls-trustfile`, when the node serves HTTP: the certificates the
+    /// node trusts when it connects with TLS for a node-local service
+    /// (`psinode_http::tls::Connector`), in place of the system's store.
+    /// Read when the node starts, as the C++ reads them: a file that
+    /// cannot be used stops the node.
+    pub tls_trustfiles: Vec<PathBuf>,
     /// `service-threads`: the threads that hold the HTTP connections and
     /// run queries (plan T32). At least 1. The run queue has as many
     /// workers, at most `psinode_http::run_pool::MAX_RUN_WORKERS`.
@@ -154,15 +160,19 @@ pub fn parse_sync(name: &str) -> Result<Durability, String> {
 impl Settings {
     /// `Err` is a message the node logs as an error before it exits with
     /// status 1.
-    pub fn new(options: &Options, startup: &Startup, packages: Option<PathBuf>) -> Result<Settings, String> {
+    pub fn new(
+        options: &Options,
+        startup: &Startup,
+        packages: Option<PathBuf>,
+    ) -> Result<Settings, String> {
         let http = packages.is_some();
         let mut http_listen = Vec::new();
         // x-admin reads these when the C++ node starts and stops the node on
         // one it does not know; so does this.
-        // With services the words are the ones the C++ node logs when
+        // With services the words are the ones the node logs when
         // x-admin's `startSession` aborts.
         let admin = AdminOptions::of(&options.service).map_err(|e| match http {
-            true => format!("service 'x-admin' aborted with message: {e}"),
+            true => format!("startSession failed: {e}"),
             false => e,
         })?;
         // A key of the config file that nobody knows does not stop the
@@ -201,8 +211,9 @@ impl Settings {
                 // The health record (`http.rs`, `psinode_http::health`):
                 // its length and whether it is kept.
                 "health-span" | "health-recorder" if http => {}
-                // The HTTP server's TLS context (`tls` below).
-                "tls-cert" | "tls-key" if http => {}
+                // The HTTP server's TLS context (`tls` below), and whom
+                // the node trusts when it connects (`tls_trustfiles`).
+                "tls-cert" | "tls-key" | "tls-trustfile" if http => {}
                 "confirm-retention" => {}
                 _ if http && psinode_options::options::THREAD_OPTIONS.contains(&name) => {}
                 "listen" => {
@@ -212,12 +223,14 @@ impl Settings {
                         let addr = |a: &Address, port: u16| -> std::net::SocketAddr {
                             match a {
                                 Address::V4(b) => (std::net::Ipv4Addr::from(*b), port).into(),
-                                Address::V6(b, scope) => std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
-                                    std::net::Ipv6Addr::from(*b),
-                                    port,
-                                    0,
-                                    *scope,
-                                )),
+                                Address::V6(b, scope) => {
+                                    std::net::SocketAddr::V6(std::net::SocketAddrV6::new(
+                                        std::net::Ipv6Addr::from(*b),
+                                        port,
+                                        0,
+                                        *scope,
+                                    ))
+                                }
                             }
                         };
                         match spec {
@@ -261,7 +274,8 @@ impl Settings {
         // `p2p` is x-peers': with it a peer may connect on `/p2p` without
         // being a named user. Without node-local services nobody listens.
         if admin.p2p && !http {
-            not_implemented.push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
+            not_implemented
+                .push("p2p = on (no HTTP server: no incoming peer connections)".to_string());
         }
 
         // C++ `if (!tls_cert.empty()) { use_certificate_chain_file(tls_cert);
@@ -271,6 +285,16 @@ impl Settings {
             certificate: startup.current_dir_join(&options.tls_cert),
             key: startup.current_dir_join(&options.tls_key),
         });
+        // C++ `for (ca : root_ca) sslContext.load_verify_file(ca);`
+        let tls_trustfiles: Vec<PathBuf> = if http {
+            options
+                .tls_trustfile
+                .iter()
+                .map(|file| startup.current_dir_join(file))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The C++ node opens a TLS listener without a certificate and
         // fails every handshake on it. Here the node does not start: a
         // listener nobody can connect to is a configuration error.
@@ -301,11 +325,14 @@ impl Settings {
             packages,
             http_listen,
             tls,
+            tls_trustfiles,
             service_threads: {
                 // 0 is taken as 1 (`http.rs` says so in the log). Too many
                 // for the store's sessions is refused, not cut down and
                 // not left to whichever thread starts last.
-                let threads = usize::try_from(options.service_threads).unwrap_or(usize::MAX).max(1);
+                let threads = usize::try_from(options.service_threads)
+                    .unwrap_or(usize::MAX)
+                    .max(1);
                 if http {
                     psinode_http::threads::check_slots(
                         threads.min(1 << 20),

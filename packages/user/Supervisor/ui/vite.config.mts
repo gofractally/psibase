@@ -192,7 +192,6 @@ export default defineConfig((config) => ({
         minify: true,
         sourcemap: false,
         rollupOptions: {
-            external: ["hash.js", "elliptic"],
             input: {
                 main: path.resolve(appDirectory, "index.html"),
                 // The frame of a page that only uses clientPlugin(): the host of client plugins without the legacy supervisor's startup.

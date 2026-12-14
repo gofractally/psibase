@@ -3,6 +3,7 @@ import type { Alias, ConfigEnv, Plugin, UserConfig } from "vite";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 import tsconfigPaths from "vite-tsconfig-paths";
@@ -17,6 +18,56 @@ export interface SharedViteConfigOptions {
     additionalManualChunks?: Record<string, string[]>;
     uiFramework?: string;
 }
+
+/**
+ * Whether a file of the build is named by its content as the output
+ * patterns below name it: under assets/, and before its extension `-` or
+ * `.` and eight characters of the base64url alphabet with a digit or a
+ * capital among them. THE SAME RULE as `has_hashed_name` in
+ * packages/user/Ipfs/query-service/src/site.rs, which answers such a file
+ * to be kept for good only if it is also on the list written here.
+ */
+export const hasHashedName = (fileName: string): boolean => {
+    const match = /(?:^|\/)assets\/(?:.*\/)?[^/]*[-.]([A-Za-z0-9_-]{8})\.[^./]+$/.exec(fileName);
+    return !!match && /[0-9A-Z]/.test(match[1]);
+};
+
+/**
+ * A name under assets/ for a file the bundler does not name: its content's
+ * hash in the bundler's own shape (eight base64url characters with a digit
+ * or a capital among them: `hasHashedName`), so that the file is listed in
+ * `/_immutable.txt` and kept by a browser like the bundler's own.
+ */
+export const contentName = (stem: string, extension: string, source: Buffer): string => {
+    const digest = createHash("sha256").update(source).digest("base64url");
+    let at = 0;
+    while (at + 8 < digest.length && !/[0-9A-Z]/.test(digest.slice(at, at + 8))) at++;
+    return `assets/${stem}-${digest.slice(at, at + 8)}${extension}`;
+};
+
+/**
+ * Writes `/_immutable.txt`: the files of this build that the bundler named by
+ * their content, one path a line. The site's server keeps none of a site's
+ * files for good on the shape of its name alone (a file named by hand, or
+ * copied from public/, can have the shape, and be replaced under the same
+ * name); it asks this list, which names only what this build produced and
+ * named itself. (gofractally/psibase#2315; packages/user/Ipfs/SITES.md)
+ */
+const immutableList: Pick<Plugin, "generateBundle"> = {
+    generateBundle: {
+        // After every plugin has added its files (the stylesheet, a
+        // page's own emitted assets).
+        order: "post",
+        handler(_, bundle) {
+            const names = Object.keys(bundle).filter(hasHashedName).sort();
+            this.emitFile({
+                type: "asset",
+                fileName: "_immutable.txt",
+                source: names.map((name) => `${name}\n`).join(""),
+            });
+        },
+    },
+};
 
 export function createSharedViteConfig(
     options?: SharedViteConfigOptions,
@@ -69,12 +120,14 @@ export function createSharedViteConfig(
         ? {
               name: "shared-vite-config",
               ...userConfig,
+              ...immutableList,
           }
         : {
               name: "shared-vite-config",
               config: () => ({
                   ...userConfig,
               }),
+              ...immutableList,
           };
 }
 
@@ -101,10 +154,21 @@ export function createPsibaseConfig(
 ): Plugin {
     const isDevServer = config.command === "serve";
 
+    // THE LIBRARY IS PART OF THE PAGE'S OWN BUILD (gofractally/psibase#2315).
+    // It used to be left outside, as the node's `/common/common-lib.js`: a
+    // file with a fixed name, which a browser must ask about at every load
+    // of every page of every host ("still the same?", on a connection of
+    // its own more often than not: two round trips before the page's first
+    // call), and of which a browser fetched one whole copy for each host
+    // anyway. Built in, the part of it a page uses is in the page's own
+    // files, which are named by their content and never asked about again;
+    // the page's document, which names them, is still checked at every
+    // load, so a new build shows at once. `bundleCommonLib: false` keeps
+    // the old way for a page that has a reason to.
     const {
         uiFramework = "react",
         appDirectory,
-        bundleCommonLib = false,
+        bundleCommonLib = true,
         additionalAliases = [],
     } = options;
 
@@ -138,8 +202,62 @@ export function createPsibaseConfig(
         ...additionalAliases,
     ];
 
+    // `<script src="/common/preferences.js">` in a page's <head> (the
+    // person's scheme before the first picture; not a module, so the build
+    // does not touch it) is the same kind of file: fixed name, asked about
+    // at every load, and the page is not drawn until it is answered. The
+    // page gets its own copy under a name made of its content.
+    const PREFERENCES_TAG = '<script src="/common/preferences.js"></script>';
+    const COMMON_LIB_PRELOAD =
+        /[ \t]*<link rel="modulepreload" href="\/common\/common-lib\.js"[^>]*>\r?\n?/g;
+    const preferencesBuilt = path.resolve(commonLibSourcePath, "../dist/preferences.js");
+    let preferences: { fileName: string; source: Buffer } | undefined;
+    const ownCopies = !isDevServer && bundleCommonLib;
+
     return {
         name: "psibase",
+        configResolved(resolved) {
+            if (!ownCopies) return;
+            const input = resolved.build.rollupOptions.input;
+            const documents =
+                typeof input === "string"
+                    ? [input]
+                    : input
+                      ? Object.values(input)
+                      : [path.resolve(resolved.root, "index.html")];
+            const asked = documents.some(
+                (file) =>
+                    file.endsWith(".html") &&
+                    fs.existsSync(file) &&
+                    fs.readFileSync(file, "utf8").includes(PREFERENCES_TAG),
+            );
+            if (!asked) return;
+            if (!fs.existsSync(preferencesBuilt))
+                throw new Error(
+                    `${preferencesBuilt} is not built: build common-lib before a page that names /common/preferences.js`,
+                );
+            const source = fs.readFileSync(preferencesBuilt);
+            preferences = { fileName: contentName("preferences", ".js", source), source };
+        },
+        generateBundle() {
+            if (preferences)
+                this.emitFile({ type: "asset", fileName: preferences.fileName, source: preferences.source });
+        },
+        transformIndexHtml: {
+            order: "post",
+            handler(html) {
+                if (!ownCopies) return html;
+                // Nothing of the page imports the node's copy any more: a
+                // preload of it would fetch 80 kB nobody runs.
+                let out = html.replace(COMMON_LIB_PRELOAD, "");
+                if (preferences)
+                    out = out.replaceAll(
+                        PREFERENCES_TAG,
+                        `<script src="/${preferences.fileName}"></script>`,
+                    );
+                return out;
+            },
+        },
         config: () => ({
             server: {
                 port: 8081,

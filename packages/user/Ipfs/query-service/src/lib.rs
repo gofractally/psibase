@@ -61,7 +61,19 @@ pub const ESTIMATE_READS: u32 = 600;
 pub const MAX_ROWS: u64 = 65_536;
 
 /// What a path names, as `resolve` answers it.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde, async_graphql::SimpleObject)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+    async_graphql::SimpleObject,
+)]
 pub struct Resolved {
     /// "file" or "folder"
     pub kind: String,
@@ -97,9 +109,18 @@ pub mod site;
 /// body, sets its length, and answers `Range`, `If-Range`, `If-None-Match`
 /// and `HEAD` itself (gofractally/psibase#2431, piece 2). The same for a
 /// file asked of `ipfs.<host>` and for one of an account's site.
-pub fn rows_reply(content_type: &str, mut headers: Vec<psibase::HttpHeader>, rows: &psibase::HttpRows) -> psibase::HttpReply {
+pub fn rows_reply(
+    content_type: &str,
+    mut headers: Vec<psibase::HttpHeader>,
+    rows: &psibase::HttpRows,
+) -> psibase::HttpReply {
     headers.push(psibase::HttpHeader::new(psibase::SEND_ROWS_HEADER, "1"));
-    psibase::HttpReply { status: 200, contentType: content_type.into(), body: psio::to_pssz(rows).into(), headers }
+    psibase::HttpReply {
+        status: 200,
+        contentType: content_type.into(),
+        body: psio::to_pssz(rows).into(),
+        headers,
+    }
 }
 
 /// The answer for a stored file of more chunks than one reply can name
@@ -111,7 +132,12 @@ pub fn too_many_rows_reply(cid: &ipfs::core::Cid, chunks: u64) -> psibase::HttpR
         "handle": cid.to_string(),
         "chunks": format!("/ipfs/{cid}?chunks=0"),
     });
-    psibase::HttpReply { status: 500, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
+    psibase::HttpReply {
+        status: 500,
+        contentType: "application/json".into(),
+        body: value.to_string().into_bytes().into(),
+        headers: Vec::new(),
+    }
 }
 
 /// The headers that say a reply's body is the Brotli stream of the file
@@ -127,8 +153,16 @@ pub fn encoded(headers: &mut Vec<psibase::HttpHeader>, encoding: u8) {
 /// For a file stored compressed and a request that does not take Brotli:
 /// the refusal, in a sentence. The stored bytes are sent only as what
 /// they are; nothing here or in the node decompresses.
-pub fn not_acceptable(request: &psibase::HttpRequest, cid: &ipfs::core::Cid, encoding: u8) -> Option<psibase::HttpReply> {
-    if encoding != ipfs::core::BR || ipfs::core::compress::accepts_br(&request.get_header("accept-encoding").unwrap_or_default()) {
+pub fn not_acceptable(
+    request: &psibase::HttpRequest,
+    cid: &ipfs::core::Cid,
+    encoding: u8,
+) -> Option<psibase::HttpReply> {
+    if encoding != ipfs::core::BR
+        || ipfs::core::compress::accepts_br(
+            &request.get_header("accept-encoding").unwrap_or_default(),
+        )
+    {
         return None;
     }
     let text = format!(
@@ -138,7 +172,11 @@ pub fn not_acceptable(request: &psibase::HttpRequest, cid: &ipfs::core::Cid, enc
         status: 406,
         contentType: "text/plain; charset=utf-8".into(),
         body: text.into_bytes().into(),
-        headers: vec![psibase::HttpHeader::new("Vary", "Accept-Encoding"), psibase::HttpHeader::new("Cache-Control", "no-store"), psibase::HttpHeader::new("X-Content-Type-Options", "nosniff")],
+        headers: vec![
+            psibase::HttpHeader::new("Vary", "Accept-Encoding"),
+            psibase::HttpHeader::new("Cache-Control", "no-store"),
+            psibase::HttpHeader::new("X-Content-Type-Options", "nosniff"),
+        ],
     })
 }
 
@@ -158,7 +196,10 @@ pub mod read {
         if entry.kind == FOLDER || entry.cid.is_raw() {
             return entry.tsize;
         }
-        match NodeTable::with_service(IPFS).get_index_pk().get(&entry.cid.digest) {
+        match NodeTable::with_service(IPFS)
+            .get_index_pk()
+            .get(&entry.cid.digest)
+        {
             Some(node) => node.size,
             None => fault(&entry.cid, "its top node"),
         }
@@ -170,7 +211,11 @@ pub mod read {
             kind: if file { "file" } else { "folder" }.to_string(),
             handle: entry.cid.to_string(),
             size: file_size(entry),
-            content_type: if file { core::content_type_of(&entry.name).to_string() } else { String::new() },
+            content_type: if file {
+                core::content_type_of(&entry.name).to_string()
+            } else {
+                String::new()
+            },
             single_chunk: file && entry.cid.is_raw(),
             encoding: core::encoding_name(entry.encoding).to_string(),
             version: String::new(),
@@ -181,7 +226,13 @@ pub mod read {
     /// A stored folder as an entry that names it would have it.
     fn folder_entry(hash: &[u8; 32]) -> Option<Entry> {
         let row = FolderTable::with_service(IPFS).get_index_pk().get(hash)?;
-        Some(Entry { name: String::new(), cid: Cid::node(*hash), tsize: row.tsize, kind: FOLDER, encoding: core::PLAIN })
+        Some(Entry {
+            name: String::new(),
+            cid: Cid::node(*hash),
+            tsize: row.tsize,
+            kind: FOLDER,
+            encoding: core::PLAIN,
+        })
     }
 
     /// What `names` name under the stored folder `top`: one read for each
@@ -215,7 +266,11 @@ pub mod read {
         let (found, version) = walk(folder_entry(&root)?, &names, base)?;
         let mut answer = resolved(&found);
         if let Some(name) = names.last() {
-            answer.content_type = if found.kind == FILE { core::content_type_of(name).to_string() } else { String::new() };
+            answer.content_type = if found.kind == FILE {
+                core::content_type_of(name).to_string()
+            } else {
+                String::new()
+            };
         }
         answer.version = version.to_string();
         answer.root = Cid::node(root).to_string();
@@ -236,17 +291,28 @@ pub mod read {
         // A replicated chunk's bytes are in the write-only database, which
         // a query may read (and a transaction may not).
         if row.tier == core::REPLICATED {
-            let handle = psibase::KvHandle::new(psibase::DbId::WriteOnly, &psio::to_key(&(IPFS, CHUNK_DATA)), KvMode::Read);
+            let handle = psibase::KvHandle::new(
+                psibase::DbId::WriteOnly,
+                &psio::to_key(&(IPFS, CHUNK_DATA)),
+                KvMode::Read,
+            );
             return psibase::kv_get_bytes(&handle, hash);
         }
-        psibase::kv_get_bytes(&ipfs::store::chunk_data(IPFS, core::OBJECTIVE, KvMode::Read), hash)
+        psibase::kv_get_bytes(
+            &ipfs::store::chunk_data(IPFS, core::OBJECTIVE, KvMode::Read),
+            hash,
+        )
     }
 
     /// Where a chunk's bytes are: 0 objective, 1 replicated; -1: not
     /// stored. A node or a folder is objective.
     pub fn tier(cid: &Cid) -> i32 {
         if cid.is_raw() {
-            ChunkTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|c| c.refs > 0).map_or(-1, |c| c.tier as i32)
+            ChunkTable::with_service(IPFS)
+                .get_index_pk()
+                .get(&cid.digest)
+                .filter(|c| c.refs > 0)
+                .map_or(-1, |c| c.tier as i32)
         } else if stored(cid) {
             0
         } else {
@@ -262,21 +328,63 @@ pub mod read {
     /// have it (without a name), and a file's bytes. None: not stored.
     pub fn stat(cid: &Cid) -> Option<(Entry, u64)> {
         if cid.is_raw() {
-            let chunk = ChunkTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|c| c.refs > 0)?;
-            return Some((Entry { name: String::new(), cid: *cid, tsize: chunk.size as u64, kind: FILE, encoding: core::PLAIN }, chunk.size as u64));
+            let chunk = ChunkTable::with_service(IPFS)
+                .get_index_pk()
+                .get(&cid.digest)
+                .filter(|c| c.refs > 0)?;
+            return Some((
+                Entry {
+                    name: String::new(),
+                    cid: *cid,
+                    tsize: chunk.size as u64,
+                    kind: FILE,
+                    encoding: core::PLAIN,
+                },
+                chunk.size as u64,
+            ));
         }
-        if let Some(node) = NodeTable::with_service(IPFS).get_index_pk().get(&cid.digest) {
-            return (node.refs > 0 && !node.releasing).then(|| (Entry { name: String::new(), cid: *cid, tsize: node.tsize, kind: FILE, encoding: core::PLAIN }, node.size));
+        if let Some(node) = NodeTable::with_service(IPFS)
+            .get_index_pk()
+            .get(&cid.digest)
+        {
+            return (node.refs > 0 && !node.releasing).then(|| {
+                (
+                    Entry {
+                        name: String::new(),
+                        cid: *cid,
+                        tsize: node.tsize,
+                        kind: FILE,
+                        encoding: core::PLAIN,
+                    },
+                    node.size,
+                )
+            });
         }
-        let folder = FolderTable::with_service(IPFS).get_index_pk().get(&cid.digest).filter(|f| f.refs > 0 && !f.releasing)?;
-        Some((Entry { name: String::new(), cid: *cid, tsize: folder.tsize, kind: FOLDER, encoding: core::PLAIN }, 0))
+        let folder = FolderTable::with_service(IPFS)
+            .get_index_pk()
+            .get(&cid.digest)
+            .filter(|f| f.refs > 0 && !f.releasing)?;
+        Some((
+            Entry {
+                name: String::new(),
+                cid: *cid,
+                tsize: folder.tsize,
+                kind: FOLDER,
+                encoding: core::PLAIN,
+            },
+            0,
+        ))
     }
 
     /// The file's size, how many pages of chunks it has, and one page:
     /// the chunks under its `page`th lowest node, in order.
     pub fn chunks(cid: &Cid, page: u32) -> Option<(u64, u32, Vec<([u8; 32], u32)>)> {
         let (size, pages, rows) = chunk_rows(cid, page)?;
-        Some((size, pages, rows.into_iter().map(|row| (row.hash, row.size)).collect()))
+        Some((
+            size,
+            pages,
+            rows.into_iter().map(|row| (row.hash, row.size)).collect(),
+        ))
     }
 
     /// A stored file of more than one chunk as the rows that hold its
@@ -302,41 +410,72 @@ pub mod read {
         for next in 1..=pages {
             for chunk in &page {
                 if bytes % core::CHUNK as u64 != 0 || chunk.size == 0 {
-                    fault(cid, &format!("the whole of a chunk before {}", Cid::raw(chunk.hash)));
+                    fault(
+                        cid,
+                        &format!("the whole of a chunk before {}", Cid::raw(chunk.hash)),
+                    );
                 }
                 bytes += chunk.size as u64;
-                rows.push(psibase::HttpRow { db: store::chunk_db(chunk.tier) as u32, key: store::chunk_data_key(IPFS, &chunk.hash) });
+                rows.push(psibase::HttpRow {
+                    db: store::chunk_db(chunk.tier) as u32,
+                    key: store::chunk_data_key(IPFS, &chunk.hash),
+                });
             }
             if next == pages {
                 break;
             }
-            page = chunk_rows(cid, next).unwrap_or_else(|| fault(cid, "its top node")).2;
+            page = chunk_rows(cid, next)
+                .unwrap_or_else(|| fault(cid, "its top node"))
+                .2;
         }
         if bytes != size || rows.len() as u64 != count {
-            fault(cid, &format!("{} of its {size} bytes", size.saturating_sub(bytes)));
+            fault(
+                cid,
+                &format!("{} of its {size} bytes", size.saturating_sub(bytes)),
+            );
         }
-        Some(Ok(psibase::HttpRows { size, rowSize: core::CHUNK as u64, rows }))
+        Some(Ok(psibase::HttpRows {
+            size,
+            rowSize: core::CHUNK as u64,
+            rows,
+        }))
     }
 
     /// As `chunks`, with each chunk's whole small row (its tier too).
     fn chunk_rows(cid: &Cid, page: u32) -> Option<(u64, u32, Vec<Chunk>)> {
         let chunks = ChunkTable::with_service(IPFS);
         if cid.is_raw() {
-            let row = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs > 0)?;
-            return Some((row.size as u64, 1, if page == 0 { vec![row] } else { Vec::new() }));
+            let row = chunks
+                .get_index_pk()
+                .get(&cid.digest)
+                .filter(|c| c.refs > 0)?;
+            return Some((
+                row.size as u64,
+                1,
+                if page == 0 { vec![row] } else { Vec::new() },
+            ));
         }
         let nodes = NodeTable::with_service(IPFS);
-        let root = nodes.get_index_pk().get(&cid.digest).filter(|n| n.refs > 0)?;
+        let root = nodes
+            .get_index_pk()
+            .get(&cid.digest)
+            .filter(|n| n.refs > 0)?;
         let size = root.size;
         let pages = size.div_ceil((core::CHUNK * core::MAX_LINKS) as u64) as u32;
-        let links = |hash: &[u8; 32]| store::node_links(IPFS, hash).unwrap_or_else(|| fault(cid, &format!("the links of its node {}", Cid::node(*hash))));
+        let links = |hash: &[u8; 32]| {
+            store::node_links(IPFS, hash).unwrap_or_else(|| {
+                fault(cid, &format!("the links of its node {}", Cid::node(*hash)))
+            })
+        };
         let mut depth = root.depth;
         let mut children = links(&cid.digest);
         let mut page = page as u64;
         while depth > 1 {
             // Every child but the last is full: it covers 1,024^(depth-2) pages.
             let each = (core::MAX_LINKS as u64).pow(depth as u32 - 2);
-            let Some(child) = children.get((page / each) as usize).copied() else { return Some((size, pages, Vec::new())) };
+            let Some(child) = children.get((page / each) as usize).copied() else {
+                return Some((size, pages, Vec::new()));
+            };
             page %= each;
             children = links(&child);
             depth -= 1;
@@ -346,7 +485,12 @@ pub mod read {
         }
         let mut out = Vec::with_capacity(children.len());
         for hash in &children {
-            out.push(chunks.get_index_pk().get(hash).unwrap_or_else(|| fault(cid, &format!("its chunk {}", Cid::raw(*hash)))));
+            out.push(
+                chunks
+                    .get_index_pk()
+                    .get(hash)
+                    .unwrap_or_else(|| fault(cid, &format!("its chunk {}", Cid::raw(*hash)))),
+            );
         }
         Some((size, pages, out))
     }
@@ -356,15 +500,25 @@ pub mod read {
     /// The page's entries are decoded, and no others.
     pub fn list(folder: &[u8; 32], after: &str, first: usize) -> (Vec<Entry>, bool, usize) {
         let first = first.clamp(1, MAX_PAGE);
-        let Some(bytes) = store::folder_bytes(IPFS, folder) else { fault(&Cid::node(*folder), "its entries") };
+        let Some(bytes) = store::folder_bytes(IPFS, folder) else {
+            fault(&Cid::node(*folder), "its entries")
+        };
         let view = core::folder_view(&bytes);
         let count = if bytes.is_empty() { 0 } else { view.len() };
-        let mut from = if after.is_empty() || count == 0 { 0 } else { core::lower_bound(&view, after) };
+        let mut from = if after.is_empty() || count == 0 {
+            0
+        } else {
+            core::lower_bound(&view, after)
+        };
         if from < count && !after.is_empty() && core::entry_at(&view, from).name == after {
             from += 1;
         }
         let to = (from + first).min(count);
-        ((from..to).map(|i| core::entry_at(&view, i)).collect(), to < count, count)
+        (
+            (from..to).map(|i| core::entry_at(&view, i)).collect(),
+            to < count,
+            count,
+        )
     }
 
     /// The billed bytes of the rows that taking `cid` out of a folder
@@ -385,8 +539,16 @@ pub mod read {
             }
             *reads -= 1;
             if cid.is_raw() {
-                if let Some(chunk) = chunks.get_index_pk().get(&cid.digest).filter(|c| c.refs == 1) {
-                    bytes += if chunk.tier == core::REPLICATED { rows.chunk_row() } else { rows.chunk_rows(chunk.size as u64) };
+                if let Some(chunk) = chunks
+                    .get_index_pk()
+                    .get(&cid.digest)
+                    .filter(|c| c.refs == 1)
+                {
+                    bytes += if chunk.tier == core::REPLICATED {
+                        rows.chunk_row()
+                    } else {
+                        rows.chunk_rows(chunk.size as u64)
+                    };
                 }
             } else if let Some(node) = nodes.get_index_pk().get(&cid.digest) {
                 if node.refs != 1 {
@@ -398,10 +560,18 @@ pub mod read {
                 for child in store::node_links(IPFS, &cid.digest).unwrap_or_default() {
                     if !seen.contains(&child) {
                         seen.push(child);
-                        blocks.push(if node.depth == 1 { Cid::raw(child) } else { Cid::node(child) });
+                        blocks.push(if node.depth == 1 {
+                            Cid::raw(child)
+                        } else {
+                            Cid::node(child)
+                        });
                     }
                 }
-            } else if folders.get_index_pk().get(&cid.digest).is_some_and(|f| f.refs == 1) {
+            } else if folders
+                .get_index_pk()
+                .get(&cid.digest)
+                .is_some_and(|f| f.refs == 1)
+            {
                 let stored = store::folder_bytes(IPFS, &cid.digest).unwrap_or_default();
                 bytes += rows.folder_rows(stored.len() as u64);
                 if !stored.is_empty() {
@@ -417,7 +587,11 @@ pub mod read {
     /// release. None: nothing is there. If a folder on the way is named
     /// by something else too (a copy, another account), it stays as it
     /// is with everything in it, and nothing is released.
-    pub fn unpin_estimate(account: AccountNumber, names: &[&str], rows: &core::cost::Rows) -> Option<(u64, bool)> {
+    pub fn unpin_estimate(
+        account: AccountNumber,
+        names: &[&str],
+        rows: &core::cost::Rows,
+    ) -> Option<(u64, bool)> {
         let folders = FolderTable::with_service(IPFS);
         let (name, above) = names.split_last()?;
         let mut folder = store::root_of(IPFS, account)?;
@@ -443,15 +617,24 @@ pub mod read {
         use psibase::services::virtual_server as vserver;
         use psibase::ServiceWrapper;
         let native = psibase::KvHandle::new(psibase::DbId::Native, &[], KvMode::Read);
-        let key = (psibase::CODE_TABLE, psibase::NATIVE_TABLE_PRIMARY_INDEX, vserver::SERVICE);
-        let installed = psibase::kv_get::<psibase::CodeRow, _>(&native, &key).ok().flatten().is_some_and(|row| row.codeHash != psibase::Checksum256::default());
+        let key = (
+            psibase::CODE_TABLE,
+            psibase::NATIVE_TABLE_PRIMARY_INDEX,
+            vserver::SERVICE,
+        );
+        let installed = psibase::kv_get::<psibase::CodeRow, _>(&native, &key)
+            .ok()
+            .flatten()
+            .is_some_and(|row| row.codeHash != psibase::Checksum256::default());
         installed && vserver::Wrapper::call().is_billing_enabled()
     }
 
     /// What a stored row is billed as: the node's rule
     /// (gofractally/psibase#2509), the same on every network.
     pub fn rows() -> core::cost::Rows {
-        core::cost::Rows { cost: psibase::storage_cost }
+        core::cost::Rows {
+            cost: psibase::storage_cost,
+        }
     }
 
     /// The price now of taking `bytes` billed bytes of disk from the
@@ -568,7 +751,11 @@ mod service {
             name: e.name.clone(),
             kind: if file { "file" } else { "folder" }.to_string(),
             size: read::file_size(e),
-            content_type: if file { ipfs::core::content_type_of(&e.name).to_string() } else { String::new() },
+            content_type: if file {
+                ipfs::core::content_type_of(&e.name).to_string()
+            } else {
+                String::new()
+            },
             handle: e.cid.to_string(),
             encoding: ipfs::core::encoding_name(e.encoding).to_string(),
         }
@@ -577,7 +764,13 @@ mod service {
     fn page_of(folder: &Cid, first: Option<i32>, after: Option<String>) -> FolderPage {
         let first = first.map_or(DEFAULT_PAGE, |n| n.max(1) as usize);
         let (rows, more, count) = read::list(&folder.digest, after.as_deref().unwrap_or(""), first);
-        FolderPage { id: folder.to_string(), count: count as u32, end_cursor: rows.last().map(|e| e.name.clone()).unwrap_or_default(), entries: rows.iter().map(file_entry).collect(), has_next_page: more }
+        FolderPage {
+            id: folder.to_string(),
+            count: count as u32,
+            end_cursor: rows.last().map(|e| e.name.clone()).unwrap_or_default(),
+            entries: rows.iter().map(file_entry).collect(),
+            has_next_page: more,
+        }
     }
 
     #[derive(SimpleObject)]
@@ -594,7 +787,18 @@ mod service {
 
     fn chunk_page(cid: &Cid, page: u32) -> Option<ChunkPage> {
         let (size, pages, chunks) = read::chunks(cid, page)?;
-        Some(ChunkPage { size, pages, chunks: chunks.into_iter().map(|(hash, size)| ChunkRef { hash: ipfs::core::hex(&hash), handle: Cid::raw(hash).to_string(), size }).collect() })
+        Some(ChunkPage {
+            size,
+            pages,
+            chunks: chunks
+                .into_iter()
+                .map(|(hash, size)| ChunkRef {
+                    hash: ipfs::core::hex(&hash),
+                    handle: Cid::raw(hash).to_string(),
+                    size,
+                })
+                .collect(),
+        })
     }
 
     struct Query;
@@ -603,13 +807,25 @@ mod service {
     impl Query {
         /// A folder of an account's files, a page at a time in the order
         /// of the names. Null: there is no such folder.
-        async fn folder(&self, account: AccountNumber, path: String, first: Option<i32>, after: Option<String>) -> Option<FolderPage> {
+        async fn folder(
+            &self,
+            account: AccountNumber,
+            path: String,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Option<FolderPage> {
             let found = read::resolve(account, "", &path)?;
-            (found.kind == "folder").then(|| page_of(&Cid::parse(&found.handle).unwrap(), first, after))
+            (found.kind == "folder")
+                .then(|| page_of(&Cid::parse(&found.handle).unwrap(), first, after))
         }
 
         /// What `path` names under `folder` of the account's files. Null: nothing.
-        async fn resolve(&self, account: AccountNumber, folder: String, path: String) -> Option<Resolved> {
+        async fn resolve(
+            &self,
+            account: AccountNumber,
+            folder: String,
+            path: String,
+        ) -> Option<Resolved> {
             read::resolve(account, &folder, &path)
         }
 
@@ -618,13 +834,30 @@ mod service {
         /// entries carry.
         async fn stat(&self, handles: Vec<String>) -> async_graphql::Result<Vec<Stat>> {
             if handles.len() > MAX_HAVE {
-                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+                return Err(async_graphql::Error::new(
+                    "at most 1024 content ids in one question",
+                ));
             }
             Ok(handles
                 .iter()
                 .map(|h| match Cid::parse(h).and_then(|cid| read::stat(&cid)) {
-                    Some((entry, size)) => Stat { stored: true, kind: if entry.kind == ipfs::FILE { "file" } else { "folder" }.to_string(), size, tsize: entry.tsize },
-                    None => Stat { stored: false, kind: String::new(), size: 0, tsize: 0 },
+                    Some((entry, size)) => Stat {
+                        stored: true,
+                        kind: if entry.kind == ipfs::FILE {
+                            "file"
+                        } else {
+                            "folder"
+                        }
+                        .to_string(),
+                        size,
+                        tsize: entry.tsize,
+                    },
+                    None => Stat {
+                        stored: false,
+                        kind: String::new(),
+                        size: 0,
+                        tsize: 0,
+                    },
                 })
                 .collect())
         }
@@ -632,9 +865,14 @@ mod service {
         /// For each content id (a chunk's, a node's or a folder's): whether it is stored.
         async fn have(&self, handles: Vec<String>) -> async_graphql::Result<Vec<bool>> {
             if handles.len() > MAX_HAVE {
-                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+                return Err(async_graphql::Error::new(
+                    "at most 1024 content ids in one question",
+                ));
             }
-            Ok(handles.iter().map(|h| Cid::parse(h).is_some_and(|cid| read::stored(&cid))).collect())
+            Ok(handles
+                .iter()
+                .map(|h| Cid::parse(h).is_some_and(|cid| read::stored(&cid)))
+                .collect())
         }
 
         /// For each content id: where its bytes are kept (0 objective, 1
@@ -642,9 +880,14 @@ mod service {
         /// objective sends it again if it is only replicated.
         async fn tiers(&self, handles: Vec<String>) -> async_graphql::Result<Vec<i32>> {
             if handles.len() > MAX_HAVE {
-                return Err(async_graphql::Error::new("at most 1024 content ids in one question"));
+                return Err(async_graphql::Error::new(
+                    "at most 1024 content ids in one question",
+                ));
             }
-            Ok(handles.iter().map(|h| Cid::parse(h).map_or(-1, |cid| read::tier(&cid))).collect())
+            Ok(handles
+                .iter()
+                .map(|h| Cid::parse(h).map_or(-1, |cid| read::tier(&cid)))
+                .collect())
         }
 
         /// A stored file's chunks, in order, 1,024 a page. Null: not stored.
@@ -654,14 +897,24 @@ mod service {
 
         /// What an account uploaded and has not put in a file yet
         /// (content ids), after the content id `after`.
-        async fn holds(&self, account: AccountNumber, first: Option<i32>, after: Option<String>) -> Vec<String> {
-            let first = first.map_or(DEFAULT_PAGE, |n| n.max(1) as usize).min(MAX_PAGE);
+        async fn holds(
+            &self,
+            account: AccountNumber,
+            first: Option<i32>,
+            after: Option<String>,
+        ) -> Vec<String> {
+            let first = first
+                .map_or(DEFAULT_PAGE, |n| n.max(1) as usize)
+                .min(MAX_PAGE);
             let table = ipfs::tables::HoldTable::with_service(read::IPFS);
             let after = after.and_then(|a| Cid::parse(&a));
             table
                 .get_index_pk()
                 .range((account, 0u8, [0u8; 32])..=(account, 0xffu8, [0xffu8; 32]))
-                .map(|hold| Cid { codec: hold.codec, digest: hold.hash })
+                .map(|hold| Cid {
+                    codec: hold.codec,
+                    digest: hold.hash,
+                })
                 .filter(|cid| after.map_or(true, |a| (cid.codec, cid.digest) > (a.codec, a.digest)))
                 .take(first)
                 .map(|cid| cid.to_string())
@@ -672,8 +925,16 @@ mod service {
         /// pays no tokens: `refund` is 0.)
         async fn price(&self, bytes: u64) -> Price {
             match read::quote(bytes) {
-                Some((cost, refund)) => Price { billed: true, cost: cost.to_string(), refund: refund.to_string() },
-                None => Price { billed: false, cost: "0".into(), refund: "0".into() },
+                Some((cost, refund)) => Price {
+                    billed: true,
+                    cost: cost.to_string(),
+                    refund: refund.to_string(),
+                },
+                None => Price {
+                    billed: false,
+                    cost: "0".into(),
+                    refund: "0".into(),
+                },
             }
         }
 
@@ -684,21 +945,38 @@ mod service {
         /// uploader's reserved disk, which its next upload uses first.
         async fn upload_price(&self, kept: u64, held: u64) -> UploadPrice {
             let cost = read::quote(kept.saturating_add(held)).map(|all| all.0);
-            UploadPrice { billed: cost.is_some(), cost: cost.unwrap_or(0).to_string() }
+            UploadPrice {
+                billed: cost.is_some(),
+                cost: cost.unwrap_or(0).to_string(),
+            }
         }
 
         /// An estimate of what unpinning `path` from the account's files
         /// would release. Null: nothing is there.
-        async fn unpin_estimate(&self, account: AccountNumber, path: String) -> Option<UnpinEstimate> {
+        async fn unpin_estimate(
+            &self,
+            account: AccountNumber,
+            path: String,
+        ) -> Option<UnpinEstimate> {
             let names = ipfs::core::split_path(&path).ok()?;
             let (bytes, complete) = read::unpin_estimate(account, &names, &read::rows())?;
             let quote = read::quote(bytes);
-            Some(UnpinEstimate { bytes, complete, billed: quote.is_some(), refund: quote.map_or(0, |q| q.1).to_string() })
+            Some(UnpinEstimate {
+                bytes,
+                complete,
+                billed: quote.is_some(),
+                refund: quote.map_or(0, |q| q.1).to_string(),
+            })
         }
     }
 
     fn json(status: u16, value: serde_json::Value) -> HttpReply {
-        HttpReply { status, contentType: "application/json".into(), body: value.to_string().into_bytes().into(), headers: Vec::new() }
+        HttpReply {
+            status,
+            contentType: "application/json".into(),
+            body: value.to_string().into_bytes().into(),
+            headers: Vec::new(),
+        }
     }
 
     fn not_found() -> HttpReply {
@@ -716,7 +994,14 @@ mod service {
     /// Brotli; one that does not is told so (406): nothing is decompressed
     /// here or by the node. A file asked by its id alone has no encoding:
     /// the id names the stored bytes, and those are what is sent.
-    fn file_reply(request: &HttpRequest, cid: &Cid, name: &str, named: bool, immutable: bool, encoding: u8) -> HttpReply {
+    fn file_reply(
+        request: &HttpRequest,
+        cid: &Cid,
+        name: &str,
+        named: bool,
+        immutable: bool,
+        encoding: u8,
+    ) -> HttpReply {
         if let Some(refused) = super::not_acceptable(request, cid, encoding) {
             return refused;
         }
@@ -738,7 +1023,14 @@ mod service {
         let shown = ipfs::core::shown_as(name);
         let mut headers = vec![
             HttpHeader::new("ETag", &format!("\"{cid}\"")),
-            HttpHeader::new("Cache-Control", if immutable { "public, max-age=31536000, immutable" } else { "no-cache" }),
+            HttpHeader::new(
+                "Cache-Control",
+                if immutable {
+                    "public, max-age=31536000, immutable"
+                } else {
+                    "no-cache"
+                },
+            ),
             HttpHeader::new("Content-Security-Policy", "sandbox; default-src 'none'"),
             HttpHeader::new("X-Content-Type-Options", "nosniff"),
         ];
@@ -752,7 +1044,12 @@ mod service {
             }
             return not_found();
         };
-        HttpReply { status: 200, contentType: shown.content_type.into(), body: bytes.into(), headers }
+        HttpReply {
+            status: 200,
+            contentType: shown.content_type.into(),
+            body: bytes.into(),
+            headers,
+        }
     }
 
     /// The Files page itself (`../ui`, this app's site), for a page load
@@ -786,7 +1083,11 @@ mod service {
     }
 
     fn arg<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-        query.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value))
+        query.split('&').find_map(|pair| {
+            pair.split_once('=')
+                .filter(|(key, _)| *key == name)
+                .map(|(_, value)| value)
+        })
     }
 
     /// `POST /plugin-ids`: the content id of each named plugin file of an
@@ -801,9 +1102,21 @@ mod service {
     /// (gofractally/psibase#2443).
     fn plugin_ids(request: &HttpRequest) -> HttpReply {
         const MOST: usize = 256;
-        let asked: Option<Vec<(String, String)>> = serde_json::from_slice::<serde_json::Value>(&request.body).ok().and_then(|body| {
-            body.get("files")?.as_array()?.iter().map(|file| Some((file.get("site")?.as_str()?.to_string(), file.get("path")?.as_str()?.to_string()))).collect()
-        });
+        let asked: Option<Vec<(String, String)>> =
+            serde_json::from_slice::<serde_json::Value>(&request.body)
+                .ok()
+                .and_then(|body| {
+                    body.get("files")?
+                        .as_array()?
+                        .iter()
+                        .map(|file| {
+                            Some((
+                                file.get("site")?.as_str()?.to_string(),
+                                file.get("path")?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                });
         let mut reply = match asked {
             Some(files) if files.len() <= MOST => {
                 let ids: Vec<Option<String>> = files
@@ -813,13 +1126,21 @@ mod service {
                             return None;
                         }
                         let account = AccountNumber::from_exact(site).ok()?;
-                        read::resolve(account, crate::site::SITE_FOLDER, path).filter(|found| found.kind == "file").map(|found| found.handle)
+                        read::resolve(account, crate::site::SITE_FOLDER, path)
+                            .filter(|found| found.kind == "file")
+                            .map(|found| found.handle)
                     })
                     .collect();
                 json(200, serde_json::json!({ "ids": ids }))
             }
-            Some(_) => json(400, serde_json::json!({ "error": "too many files asked about" })),
-            None => json(400, serde_json::json!({ "error": "the body is {\"files\":[{\"site\":...,\"path\":...}]}" })),
+            Some(_) => json(
+                400,
+                serde_json::json!({ "error": "too many files asked about" }),
+            ),
+            None => json(
+                400,
+                serde_json::json!({ "error": "the body is {\"files\":[{\"site\":...,\"path\":...}]}" }),
+            ),
         };
         reply.headers = psibase::allow_cors_with_origin("*");
         reply
@@ -829,7 +1150,10 @@ mod service {
         let target = request.target.to_string_lossy();
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         if request.method == "POST" && path == "/graphql" && request.contentType == CHUNK_REQUEST {
-            let cid = std::str::from_utf8(&request.body).ok().and_then(|text| Cid::parse(text.trim())).filter(|cid| cid.is_raw());
+            let cid = std::str::from_utf8(&request.body)
+                .ok()
+                .and_then(|text| Cid::parse(text.trim()))
+                .filter(|cid| cid.is_raw());
             // Asked by the client's host, which is a page of another origin
             // (the supervisor's): the reply says it may be read there, as a
             // GraphQL reply does. Without it a browser gives the host nothing.
@@ -838,7 +1162,12 @@ mod service {
                 reply.headers = psibase::allow_cors_with_origin("*");
                 return Some(reply);
             };
-            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: bytes.into(), headers: psibase::allow_cors_with_origin("*") });
+            return Some(HttpReply {
+                status: 200,
+                contentType: "application/octet-stream".into(),
+                body: bytes.into(),
+                headers: psibase::allow_cors_with_origin("*"),
+            });
         }
         if request.method == "POST" && path == "/plugin-ids" {
             return Some(plugin_ids(request));
@@ -849,7 +1178,12 @@ mod service {
         if let Some(rest) = path.strip_prefix("/ipfs/") {
             let rest = unescape(rest)?;
             let (id, inner) = rest.split_once('/').unwrap_or((&rest, ""));
-            let Some(cid) = Cid::parse(id) else { return Some(json(400, serde_json::json!({ "error": "not-a-content-id" }))) };
+            let Some(cid) = Cid::parse(id) else {
+                return Some(json(
+                    400,
+                    serde_json::json!({ "error": "not-a-content-id" }),
+                ));
+            };
             if let Some(page) = arg(query, "chunks") {
                 let page = chunk_page(&cid, page.parse().unwrap_or(0));
                 return Some(match page {
@@ -863,18 +1197,37 @@ mod service {
             // A folder's id, and perhaps a path under it. What a content
             // id names never changes: by the folder's id, a file is the
             // file of that version for ever.
-            if let Some((top, _)) = read::stat(&cid).filter(|(entry, _)| entry.kind == ipfs::FOLDER) {
-                let Ok(names) = ipfs::core::split_path(inner) else { return Some(not_found()) };
-                let Some((found, _)) = read::walk(top, &names, 0) else { return Some(not_found()) };
+            if let Some((top, _)) = read::stat(&cid).filter(|(entry, _)| entry.kind == ipfs::FOLDER)
+            {
+                let Ok(names) = ipfs::core::split_path(inner) else {
+                    return Some(not_found());
+                };
+                let Some((found, _)) = read::walk(top, &names, 0) else {
+                    return Some(not_found());
+                };
                 if found.kind == ipfs::FILE {
-                    return Some(file_reply(request, &found.cid, names.last().copied().unwrap_or(""), true, true, found.encoding));
+                    return Some(file_reply(
+                        request,
+                        &found.cid,
+                        names.last().copied().unwrap_or(""),
+                        true,
+                        true,
+                        found.encoding,
+                    ));
                 }
                 return Some(listing(&found.cid, query));
             }
             if !inner.is_empty() {
                 return Some(not_found());
             }
-            return Some(file_reply(request, &cid, "", false, true, ipfs::core::PLAIN));
+            return Some(file_reply(
+                request,
+                &cid,
+                "",
+                false,
+                true,
+                ipfs::core::PLAIN,
+            ));
         }
         if let Some(rest) = path.strip_prefix("/@") {
             let rest = unescape(rest)?;
@@ -883,14 +1236,38 @@ mod service {
             // is there": the site's files answer it (the file manager,
             // ../ui, which says so in its own words). A file is its bytes
             // to whoever asks.
-            let wants_page = request.headers.iter().any(|h| h.matches("Accept") && h.value.to_string_lossy().starts_with("text/html"));
-            let nothing = || if wants_page { files_page(request) } else { Some(not_found()) };
-            let Ok(account) = AccountNumber::from_exact(account) else { return nothing() };
-            let Some(found) = read::resolve(account, "", path) else { return nothing() };
+            let wants_page = request
+                .headers
+                .iter()
+                .any(|h| h.matches("Accept") && h.value.to_string_lossy().starts_with("text/html"));
+            let nothing = || {
+                if wants_page {
+                    files_page(request)
+                } else {
+                    Some(not_found())
+                }
+            };
+            let Ok(account) = AccountNumber::from_exact(account) else {
+                return nothing();
+            };
+            let Some(found) = read::resolve(account, "", path) else {
+                return nothing();
+            };
             let cid = Cid::parse(&found.handle)?;
             if found.kind == "file" {
-                let encoding = if found.encoding == "br" { ipfs::core::BR } else { ipfs::core::PLAIN };
-                return Some(file_reply(request, &cid, path.rsplit('/').next().unwrap_or(""), true, false, encoding));
+                let encoding = if found.encoding == "br" {
+                    ipfs::core::BR
+                } else {
+                    ipfs::core::PLAIN
+                };
+                return Some(file_reply(
+                    request,
+                    &cid,
+                    path.rsplit('/').next().unwrap_or(""),
+                    true,
+                    false,
+                    encoding,
+                ));
             }
             if wants_page {
                 return None;
@@ -902,7 +1279,11 @@ mod service {
 
     /// A folder's listing, a page of it, as JSON.
     fn listing(folder: &Cid, query: &str) -> HttpReply {
-        let page = page_of(folder, arg(query, "first").and_then(|n| n.parse().ok()), arg(query, "after").and_then(unescape));
+        let page = page_of(
+            folder,
+            arg(query, "first").and_then(|n| n.parse().ok()),
+            arg(query, "after").and_then(unescape),
+        );
         json(
             200,
             serde_json::json!({
@@ -934,7 +1315,11 @@ mod service {
     /// nothing at that path in a folder that has no `index.html`. See
     /// `site.rs` and SITES.md.
     #[action]
-    fn serveSite(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+    fn serveSite(
+        account: AccountNumber,
+        folder: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
         site::serve(account, &folder, &request)
     }
 
@@ -951,7 +1336,14 @@ mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        None.or_else(|| serve_files(&request)).or_else(|| serve_pql(&request, &crate::apps::Apps)).or_else(|| serve_graphql(&request, Query)).or_else(|| serve_graphiql(&request))
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
+        None.or_else(|| serve_files(&request))
+            .or_else(|| serve_pql(&request, &crate::apps::Apps))
+            .or_else(|| serve_graphql(&request, Query))
+            .or_else(|| serve_graphiql(&request))
     }
 }

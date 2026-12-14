@@ -19,6 +19,14 @@ mod service {
             profiles::Wrapper::call().getProfile(account)
         }
 
+        /// THE ACCOUNT'S PREFERRED PROVIDER: the origin of the node at which
+        /// it can be reached (`https://node.example`); EMPTY: it has named
+        /// none. Public. It follows `setProvider`, and needs no profile to
+        /// have been set.
+        fn provider(&self, account: AccountNumber) -> String {
+            profiles::Wrapper::call().getProvider(account)
+        }
+
         /// Where the account's picture is served on this service's own
         /// site (`/avatar/<account>`); EMPTY: it has none. A new account
         /// has none, so who shows a picture asks this first and asks for
@@ -30,7 +38,9 @@ mod service {
         /// read from the site's rows.
         fn avatar(&self, account: AccountNumber) -> String {
             let path = format!("/avatar/{account}");
-            match psibase::services::sites::Wrapper::call().getProps(profiles::SERVICE, path.clone().into()) {
+            match psibase::services::sites::Wrapper::call()
+                .getProps(profiles::SERVICE, path.clone().into())
+            {
                 Some(_) => path,
                 None => String::new(),
             }

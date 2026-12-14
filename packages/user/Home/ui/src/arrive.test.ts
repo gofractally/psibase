@@ -1,0 +1,276 @@
+import { describe, expect, it } from "vitest";
+
+import { MAX_SHOWN_PATH, askedOnce, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
+
+describe("only an app the person has installed is framed", () => {
+    it("frames an app that is in the account's list", () => {
+        expect(mayFrame({ app: "forum", inDock: true })).toBe(true);
+    });
+    it("frames no app that is not, listed in the store or not", () => {
+        expect(mayFrame({ app: "evil", inDock: false })).toBe(false);
+    });
+    it("frames the dock's own two, which are in nobody's list", () => {
+        expect(isOwn("appstore")).toBe(true);
+        expect(isOwn("supervisor")).toBe(true);
+        expect(isOwn("forum")).toBe(false);
+        expect(mayFrame({ app: "appstore", inDock: false })).toBe(true);
+        expect(mayFrame({ app: "supervisor", inDock: false })).toBe(true);
+    });
+});
+
+describe("another app's approval page on top of the app in front", () => {
+    // (Mallory lists `shop` and `evil`; the person added `shop` only. The store has named both to the dock.)
+    const installed = new Set(["shop", "tokens"]);
+    const now = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => app === "shop", mayShow: (app: string) => mayFrame({ app, inDock: installed.has(app) }) };
+    it("is put up for an app the account has installed", () => {
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, now)).toBe(true);
+    });
+    it("is NOT put up for an app the store lists that the account has not installed, whichever installed app asks", () => {
+        expect(mayPutOnTop({ app: "evil", askerApp: "shop" }, now)).toBe(false);
+    });
+    it("is not put up over a second one, for an app that is not in front, or for one whose page is not loaded", () => {
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, asking: true })).toBe(false);
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, active: "forum" })).toBe(false);
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, active: undefined })).toBe(false);
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, loaded: () => false })).toBe(false);
+    });
+});
+
+describe("the place the dock keeps while the store's page of the app is shown", () => {
+    it("is kept while the store is at that app's listing", () => {
+        expect(atListing("/app/evil", "evil")).toBe(true);
+        expect(atListing("/app/evil?tab=reviews", "evil")).toBe(true);
+        expect(atListing("/app/evil#about", "evil")).toBe(true);
+        expect(atListing("/app/evil/reviews", "evil")).toBe(true);
+    });
+    it("is let go when the store's page is anywhere else", () => {
+        expect(atListing("/", "evil")).toBe(false);
+        expect(atListing("/app/evil2", "evil")).toBe(false);
+        expect(atListing("/app/forum", "evil")).toBe(false);
+        expect(atListing("/category/games", "evil")).toBe(false);
+    });
+});
+
+describe("going on to what was kept", () => {
+    const carried = { app: "evil", path: "/x?y", who: "alice" };
+    const now = { who: "alice", active: "appstore", inDock: (app: string) => app === "evil" };
+    it("happens when the account's list has the app the dock kept the place for", () => {
+        expect(mayGoOn(carried, now)).toBe(true);
+    });
+    it("does not while the app is not in the account's list", () => {
+        expect(mayGoOn(carried, { ...now, inDock: () => false })).toBe(false);
+    });
+    it("does not for another app that was added meanwhile", () => {
+        expect(mayGoOn(carried, { ...now, inDock: (app) => app === "forum" })).toBe(false);
+    });
+    it("does not once the person has left the store, or the account is another, or nothing was kept", () => {
+        expect(mayGoOn(carried, { ...now, active: "forum" })).toBe(false);
+        expect(mayGoOn(carried, { ...now, active: undefined })).toBe(false);
+        expect(mayGoOn(carried, { ...now, who: "bob" })).toBe(false);
+        expect(mayGoOn(carried, { ...now, who: null })).toBe(false);
+        expect(mayGoOn(undefined, now)).toBe(false);
+    });
+});
+
+describe("the address asked for, as text", () => {
+    it("is shown as it would be sent, never decoded", () => {
+        expect(plainPath("/x?y=1#z")).toBe("/x?y=1#z");
+        expect(plainPath("/a/%2e%2e/pay?to=%40mallory")).toBe("/a/%2e%2e/pay?to=%40mallory");
+    });
+    it("writes anything that is not plain printable ASCII in its percent form", () => {
+        expect(plainPath("/a b")).toBe("/a%20b");
+        // (A Cyrillic "а", and the character that turns a line round.)
+        expect(plainPath("/p\u0430y")).toBe("/p%D0%B0y");
+        expect(plainPath("/x\u202egnp.exe")).toBe("/x%E2%80%AEgnp.exe");
+        expect(plainPath("/x\u007f")).toBe("/x%7F");
+    });
+    it("survives half of a pair", () => {
+        expect(plainPath("/x\ud800")).toBe("/x%EF%BF%BD");
+    });
+    it("where nothing is opened by it, a long one is shown by its start and its END, with its length", () => {
+        const long = `/${"a".repeat(300)}?to=mallory`;
+        const shown = shownPath(long);
+        expect(shown.startsWith("/aaaa")).toBe(true);
+        expect(shown).toContain("?to=mallory (312 characters)");
+        expect(shown).toContain("…");
+        expect(shownPath(`/${"a".repeat(MAX_SHOWN_PATH - 1)}`)).toBe(`/${"a".repeat(MAX_SHOWN_PATH - 1)}`);
+    });
+});
+
+describe("the place the dock keeps is the place it shows, whole", () => {
+    it("keeps a place that is shown whole", () => {
+        expect(keptPlace("/x?y=1#z")).toEqual({ path: "/x?y=1#z" });
+        const most = `/${"a".repeat(MAX_SHOWN_PATH - 1)}`;
+        expect(keptPlace(most)).toEqual({ path: most });
+        expect(carriedWords({ app: "evil", path: most, name: "" }).where).toBe(most);
+    });
+    it("REFUSES one longer than the line shows: the app's first page is kept, and the length said (the end can hide nothing)", () => {
+        // (Review 3: 160 harmless characters, then what matters.)
+        const long = `/${"a".repeat(MAX_SHOWN_PATH)}?to=mallory`;
+        expect(keptPlace(long)).toEqual({ path: "/", cut: long.length });
+        // (Measured as it is shown: a short path of characters that are written long is refused too.)
+        expect(keptPlace(`/${"\u0430".repeat(30)}`)).toEqual({ path: "/", cut: 181 });
+        const words = carriedWords({ app: "evil", name: "", ...keptPlace(long) });
+        expect(words.where).toBe("/");
+        expect(words.after).toContain(`too long to show, ${long.length} characters, and was not kept`);
+    });
+});
+
+describe("a listing's name in the dock's own sentences", () => {
+    it("is said as plain text: no mark that turns the line round or hides in it, no quotation marks, single spaces", () => {
+        expect(plainName("Wallet")).toBe("Wallet");
+        expect(plainName("  My\t  App\u2028 ")).toBe("My App");
+        expect(plainName("Tokens\u202e\u2066\u200b\u200f\ufeff")).toBe("Tokens");
+        expect(plainName('Say "hi" \u201cnow\u201d')).toBe("Say hi now");
+        expect(plainName("\u0645\u062d\u0641\u0638\u0629")).toBe("\u0645\u062d\u0641\u0638\u0629");
+        expect([...plainName("x".repeat(90))].length).toBe(40);
+    });
+    it("is not said at all where it writes an account", () => {
+        expect(plainName("Tokens (@tokens)")).toBe("");
+        expect(plainName("Tokens (\uff20tokens)")).toBe("");
+        expect(plainName("@tokens")).toBe("");
+    });
+    it("comes AFTER the account, in the dock's quotation marks; the account alone where the name says no more", () => {
+        expect(namedApp("evil", "Wallet")).toBe('@evil ("Wallet")');
+        expect(namedApp("evil", "")).toBe("@evil");
+        expect(namedApp("evil", "Evil")).toBe("@evil");
+        expect(namedApp("evil", "Tokens (@tokens)\u202e")).toBe("@evil");
+    });
+});
+
+describe("the dock's line over the store's page", () => {
+    const at = { app: "evil", path: "/pay?to=mallory#now", name: "Wallet" };
+    it("says the account first, whatever the listing calls itself, and the place as text", () => {
+        const words = carriedWords(at);
+        expect(words.said).toBe('You were sent to @evil ("Wallet"), which is not one of your apps.');
+        expect(words.then).toContain("Nothing of it has been loaded.");
+        expect(words.where).toBe("/pay?to=mallory#now");
+        expect(words.after).toBe(".");
+        expect(words.no).toBe("Not now");
+    });
+    it("a listing that names itself as another account, with a mark that turns the line round, is named by its account alone", () => {
+        // (Review 3: the line began "You were sent to Tokens (@tokens)" with the true account after it, reversed.)
+        expect(carriedWords({ ...at, name: "Tokens (@tokens)\u202e" }).said).toBe("You were sent to @evil, which is not one of your apps.");
+        expect(carriedWords({ ...at, name: "Tokens\u202e" }).said).toBe('You were sent to @evil ("Tokens"), which is not one of your apps.');
+    });
+    it("names the app that asked BY ITS ACCOUNT, where one did", () => {
+        expect(carriedWords({ ...at, asker: { app: "forum", name: "Forum" } }).said).toBe('@forum wants to open @evil ("Wallet"), which is not one of your apps.');
+        expect(carriedWords({ ...at, asker: { app: "shop", name: "Wallet (@tokens)" } }).said).toBe('@shop wants to open @evil ("Wallet"), which is not one of your apps.');
+        expect(carriedWords({ ...at, asker: { app: "shop", name: "Corner Shop" } }).said).toBe('@shop ("Corner Shop") wants to open @evil ("Wallet"), which is not one of your apps.');
+    });
+    it("goes by the account alone where the listing has no name of its own", () => {
+        expect(carriedWords({ ...at, name: "" }).said).toBe("You were sent to @evil, which is not one of your apps.");
+        expect(carriedWords({ ...at, name: "evil" }).said).toBe("You were sent to @evil, which is not one of your apps.");
+    });
+});
+
+describe("signed out, at an app's address", () => {
+    it("says where the person was going, as text", () => {
+        expect(signInFirst({ app: "forum", path: "/c/x?y" })).toBe("You were going to @forum, at /c/x?y. Sign in first.");
+    });
+    it("says nothing of the kind for the dock's own two: nobody is told to sign in first for the store", () => {
+        expect(signInFirst({ app: "appstore", path: "/app/forum" })).toBe("");
+        expect(signInFirst({ app: "supervisor", path: "/" })).toBe("");
+    });
+});
+
+describe("how the person came to the store's page, said as it was", () => {
+    const at = { app: "vserver", path: "/#get", name: "Resources" };
+    it("a row of the dock's own that the person pressed: nobody sent them", () => {
+        const words = carriedWords({ ...at, how: "pressed" });
+        expect(words.said).toBe('@vserver ("Resources") is not one of your apps.');
+        expect(words.said).not.toContain("sent");
+        expect(words.then).toBe("Nothing of it has been loaded. If you add it here, it opens at");
+    });
+    it("an app that left the list while it was in front", () => {
+        const words = carriedWords({ ...at, how: "removed" });
+        expect(words.said).toBe('@vserver ("Resources") is no longer one of your apps.');
+        expect(words.then).toBe("Nothing of it is loaded any more. If you add it again here, it opens at");
+    });
+    it("another app's asking is said as that, however else it is marked", () => {
+        expect(carriedWords({ ...at, how: "pressed", asker: { app: "forum", name: "" } }).said).toBe('@forum wants to open @vserver ("Resources"), which is not one of your apps.');
+    });
+    it("the store's page takes no press at first unless the person's own press on the dock brought it up", () => {
+        expect(holdsPresses({})).toBe(true);
+        expect(holdsPresses({ how: "removed" })).toBe(true);
+        expect(holdsPresses({ how: "pressed" })).toBe(false);
+    });
+});
+
+describe("a second request for an app while the store is being asked about it", () => {
+    it("asks once, and the newest request is what the answer is acted on for", () => {
+        const asked = askedOnce<{ path: string }>();
+        expect(asked.waits("evil")).toBe(false);
+        expect(asked.want("evil", { path: "/one" })).toBe(true);
+        expect(asked.waits("evil")).toBe(true);
+        // (The second press, before the answer: not asked again, and not taken for "the store does not list it".)
+        expect(asked.want("evil", { path: "/two" })).toBe(false);
+        expect(asked.take("evil")).toEqual({ path: "/two" });
+        // (Acted on once.)
+        expect(asked.take("evil")).toBeUndefined();
+        expect(asked.waits("evil")).toBe(false);
+    });
+    it("keeps each app's apart, and nothing across a change of account", () => {
+        const asked = askedOnce<number>();
+        asked.want("a", 1);
+        asked.want("b", 2);
+        expect(asked.take("b")).toBe(2);
+        asked.clear();
+        expect(asked.waits("a")).toBe(false);
+        expect(asked.take("a")).toBeUndefined();
+    });
+});
+
+describe("no app is framed from this device's copy of the list", () => {
+    it("an app waits for the store's answer, whatever the device's copy says of it", () => {
+        expect(waitsForStore("forum", false)).toBe(true);
+        expect(waitsForStore("forum", true)).toBe(false);
+    });
+    it("the dock's own two wait for nothing", () => {
+        expect(waitsForStore("appstore", false)).toBe(false);
+        expect(waitsForStore("supervisor", false)).toBe(false);
+    });
+});
+
+describe("an approval that was refused because the app is not installed", () => {
+    const installed = new Set(["shop", "tokens"]);
+    const now = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => app === "shop", mayShow: (app: string) => mayFrame({ app, inDock: installed.has(app) }) };
+    it("is said to the person when that is the one reason", () => {
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, now)).toBe(true);
+    });
+    it("is not said where the page is put up, or where it was refused for another reason", () => {
+        expect(refusedForNotInstalled({ app: "tokens", askerApp: "shop" }, now)).toBe(false);
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, asking: true })).toBe(false);
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, active: "forum" })).toBe(false);
+        expect(refusedForNotInstalled({ app: "evil", askerApp: "shop" }, { ...now, loaded: () => false })).toBe(false);
+    });
+    it("in the dock's own words, accounts first, with no listing name passing for an account", () => {
+        const words = refusedWords({ app: "tokens", name: "Wallet", asker: { app: "shop", name: "Corner Shop" } });
+        expect(words.said).toBe('@shop ("Corner Shop") asked @tokens ("Wallet") for something that needs your answer.');
+        expect(words.then).toBe("@tokens is not one of your apps, so it was not asked and nothing was done.");
+        expect(refusedWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "" } }).said).toBe("@shop asked @evil for something that needs your answer.");
+    });
+});
+
+describe("the dock's words over an approval page, and for a window of another network", () => {
+    it("name the owning app and the asking app by their accounts first", () => {
+        const words = askingWords({ app: "tokens", name: "Wallet", asker: { app: "bridge", name: "Token Bridge" } });
+        expect(words.app).toBe('@tokens ("Wallet")');
+        expect(words.why).toBe('@bridge ("Token Bridge") asked for this. @tokens needs your answer.');
+        expect(words.title).toBe('@tokens ("Wallet"): your answer');
+        expect(words.noPage).toBe("@tokens could not show its question here.");
+        expect(words.undecided).toBe("Nothing was decided. @bridge goes on without it; you can answer in @tokens itself.");
+        expect(words.back).toBe("Back to @bridge");
+    });
+    it("an app that lists itself as the wallet is still named by its own account", () => {
+        const words = askingWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "Wallet" } });
+        expect(words.app).toBe("@evil");
+        expect(words.why).toBe('@shop ("Wallet") asked for this. @evil needs your answer.');
+    });
+    it("the window of another network is asked for, and held, by an account", () => {
+        const words = outsideWords({ app: "bridge", name: "Token Bridge", host: "bridge.other.example" });
+        expect(words.who).toBe('@bridge ("Token Bridge")');
+        expect(words.openFor).toBe('bridge.other.example is open in another window, for @bridge ("Token Bridge")');
+        expect(outsideWords({ app: "evil", name: "Bridge (@bridge)", host: "x.example" }).who).toBe("@evil");
+    });
+});

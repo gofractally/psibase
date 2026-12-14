@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HeadTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { type Bytes, NOT_IN_TIME, type Node, type Sent, type Unsigned, isTimeRefusal, refusalOf, sendFresh } from "./create";
+import { type Bytes, NOT_IN_TIME, type Node, OUT_OF_FUEL, type Sent, type Unsigned, isFuelRefusal, isTimeRefusal, refusalOf, sendFresh } from "./create";
 
 const ACTION = { sender: "cred-sys", service: "invite", method: "newAccount", rawData: "00" };
 const CLAIM = { service: "verify-r1", rawData: "aa" };
@@ -96,18 +96,27 @@ describe("a refusal of the header's time", () => {
     });
 
     it("is read from a reply that is an error status: the node refuses such a transaction before it tries it", () => {
-        // (What the node of this rule answers the page that signed its clock + 60 s: status 500, this text.)
-        const said = `service 'transact' aborted with message: ${TOO_EARLY}`;
-        expect(refusalOf(500, said)).toBe(said);
-        expect(isTimeRefusal(refusalOf(500, said))).toBe(true);
-        expect(isTimeRefusal(refusalOf(500, "service 'transact' aborted with message: transaction has expired"))).toBe(true);
-        expect(refusalOf(500, "service 'transact' aborted with message: something else")).toBe("unreachable");
+        // (What the node answers the page that signed its clock + 60 s: status 500 and its answer for a refusal,
+        // whose text is Transact's own words with no service name before them.)
+        const refused = (text: string) => JSON.stringify({ cause: "service", error: { trxId: "00".repeat(32), bytes: "00" }, text });
+        expect(refusalOf(500, refused(TOO_EARLY))).toBe(TOO_EARLY);
+        expect(isTimeRefusal(refusalOf(500, refused(TOO_EARLY)))).toBe(true);
+        expect(refusalOf(500, refused("transaction has expired"))).toBe("transaction has expired");
+        expect(refusalOf(500, refused("something else"))).toBe("unreachable");
+        // A 500 that is not JSON is the node's words for the same refusal (a failed serve run, as the node answers
+        // Transact's own refusals today): the time's refusal is known in them.
+        expect(refusalOf(500, TOO_EARLY)).toBe(TOO_EARLY);
+        expect(isTimeRefusal(refusalOf(500, `service 'transact' aborted with message: ${TOO_EARLY}`))).toBe(true);
+        expect(refusalOf(500, "something else")).toBe("unreachable");
+        // A 500 with no body, or with JSON of another form, says nothing that is relied on.
+        expect(refusalOf(500, "")).toBe("unreachable");
+        expect(refusalOf(500, "{}")).toBe("unreachable");
         expect(refusalOf(502, "")).toBe("unreachable");
-        expect(refusalOf(401, said)).toBe("closed");
+        expect(refusalOf(401, refused(TOO_EARLY))).toBe("closed");
         expect(refusalOf(403, "")).toBe("closed");
     });
 
-    for (const refusal of [TOO_EARLY, EXPIRED, `service 'transact' aborted with message: ${TOO_EARLY}`]) {
+    for (const refusal of [TOO_EARLY, EXPIRED]) {
         it(`reads the head again and signs again once: "${refusal.slice(0, 60)}"`, async () => {
             const clock = { time: "2027-01-15T08:00:00.000000Z", blockNum: 100 };
             const { node, log, signed } = nodeOf(clock, [{ ok: false, why: refusal }, { ok: true }]);
@@ -154,5 +163,55 @@ describe("a refusal of the header's time", () => {
         };
         await expect(sendFresh(node, ACTION, CLAIM)).rejects.toThrow("did not say where its chain is");
         expect(log).toEqual([]);
+    });
+});
+
+describe("a refusal for the invitation's prepaid fuel", () => {
+    // What a node answered the first use of an invite on a chain just started (gofractally/psibase#2532).
+    const SHORT = "cred-sys.0 has insufficient resource balance";
+
+    it("is recognised when it is the credential's reserve that is short, and nothing else is", () => {
+        expect(isFuelRefusal(SHORT)).toBe(true);
+        expect(isFuelRefusal("cred-sys.4294967295 has insufficient resource balance")).toBe(true);
+        // Another account's fuel, the credential account's own, or other words: not this.
+        expect(isFuelRefusal("alice has insufficient resource balance")).toBe(false);
+        expect(isFuelRefusal("alice.cred-sys.0 has insufficient resource balance")).toBe(false);
+        expect(isFuelRefusal("cred-sys has insufficient resource balance")).toBe(false);
+        expect(isFuelRefusal("account already exists")).toBe(false);
+        expect(isFuelRefusal("")).toBe(false);
+    });
+
+    it("is tried once more by itself, after a short wait, from a head read again", async () => {
+        const { node, log, signed } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: true }]);
+        const waited: number[] = [];
+        node.pause = async (ms) => {
+            log.push("pause");
+            waited.push(ms);
+        };
+        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: true });
+        expect(log).toEqual(["head", "pack", "sign", "packSigned", "send", "pause", "head", "pack", "sign", "packSigned", "send"]);
+        expect(waited.length).toBe(1);
+        expect(waited[0]).toBeGreaterThanOrEqual(1000);
+        expect(signed.length).toBe(2);
+    });
+
+    it("is not tried a third time: the second is told as the invitation's fuel not covering the account", async () => {
+        const { node, log } = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: false, why: SHORT }, { ok: true }]);
+        node.pause = async () => undefined;
+        expect(await sendFresh(node, ACTION, CLAIM)).toEqual({ ok: false, why: OUT_OF_FUEL });
+        expect(log.filter((l) => l === "send").length).toBe(2);
+    });
+
+    it("has its own one more try: a refusal of the time before it does not use it up, and the last refusal is the one told", async () => {
+        const first = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: TOO_EARLY }, { ok: false, why: SHORT }, { ok: true }]);
+        first.node.pause = async () => undefined;
+        expect(await sendFresh(first.node, ACTION, CLAIM)).toEqual({ ok: true });
+        const second = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: false, why: "account already exists" }]);
+        second.node.pause = async () => undefined;
+        expect(await sendFresh(second.node, ACTION, CLAIM)).toEqual({ ok: false, why: "account already exists" });
+        // Never more than four sendings, whatever is answered.
+        const many = nodeOf({ time: "2027-01-15T08:00:00.000000Z" }, [{ ok: false, why: SHORT }, { ok: false, why: TOO_EARLY }, { ok: false, why: TOO_EARLY }, { ok: true }]);
+        many.node.pause = async () => undefined;
+        expect(await sendFresh(many.node, ACTION, CLAIM)).toEqual({ ok: false, why: NOT_IN_TIME });
     });
 });

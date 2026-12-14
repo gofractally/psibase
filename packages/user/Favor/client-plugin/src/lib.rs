@@ -18,7 +18,9 @@ pub mod answers;
 use api::{events, ApiHandler, Done, Entry, Made, Person, Quote, Request, Settings, Tie};
 use favor::Wrapper as Service;
 use psibase::{AccountNumber, ServiceWrapper};
-use psibase_client_plugin::{envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table};
+use psibase_client_plugin::{
+    envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::Value;
 
@@ -39,10 +41,13 @@ pub mod words {
     pub const SIGN_IN: &str = "Sign in to see the favors you have given and been shown.";
     pub const OWN_VIEW: &str = "this is for the Favor app's own view";
     pub const NOT_READY: &str = "This network has not set Favor up for recording favors yet. Ties, favors returned and requests work.";
-    pub const RESERVED_NOTE: &str = "That note is the one an invite's favor carries. Choose another.";
+    pub const RESERVED_NOTE: &str =
+        "That note is the one an invite's favor carries. Choose another.";
     pub const LONG_NOTE: &str = "A note is at most 256 bytes.";
-    pub const REQUEST_ONLY_ON: &str = "From now on a favor you showed somebody is recorded only against a request of yours.";
-    pub const REQUEST_ONLY_OFF: &str = "Anybody who has a way to you can record a favor you showed them.";
+    pub const REQUEST_ONLY_ON: &str =
+        "From now on a favor you showed somebody is recorded only against a request of yours.";
+    pub const REQUEST_ONLY_OFF: &str =
+        "Anybody who has a way to you can record a favor you showed them.";
     pub const REQUEST_MADE: &str = "Request made. Give its secret to the person it is for.";
     pub const REQUEST_REVOKED: &str = "Request revoked: it cannot be used any more.";
 
@@ -113,17 +118,20 @@ fn mine() -> Result<String> {
 }
 
 fn account(name: &str) -> Result<AccountNumber> {
-    AccountNumber::from_exact(name.trim().trim_start_matches('@')).map_err(|_| Error::new(format!("{name} is not an account's name.")))
+    AccountNumber::from_exact(name.trim().trim_start_matches('@'))
+        .map_err(|_| Error::new(format!("{name} is not an account's name.")))
 }
 
 fn symbol(text: &str) -> Result<String> {
-    favor::routing::symbol(text).map_err(|_| Error::new("A symbol is 2 to 12 upper-case letters, such as PSI or HOURS."))?;
+    favor::routing::symbol(text)
+        .map_err(|_| Error::new("A symbol is 2 to 12 upper-case letters, such as PSI or HOURS."))?;
     Ok(text.to_string())
 }
 
 /// An amount as the service takes it, said back without what says nothing ("1.50" is "1.5").
 fn amount(text: &str) -> Result<String> {
-    let units = favor::routing::units(text.trim()).map_err(|_| Error::new("An amount is digits, with at most 8 decimal places."))?;
+    let units = favor::routing::units(text.trim())
+        .map_err(|_| Error::new("An amount is digits, with at most 8 decimal places."))?;
     Ok(favor::routing::decimal(units))
 }
 
@@ -154,7 +162,9 @@ fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     use std::io::Read;
     let mut bytes = [0u8; N];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|_| Error::new("no randomness"))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| Error::new("no randomness"))?;
     Ok(bytes)
 }
 
@@ -169,7 +179,9 @@ fn reference_of(given: &str) -> Result<String> {
         return Ok(hex(&random_bytes::<16>()?));
     }
     if !favor::valid_reference(given) {
-        return Err(Error::new("A reference is 8 to 64 letters, digits and hyphens."));
+        return Err(Error::new(
+            "A reference is 8 to 64 letters, digits and hyphens.",
+        ));
     }
     Ok(given.to_string())
 }
@@ -191,7 +203,24 @@ async fn push(action: psibase::Action) -> Result<host::Applied> {
 }
 
 fn done(text: impl Into<String>, applied: host::Applied, reference: &str) -> Done {
-    Done { text: text.into(), block: applied.block.as_ref().map_or(0, |block| block.number), transaction: applied.id, reference: reference.to_string() }
+    Done {
+        text: text.into(),
+        block: applied.block.as_ref().map_or(0, |block| block.number),
+        transaction: applied.id,
+        reference: reference.to_string(),
+    }
+}
+
+/// The invite app's plugin's one method this one calls, declared here so
+/// that this crate does not link the invite app's.
+mod invite_app {
+    use psibase_client_plugin::interface;
+    pub const INVITE: &str = "invite";
+    interface! {
+        pub trait Invite = "invite" {
+            fn made_me(id: u32) -> bool;
+        }
+    }
 }
 
 impl ApiHandler for Plugin {
@@ -207,8 +236,20 @@ impl ApiHandler for Plugin {
 
     async fn tie(&self, peer: String, symbol: String) -> Result<Option<Tie>> {
         mine()?;
-        let (data, _) = ask(answers::tie(&account(&peer)?.to_string(), &self::symbol(&symbol)?)).await?;
+        let (data, _) = ask(answers::tie(
+            &account(&peer)?.to_string(),
+            &self::symbol(&symbol)?,
+        ))
+        .await?;
         answers::the_tie(&data)
+    }
+
+    async fn made_by_invite(&self, id: u32) -> Result<bool> {
+        own_view()?;
+        // The invite app's word, about who is signed in: nothing is asked of the node from here.
+        invite_app::invite::Proxy(psibase_client_plugin::Remote::new(invite_app::INVITE))
+            .made_me(id)
+            .await
     }
 
     async fn settings(&self) -> Result<Settings> {
@@ -219,7 +260,10 @@ impl ApiHandler for Plugin {
     async fn profiles(&self, accounts: Vec<String>) -> Result<Vec<Person>> {
         mine()?;
         if accounts.len() > api::MAX_PROFILES {
-            return Err(Error::new(format!("At most {} people are asked about at a time.", api::MAX_PROFILES)));
+            return Err(Error::new(format!(
+                "At most {} people are asked about at a time.",
+                api::MAX_PROFILES
+            )));
         }
         if accounts.is_empty() {
             return Ok(Vec::new());
@@ -229,10 +273,16 @@ impl ApiHandler for Plugin {
         // a no, and raises one question for calls made together), so
         // nothing of that is repeated here: its answer or its refusal is
         // handed to the view as it is.
-        let said = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profiles(accounts).await?;
+        let said = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
+            .profiles(accounts)
+            .await?;
         let mut people = Vec::with_capacity(said.len());
         for profile in said {
-            people.push(Person { account: profile.account, display_name: profile.display_name, avatar: profile.avatar });
+            people.push(Person {
+                account: profile.account,
+                display_name: profile.display_name,
+                avatar: profile.avatar,
+            });
         }
         Ok(people)
     }
@@ -251,7 +301,9 @@ impl ApiHandler for Plugin {
         let kept = Table::<Kept>::new();
         for edge in &mut page.edges {
             let request = &mut edge.node;
-            let Some(row) = kept.get(&request.hash).await? else { continue };
+            let Some(row) = kept.get(&request.hash).await? else {
+                continue;
+            };
             if request.used || request.revoked || u64::from(request.expires_at) < now {
                 // A secret that opens nothing any more is not kept.
                 kept.erase(&request.hash).await?;
@@ -262,23 +314,47 @@ impl ApiHandler for Plugin {
         Ok(page)
     }
 
-    async fn quote(&self, payee: String, symbol: String, amount: String, reference: String, request_secret: String) -> Result<Quote> {
+    async fn quote(
+        &self,
+        payee: String,
+        symbol: String,
+        amount: String,
+        reference: String,
+        request_secret: String,
+    ) -> Result<Quote> {
         let user = mine()?;
         let payee = account(&payee)?.to_string();
         if payee == user {
             return Err(Error::new("Choose somebody other than yourself."));
         }
-        let (symbol, amount, reference) = (self::symbol(&symbol)?, positive(&amount)?, reference_of(&reference)?);
+        let (symbol, amount, reference) = (
+            self::symbol(&symbol)?,
+            positive(&amount)?,
+            reference_of(&reference)?,
+        );
         if !request_secret.is_empty() && favor::crypto::hash_secret(&request_secret).is_err() {
-            return Err(Error::new("That is not a request's secret (64 hex digits)."));
+            return Err(Error::new(
+                "That is not a request's secret (64 hex digits).",
+            ));
         }
-        match ask(answers::quote(&payee, &symbol, &amount, &reference, &request_secret)).await {
+        match ask(answers::quote(
+            &payee,
+            &symbol,
+            &amount,
+            &reference,
+            &request_secret,
+        ))
+        .await
+        {
             Ok((data, _)) => answers::the_quote(&data),
             Err(refused) if refused.text().contains("request a fresh preview") => {
                 // The service says no more than "not now" (what stands
                 // between other people is theirs). Whether the network is
                 // set up at all is not a secret.
-                match ask(answers::settings()).await.and_then(|(data, _)| answers::the_settings(&data)) {
+                match ask(answers::settings())
+                    .await
+                    .and_then(|(data, _)| answers::the_settings(&data))
+                {
                     Ok(settings) if !settings.routing_ready => Err(Error::new(words::NOT_READY)),
                     _ => Err(Error::new(words::no_way(&payee))),
                 }
@@ -297,12 +373,31 @@ impl ApiHandler for Plugin {
         }
         let payee = account(&quote.payee)?;
         // What is signed is what was quoted: the total is the most that is put on record.
-        let action = Service::pack().pay(payee, quote.symbol.clone(), quote.amount.clone(), quote.total.clone(), quote.encoded_route.clone(), quote.reference.clone(), memo);
+        let action = Service::pack().pay(
+            payee,
+            quote.symbol.clone(),
+            quote.amount.clone(),
+            quote.total.clone(),
+            quote.encoded_route.clone(),
+            quote.reference.clone(),
+            memo,
+        );
         let applied = push(action).await?;
-        Ok(done(words::recorded(&quote.payee, &quote.amount, &quote.symbol), applied, &quote.reference))
+        Ok(done(
+            words::recorded(&quote.payee, &quote.amount, &quote.symbol),
+            applied,
+            &quote.reference,
+        ))
     }
 
-    async fn extend(&self, peer: String, symbol: String, amount: String, fee_ppm: u32, forwarding: bool) -> Result<Done> {
+    async fn extend(
+        &self,
+        peer: String,
+        symbol: String,
+        amount: String,
+        fee_ppm: u32,
+        forwarding: bool,
+    ) -> Result<Done> {
         let user = mine()?;
         let peer = account(&peer)?;
         if peer.to_string() == user {
@@ -310,30 +405,77 @@ impl ApiHandler for Plugin {
         }
         let (symbol, amount) = (self::symbol(&symbol)?, self::amount(&amount)?);
         if fee_ppm > 1_000_000 {
-            return Err(Error::new("What you keep of a favor you pass on is at most all of it (1000000 millionths)."));
+            return Err(Error::new(
+                "What you keep of a favor you pass on is at most all of it (1000000 millionths).",
+            ));
         }
-        let applied = push(Service::pack().set_line(peer, symbol.clone(), amount.clone(), fee_ppm, forwarding)).await?;
-        Ok(done(words::extended(&peer.to_string(), &amount, &symbol), applied, ""))
+        let applied = push(Service::pack().set_line(
+            peer,
+            symbol.clone(),
+            amount.clone(),
+            fee_ppm,
+            forwarding,
+        ))
+        .await?;
+        Ok(done(
+            words::extended(&peer.to_string(), &amount, &symbol),
+            applied,
+            "",
+        ))
     }
 
-    async fn record_return(&self, peer: String, symbol: String, amount: String, reference: String) -> Result<Done> {
+    async fn record_return(
+        &self,
+        peer: String,
+        symbol: String,
+        amount: String,
+        reference: String,
+    ) -> Result<Done> {
         mine()?;
         let peer = account(&peer)?;
-        let (symbol, amount, reference) = (self::symbol(&symbol)?, positive(&amount)?, reference_of(&reference)?);
-        let applied = push(Service::pack().settle(peer, symbol.clone(), amount.clone(), reference.clone())).await?;
-        Ok(done(words::returned(&peer.to_string(), &amount, &symbol), applied, &reference))
+        let (symbol, amount, reference) = (
+            self::symbol(&symbol)?,
+            positive(&amount)?,
+            reference_of(&reference)?,
+        );
+        let applied =
+            push(Service::pack().settle(peer, symbol.clone(), amount.clone(), reference.clone()))
+                .await?;
+        Ok(done(
+            words::returned(&peer.to_string(), &amount, &symbol),
+            applied,
+            &reference,
+        ))
     }
 
     async fn set_receiving(&self, request_only: bool) -> Result<Done> {
         mine()?;
         let applied = push(Service::pack().set_receiving(request_only)).await?;
-        Ok(done(if request_only { words::REQUEST_ONLY_ON } else { words::REQUEST_ONLY_OFF }, applied, ""))
+        Ok(done(
+            if request_only {
+                words::REQUEST_ONLY_ON
+            } else {
+                words::REQUEST_ONLY_OFF
+            },
+            applied,
+            "",
+        ))
     }
 
-    async fn create_request(&self, symbol: String, amount: String, valid_seconds: u32, from: String) -> Result<Made> {
+    async fn create_request(
+        &self,
+        symbol: String,
+        amount: String,
+        valid_seconds: u32,
+        from: String,
+    ) -> Result<Made> {
         mine()?;
         let (symbol, amount) = (self::symbol(&symbol)?, self::amount(&amount)?);
-        let from = if from.trim().is_empty() { None } else { Some(account(&from)?) };
+        let from = if from.trim().is_empty() {
+            None
+        } else {
+            Some(account(&from)?)
+        };
         if valid_seconds == 0 || valid_seconds > 30 * 86400 {
             return Err(Error::new("A request is good for at most 30 days."));
         }
@@ -343,10 +485,26 @@ impl ApiHandler for Plugin {
         let secret = hex(&random_bytes::<32>()?);
         let hash = favor::crypto::hash_secret(&secret).map_err(Error::new)?;
         // Kept BEFORE the transaction: a request whose secret was lost could not be used by anybody.
-        Table::<Kept>::new().put(&Kept { hash: hash.clone(), secret: secret.clone() }).await?;
-        let action = Service::pack().create_request(hash.clone(), symbol, amount, i64::from(expires_at), from);
+        Table::<Kept>::new()
+            .put(&Kept {
+                hash: hash.clone(),
+                secret: secret.clone(),
+            })
+            .await?;
+        let action = Service::pack().create_request(
+            hash.clone(),
+            symbol,
+            amount,
+            i64::from(expires_at),
+            from,
+        );
         match push(action).await {
-            Ok(applied) => Ok(Made { done: done(words::REQUEST_MADE, applied, ""), hash, secret, expires_at }),
+            Ok(applied) => Ok(Made {
+                done: done(words::REQUEST_MADE, applied, ""),
+                hash,
+                secret,
+                expires_at,
+            }),
             Err(refused) => {
                 Table::<Kept>::new().erase(&hash).await?;
                 Err(refused)
@@ -403,12 +561,27 @@ mod tests {
 
     #[test]
     fn the_sentences_say_what_was_done_in_favor_words() {
-        assert_eq!(words::extended("bob", "200", "PSI"), "You extend @bob good will of 200 PSI.");
-        assert!(words::extended("bob", "0", "PSI").starts_with("Your good will to @bob in PSI has ended."));
-        assert_eq!(words::recorded("bob", "1.5", "HOURS"), "Recorded: a favor of 1.5 HOURS that @bob showed you.");
-        assert_eq!(words::returned("bob", "1", "HOURS"), "Recorded: @bob returned a favor of 1 HOURS.");
-        let refusal = plain(Error::of(kind::CHAIN, "favor: A favor returned cannot be more than the favors you have shown this person"));
+        assert_eq!(
+            words::extended("bob", "200", "PSI"),
+            "You extend @bob good will of 200 PSI."
+        );
+        assert!(words::extended("bob", "0", "PSI")
+            .starts_with("Your good will to @bob in PSI has ended."));
+        assert_eq!(
+            words::recorded("bob", "1.5", "HOURS"),
+            "Recorded: a favor of 1.5 HOURS that @bob showed you."
+        );
+        assert_eq!(
+            words::returned("bob", "1", "HOURS"),
+            "Recorded: @bob returned a favor of 1 HOURS."
+        );
+        let refusal = plain(Error::of(
+            kind::CHAIN,
+            "favor: A favor returned cannot be more than the favors you have shown this person",
+        ));
         assert_eq!(refusal.kind(), kind::CHAIN);
-        assert!(refusal.text().starts_with("That is more than the favors you have shown this person"));
+        assert!(refusal
+            .text()
+            .starts_with("That is more than the favors you have shown this person"));
     }
 }

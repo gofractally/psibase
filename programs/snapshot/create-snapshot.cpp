@@ -58,6 +58,17 @@ void write_row(std::uint32_t         db,
    stream.write(value.data(), value_size);
 }
 
+// The row the tester's last search found, as an item: its key and the
+// `valueSize` bytes of its value.
+void fromResult(KvMerkle::Item& item, std::uint32_t valueSize)
+{
+   item.resize(raw::getKey(nullptr, 0), valueSize);
+   auto key = item.keyBytes();
+   raw::getKey(key.data(), key.size());
+   auto value = item.valueBytes();
+   raw::getResult(value.data(), value.size(), 0);
+}
+
 // Every row of a database, in key order, to the file and to `merkle`.
 // Whether the database has a row.
 bool write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
@@ -70,7 +81,7 @@ bool write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
       std::uint32_t value_size = raw::kvGreaterEqual(chain, db, key.data(), key.size(), 0);
       if (value_size == 0xffffffffu)
          return any;
-      item.fromResult(value_size);
+      fromResult(item, value_size);
       write_row(static_cast<std::uint32_t>(db), item.key(), item.value(), stream);
       merkle.push(item);
       item.nextKey();
@@ -88,7 +99,7 @@ void write_rows(std::uint32_t chain, DbId db, std::span<const char> prefix, auto
           raw::kvGreaterEqual(chain, db, key.data(), key.size(), prefix.size());
       if (value_size == 0xffffffffu)
          return;
-      item.fromResult(value_size);
+      fromResult(item, value_size);
       write_row(static_cast<std::uint32_t>(db), item.key(), item.value(), stream);
       item.nextKey();
    }
@@ -109,7 +120,7 @@ void write_block_log(std::uint32_t chain, auto& stream)
           raw::kvGreaterEqual(chain, DbId::blockLog, key.data(), key.size(), 0);
       if (value_size == 0xffffffffu)
          return;
-      item.fromResult(value_size);
+      fromResult(item, value_size);
       write_row(static_cast<std::uint32_t>(DbId::blockLog), item.key(),
                 psio::to_pssz(psibase::fromStored(item.value())), stream);
       item.nextKey();

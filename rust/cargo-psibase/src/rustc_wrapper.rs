@@ -186,7 +186,11 @@ pub fn write_package_table(
         })
         .collect();
     lines.sort();
-    let text = format!("{TABLE_ROOT}\t{}\n{}", workspace_root.display(), lines.concat());
+    let text = format!(
+        "{TABLE_ROOT}\t{}\n{}",
+        workspace_root.display(),
+        lines.concat()
+    );
     let digest: String = Sha256::digest(text.as_bytes())[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -197,7 +201,10 @@ pub fn write_package_table(
     let directory = &directory.canonicalize()?;
     let file = directory.join(format!("psibase-packages-{digest}.tsv"));
     if !file.exists() {
-        let partial = directory.join(format!("psibase-packages-{digest}.{}.tmp", std::process::id()));
+        let partial = directory.join(format!(
+            "psibase-packages-{digest}.{}.tmp",
+            std::process::id()
+        ));
         std::fs::write(&partial, text)?;
         std::fs::rename(&partial, &file)?;
     }
@@ -333,7 +340,9 @@ pub fn nested_notices(target_dir: &Path, out_dirs: &[PathBuf]) -> Vec<String> {
                 continue;
             }
             let pointer = resolved(pointer);
-            if pointer.starts_with(&target_dir) && !out_dirs.iter().any(|dir| pointer.starts_with(dir)) {
+            if pointer.starts_with(&target_dir)
+                && !out_dirs.iter().any(|dir| pointer.starts_with(dir))
+            {
                 continue;
             }
         }
@@ -704,7 +713,11 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
             values("--emit")
                 .iter()
                 .flat_map(|kinds| kinds.split(','))
-                .map(|kind| kind.split_once('=').map_or(kind, |(kind, _)| kind).to_string())
+                .map(|kind| {
+                    kind.split_once('=')
+                        .map_or(kind, |(kind, _)| kind)
+                        .to_string()
+                })
                 .collect(),
         ),
         externs: sorted(externs),
@@ -803,7 +816,11 @@ pub fn wrapped_command(
         Some((expanded, in_file)) => {
             let outcome = rewrite(&expanded, crate_env);
             if in_file.contains(&true) && matches!(outcome, Rewrite::Metadata { .. }) {
-                argfile = Some(tempfile::Builder::new().prefix("cargo-psibase-argfile.").tempfile()?);
+                argfile = Some(
+                    tempfile::Builder::new()
+                        .prefix("cargo-psibase-argfile.")
+                        .tempfile()?,
+                );
             }
             rustc_args = expanded;
             from_file = in_file;
@@ -827,8 +844,11 @@ pub fn wrapped_command(
             if let Some(notice) = beside_output(&rustc_args, NOTICE_EXTENSION) {
                 let _ = std::fs::remove_file(notice);
             }
-            let joined = rustc_args[index].to_str().is_some_and(|arg| arg.starts_with("-C"));
-            rustc_args[index] = format!("{}metadata={value}", if joined { "-C" } else { "" }).into();
+            let joined = rustc_args[index]
+                .to_str()
+                .is_some_and(|arg| arg.starts_with("-C"));
+            rustc_args[index] =
+                format!("{}metadata={value}", if joined { "-C" } else { "" }).into();
             rustc_args.extend(
                 remap
                     .into_iter()
@@ -884,7 +904,12 @@ pub fn wrapped_command(
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect();
-                Some(table.parent()?.join(NESTED_NOTICES).join(format!("{package}-{digest}.txt")))
+                Some(
+                    table
+                        .parent()?
+                        .join(NESTED_NOTICES)
+                        .join(format!("{package}-{digest}.txt")),
+                )
             });
             if nested_record.is_some() {
                 message.push_str(
@@ -1026,7 +1051,10 @@ fn wrapper_from_config_files(cwd: &Path, cargo_home: Option<&Path>) -> Option<Os
         .ancestors()
         .map(|dir| (dir.join(".cargo"), dir.to_path_buf()))
         .chain(cargo_home.map(|home| {
-            (home.to_path_buf(), home.parent().unwrap_or(home).to_path_buf())
+            (
+                home.to_path_buf(),
+                home.parent().unwrap_or(home).to_path_buf(),
+            )
         }));
     for (config_dir, base) in config_dirs {
         for name in ["config", "config.toml"] {
@@ -1244,7 +1272,10 @@ mod tests {
         assert_eq!(here, there);
         assert_ne!(here[0], here[1]);
         // The workspace's own root, and a package from a registry.
-        assert_eq!(package_identity(Path::new("/w"), Path::new("/w"), None, None), "workspace:");
+        assert_eq!(
+            package_identity(Path::new("/w"), Path::new("/w"), None, None),
+            "workspace:"
+        );
     }
 
     #[test]
@@ -1264,13 +1295,19 @@ mod tests {
                 Some(Path::new("/home/u/.cargo")),
                 Some(Path::new("/home/u/src/app")),
                 own(),
-                Some((Path::new("/b/t/wasm32-wasip1/release/build/psibase/0123/out"), "/out/psibase-0.29.0".to_string())),
+                Some((
+                    Path::new("/b/t/wasm32-wasip1/release/build/psibase/0123/out"),
+                    "/out/psibase-0.29.0".to_string()
+                )),
             )),
             [
                 pair("/home/u/.cargo", "/cargo"),
                 pair("/home/u/src/app", "."),
                 pair("/home/u/src/psibase/rust/psibase", "psibase-0.29.0"),
-                pair("/b/t/wasm32-wasip1/release/build/psibase/0123/out", "/out/psibase-0.29.0"),
+                pair(
+                    "/b/t/wasm32-wasip1/release/build/psibase/0123/out",
+                    "/out/psibase-0.29.0"
+                ),
             ]
         );
         // A workspace that IS the home directory (or `/`): cargo's home is
@@ -1317,9 +1354,18 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         let table = [
-            (package_identity(&workspace, &member, None, None), member.clone()),
-            (package_identity(&workspace, &outside, None, None), outside.clone()),
-            (package_identity(&workspace, &registry, Some("registry+x"), None), registry.clone()),
+            (
+                package_identity(&workspace, &member, None, None),
+                member.clone(),
+            ),
+            (
+                package_identity(&workspace, &outside, None, None),
+                outside.clone(),
+            ),
+            (
+                package_identity(&workspace, &registry, Some("registry+x"), None),
+                registry.clone(),
+            ),
         ];
         let prefixes = |dir: &Path, name: &str, out_dir: Option<&str>| -> Vec<String> {
             let env = CrateEnv {
@@ -1334,8 +1380,14 @@ mod tests {
         };
         let home_prefix = format!("{}=/cargo", home.display());
         let workspace_prefix = format!("{}=.", workspace.display());
-        assert_eq!(prefixes(&member, "service", None), [home_prefix.clone(), workspace_prefix.clone()]);
-        assert_eq!(prefixes(&registry, "serde", None), [home_prefix.clone(), workspace_prefix.clone()]);
+        assert_eq!(
+            prefixes(&member, "service", None),
+            [home_prefix.clone(), workspace_prefix.clone()]
+        );
+        assert_eq!(
+            prefixes(&registry, "serde", None),
+            [home_prefix.clone(), workspace_prefix.clone()]
+        );
         assert_eq!(
             prefixes(&outside, "psibase", Some("/b/t/out")),
             [
@@ -1388,29 +1440,55 @@ mod tests {
         // on two kinds of host.
         let key = |source: Option<&str>, version: &str, features: &[&str], cargo: &str| {
             let home = tempfile::tempdir().unwrap();
-            let dir = home.path().join(format!("registry/src/index-0123/serde-{version}"));
+            let dir = home
+                .path()
+                .join(format!("registry/src/index-0123/serde-{version}"));
             std::fs::create_dir_all(&dir).unwrap();
             let identity = package_identity(Path::new("/some/workspace"), &dir, source, None);
             value_of(rewrite(
                 &lib_args("serde", cargo, features),
-                &env_with_table(home.path(), &[(identity, dir.clone())], &dir, "serde", version),
+                &env_with_table(
+                    home.path(),
+                    &[(identity, dir.clone())],
+                    &dir,
+                    "serde",
+                    version,
+                ),
             ))
         };
         let base = key(Some(CRATES_IO), "1.0.228", &["derive"], "1111111111111111");
-        assert_eq!(base, key(Some(CRATES_IO), "1.0.228", &["derive"], "2222222222222222"));
+        assert_eq!(
+            base,
+            key(Some(CRATES_IO), "1.0.228", &["derive"], "2222222222222222")
+        );
         let all = [
             base,
             // two versions, two feature sets
             key(Some(CRATES_IO), "1.0.100", &["derive"], "1111111111111111"),
-            key(Some(CRATES_IO), "1.0.228", &["derive", "rc"], "1111111111111111"),
+            key(
+                Some(CRATES_IO),
+                "1.0.228",
+                &["derive", "rc"],
+                "1111111111111111",
+            ),
             // one name and version from a registry, from a repository, by path
-            key(Some("git+https://example.com/serde?rev=1#0123"), "1.0.228", &["derive"], "1111111111111111"),
+            key(
+                Some("git+https://example.com/serde?rev=1#0123"),
+                "1.0.228",
+                &["derive"],
+                "1111111111111111",
+            ),
             key(None, "1.0.228", &["derive"], "1111111111111111"),
         ];
         let distinct: std::collections::HashSet<&String> = all.iter().collect();
         assert_eq!(distinct.len(), all.len(), "{all:?}");
         assert_eq!(
-            package_identity(Path::new("/w"), Path::new("/c/registry/src/i/serde-1.0.228"), Some(CRATES_IO), Some("abc")),
+            package_identity(
+                Path::new("/w"),
+                Path::new("/c/registry/src/i/serde-1.0.228"),
+                Some(CRATES_IO),
+                Some("abc")
+            ),
             format!("source:{CRATES_IO}")
         );
     }
@@ -1418,7 +1496,12 @@ mod tests {
     #[test]
     fn a_source_on_this_machine_is_known_by_its_contents_not_its_path() {
         let identity = |source: &str, checksum: Option<&str>| {
-            package_identity(Path::new("/w"), Path::new("/c/registry/src/i/dep-1.0.0"), Some(source), checksum)
+            package_identity(
+                Path::new("/w"),
+                Path::new("/c/registry/src/i/dep-1.0.0"),
+                Some(source),
+                checksum,
+            )
         };
         // A local registry, in two places: the checksum of the lock file
         // is what it is.
@@ -1428,15 +1511,30 @@ mod tests {
         for word in ["alice", "home", "mirror", "srv"] {
             assert!(!here.contains(word), "{here}");
         }
-        assert_ne!(here, identity("registry+file:///home/alice/mirror", Some("00000000")));
+        assert_ne!(
+            here,
+            identity("registry+file:///home/alice/mirror", Some("00000000"))
+        );
         // A repository cloned on this machine: the commit.
         let cloned = identity("git+file:///home/alice/src/dep?branch=main#0123abcd", None);
         assert_eq!(cloned, identity("git+file:///tmp/dep#0123abcd", None));
-        assert!(!cloned.contains("alice") && cloned.contains("0123abcd"), "{cloned}");
-        assert_ne!(cloned, identity("git+file:///home/alice/src/dep?branch=main#ffff0000", None));
+        assert!(
+            !cloned.contains("alice") && cloned.contains("0123abcd"),
+            "{cloned}"
+        );
+        assert_ne!(
+            cloned,
+            identity("git+file:///home/alice/src/dep?branch=main#ffff0000", None)
+        );
         // The kinds stay apart, and from the same crate by other ways.
         assert_ne!(here, cloned);
-        assert_ne!(here, identity("registry+https://github.com/rust-lang/crates.io-index", Some("9c8d87e7")));
+        assert_ne!(
+            here,
+            identity(
+                "registry+https://github.com/rust-lang/crates.io-index",
+                Some("9c8d87e7")
+            )
+        );
         // A source elsewhere is named as cargo names it.
         assert_eq!(
             identity("git+https://example.com/dep?rev=1#0123abcd", None),
@@ -1449,7 +1547,13 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             value_of(rewrite(
                 &lib_args("dep", "1111111111111111", &[]),
-                &env_with_table(home.path(), &[(identity, dir.clone())], &dir, "dep", "1.0.0"),
+                &env_with_table(
+                    home.path(),
+                    &[(identity, dir.clone())],
+                    &dir,
+                    "dep",
+                    "1.0.0",
+                ),
             ))
         };
         assert_eq!(key(here.clone()), key(there));
@@ -1460,10 +1564,9 @@ mod tests {
     fn rewrites_cargos_value_in_place() {
         let (root, dir) = tree("rust/psibase");
         let args = lib_args("psibase", "1111111111111111", &[]);
-        let Rewrite::Metadata { index, sidecar, .. } = rewrite(
-            &args,
-            &crate_env(root.path(), &dir, "psibase", "0.29.0"),
-        ) else {
+        let Rewrite::Metadata { index, sidecar, .. } =
+            rewrite(&args, &crate_env(root.path(), &dir, "psibase", "0.29.0"))
+        else {
             panic!("not rewritten");
         };
         assert_eq!(args[index], "metadata=1111111111111111");
@@ -1477,11 +1580,12 @@ mod tests {
         let (root, dir) = tree("crates/dup");
         let other_dir = root.path().join("crates/dup-other");
         std::fs::create_dir_all(&other_dir).unwrap();
-        let key = |dir: &Path, version: &str, features: &[&str], args: &dyn Fn(&mut Vec<OsString>)| {
-            let mut call = lib_args("dup", "1111111111111111", features);
-            args(&mut call);
-            value_of(rewrite(&call, &crate_env(root.path(), dir, "dup", version)))
-        };
+        let key =
+            |dir: &Path, version: &str, features: &[&str], args: &dyn Fn(&mut Vec<OsString>)| {
+                let mut call = lib_args("dup", "1111111111111111", features);
+                args(&mut call);
+                value_of(rewrite(&call, &crate_env(root.path(), dir, "dup", version)))
+            };
         let none = |_: &mut Vec<OsString>| {};
         let base = key(&dir, "1.0.0", &["a"], &none);
         let all = [
@@ -1494,28 +1598,41 @@ mod tests {
             // the same package and version at another place in the tree
             key(&other_dir, "1.0.0", &["a"], &none),
             // another profile
-            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["-C", "debuginfo=2"]))),
+            key(&dir, "1.0.0", &["a"], &|call| {
+                call.extend(os(&["-C", "debuginfo=2"]))
+            }),
             // a test build of it
             key(&dir, "1.0.0", &["a"], &|call| call.push("--test".into())),
             // another crate type
-            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["--crate-type", "cdylib"]))),
+            key(&dir, "1.0.0", &["a"], &|call| {
+                call.extend(os(&["--crate-type", "cdylib"]))
+            }),
             // a check, not a build
             key(&dir, "1.0.0", &["a"], &|call| {
-                let emit = call.iter().position(|arg| arg == "--emit=dep-info,metadata,link");
+                let emit = call
+                    .iter()
+                    .position(|arg| arg == "--emit=dep-info,metadata,link");
                 call[emit.unwrap()] = "--emit=dep-info,metadata".into();
             }),
             // built against something more
-            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["--extern", "proc_macro"]))),
+            key(&dir, "1.0.0", &["a"], &|call| {
+                call.extend(os(&["--extern", "proc_macro"]))
+            }),
             // linker-plugin-lto, as a switch
-            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["-C", "linker-plugin-lto"]))),
+            key(&dir, "1.0.0", &["a"], &|call| {
+                call.extend(os(&["-C", "linker-plugin-lto"]))
+            }),
         ];
         let distinct: std::collections::HashSet<&String> = all.iter().collect();
         assert_eq!(distinct.len(), all.len(), "{all:?}");
         // A path as the value of linker-plugin-lto is not in the key.
         assert_eq!(
-            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["-C", "linker-plugin-lto"]))),
             key(&dir, "1.0.0", &["a"], &|call| call
-                .extend(os(&["-C", "linker-plugin-lto=/opt/lib/LLVMgold.so"]))),
+                .extend(os(&["-C", "linker-plugin-lto"]))),
+            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&[
+                "-C",
+                "linker-plugin-lto=/opt/lib/LLVMgold.so"
+            ]))),
         );
         // Not everything changes it: the order of the features does not,
         // nor cargo's own value, nor a path.
@@ -1530,7 +1647,10 @@ mod tests {
                 "ar=/usr/local/bin/ar",
                 "-Clinker=/opt/bin/ld",
             ]));
-            value_of(rewrite(&call, &crate_env(root.path(), &dir, "dup", "1.0.0")))
+            value_of(rewrite(
+                &call,
+                &crate_env(root.path(), &dir, "dup", "1.0.0"),
+            ))
         });
     }
 
@@ -1584,11 +1704,21 @@ mod tests {
         };
         let features: [&[&str]; 2] = [&["x"], &["y"]];
         let here = build(
-            ["1111111111111111", "2222222222222222", "3333333333333333", "4444444444444444"],
+            [
+                "1111111111111111",
+                "2222222222222222",
+                "3333333333333333",
+                "4444444444444444",
+            ],
             features,
         );
         let there = build(
-            ["5555555555555555", "6666666666666666", "7777777777777777", "8888888888888888"],
+            [
+                "5555555555555555",
+                "6666666666666666",
+                "7777777777777777",
+                "8888888888888888",
+            ],
             features,
         );
         assert_ne!(here[0], here[1]);
@@ -1600,8 +1730,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("deps");
         std::fs::create_dir_all(&out).unwrap();
-        std::fs::write(out.join("libdep-0123456789abcdef.psibase-metadata"), "feedfacefeedface\n")
-            .unwrap();
+        std::fs::write(
+            out.join("libdep-0123456789abcdef.psibase-metadata"),
+            "feedfacefeedface\n",
+        )
+        .unwrap();
         assert_eq!(
             extern_identity(&out.join("libdep-0123456789abcdef.rlib"), false).unwrap(),
             "metadata:feedfacefeedface"
@@ -1609,10 +1742,16 @@ mod tests {
         // A library with no value beside it was not compiled through the
         // wrapper: no hash of cargo's stands in for it.
         let missing = extern_identity(&out.join("libserde-0123456789abcdef.rmeta"), false);
-        assert!(missing.unwrap_err().contains("libserde-0123456789abcdef.psibase-metadata"));
+        assert!(missing
+            .unwrap_err()
+            .contains("libserde-0123456789abcdef.psibase-metadata"));
         // A proc-macro, by its name.
         assert_eq!(
-            extern_identity(Path::new("/t/release/deps/libmac-0123456789abcdef.dylib"), false).unwrap(),
+            extern_identity(
+                Path::new("/t/release/deps/libmac-0123456789abcdef.dylib"),
+                false
+            )
+            .unwrap(),
             "name:libmac"
         );
         // The library a service is made from, for the generated crate.
@@ -1642,19 +1781,34 @@ mod tests {
                 ..env.clone()
             },
             // no table
-            CrateEnv { packages: None, ..env.clone() },
+            CrateEnv {
+                packages: None,
+                ..env.clone()
+            },
             // cargo did not say what the crate is
-            CrateEnv { manifest_dir: None, ..env.clone() },
-            CrateEnv { package_name: None, ..env.clone() },
+            CrateEnv {
+                manifest_dir: None,
+                ..env.clone()
+            },
+            CrateEnv {
+                package_name: None,
+                ..env.clone()
+            },
         ];
         for failing in &failures {
             assert!(
-                matches!(rewrite(&call[1..], failing), Rewrite::Failed(_) | Rewrite::NotInTable(_)),
+                matches!(
+                    rewrite(&call[1..], failing),
+                    Rewrite::Failed(_) | Rewrite::NotInTable(_)
+                ),
                 "{failing:?}"
             );
             // It is compiled as cargo asked, and said.
             let wrapped = wrapped_command(&call, failing, None, false).unwrap();
-            assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), call[1..].iter().collect::<Vec<_>>());
+            assert_eq!(
+                wrapped.command.get_args().collect::<Vec<_>>(),
+                call[1..].iter().collect::<Vec<_>>()
+            );
             assert!(wrapped.warning.unwrap().contains("NOT REPRODUCIBLE"));
             // Under the test's variable it does not compile.
             let error = wrapped_command(&call, failing, None, true).err().unwrap();
@@ -1662,57 +1816,89 @@ mod tests {
         }
         // Built against a library that has no value.
         let mut against = call.clone();
-        against.extend(os(&["--extern", "serde=/t/wasm32-wasip1/release/deps/libserde-0123456789abcdef.rmeta"]));
+        against.extend(os(&[
+            "--extern",
+            "serde=/t/wasm32-wasip1/release/deps/libserde-0123456789abcdef.rmeta",
+        ]));
         assert!(wrapped_command(&against, &env, None, true).is_err());
         // Two @files: passed on as they came, and said.
         let file = root.path().join("args");
         std::fs::write(&file, "--cap-lints=allow").unwrap();
         let mut two = call.clone();
-        two.extend([format!("@{}", file.display()).into(), format!("@{}", file.display()).into()]);
+        two.extend([
+            format!("@{}", file.display()).into(),
+            format!("@{}", file.display()).into(),
+        ]);
         assert!(wrapped_command(&two, &env, None, true)
             .err()
             .unwrap()
             .to_string()
             .contains("2 @files"));
         let wrapped = wrapped_command(&two, &env, None, false).unwrap();
-        assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), two[1..].iter().collect::<Vec<_>>());
+        assert_eq!(
+            wrapped.command.get_args().collect::<Vec<_>>(),
+            two[1..].iter().collect::<Vec<_>>()
+        );
         assert!(wrapped.argfile.is_none() && wrapped.warning.is_some());
         // An @file that is not there.
         let unreadable = os(&["/path/to/rustc", "@/no/such/file"]);
         assert!(wrapped_command(&unreadable, &env, None, true).is_err());
-        assert!(wrapped_command(&unreadable, &env, None, false).unwrap().warning.is_some());
+        assert!(wrapped_command(&unreadable, &env, None, false)
+            .unwrap()
+            .warning
+            .is_some());
         // And the ordinary call has nothing to say.
-        assert!(wrapped_command(&call, &env, None, true).unwrap().warning.is_none());
+        assert!(wrapped_command(&call, &env, None, true)
+            .unwrap()
+            .warning
+            .is_none());
     }
 
     #[test]
     fn the_notice_stays_beside_the_crate_until_it_has_a_value() {
         // First build: the crate cannot be given a value, and is compiled.
         let (root, dir) = tree("rust/psibase");
-        let out = root.path().join("target/wasm32-wasip1/release/build/psibase/0123456789abcdef/out");
+        let out = root
+            .path()
+            .join("target/wasm32-wasip1/release/build/psibase/0123456789abcdef/out");
         std::fs::create_dir_all(&out).unwrap();
         let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
         let mut call = os(&["rustc"]);
         call.extend(lib_args("psibase", "0123456789abcdef", &[]));
         call.extend([OsString::from("--out-dir"), out.clone().into()]);
-        let failing = CrateEnv { packages: None, ..env.clone() };
-        let said = wrapped_command(&call, &failing, None, false).unwrap().warning.unwrap();
+        let failing = CrateEnv {
+            packages: None,
+            ..env.clone()
+        };
+        let said = wrapped_command(&call, &failing, None, false)
+            .unwrap()
+            .warning
+            .unwrap();
 
         // What cargo reports of the crate, in that build and in every
         // later one that finds it up to date: the library lifted to the
         // top of the target directory and the .rmeta beside the output.
         let artifact = [
-            root.path().join("target/wasm32-wasip1/release/libpsibase.rlib"),
+            root.path()
+                .join("target/wasm32-wasip1/release/libpsibase.rlib"),
             out.join("libpsibase-0123456789abcdef.rmeta"),
         ];
         let notices = || notices_beside(artifact.iter().map(|file| file.as_path()));
         assert_eq!(notices(), [said.clone()]);
-        assert_eq!(notices(), [said], "the notice is there for a second build too");
+        assert_eq!(
+            notices(),
+            [said],
+            "the notice is there for a second build too"
+        );
         assert!(notices()[0].contains("NOT REPRODUCIBLE"));
-        assert!(notices()[0].contains("no table of packages"), "the reason is in it");
+        assert!(
+            notices()[0].contains("no table of packages"),
+            "the reason is in it"
+        );
 
         // Under the test's variable nothing is recorded: the call fails.
-        std::fs::remove_file(out.join("libpsibase-0123456789abcdef.psibase-not-reproducible")).unwrap();
+        std::fs::remove_file(out.join("libpsibase-0123456789abcdef.psibase-not-reproducible"))
+            .unwrap();
         assert!(wrapped_command(&call, &failing, None, true).is_err());
         assert!(notices().is_empty());
 
@@ -1739,7 +1925,8 @@ mod tests {
         let inner_dir = root.path().join("rust/psibase/inner");
         let inner_outs = [
             outer_out.join("inner-target/wasm32-wasip1/release/deps"),
-            root.path().join("elsewhere/inner-target/wasm32-wasip1/release/deps"),
+            root.path()
+                .join("elsewhere/inner-target/wasm32-wasip1/release/deps"),
         ];
         for dir in [&outer_out, &inner_dir, &inner_outs[0], &inner_outs[1]] {
             std::fs::create_dir_all(dir).unwrap();
@@ -1767,11 +1954,19 @@ mod tests {
 
         // A crate of the outer build has nothing said of it; one that
         // fails for another reason is not taken for another cargo's.
-        assert!(wrapped_command(&call("psibase", &outer_out), &env(&dir, "psibase"), None, true)
-            .unwrap()
-            .warning
-            .is_none());
-        let unnamed = CrateEnv { package_version: None, ..env(&dir, "psibase") };
+        assert!(wrapped_command(
+            &call("psibase", &outer_out),
+            &env(&dir, "psibase"),
+            None,
+            true
+        )
+        .unwrap()
+        .warning
+        .is_none());
+        let unnamed = CrateEnv {
+            package_version: None,
+            ..env(&dir, "psibase")
+        };
         let said = wrapped_command(&call("psibase", &outer_out), &unnamed, None, false)
             .unwrap()
             .warning
@@ -1788,7 +1983,9 @@ mod tests {
                 .err()
                 .unwrap()
                 .to_string();
-            assert!(refused.contains("NOT REPRODUCIBLE") && refused.contains("a build script started"));
+            assert!(
+                refused.contains("NOT REPRODUCIBLE") && refused.contains("a build script started")
+            );
             assert!(found(&this_run).is_empty());
             let wrapped = wrapped_command(&inner, &env(&inner_dir, "inner"), None, false).unwrap();
             assert_eq!(
@@ -1808,15 +2005,27 @@ mod tests {
             if inside_the_target_dir {
                 assert!(found(&another_run).is_empty());
                 assert!(found(&[]).is_empty());
-                assert_eq!(found(&this_run), [said.clone()], "and it is kept for the run it is of");
+                assert_eq!(
+                    found(&this_run),
+                    [said.clone()],
+                    "and it is kept for the run it is of"
+                );
             } else {
                 assert_eq!(found(&another_run), [said.clone()]);
             }
             // The cause goes (the nested crate's notice is removed with
             // its output, or because it got a value): so does the record.
-            std::fs::remove_file(inner_out.join("libinner-1111111111111111.psibase-not-reproducible")).unwrap();
+            std::fs::remove_file(
+                inner_out.join("libinner-1111111111111111.psibase-not-reproducible"),
+            )
+            .unwrap();
             assert!(found(&this_run).is_empty());
-            assert_eq!(std::fs::read_dir(target.join(NESTED_NOTICES)).unwrap().count(), 0);
+            assert_eq!(
+                std::fs::read_dir(target.join(NESTED_NOTICES))
+                    .unwrap()
+                    .count(),
+                0
+            );
         }
     }
 
@@ -1833,9 +2042,15 @@ mod tests {
         let expected = value_of(rewrite(&args, &env));
 
         let file = root.path().join("cargo-argfile");
-        let lines: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let lines: Vec<String> = args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
         std::fs::write(&file, lines.join("\n")).unwrap();
-        let call = [OsString::from("/path/to/rustc"), format!("@{}", file.display()).into()];
+        let call = [
+            OsString::from("/path/to/rustc"),
+            format!("@{}", file.display()).into(),
+        ];
         let wrapped = wrapped_command(&call, &env, Some(OsStr::new("sccache")), true).unwrap();
 
         // The compiler gets a file again, with the same arguments but one.
@@ -1843,7 +2058,10 @@ mod tests {
         assert_eq!(passed.len(), 2);
         assert_eq!(passed[0], "/path/to/rustc");
         let rewritten = wrapped.argfile.as_ref().expect("a file of arguments");
-        assert_eq!(passed[1].to_str().unwrap(), format!("@{}", rewritten.path().display()));
+        assert_eq!(
+            passed[1].to_str().unwrap(),
+            format!("@{}", rewritten.path().display())
+        );
         let text = std::fs::read_to_string(rewritten.path()).unwrap();
         let got: Vec<&str> = text.lines().collect();
         // (and the remapped workspace after them)
@@ -1858,7 +2076,9 @@ mod tests {
         }
         // The value is left for the dependents as for any other call.
         assert_eq!(
-            std::fs::read_to_string(out.join("libpsibase-1111111111111111.psibase-metadata")).unwrap().trim(),
+            std::fs::read_to_string(out.join("libpsibase-1111111111111111.psibase-metadata"))
+                .unwrap()
+                .trim(),
             expected
         );
         // cargo's file is not touched.
@@ -1874,7 +2094,8 @@ mod tests {
             "/path/to/rustc".into(),
             format!("@{}", file.display()).into(),
         ];
-        let wrapped = wrapped_command(&workspace_call, &env, Some(OsStr::new("sccache")), true).unwrap();
+        let wrapped =
+            wrapped_command(&workspace_call, &env, Some(OsStr::new("sccache")), true).unwrap();
         assert_eq!(wrapped.command.get_program(), "sccache");
         let passed: Vec<&OsStr> = wrapped.command.get_args().collect();
         let rewritten = wrapped.argfile.as_ref().expect("a file of arguments");
@@ -1887,8 +2108,13 @@ mod tests {
             ]
         );
         let text = std::fs::read_to_string(rewritten.path()).unwrap();
-        assert!(!text.contains("/path/to/rustc"), "the compiler is not an argument in the file");
-        assert!(text.lines().any(|line| line == format!("metadata={expected}")));
+        assert!(
+            !text.contains("/path/to/rustc"),
+            "the compiler is not an argument in the file"
+        );
+        assert!(text
+            .lines()
+            .any(|line| line == format!("metadata={expected}")));
         assert_eq!(text.lines().count(), lines.len() + 1);
         // Arguments after the file stay after it.
         let mut trailing = workspace_call.to_vec();
@@ -1902,11 +2128,18 @@ mod tests {
         assert_eq!(passed[2], "--cap-lints=allow");
 
         // A call for the host in a file passes as it came.
-        let host: Vec<String> = lines.iter().filter(|l| *l != "--target" && *l != SERVICE_TARGET).cloned().collect();
+        let host: Vec<String> = lines
+            .iter()
+            .filter(|l| *l != "--target" && *l != SERVICE_TARGET)
+            .cloned()
+            .collect();
         std::fs::write(&file, host.join("\n")).unwrap();
         let wrapped = wrapped_command(&call, &env, None, true).unwrap();
         assert!(wrapped.argfile.is_none());
-        assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), vec![call[1].as_os_str()]);
+        assert_eq!(
+            wrapped.command.get_args().collect::<Vec<_>>(),
+            vec![call[1].as_os_str()]
+        );
     }
 
     #[test]
@@ -1915,7 +2148,10 @@ mod tests {
         let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
         let spaced = lib_args("psibase", "1111111111111111", &[]);
         let mut joined = spaced.clone();
-        let at = joined.iter().position(|arg| arg == "metadata=1111111111111111").unwrap();
+        let at = joined
+            .iter()
+            .position(|arg| arg == "metadata=1111111111111111")
+            .unwrap();
         joined[at] = "-Cmetadata=1111111111111111".into();
         joined.remove(at - 1);
         let expected = value_of(rewrite(&spaced, &env));
@@ -1952,9 +2188,19 @@ mod tests {
         assert_eq!(rewrite(&other, &env), Rewrite::Unchanged);
 
         // Cargo's probes: a target, no metadata, no package.
-        let probe = os(&["-", "--crate-name", "___", "--print=file-names", "--target", SERVICE_TARGET]);
+        let probe = os(&[
+            "-",
+            "--crate-name",
+            "___",
+            "--print=file-names",
+            "--target",
+            SERVICE_TARGET,
+        ]);
         assert_eq!(rewrite(&probe, &CrateEnv::default()), Rewrite::Unchanged);
-        assert_eq!(rewrite(&os(&["-vV"]), &CrateEnv::default()), Rewrite::Unchanged);
+        assert_eq!(
+            rewrite(&os(&["-vV"]), &CrateEnv::default()),
+            Rewrite::Unchanged
+        );
 
         // (A crate OF the service target that cannot be given a value is
         // not such a call: a_crate_that_cannot_be_given_a_value_is_never_silent.)
@@ -1964,7 +2210,10 @@ mod tests {
         call.extend(host.clone());
         let command = wrapped_command(&call, &env, None, true).unwrap().command;
         assert_eq!(command.get_program(), "/path/to/rustc");
-        assert_eq!(command.get_args().collect::<Vec<_>>(), host.iter().collect::<Vec<_>>());
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            host.iter().collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1976,7 +2225,10 @@ mod tests {
                 generated_crate: Some(generated.path().to_path_buf()),
                 ..crate_env(root.path(), generated.path(), "psibase-service", "1.0.0")
             };
-            value_of(rewrite(&lib_args("psibase_service", "1111111111111111", &[]), &env))
+            value_of(rewrite(
+                &lib_args("psibase_service", "1111111111111111", &[]),
+                &env,
+            ))
         };
         assert_eq!(key(), key());
     }
@@ -2003,7 +2255,9 @@ mod tests {
 
         // The previous wrapper is started, with the compiler and then the
         // same rewritten arguments.
-        let chained = wrapped_command(&call, &env, Some(OsStr::new("sccache")), true).unwrap().command;
+        let chained = wrapped_command(&call, &env, Some(OsStr::new("sccache")), true)
+            .unwrap()
+            .command;
         assert_eq!(chained.get_program(), "sccache");
         let chained_args: Vec<&OsStr> = chained.get_args().collect();
         assert_eq!(chained_args[0], "/path/to/rustc");
@@ -2059,11 +2313,18 @@ mod tests {
         // (What the command sets and removes goes over whatever this
         // process has, as it goes over what cargo gave the wrapper.)
         let in_cargo = |mut command: Command| assert!(command.status().unwrap().success());
-        in_cargo(wrapped_command(&call, &env, Some(previous.as_os_str()), true).unwrap().command);
+        in_cargo(
+            wrapped_command(&call, &env, Some(previous.as_os_str()), true)
+                .unwrap()
+                .command,
+        );
         let text = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 3, "{text}");
-        assert_eq!(lines[2], format!("RUSTC_WRAPPER={} mode=unset", previous.display()));
+        assert_eq!(
+            lines[2],
+            format!("RUSTC_WRAPPER={} mode=unset", previous.display())
+        );
         // With no previous wrapper there is none for the compiler's children.
         in_cargo(wrapped_command(&call, &env, None, true).unwrap().command);
         let text = std::fs::read_to_string(&log).unwrap();
@@ -2072,7 +2333,10 @@ mod tests {
         assert_eq!(lines[0], format!("wrapper {}", rustc.display()));
         let expected = value_of(rewrite(&call[1..], &env));
         assert!(lines[1].starts_with("rustc --crate-name psibase "), "{log}");
-        assert!(lines[1].contains(&format!("-C metadata={expected} ")), "{log}");
+        assert!(
+            lines[1].contains(&format!("-C metadata={expected} ")),
+            "{log}"
+        );
     }
 
     #[test]
@@ -2083,22 +2347,49 @@ mod tests {
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::create_dir_all(&home).unwrap();
         let none = |_: &str| -> Option<OsString> { None };
-        let find = |env: &dyn Fn(&str) -> Option<OsString>| configured_wrapper(env, &cwd, Some(&home));
+        let find =
+            |env: &dyn Fn(&str) -> Option<OsString>| configured_wrapper(env, &cwd, Some(&home));
 
         assert_eq!(find(&none), None);
 
         // cargo's home: a program's name is looked up in PATH; a path is
         // relative to the directory cargo's home is in, as a path in
         // `D/.cargo/config.toml` is relative to `D`.
-        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"sccache\"\n").unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"sccache\"\n",
+        )
+        .unwrap();
         assert_eq!(find(&none), Some("sccache".into()));
-        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"bin/wrap\"\n").unwrap();
-        assert_eq!(find(&none), Some(dir.path().join("bin/wrap").into_os_string()));
-        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"./wrap\"\n").unwrap();
-        assert_eq!(find(&none), Some(dir.path().join("./wrap").into_os_string()));
-        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"/opt/bin/wrap\"\n").unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"bin/wrap\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            find(&none),
+            Some(dir.path().join("bin/wrap").into_os_string())
+        );
+        std::fs::write(
+            home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"./wrap\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            find(&none),
+            Some(dir.path().join("./wrap").into_os_string())
+        );
+        std::fs::write(
+            home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"/opt/bin/wrap\"\n",
+        )
+        .unwrap();
         assert_eq!(find(&none), Some("/opt/bin/wrap".into()));
-        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"sccache\"\n").unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"sccache\"\n",
+        )
+        .unwrap();
 
         // A directory above the working directory goes before it; a path
         // is relative to the directory holding `.cargo`.
@@ -2113,7 +2404,11 @@ mod tests {
 
         // Both files in one directory: cargo reads `config`, not
         // `config.toml`.
-        std::fs::write(above.join(".cargo/config"), "[build]\nrustc-wrapper = \"old-style\"\n").unwrap();
+        std::fs::write(
+            above.join(".cargo/config"),
+            "[build]\nrustc-wrapper = \"old-style\"\n",
+        )
+        .unwrap();
         assert_eq!(find(&none), Some("old-style".into()));
         std::fs::remove_file(above.join(".cargo/config")).unwrap();
 
@@ -2123,7 +2418,8 @@ mod tests {
         assert_eq!(find(&none), Some(above.join("tools/wrap").into_os_string()));
 
         // The environment goes before the files, RUSTC_WRAPPER first.
-        let config_env = |name: &str| (name == "CARGO_BUILD_RUSTC_WRAPPER").then(|| "from-config-env".into());
+        let config_env =
+            |name: &str| (name == "CARGO_BUILD_RUSTC_WRAPPER").then(|| "from-config-env".into());
         assert_eq!(find(&config_env), Some("from-config-env".into()));
         let both = |name: &str| -> Option<OsString> {
             match name {
@@ -2134,14 +2430,20 @@ mod tests {
         };
         assert_eq!(find(&both), Some("/abs/wrapper".into()));
         let relative = |name: &str| (name == "RUSTC_WRAPPER").then(|| "bin/wrapper".into());
-        assert_eq!(find(&relative), Some(cwd.join("bin/wrapper").into_os_string()));
+        assert_eq!(
+            find(&relative),
+            Some(cwd.join("bin/wrapper").into_os_string())
+        );
 
         // A relative CARGO_HOME is taken from the working directory, and
         // what comes of it is not a relative path.
         let relative_home = cwd.join("local-cargo-home");
         std::fs::create_dir_all(&relative_home).unwrap();
-        std::fs::write(relative_home.join("config.toml"), "[build]\nrustc-wrapper = \"bin/wrap\"\n")
-            .unwrap();
+        std::fs::write(
+            relative_home.join("config.toml"),
+            "[build]\nrustc-wrapper = \"bin/wrap\"\n",
+        )
+        .unwrap();
         std::fs::remove_file(above.join(".cargo/config.toml")).unwrap();
         assert_eq!(
             configured_wrapper(&none, &cwd, Some(Path::new("local-cargo-home"))),

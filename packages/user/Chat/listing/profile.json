@@ -1,0 +1,8 @@
+{
+    "name": "Chat",
+    "summary": "Private messages and calls with people and small groups, sealed end to end.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Chat"
+    }
+}

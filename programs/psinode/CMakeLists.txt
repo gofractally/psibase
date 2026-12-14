@@ -126,6 +126,7 @@ if(Python_Interpreter_FOUND)
     set_tests_properties(psinode_test_subjective PROPERTIES PROCESSORS 4)
     add_psinode_test(test_txqueue)
     add_psinode_test(test_query)
+    add_psinode_test(test_file_store)
     add_psinode_test(test_block_stamp)
     add_psinode_test(test_wait_ended)
     add_psinode_test(test_block_reply)
@@ -148,6 +149,8 @@ if(Python_Interpreter_FOUND)
     set_tests_properties(psinode_test_call_limits PROPERTIES PROCESSORS 2)
     add_psinode_test(test_tokens_live)
     add_psinode_test(test_timer)
+    # The host function `vault` as a node-local service calls it
+    add_psinode_test(test_vault_ask)
     add_psinode_test(test_usage)
     # Database health (gofractally/psibase#2396): the recorder, a range and
     # the stream of a running node. It waits for real seconds.

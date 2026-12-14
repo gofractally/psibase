@@ -21,6 +21,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
+
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
 
@@ -60,13 +62,13 @@ const enter = async () => {
     });
     const cdp = await context.newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
         options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, hasLargeBlob: true, automaticPresenceSimulation: true },
     });
-    return { context, page };
+    return { context, page, device: { cdp, authenticatorId } };
 };
 
-let { context, page } = await enter();
+let { context, page, device } = await enter();
 let passed = 0;
 const step = async (label, fn) => {
     log.length = 0;
@@ -97,43 +99,22 @@ const tiles = () =>
         list.map((a) => ({ app: a.dataset.networkApp, name: a.querySelector("h3")?.textContent, about: a.querySelector(".about")?.textContent, href: a.getAttribute("href") })),
     );
 
-// Signing up at the landing page: whatever the sign-in pages and the
-// provider show is answered until www is reached again (as the Files
-// page's suite does it, Ipfs/ui/e2e/files.mjs).
+// Signing up at the landing page (gofractally/psibase#2532: every new
+// account enters by an invite): the sign-in page's provider button, the
+// sign-up service's page, the invite's own page where the name is chosen,
+// the vault's window where the passkey is made, Home, and back to www
+// (Supervisor e2e/signup-steps.mjs). THE VISITOR'S PAGE IS THE VAULT'S
+// WINDOW FROM THERE ON: the passkey is that window's.
 const signUp = async (name) => {
     await page.goto(`${WWW}/`);
     await page.locator("[data-sign-in]").first().click();
-    await page.waitForURL((u) => u.host !== `www.${root}`, { timeout: T });
-    const visible = (sel) => page.locator(sel).isVisible().catch(() => false);
-    const end = Date.now() + 90000;
-    let started = false, approved = false, created = false, how = false, named = false, kept = false;
-    while (hostOf() !== `www.${root}`) {
-        if (Date.now() > end) throw new Error("sign-up did not come back to www");
-        const signup = hostOf().startsWith("x-signup.");
-        if (!started && !signup && (await visible("#view-welcome:not([hidden]) #start-providers button"))) {
-            await page.click("#start-providers button >> nth=0");
-            started = true;
-        } else if (!approved && (await visible("#login"))) {
-            await page.fill("#login", name);
-            await page.click("#approve");
-            approved = true;
-        } else if (!created && (await visible("#acct-create:not([disabled])"))) {
-            await page.click("#acct-create");
-            created = true;
-        } else if (!how && signup && (await visible("#providers button"))) {
-            await page.click("#providers button >> nth=0");
-            how = true;
-        } else if (!named && signup && (await visible("#form:not([hidden]) #create"))) {
-            if ((await page.inputValue("#name")) !== name) await page.fill("#name", name);
-            await page.waitForSelector("#create:not([disabled])", { timeout: T });
-            await page.click("#create");
-            named = true;
-        } else if (!kept && (await visible("#fb-keep:not([hidden]) #fb-kept"))) {
-            await page.click("#fb-kept");
-            kept = true;
-        }
-        await page.waitForTimeout(250);
-    }
+    await page.waitForSelector("#view-welcome:not([hidden]) #start-providers button", { timeout: T });
+    await page.click("#start-providers button >> nth=0");
+    // (What the window says and is refused goes to the same log.)
+    const visitor = { context, page, ...device, log, visited: [], hasPrf: true, handle: name };
+    await carryOn(visitor, name, { host: `www.${root}` });
+    page = visitor.page;
+    device = { cdp: visitor.cdp, authenticatorId: visitor.authenticatorId };
 };
 
 /** At www, signed in, with the tiles drawn. */
@@ -250,20 +231,23 @@ const APPS = {
         },
     },
     favor: {
-        shows: (who) => document.querySelector("button.account strong")?.textContent === `@${who}`,
+        // (In a tab of its own the page has a header of its own, with the account; in the dock it has none.)
+        shows: (who) => document.querySelector("header.own-header .dim")?.textContent === `@${who}`,
         act: async () => {
-            await page.waitForSelector(".page-heading", { timeout: T });
-            const text = (await page.locator(".page-heading").first().innerText()).replace(/\s+/g, " ");
-            const errors = await page.locator(".alert.error").allInnerTexts();
+            // Its first screen, People, with no failure said, and on it the one tie a new account has: whoever
+            // invited them (every new account enters by an invite, whose gift is a favor shown).
+            await page.waitForSelector('[data-testid="people"] h1', { timeout: T });
+            const errors = await page.locator('[data-testid="people"] .problem[role="alert"]').allInnerTexts();
             check(errors.length === 0, `the first screen shows an error: ${errors.join(" | ")}`);
+            const people = page.locator('[data-testid="people"]');
+            await people.getByText("Invited you").first().waitFor({ timeout: T });
+            const text = (await people.innerText()).replace(/\s+/g, " ");
             return `its first screen: ${text.slice(0, 90)}`;
         },
-        home: async () => {
-            const link = page.locator("a[data-home-link]");
-            await link.waitFor({ state: "visible", timeout: T });
-            check((await link.getAttribute("href")) === `${WWW}/`, `the link is ${await link.getAttribute("href")}`);
-            await link.click();
-        },
+        // FAVOR'S PAGE HAS NO LINK TO THE NETWORK'S HOME (its header in a tab
+        // of its own is its name and the account; the dock's bar is where
+        // one goes elsewhere). The visitor goes back by the address.
+        home: null,
     },
 };
 
@@ -306,8 +290,8 @@ for (const app of EXPECTED) {
         await shot(`3-${app}-did`);
         return did;
     });
-    await step(`${NAMES[app]}: its page leads back to www, signed in, with the apps`, async () => {
-        await back(its.home);
+    await step(its.home ? `${NAMES[app]}: its page leads back to www, signed in, with the apps` : `${NAMES[app]}: back at www by its address, signed in, with the apps (its page has no link there)`, async () => {
+        await back(its.home ?? (() => page.goto(`${WWW}/`)));
         check(JSON.stringify((await tiles()).map((t) => t.app)) === JSON.stringify(TILES), "the tiles are not the same");
     });
     await step(`${NAMES[app]}: opened a second time, nothing is asked`, async () => {

@@ -20,6 +20,8 @@ Host = "0.29.0"
 HttpServer = "0.29.0"
 # Files: the site is the folder `site` of the account's files.
 Ipfs = "0.29.0"
+# Groups are formed by `subgroups` (service/src/db.rs, `Subgroups::call().gmp`).
+Subgroups = "0.29.0"
 Transact = "0.29.0"
 
 [lib]

@@ -33,7 +33,9 @@
 //! is counted again from the restart: longer, never shorter).
 
 use crate::state_delta_merger::{merged_directory, sets_directory};
-use crate::state_delta_set::{block_of_delta_name, checkpoint_of_name, schedule_file, set_id, Schedule};
+use crate::state_delta_set::{
+    block_of_delta_name, checkpoint_of_name, schedule_file, set_id, Schedule,
+};
 use psibase::Checksum256;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -85,7 +87,12 @@ fn registry() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<Shared>>>> {
 
 /// The shared part for the deltas in `deltas`.
 pub fn shared(deltas: &Path) -> Arc<Mutex<Shared>> {
-    registry().lock().unwrap_or_else(|e| e.into_inner()).entry(deltas.to_path_buf()).or_default().clone()
+    registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(deltas.to_path_buf())
+        .or_default()
+        .clone()
 }
 
 /// The node's chain is irreversible through block `number`. (The node
@@ -168,14 +175,20 @@ pub struct View<'a> {
 
 /// May the set at `checkpoint` (its schedule, its directory block) go?
 pub fn old_set(checkpoint: u32, view: &View) -> Result<(), Keep> {
-    let Some(attested) = view.attested else { return Err(Keep::NoAttestedSet) };
+    let Some(attested) = view.attested else {
+        return Err(Keep::NoAttestedSet);
+    };
     if checkpoint >= attested {
         return Err(Keep::Named);
     }
     if !(view.grace_passed)(checkpoint) {
         return Err(Keep::Grace);
     }
-    if view.leases.iter().any(|lease| lease.set == Some(checkpoint)) {
+    if view
+        .leases
+        .iter()
+        .any(|lease| lease.set == Some(checkpoint))
+    {
         return Err(Keep::Served);
     }
     Ok(())
@@ -183,8 +196,15 @@ pub fn old_set(checkpoint: u32, view: &View) -> Result<(), Keep> {
 
 /// May the merged delta `id` go?
 pub fn merged_delta(id: &Checksum256, view: &View) -> Result<(), Keep> {
-    let Some(attested) = view.attested else { return Err(Keep::NoAttestedSet) };
-    if view.current.contains(id) || view.schedules.range(attested..).any(|(_, names)| names.contains(id)) {
+    let Some(attested) = view.attested else {
+        return Err(Keep::NoAttestedSet);
+    };
+    if view.current.contains(id)
+        || view
+            .schedules
+            .range(attested..)
+            .any(|(_, names)| names.contains(id))
+    {
         return Err(Keep::Named);
     }
     // An older set that is kept names it: for its grace time, or for the
@@ -202,15 +222,26 @@ pub fn merged_delta(id: &Checksum256, view: &View) -> Result<(), Keep> {
 
 /// May the delta of block `number` go?
 pub fn block_delta(number: u32, view: &View) -> Result<(), Keep> {
-    let Some(attested) = view.attested else { return Err(Keep::NoAttestedSet) };
+    let Some(attested) = view.attested else {
+        return Err(Keep::NoAttestedSet);
+    };
     if number >= attested {
         return Err(Keep::Tail);
     }
-    if view.schedules.keys().next().is_some_and(|oldest| number >= *oldest) {
+    if view
+        .schedules
+        .keys()
+        .next()
+        .is_some_and(|oldest| number >= *oldest)
+    {
         // (the tail of an older set that is still kept)
         return Err(Keep::Grace);
     }
-    if view.leases.iter().any(|lease| number >= lease.from_block.min(lease.set.unwrap_or(u32::MAX))) {
+    if view
+        .leases
+        .iter()
+        .any(|lease| number >= lease.from_block.min(lease.set.unwrap_or(u32::MAX)))
+    {
         return Err(Keep::Served);
     }
     Ok(())
@@ -225,16 +256,25 @@ pub fn grace(bytes: u64, rate: u64) -> Duration {
 }
 
 fn names_of(schedule: &Schedule) -> BTreeSet<Checksum256> {
-    schedule.entries.iter().map(|entry| entry.made.reference.id).collect()
+    schedule
+        .entries
+        .iter()
+        .map(|entry| entry.made.reference.id)
+        .collect()
 }
 
 /// Every schedule kept in `sets`: checkpoint -> (what it names, its bytes).
 pub fn kept_schedules(sets: &Path) -> BTreeMap<u32, (BTreeSet<Checksum256>, u64, Checksum256)> {
     let mut found = BTreeMap::new();
-    let Ok(files) = std::fs::read_dir(sets) else { return found };
+    let Ok(files) = std::fs::read_dir(sets) else {
+        return found;
+    };
     for file in files.flatten() {
         let name = file.file_name();
-        let Some(checkpoint) = name.to_str().and_then(|name| checkpoint_of_name(name, ".state")) else {
+        let Some(checkpoint) = name
+            .to_str()
+            .and_then(|name| checkpoint_of_name(name, ".state"))
+        else {
             continue;
         };
         let Some(schedule) = std::fs::read_to_string(file.path())
@@ -244,7 +284,11 @@ pub fn kept_schedules(sets: &Path) -> BTreeMap<u32, (BTreeSet<Checksum256>, u64,
         else {
             continue;
         };
-        let bytes = schedule.entries.iter().map(|entry| entry.made.reference.size).sum();
+        let bytes = schedule
+            .entries
+            .iter()
+            .map(|entry| entry.made.reference.size)
+            .sum();
         let id = set_id(&crate::state_delta_set::set_directory(&schedule.entries));
         found.insert(checkpoint, (names_of(&schedule), bytes, id));
     }
@@ -283,7 +327,12 @@ pub struct Checked {
 pub fn check(deltas: &Path) -> Result<(Vec<Checked>, Vec<PathBuf>), String> {
     use crate::state_delta_set::{file_of, made_of_bytes, set_directory};
     // (the deltas are in a directory of the database's)
-    if deltas.ancestors().skip(1).take(2).any(crate::state_deltas::join_is_unfinished) {
+    if deltas
+        .ancestors()
+        .skip(1)
+        .take(2)
+        .any(crate::state_deltas::join_is_unfinished)
+    {
         return Err(crate::state_deltas::JOIN_UNFINISHED.to_string());
     }
     let (sets, merged) = (sets_directory(deltas), merged_directory(deltas));
@@ -291,13 +340,19 @@ pub fn check(deltas: &Path) -> Result<(Vec<Checked>, Vec<PathBuf>), String> {
     let mut checked = Vec::new();
     let mut read = BTreeMap::new();
     for (checkpoint, (_, _, id)) in kept_schedules(&sets) {
-        let text = std::fs::read_to_string(schedule_file(&sets, checkpoint)).map_err(|e| e.to_string())?;
+        let text =
+            std::fs::read_to_string(schedule_file(&sets, checkpoint)).map_err(|e| e.to_string())?;
         let schedule = Schedule::from_text(&text, |_| None)?;
         let block = set_directory(&schedule.entries);
         let path = sets.join(format!("{checkpoint:08x}.set"));
         match std::fs::read(&path) {
             Ok(kept) if kept == block => {}
-            Ok(_) => return Err(format!("{}: not the directory block of the schedule beside it", path.display())),
+            Ok(_) => {
+                return Err(format!(
+                    "{}: not the directory block of the schedule beside it",
+                    path.display()
+                ))
+            }
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
         let mut bytes = 0;
@@ -309,13 +364,26 @@ pub fn check(deltas: &Path) -> Result<(Vec<Checked>, Vec<PathBuf>), String> {
                 continue;
             }
             let path = file_of(&merged, &reference.id);
-            let file = std::fs::read(&path).map_err(|e| format!("the set at block {checkpoint} names {}: {e}", path.display()))?;
+            let file = std::fs::read(&path).map_err(|e| {
+                format!(
+                    "the set at block {checkpoint} names {}: {e}",
+                    path.display()
+                )
+            })?;
             if made_of_bytes(&file).reference != reference {
-                return Err(format!("the set at block {checkpoint} names {}: its bytes are not of that id and size", path.display()));
+                return Err(format!(
+                    "the set at block {checkpoint} names {}: its bytes are not of that id and size",
+                    path.display()
+                ));
             }
             read.insert(reference.id, ());
         }
-        checked.push(Checked { checkpoint, id, deltas: schedule.entries.len(), bytes });
+        checked.push(Checked {
+            checkpoint,
+            id,
+            deltas: schedule.entries.len(),
+            bytes,
+        });
     }
     // What the merge state names besides: the merges that are done
     // before their place.
@@ -360,7 +428,10 @@ pub struct Pruner {
 
 impl Pruner {
     pub fn new(deltas: &Path, rate: u64) -> Pruner {
-        shared(deltas).lock().unwrap_or_else(|e| e.into_inner()).rate = rate;
+        shared(deltas)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rate = rate;
         Pruner {
             deltas: deltas.to_path_buf(),
             rate,
@@ -374,7 +445,10 @@ impl Pruner {
 
     /// What the node has said is irreversible.
     pub fn irreversible(&self) -> u32 {
-        self.shared.lock().unwrap_or_else(|e| e.into_inner()).irreversible
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .irreversible
     }
 
     /// The next pass is made whatever the time since the last.
@@ -413,14 +487,17 @@ impl Pruner {
         let due = match self.last {
             Some((last, _)) if last != chain.map_or(0, |(through, _)| through) => true,
             Some((_, at)) => {
-                !self.waiting.is_empty() && now.duration_since(at) >= Duration::from_millis(200) || now.duration_since(at) >= Duration::from_secs(5)
+                !self.waiting.is_empty() && now.duration_since(at) >= Duration::from_millis(200)
+                    || now.duration_since(at) >= Duration::from_secs(5)
             }
             None => true,
         };
         if !due {
             return false;
         }
-        let moved = self.last.is_none_or(|(last, _)| last != chain.map_or(0, |(through, _)| through));
+        let moved = self
+            .last
+            .is_none_or(|(last, _)| last != chain.map_or(0, |(through, _)| through));
         self.last = Some((chain.map_or(0, |(through, _)| through), now));
         let sets = sets_directory(&self.deltas);
         let merged = merged_directory(&self.deltas);
@@ -444,7 +521,10 @@ impl Pruner {
             // (a set from before this node joined: it has nothing older)
             None => None,
         });
-        let schedules: BTreeMap<u32, BTreeSet<Checksum256>> = kept.iter().map(|(c, (names, _, _))| (*c, names.clone())).collect();
+        let schedules: BTreeMap<u32, BTreeSet<Checksum256>> = kept
+            .iter()
+            .map(|(c, (names, _, _))| (*c, names.clone()))
+            .collect();
         let leases: Vec<Lease> = shared.leases.iter().map(|(_, lease)| *lease).collect();
         let (mut freed, mut removed) = (0u64, 0u64);
         // (ii): the clock of each older set starts when an attested set
@@ -452,19 +532,36 @@ impl Pruner {
         if let Some(attested) = attested {
             let size = kept.get(&attested).map_or(0, |(_, bytes, _)| *bytes);
             for checkpoint in kept.range(..attested).map(|(c, _)| *c) {
-                self.waiting.entry(checkpoint).or_insert(now + grace(size, self.rate));
+                self.waiting
+                    .entry(checkpoint)
+                    .or_insert(now + grace(size, self.rate));
             }
         }
-        self.waiting.retain(|checkpoint, _| kept.contains_key(checkpoint));
+        self.waiting
+            .retain(|checkpoint, _| kept.contains_key(checkpoint));
         let waiting = self.waiting.clone();
-        let grace_passed = |checkpoint: u32| waiting.get(&checkpoint).is_some_and(|deadline| *deadline <= now);
+        let grace_passed = |checkpoint: u32| {
+            waiting
+                .get(&checkpoint)
+                .is_some_and(|deadline| *deadline <= now)
+        };
         let mut schedules_left = schedules.clone();
         // The older sets first: the schedule, then the directory block.
         for checkpoint in schedules.keys().copied() {
-            let view = View { attested, schedules: &schedules_left, current, leases: &leases, grace_passed: &grace_passed };
+            let view = View {
+                attested,
+                schedules: &schedules_left,
+                current,
+                leases: &leases,
+                grace_passed: &grace_passed,
+            };
             if old_set(checkpoint, &view).is_ok() {
                 self.remove(&schedule_file(&sets, checkpoint), &mut freed, &mut removed);
-                self.remove(&sets.join(format!("{checkpoint:08x}.set")), &mut freed, &mut removed);
+                self.remove(
+                    &sets.join(format!("{checkpoint:08x}.set")),
+                    &mut freed,
+                    &mut removed,
+                );
                 schedules_left.remove(&checkpoint);
                 self.waiting.remove(&checkpoint);
             }
@@ -474,16 +571,26 @@ impl Pruner {
             if let Ok(files) = std::fs::read_dir(&sets) {
                 for file in files.flatten() {
                     let name = file.file_name();
-                    let Some(checkpoint) = name.to_str().and_then(|n| checkpoint_of_name(n, ".set")) else {
+                    let Some(checkpoint) =
+                        name.to_str().and_then(|n| checkpoint_of_name(n, ".set"))
+                    else {
                         continue;
                     };
-                    if attested.is_some_and(|a| checkpoint < a) && !schedule_file(&sets, checkpoint).exists() {
+                    if attested.is_some_and(|a| checkpoint < a)
+                        && !schedule_file(&sets, checkpoint).exists()
+                    {
                         self.remove(&file.path(), &mut freed, &mut removed);
                     }
                 }
             }
         }
-        let view = View { attested, schedules: &schedules_left, current, leases: &leases, grace_passed: &grace_passed };
+        let view = View {
+            attested,
+            schedules: &schedules_left,
+            current,
+            leases: &leases,
+            grace_passed: &grace_passed,
+        };
         let (mut standing, mut held_waiting) = (0u64, 0u64);
         // The merged deltas, and what a merge left.
         if let Ok(files) = std::fs::read_dir(&merged) {
@@ -512,7 +619,9 @@ impl Pruner {
                 let path = file.path();
                 let name = file.file_name();
                 let Some(name) = name.to_str() else { continue };
-                let Some(number) = block_of_delta_name(name) else { continue };
+                let Some(number) = block_of_delta_name(name) else {
+                    continue;
+                };
                 let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
                 match block_delta(number, &view) {
                     Ok(()) => self.remove(&path, &mut freed, &mut removed),
@@ -520,10 +629,18 @@ impl Pruner {
                     Err(keep) => {
                         // A block of a fork that was abandoned.
                         let foreign = number <= irreversible
-                            && block_id_of_name(name).is_some_and(|id| canonical(number).is_some_and(|own| own != id));
+                            && block_id_of_name(name)
+                                .is_some_and(|id| canonical(number).is_some_and(|own| own != id));
                         if foreign {
-                            let deadline = *self.forks.entry(path.clone()).or_insert(now + grace(bytes, self.rate));
-                            if deadline <= now && !leases.iter().any(|l| number >= l.from_block.min(l.set.unwrap_or(u32::MAX))) {
+                            let deadline = *self
+                                .forks
+                                .entry(path.clone())
+                                .or_insert(now + grace(bytes, self.rate));
+                            if deadline <= now
+                                && !leases
+                                    .iter()
+                                    .any(|l| number >= l.from_block.min(l.set.unwrap_or(u32::MAX)))
+                            {
                                 self.remove(&path, &mut freed, &mut removed);
                                 self.forks.remove(&path);
                                 continue;
@@ -576,7 +693,13 @@ mod tests {
             let names = |ids: &[u8]| ids.iter().map(|n| id(*n)).collect::<BTreeSet<_>>();
             Case {
                 attested: Some(15),
-                schedules: [(7, names(&[1, 2, 3])), (11, names(&[2, 3])), (15, names(&[3, 4])), (19, names(&[4, 5]))].into(),
+                schedules: [
+                    (7, names(&[1, 2, 3])),
+                    (11, names(&[2, 3])),
+                    (15, names(&[3, 4])),
+                    (19, names(&[4, 5])),
+                ]
+                .into(),
                 current: names(&[5, 6]),
                 leases: Vec::new(),
                 passed: true,
@@ -585,7 +708,13 @@ mod tests {
         fn ask<T>(&self, f: impl Fn(&View) -> T) -> T {
             let passed = self.passed;
             let grace_passed = move |_: u32| passed;
-            f(&View { attested: self.attested, schedules: &self.schedules, current: &self.current, leases: &self.leases, grace_passed: &grace_passed })
+            f(&View {
+                attested: self.attested,
+                schedules: &self.schedules,
+                current: &self.current,
+                leases: &self.leases,
+                grace_passed: &grace_passed,
+            })
         }
     }
 
@@ -596,8 +725,16 @@ mod tests {
         let case = Case::new();
         assert_eq!(case.ask(|v| old_set(7, v)), Ok(()));
         assert_eq!(case.ask(|v| old_set(11, v)), Ok(()));
-        assert_eq!(case.ask(|v| old_set(15, v)), Err(Keep::Named), "the attested set");
-        assert_eq!(case.ask(|v| old_set(19, v)), Err(Keep::Named), "a newer set, not attested yet");
+        assert_eq!(
+            case.ask(|v| old_set(15, v)),
+            Err(Keep::Named),
+            "the attested set"
+        );
+        assert_eq!(
+            case.ask(|v| old_set(19, v)),
+            Err(Keep::Named),
+            "a newer set, not attested yet"
+        );
         // A merged delta goes when no kept schedule names it: with the
         // older sets still kept it waits for them.
         assert_eq!(case.ask(|v| merged_delta(&id(1), v)), Err(Keep::Grace));
@@ -606,17 +743,45 @@ mod tests {
         after.schedules.remove(&11);
         assert_eq!(after.ask(|v| merged_delta(&id(1), v)), Ok(()));
         assert_eq!(after.ask(|v| merged_delta(&id(2), v)), Ok(()));
-        assert_eq!(after.ask(|v| merged_delta(&id(3), v)), Err(Keep::Named), "of the attested set");
+        assert_eq!(
+            after.ask(|v| merged_delta(&id(3), v)),
+            Err(Keep::Named),
+            "of the attested set"
+        );
         assert_eq!(after.ask(|v| merged_delta(&id(4), v)), Err(Keep::Named));
-        assert_eq!(after.ask(|v| merged_delta(&id(5), v)), Err(Keep::Named), "of a newer set");
-        assert_eq!(after.ask(|v| merged_delta(&id(6), v)), Err(Keep::Named), "the merge thread's");
-        assert_eq!(after.ask(|v| merged_delta(&id(9), v)), Ok(()), "named by nothing");
+        assert_eq!(
+            after.ask(|v| merged_delta(&id(5), v)),
+            Err(Keep::Named),
+            "of a newer set"
+        );
+        assert_eq!(
+            after.ask(|v| merged_delta(&id(6), v)),
+            Err(Keep::Named),
+            "the merge thread's"
+        );
+        assert_eq!(
+            after.ask(|v| merged_delta(&id(9), v)),
+            Ok(()),
+            "named by nothing"
+        );
         // Blocks: below the attested checkpoint and every kept set.
         assert_eq!(after.ask(|v| block_delta(14, v)), Ok(()));
-        assert_eq!(after.ask(|v| block_delta(15, v)), Err(Keep::Tail), "the attested set's last block");
-        assert_eq!(after.ask(|v| block_delta(40, v)), Err(Keep::Tail), "the head's");
+        assert_eq!(
+            after.ask(|v| block_delta(15, v)),
+            Err(Keep::Tail),
+            "the attested set's last block"
+        );
+        assert_eq!(
+            after.ask(|v| block_delta(40, v)),
+            Err(Keep::Tail),
+            "the head's"
+        );
         assert_eq!(case.ask(|v| block_delta(6, v)), Ok(()));
-        assert_eq!(case.ask(|v| block_delta(7, v)), Err(Keep::Grace), "the tail of an older set that is kept");
+        assert_eq!(
+            case.ask(|v| block_delta(7, v)),
+            Err(Keep::Grace),
+            "the tail of an older set that is kept"
+        );
     }
 
     /// (i) alone: nothing is attested.
@@ -627,8 +792,14 @@ mod tests {
         case.schedules.remove(&7);
         case.schedules.remove(&11);
         assert_eq!(case.ask(|v| old_set(7, v)), Err(Keep::NoAttestedSet));
-        assert_eq!(case.ask(|v| merged_delta(&id(1), v)), Err(Keep::NoAttestedSet));
-        assert_eq!(case.ask(|v| merged_delta(&id(9), v)), Err(Keep::NoAttestedSet));
+        assert_eq!(
+            case.ask(|v| merged_delta(&id(1), v)),
+            Err(Keep::NoAttestedSet)
+        );
+        assert_eq!(
+            case.ask(|v| merged_delta(&id(9), v)),
+            Err(Keep::NoAttestedSet)
+        );
         assert_eq!(case.ask(|v| block_delta(3, v)), Err(Keep::NoAttestedSet));
     }
 
@@ -657,7 +828,11 @@ mod tests {
         assert_eq!(case.ask(|v| merged_delta(&id(1), v)), Err(Keep::Grace));
         assert_eq!(case.ask(|v| merged_delta(&id(2), v)), Err(Keep::Grace));
         assert_eq!(case.ask(|v| block_delta(8, v)), Err(Keep::Grace));
-        assert_eq!(grace(75_000_000_000, DEFAULT_RATE), Duration::from_secs(40_000), "the book's example: about 11 hours");
+        assert_eq!(
+            grace(75_000_000_000, DEFAULT_RATE),
+            Duration::from_secs(40_000),
+            "the book's example: about 11 hours"
+        );
         assert_eq!(grace(1 << 30, 0), Duration::ZERO);
     }
 
@@ -665,7 +840,10 @@ mod tests {
     #[test]
     fn what_a_stream_is_giving_stays() {
         let mut case = Case::new();
-        case.leases = vec![Lease { set: Some(7), from_block: 7 }];
+        case.leases = vec![Lease {
+            set: Some(7),
+            from_block: 7,
+        }];
         assert_eq!(case.ask(|v| old_set(7, v)), Err(Keep::Served));
         assert_eq!(case.ask(|v| old_set(11, v)), Ok(()));
         assert_eq!(case.ask(|v| merged_delta(&id(1), v)), Err(Keep::Served));
@@ -676,7 +854,10 @@ mod tests {
         let mut tail = Case::new();
         tail.schedules.remove(&7);
         tail.schedules.remove(&11);
-        tail.leases = vec![Lease { set: None, from_block: 9 }];
+        tail.leases = vec![Lease {
+            set: None,
+            from_block: 9,
+        }];
         assert_eq!(tail.ask(|v| block_delta(9, v)), Err(Keep::Served));
         assert_eq!(tail.ask(|v| block_delta(12, v)), Err(Keep::Served));
         assert_eq!(tail.ask(|v| block_delta(8, v)), Ok(()));
@@ -686,10 +867,25 @@ mod tests {
     #[test]
     fn a_lease_is_held_until_the_stream_ends() {
         let dir = std::env::temp_dir().join(format!("psinode-prune-lease-{}", std::process::id()));
-        let guard = lease(&dir, Lease { set: Some(3), from_block: 3 });
+        let guard = lease(
+            &dir,
+            Lease {
+                set: Some(3),
+                from_block: 3,
+            },
+        );
         assert_eq!(shared(&dir).lock().unwrap().leases.len(), 1);
-        guard.moved_to(Lease { set: None, from_block: 4 });
-        assert_eq!(shared(&dir).lock().unwrap().leases[0].1, Lease { set: None, from_block: 4 });
+        guard.moved_to(Lease {
+            set: None,
+            from_block: 4,
+        });
+        assert_eq!(
+            shared(&dir).lock().unwrap().leases[0].1,
+            Lease {
+                set: None,
+                from_block: 4
+            }
+        );
         drop(guard);
         assert!(shared(&dir).lock().unwrap().leases.is_empty());
     }
@@ -704,25 +900,45 @@ mod tests {
     impl Files {
         fn new(name: &str) -> Files {
             use crate::state_delta_set::{keep_schedule, Entry, Kind, Made, Params};
-            let deltas = std::env::temp_dir().join(format!("psinode-prune-{name}-{}", std::process::id()));
+            let deltas =
+                std::env::temp_dir().join(format!("psinode-prune-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&deltas);
             let (merged, sets) = (merged_directory(&deltas), sets_directory(&deltas));
             std::fs::create_dir_all(&merged).unwrap();
             std::fs::create_dir_all(&sets).unwrap();
             for n in 1..=6u8 {
-                std::fs::write(crate::state_delta_set::file_of(&merged, &id(n)), vec![n; 1000]).unwrap();
+                std::fs::write(
+                    crate::state_delta_set::file_of(&merged, &id(n)),
+                    vec![n; 1000],
+                )
+                .unwrap();
             }
             std::fs::write(merged.join("00000002-00000007.partial"), b"left").unwrap();
-            for (checkpoint, names) in [(7u32, vec![1u8, 2, 3]), (11, vec![2, 3]), (15, vec![3, 4]), (19, vec![4, 5])] {
+            for (checkpoint, names) in [
+                (7u32, vec![1u8, 2, 3]),
+                (11, vec![2, 3]),
+                (15, vec![3, 4]),
+                (19, vec![4, 5]),
+            ] {
                 let mut schedule = Schedule::new(Params::default());
                 let mut first = 2;
                 for (index, n) in names.iter().enumerate() {
-                    let last = if index + 1 == names.len() { checkpoint } else { first };
+                    let last = if index + 1 == names.len() {
+                        checkpoint
+                    } else {
+                        first
+                    };
                     schedule.entries.push(Entry {
                         first,
                         last,
                         kind: Kind::Level(0),
-                        made: Made { reference: psibase::StateDeltaRef { id: id(*n), size: 1000 }, tsize: 1000 },
+                        made: Made {
+                            reference: psibase::StateDeltaRef {
+                                id: id(*n),
+                                size: 1000,
+                            },
+                            tsize: 1000,
+                        },
                         reserved: false,
                     });
                     first = last + 1;
@@ -749,7 +965,9 @@ mod tests {
         fn pass(&self, pruner: &mut Pruner, chain: Option<(u32, Checksum256)>) -> bool {
             pruner.forget();
             let current: BTreeSet<Checksum256> = [id(5), id(6)].into();
-            pruner.pass(chain, &current, &BTreeSet::new(), 20, &mut |n| Some(Files::block_id(n, 0)))
+            pruner.pass(chain, &current, &BTreeSet::new(), 20, &mut |n| {
+                Some(Files::block_id(n, 0))
+            })
         }
         /// What is there: the sets, the merged deltas (by their number), the blocks, the rest.
         fn there(&self) -> String {
@@ -766,12 +984,26 @@ mod tests {
             let number = |name: &str| u32::from_str_radix(&name[..8], 16).unwrap().to_string();
             let sets = sets_directory(&self.deltas);
             let merged = merged_directory(&self.deltas);
-            let deltas: Vec<String> = (1..=9u8).filter(|n| crate::state_delta_set::file_of(&merged, &id(*n)).exists()).map(|n| n.to_string()).collect();
-            let blocks: Vec<String> = list(&self.deltas, ".delta").iter().map(|n| number(n)).collect();
+            let deltas: Vec<String> = (1..=9u8)
+                .filter(|n| crate::state_delta_set::file_of(&merged, &id(*n)).exists())
+                .map(|n| n.to_string())
+                .collect();
+            let blocks: Vec<String> = list(&self.deltas, ".delta")
+                .iter()
+                .map(|n| number(n))
+                .collect();
             format!(
                 "schedules {}; sets {}; merged {}; partial {}; blocks {}",
-                list(&sets, ".state").iter().map(|n| number(n)).collect::<Vec<_>>().join(","),
-                list(&sets, ".set").iter().map(|n| number(n)).collect::<Vec<_>>().join(","),
+                list(&sets, ".state")
+                    .iter()
+                    .map(|n| number(n))
+                    .collect::<Vec<_>>()
+                    .join(","),
+                list(&sets, ".set")
+                    .iter()
+                    .map(|n| number(n))
+                    .collect::<Vec<_>>()
+                    .join(","),
                 deltas.join(","),
                 list(&merged, ".partial").len(),
                 match (blocks.first(), blocks.last()) {
@@ -788,7 +1020,8 @@ mod tests {
         }
     }
 
-    const ALL: &str = "schedules 7,11,15,19; sets 7,11,15,19; merged 1,2,3,4,5,6; partial 1; blocks 5..20 (16)";
+    const ALL: &str =
+        "schedules 7,11,15,19; sets 7,11,15,19; merged 1,2,3,4,5,6; partial 1; blocks 5..20 (16)";
 
     /// On the files: nothing goes with no attested set, nor when the
     /// attested id is not this node's; with it, exactly what the older
@@ -802,16 +1035,32 @@ mod tests {
         assert!(!files.pass(&mut pruner, Some((15, id(99)))));
         assert_eq!(files.there(), ALL, "the attested id is not this node's");
         assert!(!files.pass(&mut pruner, Some((16, id(99)))));
-        assert_eq!(files.there(), ALL, "this node has no set at the attested checkpoint");
+        assert_eq!(
+            files.there(),
+            ALL,
+            "this node has no set at the attested checkpoint"
+        );
         let held = shared(&files.deltas).lock().unwrap().held;
-        assert_eq!((held.standing_bytes, held.waiting_bytes, held.freed_bytes), (6000 + 1600, 0, 0));
+        assert_eq!(
+            (held.standing_bytes, held.waiting_bytes, held.freed_bytes),
+            (6000 + 1600, 0, 0)
+        );
         assert!(files.pass(&mut pruner, Some((15, files.attested_id(15)))));
-        assert_eq!(files.there(), "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)");
+        assert_eq!(
+            files.there(),
+            "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)"
+        );
         let held = shared(&files.deltas).lock().unwrap().held;
-        assert_eq!((held.standing_bytes, held.waiting_bytes, held.removed_files), (4000 + 600, 0, 4 + 2 + 1 + 10));
+        assert_eq!(
+            (held.standing_bytes, held.waiting_bytes, held.removed_files),
+            (4000 + 600, 0, 4 + 2 + 1 + 10)
+        );
         // Again: nothing more.
         assert!(!files.pass(&mut pruner, Some((15, files.attested_id(15)))));
-        assert_eq!(files.there(), "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)");
+        assert_eq!(
+            files.there(),
+            "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)"
+        );
     }
 
     /// The grace time on the files: within it everything stays and is
@@ -821,11 +1070,17 @@ mod tests {
         let files = Files::new("grace");
         // 2000 bytes at 1 bit a second: more than four hours.
         let mut pruner = Pruner::new(&files.deltas, 1);
-        assert!(files.pass(&mut pruner, Some((15, files.attested_id(15)))), "something waits");
+        assert!(
+            files.pass(&mut pruner, Some((15, files.attested_id(15)))),
+            "something waits"
+        );
         // (what a merge left, and the blocks below every kept set, go at once)
         assert_eq!(files.there(), "schedules 7,11,15,19; sets 7,11,15,19; merged 1,2,3,4,5,6; partial 0; blocks 7..20 (14)");
         let held = shared(&files.deltas).lock().unwrap().held;
-        assert_eq!((held.standing_bytes, held.waiting_bytes), (4000 + 600, 2000 + 800));
+        assert_eq!(
+            (held.standing_bytes, held.waiting_bytes),
+            (4000 + 600, 2000 + 800)
+        );
     }
 
     /// A stream on the files: the set it gives and what that set names
@@ -834,17 +1089,35 @@ mod tests {
     fn a_pass_while_a_stream_gives_an_old_set() {
         let files = Files::new("lease");
         let mut pruner = Pruner::new(&files.deltas, 0);
-        let stream = lease(&files.deltas, Lease { set: Some(7), from_block: 7 });
+        let stream = lease(
+            &files.deltas,
+            Lease {
+                set: Some(7),
+                from_block: 7,
+            },
+        );
         let chain = Some((15, files.attested_id(15)));
         files.pass(&mut pruner, chain);
-        assert_eq!(files.there(), "schedules 7,15,19; sets 7,15,19; merged 1,2,3,4,5,6; partial 0; blocks 7..20 (14)");
+        assert_eq!(
+            files.there(),
+            "schedules 7,15,19; sets 7,15,19; merged 1,2,3,4,5,6; partial 0; blocks 7..20 (14)"
+        );
         // The stream is past the set, at the blocks from 12 on.
-        stream.moved_to(Lease { set: None, from_block: 12 });
+        stream.moved_to(Lease {
+            set: None,
+            from_block: 12,
+        });
         files.pass(&mut pruner, chain);
-        assert_eq!(files.there(), "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 12..20 (9)");
+        assert_eq!(
+            files.there(),
+            "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 12..20 (9)"
+        );
         drop(stream);
         files.pass(&mut pruner, chain);
-        assert_eq!(files.there(), "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)");
+        assert_eq!(
+            files.there(),
+            "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)"
+        );
     }
 
     /// A stop at any point of a removal: the node that starts again
@@ -853,7 +1126,10 @@ mod tests {
     fn a_stop_in_the_middle_of_a_removal() {
         // What a full pass removes, in its order.
         let order = |files: &Files| -> Vec<PathBuf> {
-            let (sets, merged) = (sets_directory(&files.deltas), merged_directory(&files.deltas));
+            let (sets, merged) = (
+                sets_directory(&files.deltas),
+                merged_directory(&files.deltas),
+            );
             let mut order = vec![
                 schedule_file(&sets, 7),
                 sets.join("00000007.set"),
@@ -876,13 +1152,20 @@ mod tests {
             let merged = merged_directory(&files.deltas);
             for (checkpoint, (names, _, _)) in kept_schedules(&sets_directory(&files.deltas)) {
                 for name in names {
-                    assert!(crate::state_delta_set::file_of(&merged, &name).exists(), "after {stopped_after} removals the set at {checkpoint} lacks a file");
+                    assert!(
+                        crate::state_delta_set::file_of(&merged, &name).exists(),
+                        "after {stopped_after} removals the set at {checkpoint} lacks a file"
+                    );
                 }
             }
             // The node starts again: a pruner that knows nothing.
             let mut pruner = Pruner::new(&files.deltas, 0);
             files.pass(&mut pruner, Some((15, files.attested_id(15))));
-            assert_eq!(files.there(), "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)", "stopped after {stopped_after}");
+            assert_eq!(
+                files.there(),
+                "schedules 15,19; sets 15,19; merged 3,4,5,6; partial 0; blocks 15..20 (6)",
+                "stopped after {stopped_after}"
+            );
         }
     }
 
@@ -899,8 +1182,14 @@ mod tests {
         assert!(files.deltas.join(Files::block(17, 0xAB)).exists());
         files.pass(&mut pruner, Some((15, files.attested_id(15))));
         assert!(!files.deltas.join(Files::block(17, 0xAB)).exists());
-        assert!(files.deltas.join(Files::block(17, 0)).exists(), "this chain's block 17");
-        assert!(files.deltas.join(Files::block(25, 0xAB)).exists(), "block 25 is not irreversible");
+        assert!(
+            files.deltas.join(Files::block(17, 0)).exists(),
+            "this chain's block 17"
+        );
+        assert!(
+            files.deltas.join(Files::block(25, 0xAB)).exists(),
+            "block 25 is not irreversible"
+        );
     }
 
     /// A file whose name is not exactly what this node writes is not a
@@ -909,7 +1198,16 @@ mod tests {
     fn a_name_that_is_not_exactly_the_digits_names_nothing() {
         assert_eq!(checkpoint_of_name("00000007.state", ".state"), Some(7));
         assert_eq!(checkpoint_of_name("0000001f.set", ".set"), Some(31));
-        for name in ["+0000007.state", "-0000007.state", "7.state", "000000007.state", "0000001F.state", " 0000007.state", "00000007.set", "00000007.state.state"] {
+        for name in [
+            "+0000007.state",
+            "-0000007.state",
+            "7.state",
+            "000000007.state",
+            "0000001F.state",
+            " 0000007.state",
+            "00000007.set",
+            "00000007.state.state",
+        ] {
             assert_eq!(checkpoint_of_name(name, ".state"), None, "{name}");
         }
         let block = Files::block(6, 0);
@@ -919,7 +1217,13 @@ mod tests {
         // Seventy bytes, and the eighth is in the middle of a letter.
         let letter = format!("0000000\u{e9}{}", &block[9..]);
         assert_eq!(letter.len(), 70);
-        for name in [&plus, &lower, &letter, &block[1..].to_string(), &format!("{block}.delta")] {
+        for name in [
+            &plus,
+            &lower,
+            &letter,
+            &block[1..].to_string(),
+            &format!("{block}.delta"),
+        ] {
             assert_eq!(block_of_delta_name(name), None, "{name}");
         }
         assert!(block_id_of_name(&block).is_some());
@@ -928,25 +1232,55 @@ mod tests {
         let merged = crate::state_delta_set::file_of(Path::new(""), &id(3));
         let merged = merged.file_name().unwrap().to_str().unwrap();
         assert_eq!(id_of_name(merged), Some(id(3)));
-        let other_case = if merged.to_uppercase() != merged { merged.to_uppercase().replace(".DELTA", ".delta") } else { merged.to_lowercase() };
-        for name in [format!("+{}", &merged[1..]), merged[1..].to_string(), format!(" {merged}"), other_case] {
+        let other_case = if merged.to_uppercase() != merged {
+            merged.to_uppercase().replace(".DELTA", ".delta")
+        } else {
+            merged.to_lowercase()
+        };
+        for name in [
+            format!("+{}", &merged[1..]),
+            merged[1..].to_string(),
+            format!(" {merged}"),
+            other_case,
+        ] {
             assert_eq!(id_of_name(&name), None, "{name}");
         }
 
         let files = Files::new("names");
         let sets = sets_directory(&files.deltas);
         std::fs::rename(sets.join("00000007.state"), sets.join("+0000007.state")).unwrap();
-        assert!(!kept_schedules(&sets).contains_key(&7), "+0000007.state is not the schedule of the set at block 7");
+        assert!(
+            !kept_schedules(&sets).contains_key(&7),
+            "+0000007.state is not the schedule of the set at block 7"
+        );
         assert!(crate::state_delta_set::schedule_before(&sets, 11).is_none());
         std::fs::write(files.deltas.join(&plus), vec![0u8; 100]).unwrap();
         std::fs::write(files.deltas.join(&letter), vec![0u8; 100]).unwrap();
         let mut pruner = Pruner::new(&files.deltas, 0);
         assert!(files.pass(&mut pruner, Some((15, files.attested_id(15)))));
-        assert!(!files.deltas.join(Files::block(6, 0)).exists(), "the delta of block 6 goes");
-        assert!(files.deltas.join(&plus).exists(), "a file that is not a block's delta stays");
+        assert!(
+            !files.deltas.join(Files::block(6, 0)).exists(),
+            "the delta of block 6 goes"
+        );
+        assert!(
+            files.deltas.join(&plus).exists(),
+            "a file that is not a block's delta stays"
+        );
         assert!(files.deltas.join(&letter).exists());
-        assert_eq!(crate::state_delta_merger::block_delta_by_number(&files.deltas, 16), Some(files.deltas.join(Files::block(16, 0))));
-        std::fs::write(files.deltas.join(format!("00000010{}.delta", "+".repeat(56))), b"").unwrap();
-        assert_eq!(crate::state_delta_merger::block_delta_by_number(&files.deltas, 16), Some(files.deltas.join(Files::block(16, 0))));
+        assert_eq!(
+            crate::state_delta_merger::block_delta_by_number(&files.deltas, 16),
+            Some(files.deltas.join(Files::block(16, 0)))
+        );
+        std::fs::write(
+            files
+                .deltas
+                .join(format!("00000010{}.delta", "+".repeat(56))),
+            b"",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::state_delta_merger::block_delta_by_number(&files.deltas, 16),
+            Some(files.deltas.join(Files::block(16, 0)))
+        );
     }
 }

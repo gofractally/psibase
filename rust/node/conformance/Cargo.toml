@@ -1,0 +1,28 @@
+[package]
+name = "native-conformance"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A service that calls each host function as a script in its arguments says, and returns what it saw: two nodes that run the same script must return the same"
+license = "MIT"
+
+# A workspace of its own: it is built for wasm32-unknown-unknown, without std
+# and without the SDK, so that every import is a host function called with
+# exactly the arguments the script gives. The built modules are stored beside
+# this file (native-conformance.wasm and, with writeConsole,
+# native-conformance-debug.wasm); build.sh rebuilds them.
+[workspace]
+
+[features]
+# Imports writeConsole, which only a chain with its debug status set (and
+# a node-local service) may: native-conformance-debug.wasm.
+debug-console = []
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+lto = true
+strip = true

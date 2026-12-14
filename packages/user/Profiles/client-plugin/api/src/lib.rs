@@ -94,6 +94,13 @@ pub struct Granted {
 interface! {
     pub trait Api = "profiles" {
         fn login(user: String, service: String, chain: String);
+        /// Whether the gift invite `id` made THE SIGNED-IN ACCOUNT, as the
+        /// invite app's plugin says it (`made_me`: asked of the invite
+        /// service with the account's own session, which is answered about
+        /// itself). For this app's welcome page, before it names an
+        /// inviter; this app's own view only. The account is never an
+        /// argument. False for nobody signed in.
+        fn made_by_invite(id: u32) -> bool;
         /// What the app says of itself on the user's landing page (the
         /// convention of `psibase_client_plugin::card`): for this app's
         /// own view and for the landing page's plugin, nobody else.
@@ -124,6 +131,19 @@ interface! {
         /// carries text), at most 100 KiB of bytes; `content_type` one of
         /// `image/png`, `image/jpeg`, `image/webp`, `image/gif`.
         fn set_picture(image: String, content_type: String) -> String;
+        /// AN ACCOUNT'S PREFERRED PROVIDER: the origin of the node at which
+        /// it can be reached (`https://node.example`), as the account said
+        /// it on chain. EMPTY: it has named none (whoever asks then tries
+        /// the node it is on). From another app's plugin: decided as
+        /// `profile` is. From this app's own view: at once. (Added after
+        /// `Profile` was in use by other apps' plugins, so it is a call of
+        /// its own and `Profile` is as it was.)
+        fn provider(account: String) -> String;
+        /// The user's own preferred provider: one transaction (the
+        /// service's `setProvider`). Its id. `origin` is `http://` or
+        /// `https://`, a host in lower case, an optional port, nothing
+        /// after; at most 128 bytes. EMPTY: none is named any more.
+        fn set_provider(origin: String) -> String;
         /// The apps that were let read profiles.
         fn permissions(page: Page) -> Connection<Granted>;
         /// Takes an app's permission back: it is asked about again the

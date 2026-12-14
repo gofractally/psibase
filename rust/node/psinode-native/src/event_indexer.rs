@@ -166,7 +166,11 @@ impl IndexerPort {
             // Everything published was read. On an index thread the block
             // may still be running: this is where the thread waits for
             // the chain thread (the chain thread never waits here).
-            let waited = self.stream.borrow().as_ref().map(|log| log.wait(self.cursor.get()));
+            let waited = self
+                .stream
+                .borrow()
+                .as_ref()
+                .map(|log| log.wait(self.cursor.get()));
             match waited {
                 Some(crate::index_threads::Wait::Ready) => continue,
                 Some(crate::index_threads::Wait::Abandoned) => {

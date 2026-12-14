@@ -60,7 +60,10 @@ fn temporary_stores_never_adopt_a_stale_name() {
     assert!(stale.exists(), "temporary cleanup removed another store");
     let db = Database::open(&stale, &config(), OpenMode::ReadWrite).unwrap();
     let w = db.start_write_session();
-    assert_eq!(get(&w, &w.get_top_root().unwrap(), b"stale"), b"must survive");
+    assert_eq!(
+        get(&w, &w.get_top_root().unwrap(), b"stale"),
+        b"must survive"
+    );
     assert!(db.is_slow().is_none(), "fabricated healthy pressure");
 }
 
@@ -124,7 +127,12 @@ fn owned_roots_nested_rollback_atomic_manifest_and_reopen() {
         let w = db.start_write_session();
         let mut roots = Vec::new();
         assert!(w
-            .get_into(&w.get_top_root().unwrap(), b"revision/one", None, Some(&mut roots))
+            .get_into(
+                &w.get_top_root().unwrap(),
+                b"revision/one",
+                None,
+                Some(&mut roots)
+            )
             .unwrap());
         assert!(
             roots.len() == 3 && roots[2].is_null(),
@@ -135,7 +143,12 @@ fn owned_roots_nested_rollback_atomic_manifest_and_reopen() {
         // a root list read as bytes is there, and has no byte value
         let mut value = b"junk".to_vec();
         assert!(w
-            .get_into(&w.get_top_root().unwrap(), b"revision/one", Some(&mut value), None)
+            .get_into(
+                &w.get_top_root().unwrap(),
+                b"revision/one",
+                Some(&mut value),
+                None
+            )
             .unwrap());
         assert!(value.is_empty());
         assert!(!w
@@ -211,7 +224,15 @@ fn a_seek_finds_a_key_that_agrees_on_as_many_bytes_as_asked_or_nothing() {
     }
     let mut over = SharedRoot::null();
     let mut some = Delta::new();
-    for key in [&b"a"[..], b"aa", b"b", b"b\xff\xff", b"bz", b"\xff\xff", b"\xff\xff\xff"] {
+    for key in [
+        &b"a"[..],
+        b"aa",
+        b"b",
+        b"b\xff\xff",
+        b"bz",
+        b"\xff\xff",
+        b"\xff\xff\xff",
+    ] {
         put(&w, &mut over, key, key);
     }
     for key in [&b"ab"[..], b"b\xff", b"c"] {
@@ -251,31 +272,59 @@ fn a_seek_finds_a_key_that_agrees_on_as_many_bytes_as_asked_or_nothing() {
         assert_eq!(ge(b"aa", 1), key(b"ab"), "{what}");
         assert_eq!(ge(b"aa", 2), None, "{what}: ab does not begin with aa");
         assert_eq!(ge(b"ac", 0), key(b"b\xff"), "{what}");
-        assert_eq!(ge(b"ac", 1), None, "{what}: the next key is another prefix's");
+        assert_eq!(
+            ge(b"ac", 1),
+            None,
+            "{what}: the next key is another prefix's"
+        );
         assert_eq!(ge(b"b", 1), key(b"b\xff"), "{what}");
         assert_eq!(ge(b"b\xff", 2), key(b"b\xff"), "{what}");
         assert_eq!(ge(b"b\xff\x00", 2), key(b"b\xff\xff"), "{what}");
-        assert_eq!(ge(b"b\xff\xff\x00", 2), None, "{what}: the prefix ends in 0xff");
+        assert_eq!(
+            ge(b"b\xff\xff\x00", 2),
+            None,
+            "{what}: the prefix ends in 0xff"
+        );
         assert_eq!(ge(b"b\xff\xff\x00", 0), key(b"c"), "{what}");
         assert_eq!(ge(b"d", 0), key(b"\xff\xff"), "{what}");
-        assert_eq!(ge(b"\xff", 1), key(b"\xff\xff"), "{what}: a prefix with no end");
+        assert_eq!(
+            ge(b"\xff", 1),
+            key(b"\xff\xff"),
+            "{what}: a prefix with no end"
+        );
         assert_eq!(ge(b"\xff\xff\x00", 2), None, "{what}");
         assert_eq!(ge(b"a", 2), None, "{what}: more bytes than the key has");
         // the last key before
         assert_eq!(lt(b"b", 0), key(b"ab"), "{what}");
-        assert_eq!(lt(b"b", 1), None, "{what}: no key is less than b and begins with it");
+        assert_eq!(
+            lt(b"b", 1),
+            None,
+            "{what}: no key is less than b and begins with it"
+        );
         assert_eq!(lt(b"ac", 1), key(b"ab"), "{what}");
         assert_eq!(lt(b"ab", 1), key(b"a"), "{what}");
         assert_eq!(lt(b"ab", 2), None, "{what}");
         assert_eq!(lt(b"a", 0), None, "{what}: nothing before the first key");
         assert_eq!(lt(b"b\xff\xff\xff", 1), key(b"b\xff\xff"), "{what}");
-        assert_eq!(lt(b"bz", 1), None, "{what}: the last key before is another prefix's");
-        assert_eq!(lt(b"b\xff", 1), None, "{what}: the last key before is another prefix's");
+        assert_eq!(
+            lt(b"bz", 1),
+            None,
+            "{what}: the last key before is another prefix's"
+        );
+        assert_eq!(
+            lt(b"b\xff", 1),
+            None,
+            "{what}: the last key before is another prefix's"
+        );
         assert_eq!(lt(b"b\xff", 0), key(b"ab"), "{what}");
         assert_eq!(lt(b"\xff\xff\xff", 1), key(b"\xff\xff"), "{what}");
         assert_eq!(lt(b"\xff\xff", 1), None, "{what}");
         assert_eq!(lt(b"\xff\xff", 0), key(b"c"), "{what}");
-        assert_eq!(lt(b"", 0), None, "{what}: no key is less than the empty key");
+        assert_eq!(
+            lt(b"", 0),
+            None,
+            "{what}: no key is less than the empty key"
+        );
         assert_eq!(lt(b"b", 2), None, "{what}: more bytes than the key has");
     }
 }
@@ -325,9 +374,15 @@ fn the_removed_rows_of_the_tables_around_cost_a_search_nothing() {
         assert_eq!(memory.remember_after, 32);
         let mut k = Vec::new();
         let found = match kind {
-            Kind::GreaterEqual(n) => {
-                w.get_greater_equal_through(&r, delta, key, n, Some(&mut k), None, Some(&mut memory))
-            }
+            Kind::GreaterEqual(n) => w.get_greater_equal_through(
+                &r,
+                delta,
+                key,
+                n,
+                Some(&mut k),
+                None,
+                Some(&mut memory),
+            ),
             Kind::LessThan(n) => {
                 w.get_less_than_through(&r, delta, key, n, Some(&mut k), None, Some(&mut memory))
             }
@@ -342,10 +397,19 @@ fn the_removed_rows_of_the_tables_around_cost_a_search_nothing() {
 
     // The table between has its rows: its first, its last, and the last
     // before its end
-    assert_eq!(search(&delta, Kind::GreaterEqual(1), b"b"), (key(b'b', 0), near));
+    assert_eq!(
+        search(&delta, Kind::GreaterEqual(1), b"b"),
+        (key(b'b', 0), near)
+    );
     assert_eq!(search(&delta, Kind::Max, b"b"), (key(b'b', 4), near));
-    assert_eq!(search(&delta, Kind::LessThan(0), b"c"), (key(b'b', 4), near));
-    assert_eq!(search(&delta, Kind::LessThan(1), b"b\xff\xff\xff"), (key(b'b', 4), near));
+    assert_eq!(
+        search(&delta, Kind::LessThan(0), b"c"),
+        (key(b'b', 4), near)
+    );
+    assert_eq!(
+        search(&delta, Kind::LessThan(1), b"b\xff\xff\xff"),
+        (key(b'b', 4), near)
+    );
     // The measure measures: the removals of a table that is searched are in
     // the way of that search
     assert_eq!(search(&delta, Kind::GreaterEqual(1), b"c"), (None, far));
@@ -359,10 +423,19 @@ fn the_removed_rows_of_the_tables_around_cost_a_search_nothing() {
         delta.erase(&row(b'b', n));
     }
     assert_eq!(search(&delta, Kind::GreaterEqual(1), b"b"), (None, near));
-    assert_eq!(search(&delta, Kind::GreaterEqual(1), b"b\x00\x02"), (None, near));
+    assert_eq!(
+        search(&delta, Kind::GreaterEqual(1), b"b\x00\x02"),
+        (None, near)
+    );
     assert_eq!(search(&delta, Kind::Max, b"b"), (None, near));
-    assert_eq!(search(&delta, Kind::LessThan(1), b"b\xff\xff\xff"), (None, near));
-    assert_eq!(search(&delta, Kind::LessThan(1), b"b\x00\x02"), (None, near));
+    assert_eq!(
+        search(&delta, Kind::LessThan(1), b"b\xff\xff\xff"),
+        (None, near)
+    );
+    assert_eq!(
+        search(&delta, Kind::LessThan(1), b"b\x00\x02"),
+        (None, near)
+    );
     // and a search that is asked for no such end goes on, as it has to
     assert_eq!(search(&delta, Kind::GreaterEqual(0), b"b"), (None, far));
     assert_eq!(search(&delta, Kind::LessThan(0), b"c"), (None, far));
@@ -407,11 +480,19 @@ fn a_search_over_removals_of_rows_the_tree_never_had_is_remembered() {
                 .unwrap()
         };
         assert!(!first(&mut memory), "{what}");
-        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: every removal, once");
+        assert_eq!(
+            memory.stepped_in_all(),
+            u64::from(rows),
+            "{what}: every removal, once"
+        );
         assert!(!memory.empty(), "{what}: the search is not remembered");
         assert!(!first(&mut memory), "{what}");
         assert!(!first(&mut memory), "{what}");
-        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: stepped over again");
+        assert_eq!(
+            memory.stepped_in_all(),
+            u64::from(rows),
+            "{what}: stepped over again"
+        );
         // from the top
         let mut memory = Walked::default();
         let last = |memory: &mut Walked| {
@@ -420,14 +501,29 @@ fn a_search_over_removals_of_rows_the_tree_never_had_is_remembered() {
         };
         assert!(!last(&mut memory), "{what}");
         assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}");
-        assert!(!memory.empty(), "{what}: the search from the top is not remembered");
+        assert!(
+            !memory.empty(),
+            "{what}: the search from the top is not remembered"
+        );
         assert!(!last(&mut memory), "{what}");
         assert!(
-            !w.get_less_than_through(root, &delta, b"b\xff\xff\xff", 1, None, None, Some(&mut memory))
-                .unwrap(),
+            !w.get_less_than_through(
+                root,
+                &delta,
+                b"b\xff\xff\xff",
+                1,
+                None,
+                None,
+                Some(&mut memory)
+            )
+            .unwrap(),
             "{what}"
         );
-        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: stepped over again");
+        assert_eq!(
+            memory.stepped_in_all(),
+            u64::from(rows),
+            "{what}: stepped over again"
+        );
         // A few removals are not worth it
         let mut few = Delta::new();
         for n in 0..5 {
@@ -474,7 +570,15 @@ fn a_queue_filled_and_emptied_in_one_block_is_not_searched_from_its_start_each_t
             loop {
                 let mut key = Vec::new();
                 let found = if front {
-                    w.get_greater_equal_through(root, &delta, b"b", 1, Some(&mut key), None, Some(&mut memory))
+                    w.get_greater_equal_through(
+                        root,
+                        &delta,
+                        b"b",
+                        1,
+                        Some(&mut key),
+                        None,
+                        Some(&mut memory),
+                    )
                 } else {
                     w.get_max_through(root, &delta, b"b", Some(&mut key), None, Some(&mut memory))
                 }
@@ -598,7 +702,10 @@ fn clone_does_not_publish_or_observe_parent_changes() {
         cw.set_top_root(copy).unwrap();
         let mut local = cw.get_local_root();
         put(&cw, &mut local, b"local", b"clone");
-        let held = cw.begin_local().unwrap().expect("the clone's local root has no writer");
+        let held = cw
+            .begin_local()
+            .unwrap()
+            .expect("the clone's local root has no writer");
         cw.commit_local(held, local).unwrap();
         assert_eq!(
             get(&w, &w.get_top_root().unwrap(), b"head"),
@@ -633,7 +740,10 @@ fn the_local_root_is_published_beside_the_top_root() {
         let w = db.start_write_session();
         let mut local = w.get_local_root();
         put(&w, &mut local, b"node", b"local");
-        let held = w.begin_local().unwrap().expect("the local root has no writer");
+        let held = w
+            .begin_local()
+            .unwrap()
+            .expect("the local root has no writer");
         w.commit_local(held, local).unwrap();
         assert_eq!(get(&w, &w.get_top_root().unwrap(), b"node"), b"<missing>");
         assert_eq!(get(&w, &w.get_top_root().unwrap(), IDENTITY_KEY), IDENTITY);
@@ -666,7 +776,15 @@ fn the_cache_root_is_in_no_other_root_and_survives_reopen() {
         cache.erase(b"module").unwrap();
         assert_eq!(cache.get(b"module").unwrap(), None);
         // a clone of the database sees the same one
-        assert_eq!(db.clone_view().unwrap().get_cache_root().sizes().unwrap().len(), 1);
+        assert_eq!(
+            db.clone_view()
+                .unwrap()
+                .get_cache_root()
+                .sizes()
+                .unwrap()
+                .len(),
+            1
+        );
         let w = db.start_write_session();
         assert_eq!(get(&w, &w.get_top_root().unwrap(), b"other"), b"<missing>");
         assert_eq!(get(&w, &w.get_local_root(), b"other"), b"<missing>");
@@ -734,27 +852,43 @@ fn a_tree_is_linked_whole_under_a_key() {
         let mut top = w.get_top_root().unwrap();
         w.upsert_tree(&mut top, b"entry/tree", &tree).unwrap();
         // a null root is linked as an empty tree
-        w.upsert_tree(&mut top, b"entry/empty", &SharedRoot::null()).unwrap();
+        w.upsert_tree(&mut top, b"entry/empty", &SharedRoot::null())
+            .unwrap();
         put(&w, &mut top, b"entry/value", b"bytes");
         // not published yet
-        assert!(w.get_tree(&w.get_top_root().unwrap(), b"entry/tree").unwrap().is_none());
+        assert!(w
+            .get_tree(&w.get_top_root().unwrap(), b"entry/tree")
+            .unwrap()
+            .is_none());
         w.set_top_root_unflushed(top).unwrap();
         // the tree goes on being edited without changing what was linked
         put(&w, &mut tree, b"a", b"changed");
-        let linked = w.get_tree(&w.get_top_root().unwrap(), b"entry/tree").unwrap().unwrap();
+        let linked = w
+            .get_tree(&w.get_top_root().unwrap(), b"entry/tree")
+            .unwrap()
+            .unwrap();
         assert_eq!(get(&w, &linked, b"a"), b"1");
     }
     {
         let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
         let r = db.start_read_session();
         let top = db.start_write_session().get_top_root().unwrap();
-        let tree = r.get_tree(&top, b"entry/tree").unwrap().expect("a linked tree");
+        let tree = r
+            .get_tree(&top, b"entry/tree")
+            .unwrap()
+            .expect("a linked tree");
         assert_eq!(get(&r, &tree, b"a"), b"1");
         assert_eq!(get(&r, &tree, b"b"), b"2");
-        let empty = r.get_tree(&top, b"entry/empty").unwrap().expect("an empty tree is a tree");
+        let empty = r
+            .get_tree(&top, b"entry/empty")
+            .unwrap()
+            .expect("an empty tree is a tree");
         assert!(r.is_empty(&empty, &[], &[]).unwrap());
         assert!(r.get_tree(&top, b"entry/none").unwrap().is_none());
-        assert!(r.get_tree(&top, b"entry/value").is_err(), "bytes are not a tree");
+        assert!(
+            r.get_tree(&top, b"entry/value").is_err(),
+            "bytes are not a tree"
+        );
         // the key is there; it has no bytes
         assert!(r.get_into(&top, b"entry/tree", None, None).unwrap());
     }
@@ -816,10 +950,22 @@ fn an_exact_read_answers_what_it_always_did() {
             (b"key", b"k"),
             (b"\0", b"zero"),
         ] {
-            assert_eq!(read(s, &root, key, true, true), (true, expect.to_vec(), vec![]));
-            assert_eq!(read(s, &root, key, true, false), (true, expect.to_vec(), vec![false]));
-            assert_eq!(read(s, &root, key, false, true), (true, b"stale".to_vec(), vec![]));
-            assert_eq!(read(s, &root, key, false, false), (true, b"stale".to_vec(), vec![false]));
+            assert_eq!(
+                read(s, &root, key, true, true),
+                (true, expect.to_vec(), vec![])
+            );
+            assert_eq!(
+                read(s, &root, key, true, false),
+                (true, expect.to_vec(), vec![false])
+            );
+            assert_eq!(
+                read(s, &root, key, false, true),
+                (true, b"stale".to_vec(), vec![])
+            );
+            assert_eq!(
+                read(s, &root, key, false, false),
+                (true, b"stale".to_vec(), vec![false])
+            );
             assert_eq!(s.get(&root, key).unwrap().as_deref(), Some(expect));
         }
         // no such key, also beside keys it is a prefix of or that it extends:
@@ -855,13 +1001,28 @@ fn an_exact_read_answers_what_it_always_did() {
         );
         // a root list: there for every caller; a byte buffer is emptied, the
         // roots are given to who asks for them, empty entries included
-        assert_eq!(read(s, &root, b"list", true, true), (true, vec![], vec![false, true, false]));
-        assert_eq!(read(s, &root, b"list", false, true), (true, b"stale".to_vec(), vec![false, true, false]));
-        assert_eq!(read(s, &root, b"list", true, false), (true, vec![], vec![false]));
-        assert_eq!(read(s, &root, b"list", false, false), (true, b"stale".to_vec(), vec![false]));
+        assert_eq!(
+            read(s, &root, b"list", true, true),
+            (true, vec![], vec![false, true, false])
+        );
+        assert_eq!(
+            read(s, &root, b"list", false, true),
+            (true, b"stale".to_vec(), vec![false, true, false])
+        );
+        assert_eq!(
+            read(s, &root, b"list", true, false),
+            (true, vec![], vec![false])
+        );
+        assert_eq!(
+            read(s, &root, b"list", false, false),
+            (true, b"stale".to_vec(), vec![false])
+        );
         assert_eq!(s.get(&root, b"list").unwrap(), Some(vec![]));
         assert_eq!(read(s, &root, b"none", true, true), (true, vec![], vec![]));
-        assert_eq!(read(s, &root, b"none", true, false), (true, vec![], vec![false]));
+        assert_eq!(
+            read(s, &root, b"none", true, false),
+            (true, vec![], vec![false])
+        );
         let mut roots = Vec::new();
         assert!(s.get_into(&root, b"list", None, Some(&mut roots)).unwrap());
         assert_eq!(get(s, &roots[0], b"leaf"), b"in the list");
@@ -891,33 +1052,68 @@ fn an_exact_read_answers_what_it_always_did() {
     // read back at once, and a root taken before it still reads as it did.
     let before = root.clone();
     put(&w, &mut root, b"added", b"1");
-    assert_eq!(read(&w, &root, b"added", true, true), (true, b"1".to_vec(), vec![]));
-    assert_eq!(read(&w, &before, b"added", true, true), (false, untouched.0.clone(), untouched.1.clone()));
+    assert_eq!(
+        read(&w, &root, b"added", true, true),
+        (true, b"1".to_vec(), vec![])
+    );
+    assert_eq!(
+        read(&w, &before, b"added", true, true),
+        (false, untouched.0.clone(), untouched.1.clone())
+    );
     put(&w, &mut root, b"small", &large);
     assert_eq!(get(&w, &root, b"small"), large);
     assert_eq!(get(&w, &before, b"small"), b"value");
     put(&w, &mut root, b"large", b"");
-    assert_eq!(read(&w, &root, b"large", true, false), (true, vec![], vec![false]));
+    assert_eq!(
+        read(&w, &root, b"large", true, false),
+        (true, vec![], vec![false])
+    );
     assert_eq!(get(&w, &before, b"large"), large);
     w.remove(&mut root, b"key").unwrap();
-    assert_eq!(read(&w, &root, b"key", true, true), (false, untouched.0.clone(), untouched.1.clone()));
+    assert_eq!(
+        read(&w, &root, b"key", true, true),
+        (false, untouched.0.clone(), untouched.1.clone())
+    );
     assert_eq!(get(&w, &before, b"key"), b"k");
     w.remove(&mut root, b"list").unwrap();
-    assert_eq!(read(&w, &root, b"list", true, true), (false, untouched.0.clone(), untouched.1.clone()));
-    assert_eq!(read(&w, &before, b"list", true, true), (true, vec![], vec![false, true, false]));
+    assert_eq!(
+        read(&w, &root, b"list", true, true),
+        (false, untouched.0.clone(), untouched.1.clone())
+    );
+    assert_eq!(
+        read(&w, &before, b"list", true, true),
+        (true, vec![], vec![false, true, false])
+    );
     // a root list where bytes were, and bytes where a root list was
-    w.upsert_roots(&mut root, b"empty", &[leaf.clone()]).unwrap();
-    assert_eq!(read(&w, &root, b"empty", true, true), (true, vec![], vec![false]));
+    w.upsert_roots(&mut root, b"empty", &[leaf.clone()])
+        .unwrap();
+    assert_eq!(
+        read(&w, &root, b"empty", true, true),
+        (true, vec![], vec![false])
+    );
     put(&w, &mut root, b"none", b"bytes now");
-    assert_eq!(read(&w, &root, b"none", true, true), (true, b"bytes now".to_vec(), vec![]));
+    assert_eq!(
+        read(&w, &root, b"none", true, true),
+        (true, b"bytes now".to_vec(), vec![])
+    );
     assert!(
-        !w.get_into(&w.get_top_root().unwrap(), b"added", None, None).unwrap(),
+        !w.get_into(&w.get_top_root().unwrap(), b"added", None, None)
+            .unwrap(),
         "nothing was published"
     );
     // the reader that was open all along reads the same unpublished roots
-    assert_eq!(read(&r, &root, b"added", true, true), (true, b"1".to_vec(), vec![]));
-    assert_eq!(read(&r, &root, b"key", true, true), (false, untouched.0.clone(), untouched.1.clone()));
-    assert_eq!(read(&r, &root, b"empty", true, true), (true, vec![], vec![false]));
+    assert_eq!(
+        read(&r, &root, b"added", true, true),
+        (true, b"1".to_vec(), vec![])
+    );
+    assert_eq!(
+        read(&r, &root, b"key", true, true),
+        (false, untouched.0.clone(), untouched.1.clone())
+    );
+    assert_eq!(
+        read(&r, &root, b"empty", true, true),
+        (true, vec![], vec![false])
+    );
 }
 
 /// The exact read against the read it replaced (gofractally/psibase#2402),
@@ -1063,37 +1259,39 @@ fn an_exact_read_agrees_with_the_cursor_read_on_a_tree_of_many_pages() {
 
     let stale = b"stale".to_vec();
     let stale_roots = signature(&leaves[..1]);
-    let exact = |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| -> Answer {
-        let mut v = stale.clone();
-        let mut l = vec![leaves[0].clone()];
-        let found = s
-            .get_into(root, key, value.then_some(&mut v), roots.then_some(&mut l))
-            .unwrap();
-        (found, v, signature(&l))
-    };
+    let exact =
+        |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| -> Answer {
+            let mut v = stale.clone();
+            let mut l = vec![leaves[0].clone()];
+            let found = s
+                .get_into(root, key, value.then_some(&mut v), roots.then_some(&mut l))
+                .unwrap();
+            (found, v, signature(&l))
+        };
     // The read as it was: the first key >= key, which must be the key, and
     // what `read_value` gives for the cursor's position.
-    let cursor = |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| -> Answer {
-        let mut v = stale.clone();
-        let mut l = vec![leaves[0].clone()];
-        let mut at = Vec::new();
-        let found = s
-            .get_greater_equal(root, key, 0, Some(&mut at), None, None)
-            .unwrap()
-            && at == key;
-        if found {
-            s.get_greater_equal(
-                root,
-                key,
-                0,
-                Some(&mut at),
-                value.then_some(&mut v),
-                roots.then_some(&mut l),
-            )
-            .unwrap();
-        }
-        (found, v, signature(&l))
-    };
+    let cursor =
+        |s: &ReadSession, root: &SharedRoot, key: &[u8], value: bool, roots: bool| -> Answer {
+            let mut v = stale.clone();
+            let mut l = vec![leaves[0].clone()];
+            let mut at = Vec::new();
+            let found = s
+                .get_greater_equal(root, key, 0, Some(&mut at), None, None)
+                .unwrap()
+                && at == key;
+            if found {
+                s.get_greater_equal(
+                    root,
+                    key,
+                    0,
+                    Some(&mut at),
+                    value.then_some(&mut v),
+                    roots.then_some(&mut l),
+                )
+                .unwrap();
+            }
+            (found, v, signature(&l))
+        };
     let mut compared = 0u64;
     let mut compare = |root: &SharedRoot,
                        model: &BTreeMap<Vec<u8>, std::result::Result<Vec<u8>, String>>,
@@ -1105,12 +1303,20 @@ fn an_exact_read_agrees_with_the_cursor_read_on_a_tree_of_many_pages() {
                     Some(Ok(bytes)) => (
                         true,
                         if value { bytes.clone() } else { stale.clone() },
-                        if roots { String::new() } else { stale_roots.clone() },
+                        if roots {
+                            String::new()
+                        } else {
+                            stale_roots.clone()
+                        },
                     ),
                     Some(Err(list)) => (
                         true,
                         if value { Vec::new() } else { stale.clone() },
-                        if roots { list.clone() } else { stale_roots.clone() },
+                        if roots {
+                            list.clone()
+                        } else {
+                            stale_roots.clone()
+                        },
                     ),
                 };
                 let got = exact(s, root, key, value, roots);
@@ -1129,22 +1335,23 @@ fn an_exact_read_agrees_with_the_cursor_read_on_a_tree_of_many_pages() {
     let mut used = keys.clone();
     used.extend(lists.iter().cloned());
     used.push(becomes_list.clone());
-    let mut compare_all = |rng: &mut Rng,
-                           root: &SharedRoot,
-                           model: &BTreeMap<Vec<u8>, std::result::Result<Vec<u8>, String>>| {
-        for key in &used {
-            compare(root, model, key);
-            let mut longer = key.clone();
-            longer.push(rng.next() as u8);
-            compare(root, model, &longer);
-            if let Some((last, shorter)) = key.split_last() {
-                compare(root, model, shorter);
-                let mut flipped = key.clone();
-                *flipped.last_mut().unwrap() = last ^ (1 + rng.below(255) as u8);
-                compare(root, model, &flipped);
+    let mut compare_all =
+        |rng: &mut Rng,
+         root: &SharedRoot,
+         model: &BTreeMap<Vec<u8>, std::result::Result<Vec<u8>, String>>| {
+            for key in &used {
+                compare(root, model, key);
+                let mut longer = key.clone();
+                longer.push(rng.next() as u8);
+                compare(root, model, &longer);
+                if let Some((last, shorter)) = key.split_last() {
+                    compare(root, model, shorter);
+                    let mut flipped = key.clone();
+                    *flipped.last_mut().unwrap() = last ^ (1 + rng.below(255) as u8);
+                    compare(root, model, &flipped);
+                }
             }
-        }
-    };
+        };
     compare_all(&mut rng, &root, &model);
 
     // A third removed, a third written again, and the kind of value changed
@@ -1163,7 +1370,10 @@ fn an_exact_read_agrees_with_the_cursor_read_on_a_tree_of_many_pages() {
     w.remove(&mut root, &lists[2]).unwrap();
     model.remove(&lists[2]);
     put(&w, &mut root, &lists[3], b"bytes where a root list was");
-    model.insert(lists[3].clone(), Ok(b"bytes where a root list was".to_vec()));
+    model.insert(
+        lists[3].clone(),
+        Ok(b"bytes where a root list was".to_vec()),
+    );
     for (key, list) in [
         (
             &lists[4],
@@ -1457,9 +1667,11 @@ fn durability_levels() {
 #[test]
 fn only_the_top_root_is_flushed() {
     let base = Scratch::new("flushes");
-    for (name, sync, flushed) in
-        [("none", Durability::None, false), ("flush", Durability::Flush, true), ("full", Durability::Full, true)]
-    {
+    for (name, sync, flushed) in [
+        ("none", Durability::None, false),
+        ("flush", Durability::Flush, true),
+        ("full", Durability::Full, true),
+    ] {
         let mut cfg = config();
         cfg.sync = sync;
         let path = base.join(name);
@@ -1470,7 +1682,10 @@ fn only_the_top_root_is_flushed() {
 
             let mut local = w.get_local_root();
             put(&w, &mut local, b"node", b"local");
-            let held = w.begin_local().unwrap().expect("the local root has no writer");
+            let held = w
+                .begin_local()
+                .unwrap()
+                .expect("the local root has no writer");
             w.commit_local(held, local).unwrap();
             assert_eq!(db.commit_flushes(), start, "{name}: the node-local root");
 
@@ -1493,7 +1708,11 @@ fn only_the_top_root_is_flushed() {
             let mut top = w.get_top_root().unwrap();
             put(&w, &mut top, b"entry", b"block");
             w.set_top_root_unflushed(top).unwrap();
-            assert_eq!(db.commit_flushes(), start, "{name}: the top root without the head");
+            assert_eq!(
+                db.commit_flushes(),
+                start,
+                "{name}: the top root without the head"
+            );
 
             let mut top = w.get_top_root().unwrap();
             put(&w, &mut top, b"head", b"block");
@@ -1510,7 +1729,10 @@ fn only_the_top_root_is_flushed() {
         assert_eq!(get(&w, &w.get_top_root().unwrap(), b"head"), b"block");
         assert_eq!(get(&w, &w.get_top_root().unwrap(), b"entry"), b"block");
         assert_eq!(get(&w, &w.get_head_cache().unwrap(), b"index/1"), b"one");
-        assert_eq!(db.get_cache_root().get(b"module").unwrap().as_deref(), Some(&b"code"[..]));
+        assert_eq!(
+            db.get_cache_root().get(b"module").unwrap().as_deref(),
+            Some(&b"code"[..])
+        );
     }
 }
 
@@ -1525,7 +1747,10 @@ fn a_store_capped_below_its_configured_size_is_told_apart_and_named_in_one_warni
     {
         let db = Database::open(&path, &cfg, OpenMode::CreateNew).unwrap();
         let a = db.address_space().unwrap();
-        assert_eq!((a.asked, a.granted, a.configured), (64 * GIB, 64 * GIB, GIB));
+        assert_eq!(
+            (a.asked, a.granted, a.configured),
+            (64 * GIB, 64 * GIB, GIB)
+        );
         assert_eq!(capped_store_warning(&a), None);
     }
     {
@@ -1546,7 +1771,10 @@ fn a_store_capped_below_its_configured_size_is_told_apart_and_named_in_one_warni
         sal::testing_refuse_address_space_above(0);
         let db = db.unwrap();
         let a = db.address_space().unwrap();
-        assert_eq!((a.asked, a.granted, a.configured), (64 * GIB, 512 * MIB, GIB));
+        assert_eq!(
+            (a.asked, a.granted, a.configured),
+            (64 * GIB, 512 * MIB, GIB)
+        );
         // The text is the C++ node's (PsitriDatabaseTests.cpp, the case of the same name)
         assert_eq!(
             capped_store_warning(&a).as_deref(),
@@ -1563,8 +1791,15 @@ fn a_store_capped_below_its_configured_size_is_told_apart_and_named_in_one_warni
         assert!(w.get(&root, b"key").unwrap().unwrap() == b"capped");
     }
     // Each half of the condition alone is not it
-    let info = |asked, granted, configured| AddressSpaceInfo { asked, granted, configured };
-    assert_eq!(capped_store_warning(&info(8 * GIB, 8 * GIB, 32 * GIB)), None);
+    let info = |asked, granted, configured| AddressSpaceInfo {
+        asked,
+        granted,
+        configured,
+    };
+    assert_eq!(
+        capped_store_warning(&info(8 * GIB, 8 * GIB, 32 * GIB)),
+        None
+    );
     assert_eq!(capped_store_warning(&info(8 * GIB, 4 * GIB, 4 * GIB)), None);
     assert!(capped_store_warning(&info(8 * GIB, 4 * GIB, 4 * GIB + 1)).is_some());
 }
@@ -1694,12 +1929,21 @@ fn threads_each_append_to_the_fork_database() {
                     for n in 0..EACH {
                         // a tree this thread built, linked by this thread
                         let mut tree = SharedRoot::null();
-                        put(&session, &mut tree, b"row", format!("{thread}/{n}").as_bytes());
+                        put(
+                            &session,
+                            &mut tree,
+                            b"row",
+                            format!("{thread}/{n}").as_bytes(),
+                        );
                         let key = format!("entry/{thread}/{n:04}");
                         session
                             .edit_top_root(false, |top| {
                                 session.upsert_tree(top, key.as_bytes(), &tree)?;
-                                session.upsert(top, format!("last/{thread}").as_bytes(), key.as_bytes())
+                                session.upsert(
+                                    top,
+                                    format!("last/{thread}").as_bytes(),
+                                    key.as_bytes(),
+                                )
                             })
                             .unwrap();
                     }
@@ -1708,7 +1952,9 @@ fn threads_each_append_to_the_fork_database() {
             // the opener at the same time, at the store's sync level
             for n in 0..EACH {
                 opener
-                    .edit_top_root(true, |top| opener.upsert(top, format!("opener/{n:04}").as_bytes(), b"x"))
+                    .edit_top_root(true, |top| {
+                        opener.upsert(top, format!("opener/{n:04}").as_bytes(), b"x")
+                    })
                     .unwrap();
             }
         });
@@ -1719,7 +1965,10 @@ fn threads_each_append_to_the_fork_database() {
                     .get_tree(&top, format!("entry/{thread}/{n:04}").as_bytes())
                     .unwrap()
                     .unwrap_or_else(|| panic!("the entry {n} of thread {thread} is there"));
-                assert_eq!(get(&opener, &tree, b"row"), format!("{thread}/{n}").as_bytes());
+                assert_eq!(
+                    get(&opener, &tree, b"row"),
+                    format!("{thread}/{n}").as_bytes()
+                );
             }
             assert_eq!(
                 get(&opener, &top, format!("last/{thread}").as_bytes()),
@@ -1727,25 +1976,42 @@ fn threads_each_append_to_the_fork_database() {
             );
         }
         for n in 0..EACH {
-            assert_eq!(get(&opener, &top, format!("opener/{n:04}").as_bytes()), b"x");
+            assert_eq!(
+                get(&opener, &top, format!("opener/{n:04}").as_bytes()),
+                b"x"
+            );
         }
         assert_eq!(get(&opener, &top, IDENTITY_KEY), IDENTITY);
         // a change that fails commits nothing and leaves the root free
         let failed: Result<()> = opener.edit_top_root(false, |top| {
             opener.upsert(top, b"never", b"x")?;
             opener.get_tree(&SharedRoot::null(), b"x")?;
-            Err(psinode_storage::Error::Io("made to fail".into(), std::io::Error::other("x")))
+            Err(psinode_storage::Error::Io(
+                "made to fail".into(),
+                std::io::Error::other("x"),
+            ))
         });
         assert!(failed.is_err());
-        assert_eq!(get(&opener, &opener.get_top_root().unwrap(), b"never"), b"<missing>");
-        opener.edit_top_root(false, |top| opener.upsert(top, b"after", b"y")).unwrap();
+        assert_eq!(
+            get(&opener, &opener.get_top_root().unwrap(), b"never"),
+            b"<missing>"
+        );
+        opener
+            .edit_top_root(false, |top| opener.upsert(top, b"after", b"y"))
+            .unwrap();
     }
     // and it is all there after the store is opened again
     let db = Database::open(&path, &config(), OpenMode::ReadOnly).unwrap();
     let r = db.start_read_session();
     let top = r.get_top_root().unwrap();
     assert_eq!(get(&r, &top, b"after"), b"y");
-    assert!(r.get_tree(&top, format!("entry/{}/{:04}", THREADS - 1, EACH - 1).as_bytes()).unwrap().is_some());
+    assert!(r
+        .get_tree(
+            &top,
+            format!("entry/{}/{:04}", THREADS - 1, EACH - 1).as_bytes()
+        )
+        .unwrap()
+        .is_some());
 }
 
 /// The module cache and a read outside a thread session, from threads that
@@ -1767,7 +2033,10 @@ fn threads_write_the_module_cache_and_read_without_a_session() {
                 for n in 0..EACH {
                     let key = format!("module/{thread}/{n:04}");
                     cache.put(key.as_bytes(), key.as_bytes()).unwrap();
-                    assert_eq!(cache.get(key.as_bytes()).unwrap().as_deref(), Some(key.as_bytes()));
+                    assert_eq!(
+                        cache.get(key.as_bytes()).unwrap().as_deref(),
+                        Some(key.as_bytes())
+                    );
                     // a read made with no thread session
                     let reader = db.start_read_session_here().unwrap();
                     reader.get_top_root().unwrap();

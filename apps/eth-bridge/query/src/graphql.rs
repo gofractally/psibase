@@ -50,7 +50,6 @@ pub const MAX_ROWS: usize = 100;
 /// The rows of a page when neither `first` nor `last` is given.
 pub const DEFAULT_ROWS: usize = 25;
 
-
 /// One page of a list whose key is a 64-bit id: where it starts and
 /// ends (both inclusive), how many rows, and from which end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +84,9 @@ pub fn slice(
     }
     let read = |given: &Option<String>| match given {
         None => Ok(None),
-        Some(text) => id_from_cursor(text).map(Some).ok_or("not a cursor of this list"),
+        Some(text) => id_from_cursor(text)
+            .map(Some)
+            .ok_or("not a cursor of this list"),
     };
     let (after, before) = (read(after)?, read(before)?);
     let rows = |asked: i32| (asked.max(0) as usize).min(MAX_ROWS);
@@ -114,7 +115,15 @@ pub fn slice(
     if low > high {
         empty = true;
     }
-    Ok(Slice { low, high, limit, from_end, empty, had_after: after.is_some(), had_before: before.is_some() })
+    Ok(Slice {
+        low,
+        high,
+        limit,
+        from_end,
+        empty,
+        had_after: after.is_some(),
+        had_before: before.is_some(),
+    })
 }
 
 /// A page as a connection. `rows` are at most `limit + 1` rows taken
@@ -131,9 +140,16 @@ pub fn connection<R, N: OutputType>(
     if slice.from_end {
         rows.reverse();
     }
-    let (previous, next) = if slice.from_end { (more, slice.had_before) } else { (slice.had_after, more) };
+    let (previous, next) = if slice.from_end {
+        (more, slice.had_before)
+    } else {
+        (slice.had_after, more)
+    };
     let mut connection = Connection::new(previous, next);
-    connection.edges.extend(rows.into_iter().map(|row| Edge::new(id(&row).to_string(), node(row))));
+    connection.edges.extend(
+        rows.into_iter()
+            .map(|row| Edge::new(id(&row).to_string(), node(row))),
+    );
     connection
 }
 
@@ -304,14 +320,19 @@ impl Batch {
             .signing_requests
             .iter()
             .map(|id| {
-                signing::Wrapper::call().findRequest(*id).is_some_and(|request| request.complete)
+                signing::Wrapper::call()
+                    .findRequest(*id)
+                    .is_some_and(|request| request.complete)
             })
             .collect();
         Batch {
             nonce: row.nonce.to_string(),
             payments: payments
                 .into_iter()
-                .map(|p| Payment { address: p.address, amount: p.amount.to_string() })
+                .map(|p| Payment {
+                    address: p.address,
+                    amount: p.amount.to_string(),
+                })
                 .collect(),
             payments_hash: row.payments_hash,
             digest: row.digest,
@@ -335,7 +356,11 @@ pub struct Header {
     pub receipts_root: String,
 }
 
-fn read_page<R>(slice: &Slice, forward: impl FnOnce(usize) -> Vec<R>, backward: impl FnOnce(usize) -> Vec<R>) -> Vec<R> {
+fn read_page<R>(
+    slice: &Slice,
+    forward: impl FnOnce(usize) -> Vec<R>,
+    backward: impl FnOnce(usize) -> Vec<R>,
+) -> Vec<R> {
     if slice.empty || slice.limit == 0 {
         // A page of no rows still says whether there is one: read one.
         if slice.empty {
@@ -384,25 +409,28 @@ impl Query {
 impl Query {
     /// The bridge's settings and totals, its custody keys and the relay.
     async fn state(&self) -> State {
-        let config = ethbridge::ConfigTable::read().get_index_pk().get(&()).map(|c| Config {
-            chain_id: c.chain_id.to_string(),
-            deployment: c.deployment,
-            vault: c.vault,
-            code_hash: c.code_hash,
-            token: c.token,
-            treasury: c.treasury.to_string(),
-            fee_bps: c.fee_bps as u32,
-            publisher_bps: c.publisher_bps as u32,
-            withdrawal_fee: c.withdrawal_fee.to_string(),
-            batch_size: c.batch_size,
-            next_request: c.next_request.to_string(),
-            next_batch: c.next_batch.to_string(),
-            active: c.active.map(|n| n.to_string()),
-            reserve: c.reserve.to_string(),
-            liability: c.liability.to_string(),
-            escrow: c.escrow.to_string(),
-            paused: c.paused,
-        });
+        let config = ethbridge::ConfigTable::read()
+            .get_index_pk()
+            .get(&())
+            .map(|c| Config {
+                chain_id: c.chain_id.to_string(),
+                deployment: c.deployment,
+                vault: c.vault,
+                code_hash: c.code_hash,
+                token: c.token,
+                treasury: c.treasury.to_string(),
+                fee_bps: c.fee_bps as u32,
+                publisher_bps: c.publisher_bps as u32,
+                withdrawal_fee: c.withdrawal_fee.to_string(),
+                batch_size: c.batch_size,
+                next_request: c.next_request.to_string(),
+                next_batch: c.next_batch.to_string(),
+                active: c.active.map(|n| n.to_string()),
+                reserve: c.reserve.to_string(),
+                liability: c.liability.to_string(),
+                escrow: c.escrow.to_string(),
+                paused: c.paused,
+            });
         let custody = ethbridge::CustodyTable::read()
             .get_index_pk()
             .iter()
@@ -455,8 +483,21 @@ impl Query {
         let table = ethbridge::DepositTable::read();
         let rows = read_page(
             &s,
-            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).take(n).collect(),
-            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).rev().take(n).collect(),
+            |n| {
+                table
+                    .get_index_by_owner()
+                    .range((owner, s.low)..=(owner, s.high))
+                    .take(n)
+                    .collect()
+            },
+            |n| {
+                table
+                    .get_index_by_owner()
+                    .range((owner, s.low)..=(owner, s.high))
+                    .rev()
+                    .take(n)
+                    .collect()
+            },
         );
         Ok(connection(&s, rows, |row| row.id, Deposit::new))
     }
@@ -483,7 +524,10 @@ impl Query {
     /// second proof); it names no account and no amount.
     async fn deposit_credited(&self, id: String) -> async_graphql::Result<bool> {
         let id = id_from_cursor(&id).ok_or("not an id")?;
-        Ok(ethbridge::DepositTable::read().get_index_pk().get(&id).is_some())
+        Ok(ethbridge::DepositTable::read()
+            .get_index_pk()
+            .get(&id)
+            .is_some())
     }
 
     /// `owner`'s withdrawal requests by id: for `owner` only.
@@ -501,8 +545,21 @@ impl Query {
         let table = ethbridge::RequestTable::read();
         let rows = read_page(
             &s,
-            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).take(n).collect(),
-            |n| table.get_index_by_owner().range((owner, s.low)..=(owner, s.high)).rev().take(n).collect(),
+            |n| {
+                table
+                    .get_index_by_owner()
+                    .range((owner, s.low)..=(owner, s.high))
+                    .take(n)
+                    .collect()
+            },
+            |n| {
+                table
+                    .get_index_by_owner()
+                    .range((owner, s.low)..=(owner, s.high))
+                    .rev()
+                    .take(n)
+                    .collect()
+            },
         );
         Ok(connection(&s, rows, |row| row.id, Withdrawal::new))
     }
@@ -537,15 +594,30 @@ impl Query {
         let rows = read_page(
             &s,
             |n| table.get_index_pk().range(s.low..=s.high).take(n).collect(),
-            |n| table.get_index_pk().range(s.low..=s.high).rev().take(n).collect(),
+            |n| {
+                table
+                    .get_index_pk()
+                    .range(s.low..=s.high)
+                    .rev()
+                    .take(n)
+                    .collect()
+            },
         );
-        Ok(connection(&s, rows, |row: &ethbridge::Batch| row.nonce, Batch::new))
+        Ok(connection(
+            &s,
+            rows,
+            |row: &ethbridge::Batch| row.nonce,
+            Batch::new,
+        ))
     }
 
     /// One batch: as `batches`.
     async fn batch(&self, nonce: String) -> async_graphql::Result<Option<Batch>> {
         let nonce = id_from_cursor(&nonce).ok_or("not a nonce")?;
-        Ok(ethbridge::BatchTable::read().get_index_pk().get(&nonce).map(Batch::new))
+        Ok(ethbridge::BatchTable::read()
+            .get_index_pk()
+            .get(&nonce)
+            .map(Batch::new))
     }
 
     /// What the bridge holds for `owner` (`ethbridge.<owner>.16`), in
@@ -554,7 +626,11 @@ impl Query {
     async fn held_for(&self, owner: String) -> async_graphql::Result<String> {
         let owner = AccountNumber::from_exact(&owner).map_err(|_| "not an account")?;
         self.own(owner)?;
-        if ethbridge::ConfigTable::read().get_index_pk().get(&()).is_none() {
+        if ethbridge::ConfigTable::read()
+            .get_index_pk()
+            .get(&())
+            .is_none()
+        {
             return Ok("0".to_string());
         }
         Ok(ethbridge::Wrapper::call().heldFor(owner).to_string())
@@ -563,7 +639,10 @@ impl Query {
     /// The number an account's name stands for: what `vault.deposit`
     /// takes as the recipient on Ethereum.
     async fn account_number(&self, account: String) -> async_graphql::Result<String> {
-        Ok(AccountNumber::from_exact(&account).map_err(|_| "not an account")?.value.to_string())
+        Ok(AccountNumber::from_exact(&account)
+            .map_err(|_| "not an account")?
+            .value
+            .to_string())
     }
 
     /// An execution header the relay has authenticated, by its hash (64
@@ -572,13 +651,15 @@ impl Query {
         if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("not an Ethereum hash".into());
         }
-        Ok(ethrelay::Wrapper::call().findHeader(hash.to_lowercase()).map(|h| Header {
-            hash: h.hash,
-            parent: h.parent,
-            number: h.number.to_string(),
-            state_root: h.state_root,
-            receipts_root: h.receipts_root,
-        }))
+        Ok(ethrelay::Wrapper::call()
+            .findHeader(hash.to_lowercase())
+            .map(|h| Header {
+                hash: h.hash,
+                parent: h.parent,
+                number: h.number.to_string(),
+                state_root: h.state_root,
+                receipts_root: h.receipts_root,
+            }))
     }
 }
 
@@ -590,7 +671,15 @@ mod tests {
     fn a_cursor_is_an_id_as_digits() {
         assert_eq!(id_from_cursor("0"), Some(0));
         assert_eq!(id_from_cursor("18446744073709551615"), Some(u64::MAX));
-        for bad in ["", "+1", "-1", "1 ", "0x1", "18446744073709551616", "999999999999999999999"] {
+        for bad in [
+            "",
+            "+1",
+            "-1",
+            "1 ",
+            "0x1",
+            "18446744073709551616",
+            "999999999999999999999",
+        ] {
             assert_eq!(id_from_cursor(bad), None, "{bad}");
         }
     }
@@ -599,19 +688,41 @@ mod tests {
     fn a_page_is_a_slice_held_to_its_size() {
         let none = None;
         let s = slice(None, None, &none, &none).unwrap();
-        assert_eq!((s.low, s.high, s.limit, s.from_end, s.empty), (0, u64::MAX, DEFAULT_ROWS, false, false));
+        assert_eq!(
+            (s.low, s.high, s.limit, s.from_end, s.empty),
+            (0, u64::MAX, DEFAULT_ROWS, false, false)
+        );
         let s = slice(Some(100_000), None, &none, &Some("4".into())).unwrap();
         assert_eq!((s.low, s.limit, s.had_after), (5, MAX_ROWS, true));
         let s = slice(None, Some(3), &Some("9".into()), &none).unwrap();
-        assert_eq!((s.high, s.limit, s.from_end, s.had_before), (8, 3, true, true));
+        assert_eq!(
+            (s.high, s.limit, s.from_end, s.had_before),
+            (8, 3, true, true)
+        );
         assert_eq!(slice(Some(-5), None, &none, &none).unwrap().limit, 0);
         assert!(slice(Some(1), Some(1), &none, &none).is_err());
         assert!(slice(Some(1), None, &none, &Some("x".into())).is_err());
         // A cursor at an edge leaves nothing; batch nonce 0 is a row like any other.
-        assert!(slice(None, Some(1), &Some("0".into()), &none).unwrap().empty);
-        assert!(slice(Some(1), None, &none, &Some(u64::MAX.to_string())).unwrap().empty);
-        assert!(slice(Some(1), None, &Some("3".into()), &Some("5".into())).unwrap().empty);
-        assert!(!slice(Some(1), None, &Some("3".into()), &Some("1".into())).unwrap().empty);
+        assert!(
+            slice(None, Some(1), &Some("0".into()), &none)
+                .unwrap()
+                .empty
+        );
+        assert!(
+            slice(Some(1), None, &none, &Some(u64::MAX.to_string()))
+                .unwrap()
+                .empty
+        );
+        assert!(
+            slice(Some(1), None, &Some("3".into()), &Some("5".into()))
+                .unwrap()
+                .empty
+        );
+        assert!(
+            !slice(Some(1), None, &Some("3".into()), &Some("1".into()))
+                .unwrap()
+                .empty
+        );
     }
 
     #[test]
@@ -623,12 +734,18 @@ mod tests {
         let none = None;
         let s = slice(Some(2), None, &none, &none).unwrap();
         let c = connection(&s, vec![1u64, 2, 3], |r| *r, |r| N { id: r as u32 });
-        assert_eq!(c.edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(), ["1", "2"]);
+        assert_eq!(
+            c.edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(),
+            ["1", "2"]
+        );
         assert!(c.has_next_page && !c.has_previous_page);
         // From the end: read 9, 8, 7 (the third only says there is more), shown in order.
         let s = slice(None, Some(2), &Some("10".into()), &none).unwrap();
         let c = connection(&s, vec![9u64, 8, 7], |r| *r, |r| N { id: r as u32 });
-        assert_eq!(c.edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(), ["8", "9"]);
+        assert_eq!(
+            c.edges.iter().map(|e| e.cursor.clone()).collect::<Vec<_>>(),
+            ["8", "9"]
+        );
         assert!(c.has_previous_page && c.has_next_page);
     }
 }

@@ -5,10 +5,19 @@ pub mod tables {
     use psibase::services::transact::ServiceMethod;
     use psibase::{
         services::auth_dyn::policy::DynamicAuthPolicy, AccountNumber, ServiceWrapper, Table,
-        };
+    };
 
     #[table(name = "ManagementTable", index = 0)]
-    #[derive(SimpleObject, Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        SimpleObject,
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Management {
         #[primary_key]
         pub account: AccountNumber,

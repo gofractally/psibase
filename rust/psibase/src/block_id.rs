@@ -2,9 +2,7 @@
 //! (C++ `block.hpp:400-469`, `common/src/block.cpp`).
 #![allow(non_snake_case)]
 
-use crate::{
-    sha256, Block, BlockHeader, BlockInfo, BlockNum, Checksum256, SignedTransaction,
-};
+use crate::{sha256, Block, BlockHeader, BlockInfo, BlockNum, Checksum256, SignedTransaction};
 
 /// The id of a block: the SHA-256 of its header packed without `authCode`,
 /// with the first four bytes replaced by the block number, big-endian.
@@ -45,7 +43,10 @@ where
     // packed value (a transaction), which the rule does not: so what it
     // refuses is not refused here, but decided by the rule.
     if let Ok(value) = psio::pssz::decode_strict::<psio::pssz::Pssz, T>(bytes) {
-        debug_assert!(psio::to_pssz(&value) == bytes, "psio's exact reader took bytes that are not a packing");
+        debug_assert!(
+            psio::to_pssz(&value) == bytes,
+            "psio's exact reader took bytes that are not a packing"
+        );
         return Ok(value);
     }
     exact_by_packing_again(bytes)
@@ -101,8 +102,16 @@ fn with_the_exact_guard_off<R>(f: impl FnOnce() -> R) -> R {
 /// members are variable-size (each an offset of four bytes in the fixed
 /// part): the bytes of member `index`, which end where the next member's
 /// begin. Offsets are from the start of the fixed part.
-fn variable_member<'a>(packed: &'a [u8], index: usize, what: &'static str) -> Result<&'a [u8], PackedHeaderError> {
-    let le32 = |at: usize| packed.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+fn variable_member<'a>(
+    packed: &'a [u8],
+    index: usize,
+    what: &'static str,
+) -> Result<&'a [u8], PackedHeaderError> {
+    let le32 = |at: usize| {
+        packed
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
     let body = packed.get(4..).ok_or(PackedHeaderError(what))?;
     let start = le32(4 + 4 * index).ok_or(PackedHeaderError(what))?;
     let end = le32(4 + 4 * (index + 1)).ok_or(PackedHeaderError(what))?;
@@ -128,14 +137,22 @@ pub fn packed_signed_block_block_bytes(signed: &[u8]) -> Result<&[u8], PackedHea
 /// packing ([`exact_pssz`]).
 pub fn packed_signed_block_without_data(signed: &[u8]) -> Result<Vec<u8>, PackedHeaderError> {
     const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a signed block");
-    let le32 = |at: usize| signed.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let le32 = |at: usize| {
+        signed
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
     let fixed = le32(0).ok_or(NOT)?;
     let body = signed.get(4..).ok_or(NOT)?;
     let block = packed_signed_block_block_bytes(signed)?;
     let start = le32(8).ok_or(NOT)?;
     // (the signature ends where the data begins, or where the record
     // does if it has no data)
-    let end = if fixed >= 12 { le32(12).ok_or(NOT)? } else { body.len() };
+    let end = if fixed >= 12 {
+        le32(12).ok_or(NOT)?
+    } else {
+        body.len()
+    };
     let signature = body.get(start..end).ok_or(NOT)?;
     let mut packed = Vec::with_capacity(12 + block.len() + signature.len());
     packed.extend_from_slice(&8u32.to_le_bytes());
@@ -157,7 +174,11 @@ pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHe
 /// ([`exact_pssz`]); nothing is copied but the id.
 pub fn packed_status_head(row: &[u8]) -> Result<Option<(&[u8], Checksum256)>, PackedHeaderError> {
     const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a status row");
-    let le32 = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let le32 = |bytes: &[u8], at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
     // chainId (32 bytes, in place), current, head, consensus
     let body = row.get(4..).ok_or(NOT)?;
     let (start, end) = (le32(body, 36).ok_or(NOT)?, le32(body, 40).ok_or(NOT)?);
@@ -204,17 +225,26 @@ pub fn packed_block_parts(block: &[u8]) -> Result<PackedBlockParts<'_>, PackedHe
     // place), proofs, failedEvents, deltaCommits
     const SLOTS: [usize; 6] = [0, 4, 8, 44, 48, 52];
     const REQUIRED: usize = 44;
-    let le32 = |bytes: &[u8], at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let le32 = |bytes: &[u8], at: usize| {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    };
     let fixed = le32(block, 0).ok_or(NOT)?;
     let body = block.get(4..).ok_or(NOT)?;
-    if fixed < REQUIRED || fixed > body.len() || fixed > SLOTS[5] + 4 || (fixed - REQUIRED) % 4 != 0 {
+    if fixed < REQUIRED || fixed > body.len() || fixed > SLOTS[5] + 4 || (fixed - REQUIRED) % 4 != 0
+    {
         return Err(NOT);
     }
     let present = SLOTS.iter().filter(|slot| **slot + 4 <= fixed).count();
     let mut members: [Option<&[u8]>; 6] = [None; 6];
     for index in 0..present {
         let start = le32(body, SLOTS[index]).ok_or(NOT)?;
-        let end = if index + 1 < present { le32(body, SLOTS[index + 1]).ok_or(NOT)? } else { body.len() };
+        let end = if index + 1 < present {
+            le32(body, SLOTS[index + 1]).ok_or(NOT)?
+        } else {
+            body.len()
+        };
         if start < fixed || end < start {
             return Err(NOT);
         }
@@ -289,7 +319,9 @@ const KNOWN_PLACES: usize = 4;
 /// THE ONE implementation of the rule: [`block_id`] and
 /// [`BlockInfo::make_block_id`] are this function on the header they
 /// pack. An error, never a panic, for bytes that are not a packed header.
-pub fn header_without_auth_code(packed: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, PackedHeaderError> {
+pub fn header_without_auth_code(
+    packed: &[u8],
+) -> Result<std::borrow::Cow<'_, [u8]>, PackedHeaderError> {
     use std::borrow::Cow;
     let err = |why| Err(PackedHeaderError(why));
     // The members are held to their types here; what follows finds where
@@ -306,7 +338,9 @@ pub fn header_without_auth_code(packed: &[u8]) -> Result<std::borrow::Cow<'_, [u
     }
     // (From here on only the bytes given are read: with the guard off, in
     // a test, the answer is still made of them.)
-    let le32 = |at: usize| u32::from_le_bytes([packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]) as usize;
+    let le32 = |at: usize| {
+        u32::from_le_bytes([packed[at], packed[at + 1], packed[at + 2], packed[at + 3]]) as usize
+    };
     if packed.len() < 4 + HEADER_FIXED_MEMBERS {
         return err("it ends before its fixed members do");
     }
@@ -322,7 +356,13 @@ pub fn header_without_auth_code(packed: &[u8]) -> Result<std::borrow::Cow<'_, [u
     let places = (fixed - HEADER_FIXED_MEMBERS) / 4;
     let offset = |place: usize| le32(4 + HEADER_FIXED_MEMBERS + 4 * place);
     // Where the bytes of a place end: where the next begin, or the header.
-    let end = |place: usize| if place + 1 < places { offset(place + 1) } else { body.len() };
+    let end = |place: usize| {
+        if place + 1 < places {
+            offset(place + 1)
+        } else {
+            body.len()
+        }
+    };
     let mut at = fixed;
     for place in 0..places {
         // (In order, without gaps: the first begins where the fixed part
@@ -385,7 +425,9 @@ pub fn header_without_auth_code(packed: &[u8]) -> Result<std::borrow::Cow<'_, [u
 /// The block number of a packed header: its second member.
 pub fn packed_header_block_num(packed: &[u8]) -> Result<BlockNum, PackedHeaderError> {
     match packed.get(4 + 32..4 + 36) {
-        Some(bytes) => Ok(BlockNum::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+        Some(bytes) => Ok(BlockNum::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3],
+        ])),
         None => Err(PackedHeaderError("it ends before its fixed members do")),
     }
 }
@@ -434,7 +476,8 @@ impl BlockInfo {
     /// header (G).
     pub fn from_packed(header: &[u8]) -> Result<Self, PackedHeaderError> {
         let blockId = packed_header_block_id(header)?;
-        let header = psio::from_pssz(header).map_err(|_| PackedHeaderError("its bytes are not those of a header"))?;
+        let header = psio::from_pssz(header)
+            .map_err(|_| PackedHeaderError("its bytes are not those of a header"))?;
         Ok(BlockInfo { header, blockId })
     }
 
@@ -563,7 +606,14 @@ impl BlockHashes {
 /// subjective data and, where the block has one, its record of failed
 /// events. `None` if the two sections differ in length.
 pub fn execution_hash(block: &Block) -> Option<Checksum256> {
-    execution_hash_with(block, block.deltaCommits.as_ref().map(|commits| psio::to_pssz(commits)).as_deref())
+    execution_hash_with(
+        block,
+        block
+            .deltaCommits
+            .as_ref()
+            .map(|commits| psio::to_pssz(commits))
+            .as_deref(),
+    )
 }
 
 /// [`execution_hash`] of a block that was received, with its part of
@@ -625,7 +675,8 @@ pub fn received_body_matches_header(block: &Block, packed: &[u8]) -> bool {
     };
     block.check_sections().is_ok()
         && parts.delta_commits.is_some() == block.deltaCommits.is_some()
-        && execution_hash_with(block, parts.delta_commits).map(|execution| trx_hash_of(&execution, &block.proofHash))
+        && execution_hash_with(block, parts.delta_commits)
+            .map(|execution| trx_hash_of(&execution, &block.proofHash))
             == Some(block.header.trxHash)
         && block
             .proofs
@@ -714,7 +765,10 @@ mod tests {
     }
 
     fn unhex(text: &str) -> Vec<u8> {
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     /// (name, header, hashed, id) of doc/consensus/vectors/block-header-v2.json
@@ -727,8 +781,12 @@ mod tests {
     #[test]
     fn an_id_is_of_the_bytes_received_and_bytes_that_are_not_exact_are_refused() {
         use crate::{Block, SignedBlock};
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/consensus/vectors/block-header-v2.json");
-        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../doc/consensus/vectors/block-header-v2.json"
+        );
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let id_of = |hashed: &[u8], num: u32| {
             let mut id = sha256(hashed);
@@ -751,8 +809,16 @@ mod tests {
 
             // the header inside a signed block and inside a stored row, as a
             // writer of those bytes would have put it there
-            let block = Block { header: header.clone(), proofs: Some(Vec::new()), ..Default::default() };
-            let exact_signed = psio::to_pssz(&SignedBlock { block: block.clone(), signature: vec![1, 2, 3], auxConsensusData: None });
+            let block = Block {
+                header: header.clone(),
+                proofs: Some(Vec::new()),
+                ..Default::default()
+            };
+            let exact_signed = psio::to_pssz(&SignedBlock {
+                block: block.clone(),
+                signature: vec![1, 2, 3],
+                auxConsensusData: None,
+            });
             let exact_header = psio::to_pssz(&header);
             let splice = |whole: &[u8], inner_at: usize| {
                 // the header's bytes replaced by the form's: every offset
@@ -762,7 +828,10 @@ mod tests {
                 out.extend_from_slice(&whole[inner_at + exact_header.len()..]);
                 out
             };
-            let at = exact_signed.windows(exact_header.len()).position(|w| w == exact_header).unwrap();
+            let at = exact_signed
+                .windows(exact_header.len())
+                .position(|w| w == exact_header)
+                .unwrap();
             let mut signed = splice(&exact_signed, at);
             // (the lengths around the header: the offsets of the block's
             // members after it, and of the signed block's after the block)
@@ -780,7 +849,10 @@ mod tests {
             add(&mut signed, block_at + 12);
             add(&mut signed, block_at + 48);
             let mut row = crate::to_stored_with(&block, None);
-            let row_at = row.windows(exact_header.len()).position(|w| w == exact_header).unwrap();
+            let row_at = row
+                .windows(exact_header.len())
+                .position(|w| w == exact_header)
+                .unwrap();
             assert_eq!(row_at, 5);
             row = splice(&row, row_at);
             row[1..5].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -789,21 +861,34 @@ mod tests {
             assert!(crate::packed_header_block_id(&bytes).is_err(), "{name}");
             assert!(BlockInfo::from_packed(&bytes).is_err(), "{name}");
             assert!(crate::exact_pssz::<SignedBlock>(&signed).is_err(), "{name}");
-            assert!(crate::packed_signed_block_header_bytes(&signed).and_then(crate::packed_header_block_id).is_err(), "{name}");
+            assert!(
+                crate::packed_signed_block_header_bytes(&signed)
+                    .and_then(crate::packed_header_block_id)
+                    .is_err(),
+                "{name}"
+            );
             assert!(crate::stored_block_id(&row).is_err(), "{name}");
             assert!(crate::stored_header(&row).is_err(), "{name}");
             assert!(crate::from_stored(&row).is_err(), "{name}");
 
             // P: with G off the same bytes are read, and the id is theirs
             with_the_exact_guard_off(|| {
-                assert_eq!(crate::packed_header_block_id(&bytes).unwrap(), received, "{name}");
+                assert_eq!(
+                    crate::packed_header_block_id(&bytes).unwrap(),
+                    received,
+                    "{name}"
+                );
                 let info = BlockInfo::from_packed(&bytes).unwrap();
                 assert_eq!((info.blockId, &info.header), (received, &header), "{name}");
                 let read: SignedBlock = crate::exact_pssz(&signed).unwrap();
                 assert_eq!(read.block.header, header, "{name}");
                 let inside = crate::packed_signed_block_header_bytes(&signed).unwrap();
                 assert_eq!(inside, &bytes[..], "{name}");
-                assert_eq!(crate::packed_header_block_id(inside).unwrap(), received, "{name}");
+                assert_eq!(
+                    crate::packed_header_block_id(inside).unwrap(),
+                    received,
+                    "{name}"
+                );
                 assert_eq!(crate::stored_block_id(&row).unwrap(), received, "{name}");
                 assert_eq!(crate::stored_header(&row).unwrap(), header, "{name}");
             });
@@ -815,28 +900,45 @@ mod tests {
         // The headers of the file, with authCode too: the id of the bytes as
         // they lie in a signed block is the file's.
         for case in file["cases"].as_array().unwrap() {
-            let header: BlockHeader = psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
+            let header: BlockHeader =
+                psio::from_pssz(&unhex(case["header"].as_str().unwrap())).unwrap();
             let signed = psio::to_pssz(&SignedBlock {
-                block: Block { header, proofs: Some(Vec::new()), ..Default::default() },
+                block: Block {
+                    header,
+                    proofs: Some(Vec::new()),
+                    ..Default::default()
+                },
                 signature: vec![1],
                 auxConsensusData: Some(vec![2]),
             });
             let inside = crate::packed_signed_block_header_bytes(&signed).unwrap();
             assert_eq!(hex(inside), case["header"].as_str().unwrap());
-            assert_eq!(hex(&crate::packed_header_block_id(inside).unwrap()), case["id"].as_str().unwrap());
+            assert_eq!(
+                hex(&crate::packed_header_block_id(inside).unwrap()),
+                case["id"].as_str().unwrap()
+            );
         }
     }
 
     fn header_vectors() -> Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/consensus/vectors/block-header-v2.json");
-        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../doc/consensus/vectors/block-header-v2.json"
+        );
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let cases = file["cases"].as_array().unwrap();
         assert_eq!(cases.len(), 7);
         cases
             .iter()
             .map(|case| {
                 let bytes = |name: &str| unhex(case[name].as_str().unwrap());
-                (case["name"].as_str().unwrap().to_string(), bytes("header"), bytes("hashed"), bytes("id"))
+                (
+                    case["name"].as_str().unwrap().to_string(),
+                    bytes("header"),
+                    bytes("hashed"),
+                    bytes("id"),
+                )
             })
             .collect()
     }
@@ -852,14 +954,22 @@ mod tests {
             assert_eq!(&got[..], &hashed[..], "{name}");
             // Copied only where there is a code to leave out.
             assert_eq!(matches!(got, Cow::Borrowed(_)), header == hashed, "{name}");
-            assert_eq!(packed_header_block_id(&header).unwrap().to_vec(), id, "{name}");
+            assert_eq!(
+                packed_header_block_id(&header).unwrap().to_vec(),
+                id,
+                "{name}"
+            );
 
             // Bytes that lack authCode already come back as they are, and
             // their id is the hash of them as they are.
             let again = header_without_auth_code(&hashed).unwrap();
             assert!(matches!(again, Cow::Borrowed(_)), "{name}");
             assert_eq!(&again[..], &hashed[..], "{name}");
-            assert_eq!(packed_header_block_id(&hashed).unwrap().to_vec(), id, "{name}");
+            assert_eq!(
+                packed_header_block_id(&hashed).unwrap().to_vec(),
+                id,
+                "{name}"
+            );
             let mut plain = sha256(&hashed);
             plain[..4].copy_from_slice(&packed_header_block_num(&hashed).unwrap().to_be_bytes());
             assert_eq!(plain.to_vec(), id, "{name}");
@@ -867,8 +977,16 @@ mod tests {
             // It is what the id of the decoded header is made with.
             let decoded: BlockHeader = psio::from_pssz(&header).unwrap();
             assert_eq!(block_id(&decoded).to_vec(), id, "{name}");
-            assert_eq!(BlockInfo::make_block_id(&decoded), sha256(&hashed), "{name}");
-            assert_eq!(packed_header_block_num(&header).unwrap(), decoded.blockNum, "{name}");
+            assert_eq!(
+                BlockInfo::make_block_id(&decoded),
+                sha256(&hashed),
+                "{name}"
+            );
+            assert_eq!(
+                packed_header_block_num(&header).unwrap(),
+                decoded.blockNum,
+                "{name}"
+            );
         }
     }
 
@@ -890,7 +1008,10 @@ mod tests {
                             headers += 1;
                             let fixed = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
                             assert!(cut > 4 + fixed, "{name} cut to {cut}");
-                            let without = BlockHeader { authCode: None, ..decoded };
+                            let without = BlockHeader {
+                                authCode: None,
+                                ..decoded
+                            };
                             assert_eq!(
                                 &header_without_auth_code(cut_short).unwrap()[..],
                                 &psio::to_pssz(&without)[..],
@@ -898,8 +1019,14 @@ mod tests {
                             );
                         }
                         _ => {
-                            assert!(header_without_auth_code(cut_short).is_err(), "{name} cut to {cut}");
-                            assert!(packed_header_block_id(cut_short).is_err(), "{name} cut to {cut}");
+                            assert!(
+                                header_without_auth_code(cut_short).is_err(),
+                                "{name} cut to {cut}"
+                            );
+                            assert!(
+                                packed_header_block_id(cut_short).is_err(),
+                                "{name} cut to {cut}"
+                            );
                         }
                     }
                 }
@@ -908,7 +1035,9 @@ mod tests {
                 assert!(headers == 0 || bytes != &hashed, "{name}");
                 // Every byte of the size and of the places changed: an
                 // error or a header, never a panic.
-                for at in (0..4).chain(4 + HEADER_FIXED_MEMBERS..bytes.len().min(4 + HEADER_FIXED_MEMBERS + 16)) {
+                for at in (0..4)
+                    .chain(4 + HEADER_FIXED_MEMBERS..bytes.len().min(4 + HEADER_FIXED_MEMBERS + 16))
+                {
                     for value in [0u8, 1, 0x7f, 0xff] {
                         let mut changed = bytes.to_vec();
                         changed[at] = value;
@@ -921,10 +1050,16 @@ mod tests {
             if header[0] == 168 || header.len() == 4 + HEADER_FIXED_MEMBERS {
                 let mut longer = header.clone();
                 longer.push(0);
-                assert!(header_without_auth_code(&longer).is_err(), "{name} with a byte after it");
+                assert!(
+                    header_without_auth_code(&longer).is_err(),
+                    "{name} with a byte after it"
+                );
             }
         }
-        assert_eq!(packed_header_block_num(&[0; 39]), Err(PackedHeaderError("it ends before its fixed members do")));
+        assert_eq!(
+            packed_header_block_num(&[0; 39]),
+            Err(PackedHeaderError("it ends before its fixed members do"))
+        );
         assert!(header_without_auth_code(&[]).is_err());
 
         // With previousDelta, an absent authCode is the one byte 00: a
@@ -971,9 +1106,16 @@ mod tests {
                 eventMerkleRoot: [4; 32],
                 newConsensus: consensus.then(crate::Consensus::default),
                 authCode: code.then(|| {
-                    vec![crate::BlockHeaderCode { vmType: 0, vmVersion: 1, code: vec![6, 7] }]
+                    vec![crate::BlockHeaderCode {
+                        vmType: 0,
+                        vmVersion: 1,
+                        code: vec![6, 7],
+                    }]
                 }),
-                previousDelta: delta.then(|| crate::StateDeltaRef { id: [5; 32], size: 99 }),
+                previousDelta: delta.then(|| crate::StateDeltaRef {
+                    id: [5; 32],
+                    size: 99,
+                }),
                 deltaSet: None,
             };
             let bytes = psio::to_pssz(&header);
@@ -1023,7 +1165,10 @@ mod tests {
         both.extend_from_slice(&proof);
         assert_eq!(hashes.trx_hash(), sha256(&both));
 
-        let mut block = Block { proofs: Some(Vec::new()), ..Default::default() };
+        let mut block = Block {
+            proofs: Some(Vec::new()),
+            ..Default::default()
+        };
         block.push(trx.clone());
         block.proofHash = proof;
         block.header.trxHash = hashes.trx_hash();
@@ -1067,9 +1212,13 @@ mod tests {
         header.authCode = Some(Default::default());
         let id = super::block_id(&header);
         let mut row = StatusRow {
+            debug: None,
             chainId: [3u8; 32].into(),
             current: header.clone(),
-            head: Some(BlockInfo { header: header.clone(), blockId: id }),
+            head: Some(BlockInfo {
+                header: header.clone(),
+                blockId: id,
+            }),
             consensus: Default::default(),
         };
         let packed = psio::to_pssz(&row);
@@ -1078,7 +1227,10 @@ mod tests {
         assert_eq!(named, id);
         assert_eq!(super::packed_header_block_id(bytes).unwrap(), id);
         row.head = None;
-        assert_eq!(super::packed_status_head(&psio::to_pssz(&row)).unwrap(), None);
+        assert_eq!(
+            super::packed_status_head(&psio::to_pssz(&row)).unwrap(),
+            None
+        );
         for cut in 0..packed.len() {
             let _ = super::packed_status_head(&packed[..cut]);
         }
@@ -1089,12 +1241,18 @@ mod tests {
         // same header, and that header packed again has the id the row
         // gives; what the row holds is not a header's bytes.
         let plain = psio::to_pssz(&header);
-        assert_eq!(u32::from_le_bytes(plain[..4].try_into().unwrap()), 156 + 8, "two places after the fixed members");
+        assert_eq!(
+            u32::from_le_bytes(plain[..4].try_into().unwrap()),
+            156 + 8,
+            "two places after the fixed members"
+        );
         let mut longer = (156u32 + 8 + 12).to_le_bytes().to_vec();
         longer.extend_from_slice(&plain[4..4 + 156]);
         for place in 0..2 {
             let at = 4 + 156 + 4 * place;
-            longer.extend_from_slice(&(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes());
+            longer.extend_from_slice(
+                &(u32::from_le_bytes(plain[at..at + 4].try_into().unwrap()) + 12).to_le_bytes(),
+            );
         }
         for _ in 0..3 {
             longer.extend_from_slice(&((plain.len() - 4 + 12) as u32).to_le_bytes());
@@ -1119,14 +1277,24 @@ mod tests {
         assert!(super::exact_pssz::<StatusRow>(&other).is_err());
         assert!(psio::pssz::validate_strict::<Pssz, BlockHeader>(&longer).is_err());
         assert!(psio::pssz::decode_strict::<Pssz, BlockHeader>(&longer).is_err());
-        assert!(psio::validate_pssz::<StatusRow>(&other).is_ok(), "the validator that is not strict takes it");
+        assert!(
+            psio::validate_pssz::<StatusRow>(&other).is_ok(),
+            "the validator that is not strict takes it"
+        );
         let read = read.head.expect("a head");
         assert_eq!(read.header, header);
-        assert_eq!(super::block_id(&read.header), read.blockId, "packed again, the header has the id the row gives");
+        assert_eq!(
+            super::block_id(&read.header),
+            read.blockId,
+            "packed again, the header has the id the row gives"
+        );
         let (bytes, named) = super::packed_status_head(&other).unwrap().expect("a head");
         assert_eq!(bytes, &longer[..]);
         assert_eq!(named, id);
-        assert!(super::packed_header_block_id(bytes).is_err(), "the bytes the row holds are no header's (L3), and have no id");
+        assert!(
+            super::packed_header_block_id(bytes).is_err(),
+            "the bytes the row holds are no header's (L3), and have no id"
+        );
     }
 
     #[test]
@@ -1143,11 +1311,18 @@ mod tests {
             let reader = psio::pssz::decode_strict::<Pssz, T>(bytes);
             let ours = super::exact_pssz::<T>(bytes);
             counts.0 += 1;
-            assert!(reader.is_err() || rule.is_ok(), "{what}: the exact reader took bytes that are not a packing");
+            assert!(
+                reader.is_err() || rule.is_ok(),
+                "{what}: the exact reader took bytes that are not a packing"
+            );
             assert_eq!(ours.is_ok(), rule.is_ok(), "{what}");
             if let (Ok(ours), Ok(rule)) = (&ours, &rule) {
                 assert_eq!(ours, rule, "{what}");
-                if reader.is_ok() { counts.1 += 1 } else { counts.2 += 1 }
+                if reader.is_ok() {
+                    counts.1 += 1
+                } else {
+                    counts.2 += 1
+                }
             }
         }
         fn neighbours<T>(what: &str, bytes: &[u8], counts: &mut Counts)
@@ -1171,18 +1346,30 @@ mod tests {
                 compare::<T>(what, &other, counts);
             }
         }
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../doc/consensus/vectors/block-header-v2.json");
-        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../doc/consensus/vectors/block-header-v2.json"
+        );
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut counts = (0, 0, 0);
         for form in file["refused"].as_array().unwrap() {
-            neighbours::<BlockHeader>("a refused header", &unhex(form["bytes"].as_str().unwrap()), &mut counts);
+            neighbours::<BlockHeader>(
+                "a refused header",
+                &unhex(form["bytes"].as_str().unwrap()),
+                &mut counts,
+            );
         }
         for case in file["cases"].as_array().unwrap() {
             let bytes = unhex(case["header"].as_str().unwrap());
             neighbours::<BlockHeader>("a header", &bytes, &mut counts);
             let header: BlockHeader = psio::from_pssz(&bytes).unwrap();
             let signed = psio::to_pssz(&SignedBlock {
-                block: Block { header, proofs: Some(Vec::new()), ..Default::default() },
+                block: Block {
+                    header,
+                    proofs: Some(Vec::new()),
+                    ..Default::default()
+                },
                 signature: vec![1],
                 auxConsensusData: Some(vec![2]),
             });
@@ -1198,7 +1385,10 @@ mod tests {
                 method: crate::MethodNumber::from("credit"),
                 rawData: n.to_le_bytes().repeat(40).into(),
             }],
-            claims: vec![crate::Claim { service: crate::AccountNumber::from(13u64), rawData: vec![7; 33].into() }],
+            claims: vec![crate::Claim {
+                service: crate::AccountNumber::from(13u64),
+                rawData: vec![7; 33].into(),
+            }],
         };
         let block_of = |transactions: Vec<psio::pssz::Nested<crate::Transaction>>| {
             let count = transactions.len();
@@ -1216,8 +1406,15 @@ mod tests {
             }
         };
         let packed = |n: u32| psio::pssz::Nested::new(&transaction(n)).unwrap();
-        neighbours::<SignedBlock>("a block with transactions", &psio::to_pssz(&block_of(vec![packed(0), packed(1)])), &mut counts);
-        assert_eq!(counts.2, 0, "no neighbour is taken by the rule and not by the exact reader");
+        neighbours::<SignedBlock>(
+            "a block with transactions",
+            &psio::to_pssz(&block_of(vec![packed(0), packed(1)])),
+            &mut counts,
+        );
+        assert_eq!(
+            counts.2, 0,
+            "no neighbour is taken by the rule and not by the exact reader"
+        );
         assert!(counts.0 > 40_000 && counts.1 > 20, "{counts:?}");
 
         // A transaction with a place nobody knows inside it.
@@ -1236,9 +1433,13 @@ mod tests {
             later: Some(7),
         });
         assert_ne!(of_later, psio::to_pssz(&of_now));
-        let block = psio::to_pssz(&block_of(vec![packed(0), psio::pssz::Nested::unchecked(of_later.clone())]));
+        let block = psio::to_pssz(&block_of(vec![
+            packed(0),
+            psio::pssz::Nested::unchecked(of_later.clone()),
+        ]));
         assert!(psio::pssz::decode_strict::<Pssz, SignedBlock>(&block).is_err());
-        let read: SignedBlock = crate::exact_pssz(&block).expect("L3 does not reach inside a transaction");
+        let read: SignedBlock =
+            crate::exact_pssz(&block).expect("L3 does not reach inside a transaction");
         assert_eq!(read.block.transactions[1].bytes(), of_later);
         let mut inside = (0, 0, 0);
         compare::<SignedBlock>("a transaction of later", &block, &mut inside);
@@ -1251,16 +1452,22 @@ mod tests {
     #[ignore]
     fn the_cost_of_the_exact_reader() {
         use crate::{Block, SignedBlock};
-        let transaction = |n: u32| psio::pssz::Nested::new(&crate::Transaction {
-            tapos: Default::default(),
-            actions: vec![crate::Action {
-                sender: crate::AccountNumber::from(11u64),
-                service: crate::AccountNumber::from(12u64),
-                method: crate::MethodNumber::from("credit"),
-                rawData: n.to_le_bytes().repeat(40).into(),
-            }],
-            claims: vec![crate::Claim { service: crate::AccountNumber::from(13u64), rawData: vec![7; 33].into() }],
-        }).unwrap();
+        let transaction = |n: u32| {
+            psio::pssz::Nested::new(&crate::Transaction {
+                tapos: Default::default(),
+                actions: vec![crate::Action {
+                    sender: crate::AccountNumber::from(11u64),
+                    service: crate::AccountNumber::from(12u64),
+                    method: crate::MethodNumber::from("credit"),
+                    rawData: n.to_le_bytes().repeat(40).into(),
+                }],
+                claims: vec![crate::Claim {
+                    service: crate::AccountNumber::from(13u64),
+                    rawData: vec![7; 33].into(),
+                }],
+            })
+            .unwrap()
+        };
         let big = psio::to_pssz(&SignedBlock {
             block: Block {
                 transactions: (0..1000).map(transaction).collect(),
@@ -1272,7 +1479,13 @@ mod tests {
             auxConsensusData: None,
         });
         let best = |f: &dyn Fn()| {
-            (0..300).map(|_| { let t = std::time::Instant::now(); f(); t.elapsed().as_secs_f64() * 1e6 }).fold(f64::MAX, f64::min)
+            (0..300)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed().as_secs_f64() * 1e6
+                })
+                .fold(f64::MAX, f64::min)
         };
         println!(
             "a signed block of 1,000 transactions, {} bytes: read {:.0} us; read, pack, compare {:.0} us; exact_pssz {:.0} us; psio validate_strict alone {:.0} us",
@@ -1283,5 +1496,4 @@ mod tests {
             best(&|| { psio::pssz::validate_strict::<psio::pssz::Pssz, SignedBlock>(&big).unwrap(); }),
         );
     }
-
 }

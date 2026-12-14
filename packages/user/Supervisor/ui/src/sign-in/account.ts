@@ -17,6 +17,7 @@ import { enterParams } from "./enter";
 import { takeSent } from "./switch-sent";
 import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
+import { signupFailed } from "./failed";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -67,7 +68,7 @@ interface Status {
     guest: string;
     link?: LinkInfo | null;
     accounts?: string[];
-    sponsor?: string | null;
+    inviter?: string | null;
     recovery?: { account: string; valid_seconds: number } | null;
 }
 
@@ -103,9 +104,7 @@ export const runAccountStep = async (ctx: PageContext) => {
             parsed = {};
         }
         if (!res.ok) {
-            throw new Error(
-                (parsed as { error?: string }).error ?? "Something went wrong. Try again.",
-            );
+            throw new Error(signupFailed(res.status, text));
         }
         return parsed as T;
     };
@@ -776,7 +775,7 @@ export const runAccountStep = async (ctx: PageContext) => {
                 return;
             }
             const status = await api<Status>("/status");
-            const sponsored = !!status.sponsor && record.partner === status.sponsor;
+            const sponsored = !!status.inviter && record.partner === status.inviter;
             granted = granted || status.recovery?.account === name;
 
             if (record.state === "normal") {

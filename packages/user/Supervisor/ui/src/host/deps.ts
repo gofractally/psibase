@@ -10,11 +10,13 @@ import { failure } from "./events";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
 import { createPql } from "./pql";
+import { refusedQuery } from "./refused-query";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
 import { idbOutside, memoryOutside } from "./outside-store";
 import type { OutsideRequest, OutsideResponse } from "./outside";
+import type { AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel } from "./host";
 import { compileResponse } from "./wasm-module";
 
@@ -33,6 +35,8 @@ export type Environment = {
     refused?(): void;
     /** A request to a host outside the network, for the plugin of `via`, made through the `/host.html` frame of `channel` (outside.ts). */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    /** Has the vault's frame use the user's key in an app (app-keys.ts), through one of this user's `/host.html` frames: the one that has the page `channel`, where one is named. */
+    appKeys?(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
     log(line: string): void;
 };
 
@@ -91,7 +95,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
         }
         if (!res.ok)
-            throw new Error(failure("refused", `the node refused the query (${res.status}): ${(await res.text()).slice(0, 200)}`));
+            throw new Error(refusedQuery(res.status, await res.text().catch(() => "")));
         // The block the answer is as of, where the node says it (gofractally/psibase#2357).
         // (Both are exposed to a page of another origin by the node's Access-Control-Expose-Headers.)
         const block = Number(res.headers.get("Psibase-Block") ?? 0);
@@ -178,6 +182,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         // (No IndexedDB: no host is on the list in this context, and none is contacted.)
         outsideStore: typeof indexedDB !== "undefined" ? idbOutside(indexedDB) : memoryOutside(),
         outside: env.outside,
+        appKeys: env.appKeys,
         now: () => Date.now(),
         setTimeout: (run, ms) => setTimeout(run, ms),
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),

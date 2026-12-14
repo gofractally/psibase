@@ -45,7 +45,7 @@ TEST_CASE("create account and sign")
           JsonBody{RegisteredServiceRow{XKeysCaller::service, XKeysCaller::service}});
 
    auto key = t.post<SpkiBody>(XKeysCaller::service, "/new", EmptyBody{}).value;
-   REQUIRE(t.to<AuthSig>().newAccount(alice, KeySpec::of(key), KeySpec::of(key)).succeeded());
+   REQUIRE(t.to<AuthSig>().newAccount(alice, KeySpec::of(key), KeySpec::of(key), std::nullopt).succeeded());
 
    // The service counts the expiration from the head block's time, not
    // from the wall clock: the chain's time is the tester's own.

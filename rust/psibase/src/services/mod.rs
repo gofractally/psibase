@@ -9,7 +9,6 @@ pub mod auth_none;
 pub mod auth_recover;
 pub mod auth_sig;
 pub mod brotli_svc;
-pub mod chainmail;
 pub mod common_api;
 pub mod cpu_limit;
 pub mod credentials;
@@ -19,16 +18,16 @@ pub mod dyn_ld;
 pub mod evaluations;
 pub mod events;
 pub mod http_server;
-pub mod ipfs;
 #[allow(non_snake_case)]
 pub mod invite;
+pub mod ipfs;
 pub mod merkle;
 #[allow(non_snake_case)]
 pub mod nft;
 pub mod packages;
 pub mod producers;
-pub mod r_ipfs;
 pub mod r_events;
+pub mod r_ipfs;
 pub mod registry;
 pub mod setcode;
 pub mod sites;

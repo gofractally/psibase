@@ -251,7 +251,9 @@ shown once at the fixed path `/welcome.html?inviter=<account>&invite=<id>`
   inviter it reads the invite's record (`giftInvite(id)` of the invite
   service, asked through the page's own host: `ui/src/invited.ts`, the same
   few lines in each app) and holds to it only if that invite was used, made
-  the signed-in account, and was paid for by the account named. Otherwise
+  the signed-in account, and was paid for by the account named. (The record
+  names the account an invite made to its inviter alone; the page asks
+  whether the invite made its own account by name, `made(id, account)`.) Otherwise
   it names nobody. Nothing is done without a press, and no figure is shown
   that was not read from the chain.
 
@@ -447,6 +449,39 @@ now", Forum's read positions (each needs a client-plugin method pair like
 the dock's `settings_read` / `settings_write`, or `app_list` for more than
 one file, and the `openSettings` lines above; none needs anything new of
 the platform).
+
+## 12. Reaching another account that is online, with no transaction — there only
+
+`dock.peer` (common-lib `dock.ts`) passes a small sealed blob between YOUR app's page under one account's dock and
+YOUR app's page under another's, while both are online: the offer and the answer of a direct connection, say. No
+action, no block, nothing stored. It exists only in the dock: at your app's own address every call rejects with
+`PeerError` code `not-in-dock`.
+
+```ts
+import { dock, PeerError, PEER_MAX_BYTES } from "@psibase/common-lib/account";
+
+const stop = dock.peer.onMessage(({ from, data }) => { /* `from`: the node's word for the account; `data`: Uint8Array */ });
+await dock.peer.present();                     // this page takes blobs for (account, this app) from now
+if (await dock.peer.isPresent("bob")) await dock.peer.send("bob", bytes);   // bytes.length <= PEER_MAX_BYTES (4096)
+const { stun, turn } = await dock.peer.iceServers();   // empty lists today
+```
+
+- **The address is (account, app), and you never say the app.** The dock knows it by the frame it made for you and
+  says it to the node; what you send reaches the same app's page of the other account and no other app's.
+- **`send` resolves when the node took the blob**, never when (or whether) somebody received it: nobody is told
+  that. An answer, if one comes, comes to `onMessage`. Rejections: `too-large`, `rate` (20 at once, then 2 a
+  second, for the whole account), `unreachable` (the other account's provider is another node: not built yet),
+  `unavailable`, `signed-out`, `bad-arguments`.
+- **Who is let through is the receiving account's dock's decision**: its contacts, and answers to what its own
+  page of your app just sent that account; from anybody else three blobs an hour (a "request") and no more.
+  `isPresent` is `true` only from the dock of an account that has the asker in ITS contacts; otherwise `false`
+  after a few seconds, the same as for an account that is away.
+- **Seal the blob yourself** for the account it is for: the node passes the bytes on and could read them.
+- **While your page is closed** the dock takes blobs for your app only if the account's Settings say your app may
+  reach it then ("May reach you when closed": on for `chat`, off for every other app until the account turns it
+  on). It then holds them for a minute, says in its own bar who is trying to reach the account in which app, and
+  loads your page in the background; they are handed to your page when it calls `present()`. So: call
+  `onMessage` and then `present()` as your page starts, on every page of yours that should take them.
 
 ## Rules that do not change
 

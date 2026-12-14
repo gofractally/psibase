@@ -67,7 +67,8 @@ fn a_record_nobody_wants_costs_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let dir = std::fs::canonicalize(&dir).unwrap();
-    let config = |options: &[(&str, &str)]| Config::from_options(options.iter().copied(), &dir).unwrap();
+    let config =
+        |options: &[(&str, &str)]| Config::from_options(options.iter().copied(), &dir).unwrap();
     let formatted = AtomicUsize::new(0);
 
     // The stock filter, to a file
@@ -93,9 +94,20 @@ fn a_record_nobody_wants_costs_nothing() {
         // (another crate's module path as the target: only warnings pass)
         log::info!(target: "cranelift::something", "{}", Text(&formatted));
     }
-    assert!(!psinode::logging::wants("chain", psinode_config::log::Level::Debug));
-    assert_eq!(allocations() - before, 0, "allocations for records nobody wants");
-    assert_eq!(formatted.load(Ordering::SeqCst), 0, "records nobody wants were formatted");
+    assert!(!psinode::logging::wants(
+        "chain",
+        psinode_config::log::Level::Debug
+    ));
+    assert_eq!(
+        allocations() - before,
+        0,
+        "allocations for records nobody wants"
+    );
+    assert_eq!(
+        formatted.load(Ordering::SeqCst),
+        0,
+        "records nobody wants were formatted"
+    );
 
     // A filter on a channel: the other channels cost nothing either, at
     // any severity
@@ -112,7 +124,11 @@ fn a_record_nobody_wants_costs_nothing() {
         log::warn!(target: "psinode", "{}", Text(&formatted));
     }
     psinode::logging::emit_record(psinode_config::log::Level::Critical, "chain", "not wanted");
-    assert_eq!(allocations() - before, 0, "allocations for records of channels nobody wants");
+    assert_eq!(
+        allocations() - before,
+        0,
+        "allocations for records of channels nobody wants"
+    );
     assert_eq!(formatted.load(Ordering::SeqCst), 0);
     log::debug!(target: "http", "wanted {}", Text(&formatted));
     assert_eq!(formatted.swap(0, Ordering::SeqCst), 1);
@@ -128,8 +144,15 @@ fn a_record_nobody_wants_costs_nothing() {
             wake.fetch_add(1, Ordering::SeqCst);
         }),
     );
-    psinode::logging::stream_configure(41, r#"{"filter":"Channel = consensus","format":"{Severity} {Message}"}"#).unwrap();
-    assert!(psinode::logging::wants("consensus", psinode_config::log::Level::Debug));
+    psinode::logging::stream_configure(
+        41,
+        r#"{"filter":"Channel = consensus","format":"{Severity} {Message}"}"#,
+    )
+    .unwrap();
+    assert!(psinode::logging::wants(
+        "consensus",
+        psinode_config::log::Level::Debug
+    ));
     log::debug!(target: "consensus", "for the reader {}", Text(&formatted));
     log::debug!(target: "chain", "for nobody {}", Text(&formatted));
     assert_eq!(formatted.swap(0, Ordering::SeqCst), 1);
@@ -142,10 +165,14 @@ fn a_record_nobody_wants_costs_nothing() {
     assert_eq!(taken, 1);
     assert_eq!(got, [(41, "debug for the reader text".to_string())]);
     // A configuration that is refused: the reason, for the close frame
-    let refused = psinode::logging::stream_configure(41, r#"{"filter":"Severity >="}"#).unwrap_err();
+    let refused =
+        psinode::logging::stream_configure(41, r#"{"filter":"Severity >="}"#).unwrap_err();
     assert!(!refused.0.is_empty());
     psinode::logging::stream_close(41);
-    assert!(!psinode::logging::wants("consensus", psinode_config::log::Level::Debug));
+    assert!(!psinode::logging::wants(
+        "consensus",
+        psinode_config::log::Level::Debug
+    ));
 
     // The attributes of the node's own records, as the stock format and
     // the JSON format write them
@@ -165,7 +192,11 @@ fn a_record_nobody_wants_costs_nothing() {
     log::info!(target: "p2p", "[peer 77] Connected");
     log::info!(target: "chain", "Transaction failed: too big {id}");
     log::info!(target: "block", "block 3 {id}: Accepted block");
-    psinode::logging::emit_record(psinode_config::log::Level::Warning, psinode::logging::GENERIC, "[x-admin] from a service");
+    psinode::logging::emit_record(
+        psinode_config::log::Level::Warning,
+        psinode::logging::GENERIC,
+        "[x-admin] from a service",
+    );
     psinode::logging::notice(psinode::logging::GENERIC, "a notice");
     psinode::logging::forget_peer(77);
     assert_eq!(
@@ -178,8 +209,10 @@ fn a_record_nobody_wants_costs_nothing() {
              notice: a notice\n"
         )
     );
-    let json: Vec<serde_json::Value> =
-        read(dir.join("node.json")).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let json: Vec<serde_json::Value> = read(dir.join("node.json"))
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
     assert_eq!(json.len(), 3);
     assert_eq!(json[0]["RemoteEndpoint"], "127.0.0.1:9000");
     assert_eq!(json[1]["TransactionId"], id.as_str());
@@ -188,8 +221,16 @@ fn a_record_nobody_wants_costs_nothing() {
     // Replacing the loggers while four threads log: nothing is lost,
     // nothing is written twice
     let (a, b) = (
-        config(&[("logger.f.filename", "a.log"), ("logger.f.format", "{Message}"), ("logger.f.type", "file")]),
-        config(&[("logger.f.filename", "b.log"), ("logger.f.format", "{Message}"), ("logger.f.type", "file")]),
+        config(&[
+            ("logger.f.filename", "a.log"),
+            ("logger.f.format", "{Message}"),
+            ("logger.f.type", "file"),
+        ]),
+        config(&[
+            ("logger.f.filename", "b.log"),
+            ("logger.f.format", "{Message}"),
+            ("logger.f.type", "file"),
+        ]),
     );
     psinode::logging::reload(&a).unwrap();
     std::thread::scope(|scope| {
@@ -211,7 +252,9 @@ fn a_record_nobody_wants_costs_nothing() {
         .flat_map(|text| text.lines().map(String::from).collect::<Vec<_>>())
         .collect();
     lines.sort();
-    let mut expected: Vec<String> = (0..4).flat_map(|t| (0..500).map(move |i| format!("{t}-{i}"))).collect();
+    let mut expected: Vec<String> = (0..4)
+        .flat_map(|t| (0..500).map(move |i| format!("{t}-{i}")))
+        .collect();
     expected.sort();
     assert_eq!(lines, expected);
 

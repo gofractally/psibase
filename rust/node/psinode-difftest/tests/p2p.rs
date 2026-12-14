@@ -22,7 +22,11 @@ fn recordings() -> Vec<(PathBuf, Vec<Record>)> {
         .iter()
         .flat_map(|root| corpus::p2p_recordings(root))
         .collect();
-    assert!(!files.is_empty(), "no recordings under {:?}", corpus::roots());
+    assert!(
+        !files.is_empty(),
+        "no recordings under {:?}",
+        corpus::roots()
+    );
     files
         .into_iter()
         .map(|path| {
@@ -119,7 +123,12 @@ fn nested_content_round_trips() {
             "{}: signed data re-encodes differently",
             what
         );
-        assert_eq!(serialize_unsigned_message(&value), m.signed_bytes(), "{}", what);
+        assert_eq!(
+            serialize_unsigned_message(&value),
+            m.signed_bytes(),
+            "{}",
+            what
+        );
     }
     for (what, message) in native_messages() {
         match &message {
@@ -127,7 +136,11 @@ fn nested_content_round_trips() {
                 let content = decode_native(&envelope.data)
                     .unwrap_or_else(|e| panic!("{}: envelope content: {}", what, e))
                     .unwrap_or_else(|| panic!("{}: envelope content has no handler", what));
-                assert!(content.encode() == envelope.data, "{}: envelope content", what);
+                assert!(
+                    content.encode() == envelope.data,
+                    "{}: envelope content",
+                    what
+                );
                 envelopes += 1;
             }
             Message::Confirm(m) => inner(&what, m),
@@ -137,11 +150,16 @@ fn nested_content_round_trips() {
             Message::Commit(m) => inner(&what, m),
             Message::ViewChange(m) => inner(&what, m),
             Message::WasmProducer(m) => inner(&what, m),
-            Message::Block(BlockMessage { block }) | Message::BlockHeader(BlockHeaderMessage { block }) => {
+            Message::Block(BlockMessage { block })
+            | Message::BlockHeader(BlockHeaderMessage { block }) => {
                 psio::pssz::validate_strict::<psio::pssz::Pssz, SignedBlock>(block.bytes())
                     .unwrap_or_else(|e| panic!("{}: block: {}", what, e));
                 let value = block.decode().unwrap();
-                assert!(psio::to_pssz(&value) == block.bytes(), "{}: block re-encodes differently", what);
+                assert!(
+                    psio::to_pssz(&value) == block.bytes(),
+                    "{}: block re-encodes differently",
+                    what
+                );
                 if let Some(aux) = &value.auxConsensusData {
                     let confirm: BlockConfirm = psio::from_pssz(aux)
                         .unwrap_or_else(|e| panic!("{}: auxConsensusData: {}", what, e));
@@ -172,7 +190,12 @@ fn nested_content_round_trips() {
 fn a_tap_receives_the_chain_in_order() {
     let mut taps = 0;
     for (path, records) in recordings() {
-        if !path.file_name().unwrap().to_string_lossy().starts_with("tap-") {
+        if !path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("tap-")
+        {
             continue;
         }
         taps += 1;
@@ -201,9 +224,17 @@ fn a_tap_receives_the_chain_in_order() {
                 Frame::Native(Message::Block(m)) => {
                     let signed = m.block.decode().unwrap();
                     let header = &signed.block.header;
-                    assert_eq!(header.blockNum, expected, "{}: blocks arrive in order", name);
+                    assert_eq!(
+                        header.blockNum, expected,
+                        "{}: blocks arrive in order",
+                        name
+                    );
                     if let Some(previous) = ids.get(&(header.blockNum - 1)) {
-                        assert_eq!(header.previous, *previous, "{}: block {}", name, header.blockNum);
+                        assert_eq!(
+                            header.previous, *previous,
+                            "{}: block {}",
+                            name, header.blockNum
+                        );
                     }
                     assert!(
                         psibase::body_matches_header(&signed.block),
@@ -223,7 +254,11 @@ fn a_tap_receives_the_chain_in_order() {
         for hello in &hellos {
             assert_eq!(get_block_num(&hello.xid._id), hello.xid._num, "{}", name);
             if let Some(id) = ids.get(&hello.xid._num) {
-                assert_eq!(hello.xid._id, *id, "{}: hello for block {}", name, hello.xid._num);
+                assert_eq!(
+                    hello.xid._id, *id,
+                    "{}: hello for block {}",
+                    name, hello.xid._num
+                );
             }
         }
         let mut named = 0;
@@ -285,7 +320,10 @@ fn block_ids_are_the_ids_the_nodes_logged() {
                     continue;
                 }
                 if let Ok(Frame::Native(Message::Block(m))) = decode_frame(&record.payload) {
-                    check(&path.display().to_string(), &m.block.decode().unwrap().block.header);
+                    check(
+                        &path.display().to_string(),
+                        &m.block.decode().unwrap().block.header,
+                    );
                 }
             }
         }
@@ -362,7 +400,8 @@ fn signatures_verify_over_rust_bytes() {
     }
     for (what, message) in native_messages() {
         match &message {
-            Message::Block(BlockMessage { block }) | Message::BlockHeader(BlockHeaderMessage { block }) => {
+            Message::Block(BlockMessage { block })
+            | Message::BlockHeader(BlockHeaderMessage { block }) => {
                 let signed = block.decode().unwrap();
                 let header = &signed.block.header;
                 let id = block_id(header);
@@ -454,7 +493,11 @@ fn signatures_verify_over_rust_bytes() {
                             prepare_signed_bytes(&value.best_prepared, confirm.producer, claim);
                         verify_k1(claim, &bytes, &confirm.signature) == Verdict::Valid
                     });
-                    assert!(valid, "{}: prepare by {} in a view change", what, confirm.producer);
+                    assert!(
+                        valid,
+                        "{}: prepare by {} in a view change",
+                        what, confirm.producer
+                    );
                     tally("prepare in ViewChangeMessage", valid);
                 }
             }
@@ -508,7 +551,11 @@ fn block_confirms_verify() {
         let lists = [Some(&proof.commits), proof.nextCommits.as_ref()];
         for list in lists.into_iter().flatten() {
             for pair in list.windows(2) {
-                assert!(pair[0].producer < pair[1].producer, "{}: commits out of order", what);
+                assert!(
+                    pair[0].producer < pair[1].producer,
+                    "{}: commits out of order",
+                    what
+                );
             }
             for confirm in list {
                 let keys = claims.get(&confirm.producer).cloned().unwrap_or_default();
@@ -518,7 +565,11 @@ fn block_confirms_verify() {
                         verify_k1(claim, &bytes, &confirm.signature) == Verdict::Valid
                     })
                 });
-                assert!(valid, "{}: commit by {} for block {}", what, confirm.producer, proof.blockNum);
+                assert!(
+                    valid,
+                    "{}: commit by {} for block {}",
+                    what, confirm.producer, proof.blockNum
+                );
                 verified += 1;
             }
         }
@@ -603,23 +654,34 @@ fn message_type_coverage() {
         .copied()
         .filter(|t| !seen.contains(t))
         .collect();
-    println!("native types seen {:?}; never seen {:?}; service types seen {:?}", seen, missing, service);
+    println!(
+        "native types seen {:?}; never seen {:?}; service types seen {:?}",
+        seen, missing, service
+    );
     // Init, route update, request routes, hello, block, state checksum:
     // any connection between two nodes of a chain with checkpoints.
     for required in [1u8, 4, 6, 32, 34, 42] {
         assert!(seen.contains(&required), "no message of type {}", required);
     }
     for required in [64u8, 66] {
-        assert!(service.contains(&required), "no service message of type {}", required);
+        assert!(
+            service.contains(&required),
+            "no service message of type {}",
+            required
+        );
     }
     // The cluster scenario adds routing envelopes, CFT and BFT traffic and a
     // snapshot transfer.
-    let cluster = recordings().iter().any(|(path, _)| {
-        path.components().any(|c| c.as_os_str() == "cluster")
-    });
+    let cluster = recordings()
+        .iter()
+        .any(|(path, _)| path.components().any(|c| c.as_os_str() == "cluster"));
     if cluster {
         for required in [3u8, 35, 36, 37, 38, 39, 40, 43, 44, 45] {
-            assert!(seen.contains(&required), "no message of type {} in a cluster capture", required);
+            assert!(
+                seen.contains(&required),
+                "no message of type {} in a cluster capture",
+                required
+            );
         }
     }
 }
@@ -648,7 +710,11 @@ fn mutated_frames_never_panic() {
     let mut seeds: Vec<Vec<u8>> = Vec::new();
     let mut distinct: BTreeSet<Vec<u8>> = BTreeSet::new();
     for (_, _, frame) in frames() {
-        let frame = if frame.len() > 4096 { frame[..4096].to_vec() } else { frame };
+        let frame = if frame.len() > 4096 {
+            frame[..4096].to_vec()
+        } else {
+            frame
+        };
         if distinct.insert(frame.clone()) {
             seeds.push(frame);
         }
@@ -769,7 +835,12 @@ fn framing_rules() {
     // Every native type of the table is handled, and 2 is not in it.
     for type_ in 0..64u8 {
         let handled = !matches!(decode_frame(&[type_]), Ok(Frame::Ignored(_)));
-        assert_eq!(handled, NATIVE_MESSAGE_TYPES.contains(&type_), "type {}", type_);
+        assert_eq!(
+            handled,
+            NATIVE_MESSAGE_TYPES.contains(&type_),
+            "type {}",
+            type_
+        );
     }
     // A bare frame of type 64 is the service's IdMessage, not a
     // WasmProducerMessage.
@@ -782,7 +853,11 @@ fn framing_rules() {
         decode_frame(&[200]),
         Err(DecodeError::UnknownService(200))
     ));
-    let init = Message::Init(InitMessage { version: 2, proofs: true, compressed: false });
+    let init = Message::Init(InitMessage {
+        version: 2,
+        proofs: true,
+        compressed: false,
+    });
     let frame = init.encode();
     assert_eq!(frame[0], 1);
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(init)));

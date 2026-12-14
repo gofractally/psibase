@@ -87,11 +87,29 @@ pub struct Totals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
     /// `sender` transfers (or deposits, or burns).
-    Transfer { sender: Account, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
+    Transfer {
+        sender: Account,
+        from: Addr,
+        to: Addr,
+        amount: Amount,
+        memo: String,
+        data: Vec<u8>,
+        flags: u8,
+        terms: u8,
+    },
     /// `account` asks to hold the token.
     Accept { account: Account },
-    SetOrder { sender: Account, addr: Addr, on: bool, terms: Option<u8> },
-    SetOffer { sender: Account, kind: u8, terms: Option<u8> },
+    SetOrder {
+        sender: Account,
+        addr: Addr,
+        on: bool,
+        terms: Option<u8>,
+    },
+    SetOffer {
+        sender: Account,
+        kind: u8,
+        terms: Option<u8>,
+    },
     /// `asker` asks what is at `addr`.
     Read { asker: Account, addr: Addr },
 }
@@ -130,13 +148,28 @@ pub struct Addr {
 impl Addr {
     /// An account's own balance.
     pub const fn own(account: Account) -> Addr {
-        Addr { trustee: account, beneficiary: account, kind: kind::NONE, tag: 0 }
+        Addr {
+            trustee: account,
+            beneficiary: account,
+            kind: kind::NONE,
+            tag: 0,
+        }
     }
     pub const fn escrow(trustee: Account, beneficiary: Account, kind: u8) -> Addr {
-        Addr { trustee, beneficiary, kind, tag: 0 }
+        Addr {
+            trustee,
+            beneficiary,
+            kind,
+            tag: 0,
+        }
     }
     pub const fn tagged(trustee: Account, beneficiary: Account, kind: u8, tag: u128) -> Addr {
-        Addr { trustee, beneficiary, kind, tag }
+        Addr {
+            trustee,
+            beneficiary,
+            kind,
+            tag,
+        }
     }
     pub const fn is_own(&self) -> bool {
         self.trustee == self.beneficiary && self.kind == kind::NONE && self.tag == 0
@@ -150,10 +183,20 @@ impl Addr {
         self.kind == kind::UNISSUED || self.kind == kind::RETIRED
     }
     pub const fn unissued(issuer: Account) -> Addr {
-        Addr { trustee: issuer, beneficiary: issuer, kind: kind::UNISSUED, tag: 0 }
+        Addr {
+            trustee: issuer,
+            beneficiary: issuer,
+            kind: kind::UNISSUED,
+            tag: 0,
+        }
     }
     pub const fn retired(issuer: Account) -> Addr {
-        Addr { trustee: issuer, beneficiary: issuer, kind: kind::RETIRED, tag: 0 }
+        Addr {
+            trustee: issuer,
+            beneficiary: issuer,
+            kind: kind::RETIRED,
+            tag: 0,
+        }
     }
     pub const fn has(&self, account: Account) -> bool {
         self.trustee == account || self.beneficiary == account
@@ -202,7 +245,11 @@ impl Row {
     }
     /// The row an own balance starts as: nothing, and ask.
     pub const fn own() -> Row {
-        Row { amount: 0, terms: terms::OWN, orders: 0 }
+        Row {
+            amount: 0,
+            terms: terms::OWN,
+            orders: 0,
+        }
     }
 }
 
@@ -217,9 +264,17 @@ pub fn at<L: Ledger + ?Sized>(l: &L, token: Tid, addr: &Addr) -> Option<Row> {
         }
         let totals = l.totals(token);
         return Some(if addr.kind == kind::UNISSUED {
-            Row { amount: t.max_issued.saturating_sub(totals.issued), terms: terms::UNISSUED, orders: 0 }
+            Row {
+                amount: t.max_issued.saturating_sub(totals.issued),
+                terms: terms::UNISSUED,
+                orders: 0,
+            }
         } else {
-            Row { amount: totals.retired, terms: terms::RETIRED, orders: 0 }
+            Row {
+                amount: totals.retired,
+                terms: terms::RETIRED,
+                orders: 0,
+            }
         });
     }
     l.row(token, addr)
@@ -340,7 +395,15 @@ pub trait Ledger {
     fn emit(&mut self, audience: Audience, event: Event);
     /// Emits the merkle event of a transfer: consensus, provable to
     /// another chain.
-    fn prove(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8]);
+    fn prove(
+        &mut self,
+        token: Tid,
+        from: &Addr,
+        to: &Addr,
+        amount: Amount,
+        memo: &str,
+        data: &[u8],
+    );
 }
 
 /// A stretch of one of an account's lists, in the order of the list's
@@ -358,15 +421,30 @@ pub struct Slice<K> {
 impl<K> Slice<K> {
     /// The first `limit` rows of the whole list.
     pub fn first(limit: usize) -> Slice<K> {
-        Slice { from: Bound::Unbounded, to: Bound::Unbounded, limit, from_end: false }
+        Slice {
+            from: Bound::Unbounded,
+            to: Bound::Unbounded,
+            limit,
+            from_end: false,
+        }
     }
     /// The first `limit` rows after `key`.
     pub fn after(key: K, limit: usize) -> Slice<K> {
-        Slice { from: Bound::Excluded(key), to: Bound::Unbounded, limit, from_end: false }
+        Slice {
+            from: Bound::Excluded(key),
+            to: Bound::Unbounded,
+            limit,
+            from_end: false,
+        }
     }
     /// The rows up to and with `key`, at most `limit` of them.
     pub fn through(key: K, limit: usize) -> Slice<K> {
-        Slice { from: Bound::Unbounded, to: Bound::Included(key), limit, from_end: false }
+        Slice {
+            from: Bound::Unbounded,
+            to: Bound::Included(key),
+            limit,
+            from_end: false,
+        }
     }
 }
 
@@ -381,10 +459,17 @@ pub struct Rows<K, T> {
 
 /// Takes a slice's rows from the rows of its stretch, which are read only
 /// as far as needed: one more than `limit`, to know whether there are more.
-pub fn take_rows<K, T>(stretch: impl DoubleEndedIterator<Item = (K, T)>, limit: usize, from_end: bool) -> Rows<K, T> {
+pub fn take_rows<K, T>(
+    stretch: impl DoubleEndedIterator<Item = (K, T)>,
+    limit: usize,
+    from_end: bool,
+) -> Rows<K, T> {
     let wanted = limit.saturating_add(1);
-    let mut rows: Vec<(K, T)> =
-        if from_end { stretch.rev().take(wanted).collect() } else { stretch.take(wanted).collect() };
+    let mut rows: Vec<(K, T)> = if from_end {
+        stretch.rev().take(wanted).collect()
+    } else {
+        stretch.take(wanted).collect()
+    };
     let more = rows.len() > limit;
     rows.truncate(limit);
     if from_end {

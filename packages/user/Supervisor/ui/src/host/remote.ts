@@ -29,6 +29,7 @@ import { statedBlock } from "./floor-record";
 import { isShell } from "./shell";
 import type { OutsideRequest, OutsideResponse } from "./outside";
 import type { OutsideDoor } from "./outside-client";
+import type { AppKeyDoor, AppKeyRequest, AppKeySaid } from "./app-keys";
 import type { Channel, ClientHost, HostErrorCode, Payload, SubmitRequest, Submitted } from "./host";
 
 export type ToHost =
@@ -66,6 +67,8 @@ export type ToHost =
     /** What became of `outside` number `n`: the outside host's answer, or why there is none. */
     | { t: "outside-answer"; n: number; ok: true; answer: OutsideResponse }
     | { t: "outside-answer"; n: number; ok: false; error: string }
+    /** What the vault's frame said of `app-keys` number `n` (app-keys.ts), as it came. */
+    | { t: "app-keys-answer"; n: number; said: AppKeySaid }
     /** The user's token, read from the key store (the answer to `welcome` and `renew`); none: there is none for this user. */
     | { t: "token"; token: string | undefined };
 
@@ -81,6 +84,8 @@ export type FromHost =
      * checked the user's list; that page checks it again.
      */
     | { t: "outside"; n: number; ch: string; via: string; request: OutsideRequest }
+    /** The user's key in an app is to be used by the vault's frame beside this one (app-keys.ts): for the frame's own user, and the app the host names. */
+    | { t: "app-keys"; n: number; request: AppKeyRequest }
     /** The node no longer takes the token: read it again and say it (`token`). */
     | { t: "renew" }
     | { t: "refused"; reason: string };
@@ -159,6 +164,8 @@ export const serveHost = (
             refused(): void;
             /** A request to an outside host for the plugin of `via`, made through the frame that has the page `channel`. */
             outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+            /** Has the vault's frame of one of the user's frames use their key in an app (app-keys.ts): of the frame that has the page `channel`, where one is named. */
+            appKeys(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
         },
     ) => Promise<ClientHost>,
     whenGone: (lock: string, run: () => void) => void,
@@ -219,6 +226,20 @@ export const serveHost = (
             const n = ++lastSubmit;
             waitingOutside.set(n, { resolve, reject, frame: found.frame });
             found.frame.port.post({ t: "outside", n, ch: found.ch, via, request });
+        });
+
+    // Any frame of the user can ask its vault's frame: all are this origin's, for the same user. A frame that goes
+    // before it answered is an answer too ("could not be asked"): the plugin asks again.
+    const waitingKeys = new Map<number, { resolve(v: AppKeySaid): void; frame: Connected }>();
+    // WITH A PAGE NAMED (the check of a publication, host.ts `stores`): the frame that has that page, as for `submit`,
+    // and no other; if it is gone the answer is "could not be asked", and so is the page's transaction.
+    const appKeys = (request: AppKeyRequest, page?: Channel) =>
+        new Promise<AppKeySaid>((resolve) => {
+            const frame = page ? [...frames].find((one) => [...one.channels.values()].includes(page)) : [...frames][0];
+            if (!frame) return resolve({ ok: false, code: "unavailable" });
+            const n = ++lastSubmit;
+            waitingKeys.set(n, { resolve, frame });
+            frame.port.post({ t: "app-keys", n, request });
         });
 
     const needToken = () => !!first && first.user !== "" && token === undefined;
@@ -336,7 +357,7 @@ export const serveHost = (
         signedOut = false;
         attached = new WeakSet();
         // (Told its floor before anybody is given the host: its first read is already held to it.)
-        const made = make(first, { token: () => token, submit, refused: ask, outside }).then((h) => {
+        const made = make(first, { token: () => token, submit, refused: ask, outside, appKeys }).then((h) => {
             if (floor) h.notBelow(floor);
             return h;
         });
@@ -376,6 +397,11 @@ export const serveHost = (
             if (w.frame === frame) {
                 waitingOutside.delete(n);
                 w.reject(new Error(failure("host", "the page that asked for this is gone")));
+            }
+        for (const [n, w] of waitingKeys)
+            if (w.frame === frame) {
+                waitingKeys.delete(n);
+                w.resolve({ ok: false, code: "unavailable" });
             }
     };
 
@@ -425,6 +451,14 @@ export const serveHost = (
                 if (message.ok) asked.resolve(message.answer);
                 else asked.reject(new Error(message.error));
                 return;
+            }
+            if (message.t === "app-keys-answer") {
+                const asked = waitingKeys.get(message.n);
+                if (!asked || asked.frame !== frame) return;
+                waitingKeys.delete(message.n);
+                // (Only the members a vault's answer has: the rest of the message is not carried on.)
+                const { ok, value, code, detail } = (message.said ?? {}) as AppKeySaid;
+                return asked.resolve({ ok: ok === true, value, code, ...(detail && typeof detail === "object" ? { detail } : {}) });
             }
             if (message.t === "attach") {
                 if (frame.channels.has(message.ch)) return;
@@ -542,6 +576,8 @@ export const remoteHost = (
     refused: (reason: string) => void,
     /** Has a request to an outside host made, for a page of this frame (outside-client.ts). None: this frame makes none. */
     outside: OutsideDoor = () => Promise.reject(new Error(failure("host", "this client makes no outside requests"))),
+    /** Has the vault's frame beside this one use the user's key in an app (app-keys.ts). None: this frame has no vault to ask. */
+    appKeys: AppKeyDoor = () => Promise.resolve({ ok: false, code: "unavailable" }),
 ): HostLike => {
     const channels = new Map<string, Channel>();
     const names = new Map<Channel, string>();
@@ -553,6 +589,12 @@ export const remoteHost = (
             renew().then(
                 (token) => port.post({ t: "token", token }),
                 () => port.post({ t: "token", token: undefined }),
+            );
+        else if (message.t === "app-keys")
+            // For THIS frame's user: the account is not the host's to say.
+            appKeys(hello.user, message.request).then(
+                (said) => port.post({ t: "app-keys-answer", n: message.n, said }),
+                () => port.post({ t: "app-keys-answer", n: message.n, said: { ok: false, code: "unavailable" } }),
             );
         else if (message.t === "outside") {
             // Made only for a page this frame still has; its app is the frame's own knowledge of the channel.

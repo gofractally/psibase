@@ -96,10 +96,11 @@ add_test(
 )
 
 # (the snapshot tools on the directory of a node: the test runs them, wasm
-# programs of the wasm part of the build, in psitest processes)
-add_dependencies(test_consensus psitest)
+# programs of the wasm part of the build, in processes of the build's tester,
+# PSIBASE_TESTER)
+add_dependencies(test_consensus psibase-tester)
 target_compile_definitions(test_consensus PRIVATE
-    PSIBASE_PSITEST_EXECUTABLE="$<TARGET_FILE:psitest>"
+    PSIBASE_PSITEST_EXECUTABLE="${PSIBASE_TESTER_EXECUTABLE}"
     PSIBASE_SNAPSHOT_TOOLS_DIR="${ROOT_BINARY_DIR}/share/psibase/wasm")
 add_test(
     NAME test_consensus-snapshot-tools

@@ -9,8 +9,9 @@
 //! front page, and Files (`r-ipfs`) for a site that is kept there. There is no registry: an app that can be opened at
 //! `<app>.<network>/` is one that is installed.
 //!
-//! Every other request to `www.<network>` is not answered here and goes on
-//! to the site, as before.
+//! Every other request to `www.<network>` is answered with the site: the
+//! folder `site` of this account's files in Files (`serve_site`), as any
+//! app's that keeps its site there. Nothing of www is in `sites`.
 
 #[psibase::service(name = "www")]
 #[allow(non_snake_case)]
@@ -26,7 +27,10 @@ pub mod service {
         /// Whether `account` is an app that can be opened on this network:
         /// its site has a front page.
         async fn installed(&self, account: AccountNumber) -> bool {
-            if Sites::call().getProps(account, psio::pssz::RawString(b"/index.html".to_vec())).is_some() {
+            if Sites::call()
+                .getProps(account, psio::pssz::RawString(b"/index.html".to_vec()))
+                .is_some()
+            {
                 return true;
             }
             // A site kept in Files (a package with `site-store = "files"`:
@@ -53,8 +57,13 @@ pub mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         None.or_else(|| serve_graphql(&request, Query))
+            .or_else(|| serve_site(&request, "site"))
     }
 }
 

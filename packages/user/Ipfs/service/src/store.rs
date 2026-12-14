@@ -5,8 +5,13 @@
 
 use crate::core::{self, Cid, Entry, Link, CHUNK, DAG_PB, MAX_CHUNKS_PER_ACTION, MAX_LINKS, RAW};
 use crate::tables::*;
-use crate::{op, ChunkIn, EntryIn, Wrapper, FILE, FOLDER, INLINE_STEPS, MAX_UNHOLD, WORK_CHUNK, WORK_FOLDER, WORK_NODE};
-use psibase::{abort_message, AccountNumber, Checksum256, DbId, KvHandle, KvMode, ServiceWrapper, Table};
+use crate::{
+    op, ChunkIn, EntryIn, Wrapper, FILE, FOLDER, INLINE_STEPS, MAX_UNHOLD, WORK_CHUNK, WORK_FOLDER,
+    WORK_NODE,
+};
+use psibase::{
+    abort_message, AccountNumber, Checksum256, DbId, KvHandle, KvMode, ServiceWrapper, Table,
+};
 use std::collections::BTreeMap;
 
 fn fail(message: &str) -> ! {
@@ -57,8 +62,15 @@ pub fn chunk_data_key(service: AccountNumber, hash: &Checksum256) -> Vec<u8> {
 /// as they are (`psibase::HttpRows`). None: the chunk is not stored, or
 /// nothing holds it.
 pub fn chunk_row(service: AccountNumber, hash: &Checksum256) -> Option<(DbId, Vec<u8>, u32)> {
-    let chunk = ChunkTable::with_service(service).get_index_pk().get(hash).filter(|chunk| chunk.refs > 0)?;
-    Some((chunk_db(chunk.tier), chunk_data_key(service, hash), chunk.size))
+    let chunk = ChunkTable::with_service(service)
+        .get_index_pk()
+        .get(hash)
+        .filter(|chunk| chunk.refs > 0)?;
+    Some((
+        chunk_db(chunk.tier),
+        chunk_data_key(service, hash),
+        chunk.size,
+    ))
 }
 
 /// The rows of content under `(service, table)`: `NODE_LINKS`, `FOLDER_DATA`.
@@ -79,7 +91,10 @@ pub fn folder_bytes(service: AccountNumber, hash: &Checksum256) -> Option<Vec<u8
 
 /// The id of an account's top folder.
 pub fn root_of(service: AccountNumber, account: AccountNumber) -> Option<Checksum256> {
-    RootTable::with_service(service).get_index_pk().get(&account).map(|root| root.folder)
+    RootTable::with_service(service)
+        .get_index_pk()
+        .get(&account)
+        .map(|root| root.folder)
 }
 
 /// The entry `name` of a stored folder: one read, and a binary search
@@ -91,18 +106,38 @@ pub fn entry_in(service: AccountNumber, folder: &Checksum256, name: &str) -> Opt
 }
 
 fn settings() -> Settings {
-    SettingsTable::read().get_index_pk().get(&()).unwrap_or(Settings { next_work: 1 })
+    SettingsTable::read()
+        .get_index_pk()
+        .get(&())
+        .unwrap_or(Settings { next_work: 1 })
 }
 
 // ---- events ----
 
 fn changed(account: AccountNumber, op: u8, path: &str, to: &str, handle: &str) {
-    let root = root_of(Wrapper::SERVICE, account).map(|hash| Cid::node(hash).to_string()).unwrap_or_default();
-    Wrapper::emit().history().fileLog(account, op, path.to_string(), to.to_string(), handle.to_string(), root);
-    let packed = event_wire::pack(&event_wire::Audience::of(&[account.value]), crate::UI_FILES_CHANGED, &account.value.to_le_bytes());
+    let root = root_of(Wrapper::SERVICE, account)
+        .map(|hash| Cid::node(hash).to_string())
+        .unwrap_or_default();
+    Wrapper::emit().history().fileLog(
+        account,
+        op,
+        path.to_string(),
+        to.to_string(),
+        handle.to_string(),
+        root,
+    );
+    let packed = event_wire::pack(
+        &event_wire::Audience::of(&[account.value]),
+        crate::UI_FILES_CHANGED,
+        &account.value.to_le_bytes(),
+    );
     #[cfg(target_family = "wasm")]
     unsafe {
-        psibase::native_raw::emitEvent(event_wire::Kind::Ui as u32, packed.as_ptr(), packed.len() as u32)
+        psibase::native_raw::emitEvent(
+            event_wire::Kind::Ui as u32,
+            packed.as_ptr(),
+            packed.len() as u32,
+        )
     }
     #[cfg(not(target_family = "wasm"))]
     let _ = packed;
@@ -110,7 +145,10 @@ fn changed(account: AccountNumber, op: u8, path: &str, to: &str, handle: &str) {
 
 /// The folder `site` among a top folder's entries: its hash.
 fn site_in(entries: &[Entry]) -> Option<Checksum256> {
-    entries.iter().find(|entry| entry.name == "site" && entry.kind == FOLDER).map(|entry| entry.cid.digest)
+    entries
+        .iter()
+        .find(|entry| entry.name == "site" && entry.kind == FOLDER)
+        .map(|entry| entry.cid.digest)
 }
 
 /// The account's `/site` is another folder than it was (`now`; none: it
@@ -128,17 +166,30 @@ fn site_changed(account: AccountNumber, now: Option<Checksum256>) {
     }
     let mut data = account.value.to_le_bytes().to_vec();
     data.extend_from_slice(&folder);
-    let packed = event_wire::pack(&event_wire::Audience::of(&[account.value]), crate::UI_SITE_CHANGED, &data);
+    let packed = event_wire::pack(
+        &event_wire::Audience::of(&[account.value]),
+        crate::UI_SITE_CHANGED,
+        &data,
+    );
     #[cfg(target_family = "wasm")]
     unsafe {
-        psibase::native_raw::emitEvent(event_wire::Kind::Ui as u32, packed.as_ptr(), packed.len() as u32)
+        psibase::native_raw::emitEvent(
+            event_wire::Kind::Ui as u32,
+            packed.as_ptr(),
+            packed.len() as u32,
+        )
     }
     #[cfg(not(target_family = "wasm"))]
     let _ = packed;
 }
 
 fn emit_site(account: AccountNumber, folder: Checksum256) {
-    psibase::services::merkle::Wrapper::call().emit(0, account.value.to_le_bytes().to_vec(), crate::SiteSet { account, folder }.packed(), crate::SITE_PROOF_DAYS);
+    psibase::services::merkle::Wrapper::call().emit(
+        0,
+        account.value.to_le_bytes().to_vec(),
+        crate::SiteSet { account, folder }.packed(),
+        crate::SITE_PROOF_DAYS,
+    );
 }
 
 // ---- what is stored, and who holds it ----
@@ -159,7 +210,10 @@ fn take_hold(account: AccountNumber, cid: &Cid) -> bool {
 }
 
 fn has_hold(account: AccountNumber, cid: &Cid) -> bool {
-    HoldTable::read().get_index_pk().get(&hold_key(account, cid)).is_some()
+    HoldTable::read()
+        .get_index_pk()
+        .get(&hold_key(account, cid))
+        .is_some()
 }
 
 /// A stored chunk, node or folder, as something that names it sees it.
@@ -178,13 +232,34 @@ struct Block {
 }
 
 fn of_chunk(chunk: &Chunk) -> Block {
-    Block { folder: false, size: chunk.size as u64, tsize: chunk.size as u64, full: chunk.size as usize == CHUNK, children: 0, depth: 0 }
+    Block {
+        folder: false,
+        size: chunk.size as u64,
+        tsize: chunk.size as u64,
+        full: chunk.size as usize == CHUNK,
+        children: 0,
+        depth: 0,
+    }
 }
 fn of_node(node: &Node) -> Block {
-    Block { folder: false, size: node.size, tsize: node.tsize, full: node.full, children: node.children as usize, depth: node.depth }
+    Block {
+        folder: false,
+        size: node.size,
+        tsize: node.tsize,
+        full: node.full,
+        children: node.children as usize,
+        depth: node.depth,
+    }
 }
 fn of_folder(folder: &Folder) -> Block {
-    Block { folder: true, size: 0, tsize: folder.tsize, full: false, children: folder.entries as usize, depth: 0 }
+    Block {
+        folder: true,
+        size: 0,
+        tsize: folder.tsize,
+        full: false,
+        children: folder.entries as usize,
+        depth: 0,
+    }
 }
 
 /// One more holder (`by` 1) of a stored chunk, node or folder, or none
@@ -232,7 +307,14 @@ fn peek(cid: &Cid) -> Option<Block> {
 fn push_work(kind: u8, hash: Checksum256) {
     let table = SettingsTable::new();
     let mut s = settings();
-    WorkTable::new().put(&Work { seq: s.next_work, kind, hash, at: 0 }).unwrap();
+    WorkTable::new()
+        .put(&Work {
+            seq: s.next_work,
+            kind,
+            hash,
+            at: 0,
+        })
+        .unwrap();
     s.next_work += 1;
     table.put(&s).unwrap();
 }
@@ -241,7 +323,9 @@ fn push_work(kind: u8, hash: Checksum256) {
 fn drop_ref(cid: &Cid) {
     if cid.is_raw() {
         let chunks = ChunkTable::new();
-        let Some(mut chunk) = chunks.get_index_pk().get(&cid.digest) else { return };
+        let Some(mut chunk) = chunks.get_index_pk().get(&cid.digest) else {
+            return;
+        };
         chunk.refs = chunk.refs.saturating_sub(1);
         chunks.put(&chunk).unwrap();
         if chunk.refs == 0 {
@@ -259,7 +343,9 @@ fn drop_ref(cid: &Cid) {
         return;
     }
     let folders = FolderTable::new();
-    let Some(mut folder) = folders.get_index_pk().get(&cid.digest) else { return };
+    let Some(mut folder) = folders.get_index_pk().get(&cid.digest) else {
+        return;
+    };
     folder.refs = folder.refs.saturating_sub(1);
     folders.put(&folder).unwrap();
     if folder.refs == 0 {
@@ -268,15 +354,35 @@ fn drop_ref(cid: &Cid) {
 }
 
 pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
-    require(!chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION, "1 or 2 chunks in one action");
-    require(tier == core::OBJECTIVE || tier == core::REPLICATED, "a tier is 0 (objective) or 1 (replicated)");
+    require(
+        !chunks.is_empty() && chunks.len() <= MAX_CHUNKS_PER_ACTION,
+        "1 or 2 chunks in one action",
+    );
+    require(
+        tier == core::OBJECTIVE || tier == core::REPLICATED,
+        "a tier is 0 (objective) or 1 (replicated)",
+    );
     let table = ChunkTable::new();
     let holds = HoldTable::new();
     // The write-only database is written without being read: `Write`.
-    let data = chunk_data(Wrapper::SERVICE, tier, if tier == core::REPLICATED { KvMode::Write } else { KvMode::ReadWrite });
+    let data = chunk_data(
+        Wrapper::SERVICE,
+        tier,
+        if tier == core::REPLICATED {
+            KvMode::Write
+        } else {
+            KvMode::ReadWrite
+        },
+    );
     for chunk in chunks {
-        require(chunk.data.len() <= CHUNK, "a chunk is at most 1048576 bytes");
-        require(core::sha256(&chunk.data) == chunk.hash, "a chunk's bytes do not have the hash given for them");
+        require(
+            chunk.data.len() <= CHUNK,
+            "a chunk is at most 1048576 bytes",
+        );
+        require(
+            core::sha256(&chunk.data) == chunk.hash,
+            "a chunk's bytes do not have the hash given for them",
+        );
         let cid = Cid::raw(chunk.hash);
         let held = has_hold(sender, &cid);
         match table.get_index_pk().get(&chunk.hash) {
@@ -287,7 +393,10 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
                 let upgrade = row.tier == core::REPLICATED && tier == core::OBJECTIVE;
                 if upgrade {
                     psibase::kv_put_bytes(&data, &chunk.hash, &chunk.data);
-                    psibase::kv_remove_bytes(&chunk_data(Wrapper::SERVICE, core::REPLICATED, KvMode::Write), &chunk.hash);
+                    psibase::kv_remove_bytes(
+                        &chunk_data(Wrapper::SERVICE, core::REPLICATED, KvMode::Write),
+                        &chunk.hash,
+                    );
                     row.tier = core::OBJECTIVE;
                 }
                 if !held {
@@ -299,29 +408,52 @@ pub fn put_chunks(sender: AccountNumber, chunks: Vec<ChunkIn>, tier: u8) {
             }
             None => {
                 psibase::kv_put_bytes(&data, &chunk.hash, &chunk.data);
-                table.put(&Chunk { hash: chunk.hash, size: chunk.data.len() as u32, refs: 1, tier }).unwrap();
+                table
+                    .put(&Chunk {
+                        hash: chunk.hash,
+                        size: chunk.data.len() as u32,
+                        refs: 1,
+                        tier,
+                    })
+                    .unwrap();
             }
         }
         if !held {
-            holds.put(&Hold { account: sender, codec: RAW, hash: chunk.hash }).unwrap();
+            holds
+                .put(&Hold {
+                    account: sender,
+                    codec: RAW,
+                    hash: chunk.hash,
+                })
+                .unwrap();
         }
     }
 }
 
 pub fn make_node(sender: AccountNumber, hash: Checksum256, depth: u8, children: Vec<Checksum256>) {
     require(depth >= 1 && depth <= 8, "a node's depth is 1 to 8");
-    require(!children.is_empty() && children.len() <= MAX_LINKS, "a node has 1 to 1024 children");
+    require(
+        !children.is_empty() && children.len() <= MAX_LINKS,
+        "a node has 1 to 1024 children",
+    );
     let me = Cid::node(hash);
     let nodes = NodeTable::new();
     let holds = HoldTable::new();
     let made = nodes.get_index_pk().get(&hash);
     if let Some(node) = &made {
         require(!node.releasing, BEING_RELEASED);
-        require(node.depth == depth && node_links(Wrapper::SERVICE, &hash).as_ref() == Some(&children), "the node stored under that hash has other children");
+        require(
+            node.depth == depth && node_links(Wrapper::SERVICE, &hash).as_ref() == Some(&children),
+            "the node stored under that hash has other children",
+        );
     }
     let mut links = Vec::with_capacity(children.len());
     for (i, child) in children.iter().enumerate() {
-        let cid = if depth == 1 { Cid::raw(*child) } else { Cid::node(*child) };
+        let cid = if depth == 1 {
+            Cid::raw(*child)
+        } else {
+            Cid::node(*child)
+        };
         // The sender's own hold on a child passes to the node; a child it
         // does not hold gets one more holder: the node. A node that is
         // already made holds its children already.
@@ -335,23 +467,51 @@ pub fn make_node(sender: AccountNumber, hash: Checksum256, depth: u8, children: 
             }
             (Some(_), false) => peek(&cid),
         };
-        let Some(block) = block else { fail("a child of the node is not stored") };
-        require(!block.folder, "a node's children are chunks or nodes of a file");
+        let Some(block) = block else {
+            fail("a child of the node is not stored")
+        };
+        require(
+            !block.folder,
+            "a node's children are chunks or nodes of a file",
+        );
         if depth == 1 {
-            require(block.size >= 1, "an empty chunk is a whole file, not part of one");
+            require(
+                block.size >= 1,
+                "an empty chunk is a whole file, not part of one",
+            );
         } else {
-            require(block.depth == depth - 1, "a node's children are all of the depth below it");
+            require(
+                block.depth == depth - 1,
+                "a node's children are all of the depth below it",
+            );
         }
-        require(i + 1 == children.len() || block.full, "every child but the last is full");
-        links.push((Link { cid, size: block.size, tsize: block.tsize }, block.full));
+        require(
+            i + 1 == children.len() || block.full,
+            "every child but the last is full",
+        );
+        links.push((
+            Link {
+                cid,
+                size: block.size,
+                tsize: block.tsize,
+            },
+            block.full,
+        ));
     }
     if made.is_none() {
         let plain: Vec<Link> = links.iter().map(|(link, _)| *link).collect();
         let bytes = core::file_node(&plain);
-        require(core::sha256(&bytes) == hash, "the node over these children does not have the hash given for it");
+        require(
+            core::sha256(&bytes) == hash,
+            "the node over these children does not have the hash given for it",
+        );
         let full = children.len() == MAX_LINKS && links.last().is_some_and(|(_, full)| *full);
         // The links: written once. The sizes and the count: a row of their own.
-        psibase::kv_put_bytes(&content(Wrapper::SERVICE, NODE_LINKS, KvMode::ReadWrite), &hash, &psio::to_pssz(&children));
+        psibase::kv_put_bytes(
+            &content(Wrapper::SERVICE, NODE_LINKS, KvMode::ReadWrite),
+            &hash,
+            &psio::to_pssz(&children),
+        );
         nodes
             .put(&Node {
                 hash,
@@ -364,17 +524,31 @@ pub fn make_node(sender: AccountNumber, hash: Checksum256, depth: u8, children: 
                 releasing: false,
             })
             .unwrap();
-        holds.put(&Hold { account: sender, codec: DAG_PB, hash }).unwrap();
+        holds
+            .put(&Hold {
+                account: sender,
+                codec: DAG_PB,
+                hash,
+            })
+            .unwrap();
     } else if !has_hold(sender, &me) {
         add_ref(&me);
-        holds.put(&Hold { account: sender, codec: DAG_PB, hash }).unwrap();
+        holds
+            .put(&Hold {
+                account: sender,
+                codec: DAG_PB,
+                hash,
+            })
+            .unwrap();
     }
 }
 
 pub fn unhold(sender: AccountNumber, handles: Vec<String>) {
     require(handles.len() <= MAX_UNHOLD, "at most 256 in one action");
     for text in handles {
-        let Some(cid) = Cid::parse(&text) else { fail("not a content id") };
+        let Some(cid) = Cid::parse(&text) else {
+            fail("not a content id")
+        };
         if take_hold(sender, &cid) {
             drop_ref(&cid);
         }
@@ -393,15 +567,35 @@ pub fn unhold(sender: AccountNumber, handles: Vec<String>) {
 /// nothing about the bytes is checked: a file that is not what its name
 /// says is its owner's broken file, as a `.png` that is no picture is.
 fn entry_of(name: &str, cid: &Cid, block: &Block) -> Entry {
-    require(block.folder || cid.is_raw() || block.children >= 2, "that is a part of a file, not a file");
-    Entry::of_link(name, *cid, block.tsize, if block.folder { FOLDER } else { FILE })
+    require(
+        block.folder || cid.is_raw() || block.children >= 2,
+        "that is a part of a file, not a file",
+    );
+    Entry::of_link(
+        name,
+        *cid,
+        block.tsize,
+        if block.folder { FOLDER } else { FILE },
+    )
 }
 
 /// Writes a folder that is not stored yet: its entries (once), and its
 /// size and count (nothing names it yet: the caller does next).
 fn write_folder(cid: &Cid, tsize: u64, entries: &[Entry], refs: u32) {
-    psibase::kv_put_bytes(&content(Wrapper::SERVICE, FOLDER_DATA, KvMode::ReadWrite), &cid.digest, &core::folder_pack(entries));
-    FolderTable::new().put(&Folder { hash: cid.digest, tsize, entries: entries.len() as u32, refs, releasing: false }).unwrap();
+    psibase::kv_put_bytes(
+        &content(Wrapper::SERVICE, FOLDER_DATA, KvMode::ReadWrite),
+        &cid.digest,
+        &core::folder_pack(entries),
+    );
+    FolderTable::new()
+        .put(&Folder {
+            hash: cid.digest,
+            tsize,
+            entries: entries.len() as u32,
+            refs,
+            releasing: false,
+        })
+        .unwrap();
 }
 
 fn load_folder(hash: &Checksum256) -> Vec<Entry> {
@@ -415,8 +609,12 @@ pub fn put_folder(sender: AccountNumber, entries: Vec<EntryIn>) -> String {
     require(entries.len() <= core::MAX_ENTRIES, "a folder is too large");
     let mut list = Vec::with_capacity(entries.len());
     for entry in &entries {
-        let Some(cid) = Cid::parse(&entry.id) else { fail("not a content id") };
-        let Some(block) = peek(&cid) else { fail("a folder names only what is stored: put its files and the folders in it first") };
+        let Some(cid) = Cid::parse(&entry.id) else {
+            fail("not a content id")
+        };
+        let Some(block) = peek(&cid) else {
+            fail("a folder names only what is stored: put its files and the folders in it first")
+        };
         list.push(entry_of(&entry.name, &cid, &block));
     }
     core::sort_entries(&mut list);
@@ -442,10 +640,22 @@ pub fn put_folder(sender: AccountNumber, entries: Vec<EntryIn>) -> String {
     }
     if !made {
         write_folder(&cid, tsize, &list, 1);
-        holds.put(&Hold { account: sender, codec: DAG_PB, hash: cid.digest }).unwrap();
+        holds
+            .put(&Hold {
+                account: sender,
+                codec: DAG_PB,
+                hash: cid.digest,
+            })
+            .unwrap();
     } else if !has_hold(sender, &cid) {
         add_ref(&cid);
-        holds.put(&Hold { account: sender, codec: DAG_PB, hash: cid.digest }).unwrap();
+        holds
+            .put(&Hold {
+                account: sender,
+                codec: DAG_PB,
+                hash: cid.digest,
+            })
+            .unwrap();
     }
     cid.to_string()
 }
@@ -478,15 +688,30 @@ fn open(owner: AccountNumber, names: &[&str]) -> Vec<Level> {
     let top = root_of(Wrapper::SERVICE, owner);
     let before = top.as_ref().map(load_folder).unwrap_or_default();
     let exclusive = top.as_ref().is_some_and(|hash| folder_row(hash).refs == 1);
-    let mut levels = vec![Level { old: top, entries: before.clone(), before, exclusive }];
+    let mut levels = vec![Level {
+        old: top,
+        entries: before.clone(),
+        before,
+        exclusive,
+    }];
     for name in names {
         let above = levels.last().unwrap();
-        let Some(entry) = above.entries.iter().find(|entry| entry.name == *name) else { fail(&format!("there is no folder {name}")) };
-        require(entry.kind == FOLDER, &format!("{name} is a file, not a folder"));
+        let Some(entry) = above.entries.iter().find(|entry| entry.name == *name) else {
+            fail(&format!("there is no folder {name}"))
+        };
+        require(
+            entry.kind == FOLDER,
+            &format!("{name} is a file, not a folder"),
+        );
         let hash = entry.cid.digest;
         let before = load_folder(&hash);
         let exclusive = above.exclusive && folder_row(&hash).refs == 1;
-        levels.push(Level { old: Some(hash), entries: before.clone(), before, exclusive });
+        levels.push(Level {
+            old: Some(hash),
+            entries: before.clone(),
+            before,
+            exclusive,
+        });
     }
     levels
 }
@@ -512,7 +737,11 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
         let level = &mut levels[i];
         let mut gone = None;
         if let Some((entry, removed)) = below.take() {
-            let at = level.entries.iter().position(|e| e.name == entry.name).unwrap();
+            let at = level
+                .entries
+                .iter()
+                .position(|e| e.name == entry.name)
+                .unwrap();
             if removed {
                 gone = Some(level.entries[at].cid);
             }
@@ -542,7 +771,10 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
             // What is newly named is counted before anything is let go of.
             for (child, n) in &change {
                 for _ in 0..(*n).max(0) {
-                    require(add_ref(child).is_some(), "a folder names only what is stored");
+                    require(
+                        add_ref(child).is_some(),
+                        "a folder names only what is stored",
+                    );
                 }
             }
             for (child, n) in &change {
@@ -551,19 +783,38 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
                 }
             }
             let old = level.old.unwrap();
-            psibase::kv_remove_bytes(&content(Wrapper::SERVICE, FOLDER_DATA, KvMode::ReadWrite), &old);
+            psibase::kv_remove_bytes(
+                &content(Wrapper::SERVICE, FOLDER_DATA, KvMode::ReadWrite),
+                &old,
+            );
             folders.erase(&old);
             write_folder(&cid, tsize, &level.entries, 0);
             true
         } else {
             for entry in &level.entries {
-                require(add_ref(&entry.cid).is_some(), "a folder names only what is stored");
+                require(
+                    add_ref(&entry.cid).is_some(),
+                    "a folder names only what is stored",
+                );
             }
             write_folder(&cid, tsize, &level.entries, 0);
             false
         };
-        let name = if i == 0 { String::new() } else { names[i - 1].to_string() };
-        below = Some((Entry { name, cid, tsize, kind: FOLDER, encoding: core::PLAIN }, removed));
+        let name = if i == 0 {
+            String::new()
+        } else {
+            names[i - 1].to_string()
+        };
+        below = Some((
+            Entry {
+                name,
+                cid,
+                tsize,
+                kind: FOLDER,
+                encoding: core::PLAIN,
+            },
+            removed,
+        ));
     }
     let (top, removed) = below.unwrap();
     set_root(owner, &top.cid, if removed { None } else { levels[0].old });
@@ -575,11 +826,19 @@ fn close(owner: AccountNumber, mut levels: Vec<Level>, names: &[&str]) {
 
 /// The account's top row names `new`; `old`, if any, has one name fewer.
 fn set_root(owner: AccountNumber, new: &Cid, old: Option<Checksum256>) {
-    require(add_ref(new).is_some_and(|block| block.folder), "an account's files are a stored folder");
+    require(
+        add_ref(new).is_some_and(|block| block.folder),
+        "an account's files are a stored folder",
+    );
     if let Some(old) = old {
         drop_ref(&Cid::node(old));
     }
-    RootTable::new().put(&Root { account: owner, folder: new.digest }).unwrap();
+    RootTable::new()
+        .put(&Root {
+            account: owner,
+            folder: new.digest,
+        })
+        .unwrap();
 }
 
 fn names_of(path: &str) -> Vec<&str> {
@@ -592,7 +851,9 @@ fn names_of(path: &str) -> Vec<&str> {
 /// A path as the folder it is in and its own name.
 fn parent_and_name(path: &str) -> (Vec<&str>, &str) {
     let mut names = names_of(path);
-    let Some(name) = names.pop() else { fail("the top folder itself cannot be named here") };
+    let Some(name) = names.pop() else {
+        fail("the top folder itself cannot be named here")
+    };
     (names, name)
 }
 
@@ -617,7 +878,10 @@ pub fn find(service: AccountNumber, owner: AccountNumber, names: &[&str]) -> Opt
 /// Puts `entry` under its name in the last folder (in the place its name
 /// has in the order), in place of what has that name, if anything.
 fn put_entry(level: &mut Level, entry: Entry) {
-    match level.entries.binary_search_by(|e| e.name.as_bytes().cmp(entry.name.as_bytes())) {
+    match level
+        .entries
+        .binary_search_by(|e| e.name.as_bytes().cmp(entry.name.as_bytes()))
+    {
         Ok(at) => level.entries[at] = entry,
         Err(at) => level.entries.insert(at, entry),
     }
@@ -630,7 +894,11 @@ fn has_name(level: &Level, name: &str) -> bool {
 /// Keeps `cid` stored while the folders that will name it are made: the
 /// sender's own hold does, or one more holder for the moment. Its block.
 fn pin(sender: AccountNumber, cid: &Cid, missing: &str) -> Block {
-    let block = if has_hold(sender, cid) { peek(cid) } else { add_ref(cid) };
+    let block = if has_hold(sender, cid) {
+        peek(cid)
+    } else {
+        add_ref(cid)
+    };
     match block {
         Some(block) => block,
         None => fail(missing),
@@ -644,9 +912,15 @@ fn unpin_block(sender: AccountNumber, cid: &Cid) {
 }
 
 pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
-    let Some(cid) = Cid::parse(id) else { fail("not a content id") };
+    let Some(cid) = Cid::parse(id) else {
+        fail("not a content id")
+    };
     let names = names_of(path);
-    let block = pin(sender, &cid, "that is not stored: put its chunks, make its nodes and put its folders first");
+    let block = pin(
+        sender,
+        &cid,
+        "that is not stored: put its chunks, make its nodes and put its folders first",
+    );
     match names.split_last() {
         None => {
             require(block.folder, "an account's files are a folder");
@@ -676,7 +950,10 @@ pub fn set_path(sender: AccountNumber, path: &str, id: &str) {
 /// it is; a file of that name is refused. For an app's folder (`apps.rs`).
 pub fn ensure_folder(sender: AccountNumber, path: &str) {
     match find(Wrapper::SERVICE, sender, &names_of(path)) {
-        Some(entry) => require(entry.kind == FOLDER, "a file is where the app's folder would be"),
+        Some(entry) => require(
+            entry.kind == FOLDER,
+            "a file is where the app's folder would be",
+        ),
         None => mkdir(sender, path),
     }
 }
@@ -686,17 +963,26 @@ pub fn ensure_folder(sender: AccountNumber, path: &str) {
 /// The hash of the code `account` runs; all zeros: none.
 fn code_hash_of(account: AccountNumber) -> Checksum256 {
     let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    psibase::kv_get::<psibase::CodeRow, _>(&native, &psibase::code_key(account)).ok().flatten().map(|row| row.codeHash).unwrap_or_default()
+    psibase::kv_get::<psibase::CodeRow, _>(&native, &psibase::code_key(account))
+        .ok()
+        .flatten()
+        .map(|row| row.codeHash)
+        .unwrap_or_default()
 }
 
 /// A stored chunk's bytes, for a transaction: they must be in the
 /// objective tier, the only one a transaction can read.
 fn code_chunk(name: &str, hash: &Checksum256) -> Vec<u8> {
-    let Some(chunk) = ChunkTable::read().get_index_pk().get(hash) else { fail(&format!("the code file {name} is not stored whole")) };
+    let Some(chunk) = ChunkTable::read().get_index_pk().get(hash) else {
+        fail(&format!("the code file {name} is not stored whole"))
+    };
     if chunk.tier != core::OBJECTIVE {
         fail(&format!("the code file {name} is stored where no transaction can read it: put its chunks again in the objective tier (putChunks with tier 0), then deploy"));
     }
-    match psibase::kv_get_bytes(&chunk_data(Wrapper::SERVICE, core::OBJECTIVE, KvMode::Read), hash) {
+    match psibase::kv_get_bytes(
+        &chunk_data(Wrapper::SERVICE, core::OBJECTIVE, KvMode::Read),
+        hash,
+    ) {
         Some(bytes) => bytes,
         None => fail(&format!("the code file {name} is not stored whole")),
     }
@@ -713,8 +999,14 @@ fn code_chunk(name: &str, hash: &Checksum256) -> Vec<u8> {
 /// must be what `setCode` records for compressed code.)
 fn changed_code(entry: &Entry, current: &Checksum256) -> Option<(Vec<u8>, Checksum256)> {
     let name = &entry.name;
-    require(entry.kind == FILE, &format!("{name} is a folder, not a code file"));
-    require(entry.encoding == core::PLAIN, &format!("the code file {name} is stored compressed: code is stored as it is"));
+    require(
+        entry.kind == FILE,
+        &format!("{name} is a folder, not a code file"),
+    );
+    require(
+        entry.encoding == core::PLAIN,
+        &format!("the code file {name} is stored compressed: code is stored as it is"),
+    );
     if entry.cid.is_raw() {
         if entry.cid.digest == *current {
             return None;
@@ -724,8 +1016,13 @@ fn changed_code(entry: &Entry, current: &Checksum256) -> Option<(Vec<u8>, Checks
         return Some((bytes, entry.cid.digest));
     }
     let node = NodeTable::read().get_index_pk().get(&entry.cid.digest);
-    require(node.is_some_and(|node| node.depth == 1), &format!("the code file {name} is larger than one node of chunks"));
-    let Some(links) = node_links(Wrapper::SERVICE, &entry.cid.digest) else { fail(&format!("the code file {name} is not stored whole")) };
+    require(
+        node.is_some_and(|node| node.depth == 1),
+        &format!("the code file {name} is larger than one node of chunks"),
+    );
+    let Some(links) = node_links(Wrapper::SERVICE, &entry.cid.digest) else {
+        fail(&format!("the code file {name} is not stored whole"))
+    };
     let mut bytes = Vec::new();
     for link in &links {
         bytes.extend_from_slice(&code_chunk(name, link));
@@ -754,24 +1051,50 @@ fn entry_under(top: &Checksum256, names: &[&str]) -> Option<Entry> {
     found
 }
 
-pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, site: bool) -> Vec<u8> {
+pub fn deploy(
+    sender: AccountNumber,
+    folder: &str,
+    code: Vec<crate::CodeFile>,
+    site: bool,
+) -> Vec<u8> {
     let names = names_of(folder);
     let top = if names.is_empty() {
         root_of(Wrapper::SERVICE, sender)
     } else {
-        find(Wrapper::SERVICE, sender, &names).filter(|entry| entry.kind == FOLDER).map(|entry| entry.cid.digest)
+        find(Wrapper::SERVICE, sender, &names)
+            .filter(|entry| entry.kind == FOLDER)
+            .map(|entry| entry.cid.digest)
     };
-    let Some(top) = top else { fail(&format!("there is no folder {folder} in the files of {sender}")) };
+    let Some(top) = top else {
+        fail(&format!(
+            "there is no folder {folder} in the files of {sender}"
+        ))
+    };
 
     let mut set = Vec::new();
     for (i, file) in code.iter().enumerate() {
-        require(!code[..i].iter().any(|other| other.sub == file.sub), "an account is given one code file");
-        require(file.sub == 0 || !sender.is_subaccount(), "a sub-account has no sub-accounts");
+        require(
+            !code[..i].iter().any(|other| other.sub == file.sub),
+            "an account is given one code file",
+        );
+        require(
+            file.sub == 0 || !sender.is_subaccount(),
+            "a sub-account has no sub-accounts",
+        );
         let inside = names_of(&file.name);
-        let Some(mut entry) = entry_under(&top, &inside) else { fail(&format!("there is no file {} in the folder {folder}", file.name)) };
+        let Some(mut entry) = entry_under(&top, &inside) else {
+            fail(&format!(
+                "there is no file {} in the folder {folder}",
+                file.name
+            ))
+        };
         // (As it is said in what is refused: by its path in the folder.)
         entry.name = file.name.clone();
-        let account = if file.sub == 0 { sender } else { sender.with_subaccount(psibase::Subaccount(file.sub)) };
+        let account = if file.sub == 0 {
+            sender
+        } else {
+            sender.with_subaccount(psibase::Subaccount(file.sub))
+        };
         if let Some((bytes, _)) = changed_code(&entry, &code_hash_of(account)) {
             psibase::services::setcode::Wrapper::call().setCode(account, 0, 0, bytes.into());
             set.push(file.sub);
@@ -783,10 +1106,18 @@ pub fn deploy(sender: AccountNumber, folder: &str, code: Vec<crate::CodeFile>, s
         // one more name). Its pages are its sub-folder `site`, and its
         // other parts are served from their own places (`ipfs+1`,
         // `site.rs`).
-        require(!names.is_empty(), "an app's folder is a folder of the account's files, not the whole of them");
-        require(names != ["site"], "the folder /site is where the app's folder is put: deploy it from another name");
+        require(
+            !names.is_empty(),
+            "an app's folder is a folder of the account's files, not the whole of them",
+        );
+        require(
+            names != ["site"],
+            "the folder /site is where the app's folder is put: deploy it from another name",
+        );
         // (Already the site: nothing is written, and nothing is said.)
-        let now = find(Wrapper::SERVICE, sender, &["site"]).filter(|entry| entry.kind == FOLDER).map(|entry| entry.cid.digest);
+        let now = find(Wrapper::SERVICE, sender, &["site"])
+            .filter(|entry| entry.kind == FOLDER)
+            .map(|entry| entry.cid.digest);
         if now != Some(top) {
             set_path(sender, "/site", &Cid::node(top).to_string());
         }
@@ -802,7 +1133,10 @@ pub fn mkdir(sender: AccountNumber, path: &str) {
     }
     let block = pin(sender, &empty, "the empty folder is not stored");
     let mut levels = open(sender, &above);
-    require(!has_name(levels.last().unwrap(), name), "that name is taken");
+    require(
+        !has_name(levels.last().unwrap(), name),
+        "that name is taken",
+    );
     put_entry(levels.last_mut().unwrap(), entry_of(name, &empty, &block));
     close(sender, levels, &above);
     unpin_block(sender, &empty);
@@ -818,34 +1152,67 @@ pub fn transfer(sender: AccountNumber, from: &str, to: &str, moving: bool) {
     let to_names = names_of(to);
     require(from_names != to_names, "that is the same place");
     if moving {
-        require(!to_names.starts_with(&from_names), "a folder cannot be moved into itself");
+        require(
+            !to_names.starts_with(&from_names),
+            "a folder cannot be moved into itself",
+        );
     }
-    let Some(source) = find(Wrapper::SERVICE, sender, &from_names) else { fail("nothing is at that path") };
+    let Some(source) = find(Wrapper::SERVICE, sender, &from_names) else {
+        fail("nothing is at that path")
+    };
     // What is copied is kept while the folders that will name it are
     // made: the way to `to` may pass through it.
-    let Some(_) = add_ref(&source.cid) else { fail("a folder's row is missing") };
+    let Some(_) = add_ref(&source.cid) else {
+        fail("a folder's row is missing")
+    };
     let mut levels = open(sender, &to_above);
-    require(!has_name(levels.last().unwrap(), to_name), "that name is taken");
-    put_entry(levels.last_mut().unwrap(), Entry { name: to_name.to_string(), ..source.clone() });
+    require(
+        !has_name(levels.last().unwrap(), to_name),
+        "that name is taken",
+    );
+    put_entry(
+        levels.last_mut().unwrap(),
+        Entry {
+            name: to_name.to_string(),
+            ..source.clone()
+        },
+    );
     close(sender, levels, &to_above);
     if moving {
         let mut levels = open(sender, &from_above);
         let last = levels.last_mut().unwrap();
-        let Some(at) = last.entries.iter().position(|entry| entry.name == from_name) else { fail("nothing is at that path") };
+        let Some(at) = last
+            .entries
+            .iter()
+            .position(|entry| entry.name == from_name)
+        else {
+            fail("nothing is at that path")
+        };
         last.entries.remove(at);
         close(sender, levels, &from_above);
     }
     drop_ref(&source.cid);
     collect(INLINE_STEPS);
-    changed(sender, if moving { op::MOVED } else { op::COPIED }, from, to, &source.cid.to_string());
+    changed(
+        sender,
+        if moving { op::MOVED } else { op::COPIED },
+        from,
+        to,
+        &source.cid.to_string(),
+    );
 }
 
 pub fn unpin(sender: AccountNumber, path: &str) {
     let (above, name) = parent_and_name(path);
-    require(find(Wrapper::SERVICE, sender, &names_of(path)).is_some(), "nothing is at that path");
+    require(
+        find(Wrapper::SERVICE, sender, &names_of(path)).is_some(),
+        "nothing is at that path",
+    );
     let mut levels = open(sender, &above);
     let last = levels.last_mut().unwrap();
-    let Some(at) = last.entries.iter().position(|entry| entry.name == name) else { fail("nothing is at that path") };
+    let Some(at) = last.entries.iter().position(|entry| entry.name == name) else {
+        fail("nothing is at that path")
+    };
     let old = last.entries.remove(at);
     close(sender, levels, &above);
     collect(INLINE_STEPS);
@@ -860,15 +1227,28 @@ pub fn unpin(sender: AccountNumber, path: &str) {
 pub fn collect(mut budget: u32) -> bool {
     let works = WorkTable::new();
     while budget > 0 {
-        let Some(mut work) = works.get_index_pk().iter().next_back() else { return false };
+        let Some(mut work) = works.get_index_pk().iter().next_back() else {
+            return false;
+        };
         match work.kind {
             WORK_CHUNK => {
                 let chunks = ChunkTable::new();
                 // Taken back since it was put here: it stays.
-                if let Some(chunk) = chunks.get_index_pk().get(&work.hash).filter(|chunk| chunk.refs == 0) {
+                if let Some(chunk) = chunks
+                    .get_index_pk()
+                    .get(&work.hash)
+                    .filter(|chunk| chunk.refs == 0)
+                {
                     // A write-only row is removed without being read.
-                    let mode = if chunk.tier == core::REPLICATED { KvMode::Write } else { KvMode::ReadWrite };
-                    psibase::kv_remove_bytes(&chunk_data(Wrapper::SERVICE, chunk.tier, mode), &work.hash);
+                    let mode = if chunk.tier == core::REPLICATED {
+                        KvMode::Write
+                    } else {
+                        KvMode::ReadWrite
+                    };
+                    psibase::kv_remove_bytes(
+                        &chunk_data(Wrapper::SERVICE, chunk.tier, mode),
+                        &work.hash,
+                    );
                     chunks.erase(&work.hash);
                 }
                 works.erase(&work.seq);
@@ -878,7 +1258,11 @@ pub fn collect(mut budget: u32) -> bool {
                 let nodes = NodeTable::new();
                 // Gone already, or taken back since it was put here (its
                 // release had not begun): it stays, whole.
-                let Some(mut node) = nodes.get_index_pk().get(&work.hash).filter(|node| node.refs == 0) else {
+                let Some(mut node) = nodes
+                    .get_index_pk()
+                    .get(&work.hash)
+                    .filter(|node| node.refs == 0)
+                else {
                     works.erase(&work.seq);
                     budget -= 1;
                     continue;
@@ -894,13 +1278,20 @@ pub fn collect(mut budget: u32) -> bool {
                 while (work.at as usize) < children.len() && budget > 0 {
                     let child = children[work.at as usize];
                     work.at += 1;
-                    drop_ref(&if node.depth == 1 { Cid::raw(child) } else { Cid::node(child) });
+                    drop_ref(&if node.depth == 1 {
+                        Cid::raw(child)
+                    } else {
+                        Cid::node(child)
+                    });
                     budget -= 1;
                 }
                 if (work.at as usize) < children.len() || budget == 0 {
                     works.put(&work).unwrap();
                 } else {
-                    psibase::kv_remove_bytes(&content(Wrapper::SERVICE, NODE_LINKS, KvMode::ReadWrite), &work.hash);
+                    psibase::kv_remove_bytes(
+                        &content(Wrapper::SERVICE, NODE_LINKS, KvMode::ReadWrite),
+                        &work.hash,
+                    );
                     nodes.erase(&work.hash);
                     works.erase(&work.seq);
                     budget -= 1;
@@ -908,7 +1299,11 @@ pub fn collect(mut budget: u32) -> bool {
             }
             _ => {
                 let folders = FolderTable::new();
-                let Some(mut folder) = folders.get_index_pk().get(&work.hash).filter(|folder| folder.refs == 0) else {
+                let Some(mut folder) = folders
+                    .get_index_pk()
+                    .get(&work.hash)
+                    .filter(|folder| folder.refs == 0)
+                else {
                     works.erase(&work.seq);
                     budget -= 1;
                     continue;
@@ -921,7 +1316,11 @@ pub fn collect(mut budget: u32) -> bool {
                 // from where the last call stopped: the row is read once
                 // a call and nothing of it is decoded but those entries.
                 let bytes = folder_bytes(Wrapper::SERVICE, &work.hash).unwrap_or_default();
-                let count = if bytes.is_empty() { 0 } else { core::folder_view(&bytes).len() };
+                let count = if bytes.is_empty() {
+                    0
+                } else {
+                    core::folder_view(&bytes).len()
+                };
                 while (work.at as usize) < count && budget > 0 {
                     let child = core::entry_at(&core::folder_view(&bytes), work.at as usize).cid;
                     work.at += 1;
@@ -931,7 +1330,10 @@ pub fn collect(mut budget: u32) -> bool {
                 if (work.at as usize) < count || budget == 0 {
                     works.put(&work).unwrap();
                 } else {
-                    psibase::kv_remove_bytes(&content(Wrapper::SERVICE, FOLDER_DATA, KvMode::ReadWrite), &work.hash);
+                    psibase::kv_remove_bytes(
+                        &content(Wrapper::SERVICE, FOLDER_DATA, KvMode::ReadWrite),
+                        &work.hash,
+                    );
                     folders.erase(&work.hash);
                     works.erase(&work.seq);
                     budget -= 1;

@@ -59,7 +59,13 @@ void getColumns(const EventSchema& type, auto& stream)
          first = false;
       else
          stream.write(',');
+      // Quoted: an event's argument may have a name that is a word of SQL
+      // (`on`, `order`, `group`), and its table could not be declared with
+      // the bare name: every query of such an event was answered "no such
+      // table". A query names such a column quoted, as SQL has it.
+      stream.write('"');
       stream.write(column.name.data(), column.name.size());
+      stream.write('"');
       if (const char* collate = custom_collation(column))
       {
          stream.write(" TEXT COLLATE ", 14);
@@ -289,15 +295,17 @@ struct EventCursor : sqlite3_vtab_cursor
       value.reset();
       invalid = false;
    }
-   void load(std::uint32_t sz)
+   // A search asks for the key alone (the row is read by its number), and
+   // the key it found is kept at once: it is in the SDK's buffer only
+   // until the next read.
+   using Found = std::optional<psibase::KvRowView>;
+   void load(const Found& found)
    {
-      if (sz == 0xffffffffu)
+      if (!found)
          setEof();
       else
       {
-         auto key_size = psibase::raw::getKey(nullptr, 0);
-         key.resize(key_size);
-         psibase::raw::getKey(key.data(), key.size());
+         key.assign(found->key.begin(), found->key.end());
          bool outOfRange = descending ? compare_blob(key, end) < 0
                                       : (!end.empty() && compare_blob(key, end) >= 0);
          if (outOfRange)
@@ -314,13 +322,12 @@ struct EventCursor : sqlite3_vtab_cursor
    }
    // Takes what the last kv call found as the part's position, if it is
    // one of its value's keys and its row is wanted
-   void partFound(Part& part, std::uint32_t sz)
+   void partFound(Part& part, const Found& row)
    {
       part.key.clear();
-      if (sz == 0xffffffffu)
+      if (!row)
          return;
-      std::vector<char> found(psibase::raw::getKey(nullptr, 0));
-      psibase::raw::getKey(found.data(), found.size());
+      std::vector<char> found(row->key.begin(), row->key.end());
       if (compare_blob(found, part.lower) < 0 ||
           (!part.upper.empty() && compare_blob(found, part.upper) >= 0))
          return;
@@ -339,34 +346,29 @@ struct EventCursor : sqlite3_vtab_cursor
          if (idHigh == ~std::uint64_t{0})
          {
             if (part.upper.empty())
-               partFound(part, psibase::raw::kvMax(handle, at.data(), at.size()));
+               partFound(part, psibase::kvMaxRow(handle, at, 0));
             else
-               partFound(part, psibase::raw::kvLessThan(handle, part.upper.data(),
-                                                        part.upper.size(), prefixLen));
+               partFound(part, psibase::kvLessThanRow(handle, part.upper, prefixLen, 0));
          }
          else
          {
             appendId(at, idHigh + 1);
-            partFound(part, psibase::raw::kvLessThan(handle, at.data(), at.size(), prefixLen));
+            partFound(part, psibase::kvLessThanRow(handle, at, prefixLen, 0));
          }
       }
       else
       {
          appendId(at, idLow);
-         partFound(part, psibase::raw::kvGreaterEqual(handle, at.data(), at.size(), prefixLen));
+         partFound(part, psibase::kvGreaterEqualRow(handle, at, prefixLen, 0));
       }
    }
    void partNext(Part& part)
    {
       if (descending)
-         partFound(part,
-                   psibase::raw::kvLessThan(handle, part.key.data(), part.key.size(), prefixLen));
+         partFound(part, psibase::kvLessThanRow(handle, part.key, prefixLen, 0));
       else
-      {
-         auto after = part.key;
-         after.push_back('\0');
-         partFound(part, psibase::raw::kvGreaterEqual(handle, after.data(), after.size(), prefixLen));
-      }
+         // (the first row after the part's key)
+         partFound(part, psibase::kvGreaterEqualRow(handle, part.key, prefixLen, 0, true));
    }
    // The next row of the merge: the one that comes first among the
    // parts' positions
@@ -393,9 +395,9 @@ struct EventCursor : sqlite3_vtab_cursor
             partNext(part);
       mergeLoad();
    }
-   void seek() { load(psibase::raw::kvGreaterEqual(handle, key.data(), key.size(), prefixLen)); }
-   void seekPrev() { load(psibase::raw::kvLessThan(handle, key.data(), key.size(), prefixLen)); }
-   void seekLast() { load(psibase::raw::kvMax(handle, key.data(), prefixLen)); }
+   void seek() { load(psibase::kvGreaterEqualRow(handle, key, prefixLen, 0)); }
+   void seekPrev() { load(psibase::kvLessThanRow(handle, key, prefixLen, 0)); }
+   void seekLast() { load(psibase::kvMaxRow(handle, {key.data(), prefixLen}, 0)); }
 };
 
 int event_eof(sqlite3_vtab_cursor* cursor)

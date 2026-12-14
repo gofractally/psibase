@@ -183,7 +183,9 @@ impl<T> Published<T> {
                 ptr: AtomicPtr::new(first),
                 version: AtomicU64::new(1),
             }),
-            slots: (0..MAX_READERS).map(|_| Padded(AtomicU64::new(FREE))).collect(),
+            slots: (0..MAX_READERS)
+                .map(|_| Padded(AtomicU64::new(FREE)))
+                .collect(),
             used: Padded(AtomicUsize::new(0)),
             retired: Padded(Mutex::new(Retired {
                 list: Vec::new(),

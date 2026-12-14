@@ -8,7 +8,7 @@
   (memory 1 1)
   (data (i32.const 0x100) "sixteen")
   (func (export "start") (param i64))
-  (func (export "called") (param $a i64) (param $b i64)
+  (func (export "called") (param $a i64) (param $b i64) (param i64 i32 i32)
     (if (i64.eq (local.get $a) (i64.const 1)) (then
       (call $console (i32.const 0x100) (i32.const 7)) (return)))
     (if (i64.eq (local.get $a) (i64.const 5)) (then

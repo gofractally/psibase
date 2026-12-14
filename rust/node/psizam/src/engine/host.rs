@@ -139,6 +139,13 @@ impl HostRet for u64 {
     }
 }
 
+impl HostRet for i64 {
+    const TYPES: &'static [u8] = &[I64];
+    fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
+        values[0].write(ValRaw::i64(self));
+    }
+}
+
 impl HostRet for i32 {
     const TYPES: &'static [u8] = &[I32];
     fn store(self, values: &mut [MaybeUninit<ValRaw>]) {
@@ -259,44 +266,52 @@ macro_rules! host_functions {
 }
 
 host_functions! {
-    /// Copies the current result, from `offset`, into `dest`; returns the
-    /// result's size.
-    chain fn get_result = "getResult" (dest: Span, offset: u32) -> u32;
-    /// Copies the current key into `dest`; returns the key's size.
-    chain fn get_key = "getKey" (dest: Span) -> u32;
+    /// The remainder of the last answer of this action that is not a
+    /// database's, from `offset`, by the destination rule
+    /// (`doc/consensus/host-api.md`, section 1); returns its full size.
+    chain fn get_result = "getResult" (dest: u32, dest_size: i32, offset: u32) -> i64;
     chain fn write_console = "writeConsole" (text: Span) -> ();
-    /// Never returns to wasm: the implementation fails with the message.
+    /// Never returns to wasm: the implementation fails with the bytes.
     chain fn abort_message = "abortMessage" (text: Span) -> ();
     chain fn clock_time_get = "clockTimeGet" (id: u32, time: Ptr<u64>) -> i32;
     chain fn get_random = "getRandom" (dest: Span) -> ();
     chain fn set_max_cpu_time = "setMaxCpuTime" (nanoseconds: u64) -> ();
-    /// Makes the current action the result; returns its size.
-    chain fn get_current_action = "getCurrentAction" () -> u32;
-    /// Calls another service (or this one) with a packed action. The callee
-    /// starts with the caller's remaining stack minus
+    /// Calls another service (or this one): the three words and the
+    /// arguments, no envelope. The callee starts with the caller's
+    /// remaining stack minus
     /// [`STACK_USAGE_FOR_CALL`](crate::engine::STACK_USAGE_FOR_CALL).
-    chain fn call = "call" (action: Span, flags: u64) -> u32;
+    /// Returns the size of the return value, written by the destination
+    /// rule.
+    chain fn call = "call" (sender: u64, service: u64, method: u64, args: Span, flags: u64, dest: u32, dest_size: i32) -> i64;
     chain fn set_retval = "setRetval" (data: Span) -> ();
     chain fn kv_open = "kvOpen" (db: u32, prefix: Span, mode: u32) -> u32;
     chain fn kv_open_at = "kvOpenAt" (handle: u32, prefix: Span, mode: u32) -> u32;
     chain fn kv_close = "kvClose" (handle: u32) -> ();
     chain fn export_handles = "exportHandles" (data: Span) -> ();
-    chain fn import_handles = "importHandles" () -> u32;
-    chain fn kv_put = "kvPut" (handle: u32, key: Span, value: Span) -> ();
+    chain fn import_handles = "importHandles" (dest: u32, dest_size: i32) -> i64;
+    /// Returns the size of the value that was there, -1 for no row, -2
+    /// where the node cannot say. `flags`: 0 any, 1 insert only, 2 update
+    /// only.
+    chain fn kv_put = "kvPut" (handle: u32, key: Span, value: Span, flags: u32) -> i64;
     chain fn kv_remove = "kvRemove" (handle: u32, key: Span) -> ();
-    chain fn kv_get = "kvGet" (handle: u32, key: Span) -> u32;
-    chain fn kv_greater_equal = "kvGreaterEqual" (handle: u32, key: Span, match_key_size: u32) -> u32;
-    chain fn kv_less_than = "kvLessThan" (handle: u32, key: Span, match_key_size: u32) -> u32;
-    chain fn kv_max = "kvMax" (handle: u32, key: Span) -> u32;
-    /// Makes the storage use of the execution the result; returns its size.
-    chain fn kv_get_storage_usage = "kvGetStorageUsage" () -> u32;
+    /// Removes the rows a scan of the same range and flags returns, at
+    /// most `max_rows`; returns `(more << 32) | removed`.
+    chain fn kv_remove_range = "kvRemoveRange" (handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
+    /// The row's full value size, -1 for no row; the value from `offset`
+    /// by the destination rule.
+    chain fn kv_get = "kvGet" (handle: u32, key: Span, dest: u32, dest_size: i32, offset: u32) -> i64;
+    /// The rows of a range as one packed `ScanResult`, by the destination
+    /// rule.
+    chain fn kv_scan = "kvScan" (handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
+    /// The storage use of the execution, by the destination rule.
+    chain fn kv_get_storage_usage = "kvGetStorageUsage" (dest: u32, dest_size: i32) -> i64;
     chain fn checkout_subjective = "checkoutSubjective" () -> ();
     chain fn commit_subjective = "commitSubjective" () -> bool;
     chain fn abort_subjective = "abortSubjective" () -> ();
     chain fn socket_open = "socketOpen" (args: Span) -> i32;
     chain fn socket_send = "socketSend" (fd: i32, message: Span, flags: u32) -> i32;
     chain fn socket_set_flags = "socketSetFlags" (fd: i32, mask: u32, value: u32) -> i32;
-    chain fn read_file = "readFile" (path: Span) -> u32;
+    chain fn read_file = "readFile" (path: Span, dest: u32, dest_size: i32) -> i64;
     chain fn emit_event = "emitEvent" (kind: u32, event: Span) -> ();
     /// The SHA-256 of `data`, written to the 32 bytes at `out`. A function
     /// of its input alone: the same in every kind of run, and no state is
@@ -318,11 +333,17 @@ host_functions! {
     local fn file_append = "fileAppend" (name: Span, data: Span) -> i32;
     local fn file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
     local fn file_remove = "fileRemove" (name: Span, pending: u32) -> i32;
-    local fn file_size = "fileSize" (name: Span, pending: u32) -> u32;
-    local fn file_read = "fileRead" (name: Span, offset: u64, length: u32) -> u32;
+    /// The file's size, -1 for no file.
+    local fn file_size = "fileSize" (name: Span, pending: u32) -> i64;
+    /// The file's bytes from `offset`, by the destination rule, at most
+    /// `MAX_FILE_READ` a call; -1 for no file.
+    local fn file_read = "fileRead" (name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
     local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
     local fn events_region = "eventsRegion" (region: Span) -> u32;
     local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+    /// The node's vault (`psinode/VAULT.md`): a packed request; the packed
+    /// reply is the call's result, and its size is returned.
+    local fn vault = "vault" (request: Span) -> u32;
 }
 
 /// The host functions of `T` as an engine registers them, after checking

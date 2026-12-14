@@ -17,8 +17,8 @@ use psinode::leaving::LEAVE_ELECTION_LIMIT;
 use psinode::node::Node;
 use psinode_native::fork_db::ForkDb;
 use psinode_net::{
-    BlockMessage, LeaveMessage, Message, RouteMetric, RouteUpdateMessage, SequenceNumber, SignedMessage,
-    ViewChangeMessage,
+    BlockMessage, LeaveMessage, Message, RouteMetric, RouteUpdateMessage, SequenceNumber,
+    SignedMessage, ViewChangeMessage,
 };
 use psinode_storage::OpenMode;
 use std::time::{Duration, Instant};
@@ -88,10 +88,16 @@ impl Script {
         let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
         let chain = ForkDb::new_for_test(
             system_context,
-            Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed"))),
+            Box::new(|prev, _block| {
+                Ok(prev
+                    .revision
+                    .clone()
+                    .expect("the block before was executed"))
+            }),
         )
         .unwrap();
-        let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
+        let mut node =
+            Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
         node.connect_peer(PEER, true).unwrap();
         let first = genesis(data);
         let mut script = Script {
@@ -117,7 +123,11 @@ impl Script {
 
     fn recv(&mut self, message: Message) {
         self.node.recv(PEER, message).unwrap();
-        assert_eq!(self.node.stats.peers_disconnected_for_error, 0, "{:?}", self.node.stats.last_peer_error);
+        assert_eq!(
+            self.node.stats.peers_disconnected_for_error, 0,
+            "{:?}",
+            self.node.stats.last_peer_error
+        );
         self.node.actions.clear();
     }
 
@@ -296,19 +306,21 @@ fn bft_a_leave_moves_the_view() {
     // With a route to d as well it is connected to a quorum, and moves.
     script.route("d");
 
-    script.node.recv(
-        PEER,
-        Message::Leave(SignedMessage::new(
-            &LeaveMessage {
-                term: 2,
-                producer: account("c"),
-                head,
-                signer: Claim::default(),
-            },
-            Vec::new(),
-        )),
-    )
-    .unwrap();
+    script
+        .node
+        .recv(
+            PEER,
+            Message::Leave(SignedMessage::new(
+                &LeaveMessage {
+                    term: 2,
+                    producer: account("c"),
+                    head,
+                    signer: Claim::default(),
+                },
+                Vec::new(),
+            )),
+        )
+        .unwrap();
     assert_eq!(script.node.current_term, 3);
     // The node announced its new view.
     let announced = script.node.actions.iter().any(|action| match action {

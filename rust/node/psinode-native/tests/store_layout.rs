@@ -35,7 +35,10 @@ fn rows(session: &ReadSession, root: &SharedRoot) -> Vec<(Vec<u8>, Vec<u8>)> {
     rows
 }
 fn keys(session: &ReadSession, root: &SharedRoot) -> Vec<String> {
-    rows(session, root).iter().map(|(key, _)| hex(key)).collect()
+    rows(session, root)
+        .iter()
+        .map(|(key, _)| hex(key))
+        .collect()
 }
 fn status(id: Checksum256, previous: Checksum256, next: bool) -> StatusRow {
     let mut head = BlockInfo::default();
@@ -43,6 +46,7 @@ fn status(id: Checksum256, previous: Checksum256, next: bool) -> StatusRow {
     head.header.blockNum = u32::from_be_bytes(id[..4].try_into().unwrap());
     head.blockId = id;
     let mut status = StatusRow {
+        debug: None,
         chainId: [0; 32],
         current: Default::default(),
         head: Some(head),
@@ -65,8 +69,12 @@ fn the_store_has_the_v2_layout() {
     let top_keys = written(&dir);
 
     // ---- opened again: the same head, the same cache ----
-    let shared =
-        SharedDatabase::open(&dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
+    let shared = SharedDatabase::open(
+        &dir,
+        &DatabaseConfig::with_sizes(1 << 27),
+        OpenMode::ReadWrite,
+    )
+    .unwrap();
     let writer = shared.create_writer();
     assert_eq!(shared.get_head().block_id(), Some(&two));
     assert_eq!(keys(&writer, &writer.get_top_root().unwrap()), top_keys);
@@ -76,21 +84,33 @@ fn the_store_has_the_v2_layout() {
     );
     let db = Database::new(shared.clone(), shared.get_head());
     let _read = db.start_read().unwrap();
-    assert_eq!(scan(&db, DbId::Service), [(b"s".to_vec(), b"service 2".to_vec())]);
     assert_eq!(
-        db.kv_get_raw(DbId::NativeSubjective, b"b").unwrap().as_deref(),
+        scan(&db, DbId::Service),
+        [(b"s".to_vec(), b"service 2".to_vec())]
+    );
+    assert_eq!(
+        db.kv_get_raw(DbId::NativeSubjective, b"b")
+            .unwrap()
+            .as_deref(),
         Some(&b"native subjective"[..])
     );
 }
 
 /// Writes the two blocks and checks the store; the keys of root 0.
 fn written(dir: &std::path::Path) -> Vec<String> {
-    let shared =
-        SharedDatabase::open(dir, &DatabaseConfig::with_sizes(1 << 27), OpenMode::CreateNew).unwrap();
+    let shared = SharedDatabase::open(
+        dir,
+        &DatabaseConfig::with_sizes(1 << 27),
+        OpenMode::CreateNew,
+    )
+    .unwrap();
     let writer = shared.create_writer();
     let (one, two) = (block_id(1), block_id(2));
     let (h1, h2) = (hex(&one), hex(&two));
-    assert_eq!(h1, "00000001abababababababababababababababababababababababababababab");
+    assert_eq!(
+        h1,
+        "00000001abababababababababababababababababababababababababababab"
+    );
 
     // A store with no head: the identity and nothing else. No head key.
     assert_eq!(
@@ -98,7 +118,10 @@ fn written(dir: &std::path::Path) -> Vec<String> {
         [hex(IDENTITY_KEY)],
         "a new store"
     );
-    assert_eq!(hex(IDENTITY_KEY), "ff707369626173652d73746f726167652d666f726d6174");
+    assert_eq!(
+        hex(IDENTITY_KEY),
+        "ff707369626173652d73746f726167652d666f726d6174"
+    );
     assert_eq!(IDENTITY, b"psibase.psitri.big.manifest.v2\n");
     assert_eq!(
         std::fs::read(dir.join("state").join("psibase-storage-format")).unwrap(),
@@ -113,7 +136,8 @@ fn written(dir: &std::path::Path) -> Vec<String> {
         let db = Database::new(shared.clone(), shared.empty_revision());
         let session = db.start_write(writer.clone()).unwrap();
         db.kv_put_raw(DbId::Service, b"s", b"service 1").unwrap();
-        db.kv_put(StatusRow::DB, &psibase::status_key(), &status_1).unwrap();
+        db.kv_put(StatusRow::DB, &psibase::status_key(), &status_1)
+            .unwrap();
         db.kv_put_raw(DbId::BlockLog, b"l", b"log 1").unwrap();
         db.kv_put_raw(DbId::BlockProof, b"p", b"proof 1").unwrap();
         assert!(db.get_prev_auth_services().unwrap().is_none());
@@ -141,11 +165,15 @@ fn written(dir: &std::path::Path) -> Vec<String> {
         let session = db.start_write(writer.clone()).unwrap();
         db.kv_put_raw(DbId::Service, b"s", b"service 2").unwrap();
         db.kv_put_raw(DbId::WriteOnly, b"e", b"event 2").unwrap();
-        db.kv_put(StatusRow::DB, &psibase::status_key(), &status_2).unwrap();
+        db.kv_put(StatusRow::DB, &psibase::status_key(), &status_2)
+            .unwrap();
         // (what BlockContext::write_revision does in the block where
         // `next` appears)
         let base = db.get_base_auth_services().unwrap();
-        assert!(base.is_some(), "the previous block has auth services (the proof wasm config)");
+        assert!(
+            base.is_some(),
+            "the previous block has auth services (the proof wasm config)"
+        );
         db.set_prev_auth_services(base.as_ref()).unwrap();
         session.write_revision(&two).unwrap()
     };
@@ -178,8 +206,15 @@ fn written(dir: &std::path::Path) -> Vec<String> {
             "ff707369626173652d73746f726167652d666f726d6174".to_string(),
         ]
     );
-    assert_eq!(writer.get(&top, &[0x00]).unwrap().as_deref(), Some(&two[..]), "the head");
-    assert_eq!(writer.get(&top, IDENTITY_KEY).unwrap().as_deref(), Some(IDENTITY));
+    assert_eq!(
+        writer.get(&top, &[0x00]).unwrap().as_deref(),
+        Some(&two[..]),
+        "the head"
+    );
+    assert_eq!(
+        writer.get(&top, IDENTITY_KEY).unwrap().as_deref(),
+        Some(IDENTITY)
+    );
     let part = |id: &Checksum256, part: BlockPart| {
         writer
             .get_tree(&top, &layout::block_part_key(id, part))
@@ -216,7 +251,11 @@ fn written(dir: &std::path::Path) -> Vec<String> {
     assert_eq!(wk, "000600");
 
     // ---- the event index: its own tree, keys unchanged; always written ----
-    assert_eq!(rows(&writer, &part(&one, BlockPart::EventIndex(0))), [], "block 1: no index");
+    assert_eq!(
+        rows(&writer, &part(&one, BlockPart::EventIndex(0))),
+        [],
+        "block 1: no index"
+    );
     assert_eq!(
         rows(&writer, &part(&two, BlockPart::EventIndex(0))),
         [(b"e".to_vec(), b"event 2".to_vec())]
@@ -247,7 +286,10 @@ fn written(dir: &std::path::Path) -> Vec<String> {
     assert_eq!(
         light_1,
         [
-            ([&[0x00][..], &wasm_config_key].concat(), wasm_config.clone()),
+            (
+                [&[0x00][..], &wasm_config_key].concat(),
+                wasm_config.clone()
+            ),
             (vec![0x02], psio::to_pssz(&status_1.consensus)),
             (vec![0x03], header(&status_1)),
         ]
@@ -260,9 +302,15 @@ fn written(dir: &std::path::Path) -> Vec<String> {
     assert_eq!(
         light_2,
         [
-            ([&[0x00][..], &wasm_config_key].concat(), wasm_config.clone()),
+            (
+                [&[0x00][..], &wasm_config_key].concat(),
+                wasm_config.clone()
+            ),
             // the outgoing set: the previous block's 00
-            ([&[0x01][..], &wasm_config_key].concat(), wasm_config.clone()),
+            (
+                [&[0x01][..], &wasm_config_key].concat(),
+                wasm_config.clone()
+            ),
             (vec![0x02], psio::to_pssz(&status_2.consensus)),
             (vec![0x03], header(&status_2)),
         ]
@@ -302,10 +350,19 @@ fn written(dir: &std::path::Path) -> Vec<String> {
             scan(&db, DbId::PrevAuthServices),
             [(wasm_config_key.clone(), wasm_config.clone())]
         );
-        assert_eq!(scan(&db, DbId::Service), [(b"s".to_vec(), b"service 2".to_vec())]);
-        assert_eq!(scan(&db, DbId::WriteOnly), [(b"e".to_vec(), b"event 2".to_vec())]);
+        assert_eq!(
+            scan(&db, DbId::Service),
+            [(b"s".to_vec(), b"service 2".to_vec())]
+        );
+        assert_eq!(
+            scan(&db, DbId::WriteOnly),
+            [(b"e".to_vec(), b"event 2".to_vec())]
+        );
         assert_eq!(scan(&db, DbId::Native).len(), 1);
-        assert_eq!(scan(&db, DbId::BlockLog), [(b"l".to_vec(), b"log 1".to_vec())]);
+        assert_eq!(
+            scan(&db, DbId::BlockLog),
+            [(b"l".to_vec(), b"log 1".to_vec())]
+        );
     }
 
     top_keys
@@ -313,7 +370,10 @@ fn written(dir: &std::path::Path) -> Vec<String> {
 
 fn part_of(writer: &WriterPtr, id: &Checksum256) -> SharedRoot {
     writer
-        .get_tree(&writer.get_top_root().unwrap(), &layout::block_part_key(id, BlockPart::Objective))
+        .get_tree(
+            &writer.get_top_root().unwrap(),
+            &layout::block_part_key(id, BlockPart::Objective),
+        )
         .unwrap()
         .expect("the part is a tree")
 }

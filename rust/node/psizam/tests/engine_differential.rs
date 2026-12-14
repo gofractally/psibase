@@ -290,12 +290,28 @@ struct Tally {
 
 fn compare_recorded(group: &str) {
     watchdog();
-    let reference = recorded(group);
+    let reference = if std::env::var_os("PSINODE_VM_RECORD_RUST").is_some() {
+        BTreeMap::new()
+    } else {
+        recorded(group)
+    };
     let mut tally = Tally {
         cases: 0,
         lines: 0,
         differing: Vec::new(),
     };
+    // Rust leads on a change of the host API: with PSINODE_VM_RECORD_RUST=1
+    // the group's file is written from this crate's output, for the C++
+    // reference to be run against (`live_reference`) afterwards.
+    if std::env::var_os("PSINODE_VM_RECORD_RUST").is_some() {
+        let mut text = String::new();
+        for case in corpus_cases().iter().filter(|c| c.group == group) {
+            let rust = run_rust(case, &module_file(&case.module));
+            text += &format!("### {}\n{rust}", case.line);
+        }
+        std::fs::write(recorded_path(group), text).unwrap();
+        return;
+    }
     for case in corpus_cases().iter().filter(|c| c.group == group) {
         let file = module_file(&case.module);
         let rust = run_rust(case, &file);
@@ -337,6 +353,7 @@ macro_rules! recorded_groups {
 
 recorded_groups! {
     recorded_arith => "arith",
+    recorded_alloc => "alloc",
     recorded_float => "float",
     recorded_simd => "simd",
     recorded_relaxed => "relaxed",

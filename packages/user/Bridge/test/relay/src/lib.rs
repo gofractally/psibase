@@ -30,7 +30,18 @@ pub mod tables {
 
     /// As `relay::tables::Channel`, member for member.
     #[table(name = "ChainTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TestChannel {
         #[primary_key]
         pub channel: Checksum256,
@@ -49,7 +60,16 @@ pub mod tables {
 
     /// As `relay::tables::Sent`: the next number for a chain.
     #[table(name = "SentTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Sent {
         #[primary_key]
         pub chain: Checksum256,
@@ -59,7 +79,16 @@ pub mod tables {
     /// THE STAND-IN'S OWN, where relay keeps its checkpoints (it holds
     /// none: it checks no proof): the chain id a test gave this chain.
     #[table(name = "ConfigTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Config {
         pub chainId: Checksum256,
     }
@@ -72,7 +101,18 @@ pub mod tables {
     /// channel it was processed on; one row, keyed as relay's is by the
     /// record's expiry, the channel and the number. (Never dropped here.)
     #[table(name = "ProcessedTable", index = 3)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Processed {
         pub channel: Checksum256,
         pub seq: u64,
@@ -87,7 +127,18 @@ pub mod tables {
 
     /// As `relay::tables::VoidedRow`: what `notify` needs.
     #[table(name = "VoidedTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct VoidedRow {
         pub channel: Checksum256,
         pub seq: u64,
@@ -103,7 +154,18 @@ pub mod tables {
 
     /// As `relay::tables::Listen`: the channel a service listens on for a chain.
     #[table(name = "ListenTable", index = 5)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Listen {
         pub service: AccountNumber,
         pub chain: Checksum256,
@@ -119,7 +181,18 @@ pub mod tables {
     /// THE STAND-IN'S OWN: a record this chain sent, as it would lie in
     /// its event log (relay emits it as a merkle event and keeps none).
     #[table(name = "SentLogTable", index = 6)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct SentRecord {
         pub toChain: Checksum256,
         pub seq: u64,
@@ -180,7 +253,11 @@ pub mod service {
         let Some(mut row) = table.get_index_pk().get(&channel) else {
             abort_message("there is no such channel");
         };
-        if table.get_index_pk().iter().any(|other| other.chain == row.chain && other.endorsed) {
+        if table
+            .get_index_pk()
+            .iter()
+            .any(|other| other.chain == row.chain && other.endorsed)
+        {
             abort_message("a channel of that chain is already endorsed");
         }
         row.endorsed = true;
@@ -190,14 +267,20 @@ pub mod service {
     /// A record this chain sent: what a carrier reads out of its log.
     #[action]
     fn sentRecord(toChain: ChainId, seq: u64) -> Option<Record> {
-        SentLogTable::read().get_index_pk().get(&(toChain, seq)).map(|row| row.record)
+        SentLogTable::read()
+            .get_index_pk()
+            .get(&(toChain, seq))
+            .map(|row| row.record)
     }
 
     /// Whether a record was processed (accepted, or voided) on a
     /// channel. `expires`: the record's, which is part of relay's key.
     #[action]
     fn processed(channel: ChannelId, seq: u64, expires: i64) -> bool {
-        ProcessedTable::read().get_index_pk().get(&(expires, channel, seq)).is_some()
+        ProcessedTable::read()
+            .get_index_pk()
+            .get(&(expires, channel, seq))
+            .is_some()
     }
 
     /// What was voided on a channel under a number, if anything.
@@ -211,11 +294,21 @@ pub mod service {
     /// This chain's block time, in seconds since 1970, as relay reads it.
     fn now() -> i64 {
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks()
+        kv_get::<StatusRow, _>(&native, &status_key())
+            .unwrap()
+            .unwrap()
+            .current
+            .time
+            .floor::<psio::time::Seconds>()
+            .ticks()
     }
 
     fn own_chain() -> ChainId {
-        ConfigTable::read().get_index_pk().get(&()).map(|row| row.chainId).unwrap_or_default()
+        ConfigTable::read()
+            .get_index_pk()
+            .get(&())
+            .map(|row| row.chainId)
+            .unwrap_or_default()
     }
 
     #[action]
@@ -225,27 +318,34 @@ pub mod service {
 
     #[action]
     fn endorsed(chain: ChainId) -> Option<ChannelId> {
-        ChainTable::read().get_index_pk().iter().find(|row| row.chain == chain && row.endorsed).map(|row| row.channel)
+        ChainTable::read()
+            .get_index_pk()
+            .iter()
+            .find(|row| row.chain == chain && row.endorsed)
+            .map(|row| row.channel)
     }
 
     #[action]
     fn channel(id: ChannelId) -> Option<Channel> {
-        ChainTable::read().get_index_pk().get(&id).map(|row| Channel {
-            channel: row.channel,
-            chain: row.chain,
-            start: row.start,
-            name: row.name,
-            // (The stand-in proves no name event: nothing a chain says of itself.)
-            profile: Vec::new(),
-            nameSerial: row.nameSerial,
-            nameTime: row.nameTime,
-            consensus: row.consensus,
-            changes: row.changes,
-            endorsed: row.endorsed,
-            anyOneProducer: row.anyOneProducer,
-            descentProven: row.descentProven,
-            verifiers: row.verifiers,
-        })
+        ChainTable::read()
+            .get_index_pk()
+            .get(&id)
+            .map(|row| Channel {
+                channel: row.channel,
+                chain: row.chain,
+                start: row.start,
+                name: row.name,
+                // (The stand-in proves no name event: nothing a chain says of itself.)
+                profile: Vec::new(),
+                nameSerial: row.nameSerial,
+                nameTime: row.nameTime,
+                consensus: row.consensus,
+                changes: row.changes,
+                endorsed: row.endorsed,
+                anyOneProducer: row.anyOneProducer,
+                descentProven: row.descentProven,
+                verifiers: row.verifiers,
+            })
     }
 
     /// As `relay.listen`: the caller, for itself; one channel a chain, for good.
@@ -263,11 +363,20 @@ pub mod service {
             Some(_) => abort_message("this service has declared another channel for that chain: it cannot be changed yet"),
             None => {}
         }
-        table.put(&Listen { service: get_sender(), chain: fromChain, channel }).unwrap();
+        table
+            .put(&Listen {
+                service: get_sender(),
+                chain: fromChain,
+                channel,
+            })
+            .unwrap();
     }
 
     fn counts_on(service: AccountNumber, fromChain: &ChainId) -> Option<ChannelId> {
-        ListenTable::read().get_index_pk().get(&(service, *fromChain)).map(|row| row.channel)
+        ListenTable::read()
+            .get_index_pk()
+            .get(&(service, *fromChain))
+            .map(|row| row.channel)
     }
 
     #[action]
@@ -276,13 +385,38 @@ pub mod service {
     }
 
     /// Numbers a record and keeps it where a test reads it (`sentRecord`).
-    fn emit(toChain: ChainId, fromService: AccountNumber, toService: AccountNumber, bodyHash: Checksum256, days: u16) -> u64 {
+    fn emit(
+        toChain: ChainId,
+        fromService: AccountNumber,
+        toService: AccountNumber,
+        bodyHash: Checksum256,
+        days: u16,
+    ) -> u64 {
         let table = SentTable::read_write();
         let seq = table.get_index_pk().get(&toChain).map_or(0, |row| row.next);
-        table.put(&Sent { chain: toChain, next: seq + 1 }).unwrap();
+        table
+            .put(&Sent {
+                chain: toChain,
+                next: seq + 1,
+            })
+            .unwrap();
         let expires = now() + days as i64 * 86_400;
-        let record = Record { fromChain: own_chain(), toChain, seq, fromService, toService, expires, bodyHash };
-        SentLogTable::read_write().put(&SentRecord { toChain, seq, record }).unwrap();
+        let record = Record {
+            fromChain: own_chain(),
+            toChain,
+            seq,
+            fromService,
+            toService,
+            expires,
+            bodyHash,
+        };
+        SentLogTable::read_write()
+            .put(&SentRecord {
+                toChain,
+                seq,
+                record,
+            })
+            .unwrap();
         seq
     }
 
@@ -311,8 +445,12 @@ pub mod service {
         };
         match counts_on(record.toService, &row.chain) {
             Some(declared) if declared == channel => {}
-            Some(_) => abort_message("the service the message is for listens to that chain on another channel"),
-            None => abort_message("the service the message is for has declared no channel for that chain"),
+            Some(_) => abort_message(
+                "the service the message is for listens to that chain on another channel",
+            ),
+            None => abort_message(
+                "the service the message is for has declared no channel for that chain",
+            ),
         }
         if record.fromChain != row.chain {
             abort_message("a message is not from the channel's chain");
@@ -326,7 +464,12 @@ pub mod service {
     /// record is for. Answers the record and marks it processed; answers
     /// nothing if it was processed already; fails if it has expired.
     #[action]
-    fn accept(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Option<Record> {
+    fn accept(
+        channel: ChannelId,
+        checkpoint: Option<CheckpointClaim>,
+        events: EventsClaim,
+        record: Record,
+    ) -> Option<Record> {
         let _ = (checkpoint, events);
         if get_sender() != record.toService {
             abort_message("only the service a message is for accepts it");
@@ -334,20 +477,35 @@ pub mod service {
         let now = now();
         taken_as_proven(channel, &record);
         let table = ProcessedTable::read_write();
-        if table.get_index_pk().get(&(record.expires, channel, record.seq)).is_some() {
+        if table
+            .get_index_pk()
+            .get(&(record.expires, channel, record.seq))
+            .is_some()
+        {
             return None;
         }
         if now >= record.expires {
             abort_message("the message has expired: it can no longer be accepted");
         }
-        table.put(&Processed { channel, seq: record.seq, expires: record.expires }).unwrap();
+        table
+            .put(&Processed {
+                channel,
+                seq: record.seq,
+                expires: record.expires,
+            })
+            .unwrap();
         Some(record)
     }
 
     /// As `relay.void`, with no proof check: anyone, in the window after
     /// the record's expiry; not of what was processed; not of a notice.
     #[action]
-    fn void(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) {
+    fn void(
+        channel: ChannelId,
+        checkpoint: Option<CheckpointClaim>,
+        events: EventsClaim,
+        record: Record,
+    ) {
         let _ = (checkpoint, events);
         if record.fromService == RELAY {
             abort_message("a notice is not voided");
@@ -361,11 +519,26 @@ pub mod service {
             abort_message("the time in which the message could be voided has passed");
         }
         let table = ProcessedTable::read_write();
-        if table.get_index_pk().get(&(record.expires, channel, record.seq)).is_some() {
+        if table
+            .get_index_pk()
+            .get(&(record.expires, channel, record.seq))
+            .is_some()
+        {
             abort_message("the message has been processed: it was accepted, or voided already");
         }
-        table.put(&Processed { channel, seq: record.seq, expires: record.expires }).unwrap();
-        let row = VoidedRow { channel, seq: record.seq, fromService: record.fromService, bodyHash: record.bodyHash };
+        table
+            .put(&Processed {
+                channel,
+                seq: record.seq,
+                expires: record.expires,
+            })
+            .unwrap();
+        let row = VoidedRow {
+            channel,
+            seq: record.seq,
+            fromService: record.fromService,
+            bodyHash: record.bodyHash,
+        };
         VoidedTable::read_write().put(&row).unwrap();
         tell(record.fromChain, &row);
     }
@@ -373,7 +546,11 @@ pub mod service {
     /// The notice: in relay's own name, to the service that sent the
     /// voided record, naming the hash of relay's own `Voided` body.
     fn tell(chain: ChainId, voided: &VoidedRow) {
-        let body = Voided { seq: voided.seq, bodyHash: voided.bodyHash }.body();
+        let body = Voided {
+            seq: voided.seq,
+            bodyHash: voided.bodyHash,
+        }
+        .body();
         emit(chain, RELAY, voided.fromService, sha256(&body), MAX_DAYS);
     }
 

@@ -62,9 +62,12 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
    using backend_t =
        psizam::backend<rhf_t, impl_t, NativeVMOptions, psizam::debug::debug_instr_map>;
 
-   // Rethrow with detailed info
+   // Rethrow with detailed info, and with the node's cause for what the
+   // engine says by its type (psibase/Failure.hpp). `other` is the cause of
+   // what has no type of its own: a trap where a service ran, the code
+   // where it was being parsed.
    template <typename F>
-   void rethrowVMExcept(F f)
+   void rethrowVMExcept(F f, Cause other = Cause::trap)
    {
       try
       {
@@ -79,7 +82,17 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          if (dynamic_cast<const psizam::wasm_bad_alloc*>(&e) &&
              vm::isReservationFailure(e.detail()))
             vm::memoryReservationFailed(e.detail());
-         throw std::runtime_error(std::string(e.what()) + ": " + e.detail());
+         // These two are the host API's own texts, the same on every
+         // engine: nothing is put before them.
+         if (dynamic_cast<const psizam::wasm_host_memory_exception*>(&e))
+            fail(Cause::argument, e.detail());
+         if (dynamic_cast<const psizam::wasm_stack_overflow_exception*>(&e))
+            fail(Cause::stack, e.detail());
+         const auto text = std::string(e.what()) + ": " + e.detail();
+         // The engine's own failure says nothing of the code that ran
+         if (dynamic_cast<const psizam::wasm_engine_exception*>(&e))
+            fail(Cause::node, text);
+         fail(other, text);
       }
    }
 
@@ -405,6 +418,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       std::shared_ptr<dwarf::debugger_registration> dbg;
       std::atomic<bool>                             timedOut    = false;
       bool                                          initialized = false;
+      // The module's start function or its `start` export is running
+      bool                                          initializing = false;
 
       ExecutionContextImpl(TransactionContext&  transactionContext,
                            const VMOptions&     vmOptions,
@@ -418,6 +433,22 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
             wa{memory.wa},
             memory{memory}
       {
+         // What a host function reaches of the instance that called it
+         // (NativeFunctions.hpp): its memory as it is now, its
+         // psibase_alloc, and the stack budget the export runs on.
+         callerMemory = +[](NativeFunctions& self) -> std::span<char>
+         {
+            auto* base =
+                static_cast<ExecutionContextImpl&>(self).backend.backend->get_context().linear_memory();
+            return {base, static_cast<std::size_t>(psizam::detail::host_memory_size(base))};
+         };
+         callerAlloc = +[](NativeFunctions& self, std::uint32_t size)
+         { return static_cast<ExecutionContextImpl&>(self).alloc(size); };
+         setRemainingStack = +[](NativeFunctions& self, std::uint32_t stack)
+         {
+            static_cast<ExecutionContextImpl&>(self).backend.backend->get_context().set_max_call_depth(
+                stack);
+         };
          auto [ca, db] = getCode(service);
 
          code   = std::move(ca);
@@ -429,7 +460,7 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          // that a node with the module cached and one without agree.
          const auto codeRecord =
              psio::encode(psio::key{}, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-         check(database.kvContains(db, codeRecord), "service code record is missing");
+         check(database.kvContains(db, codeRecord), Cause::code, "service code record is missing");
          std::optional<CodeByHashRow> c;
          auto                         loadCode = [&]
          {
@@ -437,18 +468,18 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
             {
                c = database.kvGet<CodeByHashRow>(
                    db, codeByHashKey(code.codeHash, code.vmType, code.vmVersion));
-               check(c.has_value(), "service code record is missing");
+               check(c.has_value(), Cause::code, "service code record is missing");
             }
          };
-         check(code.vmType == 0, "vmType is not 0");
+         check(code.vmType == 0, Cause::code, "vmType is not 0");
          // The version a service was deployed under selects the execution
          // policy its code keeps until it is next deployed.
          auto profile = nativeFloatProfile(code.vmVersion);
-         check(profile.has_value(), "vmVersion is not supported");
+         check(profile.has_value(), Cause::code, "vmVersion is not supported");
          this->vmOptions.float_profile = *profile;
          if (transactionContext.dbMode.verifyOnly)
          {
-            check(code.flags & CodeRow::isVerify,
+            check(code.flags & CodeRow::isVerify, Cause::refused,
                   "service account " + service.str() + " cannot be used in verify mode");
             // Ignore all other flags
             code.flags &= CodeRow::isVerify;
@@ -490,7 +521,7 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
                 if (!backend.backend)
                 {
                    loadCode();
-                   validateNativeWasm(c->code, this->vmOptions);
+                   refusalIsCode([&] { validateNativeWasm(c->code, this->vmOptions); });
                    psizam::debug::binary::input_stream s{
                        reinterpret_cast<const char*>(c->code.data()), c->code.size()};
                    if (dwarf::has_debug_info(s))
@@ -509,12 +540,16 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
                       backend.debug = dwarf::register_with_debugger(backend.backend->get_module());
                    }
                    // The same rule as when the code was stored.
-                   backend.entryPoints = nativeEntryPoints(backend.backend->get_module());
+                   backend.entryPoints = refusalIsCode(
+                       [&] { return nativeEntryPoints(backend.backend->get_module()); });
                    std::lock_guard known_lock{cache.mutex};
                    cache.known.insert(
                        WasmCacheImpl::PendingKey{code.codeHash, vmOptions, code.vmVersion});
                 }
-             });
+             },
+             // (what the parser refuses is the code's)
+             Cause::code);
+         hasAlloc = backend.entryPoints.alloc.has_value();
       }
 
       ~ExecutionContextImpl()
@@ -539,8 +574,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
          }
          // Use objective service
          auto ca = database.kvGet<CodeRow>(DbId::native, codeKey(service));
-         check(ca.has_value(), "unknown service account: " + service.str());
-         check(ca->codeHash != Checksum256{}, "service account has no code");
+         check(ca.has_value(), Cause::code, "unknown service account: " + service.str());
+         check(ca->codeHash != Checksum256{}, Cause::code, "service account has no code");
          ca->flags &= CodeRow::chainServiceFlags;
          return {std::move(*ca), DbId::native};
       }
@@ -557,9 +592,13 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
                 // are shown of the slot is brought up to date whether or
                 // not it succeeds.)
                 auto shown = psibase::finally{[&] { memory.spanChanged(); }};
+                initializing = true;
+                auto done    = psibase::finally{[&] { initializing = false; }};
                 backend.backend->initialize(getAltStack(), this);
-                enter(backend.entryPoints.start, "start",
-                      currentActContext->action.service.value);
+                // A module without `start` is initialised
+                if (backend.entryPoints.start)
+                   backend.backend->call_by_index(getAltStack(), *this, *backend.entryPoints.start,
+                                                  currentActContext->action.service.value);
                 initialized = true;
                 // auto us     = std::chrono::duration_cast<std::chrono::microseconds>(
                 //     std::chrono::steady_clock::now() - startTime);
@@ -588,20 +627,77 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       // Enters the service through one of its entry points. Where the
       // module exports it, admission recorded its function index and checked
       // its signature (NativeEntryPoints), so the call goes by index and the
-      // export list is not scanned for the name. Where it does not, the call
-      // by name reports that, as it always did.
+      // export list is not scanned for the name. Where it does not, the
+      // failure is the code's, in the words every engine has for it.
       template <typename... Args>
       void enter(const std::optional<std::uint32_t>& index, std::string_view name, Args... args)
       {
-         if (index)
-            backend.backend->call_by_index(getAltStack(), *this, *index, args...);
-         else
-            (*backend.backend)(getAltStack(), *this, "env", name, args...);
+         if (!index)
+            fail(Cause::code, "no callable export named " + std::string(name));
+         backend.backend->call_by_index(getAltStack(), *this, *index, args...);
+      }
+
+      // The instance's psibase_alloc(size): where it made room for `size`
+      // bytes. The pointer is the instance's word; whoever writes there
+      // compares the range with the memory first. The instance may be in
+      // the middle of a host call (the alloc form of a destination): this
+      // runs on what is set of its stack.
+      std::uint32_t alloc(std::uint32_t size)
+      {
+         std::uint32_t result = 0;
+         rethrowVMExcept(
+             [&]
+             {
+                auto& vmContext = backend.backend->get_context();
+                auto  returned  = vmContext.template execute<backend_t::tc_t>(
+                    getAltStack(), static_cast<void*>(this),
+                    psizam::detail::interpret_visitor(vmContext), *backend.entryPoints.alloc, size);
+                result = returned->to_ui32();
+             });
+         return result;
+      }
+
+      // The arguments of an entry, where the instance's psibase_alloc makes
+      // room for them (doc/consensus/host-api.md, section 3). Of no
+      // arguments nothing is placed and nothing is called: the pointer is
+      // 0. The export runs inside the entry's one stack charge, and is not
+      // the alloc of a host call: it may call the host.
+      std::uint32_t placed(std::span<const char> args)
+      {
+         if (args.empty())
+            return 0;
+         if (!backend.entryPoints.alloc)
+            fail(Cause::code, "no callable export named psibase_alloc");
+         // (an index service pays for the bytes: no psizam engine runs one)
+         chargeBytes(args.size());
+         const auto ptr    = alloc(static_cast<std::uint32_t>(args.size()));
+         const auto memory = callerMemory(*this);
+         if (ptr > memory.size() || args.size() > memory.size() - ptr)
+            fail(Cause::alloc, "psibase_alloc returned a range outside the memory");
+         std::memcpy(memory.data() + ptr, args.data(), args.size());
+         return ptr;
+      }
+
+      // An entry that takes only where its bytes are: serve,
+      // processTransaction, and x-http's recv and close. (The arguments are
+      // placed before the entry is looked for, as the Rust node does: which
+      // of the two a module lacks is told the same.)
+      void enterWithBytes(const std::optional<std::uint32_t>& index,
+                          std::string_view                    name,
+                          const Action&                       action)
+      {
+         const auto ptr = placed(action.rawData);
+         enter(index, name, ptr, static_cast<std::uint32_t>(action.rawData.size()));
       }
 
       template <typename F>
       void run(ActionContext& actionContext, F f)
       {
+         // A call that comes back into the service while its start function
+         // or its `start` export runs would initialise the instance again
+         // under the running one. No service does it; it is refused, in the
+         // Rust node's words.
+         check(!initializing, Cause::code, "service was called while it was being initialized");
          auto prev         = currentActContext;
          currentActContext = &actionContext;
          auto& vmContext = backend.backend->get_context();
@@ -673,7 +769,8 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
    void ExecutionContextImpl::execProcessTransaction(ActionContext& actionContext)
    {
       run(actionContext, [&] {  //
-         enter(backend.entryPoints.processTransaction, "processTransaction");
+         enterWithBytes(backend.entryPoints.processTransaction, "processTransaction",
+                        actionContext.action);
       });
    }
 
@@ -687,26 +784,49 @@ namespace psibase::PSIBASE_VM_ENGINE_NS
       {
          check((code.flags & (ExecutionContext::isLocal | CodeRow::isReplacement)) !=
                    ExecutionContext::isLocal,
-               "on-chain service cannot sudo when calling a node-local service");
+               Cause::refused, "on-chain service cannot sudo when calling a node-local service");
       }
 
       run(actionContext, [&] {  //
-         enter(backend.entryPoints.called, "called", actionContext.action.service.value,
-               actionContext.action.sender.value);
+         const auto& action = actionContext.action;
+         const auto  ptr    = placed(action.rawData);
+         enter(backend.entryPoints.called, "called", action.sender.value, action.service.value,
+               action.method.value, ptr, static_cast<std::uint32_t>(action.rawData.size()));
       });
    }
 
    void ExecutionContextImpl::execServe(ActionContext& actionContext)
    {
       run(actionContext, [&] {  //
-         enter(backend.entryPoints.serve, "serve");
+         enterWithBytes(backend.entryPoints.serve, "serve", actionContext.action);
       });
    }
 
    void ExecutionContextImpl::exec(ActionContext& actionContext, std::string_view fn)
    {
       run(actionContext, [&] {  //
-         (*backend.backend)(getAltStack(), *this, "env", fn);
+         // An export entered by name is x-http's recv or close, which take
+         // their bytes as every entry does, or a callback that takes
+         // nothing and returns nothing.
+         if (fn == "recv")
+            return enterWithBytes(backend.entryPoints.recv, fn, actionContext.action);
+         if (fn == "close")
+            return enterWithBytes(backend.entryPoints.close, fn, actionContext.action);
+         const auto& module = backend.backend->get_module();
+         for (const auto& exported : module.exports)
+         {
+            if (exported.kind != psizam::external_kind::Function ||
+                fn != std::string_view(reinterpret_cast<const char*>(exported.field_str.data()),
+                                       exported.field_str.size()))
+               continue;
+            const auto& type = module.get_function_type(exported.index);
+            if (!type.param_types.empty() || !type.return_types.empty())
+               fail(Cause::code,
+                    "export " + std::string(fn) + " does not have the requested signature");
+            backend.backend->call_by_index(getAltStack(), *this, exported.index);
+            return;
+         }
+         fail(Cause::code, "no callable export named " + std::string(fn));
       });
    }
 

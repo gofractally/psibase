@@ -62,6 +62,8 @@ import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
+import { askTicket, ticketWhose } from "./intro-ticket";
+import { type KeyRow, type RootsState, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -69,6 +71,9 @@ import type { Channel, Payload, SubmitRequest } from "./host";
 import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts, remoteHost, serveHost } from "./remote";
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
+import type { AppKeyDoor } from "./app-keys";
+import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
+import { idbOutside } from "./outside-store";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -111,6 +116,8 @@ export type Legacy = {
      * as it came. Asked as Supervisor's own `host`. Optional: where there is none the page is told `unavailable`.
      */
     seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string): Promise<VaultSaid>;
+    /** THE VAULT'S FRAME, asked to use `account`'s key in an app for that app's plugin (./app-keys.ts, which decided the app). Optional: where there is none the plugin is told the vault could not be asked. */
+    appKeys?: AppKeyDoor;
     /**
      * `account`'s own preferences as its files keep them (the dock's sealed file, opened by the vault's frame), for
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
@@ -122,6 +129,19 @@ export type Legacy = {
      * page of the network is drawn right from its first frame, WHATEVER LIBRARY THE APP WAS BUILT WITH. Optional.
      */
     learn?(account: string, token: () => Promise<string | undefined>): void;
+    /**
+     * `account`'s key roots in the directory (./publish-roots.ts `rootsAsked`): `press` false, whether they are
+     * published (one read of the chain); `press` true, THE PERSON PRESSED in the dock's panel and they are published
+     * if they are not (one transaction). Called for the dock's `key-roots` request and for nothing else: NO PAGE'S
+     * START CALLS IT. Rejects where the chain could not be read or the transaction was not applied. Optional.
+     */
+    roots?(account: string, token: () => Promise<string | undefined>, press: boolean): Promise<RootsState>;
+    /**
+     * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `remove` and THE PERSON'S
+     * PRESS in the dock's panel, that app's row is removed first (one transaction). Called for the dock's `key-rows`
+     * request and for nothing else. Optional.
+     */
+    keyRows?(account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean): Promise<KeyRow[]>;
 };
 
 type Page = {
@@ -258,6 +278,11 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
             vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
+            // The vault's frame beside this one, asked again here: nothing of what the host compared is taken over.
+            ownKeys: async (u, app) => {
+                const door = legacy.appKeys;
+                return door && u === user ? (await import("./app-keys")).ownKeysOf((request) => door(u, request), app) : undefined;
+            },
             // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
             autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
         };
@@ -305,13 +330,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                         submit: services.submit,
                         refused: services.refused,
                         outside: services.outside,
+                        appKeys: services.appKeys,
                         log: (line) => console.debug(`client host: ${line}`),
                     }),
                 ),
             // This frame is gone when its host is.
             () => undefined,
         )(ports.host);
-        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside);
+        return remoteHost(ports.frame, await greeting(user, ""), sign(origin, user), tokenOf(origin, user), refusedFrame, outside, legacy.appKeys);
     };
 
     /** PLAN A: the user's one host, in a SharedWorker shared by their tabs. */
@@ -342,6 +368,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             tokenOf(origin, user),
             refusedFrame,
             outside,
+            legacy.appKeys,
         );
     };
 
@@ -563,6 +590,42 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "seal", id: request.id, ...sealAnswer(whose.op, said) });
         }
+        if (request.action === "intro-ticket") {
+            // THE DOCK'S CONNECTION TO THE INTRODUCER (./intro-ticket.ts): a ticket for one socket of the account this
+            // channel's host runs as, asked for here with the account's token. To the dock's own channel and no other.
+            const whose = ticketWhose(app, page.channel, page.host ? page.user : undefined, request, (to, path) => siblingUrl(null, to, path));
+            if (!whose.ok) return post({ kind: "intro-ticket", id: request.id, ok: false, code: whose.code, message: whose.message });
+            const ticket = await askTicket(whose.ticket, await tokenOf(page.origin, whose.account)().catch(() => undefined));
+            if (page.closed || page.user !== whose.account) return;
+            return post(ticket ? { kind: "intro-ticket", id: request.id, ok: true, ticket, socket: whose.socket } : { kind: "intro-ticket", id: request.id, ok: false, code: "unavailable", message: "the node gave no ticket" });
+        }
+        if (request.action === "key-roots") {
+            // THE ACCOUNT'S KEY ROOTS, for the dock's own panel (./publish-roots.ts): whether they are published; and,
+            // with the person's press there, their publication. To the dock's own channel and no other.
+            const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
+            if (!whose.ok) return post({ kind: "key-roots", id: request.id, ok: false, code: whose.code, message: whose.message });
+            if (!legacy.roots) return post({ kind: "key-roots", id: request.id, ok: false, code: "unavailable", message: "this frame does not publish key roots" });
+            const said = await legacy.roots(whose.account, tokenOf(page.origin, whose.account), whose.press).then(
+                (state) => ({ ok: true as const, state }),
+                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+            );
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "key-roots", id: request.id, ...said });
+        }
+        if (request.action === "key-rows") {
+            // THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's own panel: the rows; and, with the person's press on
+            // one of them there, its removal. To the dock's own channel and no other, as `key-roots` (the same test).
+            const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
+            if (!whose.ok) return post({ kind: "key-rows", id: request.id, ok: false, code: whose.code, message: whose.message });
+            if (!legacy.keyRows) return post({ kind: "key-rows", id: request.id, ok: false, code: "unavailable", message: "this frame does not read published keys" });
+            const remove = typeof request.remove === "string" ? request.remove : undefined;
+            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press).then(
+                (rows) => ({ ok: true as const, rows }),
+                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+            );
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "key-rows", id: request.id, ...said });
+        }
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to
             // (common-lib preferences.ts). Only what every page is told anyway (the dock's hello says the same), and
@@ -586,6 +649,47 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             post({ kind: "reply", id: request.id, ok: false, source: "host", code: "unavailable", message: "the host could not start" });
     };
     const entering = new Map<string, Promise<unknown>>();
+
+    /**
+     * THE DOCK'S THREE ACTIONS ON THE USER'S LIST OF OUTSIDE HOSTS (./outside-dock.ts; gofractally/psibase#2456):
+     * `outside-list`, `outside-add`, `outside-remove`, on a channel named `dock/<app>`, for that app's lines.
+     * THE PRESS on the dock's "Allow" IS THE DOCK'S WORD: this frame cannot see a press made in the page above it
+     * (a browser passes one up and to same-origin frames, not down to a frame of another origin). That adds no
+     * trust the dock does not have: it already starts every app and draws every consent sheet. What this frame
+     * CAN see is checked there, with what only this document has: the browser's word for the origin and the
+     * window that posted against this frame's own parent and top, who the dock is entered as (read now, from
+     * this origin's records; nothing in the message says), the channels the dock carries, and the list itself.
+     * Every refusal is answered to the window that posted, at its origin; an answer holds nothing but the lines
+     * of the dock's own channel's app, and only when every check passed.
+     */
+    const dockOutsideList = async (event: MessageEvent<DockOutsideRequest>) => {
+        const from = event.source as Window | null;
+        const answer = await dockOutside(
+            { origin: event.origin, source: from, data: event.data },
+            {
+                mine: window.origin,
+                frame: { parent: window.parent, top: window.top },
+                // (Reached only for the dock's own origin: the sign-in taken up for it, then the record, as `who`.)
+                user: async () => {
+                    await seeded(event.origin);
+                    return entered(DOCK_APP, await sessionOf(DOCK_APP));
+                },
+                chain: () => chainIdPromise,
+                store: idbOutside(window.indexedDB),
+                shows: (app) =>
+                    showsApp(
+                        [...pages.values()].map((p) => ({ origin: p.origin, name: p.key.slice(p.origin.length + 1), app: p.channel.app, shell: p.channel.shell, closed: p.closed })),
+                        app,
+                        event.origin,
+                    ),
+            },
+        );
+        try {
+            from?.postMessage(dockOutsideMessage(event.data.channel, answer), event.origin);
+        } catch {
+            /* a window with no origin to answer at (a sandboxed page): it was refused, and is not told */
+        }
+    };
 
 
     // THE STORE CHANGED (a `storage` event: another document of this origin
@@ -666,7 +770,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
 
     return {
-        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)),
+        // (A message is one of the page library's requests, or one of the dock's three on the list of outside
+        // hosts, or nothing: an action that is neither is dropped, on every channel.)
+        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) && dockOutsideList(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],

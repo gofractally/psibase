@@ -1,0 +1,55 @@
+<!doctype html>
+<!--
+    Key notes: the one page of each of the two demonstration apps (notes-x, notes-y). A view of the app's client
+    plugin (/client/client-plugin.wasm): it seals and opens nothing itself and holds no key.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Key notes</title>
+        <link rel="stylesheet" href="/notes.css" />
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <main>
+            <h1 id="title">Key notes</h1>
+            <p id="who">Starting…</p>
+            <p id="mine"></p>
+            <form id="send">
+                <h2>Send a sealed note</h2>
+                <label>To <input id="to" autocomplete="off" maxlength="10" required /></label>
+                <label>Note <input id="text" autocomplete="off" maxlength="200" required /></label>
+                <button id="send-button">Seal and send</button>
+                <button id="seal-button" type="button">Seal only</button>
+                <p id="sent" role="status"></p>
+                <textarea id="sealed" readonly rows="3" aria-label="The sealed note, hex"></textarea>
+            </form>
+            <section>
+                <h2>Your notes <button id="read" type="button">Read</button></h2>
+                <ul id="inbox"></ul>
+                <p id="inbox-status" role="status"></p>
+            </section>
+            <form id="open">
+                <h2>Open a sealed note given as hex</h2>
+                <textarea id="given" rows="3" required aria-label="A sealed note, hex"></textarea>
+                <label>From (if you know who sent it) <input id="from" autocomplete="off" maxlength="10" /></label>
+                <button>Open</button>
+                <p id="opened" role="status"></p>
+            </form>
+            <form id="sign">
+                <h2>Sign a text in this app, or check one</h2>
+                <label>Text <input id="sign-text" autocomplete="off" maxlength="200" required /></label>
+                <button>Sign</button>
+                <label>By <input id="by" autocomplete="off" maxlength="10" /></label>
+                <button id="verify" type="button">Check the signature below as theirs</button>
+                <textarea id="signature" rows="2" aria-label="A signature, hex"></textarea>
+                <p id="signed" role="status"></p>
+            </form>
+        </main>
+        <script type="module" src="/notes.js"></script>
+    </body>
+</html>

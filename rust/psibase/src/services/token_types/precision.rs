@@ -1,6 +1,5 @@
 use std::str::FromStr;
 
-
 use crate::services::token_types::TokensError;
 
 /// The number of decimal places of a token amount, 0 to 8.

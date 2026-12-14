@@ -36,7 +36,14 @@ impl Host {
     /// A host with `user` signed in ("" for nobody).
     fn start(user: &str) -> Host {
         broker::reset();
-        let mut host = Host { items: Vec::new(), queries: Vec::new(), submitted: Vec::new(), joined: Vec::new(), events: Vec::new(), next: 10 };
+        let mut host = Host {
+            items: Vec::new(),
+            queries: Vec::new(),
+            submitted: Vec::new(),
+            joined: Vec::new(),
+            events: Vec::new(),
+            next: 10,
+        };
         broker::login(plugin, user, APP, "c0ffee");
         host.serve(None);
         host
@@ -67,23 +74,36 @@ impl Host {
                 let body = match envelope.method.as_str() {
                     "query" => {
                         let asked: args::query = psio::from_pssz(&envelope.body).unwrap();
-                        self.queries.push(String::from_utf8(asked.request.body).unwrap());
+                        self.queries
+                            .push(String::from_utf8(asked.request.body).unwrap());
                         let edges: Vec<String> = self
                             .items
                             .iter()
                             .map(|item| format!(r#"{{"node":{{"id":{},"text":"{}","done":{}}},"cursor":"C{}"}}"#, item.id, item.text, item.done, item.id))
                             .collect();
-                        let answer = format!(r#"{{"data":{{"items":{{"edges":[{}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false}}}}}}}}"#, edges.join(","));
+                        let answer = format!(
+                            r#"{{"data":{{"items":{{"edges":[{}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":false}}}}}}}}"#,
+                            edges.join(",")
+                        );
                         psio::to_pssz(&answer.into_bytes())
                     }
                     "submit" => {
                         let asked: args::submit = psio::from_pssz(&envelope.body).unwrap();
-                        self.submitted.extend(asked.actions.into_iter().map(|action| action.method));
-                        psio::to_pssz(&Applied { id: "ab".repeat(32), block: None })
+                        self.submitted
+                            .extend(asked.actions.into_iter().map(|action| action.method));
+                        psio::to_pssz(&Applied {
+                            id: "ab".repeat(32),
+                            block: None,
+                        })
                     }
                     "tx_add" => {
                         let asked: args::tx_add = psio::from_pssz(&envelope.body).unwrap();
-                        self.joined.extend(asked.actions.into_iter().map(|action| (asked.handle, action.method)));
+                        self.joined.extend(
+                            asked
+                                .actions
+                                .into_iter()
+                                .map(|action| (asked.handle, action.method)),
+                        );
                         Vec::new()
                     }
                     other => panic!("the plugin asked the host for {other}"),
@@ -97,15 +117,30 @@ impl Host {
     /// One request, stamped as the host stamps it: who sent it (`from`)
     /// and whose view started it (`origin`). The plugin's answer, or its
     /// refusal in words.
-    fn request(&mut self, from: &str, origin: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn request(
+        &mut self,
+        from: &str,
+        origin: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         self.next += 1;
         let request = self.next;
-        let envelope = Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() };
+        let envelope = Envelope {
+            instance: rt::instance(),
+            request,
+            from: from.to_string(),
+            origin: Some(origin.to_string()),
+            method: method.to_string(),
+            body,
+            ..Envelope::default()
+        };
         rt::deliver(envelope, plugin);
         let reply = self.serve(Some(request)).expect("an answer");
         match reply.method.as_str() {
             OK => Ok(reply.body),
-            ERROR => Err(psio::from_pssz::<String>(&reply.body).unwrap_or_else(|_| String::from_utf8_lossy(&reply.body).to_string())),
+            ERROR => Err(psio::from_pssz::<String>(&reply.body)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&reply.body).to_string())),
             other => panic!("answered with {other}"),
         }
     }
@@ -132,20 +167,40 @@ fn said(answer: Result<Vec<u8>, String>) -> String {
 #[test]
 fn the_apps_own_view_reads_the_signed_in_persons_list() {
     let mut host = Host::start("alice");
-    host.items = vec![Item { id: 1, text: "Buy milk".into(), done: false }, Item { id: 2, text: "Call mum".into(), done: true }];
+    host.items = vec![
+        Item {
+            id: 1,
+            text: "Buy milk".into(),
+            done: false,
+        },
+        Item {
+            id: 2,
+            text: "Call mum".into(),
+            done: true,
+        },
+    ];
 
-    let page: Connection<Item> = psio::from_pssz(&host.view("items", first_page()).unwrap()).unwrap();
+    let page: Connection<Item> =
+        psio::from_pssz(&host.view("items", first_page()).unwrap()).unwrap();
     assert_eq!(page.nodes().cloned().collect::<Vec<_>>(), host.items);
     // The query names the signed-in account as the owner, and nobody else:
     // a view has no argument to ask for another account's list with.
     assert_eq!(host.queries.len(), 1);
-    assert!(host.queries[0].contains(r#"items(owner: "alice", first: 20)"#), "{}", host.queries[0]);
+    assert!(
+        host.queries[0].contains(r#"items(owner: "alice", first: 20)"#),
+        "{}",
+        host.queries[0]
+    );
 }
 
 #[test]
 fn another_app_cannot_read_or_change_the_list() {
     let mut host = Host::start("alice");
-    host.items = vec![Item { id: 1, text: "Buy milk".into(), done: false }];
+    host.items = vec![Item {
+        id: 1,
+        text: "Buy milk".into(),
+        done: false,
+    }];
 
     for (method, body) in [
         ("items", first_page()),
@@ -155,19 +210,34 @@ fn another_app_cannot_read_or_change_the_list() {
         ("cmd_list", psio::to_pssz(&())),
     ] {
         let refused = host.other_app(method, body).unwrap_err();
-        assert!(refused.contains("to-do app's own view"), "{method}: {refused}");
+        assert!(
+            refused.contains("to-do app's own view"),
+            "{method}: {refused}"
+        );
     }
     assert!(host.queries.is_empty(), "nothing was read for another app");
-    assert!(host.submitted.is_empty() && host.joined.is_empty(), "nothing was sent for another app");
+    assert!(
+        host.submitted.is_empty() && host.joined.is_empty(),
+        "nothing was sent for another app"
+    );
 }
 
 #[test]
 fn each_command_sends_one_action_says_what_it_did_and_tells_the_views() {
     let mut host = Host::start("alice");
 
-    assert_eq!(said(host.view("add", psio::to_pssz(&("Buy milk".to_string(),)))), "Added \"Buy milk\" to your to-do list");
-    assert_eq!(said(host.view("done", psio::to_pssz(&(1u32,)))), "Marked item 1 as done");
-    assert_eq!(said(host.view("remove", psio::to_pssz(&(1u32,)))), "Removed item 1 from your to-do list");
+    assert_eq!(
+        said(host.view("add", psio::to_pssz(&("Buy milk".to_string(),)))),
+        "Added \"Buy milk\" to your to-do list"
+    );
+    assert_eq!(
+        said(host.view("done", psio::to_pssz(&(1u32,)))),
+        "Marked item 1 as done"
+    );
+    assert_eq!(
+        said(host.view("remove", psio::to_pssz(&(1u32,)))),
+        "Removed item 1 from your to-do list"
+    );
 
     assert_eq!(host.submitted, ["add", "done", "remove"]);
     assert_eq!(host.events, ["changed", "changed", "changed"]);
@@ -176,7 +246,9 @@ fn each_command_sends_one_action_says_what_it_did_and_tells_the_views() {
 #[test]
 fn a_text_that_cannot_be_an_item_is_refused_before_anything_is_sent() {
     let mut host = Host::start("alice");
-    let refused = host.view("add", psio::to_pssz(&("   ".to_string(),))).unwrap_err();
+    let refused = host
+        .view("add", psio::to_pssz(&("   ".to_string(),)))
+        .unwrap_err();
     assert!(refused.contains("Write what is to be done"), "{refused}");
     assert!(host.submitted.is_empty());
     assert!(host.events.is_empty());
@@ -185,11 +257,17 @@ fn a_text_that_cannot_be_an_item_is_refused_before_anything_is_sent() {
 #[test]
 fn nobody_signed_in_sees_an_empty_list_and_cannot_add() {
     let mut host = Host::start("");
-    let page: Connection<Item> = psio::from_pssz(&host.view("items", first_page()).unwrap()).unwrap();
+    let page: Connection<Item> =
+        psio::from_pssz(&host.view("items", first_page()).unwrap()).unwrap();
     assert!(page.edges.is_empty());
-    assert!(host.queries.is_empty(), "nothing is asked of the node for nobody");
+    assert!(
+        host.queries.is_empty(),
+        "nothing is asked of the node for nobody"
+    );
 
-    let refused = host.view("add", psio::to_pssz(&("Buy milk".to_string(),))).unwrap_err();
+    let refused = host
+        .view("add", psio::to_pssz(&("Buy milk".to_string(),)))
+        .unwrap_err();
     assert!(refused.contains("sign in first"), "{refused}");
     assert!(host.submitted.is_empty());
 }
@@ -199,7 +277,10 @@ fn another_app_adds_an_item_only_into_its_own_transaction_and_is_told_what_it_ad
     let mut host = Host::start("alice");
 
     // The other app's plugin hands over the transaction it opened (7).
-    let says = said(host.other_app("add_to", psio::to_pssz(&(7u64, "Collect the parcel".to_string()))));
+    let says = said(host.other_app(
+        "add_to",
+        psio::to_pssz(&(7u64, "Collect the parcel".to_string())),
+    ));
     assert_eq!(says, "Add \"Collect the parcel\" to your to-do list");
     assert_eq!(host.joined, [(7, "add".to_string())]);
     // Nothing was sent by this plugin: the other app submits, and the host
@@ -207,7 +288,9 @@ fn another_app_adds_an_item_only_into_its_own_transaction_and_is_told_what_it_ad
     assert!(host.submitted.is_empty());
 
     // A view cannot use the door that is for other apps.
-    let refused = host.view("add_to", psio::to_pssz(&(7u64, "x".to_string()))).unwrap_err();
+    let refused = host
+        .view("add_to", psio::to_pssz(&(7u64, "x".to_string())))
+        .unwrap_err();
     assert!(refused.contains("called by that app's plugin"), "{refused}");
 }
 
@@ -215,17 +298,44 @@ fn another_app_adds_an_item_only_into_its_own_transaction_and_is_told_what_it_ad
 fn the_one_line_commands_print_the_list_and_what_was_done() {
     use psibase_client_plugin::command::Progress;
     let mut host = Host::start("alice");
-    host.items = vec![Item { id: 1, text: "Buy milk".into(), done: false }, Item { id: 2, text: "Call mum".into(), done: true }];
+    host.items = vec![
+        Item {
+            id: 1,
+            text: "Buy milk".into(),
+            done: false,
+        },
+        Item {
+            id: 2,
+            text: "Call mum".into(),
+            done: true,
+        },
+    ];
 
-    let list: Progress = psio::from_pssz(&host.view("cmd_list", psio::to_pssz(&())).unwrap()).unwrap();
+    let list: Progress =
+        psio::from_pssz(&host.view("cmd_list", psio::to_pssz(&())).unwrap()).unwrap();
     assert_eq!(list.lines, ["  1  [ ] Buy milk", "  2  [x] Call mum"]);
     assert!(list.done);
 
-    let added: Progress = psio::from_pssz(&host.view("cmd_add", psio::to_pssz(&("Water the plants".to_string(),))).unwrap()).unwrap();
-    assert_eq!(added.lines, ["Added \"Water the plants\" to your to-do list"]);
+    let added: Progress = psio::from_pssz(
+        &host
+            .view("cmd_add", psio::to_pssz(&("Water the plants".to_string(),)))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        added.lines,
+        ["Added \"Water the plants\" to your to-do list"]
+    );
     assert_eq!(host.submitted, ["add"]);
 
     // The help names the account the app is deployed on, whatever it is.
-    let help: Progress = psio::from_pssz(&host.view("cmd_help", psio::to_pssz(&())).unwrap()).unwrap();
-    assert!(help.lines.iter().all(|line| line.starts_with("clpsi my-tasks")), "{:?}", help.lines);
+    let help: Progress =
+        psio::from_pssz(&host.view("cmd_help", psio::to_pssz(&())).unwrap()).unwrap();
+    assert!(
+        help.lines
+            .iter()
+            .all(|line| line.starts_with("clpsi my-tasks")),
+        "{:?}",
+        help.lines
+    );
 }

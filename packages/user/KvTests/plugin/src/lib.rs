@@ -1,7 +1,6 @@
 #[allow(warnings)]
 mod bindings;
 
-use bindings::chainmail::plugin as chainmail;
 use bindings::exports::kvtests::plugin::tests::Guest as Tests;
 use bindings::host::db::store::{self as KvStore, Database, DbMode, StorageDuration};
 use bindings::host::types::types::{Error, PluginId};
@@ -120,8 +119,11 @@ pub fn test_make_failed_tx() {
 }
 
 pub fn test_make_successful_tx() {
-    use chainmail::api::send;
-    send("root", "hi", "message").unwrap();
+    use bindings::host::accounts::api::get_current_user;
+    use setcode::api::set_service_code;
+    // Should always succeed on the service because `account` == sender:
+    // no code on one's own account
+    set_service_code(&get_current_user().unwrap(), &[]);
 }
 
 struct KvTestsPlugin;

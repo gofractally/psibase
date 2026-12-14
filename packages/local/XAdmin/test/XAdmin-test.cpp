@@ -1254,6 +1254,96 @@ TEST_CASE("x-admin login: tokens and the chain's own tokens on a node with a cha
    CHECK(f.send("GET", "/config", "", {remote, asAlice}).status == HttpStatus::ok);
 }
 
+TEST_CASE("x-admin: an appointed account's session by cookie acts only from the admin's own pages")
+{
+   DefaultTestChain chain;
+   Fixture          f(chain);
+   f.setPassword(password);
+   REQUIRE(cookieOf(f.enroll()).size() == 43);
+
+   auto alice = chain.addAccount("alice");
+   REQUIRE(f.send("POST", "/admin_accounts", R"({"account":"alice","admin":true})").status ==
+           HttpStatus::ok);
+   auto             aliceToken = chain.login(alice, SystemService::Accounts::service);
+   const HttpHeader byCookie{"Cookie", "__Host-SESSION=" + aliceToken};
+   const HttpHeader byBearer{"Authorization", "Bearer " + aliceToken};
+   // By the node's socket: what is there, whoever asked for a change
+   auto admins = [&] { return text(f.send("GET", "/admin_accounts")); };
+   const std::string appoint = R"({"account":"bob","admin":true})";
+   const std::string dismiss = R"({"account":"bob","admin":false})";
+   const auto        before  = admins();
+   CHECK(before.find("alice") != std::string::npos);
+   CHECK(before.find("bob") == std::string::npos);
+
+   // The requests below carry the content type and body that the route
+   // takes (send() names application/json for a body), so nothing but the
+   // authority of the request decides them: a browser would have asked
+   // first (a preflight); a client that does not ask is what is tested.
+
+   // A plain read with the cookie is answered, to a page that cannot read it
+   CHECK(f.send("GET", "/config", "", {remote, byCookie}).status == HttpStatus::ok);
+   {
+      auto reply =
+          f.send("GET", "/config", "", {remote, byCookie, {"Origin", "https://evil.psibase.io"}});
+      CHECK(reply.status == HttpStatus::ok);
+      CHECK(!hasHeader(reply, "Access-Control-Allow-Origin"));
+   }
+
+   // Anything more, from a page that is not the admin host's: refused
+   for (std::string origin :
+        {"https://evil.psibase.io", "null", "https://x-peers.psibase.io", "https://psibase.io",
+         "http://x-admin.psibase.io", "https://x-admin.psibase.io.evil.example", ""})
+   {
+      INFO("Origin: " << origin);
+      std::vector<HttpHeader> headers{remote, byCookie};
+      if (!origin.empty())
+         headers.push_back({"Origin", origin});
+      CHECK(f.send("POST", "/admin_accounts", appoint, headers).status == HttpStatus::forbidden);
+      CHECK(admins() == before);
+      CHECK(f.send("PUT", "/config", "{}", headers).status == HttpStatus::forbidden);
+      // A protocol upgrade is not a plain read
+      auto upgrade = headers;
+      upgrade.push_back({"Upgrade", "websocket"});
+      CHECK(f.send("GET", "/config", "", upgrade).status == HttpStatus::forbidden);
+   }
+   // ... on another local service's host too, where the admin host's
+   // page is the one that may (x-packages has nothing at /nothing: an
+   // admin is told so, anyone else is refused before that)
+   auto elsewhere = [&](const std::string& origin)
+   {
+      std::vector<HttpHeader> headers{remote, byCookie};
+      if (!origin.empty())
+         headers.push_back({"Origin", origin});
+      return f.send("POST", "/nothing", "{}", std::move(headers), "x-packages.psibase.io").status;
+   };
+   CHECK(elsewhere("https://evil.psibase.io") == HttpStatus::forbidden);
+   CHECK(elsewhere("https://x-peers.psibase.io") == HttpStatus::forbidden);
+   CHECK(elsewhere("") == HttpStatus::forbidden);
+   CHECK(elsewhere(ownOrigin) != HttpStatus::forbidden);
+   CHECK(elsewhere(ownOrigin) != HttpStatus::unauthorized);
+   CHECK(elsewhere("https://x-packages.psibase.io") != HttpStatus::forbidden);
+   CHECK(f.send("GET", "/peers", "", {remote, byCookie}, "x-peers.psibase.io").status ==
+         HttpStatus::ok);
+
+   // From the admin host's own page: accepted
+   CHECK(f.send("POST", "/admin_accounts", appoint, {remote, byCookie, {"Origin", ownOrigin}})
+             .status == HttpStatus::ok);
+   CHECK(admins().find("bob") != std::string::npos);
+
+   // A token attached by the caller (a tool, the command line) is as it was
+   CHECK(f.send("POST", "/admin_accounts", dismiss, {remote, byBearer}).status == HttpStatus::ok);
+   CHECK(admins() == before);
+   CHECK(f.send("POST", "/admin_accounts", appoint,
+                {remote, byBearer, {"Origin", "https://evil.psibase.io"}})
+             .status == HttpStatus::ok);
+   CHECK(admins().find("bob") != std::string::npos);
+   // ... also when a cookie comes along with it
+   CHECK(f.send("POST", "/admin_accounts", dismiss,
+                {remote, byBearer, byCookie, {"Origin", "https://evil.psibase.io"}})
+             .status == HttpStatus::ok);
+   CHECK(admins() == before);
+}
+
 TEST_CASE("x-admin login: on a node administered by passkey only the socket is an admin by itself")
 {
    // The tester's connection is the node's UNIX socket. What a TCP

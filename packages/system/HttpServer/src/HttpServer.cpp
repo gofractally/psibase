@@ -135,10 +135,32 @@ namespace SystemService
       // on that app's origin. The service that answers is not that app, so
       // it may not set a cookie there, and it may not send the browser
       // somewhere else in the app's name.
-      void filterProxiedReply(HttpReply& result)
+      //
+      // And it is data for that app's page, never a document or code on
+      // that app's origin (http_detail::proxiedDataTypes, where the reason
+      // is): an answer of another kind is not delivered, and every answer
+      // carries the node's own marks (http_detail::proxiedReplyHeaders),
+      // which are put in `own`.
+      void filterProxiedReply(HttpReply& result, std::vector<HttpHeader>& own, bool picture)
       {
-         std::erase_if(result.headers, [](const auto& h) { return h.matches("Set-Cookie"); });
+         std::erase_if(result.headers,
+                       [](const auto& h)
+                       {
+                          return h.matches("Set-Cookie") || h.matches("Content-Security-Policy") ||
+                                 h.matches("X-Content-Type-Options");
+                       });
          auto status = static_cast<std::uint16_t>(result.status);
+         auto refuse = [&](HttpStatus with, std::string_view msg)
+         {
+            auto hdrs = allowCors();
+            hdrs.push_back({"Cache-Control", "no-store"});
+            result = HttpReply{.status      = with,
+                               .contentType = "application/json",
+                               .body        = std::vector(msg.begin(), msg.end()),
+                               .headers     = std::move(hdrs)};
+         };
+         // A reply whose body is a record of rows has one, wherever it is
+         bool hasBody = !result.body.empty() || HttpHeader::get(result.headers, psibase::sendRowsHeader).has_value();
          // (304 Not Modified is not a redirect: it answers a conditional
          // request, names no other address, and the browser then uses the
          // copy it has. Turned into 502, every picture a page loads through
@@ -146,14 +168,53 @@ namespace SystemService
          // second time the browser asked for it. Seen 2026-12-10.)
          if (status >= 300 && status < 400 && status != 304)
          {
-            std::string_view msg = R"({"error":"the service answered with a redirect, which a proxied request does not follow"})";
-            auto             hdrs = allowCors();
-            hdrs.push_back({"Cache-Control", "no-store"});
-            result = HttpReply{.status      = HttpStatus::badGateway,
-                               .contentType = "application/json",
-                               .body        = std::vector(msg.begin(), msg.end()),
-                               .headers     = std::move(hdrs)};
+            refuse(HttpStatus::badGateway,
+                   R"({"error":"the service answered with a redirect, which a proxied request does not follow"})");
          }
+         else if (hasBody && !http_detail::isProxiedDataType(result.contentType) &&
+                  !(picture && http_detail::isProxiedPictureOnlyType(result.contentType)))
+         {
+            // An error's words are kept, as words: most services say why
+            // they refuse in a few words sent as text/html. Anything else
+            // of a kind that is not data is not delivered.
+            if (status >= 400)
+               result.contentType = "text/plain";
+            else
+               refuse(HttpStatus::forbidden,
+                      R"({"error":"a reply through /proxy/ is data for the page that asks: the service answered with a document, a script or a type that is not known, which is not delivered on another host"})");
+         }
+         // What is delivered to a picture element alone must not be given
+         // from a browser's cache to a request of another kind for the
+         // same address: the browser is told that the answer depends on
+         // what the request is for. (One Vary header: a second would
+         // replace the service's own.)
+         if (http_detail::isProxiedPictureOnlyType(result.contentType))
+         {
+            auto vary = std::ranges::find_if(result.headers,
+                                             [](const auto& h) { return h.matches("Vary"); });
+            if (vary == result.headers.end())
+               own.push_back({"Vary", "Sec-Fetch-Dest"});
+            else if (vary->value != "*")
+               vary->value += ", Sec-Fetch-Dest";
+         }
+         for (auto& header : http_detail::proxiedReplyHeaders(result.contentType))
+            own.push_back(std::move(header));
+      }
+
+      // How a request reached its service: at the service's own host, or
+      // through another host's `/proxy/`, and then whether the browser said
+      // it is a picture being drawn.
+      enum class Via : std::uint8_t
+      {
+         direct,
+         proxy,
+         proxyPicture,
+      };
+      Via viaOf(std::optional<bool> proxied, std::optional<bool> picture)
+      {
+         if (!proxied.value_or(false))
+            return Via::direct;
+         return picture.value_or(false) ? Via::proxyPicture : Via::proxy;
       }
 
       // `own`: headers of the node's own that no service may set, added
@@ -161,11 +222,11 @@ namespace SystemService
       void sendReplyImpl(AccountNumber           service,
                          std::int32_t            socket,
                          HttpReply&&             result,
-                         bool                    proxied = false,
-                         std::vector<HttpHeader> own     = {})
+                         Via                     via = Via::direct,
+                         std::vector<HttpHeader> own = {})
       {
-         if (proxied)
-            filterProxiedReply(result);
+         if (via != Via::direct)
+            filterProxiedReply(result, own, via == Via::proxyPicture);
          for (const auto& header : result.headers)
          {
             if (!std::ranges::binary_search(allowedHeaders, header.name))
@@ -188,7 +249,9 @@ namespace SystemService
          // Set when the request came through another app's host: the reply
          // is filtered whenever it is sent (filterProxiedReply).
          std::optional<bool> proxied;
-         PSIO_REFLECT(TempPendingRequestRow, socket, owner, prevOwners, proxied)
+         // With it: the request is a picture being drawn
+         std::optional<bool> picture;
+         PSIO_REFLECT(TempPendingRequestRow, socket, owner, prevOwners, proxied, picture)
       };
       using TempPendingRequestTable =
           psibase::Table<TempPendingRequestRow, &TempPendingRequestRow::socket>;
@@ -206,7 +269,7 @@ namespace SystemService
          PSIBASE_SUBJECTIVE_TX
          {
             auto requests = HttpServer::Session{}.open<PendingRequestTable>();
-            requests.put({row->socket, row->owner, row->proxied});
+            requests.put({row->socket, row->owner, row->proxied, row->picture});
             owned.remove(*row);
             to<XHttp>().autoClose(socket, false);
          }
@@ -228,7 +291,10 @@ namespace SystemService
          if (row && row->owner == sender)
          {
             requests.remove(*row);
-            owned.put({.socket = row->socket, .owner = row->owner, .proxied = row->proxied});
+            owned.put({.socket  = row->socket,
+                       .owner   = row->owner,
+                       .proxied = row->proxied,
+                       .picture = row->picture});
          }
          else
          {
@@ -242,14 +308,14 @@ namespace SystemService
    void HttpServer::sendReply(std::int32_t socket, HttpReply result)
    {
       bool okay    = false;
-      bool proxied = false;
+      Via  via     = Via::direct;
       auto sender  = getSender();
       auto owned   = Temporary{}.open<TempPendingRequestTable>();
       if (auto row = owned.get(socket))
       {
          if (row->owner == sender)
          {
-            proxied = row->proxied.value_or(false);
+            via = viaOf(row->proxied, row->picture);
             owned.remove(*row);
             okay = true;
          }
@@ -262,7 +328,7 @@ namespace SystemService
             auto row      = requests.get(socket);
             if (row && row->owner == sender)
             {
-               proxied = row->proxied.value_or(false);
+               via = viaOf(row->proxied, row->picture);
                requests.remove(*row);
                to<XHttp>().autoClose(socket, true);
                okay = true;
@@ -273,7 +339,7 @@ namespace SystemService
       {
          abortMessage(sender.str() + " cannot send a response on socket " + std::to_string(socket));
       }
-      sendReplyImpl(sender, socket, std::move(result), proxied);
+      sendReplyImpl(sender, socket, std::move(result), via);
    }
 
    void HttpServer::giveSocket(std::int32_t socket, AccountNumber service)
@@ -331,6 +397,11 @@ namespace SystemService
    namespace
    {
       constexpr auto supervisorService = AccountNumber{"supervisor"};
+      // Hosts whose own pages ask nothing through `/proxy/`, and that hold
+      // what is every app's rather than one app's: nothing is answered
+      // there under that prefix. (The node's own `x-` hosts are not served
+      // by this service at all.)
+      constexpr AccountNumber hostsWithoutProxy[] = {supervisorService};
       constexpr auto transactService   = AccountNumber{"transact"};
       constexpr auto signInPath        = "/sign-in.html";
 
@@ -481,6 +552,11 @@ namespace SystemService
       }
 
       constexpr auto             vaultService = AccountNumber{"vault"};
+      // The one address the vault's pages ask through their own host (the
+      // record of an account's keys, packages/user/Vault/ui/src/cli-login/
+      // chain-record.ts). The vault's host holds every account's keys:
+      // it answers nothing else under `/proxy/`.
+      constexpr std::string_view vaultProxied = "/proxy/auth-sig/graphql";
       constexpr std::string_view enteringPath = "/common/enter";
       constexpr std::string_view vaultFrame   = "/enter.html";
       // The supervisor's page that switches an app to another account
@@ -1160,6 +1236,41 @@ namespace SystemService
           (req.target.starts_with(HttpServer::commonApiPrefix) ? HttpServer::commonApiService
                                                                : service_opt.value());
 
+      // What is not asked through `/proxy/` at all (the route is below,
+      // where the request is handed on; this is first so that nothing
+      // else answers such a request, a redirect to the sign-in page
+      // included). A reply there is data for a page's script or a
+      // picture: a browser that is loading anything else is refused
+      // before any service is asked. And the hosts that hold what is
+      // every app's (hostsWithoutProxy) answer nothing there.
+      if (std::string_view{req.target}.starts_with("/proxy/"))
+      {
+         auto refuse = [&](HttpStatus status, std::string_view msg)
+         {
+            auto hdrs = allowCors();
+            hdrs.push_back({"Cache-Control", "no-store"});
+            sendReplyImpl(HttpServer::service, sock,
+                          {.status      = status,
+                           .contentType = "application/json",
+                           .body        = std::vector(msg.begin(), msg.end()),
+                           .headers     = std::move(hdrs)},
+                          Via::proxy);
+         };
+         if (std::ranges::contains(hostsWithoutProxy, *service_opt) ||
+             (*service_opt == vaultService && req.path() != vaultProxied))
+         {
+            refuse(HttpStatus::notFound,
+                   R"({"error":"this host answers nothing through /proxy/"})");
+            return;
+         }
+         if (!http_detail::proxiedDestinationAllowed(req))
+         {
+            refuse(HttpStatus::forbidden,
+                   R"({"error":"/proxy/ answers data to a page's script, and pictures: not a page, a frame, a script, a style or a worker"})");
+            return;
+         }
+      }
+
       // No app code runs for a request that nobody can be billed for. And an
       // app's page is for an account: someone who has only a passkey (a
       // guest) or only a visitor identity is sent to the sign-in page, where
@@ -1332,6 +1443,7 @@ namespace SystemService
       // what it answers anyone. What the request is, is not looked at: a
       // service answering a request cannot change chain state.
       bool                       proxied     = false;
+      bool                       picture     = false;
       constexpr std::string_view proxyPrefix = "/proxy/";
       if (std::string_view{req.target}.starts_with(proxyPrefix))
       {
@@ -1342,7 +1454,8 @@ namespace SystemService
                           {.status      = HttpStatus::notFound,
                            .contentType = "application/json",
                            .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = allowCors()});
+                           .headers     = allowCors()},
+                          Via::proxy);
          };
          std::string_view rest = std::string_view{req.target}.substr(proxyPrefix.size());
          std::string_view name = rest.substr(0, rest.find_first_of("/?"));
@@ -1370,7 +1483,10 @@ namespace SystemService
          req.host   = other.str() + "." + root;
          service    = other;
          proxied    = true;
+         picture    = http_detail::isProxiedPictureRequest(req);
       }
+
+      auto via = [&] { return !proxied ? Via::direct : picture ? Via::proxyPicture : Via::proxy; };
 
       // First check the registered server
       auto                     registered = getServer(service);
@@ -1384,7 +1500,8 @@ namespace SystemService
          server = srv;
          owned.put({.socket  = sock,
                     .owner   = server,
-                    .proxied = proxied ? std::optional{true} : std::nullopt});
+                    .proxied = proxied ? std::optional{true} : std::nullopt,
+                    .picture = picture ? std::optional{true} : std::nullopt});
          return recurse().to<ServerInterface>(server).serveSys(
              req, std::optional{sock}, proxied ? std::optional<AccountNumber>{} : user);
       };
@@ -1408,7 +1525,8 @@ namespace SystemService
          {
             owned.put({.socket  = sock,
                        .owner   = server,
-                       .proxied = proxied ? std::optional{true} : std::nullopt});
+                       .proxied = proxied ? std::optional{true} : std::nullopt,
+                       .picture = picture ? std::optional{true} : std::nullopt});
             result = std::move(translated);
          }
          else
@@ -1474,13 +1592,14 @@ namespace SystemService
                if (dest && *dest == "document" && user && *user == "?1" && ourPage)
                   own.push_back({"Server-Timing", std::string{switchByVisitor}});
             }
-            sendReplyImpl(server, sock, std::move(*result), proxied, std::move(own));
+            sendReplyImpl(server, sock, std::move(*result), via(), std::move(own));
          }
          else if (req.method == "OPTIONS")
          {
             sendReplyImpl(server, sock,
                           {.status = HttpStatus::ok,
-                           .headers = http_detail::defaultPreflightHeaders()});
+                           .headers = http_detail::defaultPreflightHeaders()},
+                          via());
          }
          else if (auto page = notFoundPage(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service),
                                            recurse().to<SystemService::Sites>(SystemService::Sites::service), service, req))
@@ -1494,7 +1613,8 @@ namespace SystemService
                           {.status      = HttpStatus::notFound,
                            .contentType = "text/html",
                            .body        = std::vector(msg.begin(), msg.end()),
-                           .headers     = allowCors()});
+                           .headers     = allowCors()},
+                          via());
          }
       }
    }  // serve()

@@ -1,6 +1,5 @@
 use crate::bindings::host::db::store::{Bucket, Database, DbMode, StorageDuration};
 
-
 // Apps each user has connected to; persistent so connections survive sessions
 pub(crate) fn connected_apps_table() -> Bucket {
     Bucket::new(

@@ -9,8 +9,10 @@
 // `supervisor.wasm` in it, common-lib with client-plugin.ts, and
 // `/client/client-plugin.wasm` on the sites of tokens and symbol.
 //
-//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
+//   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> PSIBASE_HOST=<host> \
 //   node client-host.mjs <port> [name]
+//
+// (with signup-steps.mjs beside it: the way through a sign-up is that file's).
 //
 // (On a chain whose certificate is the developer CA's, as tools/page-load/boot-chain.sh
 // boots one, also NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem: three steps ask the node
@@ -34,6 +36,8 @@ import fs from "node:fs";
 import { createRequire, stripTypeScriptTypes } from "node:module";
 import os from "node:os";
 import path from "node:path";
+// (The way through a sign-up, as every script of this directory takes it: beside this file.)
+import { carryOn } from "./signup-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -65,7 +69,9 @@ const browser = await chromium.launch({
     args: ["--disable-features=LocalNetworkAccessChecks"],
 });
 const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
-const page = await context.newPage();
+// (`page` is the visitor's window. A sign-up ends in another: the vault's, where the passkey is made and which goes
+// on to Home and to the app; `signedUp` below makes that one `page`.)
+let page = await context.newPage();
 const log = [];
 const requests = [];
 const watch = (p) => {
@@ -80,7 +86,7 @@ const watch = (p) => {
 watch(page);
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
+const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: {
         protocol: "ctap2",
         ctap2Version: "ctap2_1",
@@ -412,31 +418,29 @@ const harness = async (app, p = page) => {
 const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z-]+\.wasm/.test(u) && !/client-plugin\.wasm|supervisor\.wasm/.test(u));
 
 /**
- * The sign-up service's provider, after its button: a stand-in provider with a page of its own (#login, #approve)
- * is signed in to as `name`; the development provider (tools/page-load/boot-chain.sh) has no page, and the name's
- * form follows at once.
+ * THE VISITOR, as signup-steps.mjs walks one through a sign-up (gofractally/psibase#2532): the sign-up service's
+ * first page, its provider (a stand-in with a page of its own, #login and #approve, is signed in to as the name;
+ * the development provider, tools/page-load/boot-chain.sh, has no page), the invite's own page where the name is
+ * chosen, the vault's window where the passkey is made, Home, and on to the wallet.
+ *
+ * The passkey is on the device of the window it was made in, and opens its account only there: that window is
+ * `page` from then on.
  */
-const providerSignIn = async (name) => {
-    await page.waitForSelector("#login, #form:not([hidden]) #name", { timeout: 30000 });
-    if (!(await page.locator("#login").isVisible())) return;
-    await page.fill("#login", name);
-    await page.click("#approve");
+const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true };
+/** From the sign-up service's first page (after "Create an account") to the wallet, as the new account `name`. */
+const signedUp = async (name) => {
+    visitor.page = page;
+    const did = await carryOn(visitor, name, { host: `tokens.${root}` });
+    page = visitor.page;
+    watch(page);
+    return did;
 };
 
 await step(`${A}: an account made in the browser with a passkey`, async () => {
-    // Sign-up on this branch: the provider first, then the username,
-    // then its passkey on the vault's page (sign-in/signup.ts).
     await page.goto(`https://tokens.${root}/`);
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: 60000 });
     await page.click("#start-new:not([hidden]) #start-providers button >> nth=0");
-    // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
-    await page.waitForSelector("#providers button", { timeout: 30000 });
-    await page.click("#providers button >> nth=0");
-    await providerSignIn(A);
-    await page.waitForSelector("#form:not([hidden]) #name", { timeout: 60000 });
-    if ((await page.inputValue("#name")) !== A) await page.fill("#name", A);
-    await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
-    await page.click("#create");
+    await signedUp(A);
     await page.waitForURL((u) => u.host === `tokens.${root}` && u.pathname === "/", { timeout: 60000 });
     await page.waitForTimeout(1500);
 });
@@ -467,23 +471,20 @@ await step("a page of tokens reaches its client plugin: the state is live, as th
     return `session ${state.session}`;
 });
 
-// A SIGN-UP ACCEPTS NOTHING FOR THE ACCOUNT (gofractally/psibase#2404): its
-// 100.0000 PSI wait, held by genesis, and its own balance is 0 until the
-// user accepts PSI and claims them. Here the user does so with the wallet
-// plugin's own command (`accept`: the acceptance of the token and the claim,
-// one transaction), which is this harness's hand; Tokens/ui/e2e/wallet.mjs
-// walks the same on the wallet's page. NOT RUN since the welcome waits.
-await step("a new account has no PSI of its own: 100.0000 waits from genesis; the user accepts PSI and claims it through the wallet's plugin, and takes PSI in automatically from then on", async () => {
-    const before = await page.evaluate(() => window.plugin.call("balances", window.page1));
-    const own = before.edges.find((e) => e.node.token.id === 1)?.node;
-    expect(!own || /^0(\.0+)?$/.test(own.amount), `PSI is ${own?.amount} before anything was accepted`);
-    await page.waitForFunction(async () => (await window.plugin.call("waiting", window.page1)).edges.some((e) => e.node.incoming && e.node.creditor === "genesis"), null, { timeout: 30000, polling: 500 });
-    const waits = (await page.evaluate(() => window.plugin.call("waiting", window.page1))).edges.map((e) => e.node).filter((n) => n.incoming && n.creditor === "genesis");
-    expect(waits.length === 1 && waits[0].amount === "100.0000" && waits[0].memo === "Welcome", `what waits from genesis is ${JSON.stringify(waits)}`);
-    await page.evaluate((w) => window.plugin.call("accept", { token: w.token_id, creditor: "genesis", tag: w.tag, memo: "" }), waits[0]);
-    await page.evaluate(() => window.plugin.call("set_token_state", { token: 1, state: "accept" }));
-    await page.waitForFunction(async () => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount === "100.0000", null, { timeout: 30000, polling: 500 });
-    return "100.0000 PSI claimed";
+// A SIGN-UP TAKES THE INVITE'S GIFT (gofractally/psibase#2532): the account's first transaction, signed in the
+// vault's window as the sign-up ends, accepts PSI and takes what the invite carried (100.0000 as
+// tools/signup/open-signup.sh sets the sign-up service). So a new account has its PSI when it first reaches the
+// wallet, and nothing waits for it. (Before, 100.0000 waited from genesis until the user accepted and claimed them
+// with the wallet plugin's `accept`; a claim through the plugin is walked on the wallet's page by
+// Tokens/ui/e2e/wallet.mjs, and no longer here: nothing is left waiting to claim.)
+await step("a new account has the invite's gift as its own: 100.0000 PSI, taken in the sign-up; nothing waits for it", async () => {
+    await page.waitForFunction(async () => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount === "100.0000", null, { timeout: 30000, polling: 500 }).catch(() => undefined);
+    const got = await page.evaluate(() => window.plugin.call("balances", window.page1));
+    const own = got.edges.find((e) => e.node.token.id === 1)?.node;
+    expect(own?.amount === "100.0000", `PSI is ${own?.amount} when the new account first reaches the wallet`);
+    const waits = (await page.evaluate(() => window.plugin.call("waiting", window.page1))).edges.map((e) => e.node).filter((n) => n.incoming);
+    expect(waits.length === 0, `something still waits for the new account: ${JSON.stringify(waits)}`);
+    return "100.0000 PSI, nothing waiting";
 });
 
 await step("balances: 100.0000 PSI, read at a block, from the plugin", async () => {
@@ -1313,7 +1314,7 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 // (It exists: this chain was used before.)
             }
             try {
-                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "welcome", data: { account: app } }]));
+                P(["push", "-"], JSON.stringify([{ sender: "prod", service: "genesis", method: "release", data: { to: app, amount: { value: 1000000 } } }]));
             } catch (e) {
                 throw new Error(`${app} could not be funded (was the chain booted by demo-chain.sh?): ${String(e.stderr ?? e).slice(0, 300)}`);
             }
@@ -2224,13 +2225,13 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     // longer made BY another. The accounts' "Create an account", then the service's pages, then the vault's.)
     await page.goto(`${SIGN_IN}?step=account&app=tokens&path=/`);
     await page.click('#acct-list button[data-signup="provider"]', { timeout: 60000 });
-    await page.waitForSelector("#providers button", { timeout: 60000 });
-    await page.click("#providers button >> nth=0");
-    await providerSignIn(B);
-    await page.waitForSelector("#form:not([hidden]) #name", { timeout: 60000 });
-    if ((await page.inputValue("#name")) !== B) await page.fill("#name", B);
-    await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
-    await page.click("#create");
+    await signedUp(B);
+    // A SIGN-UP THAT BEGAN AT THE WALLET'S ACCOUNT STEP DOES NOT COME BACK TO THE WALLET AS THE NEW ACCOUNT
+    // (gofractally/psibase#2532): the new account is signed in at Home, and the wallet is still entered as the
+    // account it had. The visitor chooses the new one for the wallet, as any other of this device's.
+    await page.goto(`${SIGN_IN}?step=account&app=tokens&path=/`);
+    await page.click(`button:has-text("Continue as ${B}")`, { timeout: 60000 });
+    await carryOn(visitor, B, { host: `tokens.${root}`, switching: true });
     await onTokens(page);
     await enteredAs(B, other);
     const state = await other.evaluate(() => window.plugin.state());

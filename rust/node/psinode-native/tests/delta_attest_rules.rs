@@ -17,7 +17,10 @@
 //! names, is `fork_db::validate_delta_commit_signature`, shown on a live
 //! chain with keys (the phase `keys` of `delta_attest_live.py`).
 
-use psibase::{AccountNumber, Checksum256, DeltaAttestRow, DeltaCommit, DeltaCommitRow, DeltaSetRef, ProducerChangeBlocks};
+use psibase::{
+    AccountNumber, Checksum256, DeltaAttestRow, DeltaCommit, DeltaCommitRow, DeltaSetRef,
+    ProducerChangeBlocks,
+};
 use psinode_native::delta_attest::{self as attest, Rows};
 use psinode_native::error::Result;
 use serde_json::Value;
@@ -67,11 +70,18 @@ fn checksum(value: &Value) -> Checksum256 {
 }
 
 fn set_ref(value: &Value) -> Option<DeltaSetRef> {
-    (!value.is_null()).then(|| DeltaSetRef { through: number(&value["through"]), id: checksum(&value["id"]) })
+    (!value.is_null()).then(|| DeltaSetRef {
+        through: number(&value["through"]),
+        id: checksum(&value["id"]),
+    })
 }
 
 fn commit_row(value: &Value) -> DeltaCommitRow {
-    DeltaCommitRow { producer: account(&value["producer"]), through: number(&value["through"]), commit: checksum(&value["commit"]) }
+    DeltaCommitRow {
+        producer: account(&value["producer"]),
+        through: number(&value["through"]),
+        commit: checksum(&value["commit"]),
+    }
 }
 
 fn attest_row(value: &Value) -> Option<DeltaAttestRow> {
@@ -84,14 +94,25 @@ fn attest_row(value: &Value) -> Option<DeltaAttestRow> {
             .as_array()
             .unwrap()
             .iter()
-            .map(|range| ProducerChangeBlocks { first: number(&range[0]), last: number(&range[1]) })
+            .map(|range| ProducerChangeBlocks {
+                first: number(&range[0]),
+                last: number(&range[1]),
+            })
             .collect(),
     })
 }
 
 /// The rows of a `state` or an `after`.
 fn rows_of(value: &Value) -> (Vec<DeltaCommitRow>, Option<DeltaAttestRow>) {
-    (value["commits"].as_array().unwrap().iter().map(commit_row).collect(), attest_row(&value["attest"]))
+    (
+        value["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(commit_row)
+            .collect(),
+        attest_row(&value["attest"]),
+    )
 }
 
 fn names(value: &Value) -> Vec<AccountNumber> {
@@ -102,15 +123,22 @@ fn names(value: &Value) -> Vec<AccountNumber> {
 /// (33 bytes), with a low s.
 fn verifies(public: &[u8], signed: &[u8], proof: &[u8]) -> bool {
     use k256::ecdsa::signature::Verifier;
-    let Ok(key) = k256::ecdsa::VerifyingKey::from_sec1_bytes(public) else { return false };
-    let Ok(signature) = k256::ecdsa::Signature::from_slice(proof) else { return false };
+    let Ok(key) = k256::ecdsa::VerifyingKey::from_sec1_bytes(public) else {
+        return false;
+    };
+    let Ok(signature) = k256::ecdsa::Signature::from_slice(proof) else {
+        return false;
+    };
     signature.normalize_s().is_none() && key.verify(signed, &signature).is_ok()
 }
 
 #[test]
 fn the_rules_as_a_block_is_applied() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/delta-attest-rules.json");
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("delta-attest-rules.json")).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/delta-attest-rules.json");
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("delta-attest-rules.json"))
+            .unwrap();
     // The names and their numbers.
     for (name, value) in file["producers"].as_object().unwrap() {
         let parsed: AccountNumber = name.parse().unwrap();
@@ -121,7 +149,11 @@ fn the_rules_as_a_block_is_applied() {
     let mut signatures = 0;
     for signature in file["signatures"].as_array().unwrap() {
         assert_eq!(
-            verifies(&public(&signature["key"]), &bytes(&signature["signed"]), &bytes(&signature["proof"])),
+            verifies(
+                &public(&signature["key"]),
+                &bytes(&signature["signed"]),
+                &bytes(&signature["proof"])
+            ),
             signature["verifies"].as_bool().unwrap(),
             "the signature {signature}"
         );
@@ -134,68 +166,137 @@ fn the_rules_as_a_block_is_applied() {
         let rows = Mem::default();
         let (commits, row) = rows_of(&case["state"]);
         for commit in &commits {
-            rows.put(&psio::to_key(&psibase::delta_commit_key(commit.through, commit.producer)), &psio::to_pssz(commit)).unwrap();
+            rows.put(
+                &psio::to_key(&psibase::delta_commit_key(commit.through, commit.producer)),
+                &psio::to_pssz(commit),
+            )
+            .unwrap();
         }
         if let Some(row) = &row {
-            rows.put(&psio::to_key(&psibase::delta_attest_key()), &psio::to_pssz(row)).unwrap();
+            rows.put(
+                &psio::to_key(&psibase::delta_attest_key()),
+                &psio::to_pssz(row),
+            )
+            .unwrap();
         }
         // (the state is as the file gives it: in key order)
-        assert_eq!(attest::commits(&rows).unwrap(), commits, "{name}: the state's commits are in key order");
+        assert_eq!(
+            attest::commits(&rows).unwrap(),
+            commits,
+            "{name}: the state's commits are in key order"
+        );
         let block = &case["block"];
         let current = names(&block["producers"]);
         let next = (!block["nextProducers"].is_null()).then(|| names(&block["nextProducers"]));
-        let producers = attest::Producers { current: &current, next: next.as_deref() };
+        let producers = attest::Producers {
+            current: &current,
+            next: next.as_deref(),
+        };
         let mut signed = true;
-        let block_commits: Option<Vec<DeltaCommit>> = (!block["deltaCommits"].is_null()).then(|| {
-            block["deltaCommits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| {
-                    let commit = DeltaCommit {
-                        producer: account(&value["producer"]),
-                        through: number(&value["through"]),
-                        commit: checksum(&value["commit"]),
-                        proof: bytes(&value["proof"]),
-                    };
-                    // The commit is of the set the file says, and its
-                    // proof verifies with the key the file says, or not.
-                    assert_eq!(commit.commit, psibase::delta_commit_hash(&checksum(&value["set"]), commit.producer, commit.through), "{name}");
-                    let message = psibase::delta_commit_signed(commit.producer, commit.through, &commit.commit);
-                    let good = verifies(&public(&value["key"]), &message, &commit.proof);
-                    assert_eq!(good, value["verifies"].as_bool().unwrap(), "{name}: the proof of {}", commit.producer);
-                    signed &= good;
-                    commit
-                })
-                .collect()
-        });
+        let block_commits: Option<Vec<DeltaCommit>> =
+            (!block["deltaCommits"].is_null()).then(|| {
+                block["deltaCommits"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|value| {
+                        let commit = DeltaCommit {
+                            producer: account(&value["producer"]),
+                            through: number(&value["through"]),
+                            commit: checksum(&value["commit"]),
+                            proof: bytes(&value["proof"]),
+                        };
+                        // The commit is of the set the file says, and its
+                        // proof verifies with the key the file says, or not.
+                        assert_eq!(
+                            commit.commit,
+                            psibase::delta_commit_hash(
+                                &checksum(&value["set"]),
+                                commit.producer,
+                                commit.through
+                            ),
+                            "{name}"
+                        );
+                        let message = psibase::delta_commit_signed(
+                            commit.producer,
+                            commit.through,
+                            &commit.commit,
+                        );
+                        let good = verifies(&public(&value["key"]), &message, &commit.proof);
+                        assert_eq!(
+                            good,
+                            value["verifies"].as_bool().unwrap(),
+                            "{name}: the proof of {}",
+                            commit.producer
+                        );
+                        signed &= good;
+                        commit
+                    })
+                    .collect()
+            });
         let reveal = set_ref(&block["deltaSet"]);
         let (num, irreversible) = (number(&block["num"]), number(&block["irreversible"]));
         let result = if signed {
-            attest::note_block(&rows, num, irreversible, block["previousWithinChange"].as_bool().unwrap())
-                .and_then(|()| attest::apply_received(&rows, num, irreversible, &producers, block_commits.as_deref(), reveal.as_ref()))
+            attest::note_block(
+                &rows,
+                num,
+                irreversible,
+                block["previousWithinChange"].as_bool().unwrap(),
+            )
+            .and_then(|()| {
+                attest::apply_received(
+                    &rows,
+                    num,
+                    irreversible,
+                    &producers,
+                    block_commits.as_deref(),
+                    reveal.as_ref(),
+                )
+            })
         } else {
-            Err(psinode_native::error::Error::msg("a commit's signature does not verify"))
+            Err(psinode_native::error::Error::msg(
+                "a commit's signature does not verify",
+            ))
         };
         match (case["outcome"].as_str().unwrap(), result) {
             ("accepted", Ok(())) => {
                 accepted += 1;
                 let after = rows_of(&case["after"]);
-                let has_row = rows.get(&psio::to_key(&psibase::delta_attest_key())).unwrap().is_some();
-                let now = (attest::commits(&rows).unwrap(), has_row.then(|| attest::state(&rows).unwrap()));
+                let has_row = rows
+                    .get(&psio::to_key(&psibase::delta_attest_key()))
+                    .unwrap()
+                    .is_some();
+                let now = (
+                    attest::commits(&rows).unwrap(),
+                    has_row.then(|| attest::state(&rows).unwrap()),
+                );
                 if now != after {
-                    wrong.push(format!("{name}: the rows after are {now:?}, the file says {after:?}"));
+                    wrong.push(format!(
+                        "{name}: the rows after are {now:?}, the file says {after:?}"
+                    ));
                 }
                 // Nothing else was written.
-                assert_eq!(rows.0.borrow().len(), now.0.len() + has_row as usize, "{name}");
+                assert_eq!(
+                    rows.0.borrow().len(),
+                    now.0.len() + has_row as usize,
+                    "{name}"
+                );
             }
             ("refused", Err(_)) => refused += 1,
-            ("accepted", Err(e)) => wrong.push(format!("{name}: refused ({e}), the file says accepted")),
-            ("refused", Ok(())) => wrong.push(format!("{name}: accepted, the file says refused ({})", case["why"])),
+            ("accepted", Err(e)) => {
+                wrong.push(format!("{name}: refused ({e}), the file says accepted"))
+            }
+            ("refused", Ok(())) => wrong.push(format!(
+                "{name}: accepted, the file says refused ({})",
+                case["why"]
+            )),
             other => panic!("{name}: {other:?}"),
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(accepted >= 30 && refused >= 30, "{accepted} accepted, {refused} refused");
+    assert!(
+        accepted >= 30 && refused >= 30,
+        "{accepted} accepted, {refused} refused"
+    );
     println!("delta-attest-rules: {accepted} accepted, {refused} refused, {signatures} signatures");
 }

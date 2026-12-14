@@ -63,10 +63,18 @@ fn main() -> ExitCode {
     // The operator's word about this start (consensus_record.rs)
     psinode::consensus_record::set_skip_wait(options.skip_consensus_record_wait);
     // and the bounds of the wait it would end (config file or command line)
-    psinode::consensus_record::set_wait_bounds(options.consensus_record_wait_min, options.consensus_record_wait_max);
+    psinode::consensus_record::set_wait_bounds(
+        options.consensus_record_wait_min,
+        options.consensus_record_wait_max,
+    );
     let vm_engine = std::env::var("PSIBASE_VM_ENGINE").ok();
     let debug = std::env::var("PSIBASE_DEBUG_SERVICES").ok();
-    let startup = match psinode::startup::prepare(&options, &env.current_dir, vm_engine.as_deref(), debug.as_deref()) {
+    let startup = match psinode::startup::prepare(
+        &options,
+        &env.current_dir,
+        vm_engine.as_deref(),
+        debug.as_deref(),
+    ) {
         Ok(startup) => startup,
         Err(message) => {
             // The C++ logs this as an error (if a logger is configured by
@@ -76,7 +84,10 @@ fn main() -> ExitCode {
         }
     };
     if set("PSINODE_RS_PRINT_CONFIG") {
-        println!("{}", psinode::startup::effective_configuration_text(&options, &startup));
+        println!(
+            "{}",
+            psinode::startup::effective_configuration_text(&options, &startup)
+        );
         return ExitCode::SUCCESS;
     }
     // With no logger configured nothing is logged, as in the C++. That is
@@ -95,25 +106,38 @@ fn main() -> ExitCode {
         eprintln!("{}", e.0);
         return ExitCode::FAILURE;
     }
-    if let Some(warning) = psinode::consensus_record::short_wait_warning(options.consensus_record_wait_max) {
+    if let Some(warning) =
+        psinode::consensus_record::short_wait_warning(options.consensus_record_wait_max)
+    {
         log::warn!(target: "psinode", "{warning}");
     }
     let packages = Some(env.package_path()).filter(|p| p.is_dir());
-    let result = Settings::new(&options, &startup, packages).and_then(|settings| match &options.rust.dump_state {
-        Some(path) => {
-            psinode::run::run_dump(&settings, &startup.current_dir_join(path), &options.rust.dump_dbs).map(|()| 0)
+    let result = Settings::new(&options, &startup, packages).and_then(|settings| {
+        match &options.rust.dump_state {
+            Some(path) => psinode::run::run_dump(
+                &settings,
+                &startup.current_dir_join(path),
+                &options.rust.dump_dbs,
+            )
+            .map(|()| 0),
+            None => psinode::mounts::install(&options, &startup, &settings).and_then(|()| {
+                // With the node-local services the HTTP server has the unix
+                // sockets; without them the status endpoint does.
+                let mut subsystems: Vec<Box<dyn psinode::run::Subsystem>> = Vec::new();
+                if settings.packages.is_none() {
+                    subsystems.push(Box::new(psinode::status::StatusEndpoint {
+                        paths: settings.local_sockets.clone(),
+                    }));
+                }
+                psinode::run::run(
+                    &options,
+                    &startup,
+                    &settings,
+                    &env.config_template_path(),
+                    subsystems,
+                )
+            }),
         }
-        None => psinode::mounts::install(&options, &startup, &settings).and_then(|()| {
-            // With the node-local services the HTTP server has the unix
-            // sockets; without them the status endpoint does.
-            let mut subsystems: Vec<Box<dyn psinode::run::Subsystem>> = Vec::new();
-            if settings.packages.is_none() {
-                subsystems.push(Box::new(psinode::status::StatusEndpoint {
-                    paths: settings.local_sockets.clone(),
-                }));
-            }
-            psinode::run::run(&options, &startup, &settings, &env.config_template_path(), subsystems)
-        }),
     });
     let code = match result {
         Ok(code) => code,
@@ -132,9 +156,14 @@ fn main() -> ExitCode {
             let args = psinode::admin_config::restart_arguments(&options.command_line, &restart);
             log::info!(target: "psinode", "{}", if restart.args.soft { "Soft restart (a new process, as every restart of psinode-rs)" } else { "Restart" });
             psinode::logging::shutdown();
-            let program = std::env::args_os().next().unwrap_or_else(|| "psinode-rs".into());
+            let program = std::env::args_os()
+                .next()
+                .unwrap_or_else(|| "psinode-rs".into());
             let error = psinode::admin_config::exec_restart(&program, &options.database, &args);
-            eprintln!("psinode: restart failed: {}: {error}", program.to_string_lossy());
+            eprintln!(
+                "psinode: restart failed: {}: {error}",
+                program.to_string_lossy()
+            );
             return ExitCode::FAILURE;
         }
     }

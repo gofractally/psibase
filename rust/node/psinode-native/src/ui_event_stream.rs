@@ -195,7 +195,10 @@ pub fn channel() -> (Publisher, mpsc::Receiver<Item>) {
 
 fn bump(counter: &AtomicU64, by: u64) {
     // One writer per counter: a load and a store, no locked instruction.
-    counter.store(counter.load(Ordering::Relaxed).wrapping_add(by), Ordering::Relaxed);
+    counter.store(
+        counter.load(Ordering::Relaxed).wrapping_add(by),
+        Ordering::Relaxed,
+    );
 }
 
 impl Publisher {
@@ -217,7 +220,8 @@ impl Publisher {
     /// thread does per transaction when nobody listens.
     pub fn wanted(&self) -> bool {
         self.taken.subscribers.load(Ordering::Relaxed) != 0
-            || self.subscriptions.sent.load(Ordering::Relaxed) != self.taken.subscriptions.load(Ordering::Relaxed)
+            || self.subscriptions.sent.load(Ordering::Relaxed)
+                != self.taken.subscriptions.load(Ordering::Relaxed)
     }
 
     /// The executing thread's call with the events where they lie: copies
@@ -226,7 +230,13 @@ impl Publisher {
     /// and says so (`false`): the caller keeps them for the next call, so
     /// that a subscriber that arrives inside the block is still sent the
     /// whole block, in order.
-    pub fn publish_if_wanted(&self, block_num: BlockNum, tx_index: u32, tx_id: Checksum256, events: &[EmittedEvent]) -> bool {
+    pub fn publish_if_wanted(
+        &self,
+        block_num: BlockNum,
+        tx_index: u32,
+        tx_id: Checksum256,
+        events: &[EmittedEvent],
+    ) -> bool {
         if !self.wanted() {
             return false;
         }
@@ -240,7 +250,13 @@ impl Publisher {
     /// the channel and returns; never waits. `false`: not taken (the
     /// consumer is too far behind, or there is none); the subscribers are
     /// told to read again.
-    pub fn publish(&self, block_num: BlockNum, tx_index: u32, tx_id: Checksum256, events: Vec<EmittedEvent>) -> bool {
+    pub fn publish(
+        &self,
+        block_num: BlockNum,
+        tx_index: u32,
+        tx_id: Checksum256,
+        events: Vec<EmittedEvent>,
+    ) -> bool {
         let bytes: u64 = events.iter().map(|e| e.event.len() as u64).sum();
         let waiting = self
             .sent
@@ -252,7 +268,9 @@ impl Publisher {
             .transaction_bytes
             .load(Ordering::Relaxed)
             .wrapping_sub(self.taken.transaction_bytes.load(Ordering::Relaxed));
-        if waiting >= MAX_TRANSACTIONS_WAITING || (waiting != 0 && waiting_bytes + bytes > MAX_BYTES_WAITING) {
+        if waiting >= MAX_TRANSACTIONS_WAITING
+            || (waiting != 0 && waiting_bytes + bytes > MAX_BYTES_WAITING)
+        {
             self.lost.store(true, Ordering::Relaxed);
             bump(&self.sent.dropped_transactions, 1);
             return false;
@@ -294,7 +312,11 @@ impl Publisher {
             return false;
         }
         let lost = self.lost.load(Ordering::Relaxed);
-        if self.tx.send(Item::Block(Box::new(block), Instant::now(), lost)).is_err() {
+        if self
+            .tx
+            .send(Item::Block(Box::new(block), Instant::now(), lost))
+            .is_err()
+        {
             return false;
         }
         if lost {
@@ -459,7 +481,11 @@ pub fn run(rx: mpsc::Receiver<Item>, mut dispatcher: Dispatcher, progress: Arc<C
                 bump(&progress.transactions, 1);
                 bump(
                     &progress.transaction_bytes,
-                    transaction.events.iter().map(|e| e.event.len() as u64).sum(),
+                    transaction
+                        .events
+                        .iter()
+                        .map(|e| e.event.len() as u64)
+                        .sum(),
                 );
                 dispatcher.transaction(transaction, lost, now);
             }
@@ -473,7 +499,9 @@ pub fn run(rx: mpsc::Receiver<Item>, mut dispatcher: Dispatcher, progress: Arc<C
                 dispatcher.subscribe(sink, subscription, now);
                 // (the count of sockets first: there is no moment at which
                 // the executing thread sees neither)
-                progress.subscribers.store(dispatcher.subscribers() as u64, Ordering::Relaxed);
+                progress
+                    .subscribers
+                    .store(dispatcher.subscribers() as u64, Ordering::Relaxed);
                 bump(&progress.subscriptions, 1);
             }
             Some(Item::Unsubscribe(key)) => {
@@ -487,8 +515,12 @@ pub fn run(rx: mpsc::Receiver<Item>, mut dispatcher: Dispatcher, progress: Arc<C
             None => {}
         }
         dispatcher.tick(now);
-        progress.frames.store(dispatcher.frames(), Ordering::Relaxed);
-        progress.subscribers.store(dispatcher.subscribers() as u64, Ordering::Relaxed);
+        progress
+            .frames
+            .store(dispatcher.frames(), Ordering::Relaxed);
+        progress
+            .subscribers
+            .store(dispatcher.subscribers() as u64, Ordering::Relaxed);
     }
 }
 
@@ -496,8 +528,8 @@ pub fn run(rx: mpsc::Receiver<Item>, mut dispatcher: Dispatcher, progress: Arc<C
 mod tests {
     use super::*;
     use crate::ui_events::{
-        Counters, EventAudience, EventKey, EventLimits, EventReaders, EventSocketMessage, EventsReset,
-        UiEvent, UiEventBody, UiEventFilter, UiEventHub, BLOCK_EVENT_BIT,
+        Counters, EventAudience, EventKey, EventLimits, EventReaders, EventSocketMessage,
+        EventsReset, UiEvent, UiEventBody, UiEventFilter, UiEventHub, BLOCK_EVENT_BIT,
     };
     use psibase::AccountNumber;
     use std::sync::Mutex;
@@ -523,7 +555,10 @@ mod tests {
         }
         fn ui_message(&self, data: Vec<u8>) -> bool {
             let _held = self.gate.lock().unwrap();
-            self.threads.lock().unwrap().push(std::thread::current().id());
+            self.threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
             self.messages.lock().unwrap().push(data);
             true
         }
@@ -569,7 +604,9 @@ mod tests {
                             .collect::<Vec<_>>()
                             .join(",")
                     ),
-                    EventSocketMessage::EventsReset(EventsReset { block }) => format!("reset {block}"),
+                    EventSocketMessage::EventsReset(EventsReset { block }) => {
+                        format!("reset {block}")
+                    }
                     EventSocketMessage::EventsSubscribed(s) => format!("subscribed {}", s.block),
                     EventSocketMessage::EventsGap(g) => format!("gap {}", g.oldest),
                     EventSocketMessage::QueryResult(_) => "result".to_string(),
@@ -630,7 +667,11 @@ mod tests {
         UiEventFilter {
             service: account(service),
             mask,
-            user: if user.is_empty() { AccountNumber::default() } else { account(user) },
+            user: if user.is_empty() {
+                AccountNumber::default()
+            } else {
+                account(user)
+            },
             sub,
             from: 0,
         }
@@ -642,13 +683,20 @@ mod tests {
         let limits = EventLimits::default();
         limits.lag_budget_ms.store(u32::MAX, Ordering::Relaxed);
         let counters = Arc::new(Counters::default());
-        (Dispatcher::new(Arc::new(limits), counters.clone()), counters)
+        (
+            Dispatcher::new(Arc::new(limits), counters.clone()),
+            counters,
+        )
     }
     fn subscribe(d: &mut Dispatcher, sink: &Arc<Capture>, filters: Vec<UiEventFilter>) {
         d.subscribe(sink.clone(), UiSubscription { filters }, Instant::now());
     }
     fn tx(d: &mut Dispatcher, block_num: u32, tx_index: u32, events: Vec<EmittedEvent>) {
-        d.transaction(transaction(block_num, tx_index, events), false, Instant::now());
+        d.transaction(
+            transaction(block_num, tx_index, events),
+            false,
+            Instant::now(),
+        );
     }
     fn head(d: &mut Dispatcher, block: PublishedBlock) {
         let now = Instant::now();
@@ -664,12 +712,23 @@ mod tests {
         let (mut d, counters) = dispatcher();
         start(&mut d, 4);
         let s = sink(1);
-        subscribe(&mut d, &s, vec![filter("tokens", ALL, "", 1), filter("transact", BLOCKS, "", 2)]);
+        subscribe(
+            &mut d,
+            &s,
+            vec![
+                filter("tokens", ALL, "", 1),
+                filter("transact", BLOCKS, "", 2),
+            ],
+        );
         assert_eq!(sent(&s), ["subscribed 4"]);
 
         // Block 5 as it is built: each transaction's events when it is
         // applied, with the number of the block
-        let (a, b, c) = (event("tokens", "a", None), event("tokens", "b", None), event("tokens", "c", None));
+        let (a, b, c) = (
+            event("tokens", "a", None),
+            event("tokens", "b", None),
+            event("tokens", "c", None),
+        );
         tx(&mut d, 5, 1, vec![a.clone(), b.clone()]);
         assert_eq!(sent(&s), ["5:a,b"]);
         assert_eq!(d.open_block(), Some(5));
@@ -687,7 +746,13 @@ mod tests {
         // transactions were not published: a block of a catch-up run)
         tx(&mut d, 6, 1, vec![event("tokens", "d", None)]);
         head(&mut d, block(6, vec![event("tokens", "d", None)]));
-        head(&mut d, block(7, vec![event("tokens", "e", None), event("tokens", "f", None)]));
+        head(
+            &mut d,
+            block(
+                7,
+                vec![event("tokens", "e", None), event("tokens", "f", None)],
+            ),
+        );
         assert_eq!(sent(&s), ["6:d", "6:#", "7:e,f", "7:#"]);
         // A block of which only the beginning was handed over a transaction
         // at a time (nobody was subscribed when its later transactions were
@@ -696,7 +761,14 @@ mod tests {
         tx(&mut d, 8, 1, vec![event("tokens", "g", None)]);
         head(
             &mut d,
-            block(8, vec![event("tokens", "g", None), event("tokens", "h", None), event("tokens", "i", None)]),
+            block(
+                8,
+                vec![
+                    event("tokens", "g", None),
+                    event("tokens", "h", None),
+                    event("tokens", "i", None),
+                ],
+            ),
         );
         assert_eq!(sent(&s), ["8:g", "8:h,i", "8:#"]);
         assert_eq!(counters.resets.load(Ordering::Relaxed), 0);
@@ -712,7 +784,14 @@ mod tests {
         start(&mut d, 4);
         let (alice, bob) = (sink(1), sink(2));
         subscribe(&mut d, &alice, vec![filter("tokens", ALL, "alice", 1)]);
-        subscribe(&mut d, &bob, vec![filter("tokens", ALL, "bob", 1), filter("symbol", ALL, "bob", 2)]);
+        subscribe(
+            &mut d,
+            &bob,
+            vec![
+                filter("tokens", ALL, "bob", 1),
+                filter("symbol", ALL, "bob", 2),
+            ],
+        );
         sent(&alice);
         sent(&bob);
         tx(
@@ -853,7 +932,12 @@ mod tests {
         let early = sink(1);
         subscribe(&mut d, &early, vec![filter("tokens", ALL, "", 1)]);
         sent(&early);
-        tx(&mut d, 5, 1, vec![event("tokens", "a", None), event("symbol", "s", None)]);
+        tx(
+            &mut d,
+            5,
+            1,
+            vec![event("tokens", "a", None), event("symbol", "s", None)],
+        );
         tx(&mut d, 5, 2, vec![event("tokens", "b", None)]);
         // "The events of every block after 4 follow": block 5 is one
         let late = sink(2);
@@ -864,7 +948,11 @@ mod tests {
         // The socket names its subscription again with one more service
         // (x-events gives all of a socket's filters each time): only what
         // the new filter adds is sent of the block so far
-        subscribe(&mut d, &late, vec![filter("tokens", ALL, "", 9), filter("symbol", ALL, "", 9)]);
+        subscribe(
+            &mut d,
+            &late,
+            vec![filter("tokens", ALL, "", 9), filter("symbol", ALL, "", 9)],
+        );
         assert_eq!(sent(&late), ["5:s"]);
         // It was sent part of the block: it is told if the block goes
         d.abandoned(5);
@@ -894,7 +982,9 @@ mod tests {
         assert_eq!(publisher.taken.frames.load(Ordering::Relaxed), 0);
         let mut items = 0;
         while let Ok(item) = rx.try_recv() {
-            assert!(matches!(item, Item::Transaction(ref t, false) if t.block_num == 5 && t.tx_index == items));
+            assert!(
+                matches!(item, Item::Transaction(ref t, false) if t.block_num == 5 && t.tx_index == items)
+            );
             items += 1;
         }
         assert_eq!(items, 100);
@@ -909,12 +999,22 @@ mod tests {
         // The socket does not return from its first message: the
         // publishing thread is not kept by it
         let held = s.gate.lock().unwrap();
-        hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
+        hub.subscribe(
+            s.clone(),
+            UiSubscription {
+                filters: vec![filter("tokens", ALL, "", 1)],
+            },
+        );
         let before = Instant::now();
         for i in 1..=50u32 {
             hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
         }
-        hub.publish(block(5, (1..=50u32).map(|i| event("tokens", &i.to_string(), None)).collect()));
+        hub.publish(block(
+            5,
+            (1..=50u32)
+                .map(|i| event("tokens", &i.to_string(), None))
+                .collect(),
+        ));
         assert!(before.elapsed() < Duration::from_secs(2));
         assert!(s.messages.lock().unwrap().is_empty());
         assert_eq!(hub.stream().sent.transactions.load(Ordering::Relaxed), 50);
@@ -926,7 +1026,10 @@ mod tests {
         assert!(threads.iter().all(|t| *t != here && *t == threads[0]));
         let frames = sent(&s);
         assert_eq!(frames[0], "subscribed 4");
-        assert_eq!(frames[1..], (1..=50).map(|i| format!("5:{i}")).collect::<Vec<_>>());
+        assert_eq!(
+            frames[1..],
+            (1..=50).map(|i| format!("5:{i}")).collect::<Vec<_>>()
+        );
         assert_eq!(hub.stream().taken.frames.load(Ordering::Relaxed), 51);
         assert_eq!(hub.stream().transactions_waiting(), 0);
         hub.stop();
@@ -939,7 +1042,12 @@ mod tests {
         hub.start();
         let s = sink(1);
         hub.head_changed(4, id(4));
-        hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
+        hub.subscribe(
+            s.clone(),
+            UiSubscription {
+                filters: vec![filter("tokens", ALL, "", 1)],
+            },
+        );
         hub.drain();
         assert_eq!(sent(&s), ["subscribed 4"]);
         // The consumer stops in the socket at the first transaction's
@@ -951,13 +1059,20 @@ mod tests {
         for i in 1..=all {
             hub.publish_transaction(5, i, id(i), &vec![event("tokens", &i.to_string(), None)]);
         }
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
         let stream = hub.stream();
         let dropped = stream.sent.dropped_transactions.load(Ordering::Relaxed);
         // (the consumer holds one, or has not taken it yet)
         assert!((999..=1000).contains(&dropped), "{dropped}");
         assert!(stream.transactions_waiting() <= MAX_TRANSACTIONS_WAITING);
-        assert_eq!(stream.sent.transactions.load(Ordering::Relaxed) + dropped, u64::from(all));
+        assert_eq!(
+            stream.sent.transactions.load(Ordering::Relaxed) + dropped,
+            u64::from(all)
+        );
         // The block ends and is the head. The socket reads again; the
         // next block begins
         hub.publish(block(5, vec![]));
@@ -972,7 +1087,10 @@ mod tests {
         // 5; then block 6 as usual
         let taken = (all as u64 - dropped) as usize;
         assert_eq!(frames.len(), taken + 2);
-        assert_eq!(frames[..taken], (1..=taken).map(|i| format!("5:{i}")).collect::<Vec<_>>());
+        assert_eq!(
+            frames[..taken],
+            (1..=taken).map(|i| format!("5:{i}")).collect::<Vec<_>>()
+        );
         assert_eq!(frames[taken..], ["reset 5", "6:six"]);
         assert!(s.closed.lock().unwrap().is_none());
 
@@ -985,7 +1103,10 @@ mod tests {
                 accepted += 1;
             }
         }
-        assert!(accepted < 4000 && accepted * 2000 <= MAX_BYTES_WAITING + 4096, "{accepted}");
+        assert!(
+            accepted < 4000 && accepted * 2000 <= MAX_BYTES_WAITING + 4096,
+            "{accepted}"
+        );
         drop(held);
         hub.drain();
         hub.stop();
@@ -1001,7 +1122,9 @@ mod tests {
         // The consumer stops in the first socket's `EventsSubscribed`
         let first = sink(1);
         let held = first.gate.lock().unwrap();
-        let subscription = || UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] };
+        let subscription = || UiSubscription {
+            filters: vec![filter("tokens", ALL, "", 1)],
+        };
         assert!(hub.subscribe(first.clone(), subscription()));
         // A subscription that waits counts as somebody listening
         assert!(stream.wanted());
@@ -1015,8 +1138,14 @@ mod tests {
             }
         }
         // (the consumer holds the first, or has not taken it yet)
-        assert!((MAX_SUBSCRIPTIONS_WAITING..=MAX_SUBSCRIPTIONS_WAITING + 1).contains(&taken), "{taken}");
-        assert_eq!(refused, stream.subscriptions.refused.load(Ordering::Relaxed));
+        assert!(
+            (MAX_SUBSCRIPTIONS_WAITING..=MAX_SUBSCRIPTIONS_WAITING + 1).contains(&taken),
+            "{taken}"
+        );
+        assert_eq!(
+            refused,
+            stream.subscriptions.refused.load(Ordering::Relaxed)
+        );
         assert!(refused >= 100, "{refused}");
         // A socket that goes is not queued over the bound either
         let before = stream.subscriptions.sent.load(Ordering::Relaxed);
@@ -1024,7 +1153,12 @@ mod tests {
         assert_eq!(stream.subscriptions.sent.load(Ordering::Relaxed), before);
         drop(held);
         hub.drain();
-        assert_eq!(u64::from(hub.subscribers()), taken.min(u64::from(hub.limits.max_subscribers.load(Ordering::Relaxed))));
+        assert_eq!(
+            u64::from(hub.subscribers()),
+            taken.min(u64::from(
+                hub.limits.max_subscribers.load(Ordering::Relaxed)
+            ))
+        );
         // Room again
         assert!(hub.subscribe(sink(1_000_000), subscription()));
         hub.stop();
@@ -1037,7 +1171,12 @@ mod tests {
         hub.start();
         let s = sink(1);
         hub.head_changed(4, id(4));
-        hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
+        hub.subscribe(
+            s.clone(),
+            UiSubscription {
+                filters: vec![filter("tokens", ALL, "", 1)],
+            },
+        );
         hub.publish_transaction(5, 1, id(1), &vec![event("tokens", "a", None)]);
         let guard = StreamedBlock::new(hub.clone(), 5);
         assert_eq!(guard.block_num(), 5);
@@ -1066,13 +1205,21 @@ mod tests {
         assert!(!hub.per_transaction());
         let s = sink(1);
         hub.head_changed(4, id(4));
-        hub.subscribe(s.clone(), UiSubscription { filters: vec![filter("tokens", ALL, "", 1)] });
+        hub.subscribe(
+            s.clone(),
+            UiSubscription {
+                filters: vec![filter("tokens", ALL, "", 1)],
+            },
+        );
         hub.publish_transaction(5, 1, id(1), &vec![event("tokens", "a", None)]);
         hub.abandon(5);
         hub.drain();
         assert_eq!(sent(&s), ["subscribed 4"]);
         assert_eq!(hub.stream().sent.transactions.load(Ordering::Relaxed), 0);
-        hub.publish(block(5, vec![event("tokens", "a", None), event("tokens", "b", None)]));
+        hub.publish(block(
+            5,
+            vec![event("tokens", "a", None), event("tokens", "b", None)],
+        ));
         hub.drain();
         assert_eq!(sent(&s), ["5:a,b"]);
         hub.stop();

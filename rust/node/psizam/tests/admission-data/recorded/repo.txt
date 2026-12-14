@@ -1,4 +1,4 @@
-repo/psizam-debug-dwarf-service.wasm	MA:cf3a6a251b46a2dc	CA:ccdfc611b2f72d28	LA:ccdfc611b2f72d28
-repo/psizam-debug-service.wasm	MA:4815c8db260f9445	CA:e52049de26d7b7d6	LA:e52049de26d7b7d6
+repo/psizam-debug-dwarf-service.wasm	MA:18a377e456e3f9fe	CR:e16cc02873024f15	LA:e5a3553c85c28736
+repo/psizam-debug-service.wasm	MA:03442d5c92a85b08	CR:e16cc02873024f15	LA:6ee30e1cb66677f5
 repo/psizam-policy.wasm	MA:cede7b03b991086a	CR:31cc0abf75890d66	LR:31cc0abf75890d66
-repo/psizam-service.wasm	MA:acf5ab437ce2577d	CA:536ac966c2a6e9d7	LA:536ac966c2a6e9d7
+repo/psizam-service.wasm	MA:9ffbacaad79e0504	CA:d01419b3824de8f2	LA:d01419b3824de8f2

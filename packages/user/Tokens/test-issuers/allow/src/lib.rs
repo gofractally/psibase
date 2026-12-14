@@ -24,7 +24,16 @@ pub mod tables {
     use psibase::AccountNumber;
 
     #[table(name = "TokenTable", index = 0)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Token {
         #[primary_key]
         pub token: u32,
@@ -33,7 +42,16 @@ pub mod tables {
 
     /// An account a rule-1 token may be paid to.
     #[table(name = "AllowedTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Allowed {
         pub token: u32,
         pub account: AccountNumber,
@@ -55,7 +73,10 @@ pub mod service {
     use psibase::*;
 
     fn only_me() {
-        check(get_sender() == get_service(), "only this service's own account");
+        check(
+            get_sender() == get_service(),
+            "only this service's own account",
+        );
     }
 
     /// Creates a token (rule 0 non-transferable, 1 allow-listed), mints
@@ -72,7 +93,9 @@ pub mod service {
         );
         tokens.mint(token, Quantity::new(1_000), "".into());
         tokens.setProxies(token, tokens::PROXY_TRANSFER);
-        TokenTable::read_write().put(&Token { token, rule }).unwrap();
+        TokenTable::read_write()
+            .put(&Token { token, rule })
+            .unwrap();
         token
     }
 
@@ -81,7 +104,12 @@ pub mod service {
         only_me();
         let table = AllowedTable::read_write();
         if allowed {
-            table.put(&Allowed { token: token_id, account }).unwrap();
+            table
+                .put(&Allowed {
+                    token: token_id,
+                    account,
+                })
+                .unwrap();
         } else {
             table.erase(&(token_id, account));
         }
@@ -101,7 +129,10 @@ pub mod service {
         flags: u8,
         terms: u8,
     ) -> bool {
-        check(get_sender() == TOKENS, "only the token service asks an issuer");
+        check(
+            get_sender() == TOKENS,
+            "only the token service asks an issuer",
+        );
         let me = get_service();
         let Some(token) = TokenTable::read().get_index_pk().get(&token_id) else {
             abort_message("ti-allow: not a token of this issuer");
@@ -110,7 +141,12 @@ pub mod service {
         if sender == me || to_issuer {
             return false;
         }
-        if token.rule == 1 && AllowedTable::read().get_index_pk().get(&(token_id, to.beneficiary)).is_some() {
+        if token.rule == 1
+            && AllowedTable::read()
+                .get_index_pk()
+                .get(&(token_id, to.beneficiary))
+                .is_some()
+        {
             return false;
         }
         abort_message(if token.rule == 1 {

@@ -52,6 +52,7 @@ fn status(previous: Checksum256) -> StatusRow {
     let mut head = BlockInfo::default();
     head.header.previous = previous;
     StatusRow {
+        debug: None,
         chainId: [0; 32],
         current: Default::default(),
         head: Some(head),
@@ -429,7 +430,12 @@ fn the_record_databases_are_written_by_native_code_and_read_through_a_database()
     let shared =
         SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
     let writer = shared.create_writer();
-    let records = [DbId::BlockConfirm, DbId::ProducerChange, DbId::FirstBlock, DbId::DeltaReveal];
+    let records = [
+        DbId::BlockConfirm,
+        DbId::ProducerChange,
+        DbId::FirstBlock,
+        DbId::DeltaReveal,
+    ];
     let key = |num: u32| psio::to_key(&num);
     for (i, db) in records.iter().enumerate() {
         for num in [7u32, 300, 2] {
@@ -463,7 +469,10 @@ fn the_record_databases_are_written_by_native_code_and_read_through_a_database()
         assert_eq!(value_at(&db, *id, &key(7)), format!("{i}:7").as_bytes());
         assert!(db.kv_contains(*id, &key(300)).unwrap());
         assert!(!db.kv_contains(*id, &key(8)).unwrap());
-        assert_eq!(db.kv_less_than_raw(*id, &key(7), 0).unwrap().unwrap().key, key(2));
+        assert_eq!(
+            db.kv_less_than_raw(*id, &key(7), 0).unwrap().unwrap().key,
+            key(2)
+        );
         assert_eq!(db.kv_less_than_raw(*id, &key(2), 0).unwrap(), None);
         assert_eq!(db.kv_max_raw(*id, &[]).unwrap().unwrap().key, key(300));
         // No write through a database, in a section or not.
@@ -706,6 +715,19 @@ fn persistent_subjective_survives_while_session_databases_reset() {
         assert_eq!(value(&db, DbId::NativeSubjective), b"committed");
         assert_eq!(value(&db, DbId::Session), b"<missing>");
         assert_eq!(value(&db, DbId::NativeSession), b"<missing>");
+        db.abort_subjective().unwrap();
+    }
+    // The same through a write session, which is how the tester holds every
+    // chain it opens (`psibase create-snapshot` on a stopped node): a read
+    // of a node-local database does not wait to be its writer.
+    {
+        let shared = SharedDatabase::open(&path, &config(), OpenMode::ReadOnly).unwrap();
+        let writer = shared.create_writer();
+        let db = Database::new(shared.clone(), shared.get_head());
+        let _session = db.start_write(writer).unwrap();
+        db.checkout_subjective().unwrap();
+        assert_eq!(value(&db, DbId::Subjective), b"committed");
+        assert_eq!(value(&db, DbId::NativeSubjective), b"committed");
         db.abort_subjective().unwrap();
     }
 }
@@ -1012,8 +1034,13 @@ fn a_tree_built_by_an_owned_writer_is_adopted_into_the_block() {
 #[test]
 fn an_entry_written_again_loses_the_part_of_an_events_database_that_has_no_row() {
     for emptied in [false, true] {
-        let scratch = Scratch::new(if emptied { "entry-again-emptied" } else { "entry-again-new" });
-        let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+        let scratch = Scratch::new(if emptied {
+            "entry-again-emptied"
+        } else {
+            "entry-again-new"
+        });
+        let shared =
+            SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
         let writer = shared.create_writer();
         let id = block_id(7, 0);
         let first = {
@@ -1026,7 +1053,10 @@ fn an_entry_written_again_loses_the_part_of_an_events_database_that_has_no_row()
             session.write_revision(&id).unwrap()
         };
         {
-            let read = shared.get_revision(&writer, &id).unwrap().expect("the entry");
+            let read = shared
+                .get_revision(&writer, &id)
+                .unwrap()
+                .expect("the entry");
             let reader = Database::new(shared.clone(), read);
             let _read = reader.start_read().unwrap();
             assert_eq!(value_at(&reader, DbId::Events2, b"row"), b"old");
@@ -1034,7 +1064,11 @@ fn an_entry_written_again_loses_the_part_of_an_events_database_that_has_no_row()
         // Written again: either the same state with the rows of the
         // three removed (what the loader of a snapshot file does), or a
         // state that never had any.
-        let base = if emptied { first } else { shared.empty_revision() };
+        let base = if emptied {
+            first
+        } else {
+            shared.empty_revision()
+        };
         let db = Database::new(shared.clone(), base);
         let session = db.start_write(writer.clone()).unwrap();
         put(&db, DbId::Service, b"two");
@@ -1045,12 +1079,19 @@ fn an_entry_written_again_loses_the_part_of_an_events_database_that_has_no_row()
         }
         let second = session.write_revision(&id).unwrap();
         shared.set_head(&writer, second).unwrap();
-        let read = shared.get_revision(&writer, &id).unwrap().expect("the entry");
+        let read = shared
+            .get_revision(&writer, &id)
+            .unwrap()
+            .expect("the entry");
         let reader = Database::new(shared.clone(), read);
         let _read = reader.start_read().unwrap();
         assert_eq!(value(&reader, DbId::Service), b"two", "emptied: {emptied}");
         for events in [DbId::Events1, DbId::Events2, DbId::Events3] {
-            assert_eq!(value_at(&reader, events, b"row"), b"<missing>", "{events:?}, emptied: {emptied}: the old rows came back");
+            assert_eq!(
+                value_at(&reader, events, b"row"),
+                b"<missing>",
+                "{events:?}, emptied: {emptied}: the old rows came back"
+            );
         }
     }
 }

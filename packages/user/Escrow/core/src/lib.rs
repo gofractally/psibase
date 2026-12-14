@@ -221,12 +221,23 @@ pub type Result<T> = core::result::Result<T, Error>;
 pub enum Event {
     /// HISTORY and UI, to the ticket's readers (`Ticket::readers` of the
     /// ticket after the step): a step that moved nothing.
-    Stepped { ticket: Ticket, by: Account, step: u8, closed: bool, memo: String, data: Vec<u8> },
+    Stepped {
+        ticket: Ticket,
+        by: Account,
+        step: u8,
+        closed: bool,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// UI only, to the ticket's readers: a step moved funds; the
     /// token ledger's transfer is its record.
     Changed { ticket: u128, readers: Vec<Account> },
     /// HISTORY and UI, public.
-    AgentSet { agent: Account, registered: bool, description: String },
+    AgentSet {
+        agent: Account,
+        registered: bool,
+        description: String,
+    },
 }
 
 /// What the state machine needs: the escrow's own rows, the clock, and
@@ -257,7 +268,16 @@ pub trait Chain {
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look>;
     /// `terms`: what the transfer expects of the destination, and what
     /// a row the escrow opens by it opens with; 0 states nothing.
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, memo: &str, data: &[u8], terms: u8) -> Result<()>;
+    fn transfer(
+        &mut self,
+        token: Tid,
+        from: &Addr,
+        to: &Addr,
+        amount: Amount,
+        memo: &str,
+        data: &[u8],
+        terms: u8,
+    ) -> Result<()>;
     /// The amount at an address the escrow is a party of.
     fn held(&mut self, token: Tid, addr: &Addr) -> Result<Amount> {
         Ok(self.look(token, addr)?.amount)
@@ -266,7 +286,9 @@ pub trait Chain {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Register { description: String },
+    Register {
+        description: String,
+    },
     Unregister,
     /// The buyer opens a deal: the escrow pulls `amount` out of
     /// `{buyer, escrow, FUNDING, ticket}`, which the buyer funded, into
@@ -276,28 +298,87 @@ pub enum Action {
     /// number of the buyer's choosing, which tags its FUNDING address
     /// and is part of the ticket's id (`ticket_id`); two openings by one
     /// buyer in one second need different seeds. Answers the id.
-    Open { seed: u32, agent: Account, seller: Account, token: Tid, amount: Amount, term: u32, memo: String, data: Vec<u8> },
+    Open {
+        seed: u32,
+        agent: Account,
+        seller: Account,
+        token: Tid,
+        amount: Amount,
+        term: u32,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// The buyer releases `amount` of what is held to the seller; 0 for all.
-    Release { ticket: u128, amount: Amount, memo: String, data: Vec<u8> },
+    Release {
+        ticket: u128,
+        amount: Amount,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// The seller pays the buyer back `amount` of what is held; 0 for all.
-    Refund { ticket: u128, amount: Amount, memo: String, data: Vec<u8> },
-    Dispute { ticket: u128, memo: String, data: Vec<u8> },
+    Refund {
+        ticket: u128,
+        amount: Amount,
+        memo: String,
+        data: Vec<u8>,
+    },
+    Dispute {
+        ticket: u128,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// The agent divides what is held of a disputed ticket.
-    Resolve { ticket: u128, to_seller: Amount, to_buyer: Amount, memo: String, data: Vec<u8> },
-    Propose { ticket: u128, to_seller: Amount, to_buyer: Amount, memo: String, data: Vec<u8> },
-    Withdraw { ticket: u128, memo: String, data: Vec<u8> },
-    Accept { ticket: u128, to_seller: Amount, to_buyer: Amount, memo: String, data: Vec<u8> },
+    Resolve {
+        ticket: u128,
+        to_seller: Amount,
+        to_buyer: Amount,
+        memo: String,
+        data: Vec<u8>,
+    },
+    Propose {
+        ticket: u128,
+        to_seller: Amount,
+        to_buyer: Amount,
+        memo: String,
+        data: Vec<u8>,
+    },
+    Withdraw {
+        ticket: u128,
+        memo: String,
+        data: Vec<u8>,
+    },
+    Accept {
+        ticket: u128,
+        to_seller: Amount,
+        to_buyer: Amount,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// The seller has what is held released to it, after the expiry.
-    Claim { ticket: u128, memo: String, data: Vec<u8> },
+    Claim {
+        ticket: u128,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// The buyer takes back what was released to the seller and the
     /// seller did not collect within its time. THE ONLY WAY THE ESCROW
     /// EVER WITHDRAWS FROM A RELEASED ADDRESS.
-    Reclaim { ticket: u128, memo: String, data: Vec<u8> },
+    Reclaim {
+        ticket: u128,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// Removes a ticket of which nothing is held and nothing released
     /// to the seller is uncollected. Anyone.
-    Finish { ticket: u128 },
+    Finish {
+        ticket: u128,
+    },
     /// Closes a ticket whose token is cancelled or gone.
-    Abandon { ticket: u128, memo: String, data: Vec<u8> },
+    Abandon {
+        ticket: u128,
+        memo: String,
+        data: Vec<u8>,
+    },
 }
 
 fn require(ok: bool, error: Error) -> Result<()> {
@@ -357,9 +438,25 @@ fn done<C: Chain>(c: &mut C, t: &Ticket, held: Amount) -> Result<bool> {
 /// ONE MOVEMENT out of the ticket's HELD address to a party's RELEASED
 /// address, with the step's envelope as the transfer's data. `closes`:
 /// the ticket is removed by this step.
-fn pay<C: Chain>(c: &mut C, t: &Ticket, to: Account, amount: Amount, left: Amount, closes: bool, said: &Said) -> Result<()> {
+fn pay<C: Chain>(
+    c: &mut C,
+    t: &Ticket,
+    to: Account,
+    amount: Amount,
+    left: Amount,
+    closes: bool,
+    said: &Said,
+) -> Result<()> {
     let escrow = c.escrow();
-    c.transfer(t.token, &t.held(escrow), &t.released(escrow, to), amount, said.memo, &envelope_of(t, said, left, closes), 0)
+    c.transfer(
+        t.token,
+        &t.held(escrow),
+        &t.released(escrow, to),
+        amount,
+        said.memo,
+        &envelope_of(t, said, left, closes),
+        0,
+    )
 }
 
 /// After a step that paid: the ticket is removed when it is done, and
@@ -374,11 +471,20 @@ fn after<C: Chain>(c: &mut C, mut t: Ticket, closes: bool, seller_paid: bool) {
         }
         c.put_ticket(&t, false);
     }
-    c.emit(Event::Changed { ticket: t.id, readers: t.readers() });
+    c.emit(Event::Changed {
+        ticket: t.id,
+        readers: t.readers(),
+    });
 }
 
 /// Pays `amount` of what is held to one party (0: all of it).
-fn pay_one<C: Chain>(c: &mut C, t: &Ticket, to: Account, amount: Amount, said: &Said) -> Result<()> {
+fn pay_one<C: Chain>(
+    c: &mut C,
+    t: &Ticket,
+    to: Account,
+    amount: Amount,
+    said: &Said,
+) -> Result<()> {
     let escrow = c.escrow();
     let held = c.held(t.token, &t.held(escrow))?;
     require(held > 0, Error::NothingHeld)?;
@@ -393,11 +499,20 @@ fn pay_one<C: Chain>(c: &mut C, t: &Ticket, to: Account, amount: Amount, said: &
 }
 
 /// Divides ALL that is held between the seller and the buyer.
-fn split<C: Chain>(c: &mut C, t: &Ticket, to_seller: Amount, to_buyer: Amount, said: &Said) -> Result<()> {
+fn split<C: Chain>(
+    c: &mut C,
+    t: &Ticket,
+    to_seller: Amount,
+    to_buyer: Amount,
+    said: &Said,
+) -> Result<()> {
     let escrow = c.escrow();
     let held = c.held(t.token, &t.held(escrow))?;
     require(held > 0, Error::NothingHeld)?;
-    require(to_seller.checked_add(to_buyer) == Some(held), Error::PartsDiffer)?;
+    require(
+        to_seller.checked_add(to_buyer) == Some(held),
+        Error::PartsDiffer,
+    )?;
     let closes = to_seller == 0 && done(c, t, 0)?;
     if to_seller > 0 {
         pay(c, t, t.seller, to_seller, to_buyer, false, said)?;
@@ -405,7 +520,11 @@ fn split<C: Chain>(c: &mut C, t: &Ticket, to_seller: Amount, to_buyer: Amount, s
     if to_buyer > 0 {
         // What is left is read again: a token whose issuer delivers
         // otherwise than was asked must not make this payment fail.
-        let left = if to_seller > 0 { c.held(t.token, &t.held(escrow))? } else { to_buyer };
+        let left = if to_seller > 0 {
+            c.held(t.token, &t.held(escrow))?
+        } else {
+            to_buyer
+        };
         if left > 0 {
             pay(c, t, t.buyer, left, 0, closes, said)?;
         }
@@ -429,22 +548,45 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
     let get = |c: &C, id: u128| c.ticket(id).ok_or(Error::NoTicket);
     match action {
         Action::Register { description } => {
-            require(description.len() <= MAX_DESCRIPTION, Error::DescriptionTooLong)?;
+            require(
+                description.len() <= MAX_DESCRIPTION,
+                Error::DescriptionTooLong,
+            )?;
             require(!c.is_agent(sender), Error::AlreadyAgent)?;
             c.set_agent(sender, Some(description));
-            c.emit(Event::AgentSet { agent: sender, registered: true, description: description.clone() });
+            c.emit(Event::AgentSet {
+                agent: sender,
+                registered: true,
+                description: description.clone(),
+            });
             Ok(())
         }
         Action::Unregister => {
             require(c.is_agent(sender), Error::NotAgent)?;
             c.set_agent(sender, None);
-            c.emit(Event::AgentSet { agent: sender, registered: false, description: String::new() });
+            c.emit(Event::AgentSet {
+                agent: sender,
+                registered: false,
+                description: String::new(),
+            });
             Ok(())
         }
-        Action::Open { seed, agent, seller, token, amount, term, memo, data } => {
+        Action::Open {
+            seed,
+            agent,
+            seller,
+            token,
+            amount,
+            term,
+            memo,
+            data,
+        } => {
             bounded(memo, data)?;
             require(*amount > 0, Error::ZeroAmount)?;
-            require(sender != *seller && sender != *agent && seller != agent, Error::SameParty)?;
+            require(
+                sender != *seller && sender != *agent && seller != agent,
+                Error::SameParty,
+            )?;
             require(*term <= MAX_EXPIRY, Error::BadExpiry)?;
             require(c.is_agent(*agent), Error::NotAgent)?;
             let id = ticket_id(c.now(), sender, *seed);
@@ -472,34 +614,88 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             // until collected; a new ticket under the same id naming
             // that party as its SELLER would make those funds
             // reclaimable by the new buyer.
-            require(c.held(*token, &held)? == 0 && c.held(*token, &t.released(escrow, *seller))? == 0, Error::IdInUse)?;
+            require(
+                c.held(*token, &held)? == 0 && c.held(*token, &t.released(escrow, *seller))? == 0,
+                Error::IdInUse,
+            )?;
             // The escrow holds the token as a trustee: it must have
             // accepted it. Then ONE transfer, the escrow's own
             // withdrawal from the buyer's FUNDING row, opens HELD on
             // the terms it states: only the trustee withdraws.
             c.accept(*token)?;
-            let said = Said { by: sender, step: step::OPEN, memo, data };
-            c.transfer(*token, &t.funding(escrow), &held, *amount, memo, &envelope_of(&t, &said, *amount, false), TERMS_HELD)?;
+            let said = Said {
+                by: sender,
+                step: step::OPEN,
+                memo,
+                data,
+            };
+            c.transfer(
+                *token,
+                &t.funding(escrow),
+                &held,
+                *amount,
+                memo,
+                &envelope_of(&t, &said, *amount, false),
+                TERMS_HELD,
+            )?;
             // VERIFIED, not assumed: what the ledger now answers for
             // HELD is a row on exactly those terms. (A token whose
             // issuer handles transfers itself may have done otherwise.)
             let now = c.look(*token, &held)?;
-            require(now.exists && now.terms == TERMS_HELD && now.amount > 0, Error::WrongTerms)?;
+            require(
+                now.exists && now.terms == TERMS_HELD && now.amount > 0,
+                Error::WrongTerms,
+            )?;
             c.put_ticket(&t, true);
-            c.emit(Event::Changed { ticket: t.id, readers: t.readers() });
+            c.emit(Event::Changed {
+                ticket: t.id,
+                readers: t.readers(),
+            });
             Ok(())
         }
-        Action::Release { ticket, amount, memo, data } => {
+        Action::Release {
+            ticket,
+            amount,
+            memo,
+            data,
+        } => {
             bounded(memo, data)?;
             let t = get(c, *ticket)?;
             require(sender == t.buyer, Error::NotBuyer)?;
-            pay_one(c, &t, t.seller, *amount, &Said { by: sender, step: step::RELEASE, memo, data })
+            pay_one(
+                c,
+                &t,
+                t.seller,
+                *amount,
+                &Said {
+                    by: sender,
+                    step: step::RELEASE,
+                    memo,
+                    data,
+                },
+            )
         }
-        Action::Refund { ticket, amount, memo, data } => {
+        Action::Refund {
+            ticket,
+            amount,
+            memo,
+            data,
+        } => {
             bounded(memo, data)?;
             let t = get(c, *ticket)?;
             require(sender == t.seller, Error::NotSeller)?;
-            pay_one(c, &t, t.buyer, *amount, &Said { by: sender, step: step::REFUND, memo, data })
+            pay_one(
+                c,
+                &t,
+                t.buyer,
+                *amount,
+                &Said {
+                    by: sender,
+                    step: step::REFUND,
+                    memo,
+                    data,
+                },
+            )
         }
         Action::Dispute { ticket, memo, data } => {
             bounded(memo, data)?;
@@ -511,17 +707,50 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             require(sender == t.seller || c.now() < t.expires, Error::Expired)?;
             t.disputed = true;
             c.put_ticket(&t, false);
-            stepped(c, &t, &Said { by: sender, step: step::DISPUTE, memo, data }, false);
+            stepped(
+                c,
+                &t,
+                &Said {
+                    by: sender,
+                    step: step::DISPUTE,
+                    memo,
+                    data,
+                },
+                false,
+            );
             Ok(())
         }
-        Action::Resolve { ticket, to_seller, to_buyer, memo, data } => {
+        Action::Resolve {
+            ticket,
+            to_seller,
+            to_buyer,
+            memo,
+            data,
+        } => {
             bounded(memo, data)?;
             let t = get(c, *ticket)?;
             require(sender == t.agent, Error::NotTheAgent)?;
             require(t.disputed, Error::NotDisputed)?;
-            split(c, &t, *to_seller, *to_buyer, &Said { by: sender, step: step::RESOLVE, memo, data })
+            split(
+                c,
+                &t,
+                *to_seller,
+                *to_buyer,
+                &Said {
+                    by: sender,
+                    step: step::RESOLVE,
+                    memo,
+                    data,
+                },
+            )
         }
-        Action::Propose { ticket, to_seller, to_buyer, memo, data } => {
+        Action::Propose {
+            ticket,
+            to_seller,
+            to_buyer,
+            memo,
+            data,
+        } => {
             bounded(memo, data)?;
             let mut t = get(c, *ticket)?;
             require(sender == t.buyer || sender == t.seller, Error::NotParty)?;
@@ -529,7 +758,17 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             t.to_seller = *to_seller;
             t.to_buyer = *to_buyer;
             c.put_ticket(&t, false);
-            stepped(c, &t, &Said { by: sender, step: step::PROPOSE, memo, data }, false);
+            stepped(
+                c,
+                &t,
+                &Said {
+                    by: sender,
+                    step: step::PROPOSE,
+                    memo,
+                    data,
+                },
+                false,
+            );
             Ok(())
         }
         Action::Withdraw { ticket, memo, data } => {
@@ -541,22 +780,52 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             t.to_seller = 0;
             t.to_buyer = 0;
             c.put_ticket(&t, false);
-            stepped(c, &t, &Said { by: sender, step: step::WITHDRAW, memo, data }, false);
+            stepped(
+                c,
+                &t,
+                &Said {
+                    by: sender,
+                    step: step::WITHDRAW,
+                    memo,
+                    data,
+                },
+                false,
+            );
             Ok(())
         }
-        Action::Accept { ticket, to_seller, to_buyer, memo, data } => {
+        Action::Accept {
+            ticket,
+            to_seller,
+            to_buyer,
+            memo,
+            data,
+        } => {
             bounded(memo, data)?;
             let mut t = get(c, *ticket)?;
             require(sender == t.buyer || sender == t.seller, Error::NotParty)?;
             require(t.proposer != 0, Error::NoProposal)?;
             require(sender != t.proposer, Error::OwnProposal)?;
-            require(t.to_seller == *to_seller && t.to_buyer == *to_buyer, Error::ProposalDiffers)?;
+            require(
+                t.to_seller == *to_seller && t.to_buyer == *to_buyer,
+                Error::ProposalDiffers,
+            )?;
             // The proposal is used up, whether or not the ticket stays
             // (it stays while the seller has something to collect).
             t.proposer = 0;
             t.to_seller = 0;
             t.to_buyer = 0;
-            split(c, &t, *to_seller, *to_buyer, &Said { by: sender, step: step::ACCEPT, memo, data })
+            split(
+                c,
+                &t,
+                *to_seller,
+                *to_buyer,
+                &Said {
+                    by: sender,
+                    step: step::ACCEPT,
+                    memo,
+                    data,
+                },
+            )
         }
         Action::Claim { ticket, memo, data } => {
             bounded(memo, data)?;
@@ -564,21 +833,48 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             require(sender == t.seller, Error::NotSeller)?;
             require(!t.disputed, Error::Disputed)?;
             require(c.now() >= t.expires, Error::NotExpired)?;
-            pay_one(c, &t, t.seller, 0, &Said { by: sender, step: step::CLAIM, memo, data })
+            pay_one(
+                c,
+                &t,
+                t.seller,
+                0,
+                &Said {
+                    by: sender,
+                    step: step::CLAIM,
+                    memo,
+                    data,
+                },
+            )
         }
         Action::Reclaim { ticket, memo, data } => {
             bounded(memo, data)?;
             let t = get(c, *ticket)?;
             require(sender == t.buyer, Error::NotBuyer)?;
             require(t.released_at != 0, Error::NothingReleased)?;
-            require(c.now() >= t.released_at.saturating_add(t.window), Error::NotYetReclaimable)?;
+            require(
+                c.now() >= t.released_at.saturating_add(t.window),
+                Error::NotYetReclaimable,
+            )?;
             let escrow = c.escrow();
             let waiting = c.held(t.token, &t.released(escrow, t.seller))?;
             require(waiting > 0, Error::NothingReleased)?;
             let held = c.held(t.token, &t.held(escrow))?;
-            let said = Said { by: sender, step: step::RECLAIM, memo, data };
+            let said = Said {
+                by: sender,
+                step: step::RECLAIM,
+                memo,
+                data,
+            };
             let closes = held == 0;
-            c.transfer(t.token, &t.released(escrow, t.seller), &t.released(escrow, t.buyer), waiting, memo, &envelope_of(&t, &said, held, closes), 0)?;
+            c.transfer(
+                t.token,
+                &t.released(escrow, t.seller),
+                &t.released(escrow, t.buyer),
+                waiting,
+                memo,
+                &envelope_of(&t, &said, held, closes),
+                0,
+            )?;
             after(c, t, closes, false);
             Ok(())
         }
@@ -588,7 +884,17 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             let held = c.held(t.token, &t.held(escrow))?;
             require(done(c, &t, held)?, Error::NotFinished)?;
             c.remove_ticket(&t);
-            stepped(c, &t, &Said { by: sender, step: step::FINISH, memo: "", data: &[] }, true);
+            stepped(
+                c,
+                &t,
+                &Said {
+                    by: sender,
+                    step: step::FINISH,
+                    memo: "",
+                    data: &[],
+                },
+                true,
+            );
             Ok(())
         }
         Action::Abandon { ticket, memo, data } => {
@@ -597,7 +903,17 @@ fn run<C: Chain>(c: &mut C, sender: Account, action: &Action) -> Result<()> {
             require(t.parties().contains(&sender), Error::NotParty)?;
             require(!c.token_live(t.token), Error::TokenLive)?;
             c.remove_ticket(&t);
-            stepped(c, &t, &Said { by: sender, step: step::ABANDON, memo, data }, true);
+            stepped(
+                c,
+                &t,
+                &Said {
+                    by: sender,
+                    step: step::ABANDON,
+                    memo,
+                    data,
+                },
+                true,
+            );
             Ok(())
         }
     }

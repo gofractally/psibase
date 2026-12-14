@@ -57,11 +57,25 @@ namespace LocalService
       /// node pushes itself.
       psibase::SignedTransaction signTxFor(std::vector<psibase::Action> actions,
                                            std::uint32_t                seconds);
+
+      /// Asks a service something AS AN ACCOUNT THE CALLER HOLDS THE KEYS
+      /// OF: calls `action` with `action.sender` as its sender, where the
+      /// caller runs, and returns what the action returned (packed).
+      ///
+      /// For what a service tells an account about itself and nobody else
+      /// (its balance, its fuel). The caller must be a service of this
+      /// node, and the keys it created here must authorize `action.sender`
+      /// for the action, exactly as for signTx: whoever may sign a
+      /// transaction as the account may ask as it. Nothing is signed and
+      /// nothing is sent to the chain; a call made while answering a
+      /// request changes no chain state.
+      std::vector<char> askAs(psibase::Action action);
    };
    PSIO_REFLECT(XKeys,
                 method(newKey),
                 method(deleteKey, key),
                 method(signTx, actions),
-                method(signTxFor, actions, seconds))
+                method(signTxFor, actions, seconds),
+                method(askAs, action))
    PSIBASE_REFLECT_TABLES(XKeys, XKeys::Subjective)
 }  // namespace LocalService

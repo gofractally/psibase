@@ -90,11 +90,15 @@ impl<R: Row> Table<R> {
 
     /// Writes the row under its key, replacing what was there.
     pub async fn put(&self, row: &R) -> Result<()> {
-        apply(R::PERSISTENT, vec![self.write(row)], true).await.map(|_| ())
+        apply(R::PERSISTENT, vec![self.write(row)], true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn erase(&self, key: &R::Key) -> Result<()> {
-        apply(R::PERSISTENT, vec![self.erasure(key)], true).await.map(|_| ())
+        apply(R::PERSISTENT, vec![self.erasure(key)], true)
+            .await
+            .map(|_| ())
     }
 
     /// Writes `row` only if the row under its key is still `expected`
@@ -147,7 +151,13 @@ impl<R: Row> Table<R> {
     }
 
     pub fn erasure(&self, key: &R::Key) -> Write {
-        Write { table: R::NAME.to_string(), key: psio::to_key(key), value: None, check: false, expect: None }
+        Write {
+            table: R::NAME.to_string(),
+            key: psio::to_key(key),
+            value: None,
+            check: false,
+            expect: None,
+        }
     }
 }
 
@@ -211,7 +221,9 @@ impl Batch {
     /// `false`: a condition failed and nothing was written.
     pub async fn commit(self) -> Result<bool> {
         if self.mixed {
-            return Err(Error::new("a batch is of transient tables or of persistent ones, not both"));
+            return Err(Error::new(
+                "a batch is of transient tables or of persistent ones, not both",
+            ));
         }
         let counts = self.counted > 0;
         apply(self.persistent.unwrap_or(false), self.writes, counts).await

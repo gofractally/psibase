@@ -157,25 +157,29 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (34 and 8, the two lists of the C++ node in its order: the chain's
-    // end with `sha256` and the three of index requests)
-    assert_eq!(imports.len(), 42);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 34);
+    // (31 and 9, the two lists of `doc/consensus/host-api.json` in its
+    // order: the chain's end with `sha256` and the three of index requests;
+    // the node-local ones end with `vault`)
+    assert_eq!(imports.len(), 40);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 31);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
-    assert_eq!(names[21], "kvGetStorageUsage");
-    assert_eq!(names[29], "emitEvent");
-    assert_eq!(names[30], "sha256");
-    assert_eq!(names[33], "indexGasStated");
-    assert_eq!(names[34], "fileAppend");
-    assert_eq!(names[41], "eventsWait");
+    assert_eq!(names[18], "kvGetStorageUsage");
+    assert_eq!(names[26], "emitEvent");
+    assert_eq!(names[27], "sha256");
+    assert_eq!(names[30], "indexGasStated");
+    assert_eq!(names[31], "fileAppend");
+    assert_eq!(names[38], "eventsWait");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
-        (&[0x7f, 0x7f, 0x7e][..], &[0x7f][..])
+        (
+            &[0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x7e, 0x7f, 0x7f][..],
+            &[0x7e][..]
+        )
     );
     let file_read = imports.iter().find(|i| i.name == "fileRead").unwrap();
-    assert_eq!(file_read.params, &[0x7f, 0x7f, 0x7e, 0x7f]);
+    assert_eq!(file_read.params, &[0x7f, 0x7f, 0x7e, 0x7f, 0x7f]);
 }
 
 /// The compiled module lists every export the binary declares, in order
@@ -199,7 +203,7 @@ fn exports_are_enumerated() {
                 let path = entry.path();
                 if path.extension().is_some_and(|e| e == "wasm") {
                     let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                    modules.push((name, std::fs::read(&path).unwrap(), Scope::Chain));
+                    modules.push((name, std::fs::read(&path).unwrap(), Scope::DebugChain));
                 }
             }
         }
@@ -207,7 +211,7 @@ fn exports_are_enumerated() {
     // In CI the service modules of the C++ build are part of this test.
     if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
         assert!(
-            modules.iter().any(|(_, _, scope)| matches!(scope, Scope::Chain)),
+            modules.iter().any(|(_, _, scope)| matches!(scope, Scope::DebugChain)),
             "PSINODE_REQUIRE=1: no service module; PSINODE_VM_MODULES must name the C++ build directory (its *.wasm): {:?}",
             std::env::var_os("PSINODE_VM_MODULES")
         );
@@ -355,7 +359,7 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
         .obtain(
             &second,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(host_start.clone()),
             None,
         )
@@ -366,7 +370,7 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
         .obtain(
             &performance,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(host.clone()),
             None,
         )
@@ -382,7 +386,7 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
         .unwrap();
     instance.init(1 << 20, 7).unwrap();
     instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, 13, 0))
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[13, 0, 0, 0, 0]))
         .unwrap();
     assert_eq!(instance.host().retval, 7u64.to_le_bytes());
 }
@@ -399,7 +403,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         .obtain(
             &key,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(wasm.clone()),
             None,
         )
@@ -415,7 +419,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
     }
     for (index, instance) in instances.iter_mut().enumerate() {
         instance
-            .run(1 << 20, |i| i.enter(EntryPoint::Called, 13, 0))
+            .run(1 << 20, |i| i.enter(EntryPoint::Called, &[13, 0, 0, 0, 0]))
             .unwrap();
         assert_eq!(instance.host().retval, (index as u64 + 1).to_le_bytes());
     }
@@ -465,7 +469,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         .obtain(
             &key,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(sixteen.clone()),
             None,
         )
@@ -476,7 +480,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         .unwrap();
     instance.init(1 << 20, 1).unwrap();
     instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, 1, 0))
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]))
         .unwrap();
     assert_eq!(instance.host().console, b"sixteen");
 }
@@ -515,7 +519,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         .obtain(
             &key,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(wasm.clone()),
             None,
         )
@@ -530,7 +534,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         Some(ArtifactCache::new(Box::new(Shared(store.clone())))),
     );
     let loaded = cache
-        .obtain(&key, &options, Scope::Chain, no_code, None)
+        .obtain(&key, &options, Scope::DebugChain, no_code, None)
         .unwrap();
     assert_eq!((cache.stats().compiled, cache.stats().loaded), (0, 1));
     let mut instance = cache
@@ -538,7 +542,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         .unwrap();
     instance.init(1 << 20, 9).unwrap();
     instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, 1, 0))
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]))
         .unwrap();
     assert_eq!(instance.host().console, b"hello");
     drop(instance);
@@ -571,7 +575,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         Some(ArtifactCache::new(Box::new(Shared(store.clone())))),
     );
     assert!(matches!(
-        cache.obtain(&key, &options, Scope::Chain, no_code, None),
+        cache.obtain(&key, &options, Scope::DebugChain, no_code, None),
         Err(ObtainError::Code(_))
     ));
     assert_eq!(cache.stats().discarded, 1);
@@ -596,6 +600,45 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
     assert_eq!(artifacts.load(&[3; 32]).unwrap(), b"on disk");
     artifacts.remove(&[3; 32]);
     assert!(artifacts.load(&[3; 32]).is_none());
+
+    // The directory is this user's alone and so is each record: the C++
+    // node, which shares the directory, takes nothing else.
+    use std::os::unix::fs::PermissionsExt;
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let set = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    artifacts.store(&[4; 32], b"private");
+    let record = dir.join("04".repeat(32));
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&record), 0o600);
+    // A record of an earlier build (0644: nobody else could write it) is
+    // taken and given the mode
+    set(&record, 0o644);
+    assert_eq!(artifacts.load(&[4; 32]).unwrap(), b"private");
+    assert_eq!(mode(&record), 0o600);
+    // One that others can write is not executed: it is erased
+    set(&record, 0o666);
+    assert!(artifacts.load(&[4; 32]).is_none());
+    assert!(!record.exists());
+    // Nor is a link followed
+    artifacts.store(&[5; 32], b"elsewhere");
+    std::os::unix::fs::symlink(dir.join("05".repeat(32)), dir.join("06".repeat(32))).unwrap();
+    assert!(artifacts.load(&[6; 32]).is_none());
+
+    // A directory of an earlier build (0755) is given the mode; one that
+    // others can write is not used at all, to read or to write
+    set(&dir, 0o755);
+    let artifacts = ArtifactCache::in_directory(&dir);
+    assert_eq!(artifacts.load(&[5; 32]).unwrap(), b"elsewhere");
+    assert_eq!(mode(&dir), 0o700);
+    set(&dir, 0o777);
+    let artifacts = ArtifactCache::in_directory(&dir);
+    assert!(artifacts.load(&[5; 32]).is_none());
+    artifacts.store(&[7; 32], b"not written");
+    assert!(!dir.join("07".repeat(32)).exists());
+    assert_eq!(mode(&dir), 0o777);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -635,51 +678,59 @@ impl Host for Typed {
 
     // Re-enters the calling instance with operation 4 (abortMessage): the
     // failure of the nested call is the failure of this one, unchanged.
-    fn call(cx: &mut HostContext<'_, Self>, _action: Span, _flags: u64) -> HostResult<u32> {
+    #[allow(clippy::too_many_arguments)]
+    fn call(
+        cx: &mut HostContext<'_, Self>,
+        _sender: u64,
+        _service: u64,
+        _method: u64,
+        _args: Span,
+        _flags: u64,
+        _dest: u32,
+        _dest_size: i32,
+    ) -> HostResult<i64> {
         cx.host_mut().depth += 1;
         cx.host_mut().deepest_in_wasm_call = psizam::engine::in_wasm_call();
         let stack = cx.stack_remaining();
-        cx.run(stack, |cx| cx.enter(EntryPoint::Called, 4, 0))?;
+        cx.run(stack, |cx| cx.enter(EntryPoint::Called, &[4, 0, 0, 0, 0]))?;
         Ok(0)
     }
 
     refuse! {
-        get_result(dest: Span, offset: u32) -> u32;
-        get_key(dest: Span) -> u32;
+        get_result(dest: u32, dest_size: i32, offset: u32) -> i64;
         write_console(text: Span) -> ();
         clock_time_get(id: u32, time: Ptr<u64>) -> i32;
         get_random(dest: Span) -> ();
         set_max_cpu_time(nanoseconds: u64) -> ();
-        get_current_action() -> u32;
         set_retval(data: Span) -> ();
         kv_open(db: u32, prefix: Span, mode: u32) -> u32;
         kv_open_at(handle: u32, prefix: Span, mode: u32) -> u32;
         kv_close(handle: u32) -> ();
         export_handles(data: Span) -> ();
-        import_handles() -> u32;
-        kv_put(handle: u32, key: Span, value: Span) -> ();
+        import_handles(dest: u32, dest_size: i32) -> i64;
+        kv_put(handle: u32, key: Span, value: Span, flags: u32) -> i64;
         kv_remove(handle: u32, key: Span) -> ();
-        kv_get(handle: u32, key: Span) -> u32;
-        kv_greater_equal(handle: u32, key: Span, match_key_size: u32) -> u32;
-        kv_less_than(handle: u32, key: Span, match_key_size: u32) -> u32;
-        kv_max(handle: u32, key: Span) -> u32;
-        kv_get_storage_usage() -> u32;
+        kv_remove_range(handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
+        kv_get(handle: u32, key: Span, dest: u32, dest_size: i32, offset: u32) -> i64;
+        kv_scan(handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
+        kv_get_storage_usage(dest: u32, dest_size: i32) -> i64;
         checkout_subjective() -> ();
         commit_subjective() -> bool;
         abort_subjective() -> ();
         socket_open(args: Span) -> i32;
         socket_send(fd: i32, message: Span, flags: u32) -> i32;
         socket_set_flags(fd: i32, mask: u32, value: u32) -> i32;
-        read_file(path: Span) -> u32;
+        read_file(path: Span, dest: u32, dest_size: i32) -> i64;
         emit_event(kind: u32, event: Span) -> ();
         file_append(name: Span, data: Span) -> i32;
         file_commit(pending: Span, name: Span) -> i32;
         file_remove(name: Span, pending: u32) -> i32;
-        file_size(name: Span, pending: u32) -> u32;
-        file_read(name: Span, offset: u64, length: u32) -> u32;
+        file_size(name: Span, pending: u32) -> i64;
+        file_read(name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
         socket_subscribe(fd: i32, subscription: Span) -> i32;
         events_region(region: Span) -> u32;
         events_wait(region: Span, consumed: u32) -> u32;
+        vault(request: Span) -> u32;
         index_event(gas: u64, thread: u32, service: u64, key: Span, value: Span, flags: u32) -> u32;
         index_set_root(root: Span) -> ();
         index_gas_stated() -> u64;
@@ -690,7 +741,7 @@ impl Host for Typed {
 #[test]
 fn a_host_error_arrives_with_its_type_through_nested_calls() {
     let wasm = corpus("host.wat");
-    let admitted = admit_with(&wasm, &VmOptions::default(), 0, Scope::Chain).unwrap();
+    let admitted = admit_with(&wasm, &VmOptions::default(), 0, Scope::DebugChain).unwrap();
     let runtime = Runtime::new(
         EngineOptions::unpooled(FloatProfile::Strict, false),
         &host_imports::<Typed>().unwrap(),
@@ -707,7 +758,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     instance.init(1 << 20, 1).unwrap();
 
     // Directly: operation 4 aborts.
-    let error = instance.enter(EntryPoint::Called, 4, 0).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[4, 0, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -718,7 +771,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // Through a nested call: operation 9 calls `call`, which re-enters with
     // operation 4. Wasm, host, wasm, host; the same error comes out.
-    let error = instance.enter(EntryPoint::Called, 9, 1).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[9, 1, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -730,7 +785,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     assert!(instance.host().deepest_in_wasm_call);
 
     // Another type, from a function that only fails.
-    let error = instance.enter(EntryPoint::Called, 1, 0).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[1, 0, 0, 0, 0])
+        .unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -738,7 +795,9 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // A trap below a host function is still a trap at the top: operation 19
     // is `unreachable`; nothing wraps it.
-    let error = instance.enter(EntryPoint::Called, 19, 0).unwrap_err();
+    let error = instance
+        .enter(EntryPoint::Called, &[19, 0, 0, 0, 0])
+        .unwrap_err();
     assert_eq!(error.trap_kind(), Some(TrapKind::Unreachable));
     assert!(!psizam::engine::in_wasm_call());
 }
@@ -828,7 +887,10 @@ fn compiling_can_be_cancelled_and_the_costs_must_fit() {
 #[ignore]
 fn measure_a_new_instance_from_the_pool() {
     const ROUNDS: u32 = 5000;
-    for (name, pages, touched) in [("a few bytes touched", 1u32, 64u32), ("1 MiB touched", 17, 1 << 20)] {
+    for (name, pages, touched) in [
+        ("a few bytes touched", 1u32, 64u32),
+        ("1 MiB touched", 17, 1 << 20),
+    ] {
         let wasm = wat::parse_str(format!(
             r#"
 (module
@@ -845,9 +907,15 @@ fn measure_a_new_instance_from_the_pool() {
         ))
         .unwrap();
         let costs = costs(&wasm);
-        let runtime =
-            Runtime::<()>::new(EngineOptions::pooled(FloatProfile::Performance, false, 4), &[]).unwrap();
-        let module = runtime.engine().compile_metered(&wasm, &costs, None).unwrap();
+        let runtime = Runtime::<()>::new(
+            EngineOptions::pooled(FloatProfile::Performance, false, 4),
+            &[],
+        )
+        .unwrap();
+        let module = runtime
+            .engine()
+            .compile_metered(&wasm, &costs, None)
+            .unwrap();
         let cycle = |touch: bool| {
             let began = Instant::now();
             for _ in 0..ROUNDS {

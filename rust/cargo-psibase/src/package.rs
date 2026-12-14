@@ -603,85 +603,84 @@ impl<'a> PackageBuilder<'a> {
 
         let out_dir = get_package_dir(args, metadata);
         let out_path = out_dir.join(package_name.clone() + ".psi");
-        let mut file =
-            if should_build_package(
-                &out_path,
-                &meta,
-                &service_wasms,
-                &data_files,
-                &in_files,
-                &postinstall,
-                &postboot,
-            )
-                .unwrap_or(true)
-            {
-                std::fs::create_dir_all(&out_dir)?;
-                let mut out = ZipWriter::new(
-                    OpenOptions::new()
-                        .read(true)
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .open(&out_path)?,
-                );
-                let options = SimpleFileOptions::DEFAULT;
-                out.start_file("meta.json", options)?;
-                write!(out, "{}", psio::to_ijson(&meta))?;
-                for (service, info, path) in service_wasms {
-                    out.start_file(
-                        format!("service/{}.wasm", service).replace("+", "/"),
-                        options,
-                    )?;
-                    std::io::copy(&mut File::open(path)?, &mut out)?;
-                    out.start_file(
-                        format!("service/{}.json", service).replace("+", "/"),
-                        options,
-                    )?;
-                    write!(out, "{}", psio::to_ijson(&info))?;
-                }
-                for (service, dest, src) in data_files {
-                    // `site/`: an account's site, kept in Files. `data/`: in `sites`.
-                    if in_files.contains(&service) {
-                        // A site in Files is stored compressed where that
-                        // saves 5% (gofractally/psibase#2430): compressed
-                        // HERE, once, at Brotli's best quality, and carried
-                        // as `<name>.br`. An install stores those bytes as
-                        // they are, so the same package gives the same ids
-                        // wherever it is installed.
-                        use psibase::files_format::{compress, BR_ENDING};
-                        let bytes = std::fs::read(&src)?;
-                        match compress::stored_form(&dest, &bytes, compress::BEST) {
-                            Some(compressed) => {
-                                out.start_file(
-                                    format!("site/{}{}{}", service, dest, BR_ENDING),
-                                    options,
-                                )?;
-                                out.write_all(&compressed)?;
-                            }
-                            None => {
-                                out.start_file(format!("site/{}{}", service, dest), options)?;
-                                out.write_all(&bytes)?;
-                            }
+        let mut file = if should_build_package(
+            &out_path,
+            &meta,
+            &service_wasms,
+            &data_files,
+            &in_files,
+            &postinstall,
+            &postboot,
+        )
+        .unwrap_or(true)
+        {
+            std::fs::create_dir_all(&out_dir)?;
+            let mut out = ZipWriter::new(
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&out_path)?,
+            );
+            let options = SimpleFileOptions::DEFAULT;
+            out.start_file("meta.json", options)?;
+            write!(out, "{}", psio::to_ijson(&meta))?;
+            for (service, info, path) in service_wasms {
+                out.start_file(
+                    format!("service/{}.wasm", service).replace("+", "/"),
+                    options,
+                )?;
+                std::io::copy(&mut File::open(path)?, &mut out)?;
+                out.start_file(
+                    format!("service/{}.json", service).replace("+", "/"),
+                    options,
+                )?;
+                write!(out, "{}", psio::to_ijson(&info))?;
+            }
+            for (service, dest, src) in data_files {
+                // `site/`: an account's site, kept in Files. `data/`: in `sites`.
+                if in_files.contains(&service) {
+                    // A site in Files is stored compressed where that
+                    // saves 5% (gofractally/psibase#2430): compressed
+                    // HERE, once, at Brotli's best quality, and carried
+                    // as `<name>.br`. An install stores those bytes as
+                    // they are, so the same package gives the same ids
+                    // wherever it is installed.
+                    use psibase::files_format::{compress, BR_ENDING};
+                    let bytes = std::fs::read(&src)?;
+                    match compress::stored_form(&dest, &bytes, compress::BEST) {
+                        Some(compressed) => {
+                            out.start_file(
+                                format!("site/{}{}{}", service, dest, BR_ENDING),
+                                options,
+                            )?;
+                            out.write_all(&compressed)?;
                         }
-                    } else {
-                        out.start_file(format!("data/{}{}", service, dest), options)?;
-                        std::io::copy(&mut File::open(src)?, &mut out)?;
+                        None => {
+                            out.start_file(format!("site/{}{}", service, dest), options)?;
+                            out.write_all(&bytes)?;
+                        }
                     }
+                } else {
+                    out.start_file(format!("data/{}{}", service, dest), options)?;
+                    std::io::copy(&mut File::open(src)?, &mut out)?;
                 }
-                if !postinstall.is_empty() {
-                    out.start_file("script/postinstall.json", options)?;
-                    write!(out, "{}", psio::to_ijson(&postinstall))?;
-                }
-                if !postboot.is_empty() {
-                    out.start_file("script/postboot.json", options)?;
-                    write!(out, "{}", psio::to_ijson(&postboot))?;
-                }
-                let mut file = out.finish()?;
-                file.rewind()?;
-                file
-            } else {
-                File::open(out_path)?
-            };
+            }
+            if !postinstall.is_empty() {
+                out.start_file("script/postinstall.json", options)?;
+                write!(out, "{}", psio::to_ijson(&postinstall))?;
+            }
+            if !postboot.is_empty() {
+                out.start_file("script/postboot.json", options)?;
+                write!(out, "{}", psio::to_ijson(&postboot))?;
+            }
+            let mut file = out.finish()?;
+            file.rewind()?;
+            file
+        } else {
+            File::open(out_path)?
+        };
         // Calculate the package checksum
         let mut hasher = Sha256::new();
         std::io::copy(&mut file, &mut hasher)?;
@@ -786,7 +785,9 @@ pub async fn build_packages(
 ) -> Result<Vec<PackageInfo>, anyhow::Error> {
     let mut result = Vec::new();
     for root in roots {
-        result.extend(build_packages_together(jobs, args, metadata, std::slice::from_ref(root)).await?);
+        result.extend(
+            build_packages_together(jobs, args, metadata, std::slice::from_ref(root)).await?,
+        );
     }
     Ok(result)
 }
@@ -832,11 +833,17 @@ async fn build_packages_together(
     // package is of this workspace nothing changes: building a package
     // crate beside its services changes which features their dependencies
     // are built with, and so the services' code.
-    let crosses_workspaces = roots.iter().any(|root| !metadata.metadata.workspace_members.contains(root));
+    let crosses_workspaces = roots
+        .iter()
+        .any(|root| !metadata.metadata.workspace_members.contains(root));
     if crosses_workspaces {
         for root in roots {
             let package = metadata.packages.get(root.repr.as_str()).unwrap();
-            let has_lib = package.targets.iter().any(|t| t.kind.iter().any(|k| k.to_string() == "lib" || k.to_string() == "rlib"));
+            let has_lib = package.targets.iter().any(|t| {
+                t.kind
+                    .iter()
+                    .any(|k| k.to_string() == "lib" || k.to_string() == "rlib")
+            });
             if has_lib && !extra_roots.contains(root) {
                 extra_roots.push(*root);
             }
@@ -907,8 +914,12 @@ mod tests {
     fn a_service_says_where_its_site_is_kept_and_sites_is_what_it_gets_by_saying_nothing() {
         let meta = |value| serde_json::from_value::<PsibaseMetadata>(value).unwrap();
         assert!(!meta(json!({})).site_in_files().unwrap());
-        assert!(!meta(json!({"site-store": "sites"})).site_in_files().unwrap());
-        assert!(meta(json!({"site-store": "files"})).site_in_files().unwrap());
+        assert!(!meta(json!({"site-store": "sites"}))
+            .site_in_files()
+            .unwrap());
+        assert!(meta(json!({"site-store": "files"}))
+            .site_in_files()
+            .unwrap());
         let err = meta(json!({"site-store": "ipfs"}))
             .site_in_files()
             .unwrap_err()

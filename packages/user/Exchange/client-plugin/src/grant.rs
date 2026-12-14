@@ -159,7 +159,9 @@ macro_rules! every {
 /// A balance's text in the token's smallest unit; `None` for a text that
 /// is not an amount of that precision (the line is then not counted).
 fn units(balance: &OwnBalance) -> Option<u64> {
-    crate::ticket::atoms(&balance.balance, balance.precision, "Balance", true).ok().and_then(|units| u64::try_from(units).ok())
+    crate::ticket::atoms(&balance.balance, balance.precision, "Balance", true)
+        .ok()
+        .and_then(|units| u64::try_from(units).ok())
 }
 
 fn state() -> State {
@@ -167,7 +169,10 @@ fn state() -> State {
     KNOWN.with(|k| {
         let mut k = k.borrow_mut();
         if k.user != user {
-            *k = Known { user, ..Known::default() };
+            *k = Known {
+                user,
+                ..Known::default()
+            };
         }
         k.state
     })
@@ -189,8 +194,15 @@ async fn load() -> State {
             let balances: Vec<OwnBalance> = every!(balances_of_user).unwrap_or_default();
             KNOWN.with(|k| {
                 let mut k = k.borrow_mut();
-                k.tokens = tokens.into_iter().filter(|t| t.state == ACCEPTED || t.state == REJECTED).map(|t| (t.token_id, t.state)).collect();
-                k.balances = balances.iter().filter_map(|b| Some((b.token_id, units(b)?))).collect();
+                k.tokens = tokens
+                    .into_iter()
+                    .filter(|t| t.state == ACCEPTED || t.state == REJECTED)
+                    .map(|t| (t.token_id, t.state))
+                    .collect();
+                k.balances = balances
+                    .iter()
+                    .filter_map(|b| Some((b.token_id, units(b)?)))
+                    .collect();
             });
             State::Granted
         }
@@ -203,12 +215,20 @@ async fn load() -> State {
 
 fn described(state: State) -> Access {
     let (name, text, button) = match state {
-        State::None => ("none", "Your markets first, and what your wallet holds beside a deposit: on this device only.", "Let the exchange read your balances to show your markets"),
+        State::None => (
+            "none",
+            "Your markets first, and what your wallet holds beside a deposit: on this device only.",
+            "Let the exchange read your balances to show your markets",
+        ),
         State::Granted => ("granted", "", ""),
         State::Refused => ("refused", "", ""),
         State::Unknown | State::Off => ("off", "", ""),
     };
-    Access { state: name.to_string(), text: text.to_string(), button: button.to_string() }
+    Access {
+        state: name.to_string(),
+        text: text.to_string(),
+        button: button.to_string(),
+    }
 }
 
 /// The line of each state, by its name (for the cases the views are held to).
@@ -239,7 +259,10 @@ pub async fn ask() -> Result<Access> {
     }
     state();
     // (The user's decision may be awaited: no limit of this plugin's.)
-    let next = match reader::Proxy(Remote::new("tokens").timeout(0)).request_read().await {
+    let next = match reader::Proxy(Remote::new("tokens").timeout(0))
+        .request_read()
+        .await
+    {
         Ok(answer) if answer == GRANTED => State::Unknown,
         Ok(_) => State::Refused,
         Err(undecided) if undecided.kind() == kind::NEEDS_USER => return Err(undecided),
@@ -311,7 +334,15 @@ pub async fn held(most: usize) -> Vec<u32> {
     if load().await != State::Granted {
         return Vec::new();
     }
-    KNOWN.with(|k| k.borrow().balances.iter().filter(|(_, units)| **units > 0).map(|(token, _)| *token).take(most).collect())
+    KNOWN.with(|k| {
+        k.borrow()
+            .balances
+            .iter()
+            .filter(|(_, units)| **units > 0)
+            .map(|(token, _)| *token)
+            .take(most)
+            .collect()
+    })
 }
 
 /// A deposit or a withdrawal changed the user's balances: they are read
@@ -326,13 +357,19 @@ pub fn moved() {
 }
 
 fn rejected(token: &Token) -> bool {
-    KNOWN.with(|k| k.borrow().tokens.get(&token.id).is_some_and(|s| s == REJECTED))
+    KNOWN.with(|k| {
+        k.borrow()
+            .tokens
+            .get(&token.id)
+            .is_some_and(|s| s == REJECTED)
+    })
 }
 
 fn mine(token: &Token) -> bool {
     KNOWN.with(|k| {
         let k = k.borrow();
-        k.balances.get(&token.id).is_some_and(|b| *b > 0) || k.tokens.get(&token.id).is_some_and(|s| s == ACCEPTED)
+        k.balances.get(&token.id).is_some_and(|b| *b > 0)
+            || k.tokens.get(&token.id).is_some_and(|s| s == ACCEPTED)
     })
 }
 
@@ -345,9 +382,15 @@ pub async fn mark(markets: &mut Vec<Market>, trading: &dyn Fn(u32) -> bool) {
         return;
     }
     for market in markets.iter_mut() {
-        if let Some(token) = [&market.base, &market.quote].into_iter().find(|t| rejected(t)) {
+        if let Some(token) = [&market.base, &market.quote]
+            .into_iter()
+            .find(|t| rejected(t))
+        {
             market.mark = format!("You rejected {}'s terms", token.symbol);
-        } else if [&market.base, &market.quote].into_iter().any(|t| mine(t) || trading(t.id)) {
+        } else if [&market.base, &market.quote]
+            .into_iter()
+            .any(|t| mine(t) || trading(t.id))
+        {
             market.yours = true;
             market.mark = "Your market".to_string();
         }

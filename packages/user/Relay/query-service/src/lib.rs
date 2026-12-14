@@ -3,7 +3,10 @@
 //! and a page of another chain read them.
 
 use psibase::Table;
-use relay::tables::{BlockRootTable, ChainTable, Channel, CheckpointTable, ListenTable, ProcessedTable, SentTable, VoidedTable};
+use relay::tables::{
+    BlockRootTable, ChainTable, Channel, CheckpointTable, ListenTable, ProcessedTable, SentTable,
+    VoidedTable,
+};
 use relay_core::{hex, unhex32, ChainId};
 
 /// A registered channel, as a query shows it. Hashes are hex.
@@ -72,19 +75,28 @@ pub struct NetworksPage {
 /// The registered channels after the channel `after` (hex; none: from the
 /// first), at most `first` of them and at most [`NETWORKS_PAGE`].
 pub fn networks(first: Option<u32>, after: Option<&str>) -> Result<NetworksPage, String> {
-    let most = first.map_or(NETWORKS_PAGE, |first| (first as usize).clamp(1, NETWORKS_PAGE));
+    let most = first.map_or(NETWORKS_PAGE, |first| {
+        (first as usize).clamp(1, NETWORKS_PAGE)
+    });
     let table = chains_table();
     let index = table.get_index_pk();
     let mut rows: Vec<Channel> = match after {
         Some(after) => {
             let after = unhex32(after).ok_or("a channel is 32 bytes of hex")?;
-            index.range(after..).filter(|row| row.channel != after).take(most + 1).collect()
+            index
+                .range(after..)
+                .filter(|row| row.channel != after)
+                .take(most + 1)
+                .collect()
         }
         None => index.iter().take(most + 1).collect(),
     };
     let more = rows.len() > most;
     rows.truncate(most);
-    Ok(NetworksPage { rows: rows.into_iter().map(seen).collect(), more })
+    Ok(NetworksPage {
+        rows: rows.into_iter().map(seen).collect(),
+        more,
+    })
 }
 
 /// The consensus held for a chain on one channel.
@@ -155,7 +167,11 @@ mod ipfs_queries {
     #[allow(non_snake_case, unused_variables)]
     pub mod service {
         #[action]
-        fn serveSys(request: psibase::HttpRequest, socket: Option<i32>, user: Option<psibase::AccountNumber>) -> Option<psibase::HttpReply> {
+        fn serveSys(
+            request: psibase::HttpRequest,
+            socket: Option<i32>,
+            user: Option<psibase::AccountNumber>,
+        ) -> Option<psibase::HttpReply> {
             unimplemented!()
         }
     }
@@ -177,9 +193,11 @@ pub fn stored(id: &[u8], most: usize) -> Option<Vec<u8>> {
         headers: Vec::new(),
         body: content.to_string().into_bytes().into(),
     };
-    let reply = <ipfs_queries::Wrapper as psibase::ServiceWrapper>::call().serveSys(request, None, None)?;
+    let reply =
+        <ipfs_queries::Wrapper as psibase::ServiceWrapper>::call().serveSys(request, None, None)?;
     let bytes: Vec<u8> = reply.body.into();
-    (reply.status == 200 && bytes.len() <= most && psibase::sha256(&bytes) == content.digest).then_some(bytes)
+    (reply.status == 200 && bytes.len() <= most && psibase::sha256(&bytes) == content.digest)
+        .then_some(bytes)
 }
 
 /// The display members of a profile document kept here: (`name`,
@@ -188,15 +206,33 @@ fn shown(profile: &[u8]) -> Option<(Option<String>, Option<String>, Option<Strin
     let document = stored(profile, relay_core::MAX_PROFILE)?;
     // (Read as JSON text: every form pjson has for text and lists comes
     // out as one.)
-    let read: Option<serde_json::Value> = psio::pjson_json::to_json(&document).ok().and_then(|text| serde_json::from_str(&text).ok());
-    let member = |name: &str| read.as_ref().and_then(|document| document[name].as_str()).map(str::to_string);
-    Some((member("name"), member("description"), member("icon").filter(|id| ipfs_core::Cid::parse(id).is_some_and(|id| id.is_raw()))))
+    let read: Option<serde_json::Value> = psio::pjson_json::to_json(&document)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok());
+    let member = |name: &str| {
+        read.as_ref()
+            .and_then(|document| document[name].as_str())
+            .map(str::to_string)
+    };
+    Some((
+        member("name"),
+        member("description"),
+        member("icon").filter(|id| ipfs_core::Cid::parse(id).is_some_and(|id| id.is_raw())),
+    ))
 }
 
 fn seen(channel: Channel) -> ChannelSeen {
     let named = !channel.name.is_empty();
     let shown = shown(&channel.profile);
-    let same_name = if named { channels().into_iter().filter(|other| other.channel != channel.channel && other.name == channel.name).map(|other| hex(&other.channel)).collect() } else { Vec::new() };
+    let same_name = if named {
+        channels()
+            .into_iter()
+            .filter(|other| other.channel != channel.channel && other.name == channel.name)
+            .map(|other| hex(&other.channel))
+            .collect()
+    } else {
+        Vec::new()
+    };
     ChannelSeen {
         channel: hex(&channel.channel),
         chain: hex(&channel.chain),
@@ -224,7 +260,10 @@ pub fn channels() -> Vec<Channel> {
 }
 
 pub fn channels_of(chain: &ChainId) -> Vec<Channel> {
-    chains_table().get_index_by_chain().range((*chain, [0u8; 32])..=(*chain, [0xffu8; 32])).collect()
+    chains_table()
+        .get_index_by_chain()
+        .range((*chain, [0u8; 32])..=(*chain, [0xffu8; 32]))
+        .collect()
 }
 
 /// THE CHANNEL A QUERY MEANS when it names a chain: the one named, else
@@ -233,7 +272,10 @@ pub fn pick(chain: &ChainId, channel: Option<&str>) -> Result<Channel, String> {
     let all = channels_of(chain);
     if let Some(named) = channel {
         let id = unhex32(named).ok_or("a channel is 32 bytes of hex")?;
-        return all.into_iter().find(|row| row.channel == id).ok_or_else(|| "there is no such channel of that chain".to_string());
+        return all
+            .into_iter()
+            .find(|row| row.channel == id)
+            .ok_or_else(|| "there is no such channel of that chain".to_string());
     }
     if let Some(endorsed) = all.iter().find(|row| row.endorsed) {
         return Ok(endorsed.clone());
@@ -247,7 +289,10 @@ pub fn pick(chain: &ChainId, channel: Option<&str>) -> Result<Channel, String> {
 
 pub fn own_chain() -> ChainId {
     let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
-    psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().chainId
+    psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key())
+        .unwrap()
+        .unwrap()
+        .chainId
 }
 
 /// `merkle+1`, this chain's merkle query service, as this service calls
@@ -276,10 +321,19 @@ fn merkle(query: &str) -> Result<serde_json::Value, String> {
         headers: Vec::new(),
         body: format!("query {{ {query} }}").into_bytes(),
     };
-    let reply = <merkle_queries::Wrapper as psibase::ServiceWrapper>::call().serveSys(request).ok_or("this chain's merkle service did not answer")?;
-    let mut answer: serde_json::Value = serde_json::from_slice(&reply.body).map_err(|_| "this chain's merkle service did not answer a query")?;
-    if let Some(error) = answer["errors"].as_array().and_then(|errors| errors.first()) {
-        return Err(error["message"].as_str().unwrap_or("this chain's merkle service refused the query").to_string());
+    let reply = <merkle_queries::Wrapper as psibase::ServiceWrapper>::call()
+        .serveSys(request)
+        .ok_or("this chain's merkle service did not answer")?;
+    let mut answer: serde_json::Value = serde_json::from_slice(&reply.body)
+        .map_err(|_| "this chain's merkle service did not answer a query")?;
+    if let Some(error) = answer["errors"]
+        .as_array()
+        .and_then(|errors| errors.first())
+    {
+        return Err(error["message"]
+            .as_str()
+            .unwrap_or("this chain's merkle service refused the query")
+            .to_string());
     }
     match answer["data"].take() {
         serde_json::Value::Null => Err("this chain's merkle service did not answer a query".into()),
@@ -289,7 +343,12 @@ fn merkle(query: &str) -> Result<serde_json::Value, String> {
 
 /// A claim with its proof as `merkle+1` gives them (hex of each).
 fn claim_proof(given: &serde_json::Value) -> Result<relay_core::ClaimProof, String> {
-    let read = |name: &str| given[name].as_str().and_then(relay_core::unhex).ok_or("this chain's merkle service left out a claim or its proof");
+    let read = |name: &str| {
+        given[name]
+            .as_str()
+            .and_then(relay_core::unhex)
+            .ok_or("this chain's merkle service left out a claim or its proof")
+    };
     Ok(relay_core::ClaimProof {
         claim: psio::from_pssz(&read("claim")?).map_err(|_| "a claim that cannot be read")?,
         proof: psio::from_pssz(&read("proof")?).map_err(|_| "a proof that cannot be read")?,
@@ -316,13 +375,19 @@ pub struct Exported {
 /// yet.
 pub fn export_proof(to: &ChainId, seq: u64, changes_known: u32) -> Result<Exported, String> {
     use relay_core::{message_key, MessageProof, Record};
-    let sent = SentTable::with_service(relay::SERVICE).get_index_pk().get(to).map_or(0, |row| row.next);
+    let sent = SentTable::with_service(relay::SERVICE)
+        .get_index_pk()
+        .get(to)
+        .map_or(0, |row| row.next);
     if seq >= sent {
         return Err("not-ready: that message has not been sent".into());
     }
     let key = hex(&message_key(to, seq));
     let record = |found: &serde_json::Value| -> Result<Record, String> {
-        let bytes = found["value"].as_str().and_then(relay_core::unhex).ok_or("this chain's merkle service left out the message's record")?;
+        let bytes = found["value"]
+            .as_str()
+            .and_then(relay_core::unhex)
+            .ok_or("this chain's merkle service left out the message's record")?;
         let record: Record = psio::from_pssz(&bytes).map_err(|_| "a record that cannot be read")?;
         if record.toChain != *to || record.seq != seq {
             return Err("this chain's merkle service gave another message".into());
@@ -330,27 +395,56 @@ pub fn export_proof(to: &ChainId, seq: u64, changes_known: u32) -> Result<Export
         Ok(record)
     };
     let parts = "found { value } proven { block checkpoint claim proof } checkpoints { claim proof } checkpointsWaiting { why }";
-    let data = merkle(&format!(r#"identity {{ irreversible }} proofs(relay: "relay", keys: ["{key}"], changesKnown: {changes_known}, checkpointsHeld: []) {{ {parts} }}"#))?;
+    let data = merkle(&format!(
+        r#"identity {{ irreversible }} proofs(relay: "relay", keys: ["{key}"], changesKnown: {changes_known}, checkpointsHeld: []) {{ {parts} }}"#
+    ))?;
     let irreversible = data["identity"]["irreversible"].as_u64().unwrap_or(0);
     let by = &data["proofs"];
-    if let (Some(found), Some(proven), Some(root)) = (by["found"].get(0), by["proven"].get(0), by["checkpoints"].get(0)) {
+    if let (Some(found), Some(proven), Some(root)) = (
+        by["found"].get(0),
+        by["proven"].get(0),
+        by["checkpoints"].get(0),
+    ) {
         let checkpoint = proven["checkpoint"].as_u64().unwrap_or(u64::MAX);
         if irreversible >= checkpoint {
-            let proof = MessageProof { record: record(found)?, root: claim_proof(root)?, events: claim_proof(proven)? };
-            return Ok(Exported { proof: hex(&psio::to_pssz(&proof)), by: "checkpoint".into(), number: checkpoint as u32 });
+            let proof = MessageProof {
+                record: record(found)?,
+                root: claim_proof(root)?,
+                events: claim_proof(proven)?,
+            };
+            return Ok(Exported {
+                proof: hex(&psio::to_pssz(&proof)),
+                by: "checkpoint".into(),
+                number: checkpoint as u32,
+            });
         }
     }
-    let data = merkle(&format!(r#"blockProofs(relay: "relay", keys: ["{key}"], changesKnown: {changes_known}, blocksHeld: []) {{ {parts} }}"#))?;
+    let data = merkle(&format!(
+        r#"blockProofs(relay: "relay", keys: ["{key}"], changesKnown: {changes_known}, blocksHeld: []) {{ {parts} }}"#
+    ))?;
     let by = &data["blockProofs"];
     let (Some(found), Some(proven)) = (by["found"].get(0), by["proven"].get(0)) else {
         return Err("not-ready: that message cannot be proven yet".into());
     };
     let block = proven["block"].as_u64().unwrap_or(0) as u32;
     let Some(root) = by["checkpoints"].get(0) else {
-        return Err(format!("not-ready: that message's block {block} is not proven final yet: {}", by["checkpointsWaiting"][0]["why"].as_str().unwrap_or("this chain's merkle service does not say why")));
+        return Err(format!(
+            "not-ready: that message's block {block} is not proven final yet: {}",
+            by["checkpointsWaiting"][0]["why"]
+                .as_str()
+                .unwrap_or("this chain's merkle service does not say why")
+        ));
     };
-    let proof = MessageProof { record: record(found)?, root: claim_proof(root)?, events: claim_proof(proven)? };
-    Ok(Exported { proof: hex(&psio::to_pssz(&proof)), by: "block".into(), number: block })
+    let proof = MessageProof {
+        record: record(found)?,
+        root: claim_proof(root)?,
+        events: claim_proof(proven)?,
+    };
+    Ok(Exported {
+        proof: hex(&psio::to_pssz(&proof)),
+        by: "block".into(),
+        number: block,
+    })
 }
 
 /// WHAT THIS CHAIN CALLS ITSELF, WITH ITS WHOLE PROOF: the last name
@@ -371,39 +465,77 @@ pub fn export_name(changes_known: Option<u32>) -> Result<Exported, String> {
     };
     let key = hex(NAME_KEY);
     // The event the proof is of: the one whose leaf the events claim holds.
-    let proof = |found: &serde_json::Value, root: &serde_json::Value, proven: &serde_json::Value| -> Result<String, String> {
-        let bytes = found["value"].as_str().and_then(relay_core::unhex).ok_or("this chain's merkle service left out the name event")?;
-        let event: NameEvent = psio::from_pssz(&bytes).map_err(|_| "a name event that cannot be read")?;
+    let proof = |found: &serde_json::Value,
+                 root: &serde_json::Value,
+                 proven: &serde_json::Value|
+     -> Result<String, String> {
+        let bytes = found["value"]
+            .as_str()
+            .and_then(relay_core::unhex)
+            .ok_or("this chain's merkle service left out the name event")?;
+        let event: NameEvent =
+            psio::from_pssz(&bytes).map_err(|_| "a name event that cannot be read")?;
         let events = claim_proof(proven)?;
         let leaves = match &events.claim {
             RelayClaim::Events(claim) | RelayClaim::BlockEvents(claim) => &claim.leaves,
-            _ => return Err("this chain's merkle service gave something that is not an events claim".into()),
+            _ => {
+                return Err(
+                    "this chain's merkle service gave something that is not an events claim".into(),
+                )
+            }
         };
         if !leaves.contains(&name_leaf(&event)) {
-            return Err("this chain's merkle service gave a proof of another event than the name".into());
+            return Err(
+                "this chain's merkle service gave a proof of another event than the name".into(),
+            );
         }
-        Ok(hex(&psio::to_pssz(&NameProof { event, root: claim_proof(root)?, events })))
+        Ok(hex(&psio::to_pssz(&NameProof {
+            event,
+            root: claim_proof(root)?,
+            events,
+        })))
     };
     let parts = "found { value } proven { block checkpoint claim proof } checkpoints { claim proof } checkpointsWaiting { why }";
-    let data = merkle(&format!(r#"identity {{ irreversible }} proofs(relay: "branding", keys: ["{key}"], changesKnown: {changes_known}, checkpointsHeld: []) {{ {parts} }}"#))?;
+    let data = merkle(&format!(
+        r#"identity {{ irreversible }} proofs(relay: "branding", keys: ["{key}"], changesKnown: {changes_known}, checkpointsHeld: []) {{ {parts} }}"#
+    ))?;
     let irreversible = data["identity"]["irreversible"].as_u64().unwrap_or(0);
     let by = &data["proofs"];
-    if let (Some(found), Some(proven), Some(root)) = (by["found"].get(0), by["proven"].get(0), by["checkpoints"].get(0)) {
+    if let (Some(found), Some(proven), Some(root)) = (
+        by["found"].get(0),
+        by["proven"].get(0),
+        by["checkpoints"].get(0),
+    ) {
         let checkpoint = proven["checkpoint"].as_u64().unwrap_or(u64::MAX);
         if irreversible >= checkpoint {
-            return Ok(Exported { proof: proof(found, root, proven)?, by: "checkpoint".into(), number: checkpoint as u32 });
+            return Ok(Exported {
+                proof: proof(found, root, proven)?,
+                by: "checkpoint".into(),
+                number: checkpoint as u32,
+            });
         }
     }
-    let data = merkle(&format!(r#"blockProofs(relay: "branding", keys: ["{key}"], changesKnown: {changes_known}, blocksHeld: []) {{ {parts} }}"#))?;
+    let data = merkle(&format!(
+        r#"blockProofs(relay: "branding", keys: ["{key}"], changesKnown: {changes_known}, blocksHeld: []) {{ {parts} }}"#
+    ))?;
     let by = &data["blockProofs"];
     let (Some(found), Some(proven)) = (by["found"].get(0), by["proven"].get(0)) else {
         return Err("not-ready: no name of this chain can be proven yet: its branding service emits one when the name is set, and on publishName".into());
     };
     let block = proven["block"].as_u64().unwrap_or(0) as u32;
     let Some(root) = by["checkpoints"].get(0) else {
-        return Err(format!("not-ready: the name's block {block} is not proven final yet: {}", by["checkpointsWaiting"][0]["why"].as_str().unwrap_or("this chain's merkle service does not say why")));
+        return Err(format!(
+            "not-ready: the name's block {block} is not proven final yet: {}",
+            by["checkpointsWaiting"][0]["why"]
+                .as_str()
+                .unwrap_or("this chain's merkle service does not say why")
+        ));
     };
-    Ok(Exported { proof: proof(found, root, proven)?, by: "block".into(), number: block })
+    Ok(Exported {
+        proof: proof(found, root, proven)?,
+        by: "block".into(),
+        number: block,
+    })
 }
 
 /// A hash of a history event's row, as every other query here gives a
@@ -453,7 +585,12 @@ pub struct ConnectedSeen {
 
 /// The block of an event row: its number and its time in seconds.
 fn block_of(block: &psibase::EventBlockInfo) -> (Option<u32>, Option<String>) {
-    (block.block_num, block.block_time.map(|time| time.floor::<psio::time::Seconds>().ticks().to_string()))
+    (
+        block.block_num,
+        block
+            .block_time
+            .map(|time| time.floor::<psio::time::Seconds>().ticks().to_string()),
+    )
 }
 
 /// The one event of each kind that names `channel` (a channel is
@@ -468,9 +605,21 @@ pub fn connected(channel: &relay_core::ChannelId) -> async_graphql::Result<Conne
     // `a_chain_is_registered_and_named_in_one_transaction` reads a
     // registration back through this and fails if the form changes.)
     let named = format!("channel = x'{}'", hex(channel));
-    let registered = EventQuery::<RegisteredEvent>::new("history.relay.chainRegistered").condition(named.clone()).first(Some(1)).query()?;
-    let endorsed = EventQuery::<EndorsedEvent>::new("history.relay.channelEndorsed").condition(named).first(Some(1)).query()?;
-    let mut seen = ConnectedSeen { registered_by: None, registered_block: None, registered_time: None, endorsed_block: None, endorsed_time: None };
+    let registered = EventQuery::<RegisteredEvent>::new("history.relay.chainRegistered")
+        .condition(named.clone())
+        .first(Some(1))
+        .query()?;
+    let endorsed = EventQuery::<EndorsedEvent>::new("history.relay.channelEndorsed")
+        .condition(named)
+        .first(Some(1))
+        .query()?;
+    let mut seen = ConnectedSeen {
+        registered_by: None,
+        registered_block: None,
+        registered_time: None,
+        endorsed_block: None,
+        endorsed_time: None,
+    };
     if let Some(edge) = registered.edges.first() {
         seen.registered_by = Some(edge.node.data.by);
         (seen.registered_block, seen.registered_time) = block_of(&edge.node.block);
@@ -496,11 +645,15 @@ pub struct CheckpointSeen {
 
 /// The highest-numbered checkpoint held on a channel, if any is.
 pub fn latest_checkpoint(channel: &Channel) -> Option<CheckpointSeen> {
-    CheckpointTable::with_service(relay::SERVICE).get_index_pk().range((channel.channel, 0)..=(channel.channel, u32::MAX)).last().map(|row| CheckpointSeen {
-        channel: hex(&row.channel),
-        number: row.checkpoint,
-        time: (row.drop - relay::CHECKPOINT_LIFE).to_string(),
-    })
+    CheckpointTable::with_service(relay::SERVICE)
+        .get_index_pk()
+        .range((channel.channel, 0)..=(channel.channel, u32::MAX))
+        .last()
+        .map(|row| CheckpointSeen {
+            channel: hex(&row.channel),
+            number: row.checkpoint,
+            time: (row.drop - relay::CHECKPOINT_LIFE).to_string(),
+        })
 }
 
 /// THIS CHAIN'S CLAIM OF DESCENT WITH ITS PROOF (hex of the pssz of
@@ -510,8 +663,13 @@ pub fn own_claim() -> Result<String, String> {
     let data = merkle("descent { claim proof }")?;
     let given = claim_proof(&data["descent"])?;
     match &given.claim {
-        relay_core::RelayClaim::Descent(claim) if claim.chain == own_chain() => Ok(hex(&psio::to_pssz(&given))),
-        _ => Err("this chain's merkle service gave something that is not this chain's claim of descent".into()),
+        relay_core::RelayClaim::Descent(claim) if claim.chain == own_chain() => {
+            Ok(hex(&psio::to_pssz(&given)))
+        }
+        _ => Err(
+            "this chain's merkle service gave something that is not this chain's claim of descent"
+                .into(),
+        ),
     }
 }
 
@@ -546,9 +704,17 @@ mod service {
         /// this chain's producers the receiving chain's channel has
         /// followed. Refused with a message that begins `not-ready: `
         /// while it is not sent or cannot be proven yet.
-        async fn export_proof(&self, to_chain: String, seq: String, changes_known: u32) -> async_graphql::Result<Exported> {
-            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("a message's number is decimal text"))?;
-            export_proof(&chain_of(&to_chain)?, seq, changes_known).map_err(async_graphql::Error::new)
+        async fn export_proof(
+            &self,
+            to_chain: String,
+            seq: String,
+            changes_known: u32,
+        ) -> async_graphql::Result<Exported> {
+            let seq: u64 = seq
+                .parse()
+                .map_err(|_| async_graphql::Error::new("a message's number is decimal text"))?;
+            export_proof(&chain_of(&to_chain)?, seq, changes_known)
+                .map_err(async_graphql::Error::new)
         }
 
         /// This chain's claim of descent with its proof (hex): what
@@ -571,7 +737,11 @@ mod service {
         /// The newest checkpoint of `chain` held here (the highest
         /// number), on the channel `pick` means, with the time this
         /// chain took it. Nothing: none is held (they are kept 30 days).
-        async fn latest_checkpoint(&self, chain: String, channel: Option<String>) -> async_graphql::Result<Option<CheckpointSeen>> {
+        async fn latest_checkpoint(
+            &self,
+            chain: String,
+            channel: Option<String>,
+        ) -> async_graphql::Result<Option<CheckpointSeen>> {
             Ok(latest_checkpoint(&picked(&chain, &channel)?))
         }
 
@@ -579,8 +749,19 @@ mod service {
         /// each with the block it was made in (`block { blockNum
         /// blockTime }`). A node keeps history events as long as it
         /// chooses to: an old registration may have none.
-        async fn registrations(&self, first: Option<i32>, last: Option<i32>, before: Option<String>, after: Option<String>) -> async_graphql::Result<EventConnection<RegisteredEvent>> {
-            EventQuery::new("history.relay.chainRegistered").first(first).last(last).before(before).after(after).query()
+        async fn registrations(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<EventConnection<RegisteredEvent>> {
+            EventQuery::new("history.relay.chainRegistered")
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .query()
         }
 
         /// WHEN ONE CHANNEL (hex) WAS CONNECTED AND BY WHOM: who
@@ -589,21 +770,37 @@ mod service {
         /// From relay's history events; what the node no longer keeps is
         /// null.
         async fn connected(&self, channel: String) -> async_graphql::Result<ConnectedSeen> {
-            let channel = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
+            let channel = unhex32(&channel)
+                .ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
             connected(&channel)
         }
 
         /// THE ENDORSEMENTS this chain's producers made, from relay's
         /// history events, each with its block.
-        async fn endorsements(&self, first: Option<i32>, last: Option<i32>, before: Option<String>, after: Option<String>) -> async_graphql::Result<EventConnection<EndorsedEvent>> {
-            EventQuery::new("history.relay.channelEndorsed").first(first).last(last).before(before).after(after).query()
+        async fn endorsements(
+            &self,
+            first: Option<i32>,
+            last: Option<i32>,
+            before: Option<String>,
+            after: Option<String>,
+        ) -> async_graphql::Result<EventConnection<EndorsedEvent>> {
+            EventQuery::new("history.relay.channelEndorsed")
+                .first(first)
+                .last(last)
+                .before(before)
+                .after(after)
+                .query()
         }
 
         /// THE NETWORKS THIS CHAIN KNOWS, A PAGE AT A TIME: the
         /// registered channels in the order of their ids, at most `first`
         /// (and at most 100) after the channel `after`. `more`: ask again
         /// with the last row's `channel`.
-        async fn networks(&self, first: Option<u32>, after: Option<String>) -> async_graphql::Result<NetworksPage> {
+        async fn networks(
+            &self,
+            first: Option<u32>,
+            after: Option<String>,
+        ) -> async_graphql::Result<NetworksPage> {
             networks(first, after.as_deref()).map_err(async_graphql::Error::new)
         }
 
@@ -618,7 +815,8 @@ mod service {
 
         /// ONE CHANNEL (hex), or nothing.
         async fn network(&self, channel: String) -> async_graphql::Result<Option<ChannelSeen>> {
-            let channel = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
+            let channel = unhex32(&channel)
+                .ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
             Ok(chains_table().get_index_pk().get(&channel).map(seen))
         }
 
@@ -629,22 +827,46 @@ mod service {
 
         /// The consensus held for a chain, and the count of changes
         /// followed. `channel`: see `pick`.
-        async fn known_set(&self, chain: String, channel: Option<String>) -> async_graphql::Result<KnownSet> {
+        async fn known_set(
+            &self,
+            chain: String,
+            channel: Option<String>,
+        ) -> async_graphql::Result<KnownSet> {
             let row = picked(&chain, &channel)?;
-            Ok(KnownSet { channel: hex(&row.channel), consensus: hex(&row.consensus), changes: row.changes })
+            Ok(KnownSet {
+                channel: hex(&row.channel),
+                consensus: hex(&row.consensus),
+                changes: row.changes,
+            })
         }
 
         /// Whether that checkpoint's range root is held.
-        async fn has_checkpoint(&self, chain: String, number: u32, channel: Option<String>) -> async_graphql::Result<bool> {
+        async fn has_checkpoint(
+            &self,
+            chain: String,
+            number: u32,
+            channel: Option<String>,
+        ) -> async_graphql::Result<bool> {
             let row = picked(&chain, &channel)?;
-            Ok(CheckpointTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
+            Ok(CheckpointTable::with_service(relay::SERVICE)
+                .get_index_pk()
+                .get(&(row.channel, number))
+                .is_some())
         }
 
         /// Whether that block's own event root is held (it was proven
         /// by the block's finality, not by a checkpoint).
-        async fn has_block_root(&self, chain: String, number: u32, channel: Option<String>) -> async_graphql::Result<bool> {
+        async fn has_block_root(
+            &self,
+            chain: String,
+            number: u32,
+            channel: Option<String>,
+        ) -> async_graphql::Result<bool> {
             let row = picked(&chain, &channel)?;
-            Ok(BlockRootTable::with_service(relay::SERVICE).get_index_pk().get(&(row.channel, number)).is_some())
+            Ok(BlockRootTable::with_service(relay::SERVICE)
+                .get_index_pk()
+                .get(&(row.channel, number))
+                .is_some())
         }
 
         /// One message on a channel (hex), by its number (decimal text):
@@ -655,20 +877,32 @@ mod service {
         /// read directly. WITHOUT IT the records are looked through, at
         /// most 5,000 of them, and beyond that it is refused: give the
         /// expiry. (`voided` needs neither.)
-        async fn processed(&self, channel: String, seq: String, expires: Option<String>) -> async_graphql::Result<ProcessedSeen> {
-            let chain = unhex32(&channel).ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
-            let seq: u64 = seq.parse().map_err(|_| async_graphql::Error::new("seq is a number"))?;
+        async fn processed(
+            &self,
+            channel: String,
+            seq: String,
+            expires: Option<String>,
+        ) -> async_graphql::Result<ProcessedSeen> {
+            let chain = unhex32(&channel)
+                .ok_or_else(|| async_graphql::Error::new("a channel is 32 bytes of hex"))?;
+            let seq: u64 = seq
+                .parse()
+                .map_err(|_| async_graphql::Error::new("seq is a number"))?;
             let table = ProcessedTable::with_service(relay::SERVICE);
             let record = match expires {
                 Some(expires) => {
-                    let expires: i64 = expires.parse().map_err(|_| async_graphql::Error::new("expires is a number"))?;
+                    let expires: i64 = expires
+                        .parse()
+                        .map_err(|_| async_graphql::Error::new("expires is a number"))?;
                     table.get_index_pk().get(&(expires, chain, seq))
                 }
                 None => {
                     let mut found = None;
                     for (looked, row) in table.get_index_pk().iter().enumerate() {
                         if looked == 5000 {
-                            return Err(async_graphql::Error::new("more than 5,000 records are kept: give the message's expiry"));
+                            return Err(async_graphql::Error::new(
+                                "more than 5,000 records are kept: give the message's expiry",
+                            ));
                         }
                         if row.channel == chain && row.seq == seq {
                             found = Some(row);
@@ -678,8 +912,15 @@ mod service {
                     found
                 }
             };
-            let voided = VoidedTable::with_service(relay::SERVICE).get_index_pk().get(&(chain, seq)).is_some();
-            Ok(ProcessedSeen { processed: record.is_some(), voided, expires: record.map(|row| row.expires.to_string()) })
+            let voided = VoidedTable::with_service(relay::SERVICE)
+                .get_index_pk()
+                .get(&(chain, seq))
+                .is_some();
+            Ok(ProcessedSeen {
+                processed: record.is_some(),
+                voided,
+                expires: record.map(|row| row.expires.to_string()),
+            })
         }
 
         /// THE MESSAGES VOIDED HERE of a chain (hex), on any of its
@@ -692,11 +933,19 @@ mod service {
             let table = VoidedTable::with_service(relay::SERVICE);
             let mut out = Vec::new();
             for channel in channels_of(&chain) {
-                for row in table.get_index_pk().range((channel.channel, 0)..=(channel.channel, u64::MAX)) {
+                for row in table
+                    .get_index_pk()
+                    .range((channel.channel, 0)..=(channel.channel, u64::MAX))
+                {
                     if out.len() == 500 {
                         return Ok(out);
                     }
-                    out.push(VoidedSeen { channel: hex(&row.channel), seq: row.seq.to_string(), from_service: row.fromService, body_hash: hex(&row.bodyHash) });
+                    out.push(VoidedSeen {
+                        channel: hex(&row.channel),
+                        seq: row.seq.to_string(),
+                        from_service: row.fromService,
+                        body_hash: hex(&row.bodyHash),
+                    });
                 }
             }
             Ok(out)
@@ -705,29 +954,54 @@ mod service {
         /// The channel (hex) a service listens on for a chain, if it has
         /// declared one: the one channel on which a message of that chain
         /// for it is accepted or voided.
-        async fn listening(&self, service: AccountNumber, chain: String) -> async_graphql::Result<Option<String>> {
+        async fn listening(
+            &self,
+            service: AccountNumber,
+            chain: String,
+        ) -> async_graphql::Result<Option<String>> {
             let chain = chain_of(&chain)?;
-            Ok(ListenTable::with_service(relay::SERVICE).get_index_pk().get(&(service, chain)).map(|row| hex(&row.channel)))
+            Ok(ListenTable::with_service(relay::SERVICE)
+                .get_index_pk()
+                .get(&(service, chain))
+                .map(|row| hex(&row.channel)))
         }
 
         /// This chain's block time and relay's fixed times.
         async fn times(&self) -> Times {
             let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
-            let now = psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks();
-            Times { now: now.to_string(), void_window: relay::VOID_WINDOW as u32, max_days: relay::MAX_DAYS as u32, clock_margin: relay::CLOCK_MARGIN as u32 }
+            let now = psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key())
+                .unwrap()
+                .unwrap()
+                .current
+                .time
+                .floor::<psio::time::Seconds>()
+                .ticks();
+            Times {
+                now: now.to_string(),
+                void_window: relay::VOID_WINDOW as u32,
+                max_days: relay::MAX_DAYS as u32,
+                clock_margin: relay::CLOCK_MARGIN as u32,
+            }
         }
 
         /// The channel (hex) this chain's producers endorsed for a chain,
         /// if any.
         async fn endorsed(&self, chain: String) -> async_graphql::Result<Option<String>> {
-            Ok(channels_of(&chain_of(&chain)?).into_iter().find(|row| row.endorsed).map(|row| hex(&row.channel)))
+            Ok(channels_of(&chain_of(&chain)?)
+                .into_iter()
+                .find(|row| row.endorsed)
+                .map(|row| hex(&row.channel)))
         }
 
         /// How many messages this chain has sent to that chain (decimal
         /// text): the numbers below it exist.
         async fn sent(&self, to_chain: String) -> async_graphql::Result<String> {
             let chain = chain_of(&to_chain)?;
-            Ok(SentTable::with_service(relay::SERVICE).get_index_pk().get(&chain).map_or(0, |row| row.next).to_string())
+            Ok(SentTable::with_service(relay::SERVICE)
+                .get_index_pk()
+                .get(&chain)
+                .map_or(0, |row| row.next)
+                .to_string())
         }
     }
 
@@ -748,7 +1022,12 @@ mod service {
                 Some(bytes) => [&[1u8][..], &bytes[..]].concat(),
                 None => vec![0u8],
             };
-            return Some(HttpReply { status: 200, contentType: "application/octet-stream".into(), body: body.into(), headers: psibase::allow_cors_with_origin("*") });
+            return Some(HttpReply {
+                status: 200,
+                contentType: "application/octet-stream".into(),
+                body: body.into(),
+                headers: psibase::allow_cors_with_origin("*"),
+            });
         }
         // The queries, then the site: the pages and the client plugin are
         // the folder `site` of this account's files in the file store

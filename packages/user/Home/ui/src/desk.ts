@@ -171,6 +171,19 @@ export const closed = (desk: Desk, app: string) => {
 };
 
 /**
+ * THE APPS THAT LEFT THE ACCOUNT'S LIST (main.ts `readDock`: the store answered again, and an app that was loaded or
+ * kept open is no longer one the dock may frame: the person removed it in the store, here or on another device, or
+ * this device's copy of the list was stale). Each is returned once, loaded ones first, and nothing of it stays on the
+ * desk: not open, no route. The caller takes its frame away: a page that is loaded would otherwise go on running as
+ * the account, behind a gate that only refuses to load it again (review 3, "a removed app keeps running").
+ */
+export const leftTheList = (desk: Desk, loaded: Iterable<string>, mayShow: (app: string) => boolean): string[] => {
+    const gone = [...new Set([...loaded, ...desk.open, ...Object.keys(desk.routes)])].filter((app) => !mayShow(app));
+    for (const app of gone) closed(desk, app);
+    return gone;
+};
+
+/**
  * THE FAVOURITES THE NETWORK'S PANEL SHOWS, of the apps this network has (`installed`, in the dock's order): the
  * account's own list where it has edited one, less what is no longer installed; EVERY installed app until then, so
  * that a new account finds each app once without looking for it.
@@ -320,7 +333,43 @@ export const partedNote = (who: string, device: string): { said: string; hint: s
 export interface HomeSettings {
     appearance: "dark" | "auto" | "light";
     favourites?: string[];
+    /**
+     * "MAY REACH ME WHEN CLOSED", app by app, where the account said so: whether another account's page of that app
+     * may reach this account through the introducer while the app's own page is not open here (peer.ts). An app
+     * that is not named has the default (`REACH_DEFAULT`).
+     */
+    reach?: Record<string, boolean>;
+    /**
+     * "MAY USE THE CAMERA AND MICROPHONE", app by app, where the account said so: whether the dock lets that app's
+     * frame ask the browser for them (the frame's `allow`). The browser still asks the person, for the dock's own
+     * site. An app that is not named has the default (`MEDIA_DEFAULT`).
+     */
+    media?: Record<string, boolean>;
 }
+/**
+ * The apps whose frame may ask for the camera and microphone until the account says otherwise: NONE. An app is a
+ * name on the chain, and no name is trusted with them unasked: the person gives it, app by app, in the dock's
+ * settings.
+ */
+export const MEDIA_DEFAULT: readonly string[] = [];
+/** Whether `app`'s frame may ask for the camera and microphone: the account's word, or the default. */
+export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => settings?.media?.[app] ?? MEDIA_DEFAULT.includes(app);
+/** What a frame of `app` is allowed (its `allow` attribute): the clipboard, and the camera and microphone where the account lets it. */
+export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
+/** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
+export const REACH_DEFAULT: readonly string[] = [];
+/** The most apps the setting names. */
+export const MAX_REACH = 64;
+/** Whether `app` may reach the account while its page is closed: the account's word, or the default. */
+export const mayReachClosed = (settings: Pick<HomeSettings, "reach"> | undefined, app: string): boolean => settings?.reach?.[app] ?? REACH_DEFAULT.includes(app);
+const cleanReach = (value: unknown): Record<string, boolean> | undefined => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+            .filter((entry): entry is [string, boolean] => isApp(entry[0]) && typeof entry[1] === "boolean")
+            .slice(0, MAX_REACH),
+    );
+};
 export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
 /** The device's copy of them, for one account. */
 export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
@@ -329,6 +378,8 @@ export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
 export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSettings> => ({
     ...(values.appearance === "dark" || values.appearance === "auto" || values.appearance === "light" ? { appearance: values.appearance } : {}),
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
+    ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
+    ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
 });
 
 /**

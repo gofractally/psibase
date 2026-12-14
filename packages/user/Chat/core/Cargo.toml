@@ -1,0 +1,21 @@
+[package]
+name = "chat-core"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+description = "Chat's crypto, pssz formats, group log, last-writer-wins state and receive rules, with no host, chain, clock or randomness of its own"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+psio.workspace = true
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"
+sha2 = { version = "0.10", default-features = false }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa"] }

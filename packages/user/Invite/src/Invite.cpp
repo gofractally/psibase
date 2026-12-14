@@ -1,6 +1,5 @@
 #include <limits>
 #include <services/system/Accounts.hpp>
-#include <services/system/AuthAny.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/Credentials.hpp>
 #include <services/system/HttpServer.hpp>
@@ -89,6 +88,8 @@ void Invite::init()
    // Register event indices
    to<EventConfig>().addIndex(EventDb::historyEvent, Invite::service, "updated"_m, 0);
    to<EventConfig>().addIndex(EventDb::historyEvent, Invite::service, "updated"_m, 1);
+   // `consumed` is read by inviter
+   to<EventConfig>().addIndex(EventDb::historyEvent, Invite::service, "consumed"_m, 1);
 }
 
 namespace
@@ -411,7 +412,10 @@ void Invite::newAccount(AccountNumber newAccount, AuthSig::KeySpec owner, AuthSi
    check(credential_key != keyFingerprint(owner.key) && credential_key != keyFingerprint(active.key),
          needUniquePubkey.data());
    // `auth-sig` refuses a name that exists: the account below is new, made here.
-   to<AuthSig::AuthSig>().newAccount(newAccount, owner, active);
+   // Its recovery partner is the account that made the invite: this service's
+   // own record of it, and nothing whoever holds the invite's key sends could
+   // name another (gofractally/psibase#2532).
+   to<AuthSig::AuthSig>().newAccount(newAccount, owner, active, invite->inviter);
    // The new account's inviter, for the inviter's commission on the fees the
    // account pays (`vserver`): told once, here, for a gift invite and a plain
    // one alike, and whether or not billing is on. The inviter is the account
@@ -469,6 +473,10 @@ void Invite::newAccount(AccountNumber newAccount, AuthSig::KeySpec owner, AuthSi
    }
 
    emit().history().updated(invite->id, newAccount, InviteEventType::accountRedeemed);
+   // For the inviter, and nobody else (the query `consumed` of this service's
+   // query service answers it to the inviter's own session): its invite was
+   // used, and this is the account it made.
+   emit().history().consumed(invite->id, invite->inviter, newAccount);
 }
 
 void Invite::accept(uint32_t inviteId)
@@ -535,9 +543,26 @@ Quantity Invite::reclaim(uint32_t inviteId)
    return closeInvite(*this, *invite, GiftState::expired, InviteEventType::expired);
 }
 
+namespace
+{
+   // WHICH ACCOUNT AN INVITE MADE is told to the invite's maker and to this
+   // service's own accounts (its query services, which answer it to the
+   // inviter's session): to any other caller the record says what the
+   // invite carried and what became of it, and names no account.
+   GiftRecord toldTo(AccountNumber asker, GiftRecord gift)
+   {
+      if (asker != gift.inviter && asker.base() != Invite::service)
+         gift.account = AccountNumber{};
+      return gift;
+   }
+}  // namespace
+
 optional<GiftRecord> Invite::getGift(uint32_t inviteId)
 {
-   return Tables(getReceiver(), KvMode::read).open<GiftTable>().get(inviteId);
+   auto gift = Tables(getReceiver(), KvMode::read).open<GiftTable>().get(inviteId);
+   if (!gift)
+      return std::nullopt;
+   return toldTo(getSender(), std::move(*gift));
 }
 
 std::vector<GiftRecord> Invite::getGifts(AccountNumber inviter, optional<uint32_t> after, uint16_t limit)
@@ -547,7 +572,7 @@ std::vector<GiftRecord> Invite::getGifts(AccountNumber inviter, optional<uint32_
    auto most  = std::min<std::size_t>(limit, 100);
    for (auto it = after ? index.upper_bound(*after) : index.begin();
         it != index.end() && result.size() < most; ++it)
-      result.push_back(*it);
+      result.push_back(toldTo(getSender(), *it));
    return result;
 }
 

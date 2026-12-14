@@ -78,41 +78,128 @@ fn cases() -> Vec<Case> {
         })
     };
     one("one key", pk_a.to_vec(), hash, sig_a.to_vec(), true, "");
-    one("one key, another message", pk_a.to_vec(), other_hash, sig_a.to_vec(), false,
-        "the signature is of another message");
-    one("one key, another key's signature", pk_a.to_vec(), hash, sign(&b, &hash).to_vec(), false,
-        "the signature is another key's");
+    one(
+        "one key, another message",
+        pk_a.to_vec(),
+        other_hash,
+        sig_a.to_vec(),
+        false,
+        "the signature is of another message",
+    );
+    one(
+        "one key, another key's signature",
+        pk_a.to_vec(),
+        hash,
+        sign(&b, &hash).to_vec(),
+        false,
+        "the signature is another key's",
+    );
     let mut flipped = sig_a;
     flipped[95] ^= 1;
-    one("one key, a bit of the signature changed", pk_a.to_vec(), hash, flipped.to_vec(), false,
-        "not the signature, whether or not it is still a point");
-    one("one key, the negated signature", pk_a.to_vec(), hash, negated(sig_a).to_vec(), false,
-        "the other square root is the negated key's signature");
-    one("one key, the negated key", negated(pk_a).to_vec(), hash, sig_a.to_vec(), false,
-        "the other square root is another key");
+    one(
+        "one key, a bit of the signature changed",
+        pk_a.to_vec(),
+        hash,
+        flipped.to_vec(),
+        false,
+        "not the signature, whether or not it is still a point",
+    );
+    one(
+        "one key, the negated signature",
+        pk_a.to_vec(),
+        hash,
+        negated(sig_a).to_vec(),
+        false,
+        "the other square root is the negated key's signature",
+    );
+    one(
+        "one key, the negated key",
+        negated(pk_a).to_vec(),
+        hash,
+        sig_a.to_vec(),
+        false,
+        "the other square root is another key",
+    );
     let mut infinity_key = [0u8; KEY_SIZE];
     infinity_key[0] = 0xc0;
     let mut infinity_sig = [0u8; SIGNATURE_SIZE];
     infinity_sig[0] = 0xc0;
-    one("the key at infinity", infinity_key.to_vec(), hash, infinity_sig.to_vec(), false,
-        "the point at infinity is not a key (its signature of anything is the point at infinity)");
-    one("the signature at infinity", pk_a.to_vec(), hash, infinity_sig.to_vec(), false,
-        "the point at infinity is not a signature");
-    one("a key outside the subgroup", outside_g1().to_vec(), hash, sig_a.to_vec(), false,
-        "on the curve, not of prime order");
-    one("a signature outside the subgroup", pk_a.to_vec(), hash, outside_g2().to_vec(), false,
-        "on the curve, not of prime order");
-    one("a key of 47 bytes", pk_a[..47].to_vec(), hash, sig_a.to_vec(), false, "length");
+    one(
+        "the key at infinity",
+        infinity_key.to_vec(),
+        hash,
+        infinity_sig.to_vec(),
+        false,
+        "the point at infinity is not a key (its signature of anything is the point at infinity)",
+    );
+    one(
+        "the signature at infinity",
+        pk_a.to_vec(),
+        hash,
+        infinity_sig.to_vec(),
+        false,
+        "the point at infinity is not a signature",
+    );
+    one(
+        "a key outside the subgroup",
+        outside_g1().to_vec(),
+        hash,
+        sig_a.to_vec(),
+        false,
+        "on the curve, not of prime order",
+    );
+    one(
+        "a signature outside the subgroup",
+        pk_a.to_vec(),
+        hash,
+        outside_g2().to_vec(),
+        false,
+        "on the curve, not of prime order",
+    );
+    one(
+        "a key of 47 bytes",
+        pk_a[..47].to_vec(),
+        hash,
+        sig_a.to_vec(),
+        false,
+        "length",
+    );
     let mut long_key = pk_a.to_vec();
     long_key.push(0);
-    one("a key of 49 bytes", long_key, hash, sig_a.to_vec(), false, "length");
-    one("an uncompressed key", a.sk_to_pk().serialize().to_vec(), hash, sig_a.to_vec(), false,
-        "96 bytes: only the compressed form is a key");
-    one("a signature of 95 bytes", pk_a.to_vec(), hash, sig_a[..95].to_vec(), false, "length");
+    one(
+        "a key of 49 bytes",
+        long_key,
+        hash,
+        sig_a.to_vec(),
+        false,
+        "length",
+    );
+    one(
+        "an uncompressed key",
+        a.sk_to_pk().serialize().to_vec(),
+        hash,
+        sig_a.to_vec(),
+        false,
+        "96 bytes: only the compressed form is a key",
+    );
+    one(
+        "a signature of 95 bytes",
+        pk_a.to_vec(),
+        hash,
+        sig_a[..95].to_vec(),
+        false,
+        "length",
+    );
     let mut unflagged = pk_a;
     unflagged[0] &= 0x7f;
-    one("a key without the compression flag", unflagged.to_vec(), hash, sig_a.to_vec(), false,
-        "48 bytes that do not say they are compressed");
+    one(
+        "a key without the compression flag",
+        unflagged.to_vec(),
+        hash,
+        sig_a.to_vec(),
+        false,
+        "48 bytes that do not say they are compressed",
+    );
     one("a key that is the field's prime", unhex("9a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab"), hash, sig_a.to_vec(), false,
         "a coordinate not below the prime (the prime itself, with the flag)");
 
@@ -120,42 +207,122 @@ fn cases() -> Vec<Case> {
     let secrets: Vec<_> = NAMES.iter().map(|n| secret(n)).collect();
     let keys: Vec<Vec<u8>> = secrets.iter().map(|s| public(s).to_vec()).collect();
     let sigs: Vec<[u8; SIGNATURE_SIZE]> = secrets.iter().map(|s| sign(s, &hash)).collect();
-    let mut several = |name: &str, keys_: Vec<Vec<u8>>, hash_: [u8; 32], proof: Vec<u8>, valid, why| {
-        out.push(Case {
-            name: name.to_string(),
-            method: "verifyAgg",
-            hash: Some(hash_),
-            account: None,
-            keys: keys_,
-            proof,
-            valid,
-            why,
-        })
-    };
-    several("several: one key", vec![keys[0].clone()], hash, sigs[0].to_vec(), true,
-        "a sum of one");
-    several("several: four of four", keys[..4].to_vec(), hash, aggregate(&sigs[..4]).to_vec(), true, "");
+    let mut several =
+        |name: &str, keys_: Vec<Vec<u8>>, hash_: [u8; 32], proof: Vec<u8>, valid, why| {
+            out.push(Case {
+                name: name.to_string(),
+                method: "verifyAgg",
+                hash: Some(hash_),
+                account: None,
+                keys: keys_,
+                proof,
+                valid,
+                why,
+            })
+        };
+    several(
+        "several: one key",
+        vec![keys[0].clone()],
+        hash,
+        sigs[0].to_vec(),
+        true,
+        "a sum of one",
+    );
+    several(
+        "several: four of four",
+        keys[..4].to_vec(),
+        hash,
+        aggregate(&sigs[..4]).to_vec(),
+        true,
+        "",
+    );
     let three = [sigs[0], sigs[2], sigs[3]];
     let three_keys = vec![keys[0].clone(), keys[2].clone(), keys[3].clone()];
-    several("several: three of four", three_keys.clone(), hash, aggregate(&three).to_vec(), true, "");
-    several("several: three of four, in another order",
-        vec![keys[3].clone(), keys[0].clone(), keys[2].clone()], hash, aggregate(&three).to_vec(), true,
-        "a sum has no order");
-    several("several: three signed, four named", keys[..4].to_vec(), hash, aggregate(&three).to_vec(), false,
-        "a key is named whose holder did not sign");
-    several("several: four signed, three named", three_keys.clone(), hash, aggregate(&sigs[..4]).to_vec(), false,
-        "a signature is in the sum whose key is not named");
-    several("several: another message", three_keys.clone(), other_hash, aggregate(&three).to_vec(), false,
-        "the signatures are of another message");
-    several("several: a key named twice", vec![keys[0].clone(), keys[0].clone(), keys[2].clone(), keys[3].clone()],
-        hash, aggregate(&three).to_vec(), false, "a key listed twice counts twice");
-    several("several: no keys", Vec::new(), hash, sigs[0].to_vec(), false, "nothing to verify against");
-    several("several: keys that add up to nothing", vec![keys[0].clone(), negated(pk_a).to_vec()], hash,
-        infinity_sig.to_vec(), false, "the sum of the keys is the point at infinity");
-    several("several: one key outside the subgroup", vec![keys[0].clone(), outside_g1().to_vec()], hash,
-        sigs[0].to_vec(), false, "every key is checked");
-    several("several: one key of 47 bytes", vec![keys[0].clone(), keys[1][..47].to_vec()], hash,
-        aggregate(&sigs[..2]).to_vec(), false, "length");
+    several(
+        "several: three of four",
+        three_keys.clone(),
+        hash,
+        aggregate(&three).to_vec(),
+        true,
+        "",
+    );
+    several(
+        "several: three of four, in another order",
+        vec![keys[3].clone(), keys[0].clone(), keys[2].clone()],
+        hash,
+        aggregate(&three).to_vec(),
+        true,
+        "a sum has no order",
+    );
+    several(
+        "several: three signed, four named",
+        keys[..4].to_vec(),
+        hash,
+        aggregate(&three).to_vec(),
+        false,
+        "a key is named whose holder did not sign",
+    );
+    several(
+        "several: four signed, three named",
+        three_keys.clone(),
+        hash,
+        aggregate(&sigs[..4]).to_vec(),
+        false,
+        "a signature is in the sum whose key is not named",
+    );
+    several(
+        "several: another message",
+        three_keys.clone(),
+        other_hash,
+        aggregate(&three).to_vec(),
+        false,
+        "the signatures are of another message",
+    );
+    several(
+        "several: a key named twice",
+        vec![
+            keys[0].clone(),
+            keys[0].clone(),
+            keys[2].clone(),
+            keys[3].clone(),
+        ],
+        hash,
+        aggregate(&three).to_vec(),
+        false,
+        "a key listed twice counts twice",
+    );
+    several(
+        "several: no keys",
+        Vec::new(),
+        hash,
+        sigs[0].to_vec(),
+        false,
+        "nothing to verify against",
+    );
+    several(
+        "several: keys that add up to nothing",
+        vec![keys[0].clone(), negated(pk_a).to_vec()],
+        hash,
+        infinity_sig.to_vec(),
+        false,
+        "the sum of the keys is the point at infinity",
+    );
+    several(
+        "several: one key outside the subgroup",
+        vec![keys[0].clone(), outside_g1().to_vec()],
+        hash,
+        sigs[0].to_vec(),
+        false,
+        "every key is checked",
+    );
+    several(
+        "several: one key of 47 bytes",
+        vec![keys[0].clone(), keys[1][..47].to_vec()],
+        hash,
+        aggregate(&sigs[..2]).to_vec(),
+        false,
+        "length",
+    );
     // What a proof of possession is for. The second key is e - a: nobody
     // holds its secret, and the "sum" of a and it is e, so the holder of e
     // alone signs for both. verifyAgg accepts it: it must only be given keys
@@ -166,7 +333,9 @@ fn cases() -> Vec<Case> {
         hash, sign(&e, &hash).to_vec(), true,
         "valid as a sum: the second key is e - a, and e signed alone. Such a key has no proof of possession; whoever admits keys to a set checks the proof first");
     for n in [21usize, 100] {
-        let secrets: Vec<_> = (0..n).map(|i| secret(&format!("of {} #{}", n, i))).collect();
+        let secrets: Vec<_> = (0..n)
+            .map(|i| secret(&format!("of {} #{}", n, i)))
+            .collect();
         let keys: Vec<Vec<u8>> = secrets.iter().map(|s| public(s).to_vec()).collect();
         let sigs: Vec<[u8; SIGNATURE_SIZE]> = secrets.iter().map(|s| sign(s, &hash)).collect();
         out.push(Case {
@@ -194,27 +363,68 @@ fn cases() -> Vec<Case> {
             why,
         })
     };
-    pop("possession", "dana", pk_a.to_vec(), possession(&a, account("dana")).to_vec(), true, "");
+    pop(
+        "possession",
+        "dana",
+        pk_a.to_vec(),
+        possession(&a, account("dana")).to_vec(),
+        true,
+        "",
+    );
     pop("possession: the same proof for another account", "elena", pk_a.to_vec(),
         possession(&a, account("dana")).to_vec(), false,
         "the proof was made for dana: the account is part of what is signed, so a proof that was used cannot be used by another");
-    pop("possession: the same key, its holder's proof for the other account", "elena", pk_a.to_vec(),
-        possession(&a, account("elena")).to_vec(), true,
-        "the holder of a key can make a proof for any account");
-    pop("possession: another key's proof", "dana", pk_a.to_vec(), possession(&b, account("dana")).to_vec(), false,
-        "the proof is another key's");
-    pop("possession: a proof over the key alone", "dana", pk_a.to_vec(),
-        possession_of_no_account(&a).to_vec(), false,
-        "the scheme's own proof, which names no account, is not taken");
+    pop(
+        "possession: the same key, its holder's proof for the other account",
+        "elena",
+        pk_a.to_vec(),
+        possession(&a, account("elena")).to_vec(),
+        true,
+        "the holder of a key can make a proof for any account",
+    );
+    pop(
+        "possession: another key's proof",
+        "dana",
+        pk_a.to_vec(),
+        possession(&b, account("dana")).to_vec(),
+        false,
+        "the proof is another key's",
+    );
+    pop(
+        "possession: a proof over the key alone",
+        "dana",
+        pk_a.to_vec(),
+        possession_of_no_account(&a).to_vec(),
+        false,
+        "the scheme's own proof, which names no account, is not taken",
+    );
     pop("possession: a signature of the same bytes, not a proof", "dana", pk_a.to_vec(),
         a.sign(&possession_message(account("dana"), &pk_a), SIGNATURE_TAG, &[]).compress().to_vec(), false,
         "signed under the tag of signatures: a signature of some message can never be taken for a proof");
-    pop("possession: the key made from another's", "dana", rogue.to_vec(),
-        possession(&e, account("dana")).to_vec(), false, "nobody can make this key's proof");
-    pop("possession: the key at infinity", "dana", infinity_key.to_vec(), infinity_sig.to_vec(), false,
-        "the point at infinity is not a key");
-    pop("possession: a key outside the subgroup", "dana", outside_g1().to_vec(),
-        possession(&a, account("dana")).to_vec(), false, "on the curve, not of prime order");
+    pop(
+        "possession: the key made from another's",
+        "dana",
+        rogue.to_vec(),
+        possession(&e, account("dana")).to_vec(),
+        false,
+        "nobody can make this key's proof",
+    );
+    pop(
+        "possession: the key at infinity",
+        "dana",
+        infinity_key.to_vec(),
+        infinity_sig.to_vec(),
+        false,
+        "the point at infinity is not a key",
+    );
+    pop(
+        "possession: a key outside the subgroup",
+        "dana",
+        outside_g1().to_vec(),
+        possession(&a, account("dana")).to_vec(),
+        false,
+        "on the curve, not of prime order",
+    );
     let _ = pk_b;
     out
 }
@@ -252,9 +462,18 @@ fn document() -> J {
     assert_eq!(signers(&bitmap(&signed), 4).unwrap(), signed);
 
     J::Obj(vec![
-        ("scheme", J::str("BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_")),
-        ("signatureTag", J::str(String::from_utf8(SIGNATURE_TAG.to_vec()).unwrap())),
-        ("possessionTag", J::str(String::from_utf8(POSSESSION_TAG.to_vec()).unwrap())),
+        (
+            "scheme",
+            J::str("BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_"),
+        ),
+        (
+            "signatureTag",
+            J::str(String::from_utf8(SIGNATURE_TAG.to_vec()).unwrap()),
+        ),
+        (
+            "possessionTag",
+            J::str(String::from_utf8(POSSESSION_TAG.to_vec()).unwrap()),
+        ),
         (
             "keys",
             J::Arr(
@@ -354,7 +573,11 @@ fn bls_vectors_verify() {
             "verifyAgg" => verify_aggregate(&keys, hash.as_ref().unwrap(), &proof),
             "verifyPop" => {
                 keys.len() == 1
-                    && verify_possession(account(case["account"].as_str().unwrap()), &keys[0], &proof)
+                    && verify_possession(
+                        account(case["account"].as_str().unwrap()),
+                        &keys[0],
+                        &proof,
+                    )
             }
             other => panic!("unknown method {}", other),
         };
@@ -367,27 +590,49 @@ fn bls_vectors_verify() {
         assert_eq!(possessions.len(), ACCOUNTS.len());
         for (i, p) in possessions.iter().enumerate() {
             let who = account(p["account"].as_str().unwrap());
-            assert!(verify_possession(who, &bytes(&key["public"]), &bytes(&p["proof"])));
+            assert!(verify_possession(
+                who,
+                &bytes(&key["public"]),
+                &bytes(&p["proof"])
+            ));
             // and for no other account
             let other = account(ACCOUNTS[(i + 1) % ACCOUNTS.len()]);
-            assert!(!verify_possession(other, &bytes(&key["public"]), &bytes(&p["proof"])));
+            assert!(!verify_possession(
+                other,
+                &bytes(&key["public"]),
+                &bytes(&p["proof"])
+            ));
         }
     }
     let commit = &doc["commit"];
     let block_id: [u8; 32] = bytes(&commit["blockId"]).try_into().unwrap();
-    assert_eq!(aggregate_commit_preimage(&block_id).to_vec(), bytes(&commit["preimage"]));
-    assert_eq!(sha256(&bytes(&commit["preimage"])).to_vec(), bytes(&commit["sha256"]));
+    assert_eq!(
+        aggregate_commit_preimage(&block_id).to_vec(),
+        bytes(&commit["preimage"])
+    );
+    assert_eq!(
+        sha256(&bytes(&commit["preimage"])).to_vec(),
+        bytes(&commit["sha256"])
+    );
     let producers = commit["producers"].as_array().unwrap();
     let named = signers(&bytes(&commit["signers"]), producers.len()).unwrap();
     let mut keys = Vec::new();
     for (producer, named) in producers.iter().zip(&named) {
         assert_eq!(producer["signed"].as_bool().unwrap(), *named);
-        assert!(verify(&bytes(&producer["key"]), &bytes(&commit["sha256"]), &bytes(&producer["signature"])));
+        assert!(verify(
+            &bytes(&producer["key"]),
+            &bytes(&commit["sha256"]),
+            &bytes(&producer["signature"])
+        ));
         if *named {
             keys.push(bytes(&producer["key"]));
         }
     }
-    assert!(verify_aggregate(&keys, &bytes(&commit["sha256"]), &bytes(&commit["signature"])));
+    assert!(verify_aggregate(
+        &keys,
+        &bytes(&commit["sha256"]),
+        &bytes(&commit["signature"])
+    ));
 }
 
 /// Vectors this project did not make: the published BLS test vectors of the
@@ -398,20 +643,38 @@ fn bls_vectors_verify() {
 #[test]
 fn published_vectors_verify() {
     let path = vectors::bls_path().with_file_name("bls-published.json");
-    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert_eq!(doc["scheme"].as_str().unwrap().as_bytes(), SIGNATURE_TAG);
     let bytes = |v: &serde_json::Value| unhex(v.as_str().unwrap());
     let (mut valid, mut invalid) = (0, 0);
     for case in doc["verify"].as_array().unwrap() {
-        let got = verify(&bytes(&case["pubkey"]), &bytes(&case["message"]), &bytes(&case["signature"]));
+        let got = verify(
+            &bytes(&case["pubkey"]),
+            &bytes(&case["message"]),
+            &bytes(&case["signature"]),
+        );
         assert_eq!(got, case["output"].as_bool().unwrap(), "{}", case["name"]);
-        if got { valid += 1 } else { invalid += 1 }
+        if got {
+            valid += 1
+        } else {
+            invalid += 1
+        }
     }
     for case in doc["fast_aggregate_verify"].as_array().unwrap() {
-        let keys: Vec<Vec<u8>> = case["pubkeys"].as_array().unwrap().iter().map(bytes).collect();
+        let keys: Vec<Vec<u8>> = case["pubkeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bytes)
+            .collect();
         let got = verify_aggregate(&keys, &bytes(&case["message"]), &bytes(&case["signature"]));
         assert_eq!(got, case["output"].as_bool().unwrap(), "{}", case["name"]);
-        if got { valid += 1 } else { invalid += 1 }
+        if got {
+            valid += 1
+        } else {
+            invalid += 1
+        }
     }
     assert_eq!((valid, invalid), (13, 28));
 }

@@ -652,13 +652,26 @@ namespace LocalService
          }
       }
 
-      AuthResult checkAuthChain(const HttpRequest& req, std::optional<std::int32_t> socket)
+      // `refused`: set when the request names an account by a cookie and
+      // may not act on it (see below); the account is then not looked at.
+      AuthResult checkAuthChain(const HttpRequest&          req,
+                                std::optional<std::int32_t> socket,
+                                bool&                       refused)
       {
          if (chainIsBooted())
          {
-            if (auto user = to<RTransact>().getUser(req))
+            auto session = to<RTransact>().getSession(req);
+            if (session.user)
             {
-               return Auth::Account{*user};
+               // A token in the Authorization header was put there by the
+               // caller (a tool, the command line, a page that holds it).
+               // A session cookie is added by the browser to whatever any
+               // page of this network asks of this host, so it is an
+               // admin's authority under the rule of the admin's own
+               // cookie: a plain read, or a request from the admin's pages.
+               if (session.bearer || AdminLogin::cookieMayAct(req))
+                  return Auth::Account{*session.user};
+               refused = true;
             }
             else
             {
@@ -867,8 +880,12 @@ namespace LocalService
                                .contentType = req.contentType,
                                .headers     = req.headers};
 
-      if (authenticator.add(checkAuthChain(subrequest, socket)))
+      bool cookieRefused = false;
+      if (authenticator.add(checkAuthChain(subrequest, socket, cookieRefused)))
          return std::nullopt;
+      // Known, and not allowed: forbidden rather than asked to sign in
+      if (cookieRefused)
+         authenticator.hasUser = true;
       if (authenticator.add(to<XBasic>().checkAuth(subrequest, socket)))
          return std::nullopt;
       // Last, so that nothing above gives a different answer than before:
@@ -1132,10 +1149,10 @@ namespace LocalService
             {
                return {};
             }
-            auto sz = raw::readFile(path.data(), path.size());
-            if (sz == -1)
+            auto body = psibase::readFile(path);
+            if (!body)
                return {};
-            result.body    = getResult();
+            result.body    = std::move(*body);
             result.headers = allowCors(req, AccountNumber{"config"});
             return result;
          }

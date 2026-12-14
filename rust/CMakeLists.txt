@@ -11,33 +11,48 @@ set_tests_properties(pins-agree PROPERTIES LABELS rust-node)
 
 add_test(
     NAME rs-test-psibase-macros
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_psibase_macros/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-subjective-test
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_subjective/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_subjective/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-contract
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-contract-2
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract_2/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_contract_2/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-package
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_package/service/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_package/service/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
 
 add_test(
     NAME rs-test-panic
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${PSIBASE_TESTER_EXECUTABLE}
 )
+
+# One style for the tree's Rust (rustfmt.toml at the root). Fails when a file
+# is not formatted and names it; needs no build. The script says what it
+# covers and what it leaves alone; `--write` formats.
+add_test(
+    NAME rs-test-fmt
+    COMMAND ${CMAKE_SOURCE_DIR}/tools/check-rustfmt.sh
+)
+# Exit 3 is "rustfmt is not installed here": shown as skipped, never as passed.
+set_tests_properties(rs-test-fmt PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 3)
+
+# The chosen tester (PSIBASE_TESTER, the top CMakeLists.txt) and what it needs
+# to find the build's packages.
+set_tests_properties(rs-test-psibase-macros rs-subjective-test rs-test-contract rs-test-contract-2
+    rs-test-package rs-test-panic PROPERTIES ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 
 # A Rust service is the same module, byte for byte, wherever the source tree
 # is (gofractally/psibase#2518): the Rust sources are copied into two
@@ -47,7 +62,7 @@ add_test(
 # says what it covers and what it does not.
 add_test(
     NAME rs-reproducible-wasm
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/reproducible-wasm.sh ${CMAKE_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase ${CMAKE_BINARY_DIR}/psitest ${CMAKE_BINARY_DIR}/reproducible-wasm
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/reproducible-wasm.sh ${CMAKE_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase ${PSIBASE_TESTER_EXECUTABLE} ${CMAKE_BINARY_DIR}/reproducible-wasm
 )
 # Its own label, so that it can be chosen or left out by `-L` / `-LE`; the
 # landing run chooses tests by name ('^rs-test-|^rs-tests$' among others)
@@ -147,7 +162,7 @@ endif()
 find_package(Python COMPONENTS Interpreter)
 
 set(rust_node_fixtures ${CMAKE_BINARY_DIR}/rust-node-fixtures)
-set(rust_node_target ${CMAKE_CURRENT_BINARY_DIR}/rust-node-target)
+set(rust_node_target ${PSIBASE_RUST_NODE_TARGET})
 set(rust_node_tools ${rust_node_target}/release)
 set(rust_node_dir ${CMAKE_CURRENT_SOURCE_DIR}/node)
 set(rust_node_manifest ${rust_node_dir}/Cargo.toml)
@@ -183,10 +198,12 @@ endif()
 
 # psinode-rs, psinode-rs-load-snapshot, psinode-rs-create-snapshot,
 # psinode-rs-truncate-block-log, psinode-rs-verify-store, psinode-replay and
-# psitest-rs.
+# psitest-rs. The command is the one the target psibase-tester runs when
+# PSIBASE_TESTER is rust (the top CMakeLists.txt): `ninja` has then built
+# these already, and this entry finds nothing to do.
 add_test(
     NAME rust-node-build-node
-    COMMAND cargo build -r --locked --manifest-path ${rust_node_manifest} --target-dir ${rust_node_target} -p psinode -p psinode-replay -p psitest --features psinode/crash-points
+    COMMAND ${PSIBASE_RUST_NODE_BUILD_COMMAND}
 )
 # p2p-tap, ws-relay, snapshot-file and p2p-dump, beside them. A command of
 # its own: --bins leaves out what the first command does not need.
@@ -342,9 +359,9 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
 # one thread over a network and a clock that the test owns; the cases of the
 # C++ libraries/net/test suites, and the fuzzer with its fixed seeds (the
 # long run, fuzz_many_seeds, is ignored and is not run here). Part of
-# rust-node-crates too; an entry of its own so that it has a name. It uses
-# the build's MockTransact.wasm (PSINODE_CPP_BUILD) rather than the copy
-# beside the tests.
+# rust-node-crates too; an entry of its own so that it has a name. Its
+# chains boot with the MockTransact.wasm stored beside the tests (built
+# from the Rust source there).
 add_test(
     NAME rust-node-consensus-sim
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
@@ -493,27 +510,25 @@ add_test(
             TestUiEvents.test_limits
             TestUiEvents.test_block_without_room
 )
-# Two cases of that file the Rust node is known to fail
-# (gofractally/psibase#2423), each an entry that passes while the case
+# A case of that file the Rust node is known to fail
+# (gofractally/psibase#2423), as an entry that passes while the case
 # fails, so that the one who makes it pass is told to move it up:
 #  - test_first_subscriber_reads_again_once: the node keeps UI events when
 #    nobody is subscribed and delivers a block whole when it is the head, so
 #    a first subscriber is given the block and no EventsReset. It needs
 #    events written as they are emitted and not written while nobody wants
 #    them, as the C++ ring is.
-#  - test_slowest_is_shed: a subscriber that reads slowly is ended only
-#    when the dispatch thread comes late to a later block; two transactions
-#    of one block are one message to it. It needs a message per transaction
-#    and the backlog judged at each.
-# Both run with the node's default delivery, a transaction at a time, and
-# still fail with it (tried when that became the default, after
+# It runs with the node's default delivery, a transaction at a time, and
+# still fails with it (tried when that became the default, after
 # gofractally/psibase#2425).
 #
-# test_slowest_is_shed depends on when the dispatch thread comes to a
-# block, so it passes now and then: it is not an inverted entry (which
-# would then read as a failure of a full run) and is not in the label
-# rust-node. It has the label unstable, and is run by name or by
-# that label by whoever works on gofractally/psibase#2423.
+# test_slowest_is_shed was listed with it, as failing for the node's sake.
+# As read since, it was the test: its reader "that is behind but reads" was only as slow
+# as a small receive buffer made it, which on Linux is not slow at all (0
+# of 3 there, now and then elsewhere). The reader now takes a message a
+# second. Until a Linux run has shown it green it keeps the label
+# unstable and stays outside the label rust-node; then it moves into
+# rust-node-ui-events above.
 foreach(case test_first_subscriber_reads_again_once test_slowest_is_shed)
     add_test(
         NAME rust-node-ui-events-${case}
@@ -610,6 +625,52 @@ add_test(
     COMMAND ${rust_node_python_test} --test test_block_reply --time-limit 300
 )
 set_tests_properties(rust-node-block-reply PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The node's file store (<db>/files, FileStore.hpp): a node-local service
+# (x-ipfs) stores a block, it is one file under the service's name with
+# the layout the C++ node has, and the reply that names it is sent from
+# the file (programs/psinode/tests/test_file_store.py).
+add_test(
+    NAME rust-node-file-store
+    COMMAND ${rust_node_python_test} --test test_file_store --time-limit 300
+)
+set_tests_properties(rust-node-file-store PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The node's vault (node/psinode/VAULT.md): the block-signing key is the
+# vault's; the node holds its claim and produces while the vault is
+# unlocked, holds none and produces nothing when started locked, and is
+# stopped by a secret that does not unlock it. psinode-rs only: the C++
+# node has no vault yet (programs/psinode/tests/test_vault.py).
+add_test(
+    NAME rust-node-vault
+    COMMAND ${rust_node_python_test} --test test_vault --time-limit 300
+)
+set_tests_properties(rust-node-vault PROPERTIES
+    FIXTURES_REQUIRED "rust-node-tools"
+    RUN_SERIAL TRUE
+    LABELS rust-node
+    TIMEOUT 400
+)
+
+# The host function `vault` as a node-local service calls it, on a node
+# whose vault has not been made: the test service x-vaultask hands the
+# node byte strings and both nodes answer them alike
+# (programs/psinode/tests/test_vault_ask.py, the C++ node's test too).
+add_test(
+    NAME rust-node-vault-ask
+    COMMAND ${rust_node_python_test} --test test_vault_ask --time-limit 300
+)
+set_tests_properties(rust-node-vault-ask PROPERTIES
     FIXTURES_REQUIRED "rust-node-tools"
     RUN_SERIAL TRUE
     LABELS rust-node

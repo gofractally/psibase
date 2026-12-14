@@ -21,7 +21,8 @@ mod vectors;
 
 use psibase::snapshot::StateSignatureInfo;
 use psibase::{
-    block_id, sha256, AccountNumber, BlockHeader, BlockSignatureInfo, Claim, EventsRoots, StateChecksum, StateDeltaRef,
+    block_id, sha256, AccountNumber, BlockHeader, BlockSignatureInfo, Claim, EventsRoots,
+    StateChecksum, StateDeltaRef,
 };
 use psinode_net::*;
 use serde_json::Value;
@@ -29,8 +30,8 @@ use vectors::{hex, unhex, verify_k1};
 
 fn load() -> Vec<Value> {
     let path = vectors::path();
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
     serde_json::from_str(&text).unwrap()
 }
 
@@ -109,7 +110,11 @@ fn every_vector_has_a_known_kind_and_its_own_name() {
             vector["name"],
             kind
         );
-        assert!(names.insert(text(&vector, "name").to_string()), "{} twice", vector["name"]);
+        assert!(
+            names.insert(text(&vector, "name").to_string()),
+            "{} twice",
+            vector["name"]
+        );
     }
 }
 
@@ -189,12 +194,18 @@ fn preimages(frame: &[u8]) -> (Vec<u8>, Vec<u8>, Claim, Vec<u8>) {
         Message::RequestVoteResponse(m) => of(&m),
         Message::Prepare(m) => {
             let v = m.unpack().unwrap();
-            assert_eq!(prepare_signed_bytes(&v.block_id, v.producer, &v.signer), m.signed_bytes());
+            assert_eq!(
+                prepare_signed_bytes(&v.block_id, v.producer, &v.signer),
+                m.signed_bytes()
+            );
             of(&m)
         }
         Message::Commit(m) => {
             let v = m.unpack().unwrap();
-            assert_eq!(commit_signed_bytes(&v.block_id, v.producer, &v.signer), m.signed_bytes());
+            assert_eq!(
+                commit_signed_bytes(&v.block_id, v.producer, &v.signer),
+                m.signed_bytes()
+            );
             of(&m)
         }
         Message::ViewChange(m) => of(&m),
@@ -228,13 +239,26 @@ fn signed_preimages_are_the_type_byte_and_the_unsigned_message() {
         // And over nothing else: one bit of the preimage changed.
         let mut other = preimage.clone();
         other[1] ^= 1;
-        assert_eq!(verify_k1(&signer, &other, &signature), Some(false), "{}", name);
+        assert_eq!(
+            verify_k1(&signer, &other, &signature),
+            Some(false),
+            "{}",
+            name
+        );
         let message = text(&vector, "message").to_string();
-        assert!(SIGNED_TYPES.contains(&(message.as_str(), type_)), "{}", name);
+        assert!(
+            SIGNED_TYPES.contains(&(message.as_str(), type_)),
+            "{}",
+            name
+        );
         seen.insert(message);
     }
     for (message, _) in SIGNED_TYPES {
-        assert!(seen.contains(message), "no signed-preimage vector for {}", message);
+        assert!(
+            seen.contains(message),
+            "no signed-preimage vector for {}",
+            message
+        );
     }
     // Every signed frame vector has its preimage vector.
     let with_preimage: Vec<Vec<u8>> = of_kind("signed-preimage")
@@ -261,9 +285,18 @@ fn block_signature_preimage() {
         let preimage = BlockSignatureInfo::new(&id);
         assert_eq!(preimage.as_ref(), bytes(&vector, "preimage"), "{}", name);
         assert_eq!(&preimage.as_ref()[..4], &[0x00, 0xce, 0xa8, b'B']);
-        assert_eq!(hex(&sha256(preimage.as_ref())), text(&vector, "sha256"), "{}", name);
         assert_eq!(
-            verify_k1(&claim(&vector["signer"]), preimage.as_ref(), &bytes(&vector, "signature")),
+            hex(&sha256(preimage.as_ref())),
+            text(&vector, "sha256"),
+            "{}",
+            name
+        );
+        assert_eq!(
+            verify_k1(
+                &claim(&vector["signer"]),
+                preimage.as_ref(),
+                &bytes(&vector, "signature")
+            ),
             Some(true),
             "{}",
             name
@@ -298,16 +331,43 @@ fn state_signature_preimage() {
         assert_eq!(message.state, state, "{}", name);
         let packed = psio::to_pssz(&state);
         assert_eq!(packed, bytes(&vector, "state"), "{}", name);
-        assert_eq!(hex(&sha256(&packed)), text(&vector, "stateSha256"), "{}", name);
+        assert_eq!(
+            hex(&sha256(&packed)),
+            text(&vector, "stateSha256"),
+            "{}",
+            name
+        );
         let preimage = StateSignatureInfo::new(&state);
         assert_eq!(preimage.as_ref(), bytes(&vector, "preimage"), "{}", name);
         assert_eq!(&preimage.as_ref()[..4], &[0x00, 0xce, 0xa8, b'C']);
-        assert_eq!(hex(&sha256(preimage.as_ref())), text(&vector, "sha256"), "{}", name);
-        assert_eq!(message.signature.account.to_string(), text(&vector, "account"));
-        assert_eq!(message.signature.claim, claim(&vector["signer"]), "{}", name);
-        assert_eq!(message.signature.rawData, bytes(&vector, "signature"), "{}", name);
         assert_eq!(
-            verify_k1(&message.signature.claim, preimage.as_ref(), &message.signature.rawData),
+            hex(&sha256(preimage.as_ref())),
+            text(&vector, "sha256"),
+            "{}",
+            name
+        );
+        assert_eq!(
+            message.signature.account.to_string(),
+            text(&vector, "account")
+        );
+        assert_eq!(
+            message.signature.claim,
+            claim(&vector["signer"]),
+            "{}",
+            name
+        );
+        assert_eq!(
+            message.signature.rawData,
+            bytes(&vector, "signature"),
+            "{}",
+            name
+        );
+        assert_eq!(
+            verify_k1(
+                &message.signature.claim,
+                preimage.as_ref(),
+                &message.signature.rawData
+            ),
             Some(true),
             "{}",
             name
@@ -325,7 +385,12 @@ fn bft_proof_commits() {
         let aux = bytes(&vector, "auxConsensusData");
         let proof: BlockConfirm = psio::from_pssz(&aux).unwrap();
         assert_eq!(psio::to_pssz(&proof), aux, "{}", name);
-        assert_eq!(proof.blockNum as u64, vector["blockNum"].as_u64().unwrap(), "{}", name);
+        assert_eq!(
+            proof.blockNum as u64,
+            vector["blockNum"].as_u64().unwrap(),
+            "{}",
+            name
+        );
         let packed = bytes(&vector, "header");
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
         assert_eq!(header.blockNum, proof.blockNum, "{}", name);
@@ -335,16 +400,30 @@ fn bft_proof_commits() {
             let expected = expected.as_array().unwrap();
             assert_eq!(confirms.len(), expected.len(), "{}", name);
             for pair in confirms.windows(2) {
-                assert!(pair[0].producer < pair[1].producer, "{}: commits out of order", name);
+                assert!(
+                    pair[0].producer < pair[1].producer,
+                    "{}: commits out of order",
+                    name
+                );
             }
             for (confirm, expected) in confirms.iter().zip(expected) {
-                assert_eq!(confirm.producer.to_string(), text(expected, "producer"), "{}", name);
+                assert_eq!(
+                    confirm.producer.to_string(),
+                    text(expected, "producer"),
+                    "{}",
+                    name
+                );
                 assert_eq!(confirm.signature, bytes(expected, "signature"), "{}", name);
                 let signer = claim(&expected["signer"]);
                 let preimage = commit_signed_bytes(&id, confirm.producer, &signer);
                 assert_eq!(preimage, bytes(expected, "preimage"), "{}", name);
                 assert_eq!(preimage[0], 39);
-                assert_eq!(hex(&sha256(&preimage)), text(expected, "sha256"), "{}", name);
+                assert_eq!(
+                    hex(&sha256(&preimage)),
+                    text(expected, "sha256"),
+                    "{}",
+                    name
+                );
                 assert_eq!(
                     verify_k1(&signer, &preimage, &confirm.signature),
                     Some(true),
@@ -377,7 +456,12 @@ fn bft_proof_aggregate() {
         let aux = bytes(&vector, "auxConsensusData");
         let proof: BlockConfirm = psio::from_pssz(&aux).unwrap();
         assert_eq!(psio::to_pssz(&proof), aux, "{}", name);
-        assert_eq!(proof.blockNum as u64, vector["blockNum"].as_u64().unwrap(), "{}", name);
+        assert_eq!(
+            proof.blockNum as u64,
+            vector["blockNum"].as_u64().unwrap(),
+            "{}",
+            name
+        );
         let packed = bytes(&vector, "header");
         let header: BlockHeader = psio::from_pssz(&packed).unwrap();
         assert_eq!(header.blockNum, proof.blockNum, "{}", name);
@@ -388,7 +472,12 @@ fn bft_proof_aggregate() {
         assert_eq!(preimage[..4], [0x00, 0xce, 0xa8, b'F']);
         let hash = sha256(&preimage);
         assert_eq!(hex(&hash), text(&vector, "sha256"), "{}", name);
-        assert_eq!(proof.commits.len() as u64, vector["commits"].as_u64().unwrap(), "{}", name);
+        assert_eq!(
+            proof.commits.len() as u64,
+            vector["commits"].as_u64().unwrap(),
+            "{}",
+            name
+        );
         assert!(proof.nextCommits.is_none(), "{}", name);
 
         let check = |confirm: &Option<AggregateConfirm>, expected: &Value| {
@@ -399,11 +488,17 @@ fn bft_proof_aggregate() {
             assert_eq!(confirm.signers, bytes(expected, "signers"), "{}", name);
             assert_eq!(confirm.signature, bytes(expected, "signature"), "{}", name);
             let producers = expected["producers"].as_array().unwrap();
-            let names: Vec<AccountNumber> =
-                producers.iter().map(|p| text(p, "producer").parse().unwrap()).collect();
+            let names: Vec<AccountNumber> = producers
+                .iter()
+                .map(|p| text(p, "producer").parse().unwrap())
+                .collect();
             // Ascending by account NUMBER: the value, not the text
             for pair in names.windows(2) {
-                assert!(pair[0].value < pair[1].value, "{}: producers out of order", name);
+                assert!(
+                    pair[0].value < pair[1].value,
+                    "{}: producers out of order",
+                    name
+                );
             }
             if name == "bft-proof-aggregate-ten" {
                 assert_eq!(names.len(), 10);
@@ -411,7 +506,11 @@ fn bft_proof_aggregate() {
                 let text: Vec<String> = names.iter().map(|n| n.to_string()).collect();
                 let mut sorted = text.clone();
                 sorted.sort();
-                assert_ne!(text, sorted, "{}: the order by number is the order by text", name);
+                assert_ne!(
+                    text, sorted,
+                    "{}: the order by number is the order by text",
+                    name
+                );
             }
             // The bitmap is the one encoding of who signed
             let signed = bls::signers(&confirm.signers, producers.len()).unwrap();
@@ -431,17 +530,31 @@ fn bft_proof_aggregate() {
                     keys.push(finality.rawData.to_vec());
                 }
             }
-            assert!(bls::verify_aggregate(&keys, &hash, &confirm.signature), "{}", name);
+            assert!(
+                bls::verify_aggregate(&keys, &hash, &confirm.signature),
+                "{}",
+                name
+            );
             // Not of the keys of all, unless all signed
             if signed.iter().any(|s| !s) {
-                let all: Vec<Vec<u8>> =
-                    producers.iter().map(|p| claim(&p["finality"]).rawData.to_vec()).collect();
-                assert!(!bls::verify_aggregate(&all, &hash, &confirm.signature), "{}", name);
+                let all: Vec<Vec<u8>> = producers
+                    .iter()
+                    .map(|p| claim(&p["finality"]).rawData.to_vec())
+                    .collect();
+                assert!(
+                    !bls::verify_aggregate(&all, &hash, &confirm.signature),
+                    "{}",
+                    name
+                );
             }
         };
         check(&proof.aggregate, &vector["aggregate"]);
         check(&proof.nextAggregate, &vector["nextAggregate"]);
-        assert!(proof.aggregate.is_some() || proof.nextAggregate.is_some(), "{}", name);
+        assert!(
+            proof.aggregate.is_some() || proof.nextAggregate.is_some(),
+            "{}",
+            name
+        );
         seen += 1;
     }
     assert_eq!(seen, 3);
@@ -482,7 +595,10 @@ fn every_native_type_is_covered() {
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(part.clone())));
     assert_eq!(
         part.to_log_string(),
-        format!("snapshot part: blockid={} nrows=1 db=2 [0001,)", "07".repeat(32))
+        format!(
+            "snapshot part: blockid={} nrows=1 db=2 [0001,)",
+            "07".repeat(32)
+        )
     );
     seen.push(43);
     // The leave message has a file of its own (`the_leave_message_is_as_the_vectors_say`).
@@ -505,14 +621,25 @@ fn every_native_type_is_covered() {
 fn simplest_frames_by_hand() {
     let frames = frames();
     // type 1; an extensible record: fixed size 4 in one byte... as captured.
-    let init = Message::Init(InitMessage { version: PROTOCOL_VERSION, proofs: true, compressed: true }).encode();
+    let init = Message::Init(InitMessage {
+        version: PROTOCOL_VERSION,
+        proofs: true,
+        compressed: true,
+    })
+    .encode();
     let captured = frames.iter().find(|f| f.message == "InitMessage").unwrap();
     assert_eq!(init, captured.frame);
     let routes = Message::RequestRoutes(RequestRoutesMessage {}).encode();
-    let captured = frames.iter().find(|f| f.message == "RequestRoutesMessage").unwrap();
+    let captured = frames
+        .iter()
+        .find(|f| f.message == "RequestRoutesMessage")
+        .unwrap();
     assert_eq!(routes, captured.frame);
     let view = Message::RequestView(RequestViewMessage {}).encode();
-    let captured = frames.iter().find(|f| f.message == "RequestViewMessage").unwrap();
+    let captured = frames
+        .iter()
+        .find(|f| f.message == "RequestViewMessage")
+        .unwrap();
     assert_eq!(view, captured.frame);
     // A node with no chain says hello with a zero id and block number 1.
     let hello = Message::Hello(HelloRequest {
@@ -543,7 +670,12 @@ fn sequence_numbers_are_cyclic() {
         RouteMetric { value: 0xfff0 }.add(&RouteMetric { value: 0x100 }),
         RouteMetric::INFINITE
     );
-    assert_eq!(RouteMetric { value: 1 }.add(&RouteMetric { value: 2 }).value, 3);
+    assert_eq!(
+        RouteMetric { value: 1 }
+            .add(&RouteMetric { value: 2 })
+            .value,
+        3
+    );
 }
 
 /// `doc/consensus/vectors/leaving.json`: the leave message
@@ -553,8 +685,10 @@ fn sequence_numbers_are_cyclic() {
 #[test]
 fn the_leave_message_is_as_the_vectors_say() {
     use vectors::{claim, J};
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../doc/consensus/vectors/leaving.json");
-    let secret = secp256k1::SecretKey::from_slice(&psibase::sha256(b"psibase leave vector key")).unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../doc/consensus/vectors/leaving.json");
+    let secret =
+        secp256k1::SecretKey::from_slice(&psibase::sha256(b"psibase leave vector key")).unwrap();
     let public = secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
     let mut spki = unhex("3036301006072a8648ce3d020106052b8104000a032200");
     spki.extend_from_slice(&public.serialize());
@@ -594,10 +728,16 @@ fn the_leave_message_is_as_the_vectors_say() {
     assert_eq!(decode_frame(&frame), Ok(Frame::Native(signed.clone())));
     assert_eq!(signed.name(), "LeaveMessage");
     assert!(signed.is_signed());
-    let log = format!("leave: term=7 producer=prod head={}", hex(&head).to_uppercase());
+    let log = format!(
+        "leave: term=7 producer=prod head={}",
+        hex(&head).to_uppercase()
+    );
     assert_eq!(signed.to_log_string(), log);
     let decoded = vectors::decode(&frame, false);
-    assert_eq!(decoded.signed.as_ref().map(|s| s.preimage.clone()), Some(preimage.clone()));
+    assert_eq!(
+        decoded.signed.as_ref().map(|s| s.preimage.clone()),
+        Some(preimage.clone())
+    );
 
     let made = J::Arr(vec![J::Obj(vec![
         ("name", J::str("LeaveMessage")),
@@ -622,7 +762,8 @@ fn the_leave_message_is_as_the_vectors_say() {
     if std::env::var_os("PSIBASE_WRITE_LEAVE_VECTORS").is_some() {
         std::fs::write(&path, &text).unwrap();
     }
-    let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
+    let file =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {}", path.display(), e));
     assert_eq!(file, text, "{} is not what this test makes", path.display());
 
     // and the file read as a reader of another node reads it
@@ -633,13 +774,24 @@ fn the_leave_message_is_as_the_vectors_say() {
         panic!("not a leave message");
     };
     let value = read.unpack().unwrap();
-    assert_eq!(u64::from(value.term), vector["fields"]["term"].as_u64().unwrap());
-    assert_eq!(value.producer.to_string(), vector["fields"]["producer"].as_str().unwrap());
+    assert_eq!(
+        u64::from(value.term),
+        vector["fields"]["term"].as_u64().unwrap()
+    );
+    assert_eq!(
+        value.producer.to_string(),
+        vector["fields"]["producer"].as_str().unwrap()
+    );
     assert_eq!(hex(&value.head), vector["fields"]["head"].as_str().unwrap());
     assert_eq!(read.signed_bytes(), bytes(vector, "preimage"));
     assert_eq!(read.signature, bytes(vector, "signature"));
-    assert_eq!(verify_k1(&value.signer, &read.signed_bytes(), &read.signature), Some(true));
-    let Ok(Frame::Native(Message::RoutingEnvelope(outer))) = decode_frame(&bytes(vector, "envelope")) else {
+    assert_eq!(
+        verify_k1(&value.signer, &read.signed_bytes(), &read.signature),
+        Some(true)
+    );
+    let Ok(Frame::Native(Message::RoutingEnvelope(outer))) =
+        decode_frame(&bytes(vector, "envelope"))
+    else {
         panic!("not an envelope");
     };
     assert_eq!(outer.data, frame);

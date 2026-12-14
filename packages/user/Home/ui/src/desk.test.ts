@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, cleanSettings, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY } from "./desk";
+import { HOME_SETTINGS, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, leftTheList } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -348,6 +348,41 @@ describe("the account's settings", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
         expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
+        // "May reach me when closed": the account's word app by app; NO app is on until it says so, whatever its name.
+        expect(cleanSettings({ reach: { chat: false, mailapp: true, "Not An App": true, forum: "yes" } })).toEqual({ reach: { chat: false, mailapp: true } });
+        expect(cleanSettings({ reach: ["chat"] })).toEqual({});
+        expect(mayReachClosed(undefined, "chat")).toBe(false);
+        expect(mayReachClosed({}, "chat")).toBe(false);
+        expect(mayReachClosed({ reach: { chat: true } }, "chat")).toBe(true);
+        expect(mayReachClosed({}, "mailapp")).toBe(false);
+        expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "chat")).toBe(false);
+        expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "mailapp")).toBe(true);
+        // "May use the camera and microphone": NO app until the account says so, whatever its name; it is the frame's `allow`.
+        expect(cleanSettings({ media: { chat: false, mailapp: true, "Not An App": true } })).toEqual({ media: { chat: false, mailapp: true } });
+        expect(frameAllow(undefined, "chat")).toBe("clipboard-write");
+        expect(frameAllow({}, "chat")).toBe("clipboard-write");
+        expect(frameAllow({ media: { chat: true } }, "chat")).toBe("clipboard-write; camera; microphone");
+        expect(frameAllow(undefined, "forum")).toBe("clipboard-write");
+        expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
+        expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);
         expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
+    });
+});
+
+describe("an app that leaves the account's list", () => {
+    const installed = (list: string[]) => (app: string) => list.includes(app) || app === "appstore";
+    it("is named once, and nothing of it stays on the desk; what is still installed stays as it was", () => {
+        const desk = { open: ["forum", "evil", "appstore"], routes: { forum: "/c/x", evil: "/pay", gone: "/old" } };
+        expect(leftTheList(desk, ["forum", "evil", "appstore"], installed(["forum"]))).toEqual(["evil", "gone"]);
+        expect(desk).toEqual({ open: ["forum", "appstore"], routes: { forum: "/c/x" } });
+    });
+    it("names a loaded app the desk no longer has (its frame is still there)", () => {
+        const desk = { open: [], routes: {} };
+        expect(leftTheList(desk, ["evil"], installed([]))).toEqual(["evil"]);
+    });
+    it("names nothing while every app is in the list", () => {
+        const desk = { open: ["forum"], routes: { forum: "/" } };
+        expect(leftTheList(desk, ["forum", "appstore"], installed(["forum"]))).toEqual([]);
+        expect(desk).toEqual({ open: ["forum"], routes: { forum: "/" } });
     });
 });

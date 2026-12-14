@@ -106,7 +106,9 @@ namespace
             costs = psibase::admitNativeModule(code, options, vmVersion);
          else
          {
-            auto admitted = psibase::admitNativeWasm(code, options, vmVersion, mode == Mode::local);
+            auto admitted = psibase::admitNativeWasm(
+                code, options, vmVersion,
+                mode == Mode::local ? psibase::AdmissionScope::local : psibase::AdmissionScope::chain);
             costs         = std::move(admitted.costs);
             entries       = " start=" + entry(admitted.entryPoints.start) +
                             " called=" + entry(admitted.entryPoints.called) +

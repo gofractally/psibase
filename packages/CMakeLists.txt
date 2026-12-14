@@ -3,21 +3,23 @@ enable_testing()
 function(add_sys_cargo_psibase_test name)
     add_test(
         NAME rs-test-${name}
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/system/${name}/service/Cargo.toml --target-dir ${SYSTEM_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/system/${name}/service/Cargo.toml --target-dir ${SYSTEM_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     # These tests build into one cargo target directory. Two of them run
     # at once (ctest -j) build the same crates there, and one can read an
     # artifact the other is replacing: so one at a time in each directory.
-    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-system-target)
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-system-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 endfunction()
 
 function(add_usr_cargo_psibase_test name)
     add_test(
         NAME rs-test-${name}
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/${name}/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/${name}/service/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
     # One at a time in the user target directory, for the reason above.
-    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
+    set_tests_properties(rs-test-${name} PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
 endfunction()
 
 # The step's stamps, scripts and scratch are in the build directory. The
@@ -77,7 +79,6 @@ if(DEFINED IS_WASM)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)
-    add_usr_cargo_psibase_test(Chainmail)
     add_usr_cargo_psibase_test(DiffAdjust)
     add_usr_cargo_psibase_test(Escrow)
     add_usr_cargo_psibase_test(Mining)
@@ -95,6 +96,11 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Subgroups)
     # The landing page's account: which apps it says are installed.
     add_usr_cargo_psibase_test(Www)
+    # The key roots directory: who writes an account's row, its versions,
+    # what it refuses, and its queries.
+    add_usr_cargo_psibase_test(KeyRoots)
+    # Chat's mailbox on chain: key rows, sealed mail, acknowledgements.
+    add_usr_cargo_psibase_test(Chat)
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)
@@ -110,9 +116,24 @@ if(DEFINED IS_WASM)
     # are in the crate of its test service, rly-echo.
     add_test(
         NAME rs-test-Relay
-        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/Relay/test-service/echo/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${ROOT_BINARY_DIR}/psitest
+        COMMAND ${ROOT_BINARY_DIR}/rust/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/user/Relay/test-service/echo/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET} --psitest=${PSIBASE_TESTER_EXECUTABLE}
     )
-    set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target)
+    set_tests_properties(rs-test-Relay PROPERTIES RESOURCE_LOCK cargo-psibase-user-target
+        ENVIRONMENT "${PSIBASE_TESTER_ENVIRONMENT}")
+    # Favor's chain tests, and with them a gift invite from end to end
+    # (invite_tests.rs): the account an invite makes is funded, has its
+    # inviter as recovery partner, and only the inviter is told that the
+    # invite was used (gofractally/psibase#2532). They were run by hand only.
+    # UNLIKE THE OTHERS they are given the service as the build made it, two
+    # files the tests read when they are compiled (FAVOR_TEST_SERVICE,
+    # FAVOR_TEST_QUERY_SERVICE): favor.wasm and r-favor.wasm of the user
+    # workspace's target directory, where the build of the Favor package
+    # leaves them. (One more case, the upgrade from a live chain's code, says
+    # SKIPPED without FAVOR_TEST_OLD_DIR.)
+    add_usr_cargo_psibase_test(Favor)
+    set_property(TEST rs-test-Favor APPEND PROPERTY ENVIRONMENT
+        FAVOR_TEST_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/favor.wasm
+        FAVOR_TEST_QUERY_SERVICE=${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-favor.wasm)
     # The exchange holds users' funds: its chain tests (custody against the
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.

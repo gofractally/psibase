@@ -75,8 +75,8 @@ PSIBASE_HOST=apps.lvh.me /Users/dlarimer/agents/app/apps-www/tools/apps-demo/fue
   ```
 
   It boots DevDefault (which has the five apps), installs the sign-up
-  service with the development provider, names the sponsor whose new
-  accounts are given fuel, and turns the identity gate on.
+  service with the development provider, makes and funds the account it
+  invites new accounts as, and turns the identity gate on.
 
 ## Tests
 

@@ -57,15 +57,30 @@ fn refused<T: std::fmt::Debug>(result: Result<T, psibase::Error>) -> String {
     format!("{:#}", result.expect_err("the call was not refused"))
 }
 fn state(chain: &Chain) -> Relay {
-    chain.open::<_, RelayTable>().get_index_pk().get(&()).unwrap()
+    chain
+        .open::<_, RelayTable>()
+        .get_index_pk()
+        .get(&())
+        .unwrap()
 }
 /// A relay whose checkpoint is block 11 of a regtest chain mined here
 /// (blocks 0 to 11 are given as its context), needing `required`
 /// confirmations. Answers the twelve headers.
 fn relay(chain: &Chain, required: u32) -> Result<Vec<Header>, psibase::Error> {
-    chain.start_block_at(TimePointSec::from_ticks(NOW).to_unit::<psibase::psio::time::Micros>().unwrap());
+    chain.start_block_at(
+        TimePointSec::from_ticks(NOW)
+            .to_unit::<psibase::psio::time::Micros>()
+            .unwrap(),
+    );
     let context = chain_of(BlockHash::all_zeros(), FIRST, 12, 0);
-    Wrapper::push_from(chain, APP).init("regtest".to_string(), 11, context.iter().map(raw).collect(), required).get()?;
+    Wrapper::push_from(chain, APP)
+        .init(
+            "regtest".to_string(),
+            11,
+            context.iter().map(raw).collect(),
+            required,
+        )
+        .get()?;
     Ok(context)
 }
 /// Where the next header after `headers` goes.
@@ -75,28 +90,73 @@ fn after(headers: &[Header]) -> (BlockHash, u32) {
 }
 
 #[psibase::test_case(packages("BtcRelay"))]
-fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(chain: Chain) -> Result<(), Error> {
-    chain.start_block_at(TimePointSec::from_ticks(NOW).to_unit::<psibase::psio::time::Micros>().unwrap());
+fn only_the_relays_own_account_sets_the_checkpoint_and_only_once(
+    chain: Chain,
+) -> Result<(), Error> {
+    chain.start_block_at(
+        TimePointSec::from_ticks(NOW)
+            .to_unit::<psibase::psio::time::Micros>()
+            .unwrap(),
+    );
     chain.new_account(account!("alice"))?;
-    let context: Vec<String> = chain_of(BlockHash::all_zeros(), FIRST, 12, 0).iter().map(raw).collect();
+    let context: Vec<String> = chain_of(BlockHash::all_zeros(), FIRST, 12, 0)
+        .iter()
+        .map(raw)
+        .collect();
 
-    assert!(refused(Wrapper::push_from(&chain, account!("alice")).init("regtest".to_string(), 11, context.clone(), 3).get()).contains("Relay initialization authority"));
-    assert!(refused(Wrapper::push_from(&chain, APP).init("regtest".to_string(), 11, context.clone(), 0).get()).contains("Confirmation policy range"));
+    assert!(refused(
+        Wrapper::push_from(&chain, account!("alice"))
+            .init("regtest".to_string(), 11, context.clone(), 3)
+            .get()
+    )
+    .contains("Relay initialization authority"));
+    assert!(refused(
+        Wrapper::push_from(&chain, APP)
+            .init("regtest".to_string(), 11, context.clone(), 0)
+            .get()
+    )
+    .contains("Confirmation policy range"));
     // A context that is not one chain is not a checkpoint.
     let mut broken = context.clone();
     broken.swap(3, 4);
-    assert!(refused(Wrapper::push_from(&chain, APP).init("regtest".to_string(), 11, broken, 3).get()).contains("not linked"));
-    assert!(Wrapper::push_from(&chain, account!("alice")).findState().get()?.is_none());
+    assert!(refused(
+        Wrapper::push_from(&chain, APP)
+            .init("regtest".to_string(), 11, broken, 3)
+            .get()
+    )
+    .contains("not linked"));
+    assert!(Wrapper::push_from(&chain, account!("alice"))
+        .findState()
+        .get()?
+        .is_none());
 
-    Wrapper::push_from(&chain, APP).init("regtest".to_string(), 11, context.clone(), 3).get()?;
+    Wrapper::push_from(&chain, APP)
+        .init("regtest".to_string(), 11, context.clone(), 3)
+        .get()?;
     let relay = state(&chain);
-    assert_eq!((relay.network.as_str(), relay.checkpoint_height, relay.height, relay.required, relay.paused), ("regtest", 11, 11, 3, false));
-    assert!(refused(Wrapper::push_from(&chain, APP).init("regtest".to_string(), 11, context, 3).get()).contains("already initialized"));
+    assert_eq!(
+        (
+            relay.network.as_str(),
+            relay.checkpoint_height,
+            relay.height,
+            relay.required,
+            relay.paused
+        ),
+        ("regtest", 11, 11, 3, false)
+    );
+    assert!(refused(
+        Wrapper::push_from(&chain, APP)
+            .init("regtest".to_string(), 11, context, 3)
+            .get()
+    )
+    .contains("already initialized"));
     Ok(())
 }
 
 #[psibase::test_case(packages("BtcRelay"))]
-fn anyone_adds_a_header_that_links_and_carries_its_proof_of_work(chain: Chain) -> Result<(), Error> {
+fn anyone_adds_a_header_that_links_and_carries_its_proof_of_work(
+    chain: Chain,
+) -> Result<(), Error> {
     let context = relay(&chain, 3)?;
     chain.new_account(account!("alice"))?;
     let alice = || Wrapper::push_from(&chain, account!("alice"));
@@ -118,12 +178,18 @@ fn anyone_adds_a_header_that_links_and_carries_its_proof_of_work(chain: Chain) -
     let more = chain_of(tip, time, 3, 0);
     alice().headers(more.iter().map(raw).collect()).get()?;
     let relay = state(&chain);
-    assert_eq!((relay.height, relay.tip), (14, more[2].block_hash().to_string()));
+    assert_eq!(
+        (relay.height, relay.tip),
+        (14, more[2].block_hash().to_string())
+    );
     // Sent again, they change nothing.
     alice().headers(more.iter().map(raw).collect()).get()?;
     assert_eq!(state(&chain).height, 14);
     // What a query service asks: a header by its hash, or none.
-    let found = alice().findHeader(more[0].block_hash().to_string()).get()?.unwrap();
+    let found = alice()
+        .findHeader(more[0].block_hash().to_string())
+        .get()?
+        .unwrap();
     assert_eq!(found.height, 12);
     assert!(alice().findHeader("00".repeat(32)).get()?.is_none());
     Ok(())
@@ -140,9 +206,13 @@ fn a_block_is_confirmed_only_when_it_is_buried_deep_enough(chain: Chain) -> Resu
 
     // Block 12 alone: one confirmation of the three required. With 13: two.
     alice().headers(vec![raw(&more[0])]).get()?;
-    assert!(refused(alice().check(block.clone()).get()).contains("Insufficient Bitcoin confirmations"));
+    assert!(
+        refused(alice().check(block.clone()).get()).contains("Insufficient Bitcoin confirmations")
+    );
     alice().headers(vec![raw(&more[1])]).get()?;
-    assert!(refused(alice().check(block.clone()).get()).contains("Insufficient Bitcoin confirmations"));
+    assert!(
+        refused(alice().check(block.clone()).get()).contains("Insufficient Bitcoin confirmations")
+    );
     // With 14 it counts: the block itself and two on top.
     alice().headers(vec![raw(&more[2])]).get()?;
     assert_eq!(alice().check(block.clone()).get()?.height, 12);
@@ -150,7 +220,13 @@ fn a_block_is_confirmed_only_when_it_is_buried_deep_enough(chain: Chain) -> Resu
     // Only the relay's own account changes the depth; on regtest it may lower it.
     assert!(refused(alice().setRequired(1).get()).contains("Relay confirmation policy authority"));
     Wrapper::push_from(&chain, APP).setRequired(1).get()?;
-    assert_eq!(alice().check(more[2].block_hash().to_string()).get()?.height, 14);
+    assert_eq!(
+        alice()
+            .check(more[2].block_hash().to_string())
+            .get()?
+            .height,
+        14
+    );
     Ok(())
 }
 
@@ -164,7 +240,13 @@ fn the_chain_with_the_most_work_is_the_one_that_counts(chain: Chain) -> Result<(
     // Two blocks on the checkpoint, then a fork of three from the same place.
     let first = chain_of(tip, time, 2, 0);
     alice().headers(first.iter().map(raw).collect()).get()?;
-    assert_eq!(alice().check(first[0].block_hash().to_string()).get()?.height, 12);
+    assert_eq!(
+        alice()
+            .check(first[0].block_hash().to_string())
+            .get()?
+            .height,
+        12
+    );
     let fork = chain_of(tip, time, 3, 1);
     // The fork's first two blocks have no more work than the chain: nothing moves.
     alice().headers(fork[..2].iter().map(raw).collect()).get()?;
@@ -172,8 +254,20 @@ fn the_chain_with_the_most_work_is_the_one_that_counts(chain: Chain) -> Result<(
     // Its third gives it more: it is the chain now, and the old block 12 no longer counts.
     alice().headers(vec![raw(&fork[2])]).get()?;
     let relay = state(&chain);
-    assert_eq!((relay.height, relay.tip, relay.paused), (14, fork[2].block_hash().to_string(), false));
-    assert_eq!(alice().check(fork[0].block_hash().to_string()).get()?.height, 12);
-    assert!(refused(alice().check(first[0].block_hash().to_string()).get()).contains("Proof is not on selected chain"));
+    assert_eq!(
+        (relay.height, relay.tip, relay.paused),
+        (14, fork[2].block_hash().to_string(), false)
+    );
+    assert_eq!(
+        alice()
+            .check(fork[0].block_hash().to_string())
+            .get()?
+            .height,
+        12
+    );
+    assert!(
+        refused(alice().check(first[0].block_hash().to_string()).get())
+            .contains("Proof is not on selected chain")
+    );
     Ok(())
 }

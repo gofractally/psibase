@@ -10,6 +10,7 @@ use helpers::*;
 #[path = "../../shared/open_tx_table.rs"]
 mod open_tx_table;
 use open_tx_table::OpenTx;
+mod refusal;
 mod replay;
 mod types;
 use types::SequenceMemory;
@@ -18,7 +19,7 @@ use host::db::store as Store;
 use host::types::types::{self as HostTypes, BodyTypes};
 use virtual_server::plugin::transact as VirtualServer;
 
-use exports::transact::admin::admin::Guest as Admin;
+use exports::transact::admin::admin::{self as AdminTypes, Guest as Admin};
 
 use crate::trust::*;
 
@@ -51,7 +52,73 @@ impl Admin for TransactAdmin {
         OpenTx::initialize_connection(host::accounts::api::get_current_user());
     }
 
-    fn finish_tx() -> Result<(), HostTypes::Error> {
+    fn finish_tx() -> Result<(), AdminTypes::TxError> {
+        finish().map_err(AdminTypes::TxError::from)
+    }
+}
+
+/// Why `finish-tx` failed: something on the way (a host call, a hook, this
+/// plugin's own check), or the node's refusal of the transaction.
+enum Failure {
+    Other(HostTypes::Error),
+    Refused(refusal::Refusal),
+}
+
+impl From<HostTypes::Error> for Failure {
+    fn from(error: HostTypes::Error) -> Self {
+        Failure::Other(error)
+    }
+}
+
+impl From<errors::ErrorType<'_>> for Failure {
+    fn from(error: errors::ErrorType<'_>) -> Self {
+        Failure::Other(error.into())
+    }
+}
+
+/// THE ONE TYPED ERROR OF A PUSH, as the supervisor is given it. A refusal:
+/// `message` is what a person is shown (the service's own words) and
+/// `refusal` has who refused, which action, and the bytes, as bytes.
+/// Anything else: the error as it was, and no refusal.
+impl From<Failure> for AdminTypes::TxError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Other(error) => AdminTypes::TxError {
+                code: error.code,
+                producer: error.producer,
+                message: error.message,
+                refusal: None,
+            },
+            Failure::Refused(refused) => {
+                let (service, plugin) = psibase::component_name!().split_once(':').unwrap();
+                AdminTypes::TxError {
+                    code: refusal::REFUSED_PUSH,
+                    producer: HostTypes::PluginId {
+                        service: service.to_string(),
+                        plugin: plugin.to_string(),
+                    },
+                    message: refused.words(),
+                    refusal: Some(AdminTypes::Refusal {
+                        cause: match refused.cause {
+                            refusal::Cause::Service => AdminTypes::Cause::Service,
+                            refusal::Cause::Node => AdminTypes::Cause::Node,
+                        },
+                        trx_id: refused.trx_id,
+                        action_index: refused.action_index,
+                        service: refused.service,
+                        method: refused.method,
+                        text: refused.text,
+                        bytes: refused.bytes,
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// `finish-tx`.
+fn finish() -> Result<(), Failure> {
+    {
         assert_authorized_with_whitelist(FunctionName::finish_tx, vec!["supervisor".into()])?;
 
         let mut actions = take_open_actions()?;
@@ -123,23 +190,45 @@ impl Admin for TransactAdmin {
         // The reply to a push is a PushReply (PUSH-LEVELS.md beside the
         // transact service): `outcome` is "ok" when the level asked for,
         // `block`, was reached; anything else says why it was not.
+        // What is done with a refusal, however it came.
+        let refused = |refused: refusal::Refusal| match &sequence {
+            Some((account, _)) if replay::is_sequence_refusal(&refused.text) => {
+                sequence_used(account, sent_before).into()
+            }
+            _ => Failure::Refused(refused),
+        };
+        let unread = |why: String| {
+            TransactionError(format!(
+                "The node refused the transaction, and its answer could not be read: {why}"
+            ))
+        };
         let failure = match signed_tx.publish() {
-            // (A refused trial is the node's status 500, which the host
-            // hands over as an error with the node's words.)
-            Err(e) => match &sequence {
-                Some((account, _)) if replay::is_sequence_refusal(&e.message) => {
-                    return Err(sequence_used(account, sent_before));
-                }
-                _ => return Err(e),
-            },
+            // REFUSED WITH NOTHING KEPT is the node's status 500, which
+            // the host hands over as an error with the code `REFUSED_PUSH`
+            // and the node's answer as its message: who refused, which
+            // action, the bytes, the words; or, of a refusal inside the
+            // push request itself, the words alone (refusal.rs).
+            Err(e) if e.code == refusal::REFUSED_PUSH => {
+                return Err(refused(refusal::Refusal::read(&e.message).map_err(unread)?));
+            }
+            // (The request itself failed: nothing is known of the transaction.)
+            Err(e) => return Err(e.into()),
             // A reply this code cannot read (a trace nested deeper than the
             // reader allows, a newer shape) is an error to report, not a
             // reason to trap the plugin.
-            Ok(BodyTypes::Json(t)) => from_str::<PushReply>(&t)
-                .map_err(|e| {
-                    TransactionError(format!("The reply to the transaction could not be read: {e}"))
-                })?
-                .failure(),
+            Ok(BodyTypes::Json(t)) => {
+                let mut reply = from_str::<PushReply>(&t).map_err(|e| {
+                    TransactionError(format!(
+                        "The reply to the transaction could not be read: {e}"
+                    ))
+                })?;
+                // A FAILED TRIAL is status 200 and a reply holding the
+                // same object as `refusal`: read by the same reader.
+                if let Some(answer) = reply.refusal.take() {
+                    return Err(refused(refusal::Refusal::of(answer).map_err(unread)?));
+                }
+                reply.failure()
+            }
             Ok(_) => {
                 return Err(TransactionError("Invalid response body".to_string()).into());
             }
@@ -155,7 +244,7 @@ impl Admin for TransactAdmin {
                 Ok(())
             }
             (Some(err), Some((account, _))) if replay::is_sequence_refusal(&err) => {
-                Err(sequence_used(account, sent_before))
+                Err(sequence_used(account, sent_before).into())
             }
             (Some(err), _) => Err(TransactionError(err).into()),
         }

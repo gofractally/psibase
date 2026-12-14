@@ -44,6 +44,8 @@
             <div class="r">
                 <!-- While a window of another network is open for an app: said here, never over an app's page. -->
                 <span id="win" hidden></span>
+                <!-- Somebody is trying to reach the account in an app whose page is not open (the introducer): who, and which app. The dock's own word; nothing of what was sent. -->
+                <button id="intro" class="btn" type="button" data-do="intro" aria-haspopup="true" aria-expanded="false" aria-controls="panel-intro" hidden></button>
                 <button id="me" class="btn" type="button" data-do="account" aria-haspopup="true" aria-expanded="false" aria-controls="panel-me"></button>
             </div>
         </header>
@@ -51,10 +53,13 @@
         <div id="scrim" data-do="close-panel"></div>
         <section id="panel-net" class="panel" aria-label="Apps of this network"></section>
         <section id="panel-me" class="panel" aria-label="Your account"></section>
+        <section id="panel-intro" class="panel" aria-label="Waiting for you"></section>
         <main id="stage">
             <section id="welcome" hidden>
                 <h1>Welcome</h1>
                 <p>Sign in to open your apps. You sign in once, for all of them.</p>
+                <!-- Signed out at an app's address: where the person was going, as text (src/arrive.ts). -->
+                <p id="welcome-to" class="hint" hidden></p>
                 <button class="press" data-do="sign-in">Sign in</button>
             </section>
             <!-- THE LANDING PAGE: the dock's own page, not a frame (main.ts, "the landing page"). -->
@@ -100,6 +105,8 @@
         </main>
         <!-- The dock's own question before a window of another network is opened, and its note while one is open. -->
         <div id="bar" hidden></div>
+        <!-- The dock's own line over the App Store's page of an app that is not installed: which app, and where the person was going, as text (src/arrive.ts; README, decision 45). -->
+        <div id="carried" role="status" hidden></div>
         <!-- The frame of the dock's own that opens that window (src/opener.ts). -->
         <iframe id="opener" src="/opener.html" title="" hidden></iframe>
         <noscript>The desktop needs scripts to run.</noscript>

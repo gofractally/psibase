@@ -213,7 +213,9 @@ fn pkcs11(args: &[String]) -> Res<String> {
         "generate" => claim_json(&PKCS11Prover::generate(session, service(arg(4)?)?)?.claim()),
         "import" => {
             let key = load_key(arg(5)?)?;
-            claim_json(&PKCS11Prover::import(session, service(arg(4)?)?, &key.to_pkcs8_der())?.claim())
+            claim_json(
+                &PKCS11Prover::import(session, service(arg(4)?)?, &key.to_pkcs8_der())?.claim(),
+            )
         }
         "sign" => {
             let provers = Arc::new(CompoundProver::new());

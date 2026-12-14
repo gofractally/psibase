@@ -110,6 +110,7 @@ export type Methods = {
     people: { args: { page: Page }; result: Connection<Tie> };
     tie: { args: { peer: string; symbol: string }; result: Tie | null };
     settings: { args: Record<string, never>; result: Settings };
+    made_by_invite: { args: { id: number }; result: boolean };
     profiles: { args: { accounts: string[] }; result: Person[] };
     history: { args: { page: Page }; result: Connection<Entry> };
     requests: { args: { page: Page }; result: Connection<Request> };

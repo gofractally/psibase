@@ -177,7 +177,7 @@ fn set_trace(state: &mut State, trace: &TransactionTrace) -> HostResult<u32> {
 
 fn set_error(trace: &mut TransactionTrace, error: &Error) {
     if trace.error.is_none() {
-        trace.error = Some(error.what().into());
+        psinode_native::error::fail_trace(trace, error);
     }
 }
 
@@ -197,6 +197,7 @@ fn run_action(
     let mut trace = TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     };
     let exec = |bc: &Rc<BlockContext>, trace: &mut TransactionTrace| {
         let tc = TransactionContext::new(bc, Rc::new(SignedTransaction::default()), db_mode);
@@ -218,7 +219,7 @@ fn run_action(
         Ok(())
     })();
     if let Err(e) = result {
-        trace.error = Some(e.what().into());
+        psinode_native::error::fail_trace(&mut trace, &e);
     }
     // (The C++ makes the action's trace before anything runs.)
     if trace.action_traces.is_empty() {
@@ -238,6 +239,7 @@ fn push_transaction(
     let mut trace = TransactionTrace {
         action_traces: Vec::new(),
         error: None,
+        cause: None,
     };
     let start_time = Instant::now();
     let id = psibase::sha256(signed.transaction.bytes());
@@ -265,9 +267,11 @@ fn push_transaction(
         for i in 0..signed.proofs.len() {
             let _transaction = TransactionScope::new(id);
             let (proof_trace, result) = proof_bc.verify_proof(&shared, i, None, &[0u8; 32]);
+            // Who failed it is the run's to say (`fail_trace` reads the mark)
+            trace.cause = proof_trace.cause;
             trace.action_traces.extend(proof_trace.action_traces);
             if let Err(e) = result {
-                trace.error = Some(e.what().into());
+                psinode_native::error::fail_trace(&mut trace, &e);
                 log_transaction("Transaction signature verification failed", &id, &trace);
                 return Err(e);
             }
@@ -281,6 +285,7 @@ fn push_transaction(
         } else {
             bc.push_transaction(signed, true, true)
         };
+        trace.cause = exec_trace.cause;
         trace.action_traces.extend(exec_trace.action_traces);
         match result {
             Ok(()) => {
@@ -291,7 +296,7 @@ fn push_transaction(
                 // (Only what `exec` itself runs is logged: the two checks
                 // before it leave no trace of an execution.)
                 if exec_trace.error.is_some() {
-                    trace.error = Some(e.what().into());
+                    psinode_native::error::fail_trace(&mut trace, &e);
                     log_transaction("Transaction failed", &id, &trace);
                 }
                 Err(e)
@@ -375,9 +380,12 @@ fn http_request(
         let result = tc.exec_serve(action);
         let mut trace = tc.take_trace();
         if let Err(e) = &result {
-            trace.error = Some(e.what().into());
+            psinode_native::error::fail_trace(&mut trace, &e);
         }
         *socket.trace.borrow_mut() = trace;
+        // The run closed the socket with its error's words: answered now
+        // that the trace says who failed it
+        socket.answer_failure();
         let end_exec_time = Instant::now();
         let billable = tc.get_billable_time();
         socket.query_times.set(Some(QueryTimes {
@@ -638,7 +646,8 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             if chain.block_context.is_some() {
                 return std_fail(WRITE_WHILE_BUILDING);
             }
-            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db) else {
+            let Some(id @ (DbId::Events1 | DbId::Events2 | DbId::Events3)) = DbId::from_u32(db)
+            else {
                 return std_fail("not the events database of an index thread");
             };
             with_db(chain, Access::Plain(id), |database, id| {
@@ -877,6 +886,38 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
             state.result_key.clear();
             state.result_value = psio::to_pssz(&events);
             Ok(state.result_value.len() as u32)
+        },
+    )?;
+
+    // The chain's vault: 1 makes and unlocks it with the test secret, 2
+    // locks it (`TestChain::set_vault`).
+    linker.func_wrap(
+        M,
+        "testerVault",
+        |mut caller: Caller<'_, State>, chain: u32, mode: u32| -> HostResult<()> {
+            let state = caller.data_mut();
+            native(chain_of(state, chain)?.set_vault(mode))
+        },
+    )?;
+
+    // A typed secret of the chain's vault (`TestChain::set_vault_secret`).
+    linker.func_wrap(
+        M,
+        "testerVaultSecret",
+        |mut caller: Caller<'_, State>,
+         chain: u32,
+         label: u32,
+         label_len: u32,
+         value: u32,
+         value_len: u32|
+         -> HostResult<()> {
+            let size = memory_size(&mut caller);
+            let label = check_span(size, label, label_len)?;
+            let value = check_span(size, value, value_len)?;
+            let (memory, state) = memory_and_state(&mut caller);
+            let label = String::from_utf8_lossy(slice(memory, label)).into_owned();
+            let value = slice(memory, value).to_vec();
+            native(chain_of(state, chain)?.set_vault_secret(&label, &value))
         },
     )?;
 

@@ -10,7 +10,9 @@
 
 use super::helpers::{buy_fuel, enable_billing, initial_setup, send, Tokens};
 use crate::Wrapper;
-use psibase::{account, tester::PRODUCER_ACCOUNT, ActionTrace, InnerTraceEnum, Push, TransactionTrace};
+use psibase::{
+    account, tester::PRODUCER_ACCOUNT, ActionTrace, InnerTraceEnum, Push, TransactionTrace,
+};
 use std::collections::BTreeMap;
 
 #[derive(Default, Clone, Copy)]
@@ -21,10 +23,13 @@ struct Family {
 }
 
 fn children(atrace: &ActionTrace) -> impl Iterator<Item = &ActionTrace> {
-    atrace.inner_traces.iter().filter_map(|inner| match &inner.inner {
-        InnerTraceEnum::ActionTrace(child) => Some(child),
-        _ => None,
-    })
+    atrace
+        .inner_traces
+        .iter()
+        .filter_map(|inner| match &inner.inner {
+            InnerTraceEnum::ActionTrace(child) => Some(child),
+            _ => None,
+        })
 }
 
 /// Each entry's own bytes (its size less its children's), by the call it is.
@@ -63,7 +68,9 @@ fn measure(label: &str, trace: &TransactionTrace) -> Measured {
     let entries = families.values().map(|f| f.count).sum();
     let packed = psio::to_pssz(trace).len();
     let json = psio::to_ijson(trace).len();
-    println!("--- trace of {label}: {entries} entries, {packed} bytes packed, {json} bytes as JSON ---");
+    println!(
+        "--- trace of {label}: {entries} entries, {packed} bytes packed, {json} bytes as JSON ---"
+    );
     let mut rows: Vec<_> = families.iter().collect();
     rows.sort_by_key(|(_, f)| std::cmp::Reverse(f.json));
     println!("{:>6} {:>9} {:>9}  call", "count", "packed", "json");
@@ -75,11 +82,18 @@ fn measure(label: &str, trace: &TransactionTrace) -> Measured {
         .filter(|(name, _)| name.contains("=> tokens::transfer") && name.starts_with("vserver "))
         .map(|(_, f)| f.count)
         .sum();
-    Measured { entries, packed, json, movements }
+    Measured {
+        entries,
+        packed,
+        json,
+        movements,
+    }
 }
 
 #[psibase::test_case(packages("VirtualServer", "StagedTx"))]
-fn a_billed_transfer_moves_no_tokens_at_settlement(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn a_billed_transfer_moves_no_tokens_at_settlement(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let token = initial_setup(&chain)?;
     let alice = account!("alice");
     let bob = account!("bob");

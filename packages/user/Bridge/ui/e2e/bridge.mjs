@@ -779,8 +779,8 @@ for (const [label, root] of [["A", rootA], ["B", rootB]]) {
     if (!(status.open === true && status.providers?.length)) {
         console.error(
             `cannot run: sign-up is not open on chain ${label} (https://x-signup.${root}/status says ${JSON.stringify(status).slice(0, 160)}). ` +
-                "A new person is signed up through the node's sign-up service: it must be open, with a provider and a sponsor " +
-                "(tools/page-load/boot-chain.sh does it: PUT x-signup's /config with open, a sponsor and dev_provider; create the sponsor account with the key x-signup's /sponsor gives; genesis.set_sponsor).",
+                "A new person is signed up through the node's sign-up service, which invites them: it must be open, with a provider and a funded inviting account " +
+                "(tools/page-load/boot-chain.sh does it, with tools/signup/open-signup.sh).",
         );
         await browser.close();
         process.exit(2);

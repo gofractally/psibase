@@ -71,7 +71,8 @@ fn native<T, E: std::fmt::Display>(result: std::result::Result<T, E>) -> Result<
 /// (the owner's rule: no keys at rest), so the option is refused, not
 /// ignored: a file the operator believes they signed must not be written
 /// without the signature.
-pub const SIGN_REFUSED: &str = "psinode-rs-create-snapshot does not sign: -s/--sign reads a private key from a file on disk, \
+pub const SIGN_REFUSED: &str =
+    "psinode-rs-create-snapshot does not sign: -s/--sign reads a private key from a file on disk, \
 which the Rust node does not do. The snapshot holds the producers' signatures the node collected; \
 to add another, use `psibase create-snapshot -s` of the C++ tools";
 
@@ -131,7 +132,8 @@ impl Out<'_> {
     fn row(&mut self, db: u32, key: &[u8], value: &[u8]) -> Result<()> {
         // (C++: the sizes are truncated to 32 bits without a check. No key
         // or value of a store is that large.)
-        let (Ok(key_size), Ok(value_size)) = (u32::try_from(key.len()), u32::try_from(value.len())) else {
+        let (Ok(key_size), Ok(value_size)) = (u32::try_from(key.len()), u32::try_from(value.len()))
+        else {
             return fail("a row is larger than the snapshot format can hold");
         };
         self.write(&db.to_le_bytes())?;
@@ -146,7 +148,12 @@ impl Out<'_> {
 
 /// C++ `write_db` (with a merkle tree) and `write_rows` (without, for the
 /// whole of a database).
-fn write_db(database: &Database, db: DbId, out: &mut Out, mut merkle: Option<&mut KvMerkle>) -> Result<()> {
+fn write_db(
+    database: &Database,
+    db: DbId,
+    out: &mut Out,
+    mut merkle: Option<&mut KvMerkle>,
+) -> Result<()> {
     let mut key = Vec::new();
     while let Some(row) = native(database.kv_greater_equal_raw(db, &key, 0))? {
         if db == DbId::BlockLog {
@@ -167,12 +174,17 @@ fn write_db(database: &Database, db: DbId, out: &mut Out, mut merkle: Option<&mu
 }
 
 /// The node-local rows whose key starts with `prefix`, in key order.
-pub(crate) fn subjective_rows(shared: &SharedDatabase, prefix: &[u8]) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
+pub(crate) fn subjective_rows(
+    shared: &SharedDatabase,
+    prefix: &[u8],
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let writer = shared.create_writer();
     let mut rows = Vec::new();
-    native(shared.kv_scan_subjective(&writer, DbId::NativeSubjective, prefix, |key, value| {
-        rows.push((key.to_vec(), value.to_vec()))
-    }))?;
+    native(
+        shared.kv_scan_subjective(&writer, DbId::NativeSubjective, prefix, |key, value| {
+            rows.push((key.to_vec(), value.to_vec()))
+        }),
+    )?;
     Ok(rows)
 }
 
@@ -193,7 +205,11 @@ pub enum ChangeStep {
 /// `end - 1` needs. `changes`: the node's `ConsensusChangeRow`s in key
 /// order (by `start`). (Block-log truncation keeps exactly these blocks:
 /// `truncate_block_log.rs`.)
-pub fn consensus_change_steps(changes: &[ConsensusChangeRow], status: &StatusRow, end: BlockNum) -> Vec<ChangeStep> {
+pub fn consensus_change_steps(
+    changes: &[ConsensusChangeRow],
+    status: &StatusRow,
+    end: BlockNum,
+) -> Vec<ChangeStep> {
     let mut steps = Vec::new();
     let mut last: BlockNum = 0;
     let mut copy_block = |num: BlockNum, steps: &mut Vec<ChangeStep>| {
@@ -236,7 +252,9 @@ pub fn consensus_changes(shared: &SharedDatabase) -> Result<Vec<ConsensusChangeR
     // table's prefix, then from each key found with a zero byte appended.)
     subjective_rows(shared, &psio::to_key(&nt::consensus_change_prefix()))?
         .iter()
-        .map(|(_, value)| psio::from_pssz(value).map_err(|e| Failed(format!("ConsensusChangeRow: {e}"))))
+        .map(|(_, value)| {
+            psio::from_pssz(value).map_err(|e| Failed(format!("ConsensusChangeRow: {e}")))
+        })
         .collect()
 }
 
@@ -256,7 +274,8 @@ pub fn header_only(num: BlockNum, row: &[u8]) -> Result<(Block, Checksum256)> {
 /// own (two nodes need not compress alike), and a file one node writes is
 /// read, and compared byte for byte, by another.
 fn block_for_file(key: &[u8], row: &[u8]) -> Result<Vec<u8>> {
-    let block = psibase::from_stored(row).map_err(|e| Failed(format!("block log row {key:02x?}: {e}")))?;
+    let block =
+        psibase::from_stored(row).map_err(|e| Failed(format!("block log row {key:02x?}: {e}")))?;
     Ok(psio::to_pssz(&block))
 }
 
@@ -304,7 +323,11 @@ fn write_consensus_change_blocks(
 }
 
 /// C++ `write_block_signatures`.
-fn write_block_signatures(database: &Database, signatures_required: &[BlockNum], out: &mut Out) -> Result<()> {
+fn write_block_signatures(
+    database: &Database,
+    signatures_required: &[BlockNum],
+    out: &mut Out,
+) -> Result<()> {
     for num in signatures_required {
         let key = psio::to_key(num);
         if let Some(value) = native(database.kv_get_raw(DbId::BlockProof, &key))? {
@@ -316,7 +339,11 @@ fn write_block_signatures(database: &Database, signatures_required: &[BlockNum],
 
 /// C++ `write_block_data`: for each id the first node-local row whose key
 /// starts with the id's block data key (which is that key: it is whole).
-fn write_block_data(shared: &SharedDatabase, commit_required: &[Checksum256], out: &mut Out) -> Result<()> {
+fn write_block_data(
+    shared: &SharedDatabase,
+    commit_required: &[Checksum256],
+    out: &mut Out,
+) -> Result<()> {
     for id in commit_required {
         let prefix = psio::to_key(&nt::block_data_key(id));
         if let Some((key, value)) = subjective_rows(shared, &prefix)?.into_iter().next() {
@@ -325,7 +352,11 @@ fn write_block_data(shared: &SharedDatabase, commit_required: &[Checksum256], ou
             // (`load_snapshot::is_block_data_of`): the data of a block
             // whose header the file has, exactly. (`id` is the last
             // header copied.)
-            if !crate::load_snapshot::is_block_data_of(&std::collections::BTreeSet::from([*id]), &key, &value) {
+            if !crate::load_snapshot::is_block_data_of(
+                &std::collections::BTreeSet::from([*id]),
+                &key,
+                &value,
+            ) {
                 return fail(format!(
                     "the node's own database has, under the key of a block's data, a row that is not the data of that block: key {}",
                     key.iter().map(|b| format!("{b:02X}")).collect::<String>()
@@ -356,7 +387,8 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
     // key: the rows in descending key order.)
     let rows = subjective_rows(shared, &psio::to_key(&nt::snapshot_prefix()))?;
     for (_, value) in rows.iter().rev() {
-        let snapshot: SnapshotRow = psio::from_pssz(value).map_err(|e| Failed(format!("SnapshotRow: {e}")))?;
+        let snapshot: SnapshotRow =
+            psio::from_pssz(value).map_err(|e| Failed(format!("SnapshotRow: {e}")))?;
         // raw::getFork
         let Some(revision) = native(shared.get_revision(&writer, &snapshot.id))? else {
             return fail(format!(
@@ -378,7 +410,10 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
             // The producers that signed, each once, as whoever loads the
             // file counts them: the row holds the signatures as they
             // came, and a producer's can be there twice.
-            let signers = crate::load_snapshot::producer_signers(&status.consensus.current, &state.signatures);
+            let signers = crate::load_snapshot::producer_signers(
+                &status.consensus.current,
+                &state.signatures,
+            );
             if signers.len() >= threshold {
                 // A state does not hold what names the delta of its
                 // block; the store does, and the file carries it
@@ -420,7 +455,11 @@ fn choose(shared: &SharedDatabase) -> Result<Chosen> {
 /// C++ `main` of `create-snapshot.cpp` from `write_header` on, and the
 /// choice of the snapshot before it. Nothing is written to `out` when no
 /// snapshot can be made.
-pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn Write) -> Result<Made> {
+pub fn create_snapshot(
+    shared: &SharedDatabase,
+    options: Options,
+    out: &mut dyn Write,
+) -> Result<Made> {
     let Chosen {
         revision,
         status,
@@ -473,29 +512,44 @@ pub fn create_snapshot(shared: &SharedDatabase, options: Options, out: &mut dyn 
     // file it had.
     let mut events_roots = [Checksum256::default(); 3];
     let mut events_rows = [0u64; 3];
-    for (i, db) in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS.into_iter().enumerate() {
+    for (i, db) in psinode_native::fork_db::SNAPSHOT_EVENTS_DBS
+        .into_iter()
+        .enumerate()
+    {
         let mut merkle = KvMerkle::new();
         let mut failed = None;
-        native(psinode_native::fork_db::events_rows(&database, db, &[], &mut |key, value| {
-            if let Err(e) = out.row(db as u32, key, value) {
-                failed = Some(e);
-                return Ok(false);
-            }
-            merkle.push(key, value).map_err(|e| psinode_native::error::Error::msg(e.to_string()))?;
-            events_rows[i] += 1;
-            Ok(true)
-        }))?;
+        native(psinode_native::fork_db::events_rows(
+            &database,
+            db,
+            &[],
+            &mut |key, value| {
+                if let Err(e) = out.row(db as u32, key, value) {
+                    failed = Some(e);
+                    return Ok(false);
+                }
+                merkle
+                    .push(key, value)
+                    .map_err(|e| psinode_native::error::Error::msg(e.to_string()))?;
+                events_rows[i] += 1;
+                Ok(true)
+            },
+        ))?;
         if let Some(e) = failed {
             return Err(e);
         }
         events_roots[i] = merkle.root();
     }
-    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows).with_head_delta(head_delta);
+    let state = StateChecksum::with_events(service_root, native_root, events_roots, events_rows)
+        .with_head_delta(head_delta);
     write_block_data(shared, &need_commit, &mut out)?;
     // write_footer
     out.row(SNAPSHOT_FOOTER_ID, &state.key(), &psio::to_pssz(&state))?;
     for signature in &footer.signatures {
-        out.row(SNAPSHOT_FOOTER_ID, &signature.key(), &psio::to_pssz(signature))?;
+        out.row(
+            SNAPSHOT_FOOTER_ID,
+            &signature.key(),
+            &psio::to_pssz(signature),
+        )?;
     }
     footer.hash = Some(state.clone());
     Ok(Made {
@@ -545,8 +599,13 @@ pub fn create_snapshot_file(database: &Path, file: &str, options: Options) -> Re
     // file that was there. (C++ order too: the file is opened after.)
     choose(&shared)?;
     let path = Path::new(file);
-    let in_place = file == "-" || std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file());
-    let target = if in_place { path.to_path_buf() } else { partial_name(path) };
+    let in_place =
+        file == "-" || std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_file());
+    let target = if in_place {
+        path.to_path_buf()
+    } else {
+        partial_name(path)
+    };
     // (the file again, to flush it to the disk when it is whole)
     let mut on_disk: Option<std::fs::File> = None;
     let raw: Box<dyn Write> = if file == "-" {
@@ -570,7 +629,9 @@ pub fn create_snapshot_file(database: &Path, file: &str, options: Options) -> Re
         if options.gzip {
             let mut encoder = gzip(raw);
             let made = create_snapshot(&shared, options, &mut encoder)?;
-            let mut inner = encoder.finish().map_err(|e| Failed(format!("write: {e}")))?;
+            let mut inner = encoder
+                .finish()
+                .map_err(|e| Failed(format!("write: {e}")))?;
             inner.flush().map_err(|e| Failed(format!("write: {e}")))?;
             Ok(made)
         } else {
@@ -654,42 +715,84 @@ mod tests {
     /// A store with the state of block `num` under BFT producers a to d,
     /// and a snapshot row of it with `signers`' signatures. What
     /// `choose` says of it.
-    fn chosen(num: BlockNum, signers: &[&str], reference: bool) -> std::result::Result<usize, String> {
+    fn chosen(
+        num: BlockNum,
+        signers: &[&str],
+        reference: bool,
+    ) -> std::result::Result<usize, String> {
         use psinode_storage::{DatabaseConfig, OpenMode};
         let dir = tempfile::tempdir().unwrap();
-        let shared = SharedDatabase::open(dir.path(), &DatabaseConfig::with_sizes(1 << 26), OpenMode::CreateNew).unwrap();
+        let shared = SharedDatabase::open(
+            dir.path(),
+            &DatabaseConfig::with_sizes(1 << 26),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
         let writer = shared.create_writer();
-        let producer = |name: &str| Producer { name: name.parse().unwrap(), auth: Default::default(), finality: None };
+        let producer = |name: &str| Producer {
+            name: name.parse().unwrap(),
+            auth: Default::default(),
+            finality: None,
+        };
         let mut head = BlockInfo::default();
         head.header.blockNum = num;
         head.blockId[..4].copy_from_slice(&num.to_be_bytes());
         let id = head.blockId;
         let mut status = status(None);
         status.head = Some(head);
-        status.consensus.current.data = ConsensusData::BftConsensus(BftConsensus { producers: ["a", "b", "c", "d"].map(producer).to_vec() });
+        status.consensus.current.data = ConsensusData::BftConsensus(BftConsensus {
+            producers: ["a", "b", "c", "d"].map(producer).to_vec(),
+        });
         let database = Database::new(shared.clone(), shared.empty_revision());
         let session = database.start_write(writer.clone()).unwrap();
-        database.kv_put(StatusRow::DB, &nt::status_key(), &status).unwrap();
+        database
+            .kv_put(StatusRow::DB, &nt::status_key(), &status)
+            .unwrap();
         let revision = session.write_revision(&id).unwrap();
         shared.set_head(&writer, revision).unwrap();
         if reference {
-            assert!(shared.set_delta_reference(&writer, &id, &psibase::StateDeltaRef { id: [7; 32], size: 9 }).unwrap());
+            assert!(shared
+                .set_delta_reference(
+                    &writer,
+                    &id,
+                    &psibase::StateDeltaRef {
+                        id: [7; 32],
+                        size: 9
+                    }
+                )
+                .unwrap());
         }
         let row = SnapshotRow {
             id,
             state: Some(psibase::SnapshotStateItem {
-                state: StateChecksum { serviceRoot: [1; 32], nativeRoot: [2; 32], eventsRoots: None, headDelta: None },
+                state: StateChecksum {
+                    serviceRoot: [1; 32],
+                    nativeRoot: [2; 32],
+                    eventsRoots: None,
+                    headDelta: None,
+                },
                 signatures: signers
                     .iter()
-                    .map(|name| psibase::StateSignature { account: name.parse().unwrap(), claim: Default::default(), rawData: Vec::new() })
+                    .map(|name| psibase::StateSignature {
+                        account: name.parse().unwrap(),
+                        claim: Default::default(),
+                        rawData: Vec::new(),
+                    })
                     .collect(),
             }),
             other: Vec::new(),
         };
         shared
-            .kv_put_subjective(&writer, SnapshotRow::DB, &psio::to_key(&nt::snapshot_key(&id)), &psio::to_pssz(&row))
+            .kv_put_subjective(
+                &writer,
+                SnapshotRow::DB,
+                &psio::to_key(&nt::snapshot_key(&id)),
+                &psio::to_pssz(&row),
+            )
             .unwrap();
-        choose(&shared).map(|chosen| chosen.footer.signatures.len()).map_err(|failed| failed.0)
+        choose(&shared)
+            .map(|chosen| chosen.footer.signatures.len())
+            .map_err(|failed| failed.0)
     }
 
     /// The threshold is a number of producers (four under BFT: two), as
@@ -711,13 +814,23 @@ mod tests {
     #[test]
     fn no_snapshot_is_made_that_names_no_state_delta() {
         let error = chosen(5, &["a", "b"], false).unwrap_err();
-        assert!(error.starts_with("This database has no reference of the state delta of block 00000005"), "{error}");
+        assert!(
+            error
+                .starts_with("This database has no reference of the state delta of block 00000005"),
+            "{error}"
+        );
         let error = chosen(1, &["a", "b"], false).unwrap_err();
-        assert!(error.starts_with("No snapshot is made of block 1: it is before the chain's first block"), "{error}");
+        assert!(
+            error.starts_with(
+                "No snapshot is made of block 1: it is before the chain's first block"
+            ),
+            "{error}"
+        );
     }
 
     fn status(next: Option<BlockNum>) -> StatusRow {
         let mut status = StatusRow {
+            debug: None,
             chainId: Checksum256::default(),
             current: psibase::BlockHeader::default(),
             head: None,
@@ -750,20 +863,48 @@ mod tests {
         let changes = [change(2, 3, 4), change(4, 5, 6)];
         assert_eq!(
             consensus_change_steps(&changes, &status(None), 51),
-            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(5), Copy(6), Proof(6)]
+            [
+                Copy(2),
+                Copy(3),
+                Copy(4),
+                Proof(4),
+                Copy(5),
+                Copy(6),
+                Proof(6)
+            ]
         );
         // a change that ends at the snapshot block or after it: every block
         // from its start to the snapshot block
         let changes = [change(2, 3, 4), change(48, 49, 51)];
         assert_eq!(
             consensus_change_steps(&changes, &status(None), 51),
-            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(48), Proof(48), Copy(49), Proof(49), Copy(50), Proof(50)]
+            [
+                Copy(2),
+                Copy(3),
+                Copy(4),
+                Proof(4),
+                Copy(48),
+                Proof(48),
+                Copy(49),
+                Proof(49),
+                Copy(50),
+                Proof(50)
+            ]
         );
         // one that ended at the snapshot block itself: its three blocks
         let changes = [change(2, 3, 4), change(48, 49, 50)];
         assert_eq!(
             consensus_change_steps(&changes, &status(None), 51),
-            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(48), Copy(49), Copy(50), Proof(50)]
+            [
+                Copy(2),
+                Copy(3),
+                Copy(4),
+                Proof(4),
+                Copy(48),
+                Copy(49),
+                Copy(50),
+                Proof(50)
+            ]
         );
         // a change recorded after the snapshot block is not in it
         let changes = [change(2, 3, 4), change(60, 61, 62)];
@@ -774,7 +915,16 @@ mod tests {
         // a change still pending in the snapshot's state
         assert_eq!(
             consensus_change_steps(&[change(2, 3, 4)], &status(Some(49)), 51),
-            [Copy(2), Copy(3), Copy(4), Proof(4), Copy(49), Proof(49), Copy(50), Proof(50)]
+            [
+                Copy(2),
+                Copy(3),
+                Copy(4),
+                Proof(4),
+                Copy(49),
+                Proof(49),
+                Copy(50),
+                Proof(50)
+            ]
         );
     }
 
@@ -815,7 +965,10 @@ mod tests {
         };
         let packed = psio::to_pssz(&state);
         out.row(SNAPSHOT_FOOTER_ID, &state.key(), &packed).unwrap();
-        assert_eq!(out.bytes as usize, 8 + (12 + 3 + 5) + (12 + 3 + packed.len()));
+        assert_eq!(
+            out.bytes as usize,
+            8 + (12 + 3 + 5) + (12 + 3 + packed.len())
+        );
         assert_eq!(out.rows.get(&2), Some(&1));
         assert_eq!(out.rows.get(&SNAPSHOT_FOOTER_ID), Some(&1));
         let mut expected = vec![0x00, 0xcf, 0x88, 0x73, 0, 0, 0, 0];

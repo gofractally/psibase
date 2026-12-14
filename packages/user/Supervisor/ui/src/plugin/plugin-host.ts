@@ -3,6 +3,7 @@ import {
     QualifiedFunctionCallArgs,
     QualifiedResourceCallArgs,
     assertTruthy,
+    failedAnswer,
 } from "@psibase/common-lib";
 
 import {
@@ -14,7 +15,7 @@ import {
 import { guestBearerFor, isNetworkUrl } from "../guest-session";
 import { Supervisor } from "../supervisor";
 import { chainId } from "../utils";
-import { RecoverableErrorPayload } from "./errors";
+import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
 
 function convert(
     headers: { key: string; value: string }[],
@@ -314,8 +315,23 @@ export class PluginHost implements HostInterface {
                 }
             }
             if (xhr.status === 500) {
+                // A PUSH THE NODE REFUSED: its answer, as the node sent it,
+                // under the code `REFUSED_PUSH`. The legacy `transact`
+                // plugin, which made the push, reads who refused, which
+                // action, the bytes and the words out of it (its
+                // refusal.rs) and hands them back typed (`finish-tx`).
+                if (isPush(req) && bytes) {
+                    throw {
+                        ...this.recoverableError(decodeText(bytes)),
+                        code: REFUSED_PUSH,
+                    };
+                }
+                // ANY OTHER REQUEST WHOSE RUN FAILED (a query): the node's
+                // answer is the refusal too, or from an older node the
+                // words as text. The plugin is given the plain words
+                // (common-lib refusal.ts).
                 throw this.recoverableError(
-                    `Http request error: ${bytes ? decodeText(bytes) : "No response body"}`,
+                    `Http request error: ${bytes ? failedAnswer(500, bytes).words : "No response body"}`,
                 );
             }
             const headers: Array<[string, string]> = [];
@@ -351,6 +367,7 @@ export class PluginHost implements HostInterface {
         } catch (err: any) {
             if (
                 `message` in err &&
+                err.code !== REFUSED_PUSH &&
                 !err.message.includes("Http request error")
             ) {
                 throw this.recoverableError(

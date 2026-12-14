@@ -33,4 +33,4 @@ pub use psibase::PluginError as ErrorEnum;
 
 /* TODO: Add modules for:
  * - host:prompt
-*/
+ */

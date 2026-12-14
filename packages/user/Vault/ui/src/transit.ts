@@ -100,6 +100,11 @@ const putAt = async (kind: Kind, app: string, value: string): Promise<boolean> =
             body: value,
             credentials: "same-origin",
             cache: "no-store",
+            // THE REQUEST OUTLIVES THE DOCUMENT THAT MADE IT. The frame under an app's page leaves its one-time key
+            // and answers the page at once (enter/frame.ts `begin`); the page then removes the frame and goes to
+            // the sign-in page, and a plain request was aborted there, on any line: the node kept nothing
+            // (Tokens/ui/e2e/wallet-entry-latency.mjs, step 1).
+            keepalive: true,
         });
         return reply.status === 204 || reply.ok;
     } catch {

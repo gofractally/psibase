@@ -15,8 +15,8 @@
 //! ([`Merge::step`]).
 
 use crate::state_delta::{
-    is_defined, put_part_runs, put_varuint, read_runs, Input, Malformed, MAGIC, NOT_COVERED, NO_ROW, TAG_DATABASE, TAG_END, TAG_PART, TAG_PUT,
-    TAG_REMOVE, VERSION,
+    is_defined, put_part_runs, put_varuint, read_runs, Input, Malformed, MAGIC, NOT_COVERED,
+    NO_ROW, TAG_DATABASE, TAG_END, TAG_PART, TAG_PUT, TAG_REMOVE, VERSION,
 };
 
 /// Why a merge is refused. A refused merge has no output.
@@ -61,7 +61,10 @@ struct Cursor {
 
 fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refused> {
     let bad = |e: Malformed| Refused(format!("input {index} is not a state delta: {}", e.0));
-    let mut input = Input { bytes, at: cursor.at };
+    let mut input = Input {
+        bytes,
+        at: cursor.at,
+    };
     cursor.current = None;
     loop {
         let start = input.at;
@@ -100,7 +103,9 @@ fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refuse
                 let key_at = input.at;
                 let key = input.take(key_len).map_err(bad)?;
                 if cursor.last_key.is_some_and(|(a, b)| &bytes[a..b] >= key) {
-                    return Err(bad(Malformed("the rows of a database are not in ascending order of their keys")));
+                    return Err(bad(Malformed(
+                        "the rows of a database are not in ascending order of their keys",
+                    )));
                 }
                 let (mut len, mut body) = (0, (input.at, input.at));
                 if tag != TAG_REMOVE {
@@ -115,8 +120,15 @@ fn advance(bytes: &[u8], cursor: &mut Cursor, index: usize) -> Result<(), Refuse
                 }
                 cursor.last_key = Some((key_at, key_at + key_len));
                 cursor.no_row = false;
-                cursor.current =
-                    Some(Rec { tag, database, start, end: input.at, key: (key_at, key_at + key_len), len, body });
+                cursor.current = Some(Rec {
+                    tag,
+                    database,
+                    start,
+                    end: input.at,
+                    key: (key_at, key_at + key_len),
+                    len,
+                    body,
+                });
                 cursor.at = input.at;
                 return Ok(());
             }
@@ -170,11 +182,16 @@ impl<B: AsRef<[u8]>> Merge<B> {
     /// put); then one input is allowed too.
     pub fn new(inputs: Vec<B>, to_base: bool) -> Result<Merge<B>, Refused> {
         if inputs.len() < 2 && !(to_base && inputs.len() == 1) {
-            return refuse(if to_base { "the base is merged from one delta or more" } else { "a merge has two inputs or more" });
+            return refuse(if to_base {
+                "the base is merged from one delta or more"
+            } else {
+                "a merge has two inputs or more"
+            });
         }
         let mut ranges = Vec::new();
         for (i, input) in inputs.iter().enumerate() {
-            let range = range_of(input.as_ref()).map_err(|e| Refused(format!("input {i} is not a state delta: {}", e.0)))?;
+            let range = range_of(input.as_ref())
+                .map_err(|e| Refused(format!("input {i} is not a state delta: {}", e.0)))?;
             if let Some((_, last)) = ranges.last().copied() {
                 if last == u32::MAX || range.0 != last + 1 {
                     return refuse(format!(
@@ -187,7 +204,10 @@ impl<B: AsRef<[u8]>> Merge<B> {
         }
         let mut cursors = Vec::new();
         for (i, input) in inputs.iter().enumerate() {
-            let mut cursor = Cursor { at: HEADER, ..Default::default() };
+            let mut cursor = Cursor {
+                at: HEADER,
+                ..Default::default()
+            };
             advance(input.as_ref(), &mut cursor, i)?;
             cursors.push(cursor);
         }
@@ -260,13 +280,17 @@ impl<B: AsRef<[u8]>> Merge<B> {
             match newest.tag {
                 TAG_PUT => {
                     self.row(out, database);
-                    out.extend_from_slice(&self.inputs[newest_index].as_ref()[newest.start..newest.end]);
+                    out.extend_from_slice(
+                        &self.inputs[newest_index].as_ref()[newest.start..newest.end],
+                    );
                     self.counts[0] += 1;
                 }
                 TAG_REMOVE => {
                     if !self.to_base {
                         self.row(out, database);
-                        out.extend_from_slice(&self.inputs[newest_index].as_ref()[newest.start..newest.end]);
+                        out.extend_from_slice(
+                            &self.inputs[newest_index].as_ref()[newest.start..newest.end],
+                        );
                         self.counts[1] += 1;
                     }
                 }
@@ -275,7 +299,9 @@ impl<B: AsRef<[u8]>> Merge<B> {
                         return refuse("a part record with no put beneath it, into the base");
                     }
                     self.row(out, database);
-                    out.extend_from_slice(&self.inputs[newest_index].as_ref()[newest.start..newest.end]);
+                    out.extend_from_slice(
+                        &self.inputs[newest_index].as_ref()[newest.start..newest.end],
+                    );
                     self.counts[2] += 1;
                 }
                 _ => {
@@ -291,12 +317,19 @@ impl<B: AsRef<[u8]>> Merge<B> {
                         match rec.tag {
                             TAG_PART => {
                                 if rec.len != len {
-                                    return refuse("part records of one row with different value lengths");
+                                    return refuse(
+                                        "part records of one row with different value lengths",
+                                    );
                                 }
                                 let bytes = self.inputs[i].as_ref();
-                                let mut input = Input { bytes: &bytes[..rec.body.1], at: rec.body.0 };
+                                let mut input = Input {
+                                    bytes: &bytes[..rec.body.1],
+                                    at: rec.body.0,
+                                };
                                 read_runs(&mut input, len, |at, literal| {
-                                    for (to, from) in kept[at..at + literal.len()].iter_mut().zip(literal) {
+                                    for (to, from) in
+                                        kept[at..at + literal.len()].iter_mut().zip(literal)
+                                    {
                                         *to ^= from;
                                     }
                                 })
@@ -304,7 +337,9 @@ impl<B: AsRef<[u8]>> Merge<B> {
                             }
                             TAG_PUT => {
                                 if rec.len != len {
-                                    return refuse("a part record over a put of another value length");
+                                    return refuse(
+                                        "a part record over a put of another value length",
+                                    );
                                 }
                                 beneath = Some((i, rec));
                                 break;
@@ -333,7 +368,9 @@ impl<B: AsRef<[u8]>> Merge<B> {
                         }
                         None => {
                             if self.to_base {
-                                return refuse("a part record with no put beneath it, into the base");
+                                return refuse(
+                                    "a part record with no put beneath it, into the base",
+                                );
                             }
                             if self.database != Some(database) {
                                 out.push(TAG_DATABASE);
@@ -385,7 +422,9 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
     fn unhex(text: &str) -> Vec<u8> {
-        (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
+        (0..text.len() / 2)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
     }
 
     /// A record of a test's input.
@@ -414,7 +453,11 @@ mod tests {
 
     /// One row `k` of `service` (database 1), a block a record, from block 10.
     fn of_k(records: &[R]) -> Vec<Vec<u8>> {
-        records.iter().enumerate().map(|(i, r)| delta(10 + i as u32, 10 + i as u32, &[(1, b"k", r.clone())])).collect()
+        records
+            .iter()
+            .enumerate()
+            .map(|(i, r)| delta(10 + i as u32, 10 + i as u32, &[(1, b"k", r.clone())]))
+            .collect()
     }
 
     type Case = (&'static str, bool, Vec<Vec<u8>>);
@@ -558,16 +601,52 @@ mod tests {
             "events databases: events0 (2) and events3 (5) are merged as any database",
             false,
             vec![
-                delta(16, 31, &[(1, b"k", Put(b"service")), (2, b"e", Put(&[1, 2, 3, 4])), (5, b"z", Put(b"old"))]),
-                delta(32, 47, &[(0, b"n", Put(b"native")), (2, b"e", Part(&[0, 0, 0xff, 0])), (5, b"y", Remove), (5, b"z", Put(b"new"))]),
+                delta(
+                    16,
+                    31,
+                    &[
+                        (1, b"k", Put(b"service")),
+                        (2, b"e", Put(&[1, 2, 3, 4])),
+                        (5, b"z", Put(b"old")),
+                    ],
+                ),
+                delta(
+                    32,
+                    47,
+                    &[
+                        (0, b"n", Put(b"native")),
+                        (2, b"e", Part(&[0, 0, 0xff, 0])),
+                        (5, b"y", Remove),
+                        (5, b"z", Put(b"new")),
+                    ],
+                ),
             ],
         ));
         cases.push((
             "events databases, into the base: every database from 0 to 5, removes left out",
             true,
             vec![
-                delta(2, 15, &[(0, b"n", Put(b"0")), (1, b"k", Put(b"1")), (2, b"e", Put(&[1, 2, 3, 4])), (3, b"e", Put(b"3")), (4, b"e", Put(b"4")), (5, b"z", Put(b"5"))]),
-                delta(16, 31, &[(2, b"e", Part(&[0, 0, 0xff, 0])), (3, b"e", Remove), (5, b"y", Remove)]),
+                delta(
+                    2,
+                    15,
+                    &[
+                        (0, b"n", Put(b"0")),
+                        (1, b"k", Put(b"1")),
+                        (2, b"e", Put(&[1, 2, 3, 4])),
+                        (3, b"e", Put(b"3")),
+                        (4, b"e", Put(b"4")),
+                        (5, b"z", Put(b"5")),
+                    ],
+                ),
+                delta(
+                    16,
+                    31,
+                    &[
+                        (2, b"e", Part(&[0, 0, 0xff, 0])),
+                        (3, b"e", Remove),
+                        (5, b"y", Remove),
+                    ],
+                ),
             ],
         ));
         cases.push((
@@ -596,7 +675,11 @@ mod tests {
                 out.push_str(if j == 0 { "\n" } else { ",\n" });
                 out.push_str(&format!("        \"{}\"", hex(input)));
             }
-            out.push_str(if inputs.is_empty() { "],\n" } else { "\n      ],\n" });
+            out.push_str(if inputs.is_empty() {
+                "],\n"
+            } else {
+                "\n      ],\n"
+            });
             match merged {
                 Ok(bytes) => {
                     let reference = reference(&bytes);
@@ -608,10 +691,16 @@ mod tests {
                 Err(Refused(reason)) => {
                     out.push_str("      \"refused\": true,\n");
                     out.push_str(&format!("      \"reason\": \"{reason}\",\n"));
-                    out.push_str("      \"output\": null,\n      \"size\": null,\n      \"id\": null\n");
+                    out.push_str(
+                        "      \"output\": null,\n      \"size\": null,\n      \"id\": null\n",
+                    );
                 }
             }
-            out.push_str(if i + 1 == cases.len() { "    }\n" } else { "    },\n" });
+            out.push_str(if i + 1 == cases.len() {
+                "    }\n"
+            } else {
+                "    },\n"
+            });
         }
         out.push_str("  ]\n}\n");
         out
@@ -622,18 +711,27 @@ mod tests {
     /// cases above.
     #[test]
     fn the_vectors() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../doc/consensus/vectors/state-delta-merge.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../doc/consensus/vectors/state-delta-merge.json"
+        );
         if std::env::var_os("PSIBASE_WRITE_STATE_DELTA_VECTORS").is_some() {
             std::fs::write(path, make_vectors()).unwrap();
         }
-        let text = std::fs::read_to_string(path).expect("doc/consensus/vectors/state-delta-merge.json");
+        let text =
+            std::fs::read_to_string(path).expect("doc/consensus/vectors/state-delta-merge.json");
         assert_eq!(text, make_vectors(), "the file is what the cases make");
         let file: serde_json::Value = serde_json::from_str(&text).unwrap();
         let cases = file["vectors"].as_array().unwrap();
         let (mut refused, mut to_base) = (0, 0);
         for case in cases {
             let name = case["name"].as_str().unwrap();
-            let inputs: Vec<Vec<u8>> = case["inputs"].as_array().unwrap().iter().map(|i| unhex(i.as_str().unwrap())).collect();
+            let inputs: Vec<Vec<u8>> = case["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| unhex(i.as_str().unwrap()))
+                .collect();
             let slices: Vec<&[u8]> = inputs.iter().map(Vec::as_slice).collect();
             let base = case["toBase"].as_bool().unwrap();
             to_base += base as u32;
@@ -652,7 +750,10 @@ mod tests {
             // the output is a delta
             let mut reader = Reader::new(&bytes).unwrap();
             while let Some(record) = reader.next().unwrap() {
-                assert!(!(base && !matches!(record, Record::Put { .. })), "{name}: the base holds puts only");
+                assert!(
+                    !(base && !matches!(record, Record::Put { .. })),
+                    "{name}: the base holds puts only"
+                );
             }
             // in steps of a byte it is the same
             let mut merge = Merge::new(slices.clone(), base).unwrap();
@@ -660,7 +761,11 @@ mod tests {
             while !merge.step(&mut out, 1).unwrap() {}
             assert_eq!(out, bytes, "{name}");
         }
-        assert!(refused >= 12 && to_base >= 8 && cases.len() >= 35, "{refused} {to_base} {}", cases.len());
+        assert!(
+            refused >= 12 && to_base >= 8 && cases.len() >= 35,
+            "{refused} {to_base} {}",
+            cases.len()
+        );
     }
 
     /// The worked examples of the design, by their bytes.
@@ -673,15 +778,28 @@ mod tests {
             merge(&slices, false).map(|bytes| bytes[HEADER..].to_vec())
         };
         let k = |rest: &[u8]| Ok([&[1, 1, 0, 0, 0][..], rest, &[0]].concat());
-        assert_eq!(records(&[Put(&[0xaa, 0xaa]), Part(&[0, 1]), Remove, Put(&[0xbb])]), k(&[2, 1, b'k', 1, 0xbb]));
         assert_eq!(
-            records(&[Put(&[1, 2, 3, 4]), Part(&[0, 0, 0xff, 0]), Part(&[0x0f, 0, 0, 0])]),
+            records(&[Put(&[0xaa, 0xaa]), Part(&[0, 1]), Remove, Put(&[0xbb])]),
+            k(&[2, 1, b'k', 1, 0xbb])
+        );
+        assert_eq!(
+            records(&[
+                Put(&[1, 2, 3, 4]),
+                Part(&[0, 0, 0xff, 0]),
+                Part(&[0x0f, 0, 0, 0])
+            ]),
             k(&[2, 1, b'k', 4, 0x0e, 2, 0xfc, 4])
         );
         // 0f 00 ff 00: one literal run of three (a gap of one), one zero byte at the end
-        assert_eq!(records(&[Part(&[0, 0, 0xff, 0]), Part(&[0x0f, 0, 0, 0])]), k(&[4, 1, b'k', 4, 0, 3, 0x0f, 0, 0xff, 1, 0]));
+        assert_eq!(
+            records(&[Part(&[0, 0, 0xff, 0]), Part(&[0x0f, 0, 0, 0])]),
+            k(&[4, 1, b'k', 4, 0, 3, 0x0f, 0, 0xff, 1, 0])
+        );
         // cancelled: the value length, then one run of four zero bytes and no literal
-        assert_eq!(records(&[Part(&[0, 0, 0xff, 0]), Part(&[0, 0, 0xff, 0])]), k(&[4, 1, b'k', 4, 4, 0]));
+        assert_eq!(
+            records(&[Part(&[0, 0, 0xff, 0]), Part(&[0, 0, 0xff, 0])]),
+            k(&[4, 1, b'k', 4, 4, 0])
+        );
         // a value of no bytes has no runs
         assert_eq!(records(&[Part(&[]), Part(&[])]), k(&[4, 1, b'k', 0]));
         assert!(records(&[Remove, Part(&[0, 0, 0xff, 0])]).is_err());
@@ -693,7 +811,10 @@ mod tests {
     struct Random(u64);
     impl Random {
         fn next(&mut self, below: u64) -> u64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (self.0 >> 33) % below
         }
     }
@@ -710,14 +831,25 @@ mod tests {
             let mut reader = Reader::new(bytes).unwrap();
             while let Some(record) = reader.next().unwrap() {
                 match record {
-                    Record::Put { database, key, value } => {
+                    Record::Put {
+                        database,
+                        key,
+                        value,
+                    } => {
                         state.insert((database, key.to_vec()), value.to_vec());
                     }
                     Record::Remove { database, key } => {
                         state.remove(&(database, key.to_vec()));
                     }
-                    Record::Part { database, key, len, runs } => {
-                        let row = state.get_mut(&(database, key.to_vec())).expect("a part of a row that is there");
+                    Record::Part {
+                        database,
+                        key,
+                        len,
+                        runs,
+                    } => {
+                        let row = state
+                            .get_mut(&(database, key.to_vec()))
+                            .expect("a part of a row that is there");
                         *row = apply_part(row, len, runs).unwrap();
                     }
                 }
@@ -743,14 +875,25 @@ mod tests {
                             }
                             Some(after)
                         }
-                        _ => Some((0..random.next(40)).map(|_| random.next(256) as u8).collect()),
+                        _ => Some(
+                            (0..random.next(40))
+                                .map(|_| random.next(256) as u8)
+                                .collect(),
+                        ),
                     };
                     changes.insert(key, after);
                 }
                 let mut writer = Writer::new(100 + block, 100 + block);
                 for ((database, key), after) in &changes {
                     let before = state.get(&(*database, key.clone()));
-                    writer.change(*database, &Change { key, before: before.map(Vec::as_slice), after: after.as_deref() });
+                    writer.change(
+                        *database,
+                        &Change {
+                            key,
+                            before: before.map(Vec::as_slice),
+                            after: after.as_deref(),
+                        },
+                    );
                 }
                 let bytes = writer.finish();
                 apply(&mut state, &bytes);
@@ -764,10 +907,20 @@ mod tests {
             apply(&mut from_first, &all);
             assert_eq!(from_first, state, "seed {seed}");
             // every split in two, each side merged first (or as it is)
-            let side = |part: &[&[u8]]| if part.len() == 1 { part[0].to_vec() } else { merge(part, false).unwrap() };
+            let side = |part: &[&[u8]]| {
+                if part.len() == 1 {
+                    part[0].to_vec()
+                } else {
+                    merge(part, false).unwrap()
+                }
+            };
             for cut in 1..slices.len() {
                 let (left, right) = (side(&slices[..cut]), side(&slices[cut..]));
-                assert_eq!(merge(&[&left, &right], false).unwrap(), all, "seed {seed} cut {cut}");
+                assert_eq!(
+                    merge(&[&left, &right], false).unwrap(),
+                    all,
+                    "seed {seed} cut {cut}"
+                );
             }
             // two at a time from the left
             let mut folded = deltas[0].clone();
@@ -786,7 +939,11 @@ mod tests {
             for cut in 1..slices.len() {
                 let first = merge(&slices[..cut], true).unwrap();
                 let rest = side(&slices[cut..]);
-                assert_eq!(merge(&[&first, &rest], true).unwrap(), base, "seed {seed} cut {cut}");
+                assert_eq!(
+                    merge(&[&first, &rest], true).unwrap(),
+                    base,
+                    "seed {seed} cut {cut}"
+                );
             }
         }
     }

@@ -13,6 +13,8 @@ type Granted = { app: string; what: string; since: number };
 type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
     set_profile: { args: { display_name: string; bio: string }; result: string };
+    provider: { args: { account: string }; result: string };
+    set_provider: { args: { origin: string }; result: string };
     permissions: { args: { page: Page }; result: Connection<Granted> };
     revoke: { args: { app: string }; result: null };
     requests: { args: { page: Page }; result: Connection<Asking> };
@@ -59,7 +61,7 @@ const drawState = () => {
                 ? `What is shown may be behind: ${state.reason || "the connection is being made again"}.`
                 : `What is shown is not being kept current: ${state.reason}.`;
     const signedIn = !!state.user && state.status !== "starting";
-    for (const id of ["display-name", "bio"]) ($(id) as HTMLInputElement).disabled = !signedIn;
+    for (const id of ["display-name", "bio", "provider"]) ($(id) as HTMLInputElement).disabled = !signedIn;
     drawSave();
 };
 
@@ -69,21 +71,73 @@ let saved: Profile | undefined;
 let saving = false;
 const name = $<HTMLInputElement>("display-name");
 const bio = $<HTMLTextAreaElement>("bio");
-const dirty = () => !!saved && (name.value !== saved.display_name || bio.value !== saved.bio);
+
+// THE PREFERRED PROVIDER: the origin of the node at which others reach this account, said on chain. An account
+// that has said none is shown THIS node (the one it signed up at, or is using now) and told that it is not
+// published yet; its first Save publishes it. Nothing is published without that press.
+const provider = $<HTMLInputElement>("provider");
+/** This node: the network's root origin as this page is served (`profiles.<root>` less its first label). */
+const thisNode = `${window.location.protocol}//${window.location.host.slice(window.location.host.indexOf(".") + 1)}`;
+/** What the chain says (empty: none named); undefined: not read yet. */
+let savedProvider: string | undefined;
+/** What the field holds as it would be stored: an origin (`https://host[:port]`), empty, or the text as typed where it is no address (the plugin says why). */
+const typedProvider = () => {
+    const text = provider.value.trim();
+    try {
+        const to = new URL(text);
+        if ((to.protocol === "https:" || to.protocol === "http:") && !to.username && !to.password && to.pathname === "/" && !to.search && !to.hash) return to.origin;
+    } catch {
+        // As typed.
+    }
+    return text;
+};
+const providerDirty = () => savedProvider !== undefined && typedProvider() !== savedProvider;
+const drawProvider = () => {
+    const note = $("provider-note");
+    const typed = typedProvider();
+    note.textContent =
+        savedProvider === undefined
+            ? ""
+            : typed === savedProvider
+              ? typed === thisNode
+                  ? "This node. Others reach you here."
+                  : "Another node than this one. Others reach you there."
+              : savedProvider === ""
+                ? typed === thisNode
+                    ? "Not published yet. Save publishes this node as where others reach you."
+                    : typed === ""
+                      ? "None published."
+                      : "Not published yet."
+                : typed === ""
+                  ? "Save takes your provider off your profile."
+                  : "Not saved yet.";
+    $("provider-here").hidden = savedProvider === undefined || typed === thisNode || !state.user;
+};
+const dirty = () => (!!saved && (name.value !== saved.display_name || bio.value !== saved.bio)) || providerDirty();
 const drawSave = () => {
     $<HTMLButtonElement>("save").disabled = !state.user || saving || !dirty();
+    drawProvider();
 };
 const readProfile = async () => {
     if (!state.user) return;
     const before = saved;
+    const providerBefore = savedProvider;
     saved = await plugin.call("my_profile", {});
+    savedProvider = await plugin.call("provider", { account: saved.account });
     // What the user is typing is theirs: only fields they have not changed are replaced.
     if (!before || name.value === before.display_name) name.value = saved.display_name;
     if (!before || bio.value === before.bio) bio.value = saved.bio;
+    // (None said: this node is shown, and is what the first Save publishes.)
+    if (providerBefore === undefined || typedProvider() === providerBefore || typedProvider() === (providerBefore || thisNode)) provider.value = savedProvider || thisNode;
     drawSave();
 };
 name.addEventListener("input", drawSave);
 bio.addEventListener("input", drawSave);
+provider.addEventListener("input", drawSave);
+$("provider-here").addEventListener("click", () => {
+    provider.value = thisNode;
+    drawSave();
+});
 $("profile-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (saving || !dirty()) return;
@@ -92,9 +146,11 @@ $("profile-form").addEventListener("submit", (event) => {
     const status = $("save-status");
     status.className = "note";
     status.textContent = "Sent, waiting for a block";
-    plugin
-        .call("set_profile", { display_name: name.value, bio: bio.value })
-        // Resolved: the transaction was applied in a block.
+    // Each is one transaction of its own action, made only for what changed. Resolved: applied in a block.
+    const profileChanged = !!saved && (name.value !== saved.display_name || bio.value !== saved.bio);
+    const origin = typedProvider();
+    (profileChanged ? plugin.call("set_profile", { display_name: name.value, bio: bio.value }) : Promise.resolve(""))
+        .then(() => (providerDirty() ? plugin.call("set_provider", { origin }) : ""))
         .then(readProfile)
         .then(
             () => (status.textContent = "Saved"),
@@ -246,6 +302,7 @@ plugin.onPresent(() => void readRequests().then(() => $("waiting").scrollIntoVie
 // Another account, or the plugin was started again: everything read is void.
 plugin.onSession(() => {
     saved = undefined;
+    savedProvider = undefined;
     readAll();
 });
 let started = false;

@@ -41,6 +41,7 @@ import { readVerifiers } from "./verifiers";
 import { PQL, door } from "./door";
 import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
+import { refusedQuery } from "./refused-query";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
@@ -50,6 +51,9 @@ import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
+import { type AppKeyRequest, type AppKeySaid, appKeyAnswer, appKeyRequest, ownKeysOf } from "./app-keys";
+import { AskBounds, KEY_DIRECTORY, KEY_HELD, firstContactOf, keyAskAnswer, keyAskNames, keyAskRequest } from "./key-ask";
+import { type PublishKind, Publications, balanceQuery, billingOf, billingQuery, fuelOf } from "./publications";
 import type { SubscribedStore } from "./subscribed";
 import { compilePlugin, startPlugin } from "./wasm-module";
 
@@ -104,6 +108,14 @@ export type Payload =
     /** The frame's own answer (frame.ts, ../asked-list.ts): whether the page's switch was noted for the switching page. */
     | { kind: "switch-intent"; id: number; noted: boolean }
     /** (The frame's own answers: the vault sealed or opened the app's data, ./seal.ts; the account's preferences, ./user-preferences.ts.) */
+    | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
+    | { kind: "intro-ticket"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
+    /** The frame's own answer to the dock's `key-roots` (./publish-roots.ts): the host is not asked. */
+    | { kind: "key-roots"; id: number; ok: true; state: "published" | "unpublished" | "other-passkey" | "no-vault" }
+    | { kind: "key-roots"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
+    /** The frame's own answer to the dock's `key-rows` (./publish-roots.ts `keyRowsAsked`): the account's own published keys, an app each. */
+    | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
+    | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
@@ -278,6 +290,11 @@ export type HostDeps = {
      * failure's text.
      */
     outside(request: OutsideRequest, channel: Channel, via: string): Promise<OutsideResponse>;
+    /**
+     * Has the vault's frame use the user's key in an app (app-keys.ts). None: this host has no vault to ask. With a
+     * `channel`: through the frame that has that page and no other (the one that will sign what the page sends).
+     */
+    appKeys?(request: AppKeyRequest, channel?: Channel): Promise<AppKeySaid>;
     /** Whether an app's plugin subscribed the last time it ran here (subscribed.ts). */
     subscribed: SubscribedStore;
     /**
@@ -373,6 +390,29 @@ type Open = { channel: Channel; id: number };
 export class ClientHost {
     private broker: Broker | undefined;
     private starting: Promise<void> | undefined;
+    /** The user's keys that are to be published with a transaction they make (./publications.ts). Made when first needed. */
+    private pendingKeys?: Publications<Channel>;
+    /** How often the vault is asked for an ask's sake (./key-ask.ts). */
+    private readonly askBounds = new AskBounds(() => this.deps.now());
+    private publications(): Publications<Channel> {
+        const { deps } = this;
+        return (this.pendingKeys ??= new Publications<Channel>({
+            user: deps.user,
+            ...(deps.appKeys ? { appKeys: (request, page) => deps.appKeys!(request, page) } : {}),
+            // (The host's own floor, or the block asked for where that is later: a client reads its own writes.)
+            query: async (service, text, atLeast) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(text), Math.max(this.anyFloor(), atLeast ?? 0))),
+            tables: deps.tables,
+            now: () => deps.now(),
+            fuel: async () => {
+                const ask = async (text: string) => new TextDecoder().decode(await deps.query(FUEL_APP, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()));
+                const billing = await ask(billingQuery);
+                // (The balance is the account's own to read: asked only where the network bills.)
+                return fuelOf(billing, billingOf(billing) === true ? await ask(balanceQuery(deps.user)).catch(() => undefined) : undefined);
+            },
+            other: (app) => deps.log(`key-roots holds a key for ${app || "the account"} that this device's passkey does not make`),
+            log: (line) => deps.log(line),
+        }));
+    }
     private plugins = new Map<string, Promise<boolean>>();
     private channels = new Set<Channel>();
     /** A page's open calls, by the broker's request number. */
@@ -857,13 +897,42 @@ export class ClientHost {
                     ...(evidence ? { evidence } : {}),
                     channel,
                 };
+                // THE USER'S KEYS THAT WAIT TO BE PUBLISHED ride this transaction (./publications.ts): added HERE,
+                // after what the plugins built and before the first check, so that every check and the last
+                // comparison see one list. Nothing is added from the terminal page, to what is to be confirmed,
+                // for `key-roots`' own page, or where the vault or the directory did not answer: the user's
+                // transaction then goes exactly as it was.
+                const publications = this.publications();
+                let added: Awaited<ReturnType<Publications<Channel>["suffix"]>> = { actions: [], account: false, carrier: "" };
+                /** Whether the transaction passed this host's own check and was handed on to be signed and pushed. */
+                let handedOn = false;
                 // THE CHECK, on the bytes: consent.ts. It is made again by
                 // the frame that signs and by the key store's side.
                 return void settle(
                     // The floor holds for a WRITE as for a read: not sent while the node's head is below it.
                     this.reachedFloor()
-                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(), channel.shell))
-                        .then(() => this.deps.submit(request))
+                        .then(() => publications.suffix(channel.app, actions.length, !isTerminal(channel) && !call.confirm, channel, (call.fuel ?? 0) > 0))
+                        .then((suffix) => {
+                            added = suffix;
+                            actions.push(...suffix.actions.map((a) => ({ ...a, data: Uint8Array.from(a.data) })));
+                        })
+                        .then(() => checkSubmit({ ...request, opener: call.app, ...(channel.terminal ? { terminal: true } : {}) }, channel.app, this.deps.user, this.deps.chain, this.stores(channel), channel.shell))
+                        .then(() => ((handedOn = true), this.deps.submit(request)))
+                        .then(
+                            (applied) => {
+                                // (Nothing is read for it: the read before the next append finds what the rows hold.)
+                                publications.applied(added);
+                                return applied;
+                            },
+                            async (e) => {
+                                // IT DID NOT APPLY: what it carried stays pending, and nothing is sent a second time.
+                                // Where THE CHAIN refused it, it is not added again for a day (the user's retry goes
+                                // without it); a refusal before anything was pushed (the check's, the vault's) marks
+                                // nothing.
+                                await publications.failed(added, handedOn ? String((e as Error)?.message ?? e) : failure("host", "not sent"));
+                                throw e;
+                            },
+                        )
                         .then(({ id, block, floor }) => {
                             // The session's floor: nothing is read below the block of its own last applied transaction.
                             // THIS BLOCK IS OF A FIRST PUSH, ALWAYS: the node names a LATER block when a transaction
@@ -927,6 +996,77 @@ export class ClientHost {
                         if (!this.channels.has(page)) throw new Error(failure("host", "the page that asked for this is gone"));
                         return this.deps.outside(request, page, call.app).then((answer) => ({ status: answer.status, content_type: answer.contentType, body: toHex(answer.body) }));
                     }),
+                );
+            }
+            // THE USER'S KEY IN THE ASKING PLUGIN'S APP, used by the vault (app-keys.ts). The app is the broker's
+            // word for whose plugin asks and the account is this host's user: neither is an argument. No page
+            // need be at the root (a subscription's update opens what arrived), and the person is asked nothing.
+            // THE USER'S ONE KEY IN THE ASKING PLUGIN'S APP, to be published with their next transaction there
+            // (./publications.ts). The broker decided who may ask (the app's own plugin, in a chain that is the
+            // app's own) and that the kind is one of the two: the app is its word, never an argument.
+            case "app_publish": {
+                if (call.notification) return;
+                if (args.kind !== 1 && args.kind !== 2) return this.fail(id, failure("host", "app_publish: a published key is plain (1) or extended (2)"));
+                return void settle(this.publications().asked(call.app, args.kind as PublishKind));
+            }
+            case "app_decap":
+            case "app_sign":
+            case "app_pub":
+            case "app_xpub": {
+                if (call.notification) return;
+                const door = this.deps.appKeys;
+                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const request = appKeyRequest(call.method, call.app, args);
+                if (typeof request === "string") return this.fail(id, failure("host", `${call.method}: ${request}`));
+                return void settle(door(request).then((said) => appKeyAnswer(request, said)));
+            }
+            // THE ASK (./key-ask.ts): the key directory's plugin has the user's vault make an ask, answer one, or
+            // open an answer. The broker let only that plugin through; checked again here. The other account's
+            // published key is read from the chain HERE, the ask's random bytes are made HERE, and an answer is
+            // made only inside a call a page of the app began, never for an app under the person's Remove hold,
+            // and no oftener than `AskBounds` allows.
+            case "key_ask":
+            case "key_answer":
+            case "key_answer_open": {
+                if (call.notification) return;
+                const door = this.deps.appKeys;
+                if (!door) return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
+                if (call.app !== KEY_DIRECTORY) return this.fail(id, failure("host", `${call.method}: only the key directory's plugin asks this`));
+                if (!this.deps.user) return this.fail(id, failure("not-signed-in", "sign in first"));
+                const method = call.method;
+                const names = keyAskNames(method, args);
+                if (typeof names === "string") return this.fail(id, failure("host", `${method}: ${names}`));
+                if (names.other === this.deps.user) return this.fail(id, failure("host", `${method}: nobody asks themselves`));
+                if (method === "key_answer") {
+                    const page = pageThatAsked(this.open, call.root, call.origin);
+                    if (typeof page === "string" || page.app !== names.app)
+                        return this.fail(id, failure("host", `${method}: an answer is made when the person does something in a page of ${names.app}, not when a message arrives`));
+                }
+                const refuse = (kind: string, why: string) => new Error(failure(kind, `${method}: ${why}`));
+                return void settle(
+                    (async () => {
+                        const given: Parameters<typeof keyAskRequest>[2] = {};
+                        if (method === "key_answer") {
+                            const kind = await this.publications().answerKind(names.app);
+                            if (kind === "held") throw refuse(KEY_HELD, `you removed your key in ${names.app}: it is told to nobody until you publish it again`);
+                            if (kind === "untold") throw refuse("host", `this device does not know which kind of key ${names.app} publishes (the app has not said since it started), or whether you removed it: no answer is made`);
+                            given.kind = kind;
+                        } else {
+                            const read = (text: string) => this.deps.query(KEY_DIRECTORY, GRAPHQL, new TextEncoder().encode(text), this.anyFloor()).then((body) => new TextDecoder().decode(body));
+                            given.firstContact = await firstContactOf(read, names.other);
+                            if (given.firstContact === undefined) throw refuse("host", `${names.other} has published no key`);
+                            if (method === "key_ask") given.nonce = toHex(crypto.getRandomValues(new Uint8Array(16)));
+                        }
+                        const request = keyAskRequest(method, args, given);
+                        if (typeof request === "string") throw refuse("host", request);
+                        const before = this.askBounds.said(request);
+                        if (before !== undefined) return before;
+                        if (!this.askBounds.allow(request, names.other)) throw refuse("host", "asked too often: later");
+                        const answer = keyAskAnswer(request, await door(request));
+                        this.askBounds.keep(request, answer);
+                        return answer;
+                    })(),
                 );
             }
             case "vouch":
@@ -1496,10 +1636,13 @@ export class ClientHost {
         );
     }
 
-    /** The check's stores as this host has them. */
-    private stores(): ConsentStores {
+    /** The check's stores as this host has them, for a transaction of the page `channel`. */
+    private stores(channel: Channel): ConsentStores {
         const { deps } = this;
         return {
+            // The vault's own answer, asked through the frame that has the page (it is the one that signs; a frame
+            // of another page may go while it is asked). Only the user this host is for has a vault here.
+            ownKeys: async (user, app) => (deps.appKeys && user === deps.user ? ownKeysOf((request) => deps.appKeys!(request, channel), app) : undefined),
             verifiers: (app) => this.verifiers(app),
             // Only a document reads the key store: where this host cannot, the user it was
             // started for stands (the frame said who that is), and the frame that signs reads it.
@@ -1554,8 +1697,7 @@ export class ClientHost {
                         this.subs.delete(number);
                         this.socket?.unsubscribe(number);
                         this.subFailed(sub.app);
-                        const text = new TextDecoder().decode(body).slice(0, 200);
-                        return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
+                        return this.fail(sub.call, refusedQuery(status, body));
                     }
                     // The answer to a query this host compiled, as the GraphQL answer the plugin asked for.
                     if (sub.compiled) {

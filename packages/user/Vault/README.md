@@ -249,6 +249,244 @@ old vault; two passkeys; a sign-up started again; seal and open: the round
 trip, another device, another app, name or account, a changed file, a caller
 that is not the host, a locked vault, the limits).
 
+## Key roots: an account's key in every app (ruled 2026-12-12)
+
+**What it is.** An account has two ROOTS, each an extended key on secp256k1
+(a key and a 32-byte chain code): one that things are sealed to (`enc`), one
+that signs messages (`sig`). Their PUBLIC halves (65 bytes each) are
+published once, for the account and not for any app, in the service
+`key-roots`. From a public root and an app's account number ANYBODY derives
+the account's public key in that app (BIP32 public derivation, the number as
+a path of three non-hardened steps): an account can be written to in an app
+it has never opened. The vault alone derives the matching private key. The
+formulas, the suite (`psibase-k1-hkdf-sha256-aes256gcm-v1`) and its
+domain-separation strings are at the top of `ui/src/key-roots.ts`; the same
+bytes are made by `rust/psibase_app_keys`; both are held to BIP32's test
+vectors and to one file of shared vectors (`rust/psibase_app_keys/vectors/`).
+
+**Where the roots come from.** From P, the vault secret from the passkey, by
+a hardened step of their own (`K(P, 8 | 9, counter)` then HMAC-SHA-512 under
+`psibase/key-root/v1`): apart from the account's signing keys (which come
+from the passkey's root by other steps) and from every app's secret. Nothing
+can be computed from a root toward a signing key or the other way. They are
+made each time they are needed and stored nowhere. A vault whose V is not P
+and whose passkey has not been used here since has no roots yet (`locked`
+with `passkey: true`), exactly as it has no settings key.
+
+**THE RULE: A PRIVATE KEY OF A ROOT OR OF AN APP NEVER LEAVES THE VAULT.**
+Public derivation has a price: the published root plus ANY ONE app's private
+key gives the root's private key, and with it the account's key in every app
+(`key-roots.test.ts`, "WHAT IT COSTS", does the subtraction). So an app is
+given OPERATIONS, never a key:
+
+**Stated property (deliberate).** An account's key in an app is a
+NON-HARDENED child of the published root: three BIP32 steps whose tweaks
+are computed from public things alone (the root's public key and chain
+code, both in the chain's row, and the app's account number). That is what
+lets anybody compute an account's per-app PUBLIC key from the published
+root, and it is chosen for that. Its consequence is exact: an app's private
+key is the root's private key plus those three public tweaks, so one app's
+private key together with the public root IS the root's private key
+(subtract the tweaks), and from it the account's key in every app. THIS
+HOLDS FOR BOTH ROOTS, each for itself: `enc` and `sig` are derived to an
+app by the same path and the same function (`app_path`, `ckd_priv`,
+`ckd_pub` in `rust/psibase_app_keys/src/lib.rs`; `appPrivate` in
+`ui/src/key-roots.ts`), so a leaked sealing key of one app gives the `enc`
+root (everything sealed to the account in any app), and a leaked signing
+key of one app gives the `sig` root (the account's signature in any app).
+One root does not give the other: each comes from P by its own one-way step
+(`root_private`, HMAC under the kind 8 or 9), and nothing leads from a root
+back to P or to the account's signing key on the chain. Therefore:
+
+- a per-app private key never crosses a process boundary: it is made inside
+  the vault (the browser's vault frame, the terminal's `vault.wasm`), used
+  for the one operation and wiped; a plugin, a page, the supervisor and the
+  broker get only the answers of `app-decap` and `app-sign`;
+- nothing exports "one app's key", and nothing may be added that does: an
+  export of one app's key is an export of the root.
+
+| `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
+|---|---|
+| `ks/roots { account }` | the two public roots (what is published on the person's press) |
+| `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
+| `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
+| `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
+
+`context` (at most 256 bytes) is the caller's label: the app's message type
+and its schema's version. `expected` (the app's public key the caller made
+from the chain's row) turns "this device's passkey is not the one the roots
+were made with" into `expected-public-key-mismatch` (the "other passkey"
+state; the bridge between passkeys is still not built). At most 256 items a
+call. Nobody is asked anything. WHICH APP is Supervisor's word: for a
+client plugin's host call (`host::app_decap`, `host::app_sign`:
+`rust/psibase_client_plugin/src/host.rs`, served by
+`packages/user/Supervisor/ui/src/host/app-keys.ts`) it is the app whose
+plugin the broker stamped, and the account is the frame's own user: neither
+is an argument. A refusal reaches the plugin as a failure kind:
+`vault-locked`, `vault-apart` (the partitioned frame, below),
+`other-passkey`. One item whose one-time key is not a point of the curve
+refuses the whole call, so a plugin leaves such a box out where it splits it
+(`psibase_app_keys::split_sealed`).
+
+**Who publishes the roots.** The person, by one press, and nothing else:
+NOTHING SIGNS UNASKED. The dock's account panel (Home) shows the row
+"Publish my keys" while the account has no row in `key-roots`; on the
+person's press the dock asks the `/host.html` frame beside it
+(`packages/user/Supervisor/ui/src/host/publish-roots.ts`, request
+`key-roots`, taken from the dock's own channel and from no other page).
+That frame asks this vault for `ks/roots`, reads the account's row, and
+where there is none makes the one transaction `key-roots::set(0, 1, enc,
+sig)` itself and has it signed (`ks/sign`): one transaction of the
+account's, paid from its fuel. It can only create the row; other roots on
+the chain than this vault makes (a second passkey) publish nothing. No
+page's load, no timer and no app sends it: `key-roots` is on the denylist
+of Supervisor's one check, so no page and no plugin can have that action
+signed. Until the person has pressed, the account has no roots and a
+sender is told so ("has published no key roots").
+
+THE INTENDED FORM is not a transaction of its own: the publication is to
+ride as an extra action in a transaction the person is already sending
+(their first one), held as pending until then and never sent alone. That
+needs a new shape in Supervisor's consent check and comes with the
+app-keys change; the press is what stands until it does.
+
+**NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
+version 1 with the fields it had). What follows, and is said plainly: IN A
+BROWSER THAT KEEPS THIS ORIGIN'S STORAGE APART UNDER EACH SITE, THE VAULT'S
+FRAME UNDER ANOTHER SITE'S PAGE CANNOT DO THE PRIVATE OPERATIONS. It answers
+`not-here` with `partition: true` to `ks/roots`, `ks/app-decap` and
+`ks/app-sign`, under an app's own address and under the dock alike (the
+dock's frame holds `home`'s grant; it already serves no other app's sealed
+data there: `key-roots-ops.test.ts`, "AS IT IS TODAY"). `ks/app-public`
+needs no secret and works everywhere, so a note can be SEALED from such a
+page; it cannot be opened or signed there. The only places that have P in
+such a browser are the vault's own pages. What carries the operation there
+is the owner's to choose and is NOT BUILT: (a) the dock's grant, and only
+it, carrying the two root private keys (root-equivalent material in one
+partition, the dock's, in this origin's non-exportable storage: a change to
+the rule above); (b) the browser's Storage Access API in the frame (a
+question to the person in some browsers; not what the tree's partitioned
+test kit can exercise); (c) a visit to the vault's page for each batch. In a
+browser that shares storage (Chromium: the only one any walk of this tree
+runs in) the frame works on the vault's own storage and all of it works.
+
+### When the partition actually occurs (for the owner's choice of (a), (b), (c); nothing of them is built)
+
+How much the paragraph above matters depends on WHEN a browser keeps this
+origin's storage apart, and the tree's evidence and the browsers' stated
+rules do not say the same thing. Both, with what each rests on:
+
+- **What the tree records as seen.** On Safari itself (26.3.1,
+  gofractally/psibase#2376; cited in `Supervisor/ui/src/host/frame.ts`,
+  `tables.ts`, `vouches.ts`, `storage-keys.ts`, `remote.ts`): a frame of one
+  origin of the network under ANOTHER APP'S page had its own localStorage,
+  IndexedDB, Web Locks, BroadcastChannel and SharedWorker; cookies were one
+  for all apps' pages. The test kit is written to that: the vault's switch
+  (`ui/src/place.ts`) and `FRAMES_PARTITIONED=1` (`e2e/partitioned.mjs`)
+  key a frame's storage by its TOP-LEVEL ORIGIN, so `vault.<root>` under
+  `notes-x.<root>` is apart from `vault.<root>` under `home.<root>`.
+  `Home/ui/e2e/home.mjs` calls that "Safari's rule, and Firefox's"; no
+  Firefox run is recorded anywhere in the tree. The tree does NOT record
+  the host names of the Safari check.
+- **What the browsers say their rule is** (their documentation; NOT
+  measured in this tree): Safari, Firefox (Total Cookie Protection) and
+  Chromium (115 and later) partition a frame's storage by the top-level
+  SITE (scheme and registrable domain), and only for a frame that is
+  cross-site. `vault.example.com` under `chat.example.com` is same-site:
+  by that rule it is NOT partitioned, in any of the three.
+
+The two fit together only if the Safari check ran where every host is a
+site of its own. That is the case on a development network named
+`*.localhost`, if Safari takes `a.x.localhost` and `b.x.localhost` for two
+sites (cookies being one there agrees with it: a cross-site frame in
+Safari gets no cookies at all, so the frames seen were not cross-site for
+cookies). If so, the partition seen is an artifact of test host names and
+a deployed network on one registrable domain has none of it. That is an
+inference, not a measurement, and it is the question that decides the
+matter: ONE CHECK ON SAFARI AND ONE ON FIREFOX, ON A NETWORK UNDER A REAL
+DOMAIN (open `notes-x` in the dock; "vault-apart" on reading the inbox
+means partitioned).
+
+Where the partition occurs under either reading:
+
+- **An app on a domain of its own** (`chat.example.org` framing
+  `vault.<root>`): cross-site, partitioned in Safari, Firefox and Chromium.
+  The dock (`home.<root>`) framing such an app is not affected; the app's
+  own address is.
+- **A network whose root is a public suffix entry** (a hosting domain where
+  each subdomain is a customer's site): every `*.<root>` host is its own
+  site, so every browser partitions, Chromium included.
+- **Development names** (`*.localhost`), in Safari at least, by the tree's
+  record. In Chromium they are one site: every walk of this tree, and
+  `KeyNotes/e2e/key-roots.mjs` on `*.psikeys.localhost`, runs unpartitioned
+  unless the switch is set.
+
+Not partition, and often taken for it: Safari deletes script-written
+storage of a site the person has not interacted with for 7 days
+(`Supervisor/ui/src/device-storage.ts`). The vault then opens again from
+the passkey (V = P); nothing sealed to a key root is lost by it.
+
+### Key roots in a terminal (KEYS-DESIGN step 11)
+
+A terminal has no passkey to make the roots from. Signing a terminal in
+through the browser (`ui/src/cli-login`) therefore hands it, in the SAME
+sealed record as the account's signing key and after the same passkey
+prompt, the account's two ROOT PRIVATE KEYS (`cli-login/terminal-roots.ts`:
+each a private key and a chain code, from the P this passkey makes; the
+page has just checked that the passkey is the account's). The page says so
+before the passkey is asked for.
+
+- **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
+  AES-128-GCM, as the record always was), sealed to the terminal's one-time
+  key, bound to that sign-in's nonce, posted to `127.0.0.1` (or pasted).
+- **At rest: nowhere.** clpsi's vault process (`rust/clpsi/src/vaultd.rs`)
+  hands them to `vault.wasm`, which holds them IN ITS MEMORY and has no
+  method that makes a file of them or reads one. No file, no passphrase
+  and no keychain entry holds the roots or anything made from them. When
+  the vault process ends (told to stop, idle for `$CLPSI_VAULT_IDLE`
+  seconds, the machine restarted) they are gone: the account's signing
+  key unlocks again with its passphrase, and the account's key in an app
+  is answered again only after the next sign-in through the browser,
+  which hands the roots over anew.
+- **In use**: only `vault.wasm` (`rust/psibase_vault/src/roots.rs`, no
+  imports) has them. It answers a box's secret or a signature under ONE
+  app's key; the app is the broker's stamp
+  (`psibase_broker::Broker::app_keys`), never a plugin's word. There is no
+  method that gives a root or an app's private key out.
+
+**What the terminal ends up holding**: on disk, the account's signing
+(active) key under its passphrase, as before, and nothing else. In the
+vault process's memory, while it lives: the two root private keys with
+their chain codes, which are the account's key in EVERY app on this
+network, present and future, for as long as these roots are the account's.
+Not the owner key, not the passkey's secret, not P.
+
+**What a stolen key file gives.** The signing key under an offline guess
+at its passphrase, as before key roots, and NOTHING of the roots: no file
+of the terminal's home is of them. What can read the vault process's
+memory while it holds them (the same user's other processes, a debugger,
+root) has what the browser's vault has while it is open: everything ever
+sealed to the account's key in any app can be opened, what will be sealed
+to it can be, and the account's app signatures can be forged. REPLACING
+THE ACCOUNT'S SIGNING KEY DOES NOT UNDO THAT: the roots come from the
+passkey, not from the signing key, and publishing the same passkey's roots
+again gives the same keys. Taking it back needs roots that are NOT these
+(another passkey for the account, or a root derivation with a counter,
+which the suite does not have) and every peer re-sealing: neither is
+built. Signing out of the terminal forgets the roots it holds.
+
+**Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
+(2), `rust/clpsi/src/vaultd.rs` (the roots are in no file of the home), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
+`KeyNotes/e2e/key-roots-terminal.mjs` (12 steps: the note sealed in the
+browser read in the terminal, and back).
+
+**Tests.** `src/key-roots.test.ts` (BIP32 vectors 1 to 4; the properties;
+what it costs; the shared vectors), `src/key-roots-ops.test.ts` (two
+devices; another app; another label; another passkey; a locked vault; who
+may ask; never a private key in an answer or a grant; the partitioned
+frame). End to end, outside Chat: `packages/user/KeyNotes` (two apps, two
+accounts, a second device; `e2e/key-roots.mjs`).
+
 ## What the vault depends on outside its own origin
 
 The vault's pages ask their own host for these things, and nothing else:

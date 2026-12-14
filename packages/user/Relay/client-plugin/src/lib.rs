@@ -40,7 +40,10 @@ pub struct Provider {
     pub chain: String,
     pub root: String,
 }
-table!(Provider, persistent, (String, String), |row| (row.app.clone(), row.chain.clone()));
+table!(Provider, persistent, (String, String), |row| (
+    row.app.clone(),
+    row.chain.clone()
+));
 
 /// A REQUEST TO CONNECT A NETWORK, made for the user by another app
 /// (`need`): kept on this device until relay's own page has finished it
@@ -88,7 +91,9 @@ fn random_bytes() -> Result<[u8; 16]> {
 fn random_bytes() -> Result<[u8; 16]> {
     use std::io::Read;
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|_| Error::new("no randomness"))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| Error::new("no randomness"))?;
     Ok(bytes)
 }
 
@@ -96,7 +101,9 @@ fn random_bytes() -> Result<[u8; 16]> {
 /// this app. No other app's plugin or view, and not relay's own plugin on
 /// somebody else's request.
 fn own_view() -> Result<()> {
-    if host::origin() != host::service() || !psibase_client_plugin::envelope::is_view(&host::sender()) {
+    if host::origin() != host::service()
+        || !psibase_client_plugin::envelope::is_view(&host::sender())
+    {
         return Err(Error::new("that is done on relay's own page"));
     }
     Ok(())
@@ -105,16 +112,28 @@ fn own_view() -> Result<()> {
 /// Where to return is a path on the asker's own site: one leading `/`, no
 /// `//`, no backslash, no control character.
 fn is_path(back: &str) -> bool {
-    back.starts_with('/') && !back.starts_with("//") && !back.contains("//") && !back.contains('\\') && !back.chars().any(char::is_control) && back.len() <= 512
+    back.starts_with('/')
+        && !back.starts_with("//")
+        && !back.contains("//")
+        && !back.contains('\\')
+        && !back.chars().any(char::is_control)
+        && back.len() <= 512
 }
 
 /// The chain (hex) at an address: from what this device has entered for
 /// that address (for the asking app, or on relay's own page), else asked
 /// of the network there.
 async fn chain_at(root: &str) -> Result<String> {
-    let entered = Table::<Provider>::new().range(psibase_client_plugin::Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+    let entered = Table::<Provider>::new()
+        .range(psibase_client_plugin::Page::first(
+            psibase_client_plugin::page::MAX_PAGE,
+        ))
+        .await?;
     let (origin, service) = (host::origin(), host::service());
-    if let Some(row) = entered.nodes().find(|row| row.root == root && (row.app == origin || row.app == service)) {
+    if let Some(row) = entered
+        .nodes()
+        .find(|row| row.root == root && (row.app == origin || row.app == service))
+    {
         return Ok(row.chain.clone());
     }
     other::identity(root).await
@@ -133,7 +152,8 @@ struct NameParts {
 /// nothing is attached here.
 async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<NameParts> {
     use relay_core::{name_leaf, ClaimProof, RelayClaim, VERIFY_RELAY};
-    let channel_id = relay_core::unhex32(channel).ok_or_else(|| Error::new("a channel is named by its id: 32 bytes"))?;
+    let channel_id = relay_core::unhex32(channel)
+        .ok_or_else(|| Error::new("a channel is named by its id: 32 bytes"))?;
     // WHAT THE BYTES CLAIM: the name event's leaf under a root of one
     // chain, and that root.
     let (events, by_block) = match &given.events.claim {
@@ -143,9 +163,17 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
     };
     let of_root = match (&given.root.claim, by_block) {
         (RelayClaim::Checkpoint(claim), false) | (RelayClaim::Block(claim), true) => claim.clone(),
-        _ => return Err(Error::new("the proof's first claim is not of the root its events are under")),
+        _ => {
+            return Err(Error::new(
+                "the proof's first claim is not of the root its events are under",
+            ))
+        }
     };
-    if of_root.chain != events.chain || of_root.checkpoint != events.checkpoint || of_root.rangeRoot != events.rangeRoot || !events.leaves.contains(&name_leaf(&given.event)) {
+    if of_root.chain != events.chain
+        || of_root.checkpoint != events.checkpoint
+        || of_root.rangeRoot != events.rangeRoot
+        || !events.leaves.contains(&name_leaf(&given.event))
+    {
         return Err(Error::new("the proof is not of that name"));
     }
     let from = relay_core::hex(&events.chain);
@@ -160,10 +188,16 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
     let mut root = Some(of_root.clone());
     if let Some((chain, consensus, serial)) = query::channel(channel).await? {
         if chain != from {
-            return Err(Error::new("that channel is of another chain than the name's"));
+            return Err(Error::new(
+                "that channel is of another chain than the name's",
+            ));
         }
         if serial >= given.event.serial {
-            return Ok(NameParts { held: true, evidence: Vec::new(), args: Vec::new() });
+            return Ok(NameParts {
+                held: true,
+                evidence: Vec::new(),
+                args: Vec::new(),
+            });
         }
         let held = match by_block {
             true => query::has_block_root(&from, channel, events.checkpoint).await?,
@@ -176,14 +210,32 @@ async fn name_parts(given: &relay_core::NameProof, channel: &str) -> Result<Name
             return Err(Error::of(failure::NOT_READY, format!("the proof starts from another consensus than this chain holds for the channel: ask for it again with {changes} changes known")));
         }
     }
-    let piece = |part: &ClaimProof| (VERIFY_RELAY.to_string(), part.claim.digest().to_vec(), ClaimProof::pack(&part.claim, &part.proof));
+    let piece = |part: &ClaimProof| {
+        (
+            VERIFY_RELAY.to_string(),
+            part.claim.digest().to_vec(),
+            ClaimProof::pack(&part.claim, &part.proof),
+        )
+    };
     let mut evidence = Vec::new();
     if root.is_some() {
         evidence.push(piece(&given.root));
     }
     evidence.push(piece(&given.events));
-    let args = psio::to_pssz(&(channel_id, root, events, given.event.serial, given.event.time, given.event.name.clone(), given.event.profile.clone()));
-    Ok(NameParts { held: false, evidence, args })
+    let args = psio::to_pssz(&(
+        channel_id,
+        root,
+        events,
+        given.event.serial,
+        given.event.time,
+        given.event.name.clone(),
+        given.event.profile.clone(),
+    ));
+    Ok(NameParts {
+        held: false,
+        evidence,
+        args,
+    })
 }
 
 /// AN ID AS THE INTERFACE CARRIES IT IS 32 BYTES. Inside this plugin it is
@@ -207,7 +259,9 @@ fn channel_of(id: &[u8]) -> Result<String> {
 
 /// The 32 bytes of an id this plugin holds as hex.
 fn id_of(hex: &str) -> Result<Vec<u8>> {
-    relay_core::unhex32(hex).map(|id| id.to_vec()).ok_or_else(|| Error::new("the relay service's answer has an id that is not 32 bytes"))
+    relay_core::unhex32(hex)
+        .map(|id| id.to_vec())
+        .ok_or_else(|| Error::new("the relay service's answer has an id that is not 32 bytes"))
 }
 
 /// The provider entered for `chain`, for pages of the app that asks.
@@ -217,7 +271,10 @@ async fn provider_of(chain: &str) -> Result<Option<String>> {
     let table = Table::<Provider>::new();
     match table.get(&(host::origin(), chain.to_string())).await? {
         Some(row) => Ok(Some(row.root)),
-        None => Ok(table.get(&(host::service(), chain.to_string())).await?.map(|row| row.root)),
+        None => Ok(table
+            .get(&(host::service(), chain.to_string()))
+            .await?
+            .map(|row| row.root)),
     }
 }
 
@@ -261,17 +318,23 @@ fn needs_no_person(action: &str, bytes: usize) -> Result<()> {
     // Asked by an app's plugin, by the broker's word.
     caller()?;
     if !matches!(action, "register" | "setName") {
-        return Err(Error::new(format!("relay adds no {action} to another app's transaction")));
+        return Err(Error::new(format!(
+            "relay adds no {action} to another app's transaction"
+        )));
     }
     if bytes > relay_core::MAX_MESSAGE_PROOF {
-        return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
+        return Err(Error::new(
+            "what is handed over with its proof is at most 32 KiB",
+        ));
     }
     Ok(())
 }
 
 /// The channel `channel` (32 bytes) as this chain holds it.
 async fn network_of(channel: &[u8]) -> Result<api::Network> {
-    query::network(&channel_of(channel)?).await?.ok_or_else(|| Error::new("there is no such channel here"))
+    query::network(&channel_of(channel)?)
+        .await?
+        .ok_or_else(|| Error::new("there is no such channel here"))
 }
 
 /// CONTENT BY ITS ID (36 bytes, one raw chunk), at most `most` bytes, for
@@ -293,15 +356,22 @@ async fn content(id: &[u8], chain: &[u8], most: usize) -> Result<Option<(Vec<u8>
     let Some(root) = provider_of(&relay_core::hex(chain)).await? else {
         return Ok(None);
     };
-    let text = ipfs_core::Cid::from_bytes(id).map(|id| id.to_string()).unwrap_or_default();
-    Ok(other::content(&root, &text, most).await?.filter(|bytes| is_it(bytes)).map(|bytes| (bytes, false)))
+    let text = ipfs_core::Cid::from_bytes(id)
+        .map(|id| id.to_string())
+        .unwrap_or_default();
+    Ok(other::content(&root, &text, most)
+        .await?
+        .filter(|bytes| is_it(bytes))
+        .map(|bytes| (bytes, false)))
 }
 
 /// A network's profile document, fetched and checked, with its members
 /// read; and whether this chain's own store had it. None: no profile is
 /// proven for the channel, or the document could not be had.
 async fn profile_of(network: &api::Network) -> Result<Option<(api::Profile, bool)>> {
-    let Some((document, here)) = content(&network.profile, &network.chain, relay_core::MAX_PROFILE).await? else {
+    let Some((document, here)) =
+        content(&network.profile, &network.chain, relay_core::MAX_PROFILE).await?
+    else {
         return Ok(None);
     };
     // Read as JSON text (every form pjson has for text and for a list of
@@ -313,10 +383,35 @@ async fn profile_of(network: &api::Network) -> Result<Option<(api::Profile, bool
     let member = |name: &str| read[name].as_str().unwrap_or("").to_string();
     let links = read["links"]
         .as_array()
-        .map(|links| links.iter().filter_map(|link| Some(api::Link { label: link["label"].as_str()?.to_string(), url: link["url"].as_str()?.to_string() })).collect())
+        .map(|links| {
+            links
+                .iter()
+                .filter_map(|link| {
+                    Some(api::Link {
+                        label: link["label"].as_str()?.to_string(),
+                        url: link["url"].as_str()?.to_string(),
+                    })
+                })
+                .collect()
+        })
         .unwrap_or_default();
-    let icon = ipfs_core::Cid::parse(&member("icon")).filter(|id| id.is_raw()).map(|id| id.to_bytes().to_vec()).unwrap_or_default();
-    Ok(Some((api::Profile { id: network.profile.clone(), document, json, name: member("name"), description: member("description"), icon, about: member("about"), links }, here)))
+    let icon = ipfs_core::Cid::parse(&member("icon"))
+        .filter(|id| id.is_raw())
+        .map(|id| id.to_bytes().to_vec())
+        .unwrap_or_default();
+    Ok(Some((
+        api::Profile {
+            id: network.profile.clone(),
+            document,
+            json,
+            name: member("name"),
+            description: member("description"),
+            icon,
+            about: member("about"),
+            links,
+        },
+        here,
+    )))
 }
 
 /// The request `id`, for relay's own page: this user's, and still open.
@@ -326,7 +421,9 @@ async fn asked(id: &str) -> Result<Asked> {
     own_view()?;
     let none = || Error::new("there is no such request here");
     let user = host::user();
-    let Some(row) = Table::<Asked>::new().get(&id.to_string()).await? else { return Err(none()) };
+    let Some(row) = Table::<Asked>::new().get(&id.to_string()).await? else {
+        return Err(none());
+    };
     if user.is_empty() || row.user != user || now_seconds() >= row.made + ASKED_FOR {
         return Err(none());
     }
@@ -334,7 +431,12 @@ async fn asked(id: &str) -> Result<Asked> {
 }
 
 fn no_provider(chain: &str) -> Error {
-    Error::of(failure::NO_PROVIDER, format!("no provider of chain {chain} is entered: enter the host of a network that runs it"))
+    Error::of(
+        failure::NO_PROVIDER,
+        format!(
+            "no provider of chain {chain} is entered: enter the host of a network that runs it"
+        ),
+    )
 }
 
 fn no_channel(service: &str, chain: &str) -> Error {
@@ -356,7 +458,12 @@ impl Fetched {
     /// The packed arguments of `relay.void`: the channel, the claims and
     /// the record. (A `receive` takes the same four and then the body.)
     fn args(&self) -> Vec<u8> {
-        psio::to_pssz(&(self.channel_id, self.checkpoint.clone(), self.events.clone(), self.message.clone()))
+        psio::to_pssz(&(
+            self.channel_id,
+            self.checkpoint.clone(),
+            self.events.clone(),
+            self.message.clone(),
+        ))
     }
 }
 
@@ -368,7 +475,12 @@ impl Fetched {
 /// the very action that accepts, and the chain refuses an accept on any
 /// other channel); for a void, the one the message's service listens on,
 /// which is the only one it can be voided on.
-async fn fetch(from_chain: &[u8], seq: u64, for_service: Option<&str>, channel: Option<&str>) -> Result<Fetched> {
+async fn fetch(
+    from_chain: &[u8],
+    seq: u64,
+    for_service: Option<&str>,
+    channel: Option<&str>,
+) -> Result<Fetched> {
     let from = chain_of(from_chain)?;
     let here = query::chain_id().await?;
     if from == here {
@@ -377,18 +489,31 @@ async fn fetch(from_chain: &[u8], seq: u64, for_service: Option<&str>, channel: 
     // A caller's own service is asked about before anybody outside is.
     let mut listens = None;
     if let Some(service) = for_service {
-        listens = Some(query::channel_for(service, &from, channel).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?);
+        listens = Some(
+            query::channel_for(service, &from, channel)
+                .await
+                .map_err(|why| Error::of(failure::NO_CHANNEL, why))?,
+        );
     }
-    let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
+    let root = provider_of(&from)
+        .await?
+        .ok_or_else(|| no_provider(&from))?;
     if seq >= other::sent(&root, &from, &here).await? {
-        return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
+        return Err(Error::of(
+            failure::NOT_READY,
+            "that message has not been sent",
+        ));
     }
     let followed = listens.as_ref().map_or(0, |(_, changes)| *changes);
     let known = other::proven(&root, &from, &here, seq, followed).await?;
     // BY ITS CHECKPOINT once that is final; UNTIL THEN BY ITS OWN BLOCK,
     // as soon as the sending chain's producers have committed it
     // (RECENT-PROOF.md).
-    let by_block = if known.ready() { None } else { other::by_block(&root, &from, &here, seq, followed).await? };
+    let by_block = if known.ready() {
+        None
+    } else {
+        other::by_block(&root, &from, &here, seq, followed).await?
+    };
     let message = match (&known.message, &by_block) {
         (Some(message), _) if known.ready() => message.clone(),
         (_, Some(by)) => by.message.clone(),
@@ -397,7 +522,10 @@ async fn fetch(from_chain: &[u8], seq: u64, for_service: Option<&str>, channel: 
                 failure::NOT_READY,
                 match known.checkpoint {
                     0 => "that message cannot be proven yet".to_string(),
-                    block => format!("that message can be proven once block {block} of its chain is final (now: {})", known.irreversible),
+                    block => format!(
+                    "that message can be proven once block {block} of its chain is final (now: {})",
+                    known.irreversible
+                ),
                 },
             ))
         }
@@ -406,17 +534,23 @@ async fn fetch(from_chain: &[u8], seq: u64, for_service: Option<&str>, channel: 
     let (channel, changes) = match (listens, for_service) {
         (Some(listens), Some(wanted)) if wanted == service => listens,
         (_, Some(wanted)) => return Err(Error::new(format!("that message is not for {wanted}"))),
-        _ => query::listening(&service, &from).await?.ok_or_else(|| no_channel(&service, &from))?,
+        _ => query::listening(&service, &from)
+            .await?
+            .ok_or_else(|| no_channel(&service, &from))?,
     };
-    let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+    let channel_id = relay_core::unhex32(&channel)
+        .ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
     let mut evidence = Vec::new();
     let mut checkpoint = None;
     let events;
     match by_block {
         None => {
-            let (claim, piece) = known.events.clone().ok_or_else(|| Error::of(failure::NOT_READY, "that message cannot be proven yet"))?;
+            let (claim, piece) = known.events.clone().ok_or_else(|| {
+                Error::of(failure::NOT_READY, "that message cannot be proven yet")
+            })?;
             if !query::has_checkpoint(&from, &channel, known.checkpoint).await? {
-                let (claim, piece) = other::checkpoint(&root, &from, known.checkpoint, changes).await?;
+                let (claim, piece) =
+                    other::checkpoint(&root, &from, known.checkpoint, changes).await?;
                 checkpoint = Some(claim);
                 evidence.push(piece);
             }
@@ -427,9 +561,21 @@ async fn fetch(from_chain: &[u8], seq: u64, for_service: Option<&str>, channel: 
             if !query::has_block_root(&from, &channel, by.block).await? {
                 // (Asked again if the channel has followed other changes
                 // than the count the first question assumed.)
-                let of_block = if changes == followed { by.of_block.clone() } else { other::by_block(&root, &from, &here, seq, changes).await?.and_then(|again| again.of_block) };
+                let of_block = if changes == followed {
+                    by.of_block.clone()
+                } else {
+                    other::by_block(&root, &from, &here, seq, changes)
+                        .await?
+                        .and_then(|again| again.of_block)
+                };
                 let Some((claim, piece)) = of_block else {
-                    return Err(Error::of(failure::NOT_READY, format!("that message's block {} is not proven final yet: {}", by.block, by.why)));
+                    return Err(Error::of(
+                        failure::NOT_READY,
+                        format!(
+                            "that message's block {} is not proven final yet: {}",
+                            by.block, by.why
+                        ),
+                    ));
                 };
                 checkpoint = Some(claim);
                 evidence.push(piece);
@@ -439,11 +585,21 @@ async fn fetch(from_chain: &[u8], seq: u64, for_service: Option<&str>, channel: 
         }
     }
     let state = by_the_clock(message.expires).await?;
-    Ok(Fetched { state, channel_id, checkpoint, events, message, evidence })
+    Ok(Fetched {
+        state,
+        channel_id,
+        checkpoint,
+        events,
+        message,
+        evidence,
+    })
 }
 
 fn said(state: &str) -> Carried {
-    Carried { state: state.to_string(), ..Carried::default() }
+    Carried {
+        state: state.to_string(),
+        ..Carried::default()
+    }
 }
 
 /// Where a message that is not processed stands by this chain's clock:
@@ -484,9 +640,20 @@ async fn carried_here(from: &str, here: &str, seq: u64) -> Result<Carried> {
     if seq >= other::sent(&root, from, here).await? {
         return Ok(said(state::NOT_SENT));
     }
-    let proven = other::proven(&root, from, here, seq, listens.as_ref().map_or(0, |(_, changes)| *changes)).await?;
+    let proven = other::proven(
+        &root,
+        from,
+        here,
+        seq,
+        listens.as_ref().map_or(0, |(_, changes)| *changes),
+    )
+    .await?;
     let Some(message) = &proven.message else {
-        return Ok(Carried { state: state::WAITING.to_string(), ready_at_block: proven.checkpoint, ..Carried::default() });
+        return Ok(Carried {
+            state: state::WAITING.to_string(),
+            ready_at_block: proven.checkpoint,
+            ..Carried::default()
+        });
     };
     // With its record, this chain's own record of it is read directly.
     if let Some((channel, _)) = &listens {
@@ -494,7 +661,13 @@ async fn carried_here(from: &str, here: &str, seq: u64) -> Result<Carried> {
             return Ok(told);
         }
     }
-    let told = |state: &str, block: u32| Carried { state: state.to_string(), ready_at_block: block, from_service: message.fromService.to_string(), body_hash: message.bodyHash.to_vec(), expires: message.expires };
+    let told = |state: &str, block: u32| Carried {
+        state: state.to_string(),
+        ready_at_block: block,
+        from_service: message.fromService.to_string(),
+        body_hash: message.bodyHash.to_vec(),
+        expires: message.expires,
+    };
     Ok(match by_the_clock(message.expires).await? {
         state::READY if !proven.ready() => told(state::WAITING, proven.checkpoint),
         state => told(state, 0),
@@ -502,13 +675,30 @@ async fn carried_here(from: &str, here: &str, seq: u64) -> Result<Carried> {
 }
 
 impl ApiHandler for Relay {
-    async fn described(&self, from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Result<api::Described> {
+    async fn described(
+        &self,
+        from_chain: Vec<u8>,
+        channel: Option<Vec<u8>>,
+    ) -> Result<api::Described> {
         let from = chain_of(&from_chain)?;
         let channel = channel.as_deref().map(channel_of).transpose()?;
-        let (channel, _) = query::channel_for(&caller()?, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
+        let (channel, _) = query::channel_for(&caller()?, &from, channel.as_deref())
+            .await
+            .map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
         let (name, name_time, _, same_name, profile) = query::name_of(&channel).await?;
-        let same_name = same_name.iter().map(|other| id_of(other)).collect::<Result<Vec<_>>>()?;
-        Ok(api::Described { channel: id_of(&channel)?, chain: from_chain, name, profile, name_time, same_name, provider: provider_of(&from).await?.unwrap_or_default() })
+        let same_name = same_name
+            .iter()
+            .map(|other| id_of(other))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(api::Described {
+            channel: id_of(&channel)?,
+            chain: from_chain,
+            name,
+            profile,
+            name_time,
+            same_name,
+            provider: provider_of(&from).await?.unwrap_or_default(),
+        })
     }
 
     async fn set_name(&self, from_chain: Vec<u8>, channel: Option<Vec<u8>>) -> Result<()> {
@@ -518,10 +708,17 @@ impl ApiHandler for Relay {
         if from == here {
             return Err(Error::new("a channel is of another chain"));
         }
-        let (channel, changes) = query::channel_for(&caller()?, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
-        let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
-        let not_ready = || Error::of(failure::NOT_READY, "no name of that chain can be proven on this channel yet: its branding service's publishName emits one");
-        let Some((event, events, piece, irreversible)) = other::name(&root, &from, changes).await? else {
+        let (channel, changes) = query::channel_for(&caller()?, &from, channel.as_deref())
+            .await
+            .map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
+        let root = provider_of(&from)
+            .await?
+            .ok_or_else(|| no_provider(&from))?;
+        let not_ready = || {
+            Error::of(failure::NOT_READY, "no name of that chain can be proven on this channel yet: its branding service's publishName emits one")
+        };
+        let Some((event, events, piece, irreversible)) = other::name(&root, &from, changes).await?
+        else {
             return Err(not_ready());
         };
         if irreversible < events.checkpoint {
@@ -531,16 +728,29 @@ impl ApiHandler for Relay {
         if query::name_of(&channel).await?.2 >= event.serial {
             return Ok(());
         }
-        let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        let channel_id = relay_core::unhex32(&channel)
+            .ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
         let mut tx = host::transaction();
         let mut checkpoint = None;
         if !query::has_checkpoint(&from, &channel, events.checkpoint).await? {
-            let (claim, piece) = other::checkpoint(&root, &from, events.checkpoint, changes).await?;
+            let (claim, piece) =
+                other::checkpoint(&root, &from, events.checkpoint, changes).await?;
             checkpoint = Some(claim);
             tx.evidence(piece.verify_service, piece.claim, piece.proof);
         }
         tx.evidence(piece.verify_service, piece.claim, piece.proof);
-        tx.add("setName", psio::to_pssz(&(channel_id, checkpoint, events, event.serial, event.time, event.name, event.profile)));
+        tx.add(
+            "setName",
+            psio::to_pssz(&(
+                channel_id,
+                checkpoint,
+                events,
+                event.serial,
+                event.time,
+                event.name,
+                event.profile,
+            )),
+        );
         tx.submit().await.map(|_| ())
     }
 
@@ -556,12 +766,22 @@ impl ApiHandler for Relay {
         if from == here {
             // THE SENDING CHAIN: sent, or not. What became of it is the
             // other chain's to say.
-            return Ok(said(if seq < query::sent(&to).await? { state::SENT } else { state::NOT_SENT }));
+            return Ok(said(if seq < query::sent(&to).await? {
+                state::SENT
+            } else {
+                state::NOT_SENT
+            }));
         }
         Err(Error::new("neither of those chains is this one: this page can say nothing of a message between two other chains"))
     }
 
-    async fn prove_into(&self, tx: u64, from_chain: Vec<u8>, seq: u64, channel: Option<Vec<u8>>) -> Result<Proven> {
+    async fn prove_into(
+        &self,
+        tx: u64,
+        from_chain: Vec<u8>,
+        seq: u64,
+        channel: Option<Vec<u8>>,
+    ) -> Result<Proven> {
         // THE MESSAGE IS FOR THE CALLER'S SERVICE, or it is not the
         // caller's to receive.
         let channel = channel.as_deref().map(channel_of).transpose()?;
@@ -570,13 +790,22 @@ impl ApiHandler for Relay {
         // each claim's digest for relay's own verifier, with its proof.
         let joined = host::join_transaction(tx);
         for piece in &fetched.evidence {
-            joined.evidence(piece.verify_service.clone(), piece.claim.clone(), piece.proof.clone()).await?;
+            joined
+                .evidence(
+                    piece.verify_service.clone(),
+                    piece.claim.clone(),
+                    piece.proof.clone(),
+                )
+                .await?;
         }
         let channel = fetched.channel_id.to_vec();
         Ok(Proven {
             state: fetched.state.to_string(),
             channel,
-            checkpoint: fetched.checkpoint.as_ref().map(|claim| psio::to_pssz(claim)),
+            checkpoint: fetched
+                .checkpoint
+                .as_ref()
+                .map(|claim| psio::to_pssz(claim)),
             events: psio::to_pssz(&fetched.events),
             record: psio::to_pssz(&fetched.message),
         })
@@ -593,10 +822,18 @@ impl ApiHandler for Relay {
         if consensus.len() != 32 {
             return Err(Error::new("a consensus is 32 bytes"));
         }
-        query::channel_with(&chain, &relay_core::hex(&consensus)).await?.map(|channel| id_of(&channel)).transpose()
+        query::channel_with(&chain, &relay_core::hex(&consensus))
+            .await?
+            .map(|channel| id_of(&channel))
+            .transpose()
     }
 
-    async fn export_proof(&self, to_chain: Vec<u8>, seq: u64, changes_known: u32) -> Result<Vec<u8>> {
+    async fn export_proof(
+        &self,
+        to_chain: Vec<u8>,
+        seq: u64,
+        changes_known: u32,
+    ) -> Result<Vec<u8>> {
         let to = chain_of(&to_chain)?;
         if to == query::chain_id().await? {
             return Err(Error::new("a message goes from one chain to another"));
@@ -607,9 +844,16 @@ impl ApiHandler for Relay {
         query::export_proof(&to, seq, changes_known).await
     }
 
-    async fn prove_from(&self, tx: u64, proof: Vec<u8>, channel: Option<Vec<u8>>) -> Result<Proven> {
+    async fn prove_from(
+        &self,
+        tx: u64,
+        proof: Vec<u8>,
+        channel: Option<Vec<u8>>,
+    ) -> Result<Proven> {
         let channel = channel.as_deref().map(channel_of).transpose()?;
-        use relay_core::{message_leaf, ClaimProof, MessageProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY};
+        use relay_core::{
+            message_leaf, ClaimProof, MessageProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY,
+        };
         if proof.len() > MAX_MESSAGE_PROOF {
             return Err(Error::new("a message's proof is at most 32 KiB"));
         }
@@ -627,8 +871,11 @@ impl ApiHandler for Relay {
         if wanted != service {
             return Err(Error::new(format!("that message is not for {wanted}")));
         }
-        let (channel, _) = query::channel_for(&service, &from, channel.as_deref()).await.map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
-        let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        let (channel, _) = query::channel_for(&service, &from, channel.as_deref())
+            .await
+            .map_err(|why| Error::of(failure::NO_CHANNEL, why))?;
+        let channel_id = relay_core::unhex32(&channel)
+            .ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
         // WHAT THE BYTES CLAIM, read before anything is attached: the
         // message's leaf under a root of its own chain, and that root.
         let (events, by_block) = match &given.events.claim {
@@ -637,16 +884,34 @@ impl ApiHandler for Relay {
             _ => return Err(Error::new("the proof's second claim is not of events")),
         };
         let of_root = match (&given.root.claim, by_block) {
-            (RelayClaim::Checkpoint(claim), false) | (RelayClaim::Block(claim), true) => claim.clone(),
-            _ => return Err(Error::new("the proof's first claim is not of the root its events are under")),
+            (RelayClaim::Checkpoint(claim), false) | (RelayClaim::Block(claim), true) => {
+                claim.clone()
+            }
+            _ => {
+                return Err(Error::new(
+                    "the proof's first claim is not of the root its events are under",
+                ))
+            }
         };
         if events.chain != message.fromChain || of_root.chain != message.fromChain {
-            return Err(Error::new("the proof's claims are about another chain than the message's"));
+            return Err(Error::new(
+                "the proof's claims are about another chain than the message's",
+            ));
         }
-        if !events.leaves.contains(&message_leaf(&message.toChain, message.seq, &psio::to_pssz(&message))) || of_root.checkpoint != events.checkpoint || of_root.rangeRoot != events.rangeRoot {
+        if !events.leaves.contains(&message_leaf(
+            &message.toChain,
+            message.seq,
+            &psio::to_pssz(&message),
+        )) || of_root.checkpoint != events.checkpoint
+            || of_root.rangeRoot != events.rangeRoot
+        {
             return Err(Error::new("the proof is not of that message"));
         }
-        let piece = |part: &ClaimProof| host::Evidence { verify_service: VERIFY_RELAY.to_string(), claim: part.claim.digest().to_vec(), proof: ClaimProof::pack(&part.claim, &part.proof) };
+        let piece = |part: &ClaimProof| host::Evidence {
+            verify_service: VERIFY_RELAY.to_string(),
+            claim: part.claim.digest().to_vec(),
+            proof: ClaimProof::pack(&part.claim, &part.proof),
+        };
         let held = match by_block {
             true => query::has_block_root(&from, &channel, events.checkpoint).await?,
             false => query::has_checkpoint(&from, &channel, events.checkpoint).await?,
@@ -664,10 +929,22 @@ impl ApiHandler for Relay {
         evidence.push(piece(&given.events));
         let joined = host::join_transaction(tx);
         for piece in &evidence {
-            joined.evidence(piece.verify_service.clone(), piece.claim.clone(), piece.proof.clone()).await?;
+            joined
+                .evidence(
+                    piece.verify_service.clone(),
+                    piece.claim.clone(),
+                    piece.proof.clone(),
+                )
+                .await?;
         }
         let state = by_the_clock(message.expires).await?;
-        Ok(Proven { state: state.to_string(), channel: channel_id.to_vec(), checkpoint: checkpoint.as_ref().map(|claim| psio::to_pssz(claim)), events: psio::to_pssz(&events), record: psio::to_pssz(&message) })
+        Ok(Proven {
+            state: state.to_string(),
+            channel: channel_id.to_vec(),
+            checkpoint: checkpoint.as_ref().map(|claim| psio::to_pssz(claim)),
+            events: psio::to_pssz(&events),
+            record: psio::to_pssz(&message),
+        })
     }
 
     async fn networks(&self, first: u32, after: Option<Vec<u8>>) -> Result<api::Networks> {
@@ -681,7 +958,10 @@ impl ApiHandler for Relay {
         let network = network_of(&channel).await?;
         Ok(match profile_of(&network).await? {
             Some((profile, _)) => profile,
-            None => api::Profile { id: network.profile, ..api::Profile::default() },
+            None => api::Profile {
+                id: network.profile,
+                ..api::Profile::default()
+            },
         })
     }
 
@@ -691,7 +971,8 @@ impl ApiHandler for Relay {
         let Some((profile, _)) = profile_of(&network).await? else {
             return Ok(api::Logo::default());
         };
-        let Some((image, _)) = content(&profile.icon, &network.chain, relay_core::MAX_ICON).await? else {
+        let Some((image, _)) = content(&profile.icon, &network.chain, relay_core::MAX_ICON).await?
+        else {
             return Ok(api::Logo::default());
         };
         let content_type = match &image[..] {
@@ -700,7 +981,10 @@ impl ApiHandler for Relay {
             [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
             _ => "",
         };
-        Ok(api::Logo { image, content_type: content_type.to_string() })
+        Ok(api::Logo {
+            image,
+            content_type: content_type.to_string(),
+        })
     }
 
     async fn keep_profile(&self, channel: Vec<u8>) -> Result<api::Kept> {
@@ -711,16 +995,27 @@ impl ApiHandler for Relay {
         };
         let icon = content(&profile.icon, &network.chain, relay_core::MAX_ICON).await?;
         let icon_here = icon.as_ref().is_some_and(|(_, here)| *here);
-        let kept = api::Kept { profile: true, icon: icon.is_some() };
+        let kept = api::Kept {
+            profile: true,
+            icon: icon.is_some(),
+        };
         // What this chain's store has already is not stored again.
         if document_here && (icon.is_none() || icon_here) {
             return Ok(kept);
         }
         // Relay's own action, in relay's own transaction, from relay's
         // own page: the chain checks each against its id.
-        let channel_id = relay_core::unhex32(&relay_core::hex(&network.channel)).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        let channel_id = relay_core::unhex32(&relay_core::hex(&network.channel))
+            .ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
         let mut tx = host::transaction();
-        tx.add("keep", psio::to_pssz(&(channel_id, profile.document.clone(), icon.filter(|(_, here)| !*here).map(|(image, _)| image))));
+        tx.add(
+            "keep",
+            psio::to_pssz(&(
+                channel_id,
+                profile.document.clone(),
+                icon.filter(|(_, here)| !*here).map(|(image, _)| image),
+            )),
+        );
         tx.submit().await?;
         Ok(kept)
     }
@@ -733,25 +1028,45 @@ impl ApiHandler for Relay {
         use relay_core::{ClaimProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY};
         needs_no_person("register", claim.len())?;
         let Ok(given) = psio::from_pssz::<ClaimProof>(&claim) else {
-            return Err(Error::new("those bytes are not a chain's claim of descent with its proof"));
+            return Err(Error::new(
+                "those bytes are not a chain's claim of descent with its proof",
+            ));
         };
         let RelayClaim::Descent(descent) = &given.claim else {
-            return Err(Error::new("those bytes are not a chain's claim of descent with its proof"));
+            return Err(Error::new(
+                "those bytes are not a chain's claim of descent with its proof",
+            ));
         };
         if relay_core::hex(&descent.chain) == query::chain_id().await? {
             return Err(Error::new("a chain does not register itself"));
         }
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
-        let answer = |held: bool| api::Registered { channel: channel.to_vec(), chain: descent.chain.to_vec(), held };
+        let answer = |held: bool| api::Registered {
+            channel: channel.to_vec(),
+            chain: descent.chain.to_vec(),
+            held,
+        };
         // Held already: relay refuses a second registration, so nothing
         // is added.
         if query::channel(&relay_core::hex(&channel)).await?.is_some() {
             return Ok(answer(true));
         }
         let joined = host::join_transaction(tx);
-        joined.evidence(VERIFY_RELAY.to_string(), given.claim.digest().to_vec(), ClaimProof::pack(&given.claim, &given.proof)).await?;
+        joined
+            .evidence(
+                VERIFY_RELAY.to_string(),
+                given.claim.digest().to_vec(),
+                ClaimProof::pack(&given.claim, &given.proof),
+            )
+            .await?;
         // Relay's own action, on relay's own rule (`needs_no_person`).
-        joined.add_allowed("register", psio::to_pssz(&(descent.chain, descent.clone())), host::Allowed::Once).await?;
+        joined
+            .add_allowed(
+                "register",
+                psio::to_pssz(&(descent.chain, descent.clone())),
+                host::Allowed::Once,
+            )
+            .await?;
         Ok(answer(false))
     }
 
@@ -764,10 +1079,18 @@ impl ApiHandler for Relay {
     async fn set_name_from(&self, tx: u64, name: Vec<u8>, channel: Vec<u8>) -> Result<api::Named> {
         needs_no_person("setName", name.len())?;
         let Ok(given) = psio::from_pssz::<relay_core::NameProof>(&name) else {
-            return Err(Error::new("those bytes are not a chain's name with its proof"));
+            return Err(Error::new(
+                "those bytes are not a chain's name with its proof",
+            ));
         };
         let parts = name_parts(&given, &channel_of(&channel)?).await?;
-        let answer = |held: bool| api::Named { held, serial: given.event.serial, time: given.event.time, name: given.event.name.clone(), profile: given.event.profile.clone() };
+        let answer = |held: bool| api::Named {
+            held,
+            serial: given.event.serial,
+            time: given.event.time,
+            name: given.event.name.clone(),
+            profile: given.event.profile.clone(),
+        };
         if parts.held {
             return Ok(answer(true));
         }
@@ -776,7 +1099,9 @@ impl ApiHandler for Relay {
             joined.evidence(service, claim, proof).await?;
         }
         // Relay's own action, on relay's own rule (`needs_no_person`).
-        joined.add_allowed("setName", parts.args, host::Allowed::Once).await?;
+        joined
+            .add_allowed("setName", parts.args, host::Allowed::Once)
+            .await?;
         Ok(answer(false))
     }
 
@@ -790,7 +1115,11 @@ impl ApiHandler for Relay {
         if chain == query::chain_id().await? {
             return Err(Error::new("that address is this network's own"));
         }
-        Ok(api::Reached { address: root, chain: id_of(&chain)?, networks: query::networks_of(&chain).await? })
+        Ok(api::Reached {
+            address: root,
+            chain: id_of(&chain)?,
+            networks: query::networks_of(&chain).await?,
+        })
     }
 
     async fn need(&self, address: String, back: String) -> Result<api::Network> {
@@ -798,10 +1127,14 @@ impl ApiHandler for Relay {
         let asker = caller()?;
         let origin = host::origin();
         if origin.is_empty() || origin == host::service() {
-            return Err(Error::new("a connection is asked for by another app's page: relay's own page connects"));
+            return Err(Error::new(
+                "a connection is asked for by another app's page: relay's own page connects",
+            ));
         }
         if !is_path(&back) {
-            return Err(Error::new("where to return to is a path on the asking app's own site"));
+            return Err(Error::new(
+                "where to return to is a path on the asking app's own site",
+            ));
         }
         let root = other::root_of(&address)?;
         let chain = chain_at(&root).await?;
@@ -815,11 +1148,17 @@ impl ApiHandler for Relay {
         // NONE: written down for relay's own page, which is asked for.
         let user = host::user();
         if user.is_empty() {
-            return Err(Error::new("sign in first: a network is connected by an account"));
+            return Err(Error::new(
+                "sign in first: a network is connected by an account",
+            ));
         }
         let table = Table::<Asked>::new();
         let now = now_seconds();
-        let rows = table.range(psibase_client_plugin::Page::first(psibase_client_plugin::page::MAX_PAGE)).await?;
+        let rows = table
+            .range(psibase_client_plugin::Page::first(
+                psibase_client_plugin::page::MAX_PAGE,
+            ))
+            .await?;
         let mut open = Vec::new();
         for row in rows.nodes() {
             match now >= row.made + ASKED_FOR {
@@ -828,7 +1167,10 @@ impl ApiHandler for Relay {
                 false => {}
             }
         }
-        let id = match open.iter().find(|row| row.address == root && row.back == back) {
+        let id = match open
+            .iter()
+            .find(|row| row.address == root && row.back == back)
+        {
             Some(row) => row.id.clone(),
             None => {
                 // (A request table is not a place another app can fill.)
@@ -837,44 +1179,80 @@ impl ApiHandler for Relay {
                     table.erase(&open.remove(0).id).await?;
                 }
                 let id = relay_core::hex(&random_bytes()?);
-                table.put(&Asked { id: id.clone(), asker: origin.clone(), user, address: root.clone(), back, made: now }).await?;
+                table
+                    .put(&Asked {
+                        id: id.clone(),
+                        asker: origin.clone(),
+                        user,
+                        address: root.clone(),
+                        back,
+                        made: now,
+                    })
+                    .await?;
                 id
             }
         };
         let _ = host::present("add", id.clone()).await;
         let _ = asker;
-        Err(Error::needs_user(&host::service(), &id, format!("There is no connection to {root} yet. Relay can make one: it will ask you.")))
+        Err(Error::needs_user(
+            &host::service(),
+            &id,
+            format!("There is no connection to {root} yet. Relay can make one: it will ask you."),
+        ))
     }
 
     async fn wanted(&self, request: String) -> Result<api::Wanted> {
         let row = asked(&request).await?;
-        Ok(api::Wanted { id: row.id, asker: row.asker, address: row.address, made: row.made })
+        Ok(api::Wanted {
+            id: row.id,
+            asker: row.asker,
+            address: row.address,
+            made: row.made,
+        })
     }
 
     async fn offered(&self, claim: Vec<u8>, name: Option<Vec<u8>>) -> Result<api::Offered> {
         use relay_core::{name_leaf, ClaimProof, NameProof, RelayClaim, MAX_MESSAGE_PROOF};
         own_view()?;
-        if claim.len() > MAX_MESSAGE_PROOF || name.as_ref().is_some_and(|name| name.len() > MAX_MESSAGE_PROOF) {
-            return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
+        if claim.len() > MAX_MESSAGE_PROOF
+            || name
+                .as_ref()
+                .is_some_and(|name| name.len() > MAX_MESSAGE_PROOF)
+        {
+            return Err(Error::new(
+                "what is handed over with its proof is at most 32 KiB",
+            ));
         }
-        let Ok(ClaimProof { claim: RelayClaim::Descent(descent), .. }) = psio::from_pssz::<ClaimProof>(&claim) else {
-            return Err(Error::new("those bytes are not a chain's claim of descent with its proof"));
+        let Ok(ClaimProof {
+            claim: RelayClaim::Descent(descent),
+            ..
+        }) = psio::from_pssz::<ClaimProof>(&claim)
+        else {
+            return Err(Error::new(
+                "those bytes are not a chain's claim of descent with its proof",
+            ));
         };
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
         let mut said = api::Offered {
             chain: descent.chain.to_vec(),
             this_network: relay_core::hex(&descent.chain) == query::chain_id().await?,
-            channel: query::channel(&relay_core::hex(&channel)).await?.map(|_| channel.to_vec()),
+            channel: query::channel(&relay_core::hex(&channel))
+                .await?
+                .map(|_| channel.to_vec()),
             changes: descent.changes,
             any_one_producer: descent.anyOneProducer,
             ..api::Offered::default()
         };
         if let Some(name) = name {
             let Ok(given) = psio::from_pssz::<NameProof>(&name) else {
-                return Err(Error::new("those bytes are not a chain's name with its proof"));
+                return Err(Error::new(
+                    "those bytes are not a chain's name with its proof",
+                ));
             };
             // The name shown is the one the bytes prove, of the same chain.
-            let (RelayClaim::Events(events) | RelayClaim::BlockEvents(events)) = &given.events.claim else {
+            let (RelayClaim::Events(events) | RelayClaim::BlockEvents(events)) =
+                &given.events.claim
+            else {
                 return Err(Error::new("the proof's second claim is not of events"));
             };
             if events.chain != descent.chain || !events.leaves.contains(&name_leaf(&given.event)) {
@@ -886,11 +1264,22 @@ impl ApiHandler for Relay {
         Ok(said)
     }
 
-    async fn connect(&self, claim: Vec<u8>, name: Option<Vec<u8>>, provider: String) -> Result<api::Linked> {
+    async fn connect(
+        &self,
+        claim: Vec<u8>,
+        name: Option<Vec<u8>>,
+        provider: String,
+    ) -> Result<api::Linked> {
         use relay_core::{ClaimProof, NameProof, RelayClaim, MAX_MESSAGE_PROOF, VERIFY_RELAY};
         own_view()?;
-        if claim.len() > MAX_MESSAGE_PROOF || name.as_ref().is_some_and(|name| name.len() > MAX_MESSAGE_PROOF) {
-            return Err(Error::new("what is handed over with its proof is at most 32 KiB"));
+        if claim.len() > MAX_MESSAGE_PROOF
+            || name
+                .as_ref()
+                .is_some_and(|name| name.len() > MAX_MESSAGE_PROOF)
+        {
+            return Err(Error::new(
+                "what is handed over with its proof is at most 32 KiB",
+            ));
         }
         let root = match provider.trim().is_empty() {
             true => None,
@@ -898,8 +1287,14 @@ impl ApiHandler for Relay {
         };
         // WHAT THAT NETWORK EXPORTED: its own word until this chain has
         // checked the proofs.
-        let Ok(ClaimProof { claim: RelayClaim::Descent(descent), proof }) = psio::from_pssz::<ClaimProof>(&claim) else {
-            return Err(Error::new("those bytes are not a chain's claim of descent with its proof"));
+        let Ok(ClaimProof {
+            claim: RelayClaim::Descent(descent),
+            proof,
+        }) = psio::from_pssz::<ClaimProof>(&claim)
+        else {
+            return Err(Error::new(
+                "those bytes are not a chain's claim of descent with its proof",
+            ));
         };
         let chain = relay_core::hex(&descent.chain);
         if chain == query::chain_id().await? {
@@ -907,17 +1302,27 @@ impl ApiHandler for Relay {
         }
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
         let channel_hex = relay_core::hex(&channel);
-        let mut linked = api::Linked { channel: channel.to_vec(), chain: descent.chain.to_vec(), ..api::Linked::default() };
+        let mut linked = api::Linked {
+            channel: channel.to_vec(),
+            chain: descent.chain.to_vec(),
+            ..api::Linked::default()
+        };
         let mut tx = host::transaction();
         linked.held = query::channel(&channel_hex).await?.is_some();
         if !linked.held {
             let of = RelayClaim::Descent(descent.clone());
-            tx.evidence(VERIFY_RELAY.to_string(), of.digest().to_vec(), ClaimProof::pack(&of, &proof));
+            tx.evidence(
+                VERIFY_RELAY.to_string(),
+                of.digest().to_vec(),
+                ClaimProof::pack(&of, &proof),
+            );
             tx.add("register", psio::to_pssz(&(descent.chain, descent.clone())));
         }
         if let Some(name) = name {
             let Ok(given) = psio::from_pssz::<NameProof>(&name) else {
-                return Err(Error::new("those bytes are not a chain's name with its proof"));
+                return Err(Error::new(
+                    "those bytes are not a chain's name with its proof",
+                ));
             };
             let parts = name_parts(&given, &channel_hex).await?;
             linked.name = given.event.name.clone();
@@ -937,7 +1342,13 @@ impl ApiHandler for Relay {
         }
         // Where that chain is reached, kept on this device.
         if let Some(root) = root {
-            Table::<Provider>::new().put(&Provider { app: host::service(), chain, root }).await?;
+            Table::<Provider>::new()
+                .put(&Provider {
+                    app: host::service(),
+                    chain,
+                    root,
+                })
+                .await?;
         }
         Ok(linked)
     }
@@ -949,7 +1360,10 @@ impl ApiHandler for Relay {
         // WHERE THE PERSON GOES BACK TO is said to the host from this
         // record: the app whose page asked, and the path it gave. A host
         // that does not take it: the page is given the path.
-        if host::dismiss_to(row.id.clone(), row.asker.clone(), row.back.clone()).await.is_ok() {
+        if host::dismiss_to(row.id.clone(), row.asker.clone(), row.back.clone())
+            .await
+            .is_ok()
+        {
             return Ok(api::Back::default());
         }
         Ok(api::Back { back: row.back })
@@ -959,12 +1373,24 @@ impl ApiHandler for Relay {
         let fetched = fetch(&from_chain, seq, None, None).await?;
         match fetched.state {
             state::EXPIRED => {}
-            state::READY => return Err(Error::new("that message has not expired: the service it is for can still receive it")),
-            _ => return Err(Error::new("the time in which that message could be voided has passed")),
+            state::READY => {
+                return Err(Error::new(
+                    "that message has not expired: the service it is for can still receive it",
+                ))
+            }
+            _ => {
+                return Err(Error::new(
+                    "the time in which that message could be voided has passed",
+                ))
+            }
         }
         let mut tx = host::transaction();
         for piece in &fetched.evidence {
-            tx.evidence(piece.verify_service.clone(), piece.claim.clone(), piece.proof.clone());
+            tx.evidence(
+                piece.verify_service.clone(),
+                piece.claim.clone(),
+                piece.proof.clone(),
+            );
         }
         tx.add("void", fetched.args());
         tx.submit().await.map(|_| ())
@@ -973,16 +1399,26 @@ impl ApiHandler for Relay {
     async fn notify(&self, from_chain: Vec<u8>, seq: u64) -> Result<()> {
         let from = chain_of(&from_chain)?;
         let here = query::chain_id().await?;
-        let root = provider_of(&from).await?.ok_or_else(|| no_provider(&from))?;
+        let root = provider_of(&from)
+            .await?
+            .ok_or_else(|| no_provider(&from))?;
         let Some(message) = other::proven(&root, &from, &here, seq, 0).await?.message else {
-            return Err(Error::of(failure::NOT_READY, "that message has not been sent"));
+            return Err(Error::of(
+                failure::NOT_READY,
+                "that message has not been sent",
+            ));
         };
         let service = message.toService.to_string();
         let Some((channel, _)) = query::listening(&service, &from).await? else {
             return Err(no_channel(&service, &from));
         };
-        if query::processed(&channel, seq, Some(message.expires)).await?.1 {
-            let channel_id = relay_core::unhex32(&channel).ok_or_else(|| Error::new("the relay service's answer leaves out a channel's id"))?;
+        if query::processed(&channel, seq, Some(message.expires))
+            .await?
+            .1
+        {
+            let channel_id = relay_core::unhex32(&channel).ok_or_else(|| {
+                Error::new("the relay service's answer leaves out a channel's id")
+            })?;
             let mut tx = host::transaction();
             tx.add("notify", psio::to_pssz(&(channel_id, seq)));
             return tx.submit().await.map(|_| ());

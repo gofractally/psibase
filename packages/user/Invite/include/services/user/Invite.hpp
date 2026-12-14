@@ -124,7 +124,7 @@ namespace UserService
          /// set aside for the creating transaction is not given back: it is the
          /// fuel of the invite's credential, which the billing service keeps.
          ///
-         /// The record of it (`getGift`) is public and holds no secret.
+         /// The record of it (`getGift`) holds no secret.
          uint32_t giftInvite(uint32_t              inviteId,
                              std::vector<uint8_t>  payload,
                              UserService::Quantity fuel,
@@ -143,6 +143,12 @@ namespace UserService
          /// `createAccount` for an account with an owner key and an active key,
          /// each with the sequence value it was derived with: the account a
          /// sign-up makes (`auth-sig::newAccount`). Called by an invite credential.
+         ///
+         /// The new account's recovery partner is the account that made the
+         /// invite. The caller does not say who: it holds the invite's key and
+         /// nothing else, and could name anybody.
+         ///
+         /// Emits `consumed`.
          void newAccount(psibase::AccountNumber              account,
                          SystemService::AuthSig::KeySpec     owner,
                          SystemService::AuthSig::KeySpec     active);
@@ -166,12 +172,14 @@ namespace UserService
          Quantity reclaim(uint32_t inviteId);
 
          /// The terms of a gift invite and what became of it; nothing for an id
-         /// that never was one. Public: it holds no secret.
+         /// that never was one. It holds no secret. `account`, the account the
+         /// invite made, is told to the invite's maker and to this service's
+         /// own accounts; for any other sender it is the null account.
          std::optional<GiftRecord> getGift(uint32_t inviteId);
 
          /// The gift invites `inviter` made, whatever became of them, by id:
          /// at most `limit` (and never more than 100) of those whose id is
-         /// above `after`. Public, as `getGift` is.
+         /// above `after`. Each as `getGift` says it to the sender.
          std::vector<GiftRecord> getGifts(psibase::AccountNumber inviter,
                                           std::optional<uint32_t> after,
                                           uint16_t                limit);
@@ -194,6 +202,15 @@ namespace UserService
             struct History
             {
                void updated(uint32_t inviteId, psibase::AccountNumber actor, std::string_view event);
+               /// The invite `inviteId`, which `inviter` made, was used: it
+               /// created `account`. Emitted once for each account an invite
+               /// creates. It is the inviter's to read: stored events are
+               /// read by this service's query service alone, which answers
+               /// this one (`consumed`) to the inviter's own session and to
+               /// nobody else.
+               void consumed(uint32_t               inviteId,
+                             psibase::AccountNumber inviter,
+                             psibase::AccountNumber account);
             };
          };
          // clang-format on
@@ -220,6 +237,7 @@ namespace UserService
       );
       PSIBASE_REFLECT_HISTORY_EVENTS(Invite,
          method(updated, inviteId, actor, attr(event, utf8)),
+         method(consumed, inviteId, inviter, account),
       );
       PSIBASE_REFLECT_TABLES(Invite, Invite::Tables)
       // clang-format on

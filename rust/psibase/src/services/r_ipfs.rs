@@ -15,7 +15,11 @@ pub mod service {
     /// `request` answered from `folder` of `account`'s files, as that
     /// account's website. None: nothing there.
     #[action]
-    fn serveSite(account: AccountNumber, folder: String, request: HttpRequest) -> Option<HttpReply> {
+    fn serveSite(
+        account: AccountNumber,
+        folder: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
         unimplemented!()
     }
 

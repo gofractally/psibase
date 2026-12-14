@@ -55,9 +55,6 @@ sys.path.insert(0, os.path.join(REPO, 'external', 'psio', 'python', 'src'))
 import psinode      # noqa: E402
 import predicates   # noqa: E402
 import psibase      # noqa: E402
-import name as names  # noqa: E402
-import psio         # noqa: E402
-import struct       # noqa: E402
 from services import transfer_args  # noqa: E402
 sys.path.insert(0, os.path.join(REPO, 'rust', 'node', 'psinode', 'live'))
 import socket_paths  # noqa: E402
@@ -87,218 +84,21 @@ SERVICE = 'tokens'
 LOG_FILTER = 'Severity >= debug'
 
 
-CONF_MAGIC = b'PSICONF\x01'
+CONFORMANCE_VECTORS = os.path.join(REPO, 'doc', 'consensus', 'host-api-vectors', 'conformance.json')
 
 
-class Script:
-    """A script for the conformance service: see its source for the operations."""
-    def __init__(self):
-        self.b = bytearray()
-
-    def op(self, number, *args):
-        self.b += struct.pack('<I', number)
-        for arg in args:
-            if isinstance(arg, (bytes, bytearray)):
-                self.b += struct.pack('<I', len(arg)) + bytes(arg)
-            elif isinstance(arg, tuple):      # ('q', value): 64 bits
-                self.b += struct.pack('<Q', arg[1] & 0xffffffffffffffff)
-            else:
-                self.b += struct.pack('<I', arg & 0xffffffff)
-        return self
-
-    def bytes(self):
-        return bytes(self.b)
-
-
-def conformance_cases(conf, privileged):
-    """(name, script, whether the transaction is meant to fail). The same
-    list is written in Rust (rust/node/psinode-native/tests/conformance.rs) for
-    the offline test; this one is what the C++ node is asked."""
-    me = names.account_to_number(conf)
-
-    def action(script, sender=conf, service=conf, method='run'):
-        return psio.to_pssz(psibase.Action(sender, service, method, rawData=CONF_MAGIC + script))
-
-    def S():
-        return Script()
-    key = struct.pack('>Q', me)
-    cases = []
-
-    def case(name, script, fails=False):
-        cases.append((name, script.bytes(), fails))
-
-    if not privileged:
-        case('getCurrentAction, getResult, getKey',
-             S().op(8).op(1, 300, 0).op(1, 8, 4).op(1, 0, 0).op(1, 16, 100000).op(2, 8))
-        case('writeConsole', S().op(3, b'hello').op(3, b'').op(3, b' world').op(8).op(3, b'again'))
-        case('abortMessage', S().op(3, b'before').op(4, b'conformance abort'), True)
-        case('abortMessage, empty', S().op(4, b''), True)
-        case('clockTimeGet in a transaction', S().op(5, 0), True)
-        case('getRandom in a transaction', S().op(6, 8), True)
-        case('setMaxCpuTime without privilege', S().op(7, ('q', 1000000)), True)
-        case('kvOpen without privilege', S().op(11, 0, b'', 1), True)
-        case('kvOpen: invalid mode before privilege', S().op(11, 0, b'', 0), True)
-        case('kvOpen: mode 4', S().op(11, 0, b'', 4), True)
-        case('kvOpen: prefix too long before mode', S().op(11, 0, b'p' * 200, 9), True)
-        case('kvClose: no such handle', S().op(13, 0), True)
-        case('kvGet: no such handle', S().op(18, 5, b'k'), True)
-        case('kvPut: no such handle', S().op(16, 0, b'k', b'v'), True)
-        case('kvRemove: no such handle', S().op(17, 0, b'k'), True)
-        case('kvMax: no such handle', S().op(21, 3, b''), True)
-        case('kvGreaterEqual: match size before handle', S().op(19, 3, b'ab', 3), True)
-        case('kvLessThan: no such handle', S().op(20, 3, b'ab', 2), True)
-        case('kvOpenAt: no such handle', S().op(12, 0, b'', 1), True)
-        case('exportHandles: empty list, importHandles', S().op(14, b'').op(15).op(1, 8, 0))
-        case('exportHandles: not a list', S().op(14, b'\x01'), True)
-        case('exportHandles: no such handle', S().op(14, struct.pack('<I', 0)), True)
-        case('exportHandles: too many', S().op(14, struct.pack('<I', 0) * 65), True)
-        case('setRetval', S().op(8).op(10, b'custom retval').op(1, 4, 0))
-        case('call: invalid data', S().op(9, b'\x01\x02', ('q', 0)), True)
-        case('call: invalid flags', S().op(9, action(b''), ('q', 7)), True)
-        case('call: invalid flags, invalid data first', S().op(9, b'\x01', ('q', 7)), True)
-        case('call: as another sender', S().op(9, action(b'', sender='alice'), ('q', 0)), True)
-        case('call: missing service', S().op(9, action(b'', service='missingsvc'), ('q', 0)), True)
-        case('call: itself', S().op(9, action(S().op(3, b'inner').op(8).bytes()), ('q', 0)).op(1, 16, 0).op(2, 4))
-        case('call: itself, three deep',
-             S().op(9, action(S().op(9, action(S().op(9, action(S().op(8).bytes()), ('q', 0)).bytes()),
-                                     ('q', 0)).bytes()), ('q', 0)).op(1, 32, 0))
-        case('call: itself, too deep',
-             S().op(9, action(S().op(9, action(S().op(9, action(S().op(9, action(S().op(8).bytes()), ('q', 0)).bytes()),
-                                                      ('q', 0)).bytes()), ('q', 0)).bytes()), ('q', 0)), True)
-        case('call: the callee aborts',
-             S().op(3, b'outer').op(9, action(S().op(3, b'inner').op(4, b'inner abort').bytes()), ('q', 0)).op(3, b'not reached'),
-             True)
-        case('call: the callee sets a return value',
-             S().op(9, action(S().op(10, b'from the callee').bytes()), ('q', 0)).op(1, 32, 0).op(1, 4, 5))
-        case('call: run mode rpc', S().op(9, action(S().op(5, 0).op(5, 9).bytes()), ('q', 1)).op(1, 16, 0))
-        case('call: run mode callback', S().op(9, action(S().op(5, 1).op(6, 4).bytes()), ('q', 2)).op(1, 16, 0))
-        case('call: run mode callback, the callee aborts',
-             S().op(9, action(S().op(4, b'subjective abort').bytes()), ('q', 2)), True)
-        # gofractally/psibase#2416: a service is called in a run mode only if
-        # its code row allows that mode. transact's does not, and an account
-        # without code has no row.
-        case('call: run mode rpc, the callee does not allow it',
-             S().op(9, action(b'', service='transact'), ('q', 1)), True)
-        case('call: run mode callback, the callee does not allow it',
-             S().op(9, action(b'', service='transact'), ('q', 2)), True)
-        case('call: run mode rpc, missing service',
-             S().op(9, action(b'', service='missingsvc'), ('q', 1)), True)
-        case('subjective sections', S().op(22).op(23).op(22).op(22).op(24).op(23))
-        case('commitSubjective without a section', S().op(23), True)
-        case('abortSubjective without a section', S().op(24), True)
-        case('checkoutSubjective: too deep', S().op(34, 9, 22), True)
-        case('socketOpen in a transaction', S().op(25, b''), True)
-        case('socketSend in a transaction', S().op(26, 3, b'x', 0), True)
-        case('socketSetFlags in a transaction', S().op(27, 3, 1, 1), True)
-        case('readFile in a transaction', S().op(28, b'/etc/hosts'), True)
-        case('emitEvent', S().op(29, 0, b'x').op(29, 0, b'').op(29, 1, b'y' * 2591))
-        case('emitEvent: unknown kind', S().op(29, 2, b''), True)
-        case('emitEvent: too large', S().op(29, 0, b'z' * 2592), True)
-        case('emitEvent: kind before size', S().op(29, 7, b'z' * 3000), True)
-        case('span outside memory: writeConsole', S().op(30, 0, 0xfffffff0, 64), True)
-        case('span outside memory: getKey', S().op(30, 1, 0xfffffff0, 64), True)
-        case('span outside memory: setRetval', S().op(30, 2, 0x7fffffff, 0x7fffffff), True)
-        case('span outside memory: getResult', S().op(30, 3, 0xffffffff, 1), True)
-        case('pointer outside memory: clockTimeGet', S().op(30, 4, 0xfffffffc, 0), True)
-        case('empty span anywhere', S().op(30, 0, 0xfffffff0, 0).op(30, 1, 0xffffffff, 0).op(30, 3, 0xffffffff, 0))
-        case('memory size', S().op(35))
-        case('recursion within the stack budget', S().op(32, 200))
-        case('recursion past the stack budget', S().op(32, 1000000), True)
-        case('recursion without linear memory, within the budget', S().op(36, 1000).op(36, 0).op(36, 20000))
-        case('recursion without linear memory, past the budget', S().op(36, 10000000), True)
-        case('trap: unreachable', S().op(33, 0), True)
-        case('trap: a load outside memory', S().op(33, 1), True)
-        case('unknown operation ends the script', S().op(8).op(99).op(8))
-    else:
-        prefix = key + b'\x00\x01'
-        case('kvOpen, kvPut, kvGet, kvGreaterEqual, kvLessThan, kvMax, kvRemove',
-             S().op(11, 0, prefix, 3)
-             .op(16, 0, b'k1', b'value one').op(16, 0, b'k2', b'two').op(16, 0, b'k2x', b'').op(16, 0, b'', b'empty key')
-             .op(18, 0, b'k1').op(1, 16, 0).op(1, 4, 6).op(2, 4)
-             .op(18, 0, b'nope').op(1, 4, 0)
-             .op(19, 0, b'', 0).op(2, 8).op(1, 12, 0)
-             .op(19, 0, b'k1', 0).op(2, 8)
-             .op(19, 0, b'k15', 1).op(2, 8)
-             .op(19, 0, b'k3', 1).op(2, 8)
-             .op(19, 0, b'k3', 0).op(2, 8)
-             .op(20, 0, b'k2', 0).op(2, 8)
-             .op(20, 0, b'k2', 2).op(2, 8)
-             .op(20, 0, b'', 0).op(2, 8)
-             .op(20, 0, b'\xff', 0).op(2, 8)
-             .op(21, 0, b'').op(2, 8)
-             .op(21, 0, b'k2').op(2, 8)
-             .op(21, 0, b'z').op(2, 8)
-             .op(16, 0, b'k1', b'replaced').op(18, 0, b'k1').op(1, 16, 0)
-             .op(17, 0, b'k1').op(17, 0, b'never there').op(18, 0, b'k1'))
-        case('rows of an earlier transaction', S().op(11, 0, prefix, 1).op(18, 0, b'k2').op(1, 8, 0).op(21, 0, b'').op(2, 8))
-        case('kvPut on a read handle', S().op(11, 0, prefix, 1).op(16, 0, b'k', b'v'), True)
-        case('kvRemove on a read handle', S().op(11, 0, prefix, 1).op(17, 0, b'k'), True)
-        case('kvGet on a write handle', S().op(11, 0, prefix, 2).op(18, 0, b'k'), True)
-        case('kvMax on a write handle', S().op(11, 0, prefix, 2).op(21, 0, b'k'), True)
-        case('kvOpenAt', S().op(11, 0, prefix, 3).op(12, 0, b'sub', 1).op(12, 0, b'sub', 2).op(12, 1, b'x', 1)
-             .op(16, 2, b'k', b'through sub').op(18, 1, b'k').op(1, 16, 0).op(18, 0, b'subk'))
-        case('kvOpenAt: more permissions', S().op(11, 0, prefix, 1).op(12, 0, b'', 3), True)
-        case('kvOpenAt: mode 0', S().op(11, 0, prefix, 1).op(12, 0, b'', 0), True)
-        case('kvOpenAt: key too big', S().op(11, 0, prefix, 3).op(12, 0, b'p' * 120, 1), True)
-        case('kvOpenAt: key too big before permissions', S().op(11, 0, prefix, 1).op(12, 0, b'p' * 120, 3), True)
-        case('handles: close and reuse', S().op(11, 0, prefix, 1).op(11, 0, prefix, 2).op(11, 0, prefix, 3)
-             .op(13, 1).op(13, 0).op(11, 0, prefix + b'a', 1).op(11, 0, prefix + b'b', 1).op(11, 0, prefix + b'c', 1)
-             .op(13, 3))
-        case('handles: closed twice', S().op(11, 0, prefix, 1).op(13, 0).op(13, 0), True)
-        case('handles: 64', S().op(34, 64, 11, 0, prefix, 1).op(13, 63).op(11, 0, prefix, 1))
-        case('handles: 65', S().op(34, 65, 11, 0, prefix, 1), True)
-        case('kvPut: key too big', S().op(11, 0, prefix, 3).op(16, 0, b'k' * 119, b''), True)
-        case('kvPut: key at the limit', S().op(11, 0, prefix, 3).op(16, 0, b'k' * 118, b'').op(17, 0, b'k' * 118))
-        case('kvGet: key over the limit is not refused', S().op(11, 0, prefix, 3).op(18, 0, b'k' * 300).op(17, 0, b'k' * 300))
-        case('kvPut: large value, replaced, removed',
-             S().op(11, 0, prefix, 3).op(31, 0, b'big', 60000, 0x5a).op(18, 0, b'big').op(1, 8, 59996)
-             .op(31, 0, b'big', 3, 0x41).op(18, 0, b'big').op(1, 8, 0).op(17, 0, b'big'))
-        case('matchKeySize larger than key', S().op(11, 0, prefix, 1).op(19, 0, b'ab', 3), True)
-        case('native: read', S().op(11, 2, b'', 1).op(18, 0, b'\x00\x01\x00').op(18, 0, b'\x00\x63\x00')
-             .op(19, 0, b'\x00\x07', 2).op(2, 8))
-        case('native: unknown table', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x63\x00', b'x'), True)
-        case('native: short key', S().op(11, 2, b'', 3).op(16, 0, b'\x00', b'x'), True)
-        case('native: status row format', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x01\x00', b'not a status row'), True)
-        case('native: code row format', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x02\x00' + key, b'\x01'), True)
-        case('native: code by hash format', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x03\x00', b'\x01'), True)
-        case('native: config row format', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x07\x00', b'\x01'), True)
-        case('native: wasm config row format', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x05\x00', b'\x01'), True)
-        case('native: scheduled snapshot row format', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x0c\x00', b'\x01'), True)
-        case('native: removed table', S().op(11, 2, b'', 3).op(16, 0, b'\x00\x04\x00', b'x'), True)
-        case('native: notify row is not checked, remove',
-             S().op(11, 2, b'', 3).op(16, 0, b'\x00\x08\x00\x00\x00\x00\x63', b'anything')
-             .op(18, 0, b'\x00\x08\x00\x00\x00\x00\x63').op(17, 0, b'\x00\x08\x00\x00\x00\x00\x63')
-             .op(17, 0, b'\x00\x63\x00'))
-        case('writeOnly: write', S().op(11, 1, key + b'\x00\x09', 2).op(16, 0, b'w', b'history').op(17, 0, b'w')
-             .op(16, 0, b'kept', b'history'))
-        case('writeOnly: read', S().op(11, 1, key, 1), True)
-        case('writeOnly: read and write', S().op(11, 1, key, 3), True)
-        case('blockLog: read', S().op(11, 3, b'', 1), True)
-        case('blockLog: write', S().op(11, 3, b'', 2).op(16, 0, b'\x00\x00\x00\x02', b'x'), True)
-        case('blockProof', S().op(11, 4, b'', 1), True)
-        case('prevAuthServices', S().op(11, 5, b'', 1), True)
-        case('subjective', S().op(11, 64, b'', 1), True)
-        case('nativeSubjective', S().op(11, 65, b'', 1), True)
-        case('session', S().op(11, 66, b'', 1), True)
-        case('nativeSession', S().op(11, 67, b'', 1), True)
-        case('temporary', S().op(11, 68, b'', 1), True)
-        case('unknown database', S().op(11, 99, b'', 1), True)
-        case('unknown database, invalid mode first', S().op(11, 99, b'', 0), True)
-        case('setMaxCpuTime', S().op(7, ('q', 1000000000)).op(1, 4, 0))
-        case('call: as another sender', S().op(9, action(S().op(8).op(1, 64, 0).bytes(), sender='alice'), ('q', 0)).op(1, 80, 0))
-        handles = struct.pack('<I', 0)
-        case('handles: export to the callee and back',
-             S().op(11, 0, prefix + b'h', 3).op(14, handles)
-             .op(9, action(S().op(15).op(1, 8, 0).op(16, 0, b'from callee', b'1').op(12, 0, b'/', 1).op(14, struct.pack('<I', 1)).bytes()),
-                 ('q', 0))
-             .op(1, 16, 0).op(15).op(1, 8, 0).op(18, 0, b'from callee').op(18, 1, b'x'))
-        # The callee is the same instance: it has the caller's handles
-        # whether or not they were exported.
-        case('handles: not exported, nothing to import',
-             S().op(11, 0, prefix, 3).op(9, action(S().op(15).op(18, 0, b'k2').op(1, 8, 0).bytes()), ('q', 0)).op(1, 16, 0))
-        case('events: over the limit of a block', S().op(34, 9000, 29, 0, b'e'), True)
-        case('clockTimeGet in a transaction', S().op(5, 0), True)
-    return cases
+def conformance_cases(privileged):
+    """(name, the action's arguments, whether the transaction is meant to
+    fail) of the conformance service's scripts for a service that is or is
+    not privileged: the scripts of doc/consensus/host-api-vectors/
+    conformance.json, in its order (a row one script wrote is there for
+    the next), which the offline test (psinode-native, native_functions)
+    runs too. A script is meant to fail when its vector ends with a cause.
+    The magic and the operations are those of rust/node/conformance."""
+    with open(CONFORMANCE_VECTORS) as f:
+        cases = json.load(f)['cases']
+    return [(case['name'], bytes.fromhex(case['data']), case['cause'] is not None)
+            for case in cases if case['privileged'] == privileged]
 
 
 # A node that listens on a TCP address does not start without an admin
@@ -737,20 +537,23 @@ class Capture:
                         name='fails: claim without proof', fails=True)
         # Code over a limit of the chain's wasm configuration (max_pages is
         # 512): refused when the row is written.
-        big = bytes.fromhex('0061736d01000000' '010a0260017e0060027e7e00' '03030200 01'.replace(' ', '') +
-                            '0504010080 05'.replace(' ', '') +  # memory: min 640 pages
-                            '07120205737461727400000663616c6c65640001' +
-                            '0a070202000b02000b')
+        # (module (memory (export "memory") 640)
+        #  (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024)
+        #  (func (export "start") (param i64))
+        #  (func (export "called") (param i64 i64 i64 i32 i32)))
+        big = bytes.fromhex('0061736d0100000001120360017f017f60017e0060057e7e7e7f7f0003040300010205040100800507'
+                            '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
+                            '656400020a0d0305004180080b02000b02000b')
         self.step('fails: code over max_pages', lambda: a.push_action(
             'bobbycapa', 'setcode', 'setCode',
             {'service': 'bobbycapa', 'vmType': 0, 'vmVersion': 0, 'code': big}), fails=True)
 
     def conformance(self, a):
-        """The native-function conformance service (rust/node/psinode-replay/conformance):
+        """The native-function conformance service (rust/node/conformance):
         each case is one transaction with one action whose data is a script
         of native calls; the action's return value is what the calls
         returned. Run again by the Rust node, the trace must be the same."""
-        wasm = os.path.join(REPO, 'rust', 'node', 'psinode-replay', 'conformance', 'native-conformance.wasm')
+        wasm = os.path.join(REPO, 'rust', 'node', 'conformance', 'native-conformance.wasm')
         with open(wasm, 'rb') as f:
             code = f.read()
         conf = 'conformcap'
@@ -771,14 +574,14 @@ class Capture:
                   lambda: a.push_action('setcode', 'setcode', 'setFlags', {'service': conf, 'flags': 12}),
                   required=True)
         self.wait_blocks(a, 2)
-        for privileged, cases in ((False, conformance_cases(conf, False)), (True, conformance_cases(conf, True))):
+        for privileged, cases in ((False, conformance_cases(False)), (True, conformance_cases(True))):
             if privileged:
                 self.step('conformance service is privileged',
                           lambda: a.push_action('setcode', 'setcode', 'setFlags', {'service': conf, 'flags': 13}),
                           required=True)
                 self.wait_blocks(a, 2)
             for index, (case_name, script, fails) in enumerate(cases):
-                self.raw_action(a, conf, conf, 'run', data=CONF_MAGIC + script,
+                self.raw_action(a, conf, conf, 'run', data=script,
                                 name='conformance%s: %s' % (' (privileged)' if privileged else '', case_name),
                                 fails=fails)
                 if privileged and index == 0:
@@ -789,9 +592,13 @@ class Capture:
         """A service whose every action is an endless loop (plan T18: the
         watchdog). Nothing calls it here; a follower hook pushes
         transactions to it, which no producer includes."""
-        code = bytes.fromhex('0061736d01000000' '010a0260017e0060027e7e00' '0303020001' '0503010001' +
-                             '07120205737461727400000663616c6c65640001' +
-                             '0a0c0202000b070003400c000b0b')
+        # (module (memory (export "memory") 1)
+        #  (func (export "psibase_alloc") (param i32) (result i32) i32.const 1024)
+        #  (func (export "start") (param i64))
+        #  (func (export "called") (param i64 i64 i64 i32 i32) (loop br 0)))
+        code = bytes.fromhex('0061736d0100000001120360017f017f60017e0060057e7e7e7f7f00030403000102050301000107'
+                             '2b04066d656d6f727902000d707369626173655f616c6c6f63000005737461727400010663616c6c'
+                             '656400020a120305004180080b02000b070003400c000b0b')
         name = 'loopercap'
         self.step('new account %s' % name,
                   lambda: a.push_action('root', 'accounts', 'newAccount',
@@ -1040,7 +847,7 @@ def main():
     parser.add_argument('--transfers', type=int, default=10)
     parser.add_argument('--follow-seconds', type=int, default=30,
                         help='how long the single scenario keeps running at the end (about a block a second)')
-    parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Chainmail', 'Docs'],
+    parser.add_argument('--install', nargs='*', default=['Nop', 'Kvtests', 'Docs'],
                         help='packages the single scenario tries to install on the running chain, in order, until one is new')
     parser.add_argument('--time-limit', type=int, default=840, help='seconds before everything is stopped')
     parser.add_argument('--aot-cache', default='/tmp/psinode-rs-fixtures-cache/native-aot',

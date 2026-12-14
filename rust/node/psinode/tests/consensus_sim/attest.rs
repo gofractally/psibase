@@ -34,23 +34,37 @@ fn finish_all(sim: &mut Sim, who: &[usize], through: u32) {
 
 /// The set revealed last in the head of node `index`.
 fn revealed(sim: &Sim, index: usize) -> Option<DeltaSetRef> {
-    sim.node(index).chain.delta_attest_at_head().expect("the rows").0
+    sim.node(index)
+        .chain
+        .delta_attest_at_head()
+        .expect("the rows")
+        .0
 }
 
 /// The (checkpoint, producer) of the commits in the head of node `index`.
 fn open_commits(sim: &Sim, index: usize) -> Vec<(u32, String)> {
-    let (_, commits) = sim.node(index).chain.delta_attest_at_head().expect("the rows");
-    commits.iter().map(|c| (c.through, c.producer.to_string())).collect()
+    let (_, commits) = sim
+        .node(index)
+        .chain
+        .delta_attest_at_head()
+        .expect("the rows");
+    commits
+        .iter()
+        .map(|c| (c.through, c.producer.to_string()))
+        .collect()
 }
 
 fn attested(sim: &Sim, index: usize) -> Option<u32> {
-    sim.node(index).delta_set_attested().map(|(_, set)| set.through)
+    sim.node(index)
+        .delta_set_attested()
+        .map(|(_, set)| set.through)
 }
 
 /// Runs until every node that is up has `through` attested.
 fn wait_attested(sim: &mut Sim, through: u32, limit: Duration) -> bool {
     sim.run_until(limit, millis(500), |sim| {
-        (0..sim.nodes.len()).all(|i| !sim.nodes[i].up() || attested(sim, i).is_some_and(|t| t >= through))
+        (0..sim.nodes.len())
+            .all(|i| !sim.nodes[i].up() || attested(sim, i).is_some_and(|t| t >= through))
     })
 }
 
@@ -81,20 +95,42 @@ fn one_producer_commits_and_reveals_in_one_block() {
     sim.run_for(secs(5));
     let through = sim.min_commit();
     finish(&mut sim, 0, through, id_of(through));
-    assert!(wait_attested(&mut sim, through, secs(10)), "{}", sim.describe());
-    assert_eq!(revealed(&sim, 0), Some(DeltaSetRef { through, id: id_of(through) }));
+    assert!(
+        wait_attested(&mut sim, through, secs(10)),
+        "{}",
+        sim.describe()
+    );
+    assert_eq!(
+        revealed(&sim, 0),
+        Some(DeltaSetRef {
+            through,
+            id: id_of(through)
+        })
+    );
     assert!(open_commits(&sim, 0).is_empty());
     // the block that reveals holds the commit too
     let reveals = headers_with_a_reveal(&sim, 0);
     assert_eq!(reveals.len(), 1, "{reveals:?}");
-    let block = sim.node(0).chain.get_block_by_num(reveals[0].0).unwrap().unwrap();
-    assert_eq!(block.block.block.deltaCommits.as_ref().map(Vec::len), Some(1));
+    let block = sim
+        .node(0)
+        .chain
+        .get_block_by_num(reveals[0].0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        block.block.block.deltaCommits.as_ref().map(Vec::len),
+        Some(1)
+    );
     // the next checkpoint
     sim.run_for(secs(5));
     let next = sim.min_commit();
     assert!(next > through);
     finish(&mut sim, 0, next, id_of(next));
-    assert!(wait_attested(&mut sim, next, secs(10)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, next, secs(10)),
+        "{}",
+        sim.describe()
+    );
 }
 
 #[test]
@@ -104,9 +140,20 @@ fn seven_producers_of_which_two_never_commit_still_attest() {
     for round in 0..3 {
         let through = a_checkpoint(&mut sim);
         finish_all(&mut sim, &[0, 1, 2, 3, 4], through);
-        assert!(wait_attested(&mut sim, through, secs(30)), "round {round}\n{}", sim.describe());
+        assert!(
+            wait_attested(&mut sim, through, secs(30)),
+            "round {round}\n{}",
+            sim.describe()
+        );
         for i in 0..7 {
-            assert_eq!(revealed(&sim, i), Some(DeltaSetRef { through, id: id_of(through) }), "node {i}");
+            assert_eq!(
+                revealed(&sim, i),
+                Some(DeltaSetRef {
+                    through,
+                    id: id_of(through)
+                }),
+                "node {i}"
+            );
         }
     }
     sim.assert_one_head();
@@ -137,7 +184,11 @@ fn seven_producers_of_which_three_never_commit_never_attest_and_the_chain_runs()
     // the three catch up at the newest checkpoint: it is attested and closes the older ones
     let newest = *made.last().unwrap();
     finish_all(&mut sim, &[4, 5, 6], newest);
-    assert!(wait_attested(&mut sim, newest, secs(30)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, newest, secs(30)),
+        "{}",
+        sim.describe()
+    );
     assert!(open_commits(&sim, 0).is_empty());
 }
 
@@ -149,15 +200,30 @@ fn a_producer_that_commits_garbage_is_on_record_and_the_rest_attest() {
     // g commits to another id, first
     finish(&mut sim, 6, through, [0xee; 32]);
     sim.run_for(secs(5));
-    assert!(open_commits(&sim, 0).contains(&(through, "g".to_string())), "{}", sim.describe());
+    assert!(
+        open_commits(&sim, 0).contains(&(through, "g".to_string())),
+        "{}",
+        sim.describe()
+    );
     finish_all(&mut sim, &[0, 1, 2, 3], through);
     sim.run_for(secs(10));
     // four that match and one that does not: not attested
     assert_eq!(attested(&sim, 0), None, "{}", sim.describe());
     finish_all(&mut sim, &[4], through);
-    assert!(wait_attested(&mut sim, through, secs(30)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(30)),
+        "{}",
+        sim.describe()
+    );
     for i in 0..7 {
-        assert_eq!(revealed(&sim, i), Some(DeltaSetRef { through, id: id_of(through) }), "node {i}");
+        assert_eq!(
+            revealed(&sim, i),
+            Some(DeltaSetRef {
+                through,
+                id: id_of(through)
+            }),
+            "node {i}"
+        );
     }
     // the evidence: a block of the chain holds g's commit, which is not the hash of the attested id
     let node = sim.node(0);
@@ -172,7 +238,10 @@ fn a_producer_that_commits_garbage_is_on_record_and_the_rest_attest() {
         }
     }
     let evidence = evidence.expect("g's commit in a block");
-    assert_ne!(evidence.commit, psibase::delta_commit_hash(&id_of(through), account("g"), through));
+    assert_ne!(
+        evidence.commit,
+        psibase::delta_commit_hash(&id_of(through), account("g"), through)
+    );
 }
 
 #[test]
@@ -192,13 +261,29 @@ fn a_slow_producer_commits_to_a_checkpoint_the_others_left_behind() {
     // c reaches c2 before it commits to c0: c2 is revealed and closes c0 and c1
     finish_all(&mut sim, &[2], c2);
     assert!(wait_attested(&mut sim, c2, secs(30)), "{}", sim.describe());
-    assert_eq!(revealed(&sim, 3), Some(DeltaSetRef { through: c2, id: id_of(c2) }));
+    assert_eq!(
+        revealed(&sim, 3),
+        Some(DeltaSetRef {
+            through: c2,
+            id: id_of(c2)
+        })
+    );
     assert!(open_commits(&sim, 3).is_empty());
     // c's late commit to c0 is in no block, and nothing goes back
     finish_all(&mut sim, &[2, 3], c0);
     sim.run_for(secs(10));
-    assert!(open_commits(&sim, 0).is_empty(), "{:?}", open_commits(&sim, 0));
-    assert_eq!(headers_with_a_reveal(&sim, 0).iter().map(|(_, through)| *through).collect::<Vec<_>>(), vec![c2]);
+    assert!(
+        open_commits(&sim, 0).is_empty(),
+        "{:?}",
+        open_commits(&sim, 0)
+    );
+    assert_eq!(
+        headers_with_a_reveal(&sim, 0)
+            .iter()
+            .map(|(_, through)| *through)
+            .collect::<Vec<_>>(),
+        vec![c2]
+    );
     sim.assert_one_head();
 }
 
@@ -220,9 +305,19 @@ fn a_leader_that_leaves_the_commits_out_delays_only_until_the_next_leader() {
     assert!(open_commits(&sim, 0).is_empty());
     // the leader goes; the next one has the commits the producers sent it
     sim.shutdown(leader);
-    assert!(wait_attested(&mut sim, through, secs(120)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(120)),
+        "{}",
+        sim.describe()
+    );
     let other = (leader + 1) % 4;
-    assert_eq!(revealed(&sim, other), Some(DeltaSetRef { through, id: id_of(through) }));
+    assert_eq!(
+        revealed(&sim, other),
+        Some(DeltaSetRef {
+            through,
+            id: id_of(through)
+        })
+    );
 }
 
 /// Message 48 is not signed and comes from any peer. A commit somebody
@@ -248,8 +343,18 @@ fn a_made_up_commit_that_comes_first_does_not_shut_out_the_real_one() {
     assert!(sim.node(0).chain.delta_commits_held.is_empty());
     finish(&mut sim, 0, through, id_of(through));
     assert_eq!(sim.node(0).chain.delta_commits_held.len(), 1);
-    assert!(wait_attested(&mut sim, through, secs(10)), "{}", sim.describe());
-    assert_eq!(revealed(&sim, 0), Some(DeltaSetRef { through, id: id_of(through) }));
+    assert!(
+        wait_attested(&mut sim, through, secs(10)),
+        "{}",
+        sim.describe()
+    );
+    assert_eq!(
+        revealed(&sim, 0),
+        Some(DeltaSetRef {
+            through,
+            id: id_of(through)
+        })
+    );
 }
 
 /// The same from the other side: among four producers, every node is
@@ -267,13 +372,22 @@ fn made_up_commits_of_every_producer_do_not_stop_four_producers() {
         for producer in &names {
             let producer = *producer;
             sim.with_node(index, |node| {
-                node.recv_delta_commit(psibase::DeltaCommit { producer, through, commit: Checksum256::from([9; 32]), proof: vec![4, 5, 6] })
+                node.recv_delta_commit(psibase::DeltaCommit {
+                    producer,
+                    through,
+                    commit: Checksum256::from([9; 32]),
+                    proof: vec![4, 5, 6],
+                })
             });
         }
         assert_eq!(sim.node(index).delta_attest.commits_refused, 4);
     }
     finish_all(&mut sim, &[0, 1, 2, 3], through);
-    assert!(wait_attested(&mut sim, through, secs(30)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(30)),
+        "{}",
+        sim.describe()
+    );
 }
 
 /// A producer offers its commit again until an irreversible block has
@@ -296,14 +410,27 @@ fn a_commit_the_leader_lost_is_offered_again() {
         node.chain.delta_attest_left_out = false;
     });
     assert_eq!(attested(&sim, 0), None, "{}", sim.describe());
-    assert!(wait_attested(&mut sim, through, secs(40)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(40)),
+        "{}",
+        sim.describe()
+    );
     assert_eq!(sim.producing(), Some(leader), "{}", sim.describe());
-    assert!(others.iter().any(|i| sim.node(*i).delta_attest.commits_offered_again >= 1));
+    assert!(others
+        .iter()
+        .any(|i| sim.node(*i).delta_attest.commits_offered_again >= 1));
     // and once it is irreversible nobody offers it any more
     sim.run_for(secs(10));
-    let offered: Vec<u64> = (0..4).map(|i| sim.node(i).delta_attest.commits_offered_again).collect();
+    let offered: Vec<u64> = (0..4)
+        .map(|i| sim.node(i).delta_attest.commits_offered_again)
+        .collect();
     sim.run_for(secs(10));
-    assert_eq!(offered, (0..4).map(|i| sim.node(i).delta_attest.commits_offered_again).collect::<Vec<_>>());
+    assert_eq!(
+        offered,
+        (0..4)
+            .map(|i| sim.node(i).delta_attest.commits_offered_again)
+            .collect::<Vec<_>>()
+    );
 }
 
 /// What a node holds is bounded whether it makes blocks or not. A node
@@ -329,11 +456,19 @@ fn what_a_node_that_makes_no_block_holds_is_bounded() {
                 commit: Checksum256::from([3; 32]),
                 proof: vec![1, 2, 3],
             });
-            node.recv_delta_reveal(DeltaSetRef { through: head + 1 + n, id: Checksum256::from([4; 32]) });
+            node.recv_delta_reveal(DeltaSetRef {
+                through: head + 1 + n,
+                id: Checksum256::from([4; 32]),
+            });
         }
         for producer in &names {
             for n in 0..20u8 {
-                node.recv_delta_commit(psibase::DeltaCommit { producer: *producer, through, commit: Checksum256::from([n; 32]), proof: vec![n, 1] });
+                node.recv_delta_commit(psibase::DeltaCommit {
+                    producer: *producer,
+                    through,
+                    commit: Checksum256::from([n; 32]),
+                    proof: vec![n, 1],
+                });
             }
         }
     });
@@ -347,18 +482,36 @@ fn what_a_node_that_makes_no_block_holds_is_bounded() {
     // the real ones: held, the set attested, and then forgotten by the
     // node that made no block as well
     finish_all(&mut sim, &[0, 1, 2, 3], through);
-    assert!(wait_attested(&mut sim, through, secs(40)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(40)),
+        "{}",
+        sim.describe()
+    );
     sim.run_for(secs(3));
     assert_eq!(sim.producing(), Some(leader), "{}", sim.describe());
     for index in 0..4 {
         let node = sim.node(index);
-        assert!(node.chain.delta_commits_held.is_empty(), "node {index} holds {:?}", node.chain.delta_commits_held);
-        assert!(node.chain.delta_sets_known.is_empty(), "node {index} knows {:?}", node.chain.delta_sets_known);
+        assert!(
+            node.chain.delta_commits_held.is_empty(),
+            "node {index} holds {:?}",
+            node.chain.delta_commits_held
+        );
+        assert!(
+            node.chain.delta_sets_known.is_empty(),
+            "node {index} knows {:?}",
+            node.chain.delta_sets_known
+        );
     }
     // a commit and an id for the checkpoint a reveal has closed
     sim.with_node(follower, |node| {
-        let before = (node.delta_attest.commits_refused, node.delta_attest.reveals_refused);
-        node.recv_delta_reveal(DeltaSetRef { through, id: id_of(through) });
+        let before = (
+            node.delta_attest.commits_refused,
+            node.delta_attest.reveals_refused,
+        );
+        node.recv_delta_reveal(DeltaSetRef {
+            through,
+            id: id_of(through),
+        });
         node.delta_set_finished(through, id_of(through));
         assert_eq!(node.delta_attest.reveals_refused, before.1 + 1);
     });
@@ -370,7 +523,10 @@ fn what_a_node_that_makes_no_block_holds_is_bounded() {
     let from = sim.node(follower).chain.get_head().blockNum;
     sim.with_node(follower, |node| {
         for n in 1..=40u32 {
-            node.chain.know_delta_set(DeltaSetRef { through: from + n, id: id_of(from + n) });
+            node.chain.know_delta_set(DeltaSetRef {
+                through: from + n,
+                id: id_of(from + n),
+            });
         }
     });
     let known = &sim.node(follower).chain.delta_sets_known;
@@ -390,17 +546,35 @@ fn a_made_up_id_is_not_kept_and_does_not_shut_out_the_right_one() {
     let leader = sim.producing().expect("a leader");
     let others: Vec<usize> = (0..4).filter(|i| *i != leader).collect();
     sim.with_node(leader, |node| {
-        node.recv_delta_reveal(DeltaSetRef { through, id: Checksum256::from([5; 32]) });
+        node.recv_delta_reveal(DeltaSetRef {
+            through,
+            id: Checksum256::from([5; 32]),
+        });
         assert_eq!(node.delta_attest.reveals_refused, 1);
         assert!(node.chain.delta_sets_known.is_empty());
     });
     finish_all(&mut sim, &others, through);
     // (again while the commits are there)
     sim.run_for(millis(300));
-    sim.with_node(leader, |node| node.recv_delta_reveal(DeltaSetRef { through, id: Checksum256::from([5; 32]) }));
-    assert!(wait_attested(&mut sim, through, secs(40)), "{}", sim.describe());
+    sim.with_node(leader, |node| {
+        node.recv_delta_reveal(DeltaSetRef {
+            through,
+            id: Checksum256::from([5; 32]),
+        })
+    });
+    assert!(
+        wait_attested(&mut sim, through, secs(40)),
+        "{}",
+        sim.describe()
+    );
     assert_eq!(sim.producing(), Some(leader));
-    assert_eq!(revealed(&sim, leader), Some(DeltaSetRef { through, id: id_of(through) }));
+    assert_eq!(
+        revealed(&sim, leader),
+        Some(DeltaSetRef {
+            through,
+            id: id_of(through)
+        })
+    );
     assert!(sim.node(leader).delta_attest.reveals_refused >= 2);
 }
 
@@ -412,7 +586,11 @@ fn a_leader_that_did_not_merge_is_told_the_id() {
     let leader = sim.producing().expect("a leader");
     let others: Vec<usize> = (0..4).filter(|i| *i != leader).collect();
     finish_all(&mut sim, &others, through);
-    assert!(wait_attested(&mut sim, through, secs(30)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(30)),
+        "{}",
+        sim.describe()
+    );
     assert_eq!(sim.producing(), Some(leader));
     assert!(sim.node(leader).delta_attest.reveals_received >= 1);
     assert_eq!(sim.node(leader).delta_attest.commits_made, 0);
@@ -430,21 +608,38 @@ fn a_block_within_a_change_of_the_producers_is_not_attested_and_the_next_checkpo
     sim.set_producers(leader, &bft(&SEVEN));
     // a block that leaves the change pending
     let pending = |sim: &Sim| sim.node(0).chain.head_state_pending_producers();
-    assert!(sim.run_until(secs(30), millis(100), |sim| pending(sim)), "{}", sim.describe());
+    assert!(
+        sim.run_until(secs(30), millis(100), |sim| pending(sim)),
+        "{}",
+        sim.describe()
+    );
     let within = sim.nodes[0].head().header.blockNum;
-    assert!(sim.run_until(secs(120), millis(500), |sim| !pending(sim) && sim.min_commit() > within + 2), "{}", sim.describe());
+    assert!(
+        sim.run_until(secs(120), millis(500), |sim| !pending(sim)
+            && sim.min_commit() > within + 2),
+        "{}",
+        sim.describe()
+    );
     let all: Vec<usize> = (0..7).collect();
     finish_all(&mut sim, &all, within);
     sim.run_for(secs(10));
     for i in 0..7 {
         assert_eq!(attested(&sim, i), None, "node {i}\n{}", sim.describe());
-        assert!(open_commits(&sim, i).is_empty(), "node {i}: {:?}", open_commits(&sim, i));
+        assert!(
+            open_commits(&sim, i).is_empty(),
+            "node {i}: {:?}",
+            open_commits(&sim, i)
+        );
     }
     // the next one, under the seven
     let through = a_checkpoint(&mut sim);
     assert!(through > within);
     finish_all(&mut sim, &[0, 1, 2, 3, 4], through);
-    assert!(wait_attested(&mut sim, through, secs(60)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(60)),
+        "{}",
+        sim.describe()
+    );
     sim.assert_one_head();
 }
 
@@ -458,12 +653,27 @@ fn a_node_told_of_its_own_set_with_another_id_stays_committed_to_the_first() {
     let through = sim.min_commit();
     finish(&mut sim, 0, through, id_of(through));
     finish(&mut sim, 0, through, id_of(through));
-    assert_eq!(sim.node(0).delta_attest.own_sets_changed, 0, "the same id again is nothing");
+    assert_eq!(
+        sim.node(0).delta_attest.own_sets_changed,
+        0,
+        "the same id again is nothing"
+    );
     finish(&mut sim, 0, through, id_of(through + 1000));
     assert_eq!(sim.node(0).delta_attest.own_sets_changed, 1);
     assert_eq!(sim.node(0).delta_attest.commits_made, 1);
-    assert!(wait_attested(&mut sim, through, secs(10)), "{}", sim.describe());
-    assert_eq!(revealed(&sim, 0), Some(DeltaSetRef { through, id: id_of(through) }), "the first id is the one revealed");
+    assert!(
+        wait_attested(&mut sim, through, secs(10)),
+        "{}",
+        sim.describe()
+    );
+    assert_eq!(
+        revealed(&sim, 0),
+        Some(DeltaSetRef {
+            through,
+            id: id_of(through)
+        }),
+        "the first id is the one revealed"
+    );
 }
 
 // ---- a producer's key changes before its commit is in the chain ----
@@ -475,19 +685,16 @@ fn a_node_told_of_its_own_set_with_another_id_stays_committed_to_the_first() {
 /// unless the proof is the one of the claim's key.
 const VERIFY_KEYS: &str = r#"
 (module
-  (import "env" "getCurrentAction" (func $size (result i32)))
-  (import "env" "getResult" (func $get (param i32 i32 i32) (result i32)))
   (memory (export "memory") 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (local $n i32) (local $i i32) (local $w i32) (local $proof i32) (local $claim i32)
-    (local.set $n (call $size))
+  ;; (the arguments are placed at 1024)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64) (param $at i32) (param $n i32)
+    (local $i i32) (local $w i32) (local $proof i32) (local $claim i32)
     (if (i32.gt_u (local.get $n) (i32.const 60000)) (then unreachable))
-    (drop (call $get (i32.const 0) (local.get $n) (i32.const 0)))
     (block $done
       (loop $next
         (br_if $done (i32.gt_u (i32.add (local.get $i) (i32.const 4)) (local.get $n)))
-        (local.set $w (i32.load align=1 (local.get $i)))
+        (local.set $w (i32.load align=1 (i32.add (local.get $at) (local.get $i))))
         (if (i32.eq (local.get $w) (i32.const 0xA1A1A1A1)) (then (local.set $proof (i32.or (local.get $proof) (i32.const 1)))))
         (if (i32.eq (local.get $w) (i32.const 0xA2A2A2A2)) (then (local.set $proof (i32.or (local.get $proof) (i32.const 2)))))
         (if (i32.eq (local.get $w) (i32.const 0xB1B1B1B1)) (then (local.set $claim (i32.or (local.get $claim) (i32.const 1)))))
@@ -502,7 +709,11 @@ const VERIFY_KEYS: &str = r#"
 struct BothKeys;
 
 impl psinode_prover::Prover for BothKeys {
-    fn prove(&self, _data: &[u8], claim: &psibase::Claim) -> Result<Vec<u8>, psinode_prover::Error> {
+    fn prove(
+        &self,
+        _data: &[u8],
+        claim: &psibase::Claim,
+    ) -> Result<Vec<u8>, psinode_prover::Error> {
         let has = |tag: u8| claim.rawData.windows(4).any(|w| w == [tag; 4]);
         Ok(if claim.service != account("verify-k") {
             Vec::new()
@@ -526,12 +737,22 @@ const KEYED: [&str; 3] = ["a", "b", "c"];
 fn key_of(name: &str, tag: u8) -> psibase::Claim {
     let mut raw = vec![tag; 4];
     raw.extend_from_slice(name.as_bytes());
-    psibase::Claim { service: account("verify-k"), rawData: raw }
+    psibase::Claim {
+        service: account("verify-k"),
+        rawData: raw,
+    }
 }
 
 fn with_keys(tag: u8) -> psibase::ConsensusData {
     psibase::ConsensusData::CftConsensus(psibase::CftConsensus {
-        producers: KEYED.iter().map(|name| psibase::Producer { name: account(name), auth: key_of(name, tag), finality: None }).collect(),
+        producers: KEYED
+            .iter()
+            .map(|name| psibase::Producer {
+                name: account(name),
+                auth: key_of(name, tag),
+                finality: None,
+            })
+            .collect(),
     })
 }
 
@@ -546,10 +767,15 @@ fn change_keys(sim: &mut Sim, tag: u8) -> u32 {
     let ended = sim.run_until(secs(120), millis(200), |sim| {
         (0..KEYED.len()).all(|index| {
             let state = sim.node(index).chain.get_head_state();
-            state.next_producers.is_none() && state.producers.get_claim(account("a")).as_ref() == Some(&expected)
+            state.next_producers.is_none()
+                && state.producers.get_claim(account("a")).as_ref() == Some(&expected)
         })
     });
-    assert!(ended, "the change to the keys {tag:#x} did not end:\n{}", sim.describe());
+    assert!(
+        ended,
+        "the change to the keys {tag:#x} did not end:\n{}",
+        sim.describe()
+    );
     announced
 }
 
@@ -575,10 +801,20 @@ fn three_with_first_keys(seed: u64) -> Sim {
     let there = sim.run_until(secs(60), millis(100), |sim| {
         (0..KEYED.len()).all(|index| {
             let state = sim.node(index).chain.get_head_state();
-            state.next_producers.is_none() && state.producers.consensus.services.iter().any(|s| s.codeNum == account("verify-k"))
+            state.next_producers.is_none()
+                && state
+                    .producers
+                    .consensus
+                    .services
+                    .iter()
+                    .any(|s| s.codeNum == account("verify-k"))
         })
     });
-    assert!(there, "the verify service did not become one of the consensus:\n{}", sim.describe());
+    assert!(
+        there,
+        "the verify service did not become one of the consensus:\n{}",
+        sim.describe()
+    );
     change_keys(&mut sim, 0xB1);
     sim
 }
@@ -598,20 +834,44 @@ fn a_commit_is_signed_again_when_the_key_of_its_producer_changes() {
     assert!(through < announced);
     sim.run_for(secs(3));
     for index in 0..3 {
-        assert_eq!(sim.node(index).delta_attest.commits_signed_again, 1, "node {index}\n{}", sim.describe());
+        assert_eq!(
+            sim.node(index).delta_attest.commits_signed_again,
+            1,
+            "node {index}\n{}",
+            sim.describe()
+        );
         // each node holds the three, signed with the second keys
         let held = &sim.node(index).chain.delta_commits_held;
         assert_eq!(held.len(), 3, "node {index}: {held:?}");
-        assert!(held.iter().all(|c| c.through == through && c.proof == vec![0xA2; 8]), "node {index}: {held:?}");
+        assert!(
+            held.iter()
+                .all(|c| c.through == through && c.proof == vec![0xA2; 8]),
+            "node {index}: {held:?}"
+        );
     }
     for index in 0..3 {
         sim.with_node(index, |node| node.chain.delta_attest_left_out = false);
     }
-    assert!(wait_attested(&mut sim, through, secs(30)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, through, secs(30)),
+        "{}",
+        sim.describe()
+    );
     for index in 0..3 {
-        assert_eq!(revealed(&sim, index), Some(DeltaSetRef { through, id: id_of(through) }), "node {index}");
+        assert_eq!(
+            revealed(&sim, index),
+            Some(DeltaSetRef {
+                through,
+                id: id_of(through)
+            }),
+            "node {index}"
+        );
         // signed again once, and not again when nothing changes
-        assert_eq!(sim.node(index).delta_attest.commits_signed_again, 1, "node {index}");
+        assert_eq!(
+            sim.node(index).delta_attest.commits_signed_again,
+            1,
+            "node {index}"
+        );
     }
     sim.assert_one_head();
 }
@@ -625,14 +885,29 @@ fn a_held_commit_gives_way_only_when_its_key_is_gone_and_the_new_one_verifies() 
     let through = a_checkpoint(&mut sim);
     let b = account("b");
     let make = |sim: &Sim, tag: u8, id: u8| {
-        sim.node(1).chain.make_delta_commit(b, &key_of("b", tag), through, &psibase::sha256(&[id])).expect("signed")
+        sim.node(1)
+            .chain
+            .make_delta_commit(b, &key_of("b", tag), through, &psibase::sha256(&[id]))
+            .expect("signed")
     };
     let held_of_b = |sim: &Sim| -> Vec<psibase::DeltaCommit> {
-        sim.node(0).chain.delta_commits_held.iter().filter(|c| c.producer == b).cloned().collect()
+        sim.node(0)
+            .chain
+            .delta_commits_held
+            .iter()
+            .filter(|c| c.producer == b)
+            .cloned()
+            .collect()
     };
     let hold = |sim: &mut Sim, commit: &psibase::DeltaCommit| -> Result<bool, String> {
         let mut out = None;
-        sim.with_node(0, |node| out = Some(node.chain.hold_delta_commit(commit.clone()).map_err(|e| e.to_string())));
+        sim.with_node(0, |node| {
+            out = Some(
+                node.chain
+                    .hold_delta_commit(commit.clone())
+                    .map_err(|e| e.to_string()),
+            )
+        });
         out.unwrap()
     };
     let first = make(&sim, 0xB1, 1);
@@ -686,17 +961,42 @@ fn the_block_whose_header_ends_a_change_is_within_it_and_the_next_is_not() {
         if seen.last().is_some_and(|row| row.0 == head.blockNum) {
             continue;
         }
-        assert!(seen.last().is_none_or(|row| row.0 + 1 == head.blockNum), "a block was not seen: {seen:?} then {}", head.blockNum);
-        let (pending, _) = node.chain.delta_attest_changes_at_head().expect("the state");
-        seen.push((head.blockNum, head.commitNum, node.chain.head_state_pending_producers(), pending));
+        assert!(
+            seen.last().is_none_or(|row| row.0 + 1 == head.blockNum),
+            "a block was not seen: {seen:?} then {}",
+            head.blockNum
+        );
+        let (pending, _) = node
+            .chain
+            .delta_attest_changes_at_head()
+            .expect("the state");
+        seen.push((
+            head.blockNum,
+            head.commitNum,
+            node.chain.head_state_pending_producers(),
+            pending,
+        ));
         if seen.iter().any(|row| row.3) && !pending {
             after += 1;
         }
         assert!(seen.len() < 60, "the change did not end: {seen:?}");
     }
-    let (_, changes) = sim.node(0).chain.delta_attest_changes_at_head().expect("the state");
-    let announced = seen.iter().find(|row| row.3).expect("a block with the change pending").0;
-    let ended = seen.iter().rev().find(|row| row.3).expect("a block with the change pending").0;
+    let (_, changes) = sim
+        .node(0)
+        .chain
+        .delta_attest_changes_at_head()
+        .expect("the state");
+    let announced = seen
+        .iter()
+        .find(|row| row.3)
+        .expect("a block with the change pending")
+        .0;
+    let ended = seen
+        .iter()
+        .rev()
+        .find(|row| row.3)
+        .expect("a block with the change pending")
+        .0;
     let in_changes = |num: u32| changes.iter().any(|c| c.first <= num && num <= c.last);
     for (num, commit_num, header_next, pending) in &seen {
         println!(
@@ -707,31 +1007,69 @@ fn the_block_whose_header_ends_a_change_is_within_it_and_the_next_is_not() {
             if in_changes(*num) { "in" } else { "not in" },
         );
     }
-    println!("changes: {:?}", changes.iter().map(|c| (c.first, c.last)).collect::<Vec<_>>());
+    println!(
+        "changes: {:?}",
+        changes
+            .iter()
+            .map(|c| (c.first, c.last))
+            .collect::<Vec<_>>()
+    );
     // the header of `ended` is the first whose commitNum reaches the announcing block
     let commit_num = |num: u32| seen.iter().find(|row| row.0 == num).expect("seen").1;
     assert!(commit_num(ended) >= announced, "{seen:?}");
-    assert!((announced + 1..ended).all(|num| commit_num(num) < announced), "{seen:?}");
+    assert!(
+        (announced + 1..ended).all(|num| commit_num(num) < announced),
+        "{seen:?}"
+    );
     // the header state and the status row agree on every block
     assert!(seen.iter().all(|row| row.2 == row.3), "{seen:?}");
     // `changes` has exactly the blocks announced..=ended of this change
-    assert!(changes.iter().any(|c| c.first == announced && c.last == ended), "{announced}..{ended}: {changes:?}");
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.first == announced && c.last == ended),
+        "{announced}..{ended}: {changes:?}"
+    );
     assert!(!in_changes(announced - 1) && !in_changes(ended + 1));
 
     // a checkpoint at the block whose header ends the change: its
     // commits are held and never enter a block
-    assert!(sim.run_until(secs(30), millis(200), |sim| sim.min_commit() > ended + 1), "{}", sim.describe());
+    assert!(
+        sim.run_until(secs(30), millis(200), |sim| sim.min_commit() > ended + 1),
+        "{}",
+        sim.describe()
+    );
     finish_all(&mut sim, &[0, 1, 2], ended);
     sim.run_for(secs(8));
     for index in 0..3 {
-        assert_eq!(attested(&sim, index), None, "node {index}\n{}", sim.describe());
-        assert!(open_commits(&sim, index).is_empty(), "node {index}: {:?}", open_commits(&sim, index));
+        assert_eq!(
+            attested(&sim, index),
+            None,
+            "node {index}\n{}",
+            sim.describe()
+        );
+        assert!(
+            open_commits(&sim, index).is_empty(),
+            "node {index}: {:?}",
+            open_commits(&sim, index)
+        );
     }
     // one at the block after it is attested
     finish_all(&mut sim, &[0, 1, 2], ended + 1);
-    assert!(wait_attested(&mut sim, ended + 1, secs(30)), "{}", sim.describe());
+    assert!(
+        wait_attested(&mut sim, ended + 1, secs(30)),
+        "{}",
+        sim.describe()
+    );
     for index in 0..3 {
-        assert_eq!(revealed(&sim, index), Some(DeltaSetRef { through: ended + 1, id: id_of(ended + 1) }), "node {index}");
+        assert_eq!(
+            revealed(&sim, index),
+            Some(DeltaSetRef {
+                through: ended + 1,
+                id: id_of(ended + 1)
+            }),
+            "node {index}"
+        );
     }
     sim.assert_one_head();
 }

@@ -765,41 +765,83 @@ dependencies = [
 ]
 
 [[package]]
-name = "chainmail"
+name = "chat"
 version = "0.29.0"
 dependencies = [
- "async-graphql",
- "chainmail_package",
+ "chat-pkg",
+ "chat-wire",
+ "event-wire",
  "psibase",
  "psibase-user-workspace-hack",
+ "psibase_client_plugin",
+ "psibase_macros",
  "psibase_service",
  "psio",
  "serde",
-]
-
-[[package]]
-name = "chainmail-plugin"
-version = "0.29.0"
-dependencies = [
- "chainmail",
- "chainmail_package",
- "chrono",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde-aux",
  "serde_json",
- "wit-bindgen-rt",
 ]
 
 [[package]]
-name = "chainmail_package"
+name = "chat-cli-view"
 version = "0.29.0"
 dependencies = [
- "chainmail",
- "chainmail-plugin",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "chat-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "chat-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "chat-client-api",
+ "chat-core",
+ "chat-wire",
+ "contacts-client-api",
+ "event-wire",
+ "ipfs-client-api",
+ "profiles-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "chat-core"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "p256",
+ "psio",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
+name = "chat-pkg"
+version = "0.29.0"
+dependencies = [
+ "chat",
  "psibase-user-workspace-hack",
+ "r-chat",
+]
+
+[[package]]
+name = "chat-wire"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "psio",
 ]
 
 [[package]]
@@ -1396,6 +1438,7 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
+ "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -2711,6 +2754,83 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-notes-cli-view"
+version = "0.29.0"
+dependencies = [
+ "key-notes-plugin-core",
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "key-notes-pkg"
+version = "0.29.0"
+dependencies = [
+ "notes-x",
+ "notes-y",
+ "psibase-user-workspace-hack",
+ "r-notes-x",
+ "r-notes-y",
+]
+
+[[package]]
+name = "key-notes-plugin-core"
+version = "0.29.0"
+dependencies = [
+ "key-roots-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots"
+version = "0.29.0"
+dependencies = [
+ "key-roots-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_app_keys",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psibase_names",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "key-roots-client-api",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "key-roots-pkg"
+version = "0.29.0"
+dependencies = [
+ "key-roots",
+ "psibase-user-workspace-hack",
+ "r-key-roots",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3095,6 +3215,56 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "notes-x"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-x-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "key-notes-plugin-core",
+ "key-roots-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-y"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-y-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "key-notes-plugin-core",
+ "key-roots-client-api",
+ "psibase_app_keys",
+ "psibase_client_plugin",
+ "psio",
+ "serde_json",
 ]
 
 [[package]]
@@ -3631,6 +3801,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_app_keys"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "k256",
+ "sha2",
+]
+
+[[package]]
 name = "psibase_client_plugin"
 version = "0.29.0"
 dependencies = [
@@ -3797,6 +3978,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-chat"
+version = "0.29.0"
+dependencies = [
+ "chat",
+ "chat-wire",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "r-diff-adjust"
 version = "0.29.0"
 dependencies = [
@@ -3918,6 +4113,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-key-roots"
+version = "0.29.0"
+dependencies = [
+ "key-roots",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "r-merkle"
 version = "0.29.0"
 dependencies = [
@@ -3959,6 +4167,32 @@ dependencies = [
  "psio",
  "serde",
  "serde-aux",
+ "serde_json",
+]
+
+[[package]]
+name = "r-notes-x"
+version = "0.29.0"
+dependencies = [
+ "notes-x",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-notes-y"
+version = "0.29.0"
+dependencies = [
+ "notes-y",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
  "serde_json",
 ]
 

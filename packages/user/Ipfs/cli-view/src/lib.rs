@@ -12,7 +12,10 @@
 //! The words are the web page's (`../ui/MOCK.md`): files, folder, site,
 //! upload, download, unpin, storage, refund.
 
-use ipfs_client_api::{self as api, events::ApiHandler as EventsHandler, local, local::events::ApiHandler as LocalEventsHandler};
+use ipfs_client_api::{
+    self as api, events::ApiHandler as EventsHandler, local,
+    local::events::ApiHandler as LocalEventsHandler,
+};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Page, Remote, Result, Watcher};
 use ratatui::layout::Rect;
@@ -40,12 +43,30 @@ enum Dialog {
     /// One line typed: what for, and the text.
     Input(Ask, String),
     /// Before an upload: what was chosen, and what it will cost.
-    Cost { to: String, as_folder: bool, chosen: Vec<local::Chosen>, tier: u8, cost: Option<local::Estimate>, asked: bool },
+    Cost {
+        to: String,
+        as_folder: bool,
+        chosen: Vec<local::Chosen>,
+        tier: u8,
+        cost: Option<local::Estimate>,
+        asked: bool,
+    },
     /// Before an unpin: what comes back.
-    Unpin { name: String, path: String, folder: bool, cost: api::Cost },
-    Link { link: String, by_content: String },
+    Unpin {
+        name: String,
+        path: String,
+        folder: bool,
+        cost: api::Cost,
+    },
+    Link {
+        link: String,
+        by_content: String,
+    },
     /// The apps that keep files for the user (`ipfs.apps`), and which one the arrow is on.
-    Apps { folders: Vec<api::apps::AppFolder>, at: usize },
+    Apps {
+        folders: Vec<api::apps::AppFolder>,
+        at: usize,
+    },
 }
 
 struct Kept {
@@ -102,11 +123,13 @@ fn device() -> local::api::Proxy<Remote> {
 }
 
 const HINT_MINE: &str = "↑↓ Enter open  ← up  n new folder  u upload  p publish a folder  d download  r rename  m move  c copy  x unpin  l link  g account  a apps  Tab uploads";
-const HINT_THEIRS: &str = "↑↓ Enter open  ← up  d download  l link  g another account's files  Esc back";
+const HINT_THEIRS: &str =
+    "↑↓ Enter open  ← up  d download  l link  g another account's files  Esc back";
 const HINT_LANDING: &str = "s sign in   g look at an account's files   Esc leave";
 const HINT_UNREAD: &str = "r read again   g look at an account's files   Esc leave";
 const HINT_INPUT: &str = "Enter: do it   Esc: cancel";
-const HINT_COST: &str = "Enter upload   t keep them for pages and apps / for contracts   Esc cancel";
+const HINT_COST: &str =
+    "Enter upload   t keep them for pages and apps / for contracts   Esc cancel";
 const HINT_UNPIN: &str = "u unpin   Esc keep";
 const HINT_LINK: &str = "Esc close (select the link with the terminal to copy it)";
 const HINT_APPS: &str = "↑↓ an app   x stop it (its files stay)   a allow it again   Esc close";
@@ -170,7 +193,11 @@ fn price(cost: &api::Cost, least: bool) -> String {
 }
 
 fn bar(done: u64, of: u64) -> String {
-    let filled = if of == 0 { 15 } else { (done.min(of) * 15 / of) as usize };
+    let filled = if of == 0 {
+        15
+    } else {
+        (done.min(of) * 15 / of) as usize
+    };
     format!("{}{}", "▮".repeat(filled), "▯".repeat(15 - filled))
 }
 
@@ -191,23 +218,39 @@ fn hint_now(b: &Book) -> &'static str {
 
 /// The uploads that are shown: those that are not in their folder yet.
 fn in_progress(b: &Book) -> Vec<&api::Upload> {
-    b.uploads.iter().filter(|upload| upload.state != api::state::DONE).collect()
+    b.uploads
+        .iter()
+        .filter(|upload| upload.state != api::state::DONE)
+        .collect()
 }
 
 fn upload_name(b: &Book, upload: &api::Upload) -> String {
     match b.names.get(&upload.id) {
         Some(name) => name.clone(),
         None if upload.path.is_empty() => "(a file of a folder)".to_string(),
-        None => upload.path.rsplit('/').next().unwrap_or_default().to_string(),
+        None => upload
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 
 fn popup(frame: &mut ratatui::Frame, area: Rect, width: u16, height: u16, title: &str) -> Rect {
     let width = width.min(area.width.saturating_sub(2));
     let height = height.min(area.height);
-    let rect = Rect::new(area.x + (area.width.saturating_sub(width)) / 2, area.y + (area.height.saturating_sub(height)) / 2, width, height);
+    let rect = Rect::new(
+        area.x + (area.width.saturating_sub(width)) / 2,
+        area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    );
     frame.render_widget(Clear, rect);
-    let block = Block::default().borders(Borders::ALL).title(format!(" {title} ")).border_style(Style::new().fg(Color::Cyan));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {title} "))
+        .border_style(Style::new().fg(Color::Cyan));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     inner
@@ -215,7 +258,9 @@ fn popup(frame: &mut ratatui::Frame, area: Rect, width: u16, height: u16, title:
 
 fn redraw() {
     with(|b| {
-        let Some(mut screen) = b.screen.take() else { return };
+        let Some(mut screen) = b.screen.take() else {
+            return;
+        };
         screen.draw(|frame| draw(frame, b));
         b.screen = Some(screen);
     });
@@ -228,7 +273,14 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
     let bold = Style::new().add_modifier(Modifier::BOLD);
     let live = Style::new().fg(Color::Green);
     let area = frame.area();
-    let status = Line::styled(format!("  {}", b.message), Style::new().fg(if b.failed { Color::LightRed } else { Color::Green }));
+    let status = Line::styled(
+        format!("  {}", b.message),
+        Style::new().fg(if b.failed {
+            Color::LightRed
+        } else {
+            Color::Green
+        }),
+    );
     if b.landing {
         let lines = vec![
             Line::styled("Files", head),
@@ -255,61 +307,136 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
         draw_dialog(frame, b, area);
         return;
     }
-    let whose = if o.mine { "Your files".to_string() } else { format!("{}'s files", o.account) };
+    let whose = if o.mine {
+        "Your files".to_string()
+    } else {
+        format!("{}'s files", o.account)
+    };
     let mut path_line = whose.clone();
     for name in o.path.split('/').filter(|name| !name.is_empty()) {
         path_line.push_str("  /  ");
         path_line.push_str(name);
     }
     let mut lines = vec![Line::styled(path_line, head)];
-    let site_of = if o.mine { "your".to_string() } else { format!("{}'s", o.account) };
+    let site_of = if o.mine {
+        "your".to_string()
+    } else {
+        format!("{}'s", o.account)
+    };
     lines.push(match (o.found, o.site) {
-        (true, true) => Line::styled(format!("  ● This folder is {site_of} website.   {}.{}", o.account, b.network), live),
+        (true, true) => Line::styled(
+            format!(
+                "  ● This folder is {site_of} website.   {}.{}",
+                o.account, b.network
+            ),
+            live,
+        ),
         _ => Line::from(""),
     });
     let width = area.width as usize;
     let name_room = width.saturating_sub(64).clamp(12, 44);
     let cut = |text: &str, room: usize| -> String {
         if text.chars().count() > room {
-            text.chars().take(room.saturating_sub(1)).chain(std::iter::once('…')).collect()
+            text.chars()
+                .take(room.saturating_sub(1))
+                .chain(std::iter::once('…'))
+                .collect()
         } else {
             text.to_string()
         }
     };
     // The uploads and what is being kept, at the foot; then the message.
     let progress = in_progress(b);
-    let foot = if progress.is_empty() && b.kept.is_empty() { 0 } else { 1 + progress.len().min(4) + b.kept.len().min(2) };
-    let room = (area.height as usize).saturating_sub(lines.len() + 1 + foot + 2).max(1);
+    let foot = if progress.is_empty() && b.kept.is_empty() {
+        0
+    } else {
+        1 + progress.len().min(4) + b.kept.len().min(2)
+    };
+    let room = (area.height as usize)
+        .saturating_sub(lines.len() + 1 + foot + 2)
+        .max(1);
     if !o.found {
         let name = o.path.rsplit('/').next().unwrap_or_default();
         lines.push(Line::from(""));
         lines.push(Line::from(match (o.path.as_str(), o.mine) {
-            ("/", true) => "  You have no files yet.  u: upload files   n: make a folder".to_string(),
+            ("/", true) => {
+                "  You have no files yet.  u: upload files   n: make a folder".to_string()
+            }
             ("/", false) => format!("  {} has no files.", o.account),
             (_, true) => format!("  You have nothing named \"{name}\" here.   ← goes up"),
-            (_, false) => format!("  {} has nothing named \"{name}\" here.   ← goes up", o.account),
+            (_, false) => format!(
+                "  {} has nothing named \"{name}\" here.   ← goes up",
+                o.account
+            ),
         }));
     } else {
-        lines.push(Line::styled(format!("    {:<name_room$} {:>10}   {}", "Name", "Size", "Type"), dim));
+        lines.push(Line::styled(
+            format!("    {:<name_room$} {:>10}   {}", "Name", "Size", "Type"),
+            dim,
+        ));
         if b.entries.is_empty() {
-            lines.push(Line::styled(if o.mine { "    Nothing here yet.  u: upload files   n: make a folder" } else { "    Nothing here." }, dim));
+            lines.push(Line::styled(
+                if o.mine {
+                    "    Nothing here yet.  u: upload files   n: make a folder"
+                } else {
+                    "    Nothing here."
+                },
+                dim,
+            ));
         }
         let top = b.selected.saturating_sub(room.saturating_sub(1));
         for (i, entry) in b.entries.iter().enumerate().skip(top).take(room) {
             let folder = entry.kind == "folder";
-            let mark = if i == b.selected && b.strip.is_none() { "▸" } else { " " };
-            let name = if folder { format!("▸ {}", entry.name) } else { format!("  {}", entry.name) };
+            let mark = if i == b.selected && b.strip.is_none() {
+                "▸"
+            } else {
+                " "
+            };
+            let name = if folder {
+                format!("▸ {}", entry.name)
+            } else {
+                format!("  {}", entry.name)
+            };
             // (Of a file stored compressed the size is the stored one, and the row says so.)
-            let kind = if folder { "folder".to_string() } else if entry.encoding == "br" { format!("{}, stored compressed", kind_word(&entry.content_type)) } else { kind_word(&entry.content_type) };
+            let kind = if folder {
+                "folder".to_string()
+            } else if entry.encoding == "br" {
+                format!("{}, stored compressed", kind_word(&entry.content_type))
+            } else {
+                kind_word(&entry.content_type)
+            };
             // The top folder `site` is what the account's website serves.
-            let site = if folder && o.path == "/" && entry.name == "site" { format!("   ● live  {}.{}", o.account, b.network) } else { String::new() };
-            let text = format!("{mark} {:<w$} {:>10}   {kind}{site}", cut(&name, name_room + 2), human(entry.size), w = name_room + 2);
-            let style = if i == b.selected && b.strip.is_none() { bold } else { Style::new() };
-            term::hit(Rect::new(area.x, area.y + lines.len() as u16, area.width, 1), format!("row:{i}"));
+            let site = if folder && o.path == "/" && entry.name == "site" {
+                format!("   ● live  {}.{}", o.account, b.network)
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "{mark} {:<w$} {:>10}   {kind}{site}",
+                cut(&name, name_room + 2),
+                human(entry.size),
+                w = name_room + 2
+            );
+            let style = if i == b.selected && b.strip.is_none() {
+                bold
+            } else {
+                Style::new()
+            };
+            term::hit(
+                Rect::new(area.x, area.y + lines.len() as u16, area.width, 1),
+                format!("row:{i}"),
+            );
             lines.push(Line::styled(text, style));
         }
         if b.more || b.entries.len() > top + room {
-            lines.push(Line::styled(if b.more { "    and more: ↓ at the end reads on" } else { "    …" }, dim));
+            lines.push(Line::styled(
+                if b.more {
+                    "    and more: ↓ at the end reads on"
+                } else {
+                    "    …"
+                },
+                dim,
+            ));
         }
     }
     while lines.len() + foot + 1 < area.height as usize {
@@ -330,20 +457,43 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
             let mark = if b.strip == Some(i) { "▸" } else { " " };
             let name = cut(&upload_name(b, upload), 28);
             let text = if !upload.error.is_empty() {
-                format!("{mark} {name:<28} Could not finish: {}   [Enter continue] [x cancel]", upload.error)
+                format!(
+                    "{mark} {name:<28} Could not finish: {}   [Enter continue] [x cancel]",
+                    upload.error
+                )
             } else if upload.state == api::state::HASHING {
-                format!("{mark} {name:<28} reading  {} of {}", human(upload.hashed), human(upload.size))
+                format!(
+                    "{mark} {name:<28} reading  {} of {}",
+                    human(upload.hashed),
+                    human(upload.size)
+                )
             } else if upload.state == api::state::READY {
                 match upload.encoding.as_str() {
-                    "br" => format!("{mark} {name:<28} ready  {}, compressed to {}", human(upload.size), human(upload.stored_size)),
+                    "br" => format!(
+                        "{mark} {name:<28} ready  {}, compressed to {}",
+                        human(upload.size),
+                        human(upload.stored_size)
+                    ),
                     _ => format!("{mark} {name:<28} ready  {}", human(upload.size)),
                 }
             } else {
                 // (What is sent and stored: of a file stored compressed, its compressed bytes.)
-                format!("{mark} {name:<28} {}  {} of {}", bar(upload.stored, upload.stored_size), human(upload.stored), human(upload.stored_size))
+                format!(
+                    "{mark} {name:<28} {}  {} of {}",
+                    bar(upload.stored, upload.stored_size),
+                    human(upload.stored),
+                    human(upload.stored_size)
+                )
             };
-            let style = if !upload.error.is_empty() { Style::new().fg(Color::LightRed) } else { Style::new() };
-            term::hit(Rect::new(area.x, area.y + lines.len() as u16, area.width, 1), format!("upload:{i}"));
+            let style = if !upload.error.is_empty() {
+                Style::new().fg(Color::LightRed)
+            } else {
+                Style::new()
+            };
+            term::hit(
+                Rect::new(area.x, area.y + lines.len() as u16, area.width, 1),
+                format!("upload:{i}"),
+            );
             lines.push(Line::styled(cut(&text, width), style));
         }
         for kept in b.kept.iter().rev().take(2) {
@@ -353,7 +503,12 @@ fn draw(frame: &mut ratatui::Frame, b: &Book) {
             } else if kept.written >= kept.size {
                 format!("  {name:<28} kept on this computer  {}", human(kept.size))
             } else {
-                format!("  {name:<28} {}  {} of {}  (download)", bar(kept.written, kept.size), human(kept.written), human(kept.size))
+                format!(
+                    "  {name:<28} {}  {} of {}  (download)",
+                    bar(kept.written, kept.size),
+                    human(kept.written),
+                    human(kept.size)
+                )
             }));
         }
     }
@@ -374,22 +529,56 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
                 Ask::Move(name) => (format!("Move \"{name}\" to…"), "Folder"),
                 Ask::Copy(name) => (format!("Make a copy of \"{name}\""), "Name of the copy"),
                 Ask::Account => ("Look at an account's files".to_string(), "Account"),
-                Ask::Publish => ("Publish a folder of this computer".to_string(), "As the folder"),
+                Ask::Publish => (
+                    "Publish a folder of this computer".to_string(),
+                    "As the folder",
+                ),
             };
-            let inner = popup(frame, area, 78, if *ask == Ask::Publish { 7 } else { 5 }, &title);
+            let inner = popup(
+                frame,
+                area,
+                78,
+                if *ask == Ask::Publish { 7 } else { 5 },
+                &title,
+            );
             let mut lines = vec![Line::from(""), Line::from(format!(" {label}:  {text}"))];
             if *ask == Ask::Publish {
                 lines.push(Line::from(""));
-                lines.push(Line::styled(" You choose the folder next. It takes this folder's place in one step.", dim));
+                lines.push(Line::styled(
+                    " You choose the folder next. It takes this folder's place in one step.",
+                    dim,
+                ));
             }
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
-            frame.set_cursor_position((inner.x + 1 + label.chars().count() as u16 + 3 + text.chars().count() as u16, inner.y + 1));
+            frame.set_cursor_position((
+                inner.x + 1 + label.chars().count() as u16 + 3 + text.chars().count() as u16,
+                inner.y + 1,
+            ));
         }
-        Some(Dialog::Cost { to, as_folder, chosen, tier, cost, .. }) => {
-            let folder = if to == "/" { "your files".to_string() } else { format!("\"{}\"", to.rsplit('/').next().unwrap_or_default()) };
+        Some(Dialog::Cost {
+            to,
+            as_folder,
+            chosen,
+            tier,
+            cost,
+            ..
+        }) => {
+            let folder = if to == "/" {
+                "your files".to_string()
+            } else {
+                format!("\"{}\"", to.rsplit('/').next().unwrap_or_default())
+            };
             let count = chosen.len();
-            let files = if count == 1 { "1 file".to_string() } else { format!("{count} files") };
-            let title = if *as_folder { format!("Publish {files} as {folder}") } else { format!("Add {files} to {folder}") };
+            let files = if count == 1 {
+                "1 file".to_string()
+            } else {
+                format!("{count} files")
+            };
+            let title = if *as_folder {
+                format!("Publish {files} as {folder}")
+            } else {
+                format!("Add {files} to {folder}")
+            };
             let shown = 6usize;
             let height = 12 + chosen.len().min(shown) as u16 + u16::from(chosen.len() > shown);
             let inner = popup(frame, area, 88, height, &title);
@@ -397,48 +586,101 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
             for file in chosen.iter().take(shown) {
                 let state = b.uploads.iter().find(|upload| upload.id == file.upload);
                 let note = match state {
-                    Some(upload) if !upload.error.is_empty() => format!("could not be read: {}", upload.error),
-                    Some(upload) if upload.state == api::state::HASHING => format!("reading {}", human(upload.hashed)),
+                    Some(upload) if !upload.error.is_empty() => {
+                        format!("could not be read: {}", upload.error)
+                    }
+                    Some(upload) if upload.state == api::state::HASHING => {
+                        format!("reading {}", human(upload.hashed))
+                    }
                     _ if file.replaces => "replaces the one there".to_string(),
                     _ => String::new(),
                 };
-                lines.push(Line::from(format!("   {:<30} {:>10}   {note}", file.name.chars().take(30).collect::<String>(), human(file.size))));
+                lines.push(Line::from(format!(
+                    "   {:<30} {:>10}   {note}",
+                    file.name.chars().take(30).collect::<String>(),
+                    human(file.size)
+                )));
             }
             if chosen.len() > shown {
-                lines.push(Line::styled(format!("   and {} more", chosen.len() - shown), dim));
+                lines.push(Line::styled(
+                    format!("   and {} more", chosen.len() - shown),
+                    dim,
+                ));
             }
             lines.push(Line::from(""));
-            let (pages, contracts) = if *tier == api::tier::REPLICATED { ("(•)", "( )") } else { ("( )", "(•)") };
+            let (pages, contracts) = if *tier == api::tier::REPLICATED {
+                ("(•)", "( )")
+            } else {
+                ("( )", "(•)")
+            };
             lines.push(Line::from(format!(" Keep them:  {pages} for pages and apps    {contracts} for contracts   (t changes it)")));
             lines.push(Line::from(""));
             match cost {
-                None => lines.push(Line::styled(" Reading the files, to know what the network already has…", dim)),
+                None => lines.push(Line::styled(
+                    " Reading the files, to know what the network already has…",
+                    dim,
+                )),
                 Some(estimate) => {
-                    lines.push(Line::from(format!(" Already stored on the network:   {:>10}  (not sent)", human(estimate.present))));
-                    lines.push(Line::from(format!(" New storage:                     {:>10}", human(estimate.cost.bytes))));
-                    lines.push(Line::from(format!(" Estimated cost:                  {}", price(&estimate.cost, false))));
+                    lines.push(Line::from(format!(
+                        " Already stored on the network:   {:>10}  (not sent)",
+                        human(estimate.present)
+                    )));
+                    lines.push(Line::from(format!(
+                        " New storage:                     {:>10}",
+                        human(estimate.cost.bytes)
+                    )));
+                    lines.push(Line::from(format!(
+                        " Estimated cost:                  {}",
+                        price(&estimate.cost, false)
+                    )));
                 }
             }
             lines.push(Line::from(""));
             lines.push(Line::styled(" Unpinning later returns the storage to your reserved disk. No tokens are paid for it.", dim));
-            lines.push(Line::styled(if cost.is_some() { " Enter: upload      Esc: cancel" } else { " Esc: cancel" }, bold));
-            term::hit(Rect::new(inner.x, inner.y + lines.len() as u16 - 1, 16, 1), "Enter");
-            term::hit(Rect::new(inner.x + 16, inner.y + lines.len() as u16 - 1, 20, 1), "Esc");
+            lines.push(Line::styled(
+                if cost.is_some() {
+                    " Enter: upload      Esc: cancel"
+                } else {
+                    " Esc: cancel"
+                },
+                bold,
+            ));
+            term::hit(
+                Rect::new(inner.x, inner.y + lines.len() as u16 - 1, 16, 1),
+                "Enter",
+            );
+            term::hit(
+                Rect::new(inner.x + 16, inner.y + lines.len() as u16 - 1, 20, 1),
+                "Esc",
+            );
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
-        Some(Dialog::Unpin { name, folder, cost, .. }) => {
+        Some(Dialog::Unpin {
+            name, folder, cost, ..
+        }) => {
             let inner = popup(frame, area, 78, 12, &format!("Unpin \"{name}\"?"));
             let least = if cost.complete { "" } else { "at least " };
             let mut lines = vec![
                 Line::from(""),
-                Line::from(if *folder { " The folder and everything in it leave your files." } else { " The file leaves your files." }),
+                Line::from(if *folder {
+                    " The folder and everything in it leave your files."
+                } else {
+                    " The file leaves your files."
+                }),
                 Line::from(" Files that nobody else keeps are removed from the network."),
                 Line::from(""),
                 Line::from(format!(" Storage released:   {least}{}", human(cost.bytes))),
-                Line::from(if cost.billed { " It returns to your reserved disk. No tokens are paid for it." } else { " This network does not charge for storage." }),
+                Line::from(if cost.billed {
+                    " It returns to your reserved disk. No tokens are paid for it."
+                } else {
+                    " This network does not charge for storage."
+                }),
             ];
             if cost.billed {
-                lines.push(Line::styled(" Reserved disk is used before any is bought.", dim));
+                lines.push(Line::styled(
+                    " Reserved disk is used before any is bought.",
+                    dim,
+                ));
             } else {
                 lines.push(Line::from(""));
             }
@@ -449,7 +691,13 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Some(Dialog::Link { link, by_content }) => {
-            let inner = popup(frame, area, area.width.saturating_sub(4).min(110), 9, "Link");
+            let inner = popup(
+                frame,
+                area,
+                area.width.saturating_sub(4).min(110),
+                9,
+                "Link",
+            );
             let lines = vec![
                 Line::from(""),
                 Line::from(format!(" {link}")),
@@ -460,19 +708,42 @@ fn draw_dialog(frame: &mut ratatui::Frame, b: &Book, area: Rect) {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
         Some(Dialog::Apps { folders, at }) => {
-            let inner = popup(frame, area, 78, (folders.len() as u16).max(1) + 4, "Apps that keep files for you");
+            let inner = popup(
+                frame,
+                area,
+                78,
+                (folders.len() as u16).max(1) + 4,
+                "Apps that keep files for you",
+            );
             let mut lines = vec![Line::from("")];
             if folders.is_empty() {
                 lines.push(Line::styled(" No app keeps files for you.", dim));
             }
             for (i, folder) in folders.iter().enumerate() {
                 let state = if folder.granted {
-                    format!("{} of {}{}", human(folder.used), human(folder.quota), if folder.by_default { "  (given by the network, for its settings)" } else { "" })
+                    format!(
+                        "{} of {}{}",
+                        human(folder.used),
+                        human(folder.quota),
+                        if folder.by_default {
+                            "  (given by the network, for its settings)"
+                        } else {
+                            ""
+                        }
+                    )
                 } else {
                     format!("stopped; its folder holds {}", human(folder.used))
                 };
-                let line = format!(" {} @{:<14} {state}", if i == *at { "›" } else { " " }, folder.app);
-                lines.push(if i == *at { Line::styled(line, bold) } else { Line::from(line) });
+                let line = format!(
+                    " {} @{:<14} {state}",
+                    if i == *at { "›" } else { " " },
+                    folder.app
+                );
+                lines.push(if i == *at {
+                    Line::styled(line, bold)
+                } else {
+                    Line::from(line)
+                });
             }
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
         }
@@ -541,9 +812,23 @@ async fn load_uploads() {
         say(Err(error));
     }
     let ask = with(|b| {
-        let ready = |id: &String| b.uploads.iter().any(|upload| upload.id == *id && upload.state == api::state::READY);
+        let ready = |id: &String| {
+            b.uploads
+                .iter()
+                .any(|upload| upload.id == *id && upload.state == api::state::READY)
+        };
         match &b.dialog {
-            Some(Dialog::Cost { chosen, cost: None, asked: false, .. }) if chosen.iter().all(|file| ready(&file.upload)) => Some(chosen.iter().map(|file| file.upload.clone()).collect::<Vec<_>>()),
+            Some(Dialog::Cost {
+                chosen,
+                cost: None,
+                asked: false,
+                ..
+            }) if chosen.iter().all(|file| ready(&file.upload)) => Some(
+                chosen
+                    .iter()
+                    .map(|file| file.upload.clone())
+                    .collect::<Vec<_>>(),
+            ),
             _ => None,
         }
     });
@@ -615,11 +900,19 @@ async fn read_on() {
 }
 
 fn selected() -> Option<(api::Entry, String)> {
-    with(|b| b.entries.get(b.selected).map(|entry| (entry.clone(), join(&b.opened.path, &entry.name))))
+    with(|b| {
+        b.entries
+            .get(b.selected)
+            .map(|entry| (entry.clone(), join(&b.opened.path, &entry.name)))
+    })
 }
 
 /// A change of the user's files: said while it is made, and what came of it.
-async fn change(doing: &str, done: String, call: impl std::future::Future<Output = Result<String>>) {
+async fn change(
+    doing: &str,
+    done: String,
+    call: impl std::future::Future<Output = Result<String>>,
+) {
     say(Ok(format!("{doing}…")));
     let result = call.await;
     say(result.map(|_| done));
@@ -637,7 +930,14 @@ async fn choose(to: String, as_folder: bool) {
                 for file in &chosen {
                     b.names.insert(file.upload.clone(), file.name.clone());
                 }
-                b.dialog = Some(Dialog::Cost { to, as_folder, chosen, tier, cost: None, asked: false });
+                b.dialog = Some(Dialog::Cost {
+                    to,
+                    as_folder,
+                    chosen,
+                    tier,
+                    cost: None,
+                    asked: false,
+                });
                 b.message.clear();
                 b.failed = false;
             });
@@ -655,13 +955,43 @@ async fn input_done(ask: Ask, text: String) {
     }
     let here = with(|b| b.opened.path.clone());
     match ask {
-        Ask::NewFolder => change("Making the folder", format!("The folder \"{text}\" is there."), plugin().make_folder(join(&here, &text))).await,
-        Ask::Rename(name) => change("Renaming", format!("\"{name}\" is now \"{text}\"."), plugin().move_to(join(&here, &name), join(&here, &text))).await,
-        Ask::Move(name) => {
-            let to = if text.starts_with('/') { text.clone() } else { join(&here, &text) };
-            change("Moving", format!("\"{name}\" is in {to} now."), plugin().move_to(join(&here, &name), join(&to, &name))).await
+        Ask::NewFolder => {
+            change(
+                "Making the folder",
+                format!("The folder \"{text}\" is there."),
+                plugin().make_folder(join(&here, &text)),
+            )
+            .await
         }
-        Ask::Copy(name) => change("Making a copy", format!("\"{text}\" is a copy of \"{name}\"."), plugin().copy_to(join(&here, &name), join(&here, &text))).await,
+        Ask::Rename(name) => {
+            change(
+                "Renaming",
+                format!("\"{name}\" is now \"{text}\"."),
+                plugin().move_to(join(&here, &name), join(&here, &text)),
+            )
+            .await
+        }
+        Ask::Move(name) => {
+            let to = if text.starts_with('/') {
+                text.clone()
+            } else {
+                join(&here, &text)
+            };
+            change(
+                "Moving",
+                format!("\"{name}\" is in {to} now."),
+                plugin().move_to(join(&here, &name), join(&to, &name)),
+            )
+            .await
+        }
+        Ask::Copy(name) => {
+            change(
+                "Making a copy",
+                format!("\"{text}\" is a copy of \"{name}\"."),
+                plugin().copy_to(join(&here, &name), join(&here, &text)),
+            )
+            .await
+        }
         Ask::Account => open(text.trim_start_matches('@').to_string(), "/".to_string()).await,
         Ask::Publish => choose(join(&here, &text), true).await,
     }
@@ -681,7 +1011,9 @@ async fn dialog_key(key: &Key) {
         AppAllow(String, u64),
     }
     let act = with(|b| {
-        let Some(dialog) = &mut b.dialog else { return Do::Nothing };
+        let Some(dialog) = &mut b.dialog else {
+            return Do::Nothing;
+        };
         match dialog {
             Dialog::Input(ask, text) => match code {
                 "Esc" => b.dialog = None,
@@ -696,7 +1028,13 @@ async fn dialog_key(key: &Key) {
                 c if c.chars().count() == 1 && !key.ctrl => text.push_str(c),
                 _ => {}
             },
-            Dialog::Cost { chosen, tier, cost, asked, .. } => {
+            Dialog::Cost {
+                chosen,
+                tier,
+                cost,
+                asked,
+                ..
+            } => {
                 let uploads: Vec<String> = chosen.iter().map(|file| file.upload.clone()).collect();
                 match code {
                     "Esc" => {
@@ -708,7 +1046,11 @@ async fn dialog_key(key: &Key) {
                         return Do::Upload(uploads);
                     }
                     "t" => {
-                        *tier = if *tier == api::tier::REPLICATED { api::tier::OBJECTIVE } else { api::tier::REPLICATED };
+                        *tier = if *tier == api::tier::REPLICATED {
+                            api::tier::OBJECTIVE
+                        } else {
+                            api::tier::REPLICATED
+                        };
                         *cost = None;
                         *asked = false;
                         return Do::Tier(uploads, *tier);
@@ -775,13 +1117,30 @@ async fn dialog_key(key: &Key) {
             }
             load_uploads().await;
         }
-        Do::Unpin(name, path) => change("Unpinning", format!("\"{name}\" left your files."), plugin().unpin(path)).await,
+        Do::Unpin(name, path) => {
+            change(
+                "Unpinning",
+                format!("\"{name}\" left your files."),
+                plugin().unpin(path),
+            )
+            .await
+        }
         Do::AppEnd(app) => {
-            change("Stopping", format!("@{app} keeps no more files for you. What it kept is still in apps/{app}."), apps().app_end(app.clone(), false)).await;
+            change(
+                "Stopping",
+                format!("@{app} keeps no more files for you. What it kept is still in apps/{app}."),
+                apps().app_end(app.clone(), false),
+            )
+            .await;
             show_apps().await;
         }
         Do::AppAllow(app, quota) => {
-            change("Allowing", format!("@{app} may keep up to {} of files for you.", human(quota)), apps().app_set_quota(app.clone(), quota)).await;
+            change(
+                "Allowing",
+                format!("@{app} may keep up to {} of files for you.", human(quota)),
+                apps().app_set_quota(app.clone(), quota),
+            )
+            .await;
             show_apps().await;
         }
     }
@@ -808,7 +1167,9 @@ async fn strip_key(code: &str, at: usize) {
     match code {
         "Tab" | "Esc" | "BackTab" => with(|b| b.strip = None),
         "Up" | "k" => with(|b| b.strip = Some(at.saturating_sub(1))),
-        "Down" | "j" => with(|b| b.strip = Some((at + 1).min(in_progress(b).len().saturating_sub(1)))),
+        "Down" | "j" => {
+            with(|b| b.strip = Some((at + 1).min(in_progress(b).len().saturating_sub(1))))
+        }
         "Enter" | "c" => {
             if let Some(upload) = upload {
                 // What was stored is not sent again.
@@ -891,7 +1252,14 @@ impl ViewHandler for View {
             strip_key(code, at).await;
             return Ok(());
         }
-        let (mine, path, account, found) = with(|b| (b.opened.mine, b.opened.path.clone(), b.opened.account.clone(), b.opened.found));
+        let (mine, path, account, found) = with(|b| {
+            (
+                b.opened.mine,
+                b.opened.path.clone(),
+                b.opened.account.clone(),
+                b.opened.found,
+            )
+        });
         if account.is_empty() {
             // Nothing is open: the folder could not be read.
             match code {
@@ -1034,7 +1402,11 @@ impl ViewHandler for View {
             "scroll-down" => 3,
             _ => return Ok(()),
         };
-        with(|b| b.selected = (b.selected as i64 + step).clamp(0, b.entries.len().saturating_sub(1) as i64) as usize);
+        with(|b| {
+            b.selected = (b.selected as i64 + step)
+                .clamp(0, b.entries.len().saturating_sub(1) as i64)
+                as usize
+        });
         redraw();
         Ok(())
     }
@@ -1054,16 +1426,31 @@ impl EventsHandler for View {
 }
 
 impl LocalEventsHandler for View {
-    async fn download_changed(&self, name: String, written: u64, size: u64, error: String) -> Result<()> {
+    async fn download_changed(
+        &self,
+        name: String,
+        written: u64,
+        size: u64,
+        error: String,
+    ) -> Result<()> {
         with(|b| {
             b.kept.retain(|kept| kept.name != name);
-            b.kept.push(Kept { name, written, size, error });
+            b.kept.push(Kept {
+                name,
+                written,
+                size,
+                error,
+            });
         });
         redraw();
         Ok(())
     }
     async fn said(&self, text: String, failed: bool) -> Result<()> {
-        say(if failed { Err(pcp::Error::new(text)) } else { Ok(text) });
+        say(if failed {
+            Err(pcp::Error::new(text))
+        } else {
+            Ok(text)
+        });
         Ok(())
     }
 }

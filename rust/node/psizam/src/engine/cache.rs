@@ -81,7 +81,8 @@ impl<T: 'static> Runtimes<T> {
                 Err(_) => Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports),
             }
         };
-        let unpooled = |profile| Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports);
+        let unpooled =
+            |profile| Runtime::new(with(EngineOptions::unpooled(profile, debug)), imports);
         Ok(Runtimes {
             pooled: [
                 pooled(FloatProfile::Strict)?,
@@ -462,11 +463,11 @@ impl<'r, T: 'static> ModuleCache<'r, T> {
             return Err(CallError::Engine("vmVersion is not supported".into()));
         };
         if compiled.poolless {
-            return node_failure(
-                self.runtimes
-                    .unpooled(profile)
-                    .instantiate(&compiled.module, host(), limits),
-            );
+            return node_failure(self.runtimes.unpooled(profile).instantiate(
+                &compiled.module,
+                host(),
+                limits,
+            ));
         }
         match self
             .runtimes
@@ -588,6 +589,7 @@ impl ArtifactCache {
     pub fn in_directory(directory: impl Into<PathBuf>) -> ArtifactCache {
         ArtifactCache::new(Box::new(DirectoryStore {
             directory: directory.into(),
+            usable: std::sync::OnceLock::new(),
         }))
     }
 
@@ -628,8 +630,37 @@ impl ArtifactCache {
     }
 }
 
+/// Records are native code executed as it is, and a record's digest says
+/// that it is whole, not who wrote it. So the directory is used only if it
+/// is this user's and nobody else can write to it, and so is each record:
+/// the rule of the C++ node (`NativeAotCache.cpp`, `privateDirectory` and
+/// `privateFile`), which shares the directory and takes only mode 0700 and
+/// 0600. The directory is made 0700 and records 0600; one of this user's
+/// that others cannot write but that has another mode (made by an earlier
+/// build) is given that mode. A directory that is refused is said once, and
+/// the node compiles without a store.
 struct DirectoryStore {
     directory: PathBuf,
+    usable: std::sync::OnceLock<bool>,
+}
+
+/// `Some(mode)` if the file is this user's, of the kind asked for and not
+/// writable by anybody else.
+fn private(metadata: &std::fs::Metadata, directory: bool) -> Option<u32> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mode = metadata.permissions().mode() & 0o7777;
+    // SAFETY: geteuid has no preconditions.
+    let own = metadata.uid() == unsafe { libc::geteuid() };
+    let kind = match directory {
+        true => metadata.file_type().is_dir(),
+        false => metadata.file_type().is_file(),
+    };
+    (own && kind && mode & 0o022 == 0).then_some(mode)
+}
+
+fn set_mode(path: &std::path::Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).is_ok()
 }
 
 impl DirectoryStore {
@@ -637,22 +668,85 @@ impl DirectoryStore {
         let name: String = key.iter().map(|b| format!("{b:02x}")).collect();
         self.directory.join(name)
     }
+
+    /// Makes the directory if it is not there, and says whether it is one
+    /// to use. Decided once.
+    fn usable(&self) -> bool {
+        *self.usable.get_or_init(|| {
+            use std::os::unix::fs::DirBuilderExt;
+            let made = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&self.directory);
+            // (Not through a link: what is checked is what is used.)
+            let usable = match (made, std::fs::symlink_metadata(&self.directory)) {
+                (Ok(()), Ok(metadata)) => match private(&metadata, true) {
+                    Some(0o700) => true,
+                    Some(_) => set_mode(&self.directory, 0o700),
+                    None => false,
+                },
+                _ => false,
+            };
+            if !usable {
+                eprintln!(
+                    "warning: the compiled-module cache {} is not used: it must be a directory of this user that nobody else can write to (mode 0700). Modules are compiled at every start",
+                    self.directory.display()
+                );
+            }
+            usable
+        })
+    }
 }
 
 impl ArtifactStore for DirectoryStore {
     fn read(&self, key: &[u8; 32]) -> Option<Vec<u8>> {
-        std::fs::read(self.path(key)).ok()
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        if !self.usable() {
+            return None;
+        }
+        let path = self.path(key);
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+            .ok()?;
+        // The file that was opened is the one that is judged.
+        match private(&file.metadata().ok()?, false) {
+            Some(0o600) => {}
+            Some(_) => {
+                if !set_mode(&path, 0o600) {
+                    return None;
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&path);
+                return None;
+            }
+        }
+        let mut record = Vec::new();
+        file.read_to_end(&mut record).ok()?;
+        Some(record)
     }
 
     fn write(&self, key: &[u8; 32], record: &[u8]) {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if !self.usable() {
+            return;
+        }
         // Written beside its place and moved there, so that a reader never
         // sees part of a record. A failure only means compiling again.
         let path = self.path(key);
         let temporary = path.with_extension(format!("tmp{}", std::process::id()));
-        if std::fs::create_dir_all(&self.directory).is_ok()
-            && std::fs::write(&temporary, record).is_ok()
-            && std::fs::rename(&temporary, &path).is_err()
-        {
+        let _ = std::fs::remove_file(&temporary);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+            .and_then(|mut file| file.write_all(record));
+        if written.is_err() || std::fs::rename(&temporary, &path).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
     }

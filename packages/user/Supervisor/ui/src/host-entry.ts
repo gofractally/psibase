@@ -35,6 +35,7 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
+import { isDockOutsideRequest } from "./host/outside-dock";
 import { browserDoors, endSession, signOutOf } from "./host/sign-out";
 import { noteLeft } from "./left-list";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
@@ -82,6 +83,12 @@ const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, nam
     return vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data });
 };
 
+/** The vault's frame beside this one uses `account`'s key in an app for that app's plugin (host/app-keys.ts decided the app; the account is this frame's user). Asked as Supervisor's own `host`; it asks the person nothing. */
+const appKeys = async (account: string, request: import("./host/app-keys").AppKeyRequest) => {
+    const { vaultRequest } = await import("./vault-client");
+    return vaultRequest("host", "host", { ...request, account });
+};
+
 /** The account's preferences from its own files (host/user-preferences.ts): the file fetched, opened by the vault's frame. */
 const preferencesOfAccount = async (account: string, token: () => Promise<string | undefined>) => {
     const [{ readPreferences }, { filesDoor }] = await Promise.all([import("./host/user-preferences"), import("./host/files-door")]);
@@ -115,6 +122,32 @@ const learn = (account: string, token: () => Promise<string | undefined>) => {
         .finally(() => learning.delete(account));
 };
 
+/**
+ * THE ACCOUNT'S KEY ROOTS (host/publish-roots.ts), for the dock's `key-roots` request and for nothing else: NOTHING
+ * HERE RUNS WHEN A PAGE STARTS, and there is no timer. Without the person's press: one read of the chain's row (or of
+ * what this device remembers). With it: the vault's frame is asked and, where the account has no row, the one
+ * transaction is signed and sent.
+ */
+const roots = async (account: string, token: () => Promise<string | undefined>, press: boolean) => {
+    const chain = await chainId;
+    const [{ rootsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
+    try {
+        const state = await rootsAsked(account, press, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
+        if (press) console.debug(`client host: key roots of ${account}: ${state}`);
+        return state;
+    } catch (e) {
+        if (press) console.debug(`client host: key roots of ${account} not published: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+        throw e;
+    }
+};
+
+/** THE ACCOUNT'S OWN PUBLISHED KEYS (host/publish-roots.ts `keyRowsAsked`), for the dock's `key-rows` request and for nothing else. */
+const keyRows = async (account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean) => {
+    const chain = await chainId;
+    const [{ keyRowsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
+    return keyRowsAsked(account, remove, press, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
+};
+
 const host = createClientPluginHost(
     {
         identity: async (origin, expected) => {
@@ -136,20 +169,24 @@ const host = createClientPluginHost(
         },
         held,
         seal,
+        appKeys,
         preferences: preferencesOfAccount,
         learn,
+        roots,
+        keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
     },
     chainId,
 );
 
-// THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): until the
-// supervisor's own screen for it exists, the list (host/outside-store.ts) is read and changed from HERE, the
-// context of this frame: `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host, allowed)` in
-// the browser's console with this frame chosen, or a test's script evaluated in it. A page of an app is of
-// another origin and cannot reach this object; a plugin is a wasm module with no access to any object; no
-// message this frame answers and no host call leads to it.
+// THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): the list
+// (host/outside-store.ts) is read and changed from HERE, the context of this frame:
+// `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host, allowed)` in the browser's console
+// with this frame chosen, or a test's script evaluated in it. A page of an app is of another origin and
+// cannot reach this object; a plugin is a wasm module with no access to any object; no host call leads to it.
+// The one message that reaches the list is the dock's top page's, for the app of its own channel
+// (host/outside-dock.ts: `outside-list`, `outside-add`, `outside-remove`).
 (globalThis as { outsideHosts?: unknown }).outsideHosts = {
     list: async (user: string) => (await import("./host/outside-store")).idbOutside(indexedDB).list(await chainId, user),
     set: async (user: string, app: string, via: string, host: string, allowed: boolean) =>
@@ -176,7 +213,8 @@ const accepted = (event: MessageEvent) => {
 };
 
 window.addEventListener("message", (event) => {
-    if (!isClientPluginRequest(event.data)) return;
+    // (The page library's requests, and the dock's three on the list of outside hosts: host/outside-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;

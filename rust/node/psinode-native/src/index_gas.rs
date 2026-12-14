@@ -27,6 +27,10 @@ pub const HOST_BYTE: u64 = 1;
 /// 0.083 ns without: both inside what a gas is worth in the other host
 /// calls (0.010 to 0.083 ns).
 pub const SHA256_BYTE: u64 = 20;
+/// For each row a `kvScan` returns (proposed).
+pub const SCAN_ROW: u64 = 1_000;
+/// For each row a `kvRemoveRange` removes (proposed).
+pub const REMOVE_ROW: u64 = 2_500;
 
 /// What an index service's call of a host function is held to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +45,7 @@ pub enum Rule {
 /// A name that is not here is refused.
 pub const RULES: &[(&str, Rule)] = &[
     // What the event was given, and what it leaves
-    ("getCurrentAction", Rule::Charged(HOST_CALL)),
     ("getResult", Rule::Charged(HOST_CALL)),
-    ("getKey", Rule::Charged(HOST_CALL)),
     ("setRetval", Rule::Charged(HOST_CALL)),
     ("writeConsole", Rule::Charged(HOST_CALL)),
     ("abortMessage", Rule::Charged(0)),
@@ -57,9 +59,8 @@ pub const RULES: &[(&str, Rule)] = &[
     ("kvPut", Rule::Charged(DATABASE_CALL)),
     ("kvRemove", Rule::Charged(DATABASE_CALL)),
     ("kvGet", Rule::Charged(DATABASE_CALL)),
-    ("kvGreaterEqual", Rule::Charged(DATABASE_CALL)),
-    ("kvLessThan", Rule::Charged(DATABASE_CALL)),
-    ("kvMax", Rule::Charged(DATABASE_CALL)),
+    ("kvScan", Rule::Charged(DATABASE_CALL)),
+    ("kvRemoveRange", Rule::Charged(DATABASE_CALL)),
     // The root, for a service that cannot fail (nothing is counted there)
     ("indexSetRoot", Rule::Charged(HOST_CALL)),
     // A hash: [`SHA256_BYTE`] for each byte of its input, not
@@ -92,6 +93,7 @@ pub const RULES: &[(&str, Rule)] = &[
     ("indexGasStated", Rule::Refused),
     ("eventsRegion", Rule::Refused),
     ("eventsWait", Rule::Refused),
+    ("vault", Rule::Refused),
 ];
 
 pub fn rule(name: &str) -> Rule {
@@ -115,11 +117,18 @@ mod tests {
             .map(|function| function.name)
             .collect();
         for name in &names {
-            assert!(RULES.iter().any(|(known, _)| known == name), "{name} has no rule");
+            assert!(
+                RULES.iter().any(|(known, _)| known == name),
+                "{name} has no rule"
+            );
         }
         for (known, _) in RULES {
             assert!(names.contains(known), "{known} is not a host function");
-            assert_eq!(RULES.iter().filter(|(other, _)| other == known).count(), 1, "{known}");
+            assert_eq!(
+                RULES.iter().filter(|(other, _)| other == known).count(),
+                1,
+                "{known}"
+            );
         }
     }
 }

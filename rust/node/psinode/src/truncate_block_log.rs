@@ -77,7 +77,8 @@
 //! error after it says that the truncation had begun and how to finish.
 
 use crate::create_snapshot::{
-    consensus_change_steps, consensus_changes, create_threshold, header_only, subjective_rows, ChangeStep,
+    consensus_change_steps, consensus_changes, create_threshold, header_only, subjective_rows,
+    ChangeStep,
 };
 use psibase as nt;
 use psibase::{BlockNum, Checksum256, DbId, LogTruncateRow, SnapshotRow, StatusRow};
@@ -200,9 +201,11 @@ fn block_num_of(key: &[u8]) -> Option<BlockNum> {
 /// The block of the newest snapshot the node can send: C++
 /// `ForkDb::get_last_snapshot_id` (`ForkDb.hpp:1496-1535`).
 fn last_snapshot(shared: &SharedDatabase, writer: &WriterPtr) -> Result<Option<BlockNum>> {
-    let rows = subjective_rows(shared, &psio::to_key(&nt::snapshot_prefix())).map_err(|e| Refused(e.0))?;
+    let rows =
+        subjective_rows(shared, &psio::to_key(&nt::snapshot_prefix())).map_err(|e| Refused(e.0))?;
     for (_, value) in rows.iter().rev() {
-        let row: SnapshotRow = psio::from_pssz(value).map_err(|e| Refused(format!("SnapshotRow: {e}")))?;
+        let row: SnapshotRow =
+            psio::from_pssz(value).map_err(|e| Refused(format!("SnapshotRow: {e}")))?;
         let Some(state) = &row.state else {
             continue;
         };
@@ -231,7 +234,11 @@ fn last_snapshot(shared: &SharedDatabase, writer: &WriterPtr) -> Result<Option<B
 ///   all be there. A snapshot's signatures can reach a node before it has
 ///   committed the snapshot's block, so the first bound alone is not
 ///   enough.
-pub fn start_for(asked: Option<BlockNum>, snapshot: BlockNum, irreversible: BlockNum) -> Result<BlockNum> {
+pub fn start_for(
+    asked: Option<BlockNum>,
+    snapshot: BlockNum,
+    irreversible: BlockNum,
+) -> Result<BlockNum> {
     let limit = snapshot.min(irreversible);
     match asked {
         None => Ok(limit),
@@ -313,7 +320,11 @@ fn truncate_state(
 ) -> Result<(Option<ConstRevisionPtr>, Counts)> {
     let database = Database::new(shared.clone(), revision);
     // (A dry run opens the store read-only: nothing can be written.)
-    let session = native(if dry_run { database.start_read() } else { database.start_write(writer.clone()) })?;
+    let session = native(if dry_run {
+        database.start_read()
+    } else {
+        database.start_write(writer.clone())
+    })?;
     let mut counts = Counts::default();
     for_rows_below(&database, DbId::BlockLog, start, |num, key, value| {
         if keep.headers.contains(&num) {
@@ -321,7 +332,8 @@ fn truncate_state(
             // (Whether it holds more than its header is asked of the
             // block, not of the row's bytes: a row's bytes are whatever
             // the node that wrote it compressed them to.)
-            let whole = psibase::from_stored(value).map_err(|e| Refused(format!("block {num}: {e}")))?;
+            let whole =
+                psibase::from_stored(value).map_err(|e| Refused(format!("block {num}: {e}")))?;
             let header = psibase::to_stored(&header);
             if whole != psibase::Block::header_only(whole.header.clone()) {
                 counts.blocks_reduced += 1;
@@ -366,21 +378,22 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
     };
     let head_num = head.header.blockNum;
     let truncate_key = psio::to_key(&nt::log_truncate_key());
-    let old_start = match native(shared.kv_get_subjective(&writer, LogTruncateRow::DB, &truncate_key))? {
-        Some(row) => {
-            psio::from_pssz::<LogTruncateRow>(&row)
-                .map_err(|e| Refused(format!("LogTruncateRow: {e}")))?
-                .start
-        }
-        None => {
-            // The first block of the log.
-            let database = Database::new(shared.clone(), head_revision.clone());
-            let _session = native(database.start_read())?;
-            native(database.kv_greater_equal_raw(DbId::BlockLog, &[], 0))?
-                .and_then(|row| block_num_of(&row.key))
-                .unwrap_or(head_num)
-        }
-    };
+    let old_start =
+        match native(shared.kv_get_subjective(&writer, LogTruncateRow::DB, &truncate_key))? {
+            Some(row) => {
+                psio::from_pssz::<LogTruncateRow>(&row)
+                    .map_err(|e| Refused(format!("LogTruncateRow: {e}")))?
+                    .start
+            }
+            None => {
+                // The first block of the log.
+                let database = Database::new(shared.clone(), head_revision.clone());
+                let _session = native(database.start_read())?;
+                native(database.kv_greater_equal_raw(DbId::BlockLog, &[], 0))?
+                    .and_then(|row| block_num_of(&row.key))
+                    .unwrap_or(head_num)
+            }
+        };
     let Some(snapshot) = last_snapshot(shared, &writer)? else {
         return refuse(
             "No verified snapshot available: a node with a truncated block log sends a peer that is behind it \
@@ -431,19 +444,41 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
             continue;
         };
         let Some(status) = status_of(shared, &revision)? else {
-            return refuse(format!("The stored state of block {} has no status row", psibase::get_block_num(id)));
+            return refuse(format!(
+                "The stored state of block {} has no status row",
+                psibase::get_block_num(id)
+            ));
         };
         let Some(state_head) = &status.head else {
-            return refuse(format!("The stored state of block {} has no head", psibase::get_block_num(id)));
+            return refuse(format!(
+                "The stored state of block {} has no head",
+                psibase::get_block_num(id)
+            ));
         };
-        keep.add(&consensus_change_steps(&changes, &status, state_head.header.blockNum + 1));
+        keep.add(&consensus_change_steps(
+            &changes,
+            &status,
+            state_head.header.blockNum + 1,
+        ));
         // The head as it is published. (In the v2 store layout that is the
         // state under the head's id: the two cannot differ after a run
         // that was stopped, as they could when the head had a root of its
         // own.)
-        states.push((*id, if *id == head.blockId { head_revision.clone() } else { revision }));
+        states.push((
+            *id,
+            if *id == head.blockId {
+                head_revision.clone()
+            } else {
+                revision
+            },
+        ));
     }
-    result.headers_kept = keep.headers.iter().copied().filter(|num| *num < new_start).collect();
+    result.headers_kept = keep
+        .headers
+        .iter()
+        .copied()
+        .filter(|num| *num < new_start)
+        .collect();
     result.states = states.len();
 
     if !options.dry_run && new_start > old_start {
@@ -477,9 +512,18 @@ pub fn truncate_block_log(shared: &SharedDatabase, options: Options) -> Result<T
             std::process::abort();
         }
         let is_head = id == head.blockId;
-        let (revision, counts) =
-            truncate_state(shared, &writer, &id, revision, new_start, &keep, options.dry_run).map_err(begun)?;
-        result.rows_changed += counts.blocks_removed + counts.blocks_reduced + counts.proofs_removed;
+        let (revision, counts) = truncate_state(
+            shared,
+            &writer,
+            &id,
+            revision,
+            new_start,
+            &keep,
+            options.dry_run,
+        )
+        .map_err(begun)?;
+        result.rows_changed +=
+            counts.blocks_removed + counts.blocks_reduced + counts.proofs_removed;
         if is_head {
             result.blocks_removed = counts.blocks_removed;
             result.blocks_reduced = counts.blocks_reduced;
@@ -518,9 +562,13 @@ pub fn truncate_block_log_dir(database: &Path, options: Options) -> Result<Trunc
         // otherwise)
         config.sync_local = true;
     }
-    let mode = if options.dry_run { OpenMode::ReadOnly } else { OpenMode::ReadWrite };
-    let shared =
-        SharedDatabase::open(database, &config, mode).map_err(|e| Refused(format!("{}: {e}", database.display())))?;
+    let mode = if options.dry_run {
+        OpenMode::ReadOnly
+    } else {
+        OpenMode::ReadWrite
+    };
+    let shared = SharedDatabase::open(database, &config, mode)
+        .map_err(|e| Refused(format!("{}: {e}", database.display())))?;
     truncate_block_log(&shared, options)
 }
 
@@ -531,10 +579,22 @@ mod tests {
     #[test]
     fn what_is_kept_is_what_a_snapshot_reads() {
         let mut keep = Keep::default();
-        keep.add(&[ChangeStep::Copy(2), ChangeStep::Copy(3), ChangeStep::Copy(4), ChangeStep::Proof(4)]);
+        keep.add(&[
+            ChangeStep::Copy(2),
+            ChangeStep::Copy(3),
+            ChangeStep::Copy(4),
+            ChangeStep::Proof(4),
+        ]);
         // another stored state, with a change that was pending there
-        keep.add(&[ChangeStep::Copy(2), ChangeStep::Copy(9), ChangeStep::Proof(9)]);
-        assert_eq!(keep.headers.iter().copied().collect::<Vec<_>>(), [2, 3, 4, 9]);
+        keep.add(&[
+            ChangeStep::Copy(2),
+            ChangeStep::Copy(9),
+            ChangeStep::Proof(9),
+        ]);
+        assert_eq!(
+            keep.headers.iter().copied().collect::<Vec<_>>(),
+            [2, 3, 4, 9]
+        );
         assert_eq!(keep.proofs.iter().copied().collect::<Vec<_>>(), [4, 9]);
     }
 
@@ -572,16 +632,29 @@ mod tests {
         assert_eq!(start_for(Some(60), 72, 75), Ok(60));
         assert_eq!(start_for(Some(72), 72, 75), Ok(72));
         let refused = start_for(Some(73), 72, 75).unwrap_err();
-        assert!(refused.0.contains("above the newest signed snapshot (block 72)"), "{refused}");
+        assert!(
+            refused
+                .0
+                .contains("above the newest signed snapshot (block 72)"),
+            "{refused}"
+        );
         assert!(refused.0.ends_with("up to block 72."), "{refused}");
         // the signatures of a snapshot arrived before this node committed
         // its block: the irreversible block is the bound
         assert_eq!(start_for(None, 72, 70), Ok(70));
         assert_eq!(start_for(Some(70), 72, 70), Ok(70));
         let refused = start_for(Some(71), 72, 70).unwrap_err();
-        assert!(refused.0.contains("above the last irreversible block (block 70)"), "{refused}");
+        assert!(
+            refused
+                .0
+                .contains("above the last irreversible block (block 70)"),
+            "{refused}"
+        );
         assert!(refused.0.ends_with("up to block 70."), "{refused}");
-        assert!(start_for(Some(73), 72, 70).unwrap_err().0.contains("newest signed snapshot"));
+        assert!(start_for(Some(73), 72, 70)
+            .unwrap_err()
+            .0
+            .contains("newest signed snapshot"));
     }
 
     #[test]
