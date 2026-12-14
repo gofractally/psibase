@@ -1,0 +1,14 @@
+{
+    "account": "teams",
+    "site": {
+        "single-page": false,
+        "content-policy": "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data: blob:;font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';manifest-src 'self';"
+    },
+    "dependencies": {
+        "ipfs": { "reason": "keeps the app's folder, and each person's messages and pictures in their own files" },
+        "profiles": { "reason": "names and pictures of teammates" },
+        "contacts": { "reason": "choosing a person to invite" },
+        "key-roots": { "reason": "the keys messages are sealed to" },
+        "appstore": { "reason": "where the app is listed and added" }
+    }
+}

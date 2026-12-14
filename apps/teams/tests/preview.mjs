@@ -1,0 +1,227 @@
+// THE PREVIEW, IN A HEADLESS BROWSER: does what a person does on the pages
+// built on made-up data (`./build.sh preview`), says "ok" or "FAIL" for each
+// step, and keeps a picture of each state in $SHOTS.
+//
+//   SHOTS=<dir> PLAYWRIGHT=<dir holding node_modules/playwright-core> \
+//   node tests/preview.mjs https://teams.localhost:<port>
+//
+// The address is served by tools/serve.py. `--resolve`-style mapping is done
+// here (teams.localhost is 127.0.0.1); the certificate is the caller's own
+// scratch one, so its authority is not checked.
+import { createRequire } from "node:module";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+const require = createRequire(join(process.env.PLAYWRIGHT ?? process.cwd(), "x.js"));
+const { chromium } = require("playwright-core");
+const base = process.argv[2];
+const SHOTS = process.env.SHOTS ?? "tests/out";
+mkdirSync(SHOTS, { recursive: true });
+
+let failed = 0;
+const check = (what, ok, seen) => {
+    console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `  (saw: ${JSON.stringify(seen)})`}`);
+    if (!ok) failed++;
+};
+const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP teams.localhost 127.0.0.1"] });
+const open = async (scheme, width, height, query = "") => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, colorScheme: scheme, viewport: { width, height }, deviceScaleFactor: 2 });
+    const page = await context.newPage();
+    const faults = [];
+    page.on("pageerror", (e) => faults.push(String(e)));
+    page.on("console", (m) => m.type() === "error" && faults.push(m.text()));
+    await page.goto(`${base}/?appearance=${scheme}${query}`);
+    await page.waitForSelector("#app:not([aria-busy])");
+    return { page, faults, close: () => context.close() };
+};
+const shot = (page, name) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
+const texts = (page, selector) => page.locator(selector).allInnerTexts();
+
+// ---- wide, light: the team, a channel with history ----
+{
+    const { page, faults, close } = await open("light", 1360, 860);
+    check("the first team is shown by name", (await page.locator(".side h1").innerText()) === "Fractally", await page.locator(".side h1").innerText());
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    const days = await texts(page, ".main .day span");
+    check("a rule at each new day, the last one Today", days.length >= 3 && days.at(-1) === "Today", days);
+    check("a mention of the person is marked", (await texts(page, ".main .mention.me")).includes("@Dan Larimer"), await texts(page, ".main .mention"));
+    check("an edited message says so", (await page.locator(".main .edited").count()) === 1, await page.locator(".main .edited").count());
+    check("a picture is drawn", (await page.locator(".main figure img").count()) === 1, 0);
+    check("a link is a plain link", (await page.locator(".main .line a").getAttribute("href")) === "https://docs.fractally.example/apps/interaction", null);
+    check("a reply also sent to the channel says what it replied to", (await texts(page, ".main .replied")).some((t) => t.startsWith("replied to a thread:")), await texts(page, ".main .replied"));
+    check("a second line by the same person within minutes has no second name", (await page.locator(".main .line.compact").count()) >= 1, 0);
+    await shot(page, "01-wide-light");
+
+    // Send, and the line is there.
+    await page.fill(".main textarea", "Shipping the preview today.");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".main .line:last-of-type p:has-text('Shipping the preview today.')");
+    check("a sent message is the last line", true);
+
+    // React: once puts it, the chip counts the person; again takes it back.
+    const target = page.locator(".main .line", { hasText: "Release notes are drafted" });
+    await target.locator(".reaction", { hasText: "✅" }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll(".main .line")].find((l) => l.textContent.includes("Release notes are drafted")).querySelector(".reaction .count").textContent === "2");
+    check("a reaction pressed counts one more and is marked as the person's", (await target.locator(".reaction.mine").count()) === 1, 0);
+    await target.locator(".reaction.mine").click();
+    await page.waitForFunction(() => [...document.querySelectorAll(".main .line")].find((l) => l.textContent.includes("Release notes are drafted")).querySelector(".reaction .count").textContent === "1");
+    check("pressed again it is taken back", (await target.locator(".reaction.mine").count()) === 0, 1);
+
+    // The mention list while typing.
+    await page.fill(".main textarea", "");
+    await page.type(".main textarea", "Thanks @mo");
+    await page.waitForSelector(".main .mentions:not([hidden]) li");
+    check("typing @mo offers Mona", (await texts(page, ".main .mentions li b")).join() === "Mona Reyes", await texts(page, ".main .mentions li b"));
+    await shot(page, "07-mention-list");
+    await page.keyboard.press("Enter");
+    check("Enter takes the name offered", (await page.inputValue(".main textarea")) === "Thanks @mona ", await page.inputValue(".main textarea"));
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".main .line:last-of-type .mention:text('@Mona Reyes')");
+    check("the sent mention is marked", true);
+
+    // A thread: open, reply with "also send", and both places show it.
+    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").click();
+    await page.waitForSelector(".thread .day span:text('2 replies')");
+    await shot(page, "04-thread-open");
+    await page.fill(".thread textarea", "Done on my side.");
+    await page.check(".thread #also");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".thread .day span:text('3 replies')");
+    check("a reply is in the thread", (await texts(page, ".thread .line p")).some((t) => t.includes("Done on my side.")), null);
+    check("sent also to the channel, it is the channel's last line and says what it replied to", (await page.locator(".main .line:last-of-type .replied").count()) === 1 && (await page.locator(".main .line:last-of-type p").innerText()).includes("Done on my side."), await page.locator(".main .line:last-of-type").innerText());
+    await page.fill(".thread textarea", "Only in the thread.");
+    await page.keyboard.press("Enter");
+    await page.waitForSelector(".thread .day span:text('4 replies')");
+    check("a reply not sent to the channel is not in the channel", !(await texts(page, ".main .line p")).some((t) => t.includes("Only in the thread.")), null);
+    await page.click(".thread .close");
+
+    // Edit one's own message.
+    const mine = page.locator(".main .line", { hasText: "Shipping the preview today." });
+    await mine.hover();
+    await mine.locator('button[aria-label="Edit"]').click();
+    await page.fill(".card textarea", "Shipping the preview tonight.");
+    await page.click(".card .primary");
+    await page.waitForSelector(".main .line p:has-text('Shipping the preview tonight.')");
+    check("an edited message of one's own shows the new words and (edited)", (await page.locator(".main .line", { hasText: "Shipping the preview tonight." }).locator(".edited").count()) === 1, 0);
+
+    // A picture attached.
+    await page.setInputFiles('.main input[type="file"]', { name: "plan.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") });
+    await page.waitForSelector(".main .chip");
+    await page.click(".main .send");
+    await page.waitForSelector(".main .line:last-of-type figure img");
+    check("an attached picture is sent with the message", (await page.locator(".main .line:last-of-type figcaption").innerText()) === "plan.png", null);
+
+    // Create a channel.
+    await page.click(".side .channels .add");
+    await page.fill('.card input[name="name"]', "design");
+    await page.fill('.card input[name="about"]', "How things look");
+    await shot(page, "06-create-channel");
+    await page.click(".card .primary");
+    await page.waitForSelector(".main h2:text('# design')");
+    check("a new channel opens and is in the list", (await texts(page, ".side .channels .name")).includes("design"), await texts(page, ".side .channels .name"));
+    await page.click(".side .channels .add");
+    await page.fill('.card input[name="name"]', "design");
+    await page.click(".card .primary");
+    await page.waitForSelector(".card .problem:not(:empty)");
+    check("a second channel of the same name is refused in words", (await page.locator(".card .problem").innerText()) === "There is a channel named design already", await page.locator(".card .problem").innerText());
+    await page.click(".card .quiet");
+
+    // Members, saved, drafts, threads.
+    await page.click('[data-conversation="general"]');
+    await page.click(".main .members");
+    await page.waitForSelector(".card .members li");
+    check("a channel's members are listed with who is here", (await page.locator(".card .members li").count()) === 7 && (await texts(page, ".card .presence")).includes("Here now"), await texts(page, ".card .presence"));
+    await shot(page, "08-channel-members");
+    await page.click('.card button[aria-label="Close"]');
+    await page.click(".side .nav li:nth-child(3) button");
+    await page.waitForSelector(".main.list h2:text('Saved')");
+    check("Saved lists the saved message", (await texts(page, ".entry .first")).some((t) => t.includes("Spec for how apps talk")), await texts(page, ".entry .first"));
+    await page.click(".side .nav li:nth-child(1) button");
+    await page.waitForSelector(".main.list h2:text('Threads')");
+    check("Threads lists the thread the person wrote in", (await texts(page, ".entry .first")).some((t) => t.includes("the invite page needs your look")), await texts(page, ".entry .first"));
+    await shot(page, "09-threads");
+    await page.click(".side .nav li:nth-child(2) button");
+    await page.waitForSelector(".main.list h2:text('Drafts & sent')");
+    check("Drafts lists what was typed and not sent", (await texts(page, ".entry .first")).includes("The tab bar should"), await texts(page, ".entry .first"));
+
+    // A direct message, with presence.
+    await page.click('[data-conversation="@mona"]');
+    await page.waitForSelector(".main h2:text('Mona Reyes')");
+    check("a direct conversation says the person is here", (await page.locator(".main header small").innerText()) === "Here now" && (await page.locator(".main header .dot.here").count()) === 1, await page.locator(".main header small").innerText());
+    check("someone away has no green dot in the list", (await page.locator('[data-conversation="@john"] .dot.away').count()) === 1, 0);
+
+    // Create a team, and invite.
+    await page.click(".rail .team.new");
+    await page.fill('.card input[name="name"]', "Book Club");
+    await shot(page, "05-create-team");
+    await page.click(".card .primary");
+    await page.waitForFunction(() => document.querySelector(".side h1").textContent === "Book Club");
+    check("a new team opens in its first channel", (await page.locator(".main h2").innerText()) === "# general" && (await page.locator(".rail .team").count()) === 4, await page.locator(".main h2").innerText());
+    await page.click('.side header button[aria-label="Invite people"]');
+    await page.fill('.card input[name="account"]', "Not A Name!");
+    await page.click(".card .primary");
+    await page.waitForSelector(".card .problem:not(:empty)");
+    check("a name that is no account is refused in words", (await page.locator(".card .problem").innerText()).includes("is not an account name"), await page.locator(".card .problem").innerText());
+    await page.fill('.card input[name="account"]', "alice");
+    await page.click(".card .primary");
+    await page.waitForSelector("#notice");
+    check("an invitation says what happened", (await page.locator("#notice").innerText()) === "alice was invited to Book Club", await page.locator("#notice").innerText());
+    check("nothing failed in the page", faults.length === 0, faults);
+    await close();
+}
+
+// ---- wide, dark ----
+{
+    const { page, faults, close } = await open("dark", 1360, 860);
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    const bg = await page.evaluate(() => getComputedStyle(document.querySelector(".main")).backgroundColor);
+    check("dark is drawn dark", bg === "rgb(23, 27, 26)", bg);
+    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").click();
+    await page.waitForSelector(".thread .day span");
+    await shot(page, "02-wide-dark");
+    check("nothing failed in the page", faults.length === 0, faults);
+    await close();
+}
+{
+    const { page, close } = await open("light", 1360, 860);
+    const bg = await page.evaluate(() => getComputedStyle(document.querySelector(".main")).backgroundColor);
+    check("light is drawn light", bg === "rgb(255, 255, 255)", bg);
+    await close();
+}
+
+// ---- narrow: one pane at a time ----
+{
+    const { page, faults, close } = await open("light", 390, 844);
+    const shown = () => page.evaluate(() => ["rail", "side", "main", "thread"].filter((c) => { const n = document.querySelector(`#app > .${c}`); return n && getComputedStyle(n).display !== "none"; }));
+    check("narrow starts on the lists", (await shown()).join() === "rail,side", await shown());
+    const small = await page.evaluate(() => [...document.querySelectorAll(".side li button, .tabs button")].filter((b) => b.getBoundingClientRect().height < 44).length);
+    check("every row and tab is at least 44 high", small === 0, small);
+    await shot(page, "03-narrow-lists");
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    check("a conversation takes the whole screen", (await shown()).join() === "main", await shown());
+    await shot(page, "03-narrow-conversation");
+    await page.locator(".main .line", { hasText: "the invite page needs your look" }).locator(".thread-summary").click();
+    await page.waitForSelector(".thread .day span");
+    check("a thread takes the whole screen", (await shown()).join() === "thread", await shown());
+    await shot(page, "03-narrow-thread");
+    await page.click(".thread .back");
+    check("Back returns to the conversation", (await shown()).join() === "main", await shown());
+    await page.click(".main .back");
+    check("Back again returns to the lists", (await shown()).join() === "rail,side", await shown());
+    check("nothing failed in the page", faults.length === 0, faults);
+    await close();
+}
+{
+    const { page, close } = await open("dark", 390, 844);
+    await page.click('[data-conversation="dev"]');
+    await page.waitForSelector(".main h2:text('# dev')");
+    await shot(page, "03-narrow-dark");
+    await close();
+}
+
+await browser.close();
+console.log(failed ? `${failed} step(s) FAILED` : "every step ok");
+process.exit(failed ? 1 : 0);

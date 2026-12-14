@@ -1,0 +1,5 @@
+/* ONLY IN THE LOCAL PREVIEW: the appearance switch the stand-in draws. */
+#preview-appearance { position: fixed; left: 72px; bottom: 8px; z-index: 50; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: rgba(0, 0, 0, 0.55); font-size: 12px; }
+#preview-appearance button { color: #fff; padding: 4px 8px; border-radius: 6px; min-height: 28px; }
+#preview-appearance button[aria-pressed="true"] { background: #f2b84b; color: #2b2208; }
+@media (max-width: 700px) { #preview-appearance { left: auto; right: 8px; bottom: 60px; } }

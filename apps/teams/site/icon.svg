@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Teams">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f8f83"/><stop offset="1" stop-color="#17594f"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<path d="M34 40h52a8 8 0 0 1 8 8v24a8 8 0 0 1-8 8H62L46 94V80H34a8 8 0 0 1-8-8V48a8 8 0 0 1 8-8z" fill="#fff"/>
+<circle cx="46" cy="60" r="5" fill="#17594f"/><circle cx="60" cy="60" r="5" fill="#17594f"/><circle cx="74" cy="60" r="5" fill="#f2b84b"/>
+</svg>
