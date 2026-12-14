@@ -28,8 +28,10 @@ pub struct Role {
     pub via: String,
     /// It has roles of its own.
     pub deeper: bool,
-    /// Proposals of the account that wait for the one it is reached by.
+    /// Proposals of the account that the one it is reached by can still approve.
     pub waiting: u32,
+    /// Proposals of the account that have the approvals they need and only wait to be sent.
+    pub ready: u32,
 }
 
 interface! {

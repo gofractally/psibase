@@ -3,7 +3,7 @@
 
 use roles_client_plugin::{read_roles, roles_query};
 
-const ANSWER: &str = r#"{"data":{"rolesOf":[{"account":"larimerllc","authService":"auth-multi","level":"approve","public":false,"owned":false,"via":null,"deeper":true,"waiting":2},{"account":"tradeunion","authService":"union-vote","level":"propose","public":true,"owned":false,"via":"larimerllc","deeper":false,"waiting":0}]}}"#;
+const ANSWER: &str = r#"{"data":{"rolesOf":[{"account":"larimerllc","authService":"auth-multi","level":"approve","public":false,"owned":false,"via":null,"deeper":true,"waiting":2,"ready":1},{"account":"tradeunion","authService":"union-vote","level":"propose","public":true,"owned":false,"via":"larimerllc","deeper":false,"waiting":0,"ready":0}]}}"#;
 
 #[test]
 fn rows_are_read_as_the_registry_wrote_them() {
@@ -24,9 +24,10 @@ fn rows_are_read_as_the_registry_wrote_them() {
             llc.owned,
             llc.via.as_str(),
             llc.deeper,
-            llc.waiting
+            llc.waiting,
+            llc.ready
         ),
-        (false, false, "", true, 2)
+        (false, false, "", true, 2, 1)
     );
     let union = &roles[1];
     assert_eq!(

@@ -24,7 +24,7 @@ pub fn roles_query(who: &str) -> Result<String> {
         return Err(Error::new(format!("{who:?} is not an account name")));
     }
     Ok(format!(
-        "query {{ rolesOf(who: \"{who}\") {{ account authService level public owned via deeper waiting }} }}"
+        "query {{ rolesOf(who: \"{who}\") {{ account authService level public owned via deeper waiting ready }} }}"
     ))
 }
 
@@ -55,6 +55,7 @@ pub fn read_roles(answer: &str) -> Result<Vec<Role>> {
             via: text(row, "via"),
             deeper: row["deeper"].as_bool().unwrap_or(false),
             waiting: row["waiting"].as_u64().unwrap_or(0) as u32,
+            ready: row["ready"].as_u64().unwrap_or(0) as u32,
         };
         // A row that names no account, or a level that is not one, is not a role.
         if !is_account(&role.account)
