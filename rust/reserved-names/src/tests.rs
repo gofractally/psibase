@@ -117,3 +117,36 @@ fn warns_only_when_no_variant_is_valid() {
     assert!(generated.reserved.is_empty());
     assert_eq!(generated.unused_seeds, vec!["!!!".to_string()]);
 }
+
+/// The producer's default name and the account that holds a node's key for
+/// it are never in the list: a package's accounts are made root's, and a
+/// boot whose producer's account is its own could not finish (the packages
+/// service refuses an install with a listed account that is not the
+/// installer's). The faults this catches: `prod` back among the generic
+/// names; a package that declares one of them seeding the list; one of
+/// them reached as a confusable spelling.
+#[test]
+fn the_names_a_boot_gives_the_producer_are_never_reserved() {
+    // The names file of this tree, as the build gives it to the tool
+    let generic: Vec<&str> = include_str!("../generic-names.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    for name in ["prod", "fndrkey"] {
+        assert!(!generic.contains(&name), "{name} is in generic-names.txt");
+    }
+    let mut seeds: BTreeSet<String> = generic.iter().map(|name| name.to_string()).collect();
+    // ... and were a package, or a later edit, to seed them anyway
+    seeds.extend(set(&["prod", "fndrkey", "pr0d"]));
+    let generated = generate(&seeds);
+    for name in ["prod", "fndrkey"] {
+        assert!(
+            !generated.reserved.iter().any(|r| r == name),
+            "{name} is reserved"
+        );
+    }
+    // The rest is reserved as before
+    assert!(generated.reserved.iter().any(|r| r == "admin"));
+    assert!(generated.reserved.iter().any(|r| r == "pr0d"));
+}

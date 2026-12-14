@@ -98,6 +98,17 @@ fn confusable_variants(name: &str) -> Vec<String> {
     results.into_iter().collect()
 }
 
+/// NAMES THIS PACKAGE NEVER LISTS, whatever the seeds say: the names a boot
+/// gives the first producer's account when nobody chooses another (`prod`),
+/// and the account that holds a node's key for it (`fndrkey`,
+/// `psibase::FOUNDER_KEY_ACCOUNT`). A package's accounts are made owned by
+/// the installer, `root`, and the packages service refuses an install
+/// whose listed account is anybody else's: a chain whose producer's
+/// account is its own (held by a node's key, or on a key) could not
+/// finish its boot. Both are shorter than any name an ordinary account can
+/// register, so nothing is lost by not reserving them.
+const NEVER_RESERVED: [&str; 2] = ["prod", "fndrkey"];
+
 struct Generated {
     reserved: Vec<String>,
     /// Seeds for which neither the base name nor any confusable variant
@@ -118,6 +129,9 @@ fn generate(seeds: &BTreeSet<String>) -> Generated {
     let mut reserved = BTreeSet::new();
     let mut unused_seeds = Vec::new();
     for seed in seeds {
+        if NEVER_RESERVED.contains(&seed.as_str()) {
+            continue;
+        }
         let mut any_valid = false;
         for variant in confusable_variants(seed) {
             if AccountNumber::from_exact(&variant).is_ok() {
@@ -128,6 +142,10 @@ fn generate(seeds: &BTreeSet<String>) -> Generated {
         if !any_valid {
             unused_seeds.push(seed.clone());
         }
+    }
+    // (Nor as a confusable spelling of another seed.)
+    for name in NEVER_RESERVED {
+        reserved.remove(name);
     }
     Generated {
         reserved: reserved.into_iter().collect(),
