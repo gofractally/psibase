@@ -1,0 +1,20 @@
+[package]
+name = "teams-client-plugin"
+description = "The Teams client plugin (/client/client-plugin.wasm): teams, channels and messages kept in each member's own files, sealed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+teams-client-api = { path = "api" }
+psibase_client_plugin.workspace = true
+psibase_app_keys.workspace = true
+psio.workspace = true
+ipfs-client-api.workspace = true
+key-roots-client-api.workspace = true
+profiles-client-api.workspace = true

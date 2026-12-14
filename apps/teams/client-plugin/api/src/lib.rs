@@ -1,0 +1,198 @@
+//! The interface of the Teams client plugin: everything its page and its
+//! terminal view ask. A view draws what these answer and says what the
+//! person did; it holds no key, opens no connection and reads no file.
+//!
+//! WHERE THINGS ARE KEPT. Teams has no service. What a person writes in a
+//! team is a file in THEIR OWN files (`apps/<this app>/…`), sealed with a
+//! secret only the team's members hold; a member reads the other members'
+//! files of the same team. So every method that changes something is ONE
+//! transaction of the signed-in person's, which stores their file again.
+//!
+//! All of it is for the app's own views; no other app's plugin is answered.
+
+use psibase_client_plugin::interface;
+use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+/// The most characters of a team's and of a channel's name, and of one message.
+pub const MAX_TEAM_NAME: usize = 40;
+pub const MAX_CHANNEL_NAME: usize = 24;
+pub const MAX_ABOUT: usize = 80;
+pub const MAX_TEXT: usize = 4000;
+/// The most pictures in one message, and the most bytes of one (it is made
+/// smaller by the view before it is given to the plugin).
+pub const MAX_PICTURES: usize = 4;
+pub const MAX_PICTURE: usize = 512 * 1024;
+/// The most members of a team, and the most lines a conversation answers
+/// (the newest; older ones are not asked for yet).
+pub const MAX_MEMBERS: usize = 64;
+pub const MAX_LINES: usize = 500;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Session {
+    pub account: String,
+    /// The person's name in Profiles; their account where they gave none.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TeamRef {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Person {
+    pub account: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+}
+
+/// A team as its lists are drawn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Team {
+    pub id: String,
+    pub name: String,
+    pub people: Vec<Person>,
+    pub channels: Vec<Channel>,
+    /// The teammates the person has a direct conversation with.
+    pub direct: Vec<String>,
+    /// Members whose files could not be read just now: what is shown may
+    /// lack what they wrote.
+    pub unread_from: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Picture {
+    pub name: String,
+    pub mime: String,
+    /// Where it is, for [`api::Api::picture`]: the author's account and a
+    /// name in their files of this team.
+    pub author: String,
+    pub file: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<String>,
+}
+
+/// A message as it is drawn.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Line {
+    pub id: String,
+    pub author: String,
+    pub at_ms: u64,
+    pub text: String,
+    pub edited: bool,
+    pub mentions: Vec<String>,
+    pub pictures: Vec<Picture>,
+    pub reactions: Vec<Reaction>,
+    /// The message this one answers, in its thread; empty: none.
+    pub parent: String,
+    /// An answer that was also sent to the conversation itself.
+    pub also: bool,
+    pub saved: bool,
+    /// How many answers its thread has, when the last one was written and by whom they are.
+    pub thread_count: u32,
+    pub thread_last_ms: u64,
+    pub thread_people: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Thread {
+    pub root: Line,
+    pub replies: Vec<Line>,
+}
+
+/// A line of the Threads and Saved lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Found {
+    pub conversation: String,
+    pub line: Line,
+    /// For a thread: its newest answer.
+    pub last: Option<Line>,
+}
+
+/// A picture given with a message: its bytes as the view made them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct NewPicture {
+    pub name: String,
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct NewMessage {
+    pub text: String,
+    pub mentions: Vec<String>,
+    pub pictures: Vec<NewPicture>,
+    pub parent: String,
+    pub also: bool,
+}
+
+interface! {
+    pub trait Api = "teams" {
+        fn login(user: String, service: String, chain: String);
+
+        /// Who is signed in.
+        fn session() -> Session;
+        /// The teams the person is in.
+        fn teams() -> Vec<TeamRef>;
+        /// A team's lists. None: the person is not in it.
+        fn team(team: String) -> Option<Team>;
+        /// Reads every member's file of the team again. The answer: whether
+        /// anything changed.
+        fn refresh(team: String) -> bool;
+
+        /// The lines of a conversation, oldest first (the newest
+        /// [`MAX_LINES`]). `conversation`: a channel's id, or `@account`.
+        /// An answer in a thread is in it only if it was also sent there.
+        fn lines(team: String, conversation: String) -> Vec<Line>;
+        fn thread(team: String, conversation: String, root: String) -> Option<Thread>;
+        /// Every thread of the team the person wrote in or is mentioned in.
+        fn threads(team: String) -> Vec<Found>;
+        fn saved(team: String) -> Vec<Found>;
+        /// A picture's bytes. None: its author's files do not have it now.
+        fn picture(team: String, author: String, file: String) -> Option<Vec<u8>>;
+
+        // ---- each of these is one transaction of the person's own ----
+        fn send(team: String, conversation: String, message: NewMessage) -> String;
+        fn edit(team: String, conversation: String, line: String, text: String) -> String;
+        /// Puts the person's reaction on a line, or takes it back if it is there.
+        fn react(team: String, conversation: String, line: String, emoji: String) -> String;
+        fn save(team: String, line: String, on: bool) -> String;
+        /// Makes a team with one channel, `general`. Answers its id.
+        fn create_team(name: String) -> String;
+        /// Answers the channel's id.
+        fn create_channel(team: String, name: String, about: String) -> String;
+        /// Puts an invitation for `account` in the person's own files,
+        /// sealed so that only that account opens it. Answers a sentence.
+        fn invite(team: String, account: String) -> String;
+        /// Looks in `inviter`'s files for an invitation to the person and
+        /// joins the team it names. Answers the team's id.
+        fn join(inviter: String) -> String;
+    }
+}
+
+pub mod events {
+    use super::*;
+    interface! {
+        pub trait Api = "teams.events" {
+            /// What is shown of this team may have changed: read it again.
+            fn changed(team: String);
+            /// The list of teams changed.
+            fn teams_changed();
+        }
+    }
+}

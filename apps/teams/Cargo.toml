@@ -1,0 +1,31 @@
+# Teams: the Rust of the app. There is NO service here: the app is pages, a
+# client plugin and a terminal view, and nothing of it runs on the chain.
+#
+# The psibase crates are taken from the checkout this directory is in
+# (../../rust, ../../packages/user): the same sources every app of the
+# network's own is built from.
+
+[workspace]
+resolver = "2"
+members = ["client-plugin", "client-plugin/api"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+publish = false
+
+[workspace.dependencies]
+psibase_client_plugin = { path = "../../rust/psibase_client_plugin" }
+psibase_app_keys = { path = "../../rust/psibase_app_keys" }
+psio = { path = "../../external/psio/rust/psio" }
+# Other apps' client plugins: their interfaces only.
+ipfs-client-api = { path = "../../packages/user/Ipfs/client-plugin/api" }
+key-roots-client-api = { path = "../../packages/user/KeyRoots/client-plugin/api" }
+profiles-client-api = { path = "../../packages/user/Profiles/client-plugin/api" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
