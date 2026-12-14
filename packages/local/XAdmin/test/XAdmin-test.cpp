@@ -1550,12 +1550,13 @@ TEST_CASE("x-admin: an appointed account's session by cookie acts only from the 
    // authority of the request decides them: a browser would have asked
    // first (a preflight); a client that does not ask is what is tested.
 
-   // A plain read with the cookie is answered, to a page that cannot read it
-   CHECK(f.send("GET", "/config", "", {remote, byCookie}).status == HttpStatus::ok);
+   // A plain read with the cookie is the admin page's own, or is refused
+   CHECK(f.send("GET", "/config", "", {remote, byCookie, {"Sec-Fetch-Site", "same-origin"}})
+             .status == HttpStatus::ok);
    {
       auto reply =
           f.send("GET", "/config", "", {remote, byCookie, {"Origin", "https://evil.psibase.io"}});
-      CHECK(reply.status == HttpStatus::ok);
+      CHECK(reply.status == HttpStatus::forbidden);
       CHECK(!hasHeader(reply, "Access-Control-Allow-Origin"));
    }
 
@@ -1592,7 +1593,7 @@ TEST_CASE("x-admin: an appointed account's session by cookie acts only from the 
    CHECK(elsewhere(ownOrigin) != HttpStatus::forbidden);
    CHECK(elsewhere(ownOrigin) != HttpStatus::unauthorized);
    CHECK(elsewhere("https://x-packages.psibase.io") != HttpStatus::forbidden);
-   CHECK(f.send("GET", "/peers", "", {remote, byCookie}, "x-peers.psibase.io").status ==
+   CHECK(f.send("GET", "/peers", "", {remote, byCookie, {"Origin", ownOrigin}}, "x-peers.psibase.io").status ==
          HttpStatus::ok);
 
    // From the admin host's own page: accepted
@@ -2905,7 +2906,9 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
    {
       INFO(by.name);
       {
-         auto view = f.vault({remote, by});
+         // (The account's cookie, as its bearer token does not, needs the
+         // request to be the admin page's own.)
+         auto view = f.vault({remote, by, {"Origin", ownOrigin}});
          CHECK(view.state() == "unlocked");
          CHECK(view.admin(f.passkey.id) == "sealed");
          CHECK(view.mine().first.empty());

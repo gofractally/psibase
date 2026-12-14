@@ -1851,11 +1851,19 @@ namespace LocalService::AdminLogin
 
    bool cookieMayAct(const HttpRequest& req)
    {
-      bool read = (req.method == "GET" || req.method == "HEAD") && !req.getHeader("upgrade");
-      if (read)
-         return true;
-      auto origin = req.getHeader("origin");
-      return origin && (isOwnOrigin(req, *origin) || isAdminOriginFor(req, *origin));
+      // On the admin host: the rule of the admin's own cookie.
+      if (adminRootHost(req.host))
+         return fromAdminPage(req);
+      // On another host of the node the admin page is another origin, and
+      // a browser names it in what the page asks there (a request across
+      // origins carries its Origin): that origin, or the host's own.
+      // Without an Origin only a page of the host itself counts. A request
+      // another host's page caused without naming itself, and a caller
+      // that says nothing of where it is from, do not.
+      if (auto origin = req.getHeader("origin"))
+         return isOwnOrigin(req, *origin) || isAdminOriginFor(req, *origin);
+      auto site = req.getHeader("sec-fetch-site");
+      return site && iequal(*site, "same-origin");
    }
 
    bool tokenAuthorizes(const HttpRequest& req)
