@@ -2043,7 +2043,7 @@ TEST_CASE("x-signup: where the visitor was going is carried from the first reque
    // CHECKED AGAIN AS IT LEAVES: what is stored is not believed for being
    // stored. The ticket's row, changed underneath the service to something
    // that is no destination, gives none.
-   auto key = std::tuple{XSignup::service, std::uint16_t{7}, std::uint8_t{0}, mine.ticket};
+   auto key = std::tuple{XSignup::service, std::uint16_t{6}, std::uint8_t{0}, mine.ticket};
    auto row = f.t.kvGet<SignupTicket>(DbId::subjective, key);
    REQUIRE(row.has_value());
    CHECK(row->next == "chat/room");
