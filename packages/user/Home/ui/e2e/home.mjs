@@ -456,11 +456,12 @@ await step(p, `NO WELCOME WHERE NONE IS DUE: an address that names an inviter wh
 
 // THE APPS THIS WALK OPENS, IN THE DOCK. The dock shows and frames only what the App Store says is the account's
 // (README, decision 45): the network's pre-added apps and what the account added from the store's list. A chain
-// booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources and Contacts, and its store lists nothing
-// (an app's listing is uploaded by the app's own account; no script of the tree does that), so nobody can add the
-// Terminal, Symbols, the Exchange, Favor or the test's asking app there. The walk therefore PUTS THEM IN THE
-// NETWORK'S PRE-ADDED LIST for as long as it runs (the store's own `setPreAdded`, as the store's account), and puts
-// the list back as it was when it ends.
+// booted by demo-chain.sh pre-adds the Wallet, Files, Profile, Resources, Contacts and Favor, and its store lists
+// the apps whose packages carry a listing (the packages list themselves, at a boot and at an install:
+// packages/user/AppStore/STORE.md, "A package that lists itself"; nothing is uploaded or listed by hand). The
+// test's asking app is in no package and is not listed, and a new account has not added the Terminal, Symbols,
+// the Exchange or Invite. The walk therefore PUTS WHAT IT OPENS IN THE NETWORK'S PRE-ADDED LIST for as long as it
+// runs (the store's own `setPreAdded`, as the store's account), and puts the list back as it was when it ends.
 const NEEDED = ["cli", SHOP, "symbol", "exchange", "favor", "invite"];
 /** Fuel for an account that is to act, from the treasury (the producer's own tokens), as boot-chain.sh gives it. */
 const fuel = (account) => {
@@ -1718,10 +1719,13 @@ await step(p, "the Terminal, from the dock: every app's text screen in a page, t
     check(!own.some((x) => x.startsWith("supervisor")), `the terminal's page made frames of its own: ${own.join(", ")}`);
     const docks = page.frames().filter((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `supervisor.${root}`);
     check(docks.length === 1 && new URL(docks[0].url()).pathname === "/host.html", `the dock's page holds ${docks.length} frames of the supervisor's host`);
-    // The terminal's page carries an icon of its own, and told the dock: the bar shows it now beside the app's name, in place of the letter.
+    // The Terminal is listed, so the bar shows its listing's icon beside the app's name, in place of the letter (a page's own icon is used only for an app that is not listed).
+    // (The faults: the bar showing no icon, or another app's listing icon, for a listed app.)
     await page.waitForSelector("#here img.mark.icon", { timeout: T });
     const icon = await page.locator("#here img.mark.icon").getAttribute("src");
-    check(icon?.startsWith("data:image/svg+xml,"), `the bar shows ${String(icon).slice(0, 40)} for the Terminal`);
+    // (Held on the path and query, whether the address is written from the root or in full.)
+    const iconAt = /^https?:\/\//.test(icon ?? "") ? `${new URL(icon).pathname}${new URL(icon).search}` : (icon ?? "");
+    check(/^\/proxy\/appstore\/listing\/cli\/icon\?v=[A-Za-z0-9]+$/.test(iconAt), `the bar shows ${String(icon).slice(0, 40)} for the Terminal`);
     await shot("6-terminal");
     return `${asked}; the wallet's screen: "${line}"; the terminal's page has no supervisor frame of its own`;
 });

@@ -38,11 +38,12 @@
 //   node arrive.mjs <port> [app that is listed and not pre-added] [another such app] [a third]
 //                                    (default: exchange favor contacts; and `tokens` listed, not pre-added, for the row)
 //
-// THE CHAIN IT NEEDS IS NOT WHAT demo-chain.sh BOOTS (that chain's store lists no app, and pre-adds the wallet and
-// Contacts; this walk then breaks at "the store's page of contacts is in front…"). It needs:
+// THE CHAIN IT NEEDS IS NOT QUITE WHAT demo-chain.sh BOOTS (that chain pre-adds the wallet, Contacts and Favor;
+// this walk then breaks at "the store's page of contacts is in front…"). It needs:
 //   - each app named above, AND THE APP STORE ITSELF (`appstore`: the bar names it by its listing, with its icon),
-//     LISTED in the store, the listing written by the app's own account, which needs fuel:
-//     psibase files upload packages/user/AppStore/listings/<app> -S <app> --to /listing, then `files list` the same;
+//     LISTED in the store. A booted chain has that already: each app's package carries its listing and lists
+//     itself, at a boot and at an install (packages/user/AppStore/STORE.md, "A package that lists itself");
+//     nothing is uploaded or listed by hand;
 //   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
 //     none of the apps named above, and not tokens.
 //
