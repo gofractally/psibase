@@ -1163,6 +1163,23 @@ TEST_CASE("Producers: a keyless test chain is open while its producer's account 
            AuthAny::service);
 
    CHECK(acts(root, {}));
+   // A signature nobody asked for (a key that is no account's here) is
+   // checked and then not needed: the transaction is taken ...
+   CHECK(acts(root, {gary_keys}));
+   CHECK(acts(root, {gary_keys, frank_keys}));
+   // ... but a claim whose signature is not one of its key is refused,
+   // needed or not.
+   {
+      auto bad = t.signTransaction(
+          t.makeTransaction({transactor<Nft>{root.id, Nft::service}.mint(std::nullopt)}),
+          {gary_keys});
+      REQUIRE(bad.proofs.size() == 1);
+      auto& proof = bad.proofs[0];
+      proof[proof.size() / 2] ^= 1;
+      auto trace = t.pushTransaction(bad);
+      REQUIRE(trace.error.has_value());
+      CHECK(trace.error->find("Authorization for") == std::string::npos);
+   }
 
    // The producer's account takes a key: nothing else changes, and the
    // producer still signs no blocks.
@@ -1298,6 +1315,47 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
       CHECK(!acts(root, {gary_keys}));
       // ... and the two others still decide
       CHECK(acts(root, {gary_keys, elena_keys}));
+   }
+
+   SECTION("the one producer's account owned by an account the producers own: refused, in a few calls")
+   {
+      // As a boot fault left it once: the producer's account on
+      // auth-delegate, owned by an account whose authority is the
+      // producers' (`root` on a booted chain). Asking the producers asks
+      // the producer's account, which asks the producers: this service is
+      // asked a second time and says no there, so the answer is a plain
+      // refusal after a fixed number of calls, whatever is signed. It does
+      // not depend on the limit of nested calls or on any limit of an
+      // engine.
+      auto owner = ruledBy(t, "rootlike", Producers::producerAccountStrong);
+      REQUIRE(elena.with({elena_keys}).to<AuthDelegate>().setOwner(owner.id).succeeded());
+      REQUIRE(
+          elena.with({elena_keys}).to<Accounts>().setAuthServ(AuthDelegate::service).succeeded());
+      REQUIRE(producers.to<Producers>()
+                  .setProducers(std::vector<Producer>{keyless(elena.id)})
+                  .succeeded());
+      settle(t);
+      for (const KeyList& keys :
+           {KeyList{}, KeyList{elena_keys}, KeyList{gary_keys}, KeyList{elena_keys, gary_keys}})
+      {
+         for (auto* account : {&root, &owner})
+         {
+            auto trace = account->with(keys).to<Nft>().mint(std::nullopt);
+            REQUIRE(trace.failed("Authorization for " + account->id.str() + " -> nft::mint failed"));
+            // transact asks auth-delegate (the account), which asks this
+            // service, which asks auth-delegate (the producer's account),
+            // which asks auth-delegate (its owner), which asks this
+            // service again: five questions, and no more.
+            auto text = prettyTrace(trace.trace());
+            std::ranges::transform(text, text.begin(),
+                                   [](unsigned char c) { return std::tolower(c); });
+            std::size_t asked = 0;
+            for (auto pos = text.find("::checkauthsys"); pos != std::string::npos;
+                 pos      = text.find("::checkauthsys", pos + 1))
+               ++asked;
+            CHECK(asked == 5);
+         }
+      }
    }
 
    SECTION("a producer whose name is no account's is not counted, and stops nothing")
