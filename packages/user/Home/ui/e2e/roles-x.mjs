@@ -5,18 +5,28 @@
 // The same calls as the person, before the role, are the control: there the person IS answered.
 // AND THE VAULT: in the role every export of host:vault that reads or uses the person's secrets must be REFUSED in
 // plain words ("Keys are not available while acting as <role>"); only the status is answered, naming the role.
+// AND A CLIENT PLUGIN'S HOST CALLS FOR ITS APP'S OWN KEYS IN THE VAULT (`vault_status`, `vault_xpub`, `vault_sign`,
+// `vault_names`, `vault_ticket`: a wallet's): from the page of an app whose own client plugin makes them (the Bitcoin
+// app's plugin: its `wallet_*` methods hand each straight to the host), told the team. As the person the extended
+// public key IS answered (the control); in the role only the status is, a number, and every other one is refused in
+// the same words, and the person's key is in no answer.
 //
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, AuthMulti and Profiles installed, never somebody's demo):
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
 //   [ROLES_FUEL_AMOUNT=<ten-thousandths of PSI given to each account made, default 10000 = 1 PSI: the least that was seen to do; the treasury is read first and the walk refuses to start where it is too low>]
+//   ROLES_WALLET_APP=<an account whose site is a page that loads /common/common-lib.js and whose
+//   /client/client-plugin.wasm is the Bitcoin app's client plugin (apps/bitcoin/client-plugin); pre-added in the store
+//   (appstore `setPreAdded`) so that the dock frames it. Nothing of the Bitcoin app's service is needed, or called.>
 //   node roles-x.mjs <port>
 // (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use.)
 // (Like the other walks here it is run from a folder where `playwright-core` resolves, beside lib.mjs; copied there,
 // it is told where fuel.sh is with ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh.)
 // It ends "all held" or "<n> failed", each export on a line of its own. Faults it is known to catch, by name: the
 // accounts reader answering the person (`legacySaid`), the vault's status naming the person (`vaultNamed`), a vault
-// operation let through (`vaultRefusal`).
+// operation let through (`vaultRefusal`), and, PLANTED IN THE SUPERVISOR INSTALLED ON THE CHAIN (2026-12-14): a client
+// plugin's host calls let through to the vault in a role (host.ts `keysFor` not refusing): the wallet's extended
+// public key, signature, names and tickets were answered to the app in the role, the key THE SAME AS THE PERSON'S.
 import { execFileSync } from "node:child_process";
 import { HOME, person, signUpAtWww, rand, T, browser, frameOf } from "./lib.mjs";
 import fs from "node:fs";
@@ -98,6 +108,44 @@ const secrets = [
     ["host", "vault", "keys", "requestDestroy", ["walk"]],
     ["host", "vault", "keys", "deriveSecret", ["walk", "walk", 32]],
 ];
+/**
+ * A CLIENT PLUGIN'S HOST CALLS FOR ITS APP'S OWN KEYS: [the plugin's method, its arguments, the host call it makes].
+ * (The path is BIP84's account 0 on testnet; the digest is 32 bytes of nothing. Nothing is sent anywhere.)
+ */
+const WALLET = need("ROLES_WALLET_APP");
+const HARD = 0x80000000;
+const ACCOUNT_PATH = [(HARD | 84) >>> 0, (HARD | 1) >>> 0, HARD >>> 0];
+const WKEY = { seed: "bitcoin", path: ACCOUNT_PATH, tweak: "" };
+const walletCalls = [
+    ["wallet_status", {}, "vault_status"],
+    ["wallet_xpub", { key: WKEY }, "vault_xpub"],
+    ["wallet_sign", { items: [{ kind: 0, key: { ...WKEY, path: [...ACCOUNT_PATH, 0, 0] }, digest: "33".repeat(32) }] }, "vault_sign"],
+    ["wallet_names", {}, "vault_names"],
+    ["wallet_ticket", { kind: 1, seed: "bitcoin" }, "vault_ticket (show)"],
+    ["wallet_ticket", { kind: 2, seed: "imported/1" }, "vault_ticket (bring in)"],
+];
+/** The page of the wallet's app, framed by the dock; each call is made by the page to its own app's client plugin, as the account the page is told. */
+const walletAnswers = async () => {
+    await page.goto(`${HOME}/@${WALLET}/`);
+    await page.waitForFunction((a) => window.__home?.account && window.__home.active === a, WALLET, { timeout: T });
+    let f;
+    for (let i = 0; i < 60 && !(f = frameOf(page, WALLET)); i++) await page.waitForTimeout(500);
+    if (!f) throw new Error(`the dock made no frame for ${WALLET}: is it pre-added in the store? (see the top of this file)`);
+    const told = await Promise.race([f.evaluate(async () => (await import("/common/common-lib.js")).account.ready), new Promise((r) => setTimeout(() => r("(no answer in 30 s)"), 30000))]);
+    const out = [];
+    for (const [method, args, hostCall] of walletCalls) {
+        const one = f.evaluate(async (c) => {
+            try {
+                const plugin = (window.__walkPlugin ??= (await import("/common/common-lib.js")).clientPlugin());
+                return { answer: await plugin.callAs(c.told, c.method, c.args) };
+            } catch (e) {
+                return { failed: String(e?.message ?? e) };
+            }
+        }, { method, args, told });
+        out.push([hostCall, await Promise.race([one, new Promise((r) => setTimeout(() => r({ failed: "(no answer in 40 s)" }), 40000))])]);
+    }
+    return { told, out };
+};
 /** The page of the app, framed by the dock; each call is made by the page's own supervisor, as any page's is. */
 const answers = async (as, more = []) => {
     await page.goto(`${HOME}/@${APP}/`);
@@ -137,6 +185,10 @@ try {
     const own = await answers(name);
     const ownCarry = own.out.filter(([, r]) => carries(r, name)).map(([n]) => n);
     say(own.told === name && ownCarry.includes("host:accounts/api.getCurrentUser"), `CONTROL, AS THE PERSON: the page is told ${own.told}; the person is carried by ${JSON.stringify(ownCarry)}`);
+    // THE CONTROL OF THE WALLET'S HOST CALLS, as the person: their vault answers the app's extended public key, so the refusal below can fail.
+    const ownWallet = await walletAnswers();
+    const ownKey = ownWallet.out.find(([n]) => n === "vault_xpub")?.[1]?.answer;
+    say(ownWallet.told === name && typeof ownKey === "string" && /^[0-9a-f]{156}$/i.test(ownKey), `CONTROL, AS THE PERSON: the page of ${WALLET} is told ${ownWallet.told}; its plugin's host calls are answered: ${ownWallet.out.map(([n, r]) => `${n} ${short(r).slice(0, 60)}`).join("; ")}`);
     await page.goto(`${HOME}/`);
     await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
     await page.locator("#me").click();
@@ -153,6 +205,14 @@ try {
     }
     const status = role.out.find(([n]) => n === "host:vault/keys.status")?.[1];
     say(status?.answer?.account === team && !status.answer.page, `host:vault/keys.status names the role and no page: ${short(status ?? { failed: "(not called)" })}`);
+    // A CLIENT PLUGIN'S HOST CALLS FOR ITS APP'S OWN KEYS, in the role: the status and nothing else.
+    const roleWallet = await walletAnswers();
+    say(roleWallet.told === team, `IN THE ROLE the page of ${WALLET} is told ${roleWallet.told} (the team, ${team})`);
+    for (const [hostCall, r] of roleWallet.out) {
+        if (hostCall === "vault_status") say(typeof r.answer === "number" && r.answer >= 0 && r.answer <= 3, `${hostCall} (a client plugin's host call) is answered a state, a number, and nothing else: ${short(r)}`);
+        else say("failed" in r && r.failed.includes(words), `${hostCall} (a client plugin's host call) is REFUSED in the role, in the words: ${short(r)}`);
+        say(!carries(r, name) && !(typeof ownKey === "string" && JSON.stringify(r).toLowerCase().includes(ownKey.toLowerCase())), `${hostCall} carries neither the person nor the person's key in the role`);
+    }
     say((await page.evaluate(() => window.__home.role?.path?.length)) === 2, "the role is still in use after the calls");
 } catch (e) {
     failed++;
