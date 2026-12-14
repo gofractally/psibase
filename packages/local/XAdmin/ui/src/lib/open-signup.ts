@@ -69,19 +69,27 @@ const head = async () => {
     return { refBlockIndex: h.refBlockIndex as number, refBlockSuffix: h.refBlockSuffix as number, timeSeconds: seconds };
 };
 
-export const openSignup = async (how: OpenSignup): Promise<void> => {
-    const signup = signupAdmin();
-    const vault = vaultAdmin();
-    const info: InviterInfo = await signup.inviter();
-    if (!info.key) throw new Error(info.unavailable ?? "The node's vault gave no key for the sign-up account.");
-    if (info.token == null || info.precision == null)
-        throw new Error("This network bills in no token yet: there is nothing to give the sign-up account.");
-    const token = info.token;
-    const fuel = amountUnits(how.fuel, info.precision);
-    const balance = amountUnits(how.balance, info.precision);
-    const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
+/** Who signs as the producer's account, and how the page is told what is being done. */
+export interface AsProducer {
+    /** The producer's account: the node's configured producer name. */
+    producer: string;
+    passkeys: Passkeys;
+    /** A test node (the vault's view says `development`): no passkey is asked for. */
+    development: boolean;
+    /** What is being done now, for the page to say. */
+    progress: (words: string) => void;
+}
 
-    /** One transaction as the producer's account: built, signed by the vault after a touch, pushed, in a block. */
+/**
+ * TRANSACTIONS AS THE PRODUCER'S ACCOUNT: `send` builds one (the page's
+ * wasm, given the chain's head), has its digest signed by the vault's key
+ * for the producer's account after ONE TOUCH of the admin's passkey,
+ * pushes it and waits until it is in a block. `producerKey`: that key's
+ * public half, which a builder names as the transaction's claim.
+ */
+export const asProducer = async (how: AsProducer) => {
+    const vault = vaultAdmin();
+    const producerKey = await accountKeyPem(post, PRODUCER_ACCOUNT_KEY);
     const send = async (what: string, build: (at: Awaited<ReturnType<typeof head>>) => Uint8Array) => {
         how.progress(`${what}: touch your passkey to sign as ${how.producer}.`);
         const transaction = build(await head());
@@ -102,6 +110,19 @@ export const openSignup = async (how: OpenSignup): Promise<void> => {
         );
         if (trace.error) throw new Error(`${what}: ${trace.error}`);
     };
+    return { send, producerKey };
+};
+
+export const openSignup = async (how: OpenSignup): Promise<void> => {
+    const signup = signupAdmin();
+    const info: InviterInfo = await signup.inviter();
+    if (!info.key) throw new Error(info.unavailable ?? "The node's vault gave no key for the sign-up account.");
+    if (info.token == null || info.precision == null)
+        throw new Error("This network bills in no token yet: there is nothing to give the sign-up account.");
+    const token = info.token;
+    const fuel = amountUnits(how.fuel, info.precision);
+    const balance = amountUnits(how.balance, info.precision);
+    const { send, producerKey } = await asProducer(how);
 
     if (!info.ready) {
         if (info.exists)
