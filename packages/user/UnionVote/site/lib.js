@@ -39,6 +39,15 @@ export const f = (o, name) => o?.[name] ?? o?.[name.replace(/-([a-z])/g, (_, c) 
 
 export const reasonOf = (e) => (e && typeof e === "object" && "message" in e ? String(e.message) : String(e));
 
+/**
+ * A send made in a role (a company voting through a person) may end as a proposal that waits for the others: the
+ * host then answers the send as NOT sent, with a failure of the kind `proposed` ("proposed: Proposed for <name> —
+ * waiting for approval"). The words to show for such a failure, in the host's wording without the kind; null for
+ * any other failure. The kind is the literal start of the message and nothing else: the words after it are Home's.
+ */
+const PROPOSED = "proposed: ";
+export const proposedNotice = (message) => (typeof message === "string" && message.startsWith(PROPOSED) ? message.slice(PROPOSED.length).trim() || "Proposed — waiting for approval" : null);
+
 /** A time as the chain writes it. */
 export const time = (t) => (t ? new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t}Z`) : null);
 export const when = (date) => (date ? date.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
