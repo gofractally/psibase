@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
+import { knownWho, welcomeShown, ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -222,6 +222,16 @@ describe("nobody is signed in", () => {
     it("the bar's account control is the call to sign up or sign in, and with an account the menu", () => {
         expect(accountControl(null)).toEqual({ is: "call", label: "Sign up / Sign in" });
         expect(accountControl("alice")).toEqual({ is: "menu" });
+    });
+    it("until the network has answered who is signed in, nobody is known: no call to sign in, no menu, and no welcome of a visitor's", () => {
+        expect(knownWho(false, null)).toBeUndefined();
+        expect(knownWho(true, null)).toBeNull();
+        expect(knownWho(true, "alice")).toBe("alice");
+        expect(accountControl(knownWho(false, null))).toEqual({ is: "wait" });
+        expect(welcomeShown(knownWho(false, null), false)).toBe(false);
+        expect(welcomeShown(null, false)).toBe(true);
+        expect(welcomeShown(null, true)).toBe(false);
+        expect(welcomeShown("alice", false)).toBe(false);
     });
     it("over an app that did not open for a visitor the dock points to that one call, by its own label", () => {
         const words = visitorWords("Wallet");
