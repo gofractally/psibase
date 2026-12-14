@@ -123,6 +123,8 @@ CLPSI="$TARGET/rust/release/clpsi"
 
 # What every driver is given. Each has a chain, a port and homes of its own.
 export CLPSI CLPSI_NODE="$TOOLS" CLPSI_DEV="$APPS/tokens" CLPSI_ECHO="$APPS/echo" CLPSI_APPS="$APPS" CLPSI_HOST="$HOST"
+# (exchange_test.py: the Exchange package of the tool set, and the exchange's modules of this build.)
+export EXCHANGE_PSI="$TOOLS/share/psibase/packages/Exchange.psi" EXCHANGE_DEV="$APPS/exchange"
 
 red=""
 summary=""
