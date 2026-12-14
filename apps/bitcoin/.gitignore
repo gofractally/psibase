@@ -1,0 +1,8 @@
+# Everything a build makes.
+/target/
+/bitcoin.app/
+/bitcoin.app.new/
+# What a build of the page keeps for itself.
+/site/.vite-cache
+# Written by tools/configure.mjs: it holds a path of this computer.
+/.cargo/config.toml

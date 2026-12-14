@@ -487,14 +487,23 @@ describe("the account's published keys, an app each", () => {
         const refused = carry.keyRows("alice", "chat", true);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: false, code: "unavailable", message: "vault-locked: nothing was sent" }));
         await expect(refused).rejects.toThrow("nothing was sent");
+        // THE LOOK AT THE DOCK'S START says so (`marked`), and only it: the frame then answers from its marks alone.
+        void carry.keyRows("alice", undefined, false, true).catch(() => undefined);
+        expect(posted.at(-1)).toEqual({ type: REQUEST, channel: "dock", action: "key-rows", id: posted.at(-1)!.id, as: "alice", press: false, marked: true });
+        void carry.keyRows("alice", "chat", true, true).catch(() => undefined);
+        expect("marked" in posted.at(-1)!).toBe(false);
         // A ROW OF ANOTHER PASSKEY's key, and the account's own row (no app's name, kind 3, said only as another's).
         const others = carry.keyRows("alice", undefined, false);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "", kind: 3, other: true }, { app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 0 }] }));
         expect(await others).toEqual([{ app: "", kind: 3, other: true }, { app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 0 }]);
+        // THE ACCOUNT'S OLDER KEY ROOTS of another passkey: no app's name either, kind 4, said only as another's.
+        const roots = carry.keyRows("alice", undefined, false);
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "", kind: 3, other: true }, { app: "", kind: 4, other: true }, { app: "chat", kind: 2 }] }));
+        expect(await roots).toEqual([{ app: "", kind: 3, other: true }, { app: "", kind: 4, other: true }, { app: "chat", kind: 2 }]);
         // Its removal names it: the empty name, with the press.
         void carry.keyRows("alice", "", true).catch(() => undefined);
         expect(posted.at(-1)).toMatchObject({ action: "key-rows", remove: "", press: true });
-        for (const rows of ["x", [{ app: "Chat", kind: 1 }], [{ app: "chat", kind: 3 }], [{ app: "chat" }], [null], [{ app: "", kind: 3 }], [{ app: "", kind: 1, other: true }], [{ app: "chat", kind: 0, other: true }], [{ app: "chat", kind: 1, other: "yes" }]]) {
+        for (const rows of ["x", [{ app: "Chat", kind: 1 }], [{ app: "chat", kind: 3 }], [{ app: "chat" }], [null], [{ app: "", kind: 3 }], [{ app: "", kind: 1, other: true }], [{ app: "", kind: 4 }], [{ app: "chat", kind: 4, other: true }], [{ app: "", kind: 5, other: true }], [{ app: "chat", kind: 0, other: true }], [{ app: "chat", kind: 1, other: "yes" }]]) {
             const odd = carry.keyRows("alice", undefined, false);
             carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows }));
             await expect(odd).rejects.toThrow();
@@ -513,41 +522,5 @@ describe("the account's published keys, an app each", () => {
         expect(told).toEqual([]);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "chat", kind: 1 }] }));
         expect(await looked).toEqual([{ app: "chat", kind: 1 }]);
-    });
-});
-
-describe("the account's key roots", () => {
-    it("are asked about on the dock's own channel; the press is said only as the boolean true", async () => {
-        const { carry, posted } = made();
-        const looked = carry.roots("alice", false);
-        expect(posted.at(-1)).toMatchObject({ type: REQUEST, channel: "dock", action: "key-roots", as: "alice", press: false });
-        carry.back(back("dock", { kind: "key-roots", id: posted.at(-1)!.id, ok: true, state: "unpublished" }));
-        expect(await looked).toBe("unpublished");
-        const pressed = carry.roots("alice", true);
-        expect(posted.at(-1)).toMatchObject({ action: "key-roots", as: "alice", press: true });
-        carry.back(back("dock", { kind: "key-roots", id: posted.at(-1)!.id, ok: true, state: "published" }));
-        expect(await pressed).toBe("published");
-        void carry.roots("alice", "yes" as unknown as boolean).catch(() => undefined);
-        expect(posted.at(-1)).toMatchObject({ action: "key-roots", press: false });
-        const refused = carry.roots("alice", true);
-        carry.back(back("dock", { kind: "key-roots", id: posted.at(-1)!.id, ok: false, code: "unavailable", message: "chain: the node answered 500" }));
-        await expect(refused).rejects.toThrow("the node answered 500");
-        const odd = carry.roots("alice", false);
-        carry.back(back("dock", { kind: "key-roots", id: posted.at(-1)!.id, ok: true, state: "whatever" }));
-        await expect(odd).rejects.toThrow();
-    });
-    it("NO PAGE'S REQUEST FOR IT IS CARRIED, with a press or without, and an answer on a page's channel is not the dock's", async () => {
-        const { carry, posted, told } = made();
-        carry.from(1, "chat", ask("open"));
-        const before = posted.length;
-        expect(carry.from(1, "chat", ask("key-roots", { id: 5, as: "alice", press: true }))).toBe(true);
-        expect(carry.from(1, "chat", ask("key-roots", { id: 6, as: "alice", press: false }))).toBe(true);
-        expect(posted).toHaveLength(before);
-        expect(told).toEqual([]);
-        const looked = carry.roots("alice", false);
-        carry.back(back("chat:1:c1", { kind: "key-roots", id: posted.at(-1)!.id, ok: true, state: "published" }));
-        expect(told).toEqual([]);
-        carry.back(back("dock", { kind: "key-roots", id: posted.at(-1)!.id, ok: true, state: "unpublished" }));
-        expect(await looked).toBe("unpublished");
     });
 });

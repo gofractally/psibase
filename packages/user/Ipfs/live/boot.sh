@@ -32,8 +32,11 @@ fi
 mkdir -p "$DIR"
 export PSINODE_RS_PREFIX=$BUILD
 export PSIBASE_ADMIN_ENROLL_PASSWORD=${PSIBASE_ADMIN_ENROLL_PASSWORD:-$(python3 -c "import secrets;print(secrets.token_hex(12))")}
+# A test node (--insecure-test-mode: its vault is unlocked with no passkey and
+# its socket is its admin; rust/node/psinode/VAULT.md, section 9). The node
+# takes the option only on this machine and under .localhost or lvh.me.
 nohup "$NODE" "$DIR" --producer prod --host "$HOST" --listen "https://127.0.0.1:$PORT" --listen "$DIR/socket" \
-    --tls-cert "$CERT" --tls-key "$KEY" ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
+    --tls-cert "$CERT" --tls-key "$KEY" --insecure-test-mode ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
 PID=$!
 echo $PID > "$DIR/psinode.pid"
 for _ in $(seq 1 60); do [ -S "$DIR/socket" ] && break; sleep 0.5; done

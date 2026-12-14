@@ -96,18 +96,20 @@ class Admin:
 
 class TcpAdmin(Admin):
     '''The same over loopback TCP, with no forwarding header: a browser or
-    a script on the node's own machine. The host is a localhost name, where
-    plain http is this host's own origin.'''
+    a script on the node's own machine, over the node's https listener (a
+    node serves nothing over plain HTTP on a port).'''
     def __init__(self, node, port):
         self.node = node
         self.port = port
         self.host = 'x-admin.psibase.localhost'
-        self.origin = 'http://%s:%d' % (self.host, port)
+        self.origin = 'https://%s:%d' % (self.host, port)
     def request(self, method, path, service='x-admin', headers={}, **kw):
         headers = dict(headers)
         headers['Host'] = '%s.psibase.localhost:%d' % (service, self.port)
-        return requests.request(method, 'http://127.0.0.1:%d%s' % (self.port, path), headers=headers,
-                                allow_redirects=False, timeout=10, **kw)
+        import urllib3
+        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        return requests.request(method, 'https://127.0.0.1:%d%s' % (self.port, path), headers=headers,
+                                allow_redirects=False, timeout=10, verify=False, **kw)
     def get(self, path, headers={}, service='x-admin'):
         return self.request('GET', path, service, headers)
     def post(self, path, body=None, headers={}, origin=True):
@@ -145,10 +147,26 @@ def log_of(node):
     except FileNotFoundError:
         return ''
 
+# A node serves nothing over plain HTTP on a port (rust/node/psinode/VAULT.md,
+# section 8a): a test node with a TCP listener listens with https, with the
+# development CA's certificate for psibase.localhost (PSIBASE_CA names the
+# CA's directory; ~/.psibase-dev-ca if it is not set). The tests here are of
+# x-admin, not of TLS: the client does not check the certificate.
+DEV_CA = os.environ.get('PSIBASE_CA') or os.path.expanduser('~/.psibase-dev-ca')
+TLS = ['--tls-cert', os.path.join(DEV_CA, 'psibase.localhost.pem'),
+       '--tls-key', os.path.join(DEV_CA, 'psibase.localhost.key')]
+
+def need_tls(test):
+    if not all(os.path.exists(path) for path in TLS[1::2]):
+        test.skipTest('no development certificate for psibase.localhost in ' + DEV_CA)
+
+def tls_listener(port):
+    return 'https://127.0.0.1:%d' % port
+
 def restart(node, password=PASSWORD, extra_args=[]):
     node.shutdown()
     node.env[VARIABLE] = password
-    node.extra_args = list(extra_args)
+    node.extra_args = list(getattr(node, 'kept_args', [])) + list(extra_args)
     node.start()
 
 class TestAdminLogin(unittest.TestCase):
@@ -407,8 +425,10 @@ class TestAdminLogin(unittest.TestCase):
         # connection is an ordinary one. The UNIX socket stays an admin.
         # (A node with a TCP listener is always such a node: it does not
         # start otherwise. See test_start_rule.)
+        need_tls(self)
         port = free_port()
-        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD}, listen=['127.0.0.1:%d' % port])
+        (a,) = cluster.complete('a', env={VARIABLE: PASSWORD}, listen=[tls_listener(port)], extra_args=TLS)
+        a.kept_args = TLS
         tcp = TcpAdmin(a, port)
         sock = Admin(a)
 
@@ -470,15 +490,16 @@ class TestAdminLogin(unittest.TestCase):
         # A node that listens on a TCP address starts only with a passkey
         # or with a one-time password that can enrol one. Otherwise it
         # stops with a message that says what to do.
+        need_tls(self)
         port = free_port()
-        a = cluster.make_node('a', listen=['127.0.0.1:%d' % port], env={VARIABLE: None}, start=False)
+        a = cluster.make_node('a', listen=[tls_listener(port)], env={VARIABLE: None}, start=False, extra_args=TLS)
         admin = Admin(a)
 
         def start(password, extra_args=[]):
             if hasattr(a, 'child') and a.child.poll() is None:
                 a.shutdown()
             a.env[VARIABLE] = password
-            a.extra_args = list(extra_args)
+            a.extra_args = TLS + list(extra_args)
             a.start()
         def refused(password, extra_args=[]):
             '''Starts the node, which must stop by itself; returns what it wrote'''
@@ -490,7 +511,7 @@ class TestAdminLogin(unittest.TestCase):
             self.assertGreater(a.child.returncode, 0)
             text = log_of(a)[before:]
             for part in ['no admin passkey', VARIABLE, 'at least 16 characters',
-                         'https://x-admin.a/', '--admin-reset-passkey', 'UNIX socket']:
+                         'https://x-admin.a:%d/' % port, '--admin-reset-passkey', 'UNIX socket']:
                 self.assertIn(part, text)
             if password:
                 self.assertNotIn(password, text)
@@ -525,7 +546,7 @@ class TestAdminLogin(unittest.TestCase):
         self.assertNotIn(PASSWORD, log_of(a))
 
         # The harness gives a node with a TCP listener a password of its own
-        b = cluster.make_node('b', listen=['127.0.0.1:%d' % free_port()])
+        b = cluster.make_node('b', listen=[tls_listener(free_port())], extra_args=TLS)
         self.assertTrue(Admin(b).state()['armed'])
 
         # A node on its UNIX socket alone needs neither, and the socket is its administrator

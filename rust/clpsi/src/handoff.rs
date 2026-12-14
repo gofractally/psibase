@@ -4,7 +4,13 @@
 //! through the browser"). In short: clpsi makes a one-time P-256 key pair
 //! and a nonce, listens on a port of 127.0.0.1, and shows a link to the
 //! supervisor's page with the public key, the port and the nonce in its
-//! FRAGMENT, and a code that is a checksum of those three. The page seals
+//! FRAGMENT, with the name this machine says it has, and a CODE made of
+//! those, and of the account the sign-in is for. THE CODE BINDS THE
+//! APPROVAL TO THIS TERMINAL: the page works the code out from the key in
+//! the link it was opened with and the account typed there, and hands
+//! nothing over unless the person TYPES the code this terminal shows. A
+//! link that somebody else made carries another key, so its code is
+//! another one. The page seals
 //! the account's key to the one-time public key (HPKE, RFC 9180, base
 //! mode: DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM) and posts it
 //! to the port; or, where it cannot reach the port, shows it as a text
@@ -26,14 +32,16 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// What every hash and key of this protocol starts from.
-pub const LABEL: &[u8] = b"psibase cli-login v1";
-pub const VERSION: u32 = 1;
+pub const LABEL: &[u8] = b"psibase cli-login v2";
+pub const VERSION: u32 = 2;
 /// The path of the one request the listener answers, and of the page.
 pub const PATH: &str = "/cli-login";
 pub const PAGE: &str = "/cli-login.html";
-/// The code's alphabet: 32 characters, none that looks like another
-/// (no 0, 1, I, O).
-pub const ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+/// The code's alphabet: 31 characters, none that looks like another
+/// (no 0 or O, no 1, I or L).
+pub const ALPHABET: &[u8; 31] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+/// The code's length: 12 characters of 31 are 59.4 bits.
+pub const CODE_LETTERS: u32 = 12;
 
 // ---------------------------------------------------------------------
 // base64url, without padding
@@ -292,8 +300,53 @@ pub struct Record {
     pub key_type: String,
     pub private_key: String,
     pub expires: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub roots: Option<Roots>,
+    /// Never absent: there is no hand-off of the signing key alone.
+    pub roots: Roots,
+}
+
+/// What a `String` held is overwritten in place (same length), for a text
+/// that was a private key.
+pub fn wipe(text: &mut String) {
+    unsafe { text.as_bytes_mut() }.fill(b'0');
+}
+
+/// A text that is wiped when it is dropped. Never printed.
+pub struct Wiped(String);
+
+impl Wiped {
+    pub fn of(text: String) -> Wiped {
+        Wiped(text)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// A record is private keys: what it held is overwritten when it goes.
+impl Drop for Record {
+    fn drop(&mut self) {
+        self.wipe_keys();
+    }
+}
+
+impl Record {
+    /// Overwrites every private key the record holds.
+    pub fn wipe_keys(&mut self) {
+        for text in [
+            &mut self.private_key,
+            &mut self.roots.enc,
+            &mut self.roots.sig,
+            &mut self.roots.master,
+        ] {
+            wipe(text);
+        }
+    }
 }
 
 /// The account's two ROOT PRIVATE KEYS (`psibase_app_keys`): each its
@@ -307,17 +360,35 @@ pub struct Roots {
     pub enc: String,
     /// The root that signs.
     pub sig: String,
+    /// THE APP-KEYS MASTER (32 bytes, hex): what every app's own keys
+    /// and the account's first-contact key come from. For opening what
+    /// was sealed to the account, and nothing else.
+    pub master: String,
 }
 
 impl Record {
     /// The roots as the vault takes them (`psibase_vault::roots::Handed`,
     /// JSON): with the network and the account's number they are of.
-    pub fn roots_for_the_vault(&self) -> Option<String> {
-        let roots = self.roots.as_ref()?;
+    /// (Written out by hand: no tree of values holds a copy of them, and the text is wiped when dropped.)
+    pub fn roots_for_the_vault(&self) -> Result<Wiped> {
         let account = psibase::AccountNumber::from_exact(&self.account)
-            .ok()?
+            .map_err(|_| anyhow!("The response names no account."))?
             .value;
-        Some(serde_json::json!({ "chain": self.chain.to_ascii_lowercase(), "account": account.to_string(), "enc": roots.enc, "sig": roots.sig }).to_string())
+        let hex = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_hexdigit());
+        if !hex(&self.chain)
+            || ![&self.roots.enc, &self.roots.sig, &self.roots.master]
+                .into_iter()
+                .all(|text| hex(text))
+        {
+            bail!("The response's key roots are not key roots. Nothing was signed in.");
+        }
+        Ok(Wiped(format!(
+            r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#,
+            self.chain.to_ascii_lowercase(),
+            self.roots.enc,
+            self.roots.sig,
+            self.roots.master
+        )))
     }
 }
 
@@ -326,13 +397,8 @@ impl std::fmt::Debug for Record {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Record {{ v: {}, chain: {}, account: {}, keyType: {}, expires: {}, roots: {} }}",
-            self.v,
-            self.chain,
-            self.account,
-            self.key_type,
-            self.expires,
-            self.roots.is_some()
+            "Record {{ v: {}, chain: {}, account: {}, keyType: {}, expires: {} }}",
+            self.v, self.chain, self.account, self.key_type, self.expires
         )
     }
 }
@@ -342,6 +408,77 @@ pub struct Offer {
     /// 16 bytes.
     pub nonce: Vec<u8>,
     pub port: u16,
+    /// The name this machine says it has ([`machine`]): shown by the
+    /// page as the terminal's own word.
+    pub machine: String,
+    /// THE ACCOUNT THIS SIGN-IN IS FOR, asked for in the terminal before
+    /// the link is shown: part of the code, and the one account a record
+    /// is taken for.
+    pub account: String,
+}
+
+/// A machine's name as the link carries it: 1 to 63 of letters, digits,
+/// `.` and `-`; anything else in it is written `-`, and a machine that
+/// says no name is `unnamed`.
+pub fn machine_name(raw: &[u8]) -> String {
+    let name: String = raw
+        .iter()
+        .take(63)
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || *b == b'.' || *b == b'-' {
+                *b as char
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if name.is_empty() {
+        "unnamed".to_string()
+    } else {
+        name
+    }
+}
+
+/// What this machine says its name is (`gethostname`).
+pub fn machine() -> String {
+    let mut buffer = [0u8; 256];
+    let named = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len() - 1) } == 0;
+    let end = buffer.iter().position(|b| *b == 0).unwrap_or(0);
+    machine_name(if named { &buffer[..end] } else { b"" })
+}
+
+/// NO CORE FILE of this process: it holds, or is about to hold, an
+/// account's keys in its memory, and a core file would be those keys on
+/// a disk. (What the system may write of memory to swap is not covered.)
+pub fn no_core_file() -> Result<()> {
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) } != 0 {
+        bail!(
+            "this process could not be kept from writing a core file: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) } != 0 {
+        bail!(
+            "this process could not be made undumpable: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
+/// The largest core file this process may write, in bytes.
+pub fn core_file_limit() -> u64 {
+    let mut limit = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) };
+    limit.rlim_cur as u64
 }
 
 pub fn random(len: usize) -> Result<Vec<u8>> {
@@ -353,7 +490,7 @@ pub fn random(len: usize) -> Result<Vec<u8>> {
 }
 
 impl Offer {
-    pub fn new(port: u16) -> Result<Offer> {
+    pub fn new(port: u16, account: &str) -> Result<Offer> {
         let secret = loop {
             if let Ok(secret) = SecretKey::from_slice(&random(32)?) {
                 break secret;
@@ -363,6 +500,8 @@ impl Offer {
             secret,
             nonce: random(16)?,
             port,
+            machine: machine(),
+            account: account.to_string(),
         })
     }
 
@@ -380,48 +519,98 @@ impl Offer {
     /// server and no log.
     pub fn link(&self, root_host: &str) -> String {
         format!(
-            "https://supervisor.{root_host}{PAGE}#v={VERSION}&k={}&p={}&n={}",
+            "https://supervisor.{root_host}{PAGE}#v={VERSION}&k={}&p={}&n={}&m={}",
             b64(&self.public()),
             self.port,
-            b64(&self.nonce)
+            b64(&self.nonce),
+            self.machine
         )
     }
 
-    /// The code: a checksum of what the link carries. Not a secret.
+    /// THE CODE of this sign-in: of this terminal's one-time key and the
+    /// rest of its link, and of the account. The page hands nothing over
+    /// unless it is typed there. No secret: whoever has the link and the
+    /// account's name can work it out; what it does is tell THIS
+    /// terminal's link from one that somebody else made.
     pub fn code(&self) -> String {
-        code(&self.public(), &self.nonce, self.port)
+        code(
+            &self.public(),
+            &self.nonce,
+            self.port,
+            &self.machine,
+            &self.account,
+        )
     }
 
     /// Opens a sealed record (base64url, as posted or pasted) and reads it.
     pub fn open(&self, sealed: &str) -> Result<Record> {
         let sealed = unb64(sealed)
             .map_err(|_| anyhow!("what arrived is not a response of the sign-in page"))?;
-        let plain = open(&self.secret, &self.info(), &sealed)
+        let mut plain = open(&self.secret, &self.info(), &sealed)
             .map_err(|_| anyhow!("what arrived was not made for this sign-in: it does not open with this terminal's one-time key"))?;
-        serde_json::from_slice(&plain)
-            .map_err(|_| anyhow!("what arrived opens, and is not a sign-in record"))
+        let record = read(&plain);
+        // (The record's text is private keys: it does not outlive the reading.)
+        plain.fill(0);
+        record
     }
 }
 
-/// The first 40 bits of SHA-256(LABEL || public key (65 bytes) || nonce
-/// (16 bytes) || port (2 bytes, big-endian)), as 8 characters of
-/// [`ALPHABET`], 5 bits each from the most significant, in two groups.
-pub fn code(public: &[u8], nonce: &[u8], port: u16) -> String {
-    let digest = Sha256::digest([LABEL, public, nonce, &port.to_be_bytes()[..]].concat());
-    let bits = digest[..5]
-        .iter()
-        .fold(0u64, |acc, byte| acc << 8 | *byte as u64);
-    let text: String = (0..8)
-        .map(|i| ALPHABET[(bits >> (35 - 5 * i) & 31) as usize] as char)
-        .collect();
-    format!("{}-{}", &text[..4], &text[4..])
+/// A record from its text. A record of another version is said to be
+/// one, in words, before anything else of it is read.
+fn read(plain: &[u8]) -> Result<Record> {
+    #[derive(serde::Deserialize)]
+    struct Versioned {
+        v: u32,
+    }
+    if let Ok(Versioned { v }) = serde_json::from_slice::<Versioned>(plain) {
+        if v != VERSION {
+            bail!("The sign-in page and this clpsi are of different versions: the page speaks version {v} of the sign-in, this clpsi version {VERSION}. Update the older one. Nothing was signed in");
+        }
+    }
+    serde_json::from_slice(plain)
+        .map_err(|_| anyhow!("what arrived opens, and is not a sign-in record"))
+}
+
+/// SHA-256(LABEL || public key (65 bytes) || nonce (16 bytes) || port
+/// (2 bytes, big-endian) || the machine's name (its length, one byte,
+/// then its bytes) || the account's name (the same way)); its first 8
+/// bytes as a number (big-endian), modulo 31^12, written in base 31 with
+/// [`ALPHABET`], most significant first: 12 characters in three groups
+/// of four. (59.4 bits: a link with another key and the same code takes
+/// about 2^59 tries to make.)
+pub fn code(public: &[u8], nonce: &[u8], port: u16, machine: &str, account: &str) -> String {
+    let named = |name: &str| [&[name.len() as u8][..], name.as_bytes()].concat();
+    let digest = Sha256::digest(
+        [
+            LABEL,
+            public,
+            nonce,
+            &port.to_be_bytes()[..],
+            &named(machine),
+            &named(account),
+        ]
+        .concat(),
+    );
+    let base = ALPHABET.len() as u64;
+    let mut number = u64::from_be_bytes(digest[..8].try_into().unwrap()) % base.pow(CODE_LETTERS);
+    let mut text = vec![0u8; CODE_LETTERS as usize];
+    for letter in text.iter_mut().rev() {
+        *letter = ALPHABET[(number % base) as usize];
+        number /= base;
+    }
+    let text = String::from_utf8(text).unwrap();
+    format!("{}-{}-{}", &text[..4], &text[4..8], &text[8..])
 }
 
 /// What is wrong with a record, before the node is asked whether the key
 /// is the account's: in words, or nothing.
-pub fn check(record: &Record, chain: &str, now_seconds: u64) -> Result<()> {
+pub fn check(record: &Record, chain: &str, now_seconds: u64, account: &str) -> Result<()> {
     if record.v != VERSION {
-        bail!("The response was made by a sign-in page of another version ({}): this terminal speaks version {VERSION}.", record.v);
+        bail!("The sign-in page and this clpsi are of different versions: the page speaks version {} of the sign-in, this clpsi version {VERSION}. Update the older one. Nothing was signed in.", record.v);
+    }
+    // THE ACCOUNT THE SIGN-IN WAS STARTED FOR, and no other: its name is part of the code that was typed.
+    if record.account != account {
+        bail!("The response is for the account {}, and this sign-in was started for {account}. Nothing was signed in.", if psibase::AccountNumber::from_exact(&record.account).is_ok() { record.account.as_str() } else { "(no account)" });
     }
     if record.expires <= now_seconds {
         bail!("The response had expired before it arrived. Start the sign-in again.");
@@ -662,16 +851,22 @@ mod tests {
             secret: SecretKey::from_slice(&[0x11; 32]).unwrap(),
             nonce: (0u8..16).collect(),
             port: 49152,
+            machine: "laptop.local".into(),
+            account: "alice".into(),
         };
         let ephemeral = SecretKey::from_slice(&[0x22; 32]).unwrap();
         let record = Record {
-            v: 1,
+            v: 2,
             chain: "c0ffee".into(),
             account: "alice".into(),
             key_type: "secp256k1".into(),
             private_key: "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn".into(),
             expires: 2_000_000_000,
-            roots: None,
+            roots: Roots {
+                enc: "aa".repeat(64),
+                sig: "bb".repeat(64),
+                master: "cc".repeat(32),
+            },
         };
         (offer, ephemeral, record)
     }
@@ -870,6 +1065,8 @@ mod tests {
         println!("nonce                  {}", hex(&offer.nonce));
         println!("n (in the link)        {}", b64(&offer.nonce));
         println!("port                   {}", offer.port);
+        println!("machine                {}", offer.machine);
+        println!("account                {}", offer.account);
         println!("code                   {}", offer.code());
         println!("info                   {}", hex(&offer.info()));
         println!("ephemeral private key  {}", hex(&ephemeral.to_bytes()));
@@ -915,6 +1112,8 @@ mod tests {
             secret: offer.secret.clone(),
             nonce: vec![9; 16],
             port: offer.port,
+            machine: offer.machine.clone(),
+            account: offer.account.clone(),
         };
         assert!(other_nonce
             .open(&sealed)
@@ -925,6 +1124,8 @@ mod tests {
             secret: SecretKey::from_slice(&[0x33; 32]).unwrap(),
             nonce: offer.nonce.clone(),
             port: offer.port,
+            machine: offer.machine.clone(),
+            account: offer.account.clone(),
         };
         assert!(other_key.open(&sealed).is_err());
         let mut bent = unb64(&sealed).unwrap();
@@ -933,64 +1134,254 @@ mod tests {
         assert!(offer.open("not a record").is_err());
     }
 
+    /// THE BINDING. A link somebody else made (another one-time key) has another code, so the code THIS
+    /// terminal shows, typed into the page that link opened, is refused there; and so has the same link
+    /// for another account, or as another machine's. Catches: a code that leaves the key, the account,
+    /// the machine's name, the nonce or the port out of what it is made of.
     #[test]
-    fn the_code_is_a_checksum_of_the_key_the_nonce_and_the_port() {
+    fn the_code_is_of_this_terminals_key_and_link_and_of_the_account() {
         let (offer, _, _) = vector();
         let code = offer.code();
-        assert_eq!((code.len(), code.as_bytes()[4]), (9, b'-'));
-        assert!(code.bytes().all(|b| b == b'-' || ALPHABET.contains(&b)));
-        assert_ne!(
-            code,
-            super::code(&offer.public(), &offer.nonce, offer.port + 1)
+        assert_eq!(
+            (code.len(), code.as_bytes()[4], code.as_bytes()[9]),
+            (14, b'-', b'-')
         );
-        assert_ne!(code, super::code(&offer.public(), &[1; 16], offer.port));
+        assert!(code.bytes().all(|b| b == b'-' || ALPHABET.contains(&b)));
+        // No letter that reads as another: catches an alphabet with 0, O, 1, I or L in it.
+        assert!(!ALPHABET.iter().any(|b| b"0O1IL".contains(b)));
+        let of = |public: &[u8], nonce: &[u8], port: u16, machine: &str, account: &str| {
+            super::code(public, nonce, port, machine, account)
+        };
+        assert_eq!(
+            code,
+            of(
+                &offer.public(),
+                &offer.nonce,
+                offer.port,
+                "laptop.local",
+                "alice"
+            )
+        );
         assert_ne!(
             code,
-            super::code(
+            of(
                 &point(&SecretKey::from_slice(&[0x33; 32]).unwrap().public_key()),
                 &offer.nonce,
-                offer.port
+                offer.port,
+                "laptop.local",
+                "alice"
+            ),
+            "another terminal's key"
+        );
+        assert_ne!(
+            code,
+            of(
+                &offer.public(),
+                &offer.nonce,
+                offer.port,
+                "laptop.local",
+                "alicf"
+            ),
+            "another account"
+        );
+        assert_ne!(
+            code,
+            of(
+                &offer.public(),
+                &offer.nonce,
+                offer.port,
+                "laptop.locam",
+                "alice"
+            ),
+            "another machine's name"
+        );
+        assert_ne!(
+            code,
+            of(
+                &offer.public(),
+                &[1; 16],
+                offer.port,
+                "laptop.local",
+                "alice"
             )
+        );
+        assert_ne!(
+            code,
+            of(
+                &offer.public(),
+                &offer.nonce,
+                offer.port + 1,
+                "laptop.local",
+                "alice"
+            )
+        );
+        // (Where one name ends and the next begins is part of it.)
+        assert_ne!(
+            of(&offer.public(), &offer.nonce, offer.port, "ab", "c"),
+            of(&offer.public(), &offer.nonce, offer.port, "a", "bc")
         );
         let link = offer.link("psibase.example");
         assert!(
-            link.starts_with("https://supervisor.psibase.example/cli-login.html#v=1&k=")
-                && link.ends_with(&format!("&p=49152&n={}", b64(&offer.nonce)))
+            link.starts_with("https://supervisor.psibase.example/cli-login.html#v=2&k=")
+                && link.ends_with(&format!("&p=49152&n={}&m=laptop.local", b64(&offer.nonce)))
+        );
+    }
+
+    /// Catches: a machine's name that could carry words or markup into the page (it is shown there).
+    #[test]
+    fn a_machines_name_in_the_link_is_letters_digits_dots_and_hyphens() {
+        assert_eq!(machine_name(b"Dans-MacBook.local"), "Dans-MacBook.local");
+        assert_eq!(machine_name(b"a b&m=<i>x"), "a-b-m--i-x");
+        assert_eq!(machine_name(b""), "unnamed");
+        assert_eq!(machine_name(&[b'x'; 200]).len(), 63);
+        let here = machine();
+        assert!(
+            !here.is_empty()
+                && here.len() <= 63
+                && here
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+            "{here}"
         );
     }
 
     #[test]
     fn a_record_is_checked_before_the_node_is_asked() {
         let (_, _, record) = vector();
-        assert!(check(&record, "C0FFEE", 1_999_999_999).is_ok());
-        assert!(check(&record, "c0ffee", 2_000_000_000)
+        assert!(check(&record, "C0FFEE", 1_999_999_999, "alice").is_ok());
+        assert!(check(&record, "c0ffee", 2_000_000_000, "alice")
             .unwrap_err()
             .to_string()
             .contains("expired"));
-        assert!(check(&record, "decaf", 1)
+        assert!(check(&record, "decaf", 1, "alice")
             .unwrap_err()
             .to_string()
             .contains("another network"));
+        assert!(check(&changed(&record, |r| r.v = 1), "c0ffee", 1, "alice")
+            .unwrap_err()
+            .to_string()
+            .contains("different versions"));
         assert!(check(
-            &Record {
-                v: 2,
-                ..record.clone()
-            },
+            &changed(&record, |r| r.account = "Not An Account".into()),
             "c0ffee",
-            1
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("another version"));
-        assert!(check(
-            &Record {
-                account: "Not An Account".into(),
-                ..record
-            },
-            "c0ffee",
-            1
+            1,
+            "Not An Account"
         )
         .is_err());
+        // Catches: a terminal that takes a record for another account than the one it showed the code for.
+        let other = check(&record, "c0ffee", 1, "bob").unwrap_err().to_string();
+        assert!(
+            other.contains("is for the account alice") && other.contains("started for bob"),
+            "{other}"
+        );
+    }
+
+    /// What opens and is not this version's record. Catches: a record with no key roots taken as a
+    /// sign-in (the signing key alone), and a version difference said as "not a sign-in record".
+    #[test]
+    fn a_record_of_another_version_is_said_to_be_one_and_a_record_without_roots_is_no_record() {
+        let (offer, ephemeral, record) = vector();
+        let sealed = |text: &str| {
+            b64(&seal(
+                &offer.secret.public_key(),
+                &offer.info(),
+                text.as_bytes(),
+                &ephemeral,
+            )
+            .unwrap())
+        };
+        let whole = String::from_utf8(serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(offer.open(&sealed(&whole)).unwrap(), record);
+        let older = offer
+            .open(&sealed(&whole.replacen("\"v\":2", "\"v\":1", 1)))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            older.contains("different versions")
+                && older.contains("version 1")
+                && older.contains("Update the older one"),
+            "{older}"
+        );
+        let cut = whole.find(",\"roots\"").unwrap();
+        let bare = offer
+            .open(&sealed(&format!("{}}}", &whole[..cut])))
+            .unwrap_err()
+            .to_string();
+        assert!(bare.contains("not a sign-in record"), "{bare}");
+        let more = offer
+            .open(&sealed(&whole.replacen(
+                "\"master\"",
+                "\"extra\":\"x\",\"master\"",
+                1,
+            )))
+            .unwrap_err()
+            .to_string();
+        assert!(more.contains("not a sign-in record"), "{more}");
+        // And no refusal repeats what arrived.
+        for said in [&older, &bare, &more] {
+            assert!(
+                !said.contains("KwDiBf89")
+                    && !said.contains(&"aa".repeat(8))
+                    && !said.contains(&"cc".repeat(8)),
+                "{said}"
+            );
+        }
+    }
+
+    /// Catches (planted: the `setrlimit` call taken out): `no_core_file` leaving the limit as it was, so that a
+    /// crash of a process that holds keys writes them to a disk. The limit is first RAISED where the system
+    /// lets this process raise it (most shells start with 0, which would pass with no call at all); where it
+    /// cannot be raised the test can tell nothing and says so.
+    #[test]
+    fn a_process_that_holds_keys_writes_no_core_file() {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut limit) };
+        if limit.rlim_max == 0 {
+            eprintln!("the core file limit cannot be raised here (hard limit 0): this test shows nothing on this machine");
+        } else {
+            limit.rlim_cur = limit.rlim_max.min(1 << 20);
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) }, 0);
+            assert_ne!(core_file_limit(), 0, "the limit was raised for the test");
+        }
+        no_core_file().unwrap();
+        assert_eq!(core_file_limit(), 0);
+    }
+
+    /// Catches: a record's keys left in memory after it is dropped, and the text handed to the vault left there.
+    #[test]
+    fn a_records_keys_are_overwritten_when_it_goes() {
+        let (_, _, record) = vector();
+        let for_vault = record.roots_for_the_vault().unwrap();
+        assert!(
+            for_vault.as_str().contains(&"cc".repeat(32))
+                && for_vault.as_str().contains("\"account\":\"")
+        );
+        let mut gone = record.clone();
+        gone.wipe_keys();
+        assert_eq!(
+            (gone.private_key.as_str(), gone.roots.master.as_str()),
+            ("0".repeat(52).as_str(), "0".repeat(64).as_str())
+        );
+        assert_eq!(
+            (gone.roots.enc.as_str(), gone.roots.sig.as_str()),
+            ("0".repeat(128).as_str(), "0".repeat(128).as_str())
+        );
+        // Key roots that are not hex are not written into the text for the vault.
+        assert!(
+            changed(&record, |r| r.roots.master = "zz\",\"x\":\"".into())
+                .roots_for_the_vault()
+                .is_err()
+        );
+    }
+
+    /// A record with one thing changed. (A record is wiped when dropped, so none is taken apart.)
+    fn changed(record: &Record, change: impl FnOnce(&mut Record)) -> Record {
+        let mut other = record.clone();
+        change(&mut other);
+        other
     }
 
     fn request(port: u16, text: &str) -> std::io::Result<String> {

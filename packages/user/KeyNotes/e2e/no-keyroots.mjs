@@ -1,0 +1,91 @@
+// no-keyroots.mjs: a chain made WITHOUT the KeyRoots package, with this build's Supervisor, Vault and Home.
+// Headless Chromium, a virtual passkey device a context (walk-lib.mjs).
+//   PSIBASE_HOST=<the chain's name> PSIBASE_PORT=<its TLS port> WALK_ACCOUNTS=<file> PLAYWRIGHT_CORE=<…> CHROME=<a Chromium told the
+//   scratch certificate> NODE_EXTRA_CA_CERTS=<the scratch CA> /opt/homebrew/opt/node@22/bin/node no-keyroots.mjs
+// THE DOCK DOES NOT ASK WHERE THE SERVICE IS ABSENT. What is shown:
+//   1. sign-up works, and the dock's look at its start (for the notice in the top bar) asks the node NOTHING about
+//      key roots: that look is answered from the marks the supervisor's frame keeps, and a new account has none;
+//   2. the account panel, opened, asks ONCE (the read it makes on any chain: one query), is answered 404, and shows nothing
+//      about keys: no "Published keys" head, no "could not be read" sentence, no "Keys that changed";
+//   3. opened AGAIN, nothing more is asked of the key-roots host: the frame remembers that the network has no key
+//      directory, and Home asks for neither the rows nor the changed keys again while the page lives;
+//   4. the wallet and Contacts open in the dock; a second device signs in; and the dock's look at its start was
+//      ANSWERED by the supervisor's frame (a request it drops is given up by the dock after twenty seconds).
+// Prints PASS/FAIL lines; exit 1 if any FAIL.
+import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep } from "./walk-lib.mjs";
+
+let failed = 0;
+const say = (ok, what, detail = "") => {
+    if (!ok) failed++;
+    console.log(`${ok ? "PASS" : "FAIL"} ${what}${detail ? `  [${detail}]` : ""}`);
+};
+const step = async (what, fn) => {
+    try {
+        say(true, what, (await fn()) ?? "");
+    } catch (e) {
+        say(false, what, e.message.split("\n")[0].slice(0, 500));
+    }
+};
+const name = testName("nokr");
+console.log(`account: ${name}   chain: ${originOf("home")}`);
+const browser = await launch();
+const A = await newDevice(browser, { label: "A" });
+const A2 = await newDevice(browser, { label: "A2" });
+const asked = [];
+for (const d of [A, A2]) d.context.on("request", (r) => r.url().includes("//key-roots.") && asked.push(`${r.method()} ${r.url()}`));
+const pushes = [];
+A.context.on("request", (r) => r.url().includes("push_transaction") && pushes.push(r.url()));
+/** The account panel, opened and left time to read; what it has about keys; then closed. */
+const panel = async () => {
+    await A.page.locator("#me").click();
+    await A.page.locator("#panel-me #me-who").waitFor({ timeout: 20000 });
+    await sleep(5000);
+    const has = {};
+    for (const id of ["me-key-rows", "me-key-rows-unread", "me-changed-keys", "me-changed-keys-unread"]) has[id] = await A.page.locator(`#panel-me #${id}`).count();
+    has.rows = await A.page.locator("#panel-me [data-key-row]").count();
+    await A.page.keyboard.press("Escape");
+    return has;
+};
+const none = (has) => Object.values(has).every((n) => n === 0);
+try {
+    const there = await fetch(`${originOf("key-roots")}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ __typename }" });
+    say(there.status === 404, "the chain has no key-roots service", `its host answers ${there.status}`);
+    await step(`${name} signs up`, async () => `dock says ${(await signUp(A, name), await dockAccount(A))}`);
+    const pushedAtSignUp = pushes.length;
+    const signedUpAt = Date.now();
+    // (The dock's look for its notice is 4 s after it settles.)
+    await sleep(9000);
+    say(asked.length === 0, "nine seconds on Home, past the dock's look at its start: nothing was asked of a key-roots host", asked.join(" | ").slice(0, 200));
+    say(pushes.length === pushedAtSignUp, "and no transaction was sent after the sign-up's own", `${pushes.length - pushedAtSignUp} more`);
+    await step("the account panel, opened: one read, answered 404, and nothing about keys is shown", async () => {
+        const has = await panel();
+        if (!none(has)) throw new Error(`the panel has ${JSON.stringify(has)}`);
+        // (One read is the query, after the ask for the service's schema that any first query of a service makes.)
+        const queries = asked.filter((r) => r.startsWith("POST "));
+        if (queries.length !== 1 || asked.length > 2) throw new Error(`${asked.length} request(s) to the key-roots host: ${asked.join(" | ").slice(0, 300)}`);
+        return asked.join(" | ");
+    });
+    await step("opened again: nothing more is asked of the key-roots host, and nothing about keys is shown", async () => {
+        const before = asked.length;
+        const has = await panel();
+        if (!none(has)) throw new Error(`the panel has ${JSON.stringify(has)}`);
+        if (asked.length !== before) throw new Error(`${asked.length - before} more request(s): ${asked.slice(before).join(" | ").slice(0, 300)}`);
+    });
+    await step("an existing app, the wallet, opens in the dock and shows the account's page", async () => {
+        const f = await openApp(A, "tokens");
+        return (await f.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 100);
+    });
+    await step("and Contacts", async () => (await (await openApp(A, "contacts")).locator("body").innerText()).replace(/\s+/g, " ").slice(0, 80));
+    await step(`${name} signs in on a second device (the same passkey, carried)`, async () => `dock says ${(await signIn(A2, name), await dockAccount(A2))}`);
+    // (A request the supervisor's frame DROPS is given up by the dock after twenty seconds, in a line of its console:
+    // the look at the start must have been ANSWERED.)
+    await sleep(Math.max(0, 30000 - (Date.now() - signedUpAt)));
+    const unsaid = A.log.filter((l) => l.includes("published keys were not said"));
+    say(unsaid.length === 1 && unsaid[0].includes("no-directory"), "the dock's look at its start was answered (no request of the dock was left unanswered), and the one refusal is `no-directory`", unsaid.join(" | ").slice(0, 300));
+    const errors = [...A.log, ...A2.log].filter((l) => /pageerror/.test(l));
+    say(errors.length === 0, "no page raised an error", errors.slice(0, 3).join(" | ").slice(0, 300));
+} finally {
+    await browser.close();
+}
+console.log(failed ? `${failed} FAILED` : "ALL PASS");
+process.exit(failed ? 1 : 0);

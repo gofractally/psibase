@@ -1601,6 +1601,15 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
                     alt: false,
                 });
             }
+        } else if let Some(text) = token.strip_prefix("exact:") {
+            // As `text:`, each character as it is written (a `_` is a `_`): for a text that has them, as a sealed response does.
+            for ch in text.chars() {
+                app.key(Key {
+                    code: ch.to_string(),
+                    ctrl: false,
+                    alt: false,
+                });
+            }
         } else if let Some(at) = token.strip_prefix("click:") {
             // A press of the pointer at a cell of the terminal: `click:x,y`.
             let (x, y) = at.split_once(',').ok_or_else(|| anyhow!("click:x,y"))?;

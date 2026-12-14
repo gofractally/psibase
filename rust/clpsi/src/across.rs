@@ -230,6 +230,14 @@ impl Unlock {
         if crate::keep::unlock_with(&vault, key, &self.kept) {
             return true;
         }
+        // (A locked vault: its password is asked of the person here, as the key's passphrase is below.)
+        if self.prompt
+            && vault.status().is_ok_and(|status| status.locked)
+            && crate::unlock_vault_here(&vault).is_ok()
+            && crate::keep::unlock_with(&vault, key, &self.kept)
+        {
+            return true;
+        }
         self.prompt
             && rpassword::prompt_password(format!("The passphrase of the key `{key}`: "))
                 .is_ok_and(|passphrase| vault.unlock(key, &passphrase).is_ok())

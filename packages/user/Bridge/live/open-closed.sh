@@ -124,13 +124,15 @@ start() { # dir host port: a node on files that are there
     local dir=$1 host=$2 port=$3
     [ -f "$dir/block.key" ] || { echo "$dir is not a network's directory (no block.key)" >&2; exit 1; }
     rm -f "$dir/socket"
+    # A test node (--insecure-test-mode: its vault is unlocked with no passkey and its socket is its admin;
+    # rust/node/psinode/VAULT.md, section 9).
     # (A node that listens on a network address starts only with a way to enrol its admin: a one-time password,
     # which nobody need use here. Printed with the addresses.)
     : "${PSIBASE_ADMIN_ENROLL_PASSWORD:=$(python3 -c "import secrets;print('-'.join(secrets.token_hex(3) for _ in range(4)))")}"
     export PSIBASE_ADMIN_ENROLL_PASSWORD
     PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD} nohup "$NODE" "$dir" --producer prod --key "$(cat "$dir/block.key")" --host "$host" \
         --listen "https://127.0.0.1:$port" --listen "$dir/socket" \
-        --tls-cert "$PSIBASE_CA/$host.pem" --tls-key "$PSIBASE_CA/$host.key" >> "$dir/node.log" 2>&1 &
+        --tls-cert "$PSIBASE_CA/$host.pem" --tls-key "$PSIBASE_CA/$host.key" --insecure-test-mode >> "$dir/node.log" 2>&1 &
     echo $! > "$dir/psinode.pid"
     for _ in $(seq 1 120); do [ -S "$dir/socket" ] && break; sleep 0.5; done
     kill -0 "$(cat "$dir/psinode.pid")" 2>/dev/null && [ -S "$dir/socket" ] || { echo "the node in $dir did not start; see $dir/node.log" >&2; exit 1; }

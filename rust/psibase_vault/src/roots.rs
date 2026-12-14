@@ -9,13 +9,22 @@
 //! the two ROOT PRIVATE KEYS over with the account's signing key, sealed
 //! to the terminal's one-time key.
 //!
-//! Here they are taken in ([`Roots::handed`]) and used ([`Roots::used`]),
-//! and that is all: they are held IN MEMORY ONLY. There is no file of
+//! WITH THEM COMES THE APP-KEYS MASTER (`psibase_app_keys::Master`, M):
+//! the 32 bytes every app's own keys and the account's first-contact key
+//! come from (packages/user/KeyRoots/APP-KEYS-DESIGN.md, section 3). It
+//! is for opening what was sealed to the account and for nothing else:
+//! no key that signs comes from it, and neither the passkey's vault
+//! secret, a wallet nor an app's settings key does.
+//!
+//! Here they are taken in ([`Roots::handed`]) and used ([`Roots::used`],
+//! [`Roots::public_key`]), and that is all: they are held IN MEMORY ONLY. There is no file of
 //! them and no form of them to store: nothing in this module seals,
 //! writes or reads key roots, under a passphrase or otherwise. When the
 //! vault process ends they are gone, and the terminal is given them
 //! again by the next sign-in through the browser. What is also NOT
-//! here: any way to give a root, or an app's private key, out.
+//! here: any way to give a root, the master, an app's extension, an app's
+//! or a child's private key, or the first-contact secret out. What is
+//! answered is a box's secret, a signature, or a public key.
 
 use crate::unhex;
 use psibase_app_keys as keys;
@@ -51,12 +60,14 @@ pub struct Handed {
     pub enc: String,
     /// The root that signs, the same way.
     pub sig: String,
+    /// The app-keys master: 32 bytes, hex.
+    pub master: String,
 }
 
 impl Drop for Handed {
     fn drop(&mut self) {
         // (What a String held is overwritten in place: same length.)
-        for text in [&mut self.enc, &mut self.sig] {
+        for text in [&mut self.enc, &mut self.sig, &mut self.master] {
             unsafe { text.as_bytes_mut() }.fill(b'0');
         }
     }
@@ -73,6 +84,29 @@ pub struct Use {
     /// the chain (33 bytes), or empty: checked before anything is done.
     pub expected: Vec<u8>,
     pub items: Vec<Item>,
+    /// WHICH of the account's keys in the app: one of [`key`]'s kinds.
+    /// What signs is always [`key::ROOT`].
+    pub kind: u8,
+    /// The app's own label of the key, where the kind has one.
+    pub label: String,
+    /// For [`key::CHILD`]: which child (not 0).
+    pub child: u64,
+}
+
+/// The kinds of key a [`Use`] names: the numbers of
+/// `psibase_client_plugin::host::app_key`.
+pub mod key {
+    /// The app's child of a key ROOT (`enc`, or `sig` for a signature).
+    pub const ROOT: u8 = 0;
+    /// The app's own key under a label.
+    pub const PLAIN: u8 = 1;
+    /// A child of the app's own extended key under a label.
+    pub const CHILD: u8 = 2;
+    /// The app's child of the account's first-contact key.
+    pub const FIRST_CONTACT: u8 = 3;
+    /// The app's own extended key under a label: a PUBLIC key is all
+    /// that is ever answered of it ([`super::Roots::public_key`]).
+    pub const EXTENDED: u8 = 4;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -90,6 +124,21 @@ pub struct Roots {
     account: u64,
     enc: keys::Xprv,
     sig: keys::Xprv,
+    /// The app-keys master. Wiped when dropped (`keys::Master`).
+    master: keys::Master,
+}
+
+fn master(text: &str, chain: [u8; 32], account: u64) -> Result<keys::Master, String> {
+    let mut bytes =
+        unhex(text).map_err(|_| "not key roots: the master is 32 bytes, hex".to_string())?;
+    let Ok(key) = <[u8; 32]>::try_from(&bytes[..]) else {
+        bytes.fill(0);
+        return Err("not key roots: the master is 32 bytes, hex".to_string());
+    };
+    bytes.fill(0);
+    // (Generation 0: there is no other, and nothing carries one.)
+    keys::Master::handed(key, chain, account, 0)
+        .map_err(|_| "not key roots: no account".to_string())
 }
 
 fn xprv(text: &str) -> Result<keys::Xprv, String> {
@@ -131,6 +180,7 @@ impl Roots {
             account,
             enc: xprv(&handed.enc)?,
             sig: xprv(&handed.sig)?,
+            master: master(&handed.master, chain, account)?,
         })
     }
 
@@ -169,20 +219,25 @@ impl Roots {
         if !asked.expected.is_empty() && asked.expected.len() != 33 {
             return Err(bad("the expected key is 33 bytes, or empty"));
         }
-        let root = if sign { &self.sig } else { &self.enc };
         let scope = keys::Scope {
             chain_id: self.chain,
             account: self.account,
             app: asked.app,
         };
-        let public = root
-            .public()
-            .and_then(|public| keys::app_public(&public, asked.app))
-            .map_err(|e| bad(&e.to_string()))?;
-        if !asked.expected.is_empty() && asked.expected != public {
+        // (What signs is the app's child of the `sig` root and nothing else: no key of the master's signs.)
+        if sign && (asked.kind != key::ROOT || !asked.label.is_empty() || asked.child != 0) {
+            return Err(bad("what signs is not chosen by the asker"));
+        }
+        let mut secret = self.private(sign, asked).map_err(|e| bad(&e))?;
+        let public = keys::public_key(&secret);
+        if !asked.expected.is_empty()
+            && !public
+                .as_ref()
+                .is_ok_and(|public| asked.expected == public[..])
+        {
+            secret.fill(0);
             return Err(fault::OTHER.to_string());
         }
-        let mut secret = keys::app_private(root, asked.app).map_err(|e| bad(&e.to_string()))?;
         let answers = asked
             .items
             .iter()
@@ -205,5 +260,70 @@ impl Roots {
             .collect::<Result<Vec<_>, _>>();
         secret.fill(0);
         answers.map_err(|e| bad(&e.to_string()))
+    }
+
+    /// THE PRIVATE KEY `asked` names, of the account in `asked.app`: for
+    /// this module's own use, wiped by the caller, NEVER ANSWERED.
+    fn private(&self, sign: bool, asked: &Use) -> Result<[u8; 32], String> {
+        let said = |e: keys::Error| e.to_string();
+        let no_label = asked.label.is_empty() && asked.child == 0;
+        match asked.kind {
+            key::ROOT if no_label => {
+                keys::app_private(if sign { &self.sig } else { &self.enc }, asked.app).map_err(said)
+            }
+            key::PLAIN if asked.child == 0 => self
+                .master
+                .extension(asked.app)
+                .and_then(|e| e.plain(&asked.label))
+                .map_err(said),
+            key::CHILD if asked.child != 0 => self
+                .master
+                .extension(asked.app)
+                .and_then(|e| e.extended(&asked.label))
+                .and_then(|x| keys::child_private(&x, asked.child))
+                .map_err(said),
+            key::FIRST_CONTACT if no_label => self
+                .master
+                .first_contact()
+                .and_then(|first| keys::child_private(&first, asked.app))
+                .map_err(said),
+            _ => Err("not a key of an app's that boxes are sealed to".to_string()),
+        }
+    }
+
+    /// A PUBLIC KEY of the account's in `asked.app`, and nothing used:
+    /// the plain key under a label (33 bytes), or the extended key under
+    /// a label (65). There are no items and no expected key.
+    pub fn public_key(&self, asked: &Use) -> Result<Vec<u8>, String> {
+        let bad = |why: &str| format!("{}: {why}", fault::BAD);
+        if !asked.items.is_empty() || !asked.expected.is_empty() || asked.child != 0 {
+            return Err(bad(
+                "a public key is asked for with a kind and a label, and nothing else",
+            ));
+        }
+        let extension = self
+            .master
+            .extension(asked.app)
+            .map_err(|e| bad(&e.to_string()))?;
+        match asked.kind {
+            key::PLAIN => {
+                let mut secret = extension
+                    .plain(&asked.label)
+                    .map_err(|e| bad(&e.to_string()))?;
+                let public = keys::public_key(&secret);
+                secret.fill(0);
+                public
+                    .map(|public| public.to_vec())
+                    .map_err(|e| bad(&e.to_string()))
+            }
+            key::EXTENDED => extension
+                .extended(&asked.label)
+                .and_then(|x| x.public())
+                .map(|public| public.encode().to_vec())
+                .map_err(|e| bad(&e.to_string())),
+            _ => Err(bad(
+                "the public key of a plain key or of an extended key, under a label",
+            )),
+        }
     }
 }

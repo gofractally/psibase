@@ -152,6 +152,19 @@ name only what begins with its own account.
 The node's own: `node.block-signing` (P-256), `node.identity` (P-256;
 peering and signed answers, #2529).
 
+Keys that sign for an ACCOUNT: `node.account.<name>` (P-256). The owner's
+rule (2026-12-13): "the founder's key starts as the producers key, but
+after chain boot it updates to their passkey from the hosted vault." The
+chain is booted with the producer's account on `node.account.producer`
+and that account's recovery partner on `node.account.partner`; after boot
+the person makes the account's passkey in the chain's Vault and ONE
+transaction, signed by both through `sign-as-accounts` after an admin's
+touch, moves the account to the passkey's key and takes the partner off
+it. From then on no key of the node can act for the account. These are
+not the block-signing key, which signs blocks and nothing else, and no
+service can name them: only x-admin asks, and a signature needs a touch
+each time.
+
 The node signs blocks with `node.block-signing` alone: the epoch that
 signs, and the prepared one while a key change is under way (that is the
 "several keys at once" of a key change). A key taken in at that label may
@@ -206,6 +219,8 @@ gives to x-admin alone. Paths are x-admin's own. Bodies are never logged.
 | `import` | a touch, a label, the key's text | the label is that key from here on |
 | `export` | a touch, a label, the receiving vault's public key | the key's text in a box to it |
 | `prepare`, `activate` | a touch, a label | rotation, two steps |
+| `account-key` | a label `node.account.<name>` | that key's public key, the key made at the first ask |
+| `sign-as-accounts` | a touch, labels `node.account.<name>` separated by commas, a 32-byte digest | the digest signed by each, 64 bytes each, in that order |
 
 x-admin adds what the page needs to say: whether THIS session's
 credential is sealed, waiting or unknown, and why it cannot unlock.

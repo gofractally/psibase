@@ -307,7 +307,7 @@ back to P or to the account's signing key on the chain. Therefore:
 
 | `ks/` operation (Supervisor's `host` only, `keystore.ts`) | answers |
 |---|---|
-| `ks/roots { account }` | the two public roots (what is published on the person's press) |
+| `ks/roots { account }` | the two public roots (what the host publishes at the end of a transaction the person makes) |
 | `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
 | `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
 | `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
@@ -328,27 +328,25 @@ is an argument. A refusal reaches the plugin as a failure kind:
 refuses the whole call, so a plugin leaves such a box out where it splits it
 (`psibase_app_keys::split_sealed`).
 
-**Who publishes the roots.** The person, by one press, and nothing else:
-NOTHING SIGNS UNASKED. The dock's account panel (Home) shows the row
-"Publish my keys" while the account has no row in `key-roots`; on the
-person's press the dock asks the `/host.html` frame beside it
-(`packages/user/Supervisor/ui/src/host/publish-roots.ts`, request
-`key-roots`, taken from the dock's own channel and from no other page).
-That frame asks this vault for `ks/roots`, reads the account's row, and
-where there is none makes the one transaction `key-roots::set(0, 1, enc,
-sig)` itself and has it signed (`ks/sign`): one transaction of the
-account's, paid from its fuel. It can only create the row; other roots on
-the chain than this vault makes (a second passkey) publish nothing. No
-page's load, no timer and no app sends it: `key-roots` is on the denylist
-of Supervisor's one check, so no page and no plugin can have that action
-signed. Until the person has pressed, the account has no roots and a
-sender is told so ("has published no key roots").
-
-THE INTENDED FORM is not a transaction of its own: the publication is to
-ride as an extra action in a transaction the person is already sending
-(their first one), held as pending until then and never sent alone. That
-needs a new shape in Supervisor's consent check and comes with the
-app-keys change; the press is what stands until it does.
+**Who publishes the roots.** The supervisor's host, AT THE END OF A
+TRANSACTION THE PERSON IS ALREADY MAKING, and nothing else: NOTHING SIGNS
+UNASKED, and there is no press and no transaction of its own for it
+(`packages/user/Supervisor/ui/src/host/publications.ts`;
+`packages/user/KeyRoots/APP-KEYS-DESIGN.md`, section 6A). Before a
+transaction of the account's from any app's page, the host asks this vault
+for `ks/roots` and reads the account's row; where there is none it adds
+`key-roots::set(0, 1, enc, sig)` after the actions the plugins built. The
+one check (`consent.ts`) admits that action only there and only as these
+bytes: create only (`expectVersion` 0: over a row the service does nothing
+and the action succeeds, so the person's transaction never fails for it),
+the one suite, the two roots this vault says for the account the
+transaction is signed as. Other roots on the chain than this vault makes (a
+second passkey) are never written over. `key-roots` stays on the denylist
+of the check for every page and plugin. Until the account's first
+transaction it has no roots. THESE ROOTS ARE THE OLDER ONES: what signatures
+are still checked against; sealing reads the account's published keys, not
+them. They stop being published when signing moves to the statement key
+(section 9A).
 
 **NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
 version 1 with the fields it had). What follows, and is said plainly: IN A
@@ -433,8 +431,23 @@ through the browser (`ui/src/cli-login`) therefore hands it, in the SAME
 sealed record as the account's signing key and after the same passkey
 prompt, the account's two ROOT PRIVATE KEYS (`cli-login/terminal-roots.ts`:
 each a private key and a chain code, from the P this passkey makes; the
-page has just checked that the passkey is the account's). The page says so
-before the passkey is asked for.
+page has just checked that the passkey is the account's), and the MASTER
+the account's app keys of the current derivation come from
+(`KeyRoots/APP-KEYS-DESIGN.md`, section 3). The page says so before the
+passkey is asked for.
+
+**The approval is bound to the terminal.** The terminal asks which account
+first and shows a 12-letter code made of its one-time key and that account;
+the page asks for the account and that code, typed, BEFORE the passkey, and
+`cli-login/cli-login-link.ts` `sealForTerminal` (the only sealing the module
+gives out) seals to the key in the link only when the code typed is that
+key's. A link with somebody else's key has another code than the person's
+own terminal shows, and is refused with no passkey prompt. The page shows
+the machine name the link carries as the terminal's own claim, shows
+nothing inside a frame (it is served with `frame-ancestors 'none'`) or when
+another page opened it, and its button is enabled only by its own script.
+The exact bytes are in the design page ("Signing in to the terminal client
+through the browser").
 
 - **In transit**: HPKE (RFC 9180, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256,
   AES-128-GCM, as the record always was), sealed to the terminal's one-time
@@ -443,8 +456,10 @@ before the passkey is asked for.
   hands them to `vault.wasm`, which holds them IN ITS MEMORY and has no
   method that makes a file of them or reads one. No file, no passphrase
   and no keychain entry holds the roots or anything made from them. When
-  the vault process ends (told to stop, idle for `$CLPSI_VAULT_IDLE`
-  seconds, the machine restarted) they are gone: the account's signing
+  the vault process ends (told to stop, the machine restarted) they are
+  gone (idle, the process does not end: it LOCKS, and holds them only as a
+  box sealed under the vault's password; `rust/clpsi/README.md`, "The
+  vault is locked"): the account's signing
   key unlocks again with its passphrase, and the account's key in an app
   is answered again only after the next sign-in through the browser,
   which hands the roots over anew.
@@ -456,7 +471,7 @@ before the passkey is asked for.
 
 **What the terminal ends up holding**: on disk, the account's signing
 (active) key under its passphrase, as before, and nothing else. In the
-vault process's memory, while it lives: the two root private keys with
+vault process's memory, while it lives: the master, and the two root private keys with
 their chain codes, which are the account's key in EVERY app on this
 network, present and future, for as long as these roots are the account's.
 Not the owner key, not the passkey's secret, not P.
@@ -477,8 +492,9 @@ built. Signing out of the terminal forgets the roots it holds.
 
 **Tests.** `rust/psibase_vault/tests/roots.rs` (5), `rust/clpsi/src/appkeys.rs`
 (2), `rust/clpsi/src/vaultd.rs` (the roots are in no file of the home), `ui/src/cli-login/terminal-roots.test.ts` (3), and end to end
-`KeyNotes/e2e/key-roots-terminal.mjs` (12 steps: the note sealed in the
-browser read in the terminal, and back).
+`KeyNotes/e2e/key-roots-terminal.mjs` (the terminal told the account, its
+code typed into the page; the note sealed in the browser read in the
+terminal, and back).
 
 **Tests.** `src/key-roots.test.ts` (BIP32 vectors 1 to 4; the properties;
 what it costs; the shared vectors), `src/key-roots-ops.test.ts` (two
