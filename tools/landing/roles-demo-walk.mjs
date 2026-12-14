@@ -119,18 +119,20 @@ const writeStory = (ended) => {
 <p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 PSI. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 PSI more, once. Erin, who did nothing, sees what her union did.</p>
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
 <p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
-<p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change.</p>
+<p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change. The union does the same when its votes change (the last steps listen for it in Erin's open page; the union's own page does not redraw on it yet).</p>
 <div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
 <b>Not real yet</b>
 <ul style="margin:6px 0 0;padding-left:20px">
 <li>Opening a payment is done from the command line here (steps marked so): the Wallet does not open for larimerllc or tradeunion yet.</li>
 <li>The reason: an app opened for a shared account is told the shared account, but its questions still reach the node as the person. So the app's server side can see who is behind the account, and the Wallet cannot load the account's balance. The fix is a change to the node that is still to be approved.</li>
-<li>For the same reason Alice cannot yet enter lholdings through larimerllc (story 4): lholdings answers only its own approvers, larimerllc and Carol, and the node still asks as Alice. That one step is done from the command line.</li>
+<li>For the same reason Alice cannot yet enter lholdings through larimerllc (story 4): lholdings answers only its own approvers, larimerllc and Carol, and the node still asks as Alice. That one step is done from the command line. Tried on the pages, Home keeps her as larimerllc and does not go further${fs.existsSync(`${BOARD}/social-rolesdemo-nested-not-entered.png`) ? ' (<a href="social-rolesdemo-nested-not-entered.png">picture</a>: her screen after the try, still alice › larimerllc; the sentence that lholdings could not be entered was not on the screen when the picture was taken)' : ""}.</li>
 <li>A caution about story 3: the trade union works two steps away only because the union's demo service answers its questions to anybody. It is not proof that a private account can be read through another account; that waits for the same change to the node.</li>
+<li>When Alice is taken out of larimerllc while she is acting as it (story 5), her screen is not told yet. The account's service says its people changed and that word reaches her Home, but Home does not act on it yet: she stays shown as larimerllc. The notice "You are no longer acting as larimerllc" is written and waits for that mend.</li>
+<li>While somebody acts as a shared account, the Wallet behind the top bar keeps asking for a balance it is refused, again and again without a pause. Nothing wrong is shown, but it wastes the computer's work; it is reported and not mended yet.</li>
 <li>Everything else below is pressed on the real pages and signed in the browser; larimerllc's and tradeunion's own sends carry no signature and are pushed by Home.</li>
 </ul></div>
 <p style="margin:0 0 8px"><b>The cast.</b> alice, bob, carol: the three approvers of <b>larimerllc</b> (2 of 3 must approve). <b>lholdings</b>: larimerllc and carol, both must approve. <b>tradeunion</b>: larimerllc 12 votes, dave 20, erin 16, franksons 6, harborcoop 6; a motion passes at 31 of 60. The printer is paid. Every picture is of the real pages on real data; the mark on each step says how the step was driven.</p>
-<p style="margin:0 0 16px">The same accounts on a terminal: <a href="social-rolesdemo-terminal-shared-accounts.txt">Shared accounts in the terminal client, as bob</a> (what waits, and an approval made there).</p>
+<p style="margin:0 0 16px">The same accounts on a terminal: <a href="social-rolesdemo-terminal-shared-accounts.txt">Shared accounts in the terminal client, as bob</a> (what waits, and an approval made there), and <a href="social-rolesdemo-terminal-union-vote.txt">Union Vote in the terminal client, as erin</a>.</p>
 ${told
     .map(
         (s) => `<div style="border:1px solid #d5d9df;border-radius:10px;margin:18px 0;padding:14px 16px">
@@ -799,7 +801,13 @@ try {
             const words = await text(notice.first());
             check(/You are no longer acting as larimerllc\. You are now yourself, alice\./.test(await text(alice.page.locator("body"))), `Home says: ${words}`);
             check(!alice.page.frames().some((x) => x.url().startsWith(`https://profiles.${root}/`)), "the Profile page is still framed under the notice");
-            return `Home says "${words}"; no app is framed until she presses OK`;
+            const shown = (await text(alice.page.locator("body"))).match(/You are no longer acting as larimerllc\.[^.]*\./)?.[0] ?? words;
+            await alice.page.locator('button:text-is("OK")').first().click();
+            await alice.page.waitForFunction(() => window.__home?.account === "alice" && !window.__home?.role, null, { timeout: T });
+            const f = await frame(alice, "profiles", async (f) => (await f.locator("#display-name").count()) > 0, "the Profile page, as alice");
+            const toldAs = await f.evaluate(async () => (await import("/common/common-lib.js")).account.ready);
+            check(toldAs === "alice", `after OK the Profile page is told "${toldAs}"`);
+            return `Home says "${shown}"; no app is framed under it. After OK the Profile page loads as ${toldAs}`;
         });
     await step(null, "", "bob and carol put alice back", "command line", async () => {
         const back = await setPeople(["alice", "bob", "carol"], "Alice is back");
@@ -808,6 +816,63 @@ try {
         await until("bob's page with alice", () => peopleOf(peoplePage), (list) => list === "alice,bob,carol", 30000);
         check((await peoplePage.evaluate(() => window.__sinceLoad)) === 1, "the page was loaded again");
         return `proposal ${back}: larimerllc's people are alice, bob, carol again (2 of 3); bob's page, still not loaded again, lists all three`;
+    });
+    // ---------------------------------------------------------------- part 7: the union's votes change
+    // union-vote's client plugin says the same `roles_members_changed` {account} when a union's members or votes
+    // change (setUnion, which only a motion that passed can send). The union's own pages do not read again on it
+    // (they use the service's other plugin), so the walk listens itself, in erin's open page, on the channel a
+    // page has to its own app's client plugin: what it hears is what Home will hear.
+    const unionNow = () => unionAsks('{ union(account: "tradeunion") { totalVotes period members { account votes } } }').union;
+    /** A motion that sets the union's votes, moved by dave (20 yes), voted yes by erin, carried out: all by command line. */
+    const setVotes = async (votes, title) => {
+        const had = motions().map((m) => m.id);
+        const u = unionNow();
+        const data = pack("union", "tradeunion", String(u.period), ...Object.entries(votes).map(([name, n]) => `${name}=${n}`));
+        push("dave", { sender: "dave", service: "union-vote", method: "propose", data: { account: "tradeunion", title, voteYes: true, actions: [{ sender: "tradeunion", service: "union-vote", method: "setUnion", rawData: data }] } });
+        const m = (await until("the motion", motions, (all) => all.some((x) => !had.includes(x.id)))).find((x) => !had.includes(x.id));
+        push("erin", { sender: "erin", service: "union-vote", method: "vote", data: { id: m.id, yes: true } });
+        await until("erin's vote", () => motions().find((x) => x.id === m.id), (x) => x.passed, 45000);
+        push(null, { sender: "tradeunion", service: "union-vote", method: "execute", data: { id: m.id } });
+        await until("the union's new votes", unionNow, (now) => Object.entries(votes).every(([name, n]) => now.members.find((x) => x.account === name)?.votes === n) && now.members.length === Object.keys(votes).length, 45000);
+        return m.id;
+    };
+    const VOTES = { larimerllc: 12, dave: 20, erin: 16, franksons: 6, harborcoop: 6 };
+    let unionPage;
+    await step(erin, "erin-listens", "erin has the union's page open; the walk listens there for what the union's service tells its pages", "page", async () => {
+        await homeAsSelf(erin);
+        await erin.page.goto(`${HOME}/@union-vote/?union=tradeunion`);
+        unionPage = await frame(erin, "union-vote", async (f) => (await f.locator(".uv-row, [data-motion]").count()) > 0, "the union's page");
+        const now = unionNow();
+        check(now.totalVotes === 60 && now.members.find((m) => m.account === "erin").votes === 16, `the union: ${JSON.stringify(now)}`);
+        const unions = await unionPage.evaluate(async () => {
+            const lib = await import("/common/common-lib.js");
+            const plugin = lib.clientPlugin();
+            window.__heard = [];
+            plugin.on("roles_members_changed", (args) => window.__heard.push(args?.account ?? null));
+            // (A first call: the plugin is open and signed in before anything changes.)
+            return (await plugin.call("unions", {})).map((u) => u.account);
+        });
+        check(unions.includes("tradeunion"), `the union's client plugin gives erin ${JSON.stringify(unions)}`);
+        await erin.page.waitForTimeout(3000);
+        return `tradeunion: 60 votes, erin 16. A listener for roles_members_changed is set in erin's page, on its channel to union-vote's client plugin (the union's own page does not read again on it)`;
+    });
+    await step(null, "", "the union gives erin one more vote, by a motion: dave moves it with his 20, erin votes yes, the union carries it out", "command line", async () => {
+        const id = await setVotes({ ...VOTES, erin: 17 }, "One more vote for erin");
+        const now = unionNow();
+        check(now.totalVotes === 61, `the union's votes: ${now.totalVotes}`);
+        return `motion ${id}: tradeunion → union-vote::setUnion (erin 17); the union has 61 votes now`;
+    });
+    await step(erin, "erin-heard", "erin's open page was told that tradeunion's members changed", "page", async () => {
+        const heard = await until("the event in erin's page", () => unionPage.evaluate(() => window.__heard), (list) => list.length >= 1, 30000);
+        check(heard.every((a) => a === "tradeunion") && heard.length === 1, `the page heard ${JSON.stringify(heard)}`);
+        return `the page heard roles_members_changed ${JSON.stringify(heard.map((account) => ({ account })))}, once, without being loaded again`;
+    });
+    await step(null, "", "the union takes the vote back, the same way", "command line", async () => {
+        const id = await setVotes(VOTES, "Back to sixteen for erin");
+        const heard = await until("the second event in erin's page", () => unionPage.evaluate(() => window.__heard), (list) => list.length >= 2, 30000);
+        check(heard.length === 2 && heard[1] === "tradeunion", `the page heard ${JSON.stringify(heard)}`);
+        check(unionNow().totalVotes === 60, `the union's votes: ${unionNow().totalVotes}`);
+        return `motion ${id}: erin 16 again, 60 votes; erin's page heard the second change too (${heard.length} in all)`;
     });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {

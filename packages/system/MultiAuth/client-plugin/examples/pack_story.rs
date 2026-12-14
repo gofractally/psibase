@@ -13,6 +13,8 @@
 //!       tokens::accept(token): the account opens its balance of the token
 //!   pack_story state <token> <0|1|2>
 //!       tokens::setState(token, state): what is sent to it waits, lands or fails
+//!   pack_story union <account> <period> <member=votes>…
+//!       union-vote::setUnion(account, [member, votes]…, period): the union's members and their votes
 //!   pack_story id <number>
 //!       (id): auth-multi::approve / sendPreApproved, union-vote::execute
 //!
@@ -65,6 +67,20 @@ fn main() {
         ["state", token, state] => psio::to_pssz(&(
             token.parse::<u32>().expect("a token's number"),
             state.parse::<u8>().expect("a state: 0, 1 or 2"),
+        )),
+        ["union", union, period, ref members @ ..] if !members.is_empty() => psio::to_pssz(&(
+            account(union),
+            members
+                .iter()
+                .map(|m| {
+                    let (name, votes) = m.split_once('=').expect("member=votes");
+                    (
+                        account(name),
+                        votes.parse::<u32>().expect("votes: a number"),
+                    )
+                })
+                .collect::<Vec<(AccountNumber, u32)>>(),
+            period.parse::<u32>().expect("a period in seconds"),
         )),
         ["id", number] => psio::to_pssz(&(number.parse::<u64>().expect("a number"),)),
         _ => panic!("usage: see the head of examples/pack_story.rs"),

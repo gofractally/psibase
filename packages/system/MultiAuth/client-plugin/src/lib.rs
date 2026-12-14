@@ -555,7 +555,16 @@ async fn follow() -> Result<()> {
             "query {{ mayAct(role: \"{user}\", person: \"{user}\") }}"
         ));
         while let Some(update) = updates.next().await {
-            let Ok(update) = update else { break };
+            let update = match update {
+                Ok(update) => update,
+                Err(e) => {
+                    psibase_client_plugin::log(&format!(
+                        "the service's events are not followed now: {}",
+                        e.message()
+                    ));
+                    break;
+                }
+            };
             heard = true;
             for event in to_tell(&update.events, service) {
                 tell(event);
