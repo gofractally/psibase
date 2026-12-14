@@ -58,6 +58,9 @@ mod service {
         /// Proposals of the account that wait for the one it is reached
         /// by (`who`, or `via`) to approve.
         waiting: u32,
+        /// Proposals of the account that have their approvals and only
+        /// wait to be sent (anyone may send them).
+        ready: u32,
     }
 
     fn auth_of(account: AccountNumber) -> Option<AccountNumber> {
@@ -165,6 +168,7 @@ mod service {
                     via: (from != who).then_some(from),
                     deeper: false,
                     waiting: info.waiting,
+                    ready: info.ready,
                 });
                 if depth + 1 < MAX_DEPTH {
                     frontier.push((account, level, depth + 1));

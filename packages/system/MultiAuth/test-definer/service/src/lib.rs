@@ -52,6 +52,7 @@ pub mod tables {
         #[primary_key]
         pub role: AccountNumber,
         pub waiting: u32,
+        pub ready: u32,
     }
 
     /// A matter some other auth service holds open, and who agreed.
@@ -115,9 +116,13 @@ pub mod service {
 
     /// Sets what `roleInfo` says waits for anybody at `role`.
     #[action]
-    fn setWaiting(role: AccountNumber, waiting: u32) {
+    fn setWaiting(role: AccountNumber, waiting: u32, ready: u32) {
         WaitingTable::read_write()
-            .put(&Waiting { role, waiting })
+            .put(&Waiting {
+                role,
+                waiting,
+                ready,
+            })
             .unwrap();
     }
 
@@ -129,12 +134,11 @@ pub mod service {
         if sender != roles::QUERY_SERVICE && sender != person {
             abort_message("not authorized: a person is answered about itself");
         }
+        let row = WaitingTable::read().get_index_pk().get(&role);
         roles::RoleInfo {
             public: false,
-            waiting: WaitingTable::read()
-                .get_index_pk()
-                .get(&role)
-                .map_or(0, |row| row.waiting),
+            waiting: row.as_ref().map_or(0, |row| row.waiting),
+            ready: row.map_or(0, |row| row.ready),
         }
     }
 
