@@ -8,15 +8,26 @@
 //
 //   PSIBASE_HOST   the network's host name (default vault1213.localhost); a
 //                  name under .localhost, so that it is this machine's
-//   PSIBASE_CA     the developer CA's directory (default ~/.psibase-dev-ca):
-//                  ca.pem and ca.key; a certificate for the host is made in
-//                  the chain directory and goes with it
+//   PSIBASE_CA     the developer CA's directory: ca.pem and ca.key. REQUIRED,
+//                  with no default, so that a walk never takes a CA nobody
+//                  named. A certificate for the host is made in the chain
+//                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
 //   KEEP_RUNNING=1 leave the node running at the end and write the hand-off
 //                  beside the chain directory (<chain-dir>.handoff.json);
 //                  default: the node is stopped by its PID and the chain
 //                  directory removed
-//   OPEN_SIGNUP=0  do not try to open sign-up as the producer's account
+//
+// NO KEY AND NO SECRET IS WRITTEN TO DISK BY THIS WALK, but the TLS
+// listener's own key (which the node reads from a file and which signs
+// nothing of the chain). The producer's account and its blocks are on keys
+// of the node's vault.
+//
+// WHERE IT STOPS: sign-up is set up at the admin page (open, the
+// development provider) and its key is shown, but the sign-up account is
+// not made on the chain: that is a transaction signed as the producer's
+// account, by the vault after an admin's touch, which the admin page
+// cannot send yet. The hand-off says signup.open = false and why.
 //
 // AS A MODULE (tools that go on from where this ends, in the same process,
 // because a virtual authenticator's passkey cannot be moved to another
@@ -298,7 +309,8 @@ export const partOne = async (options = {}) => {
     fs.mkdirSync(chainDir, { recursive: true });
     expect(fs.readdirSync(chainDir).length === 0, `${chainDir} is not empty: every walk gets a new directory`);
     const host = options.host ?? "vault1213.localhost";
-    const ca = options.ca ?? path.join(os.homedir(), ".psibase-dev-ca");
+    const ca = options.ca;
+    expect(ca && fs.existsSync(path.join(ca, "ca.pem")) && fs.existsSync(path.join(ca, "ca.key")), "PSIBASE_CA must name the developer CA's directory (ca.pem, ca.key): there is no default");
     const password = options.password ?? "walk-one-time-password-1213";
     const node = options.node ?? path.join(build, "rust/rust-node-target/release/psinode-rs");
     const tls = makeCertificate(chainDir, host, ca);
@@ -402,7 +414,6 @@ export const partOne = async (options = {}) => {
         expect(Array.isArray(view.admins) && view.admins.length === 1 && view.admins[0].sealed === true, `the vault's admins: ${JSON.stringify(view.admins)}`);
     });
 
-    let accountKeyB64 = "";
     await step(`Create: a chain of the ${set === "dev" ? "Development" : "Production"} set is booted from the page, with no key chosen or typed for its blocks`, async () => {
         if (!W.page.url().includes("#/setup")) await W.page.goto(adminUrl("#/setup"));
         await W.page.click(':text("Create network")');
@@ -413,29 +424,12 @@ export const partOne = async (options = {}) => {
         const words = await W.page.locator("body").innerText();
         expect(!/security device|PKCS|hardware key/i.test(words), "the Create flow speaks of a security device");
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
-        if (set === "dev") {
-            await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: 15 * 60 * 1000 });
-        } else {
-            // The account's own key is shown once, to be saved, and typed back
-            await W.page.waitForSelector(':text("Secure your block producer account")', { timeout: 15 * 60 * 1000 });
-            const values = await W.page.locator("input[readonly]").evaluateAll((all) => all.map((e) => e.value));
-            accountKeyB64 = values.find((v) => v.length > 100) ?? "";
-            expect(accountKeyB64, "the page showed no account key to save");
-            await W.page.locator('button[role="checkbox"]').first().click();
-            await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
-            await W.page.fill('input[placeholder="Account name"]', W.producer);
-            await W.page.fill('input[placeholder="Private key"]', accountKeyB64);
-            await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
-            await W.page.waitForSelector('[data-testid="boot-installed"]', { timeout: T });
-        }
+        // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account")', { timeout: 15 * 60 * 1000 });
+        same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
-    if (accountKeyB64) {
-        W.accountKey = path.join(chainDir, "producer-account.key");
-        fs.writeFileSync(W.accountKey, `-----BEGIN PRIVATE KEY-----\n${accountKeyB64.match(/.{1,64}/g).join("\n")}\n-----END PRIVATE KEY-----\n`, { mode: 0o600 });
-    }
-
     let blockKeyHex = "";
     await step("the chain's producer signs blocks with the vault's key, and the node has no other", async () => {
         const view = await vaultView();
@@ -452,6 +446,10 @@ export const partOne = async (options = {}) => {
         // (The faults: a chain booted with no block key, which on the Development set was the rule; a key made in the browser.)
         expect(said.includes(`"name":"${W.producer}"`), `the chain's producers: ${said.slice(0, 300)}`);
         expect(said.includes(blockKeyHex), `the producer's key on chain is not the vault's node.block-signing (${blockKeyHex.slice(0, 24)}…): ${said.slice(0, 400)}`);
+        // The producer's account is on a key of the vault's too, and the chain has that key for it
+        const account = (view.keys ?? []).find((k) => k.label === "node.account.producer");
+        expect(account, `the vault holds no node.account.producer: ${JSON.stringify((view.keys ?? []).map((k) => k.label))}`);
+        expect(account.public.toLowerCase() !== blockKeyHex, "the account's key is the block-signing key");
         // The node's config file holds no key
         const config = fs.existsSync(path.join(chainDir, "config")) ? fs.readFileSync(path.join(chainDir, "config"), "utf8") : "";
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
@@ -507,46 +505,21 @@ export const partOne = async (options = {}) => {
         W.inviter = config.inviter;
     });
 
-    // OPENING SIGN-UP ON THE CHAIN, as the producer's own account: the
-    // sign-up account made with the node's key, fuel, its acceptance of the
-    // token (signed by the node), a balance. None of it is sent as `root`.
-    W.signup = { open: false, why: "not tried (OPEN_SIGNUP=0)" };
-    if (options.openSignup !== false) {
-        await step("sign-up is opened on the chain by the producer's own account, with no act of root", async () => {
-            const inviter = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text).inviter;
-            const sign = W.accountKey ? ["--sign", W.accountKey] : [];
-            const keyFile = path.join(chainDir, "signup-account.pub");
-            fs.writeFileSync(keyFile, `${signupKey}\n`);
-            try {
-                console.log(cli(["create", "-S", W.producer, "-k", keyFile, inviter, ...sign]).trim().split("\n").slice(-1)[0]);
-                const push = (actions, extra = []) => cli(["push", ...extra, "-", ...sign], JSON.stringify(actions));
-                const trace = push([{ sender: W.producer, service: "genesis", method: "get_token", data: {} }], ["--trace", "json"]);
-                const token = Number(/"retval"\s*:\s*"?(\d+)/.exec(trace)?.[1]);
-                expect(Number.isInteger(token) && token > 0, `genesis.get_token answered no token: ${trace.slice(0, 200)}`);
-                W.tokenId = token;
-                const own = (a) => ({ trustee: a, beneficiary: a, kind: 0, tag: "" });
-                const pay = (to, amount, memo) => push([{ sender: W.producer, service: "tokens", method: "transfer", data: { token_id: token, from: own(W.producer), to, amount: { value: amount }, memo, data: "", flags: 0, terms: 0 } }]);
-                pay({ trustee: "vserver", beneficiary: inviter, kind: 31, tag: "" }, 10000000, "fuel for the sign-up service");
-                await openTab("Sign-up");
-                await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T });
-                await W.page.click('[data-testid="signup-accept"]');
-                await W.page.waitForSelector('[data-testid="signup-said"]:has-text("accepts the network\'s token")', { timeout: T });
-                await pause(4000);
-                pay(own(inviter), 1000000000, "for the sign-up service to give");
-                let status;
-                for (let i = 0; i < 40; i += 1) {
-                    status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
-                    if (status.open) break;
-                    await pause(500);
-                }
-                expect(status.open, `sign-up did not open: ${JSON.stringify(status)}`);
-                W.signup = { open: true, inviter, gift: status.gift, fuel: status.fuel };
-            } catch (e) {
-                W.signup = { open: false, why: `sign-up could not be opened as the producer's account: ${String(e.stderr ?? e.message).trim().split("\n").slice(-3).join(" ").slice(0, 400)}` };
-                throw e;
-            }
-        });
-    }
+    // SIGN-UP IS NOT OPENED ON THE CHAIN HERE. The sign-up account has to be
+    // made with the key shown above and given fuel and a balance: acts of
+    // the producer's account, whose key is in the node's vault. The vault
+    // signs as that account after an admin's touch (`sign-as-accounts`), but
+    // the admin page has no control that builds and sends such a
+    // transaction yet. Nothing stands in for it: no key file, no other signer.
+    W.signup = {
+        open: false,
+        why: "sign-up cannot be opened yet: the sign-up account must be made and funded by a transaction signed as the producer's account, which the node's vault signs after an admin's touch (sign-as-accounts), and the admin page cannot send such a transaction yet",
+    };
+    await step("sign-up says it is not open, and a visitor is not let in half-way", async () => {
+        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
+        // (The fault: sign-up open with no account that can pay for an invitation.)
+        same(status.open, false, "sign-up's own word");
+    });
 
     await step("the node restarted is locked again: nothing but x-admin answers, and the passkey's sign-in unlocks it with one touch", async () => {
         await stopNode();
@@ -565,13 +538,7 @@ export const partOne = async (options = {}) => {
         await openTab("Sign-up");
         const again = (await W.page.locator('[data-testid="signup-key"]').inputValue({ timeout: T })).trim();
         same(again, signupKey, "the sign-up account's key after the restart");
-        if (!W.signup.open) return void console.log("     (sign-up was not opened on the chain: the signature itself is not shown)");
-        // A transaction signed as the sign-up account by the vault's key, taken by the chain
-        await W.page.waitForSelector('[data-testid="signup-key-standing"][data-ok="yes"]', { timeout: T });
-        await W.page.click('[data-testid="signup-accept"]');
-        await W.page.waitForSelector('[data-testid="signup-said"]:has-text("accepts the network\'s token")', { timeout: T });
-        const status = JSON.parse((await ask(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } })).text);
-        expect(status.open, `sign-up is not open after the unlock: ${JSON.stringify(status)}`);
+        // (A signature by it taken by the chain is not shown: the sign-up account does not exist on this chain. The chain's own verify-r1 taking the vault's signatures is packages/local/XKeys/test.)
     });
 
     const gate = await pageGet(`https://x-http.${host}:${W.port}/identity_gate`).catch(() => undefined);
@@ -588,9 +555,9 @@ export const partOne = async (options = {}) => {
         tools: { psibase: W.tools.psibase, packages: W.tools.packages, clpsi: W.tools.clpsi, ...(W.tools.clpsi ? {} : { clpsiWhy: "this build has no clpsi binary at rust/release/clpsi" }) },
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel }
-            : { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
+            : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
         chain: { producer: W.producer, tokenId: W.tokenId ?? null, ...(W.tokenId ? {} : { tokenIdWhy: "the network's token was not asked for (sign-up was not opened)" }), packageSet },
-        admin: { unlocked: view.state === "unlocked", development: view.development === true, url: adminUrl(), producerAccountKey: W.accountKey ?? null, ...(W.accountKey ? {} : { producerAccountKeyWhy: "the Development set puts the producer's account on auth-any: it has no key" }) },
+        admin: { unlocked: view.state === "unlocked", development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
         gate: { on: gateOn, ...(gateOn === null ? { onWhy: "x-http did not answer the admin page's question about the identity gate" } : {}) },
@@ -598,7 +565,7 @@ export const partOne = async (options = {}) => {
             installed: packageSet,
             installMore: null,
             installMoreWhy:
-                "not shown by this walk. A package's install is transactions sent as the accounts it installs to; those owned by root need the producers' authority, which on this line is the block-signing key in the node's vault, and no route signs a transaction with it. The producer's own account (its key is admin.producerAccountKey) can install what it owns.",
+                "not possible on this chain yet. A package's install is transactions sent as the accounts it installs to: what is the producer's account's is signed by the vault's key node.account.producer after an admin's touch (sign-as-accounts), which the admin page cannot send yet; what is root's needs the producers' authority, which today is the block-signing key, and nothing signs a transaction with that.",
         },
         walk: { passed: results.passed, failed: [...results.failed], touches: touches(), sentAway: W.sentAway },
     };
@@ -614,7 +581,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP !== "0" });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod" });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
