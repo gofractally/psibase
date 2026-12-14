@@ -34,9 +34,16 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   the dock puts THAT app's own approval page on top of the app that asked and
   takes it away when it is decided. The call that asked waits, and is then
   answered.
-- **The dock never asks about an app's action.** It draws a bar over the
-  approval page with the owning app's name and who asked, and nothing inside
-  the page.
+- **The dock never asks about an app's action.** It draws a window around
+  the approval page: a title bar of its own that says who wants to act
+  through whom ("@A wants to act through @B", from the two accounts the dock
+  and the supervisor know) and a close control, and nothing inside the page.
+  The app underneath is dimmed and takes no press and no key; a press on the
+  dimmed part does nothing. The × is always there and closes it undecided.
+  Escape does the same ONLY WHILE THE DOCK'S OWN CHROME HAS THE KEYS (the
+  title bar, where the keys are put when the window comes up): a key pressed
+  inside the owning app's page is that page's, of another site, and the dock
+  cannot hear it.
 - **One bar, and it is the dock's alone.** It shows only what the dock and
   the supervisor know: the network, which app is open, the account (with
   its fuel as a thin line under the name), and, in a tab of a browser,
@@ -132,7 +139,24 @@ Each with the alternative that was not taken.
    A second, different request while one is up is answered
    at once with the owning app's own refusal, as if the person had closed it.
    Alternative: a queue.
-8. **"Not now" on the dock's bar is not a decline.** It tells the supervisor
+   **An app that asks again at once can be blocked.** When a request of app
+   A's page is shown or refused as busy less than 2 seconds (a constant,
+   `ASK_AGAIN_MS`) after A's previous one was put up or ended, the dock's
+   own bar says "Block @A from making requests? You can re-enable it in
+   Settings." with Block and "Not now". A is the app WHOSE PAGE ASKS, never
+   the app whose page would answer. Blocked, A's requests are answered at
+   once as undecided and nothing is shown; what A has up comes down. The
+   block is one of the account's settings (`asks`, read through the one
+   filter at every request, so "Allow again" in Settings holds from the next
+   request with nothing loaded again), and it goes when A leaves the
+   account's list. Dropping it signs nothing: it is dropped on this device
+   at once and rides the next settings write the person causes. An app
+   removed and added again on another device, between two reads of the
+   list on this one, keeps its block here. The owning app still records each request of a blocked
+   app until it runs out (the wallet takes eight waiting requests of one
+   app for one account, then refuses more itself): the dock does not see
+   a request before the owning app has made it.
+8. **Closing the dock's window (its ×, or Escape) is not a decline.** It tells the supervisor
    nothing was decided: the asking app hears the owning app's refusal and may
    ask again; the request stays on record in the owning app until it runs out.
    Declining is the owning app's own button.
@@ -1600,9 +1624,179 @@ it, each with what it needs.
   every frame and starts again as the account signed in now.
 - **An app that cannot open here** is said so without blaming the browser,
   unless the browser really says nothing of who asks. No round is offered.
+- **Every page a frame of the dock shows was loaded by the dock, and says
+  so** (`ui/src/slot.ts`; the owner, 2026-12-13: a frame does not go to
+  another page without the dock, so that the dock can stand for every page
+  it shows). The dock cannot read where a frame is. The rule, per frame
+  (an app's slot, "Account & keys", and the approval window's frame), with
+  the page library's side in common-lib `dock.ts`; every message carries
+  `dock: 1`:
+  - *The dock starts a load by making a frame*: when an app is first
+    shown, when the person reloads it, and for each `go` it takes. As it
+    makes the frame it makes a fresh random word W (192 bits) and notes the
+    path it started.
+  - *The word is for that load only.* Counting the frame's `load` events:
+    at the first the dock posts `{type:"word", word}` to the frame's
+    window for the app's origin only (the browser hands it to no document
+    of another origin). At any later one (the frame moved itself, loaded
+    itself again, or the browser moved it) nothing is posted, W is dead,
+    and the slot is covered at once: "<App>'s page left for another page."
+    with "Reload <App>", which makes a new frame at the last place the dock
+    loaded. Such a page has no say: its `route`, title and requests to open
+    things are not taken.
+  - *A page may ask for it:* `{type:"ask-word"}` (the library asks once as
+    it starts, so its hello is as early as before the word; one that starts
+    after the load never heard the post). Answered only to the frame's own
+    window at the app's origin, only while the frame has loaded no more
+    than once, W is alive and no hello has come with it yet. The dock never
+    posts it again by itself.
+  - *Shown only for* `{type:"hello", word, path}` from the frame's own
+    window, at the app's origin, with W and exactly the path the dock
+    started: pathname, query and fragment, both sides read as the browser
+    reads an address at the app's origin (`new URL(path, origin)`), so a
+    path the browser encoded its own way is the same path and one that
+    reads as another origin's is none. W with another path, or with no
+    path, is refused: W is dead and the slot covered. A hello with no word or another word is nothing; a page built
+    against a library from before the word stays covered, and after 2.5 s
+    from the load the dock says the app cannot open here. Until the hello
+    nothing of the frame is drawn and no press or key reaches it.
+  - *What the word proves, and what it does not.* Until the page the dock
+    started has greeted, the document that asks for the word may not be
+    that page: it may still be the OLD page, where a dock sets a new
+    address in an old frame (this dock makes a new frame for each load it
+    starts, so none is in the window), or a page the started one moved its
+    frame to before greeting (the dock counts a load only when the browser
+    reports it). It gets W. The path check stops an honest page, or any
+    page on the stock library, there: its hello says its own path. A page
+    that lies about its own path is stopped only by the node's per-load
+    hash check. The word alone proves the origin, never the page.
+  - *A limit of the load count.* A frame that leaves before its first load
+    completes makes the next document the "first load": the browser
+    reports one load, of the document the frame ended at, and the word is
+    posted to it. The path check refuses it unless it is at the same path.
+    So a page that changes its own address before its hello (a
+    `replaceState` as it starts, a redirect inside the app's host by the
+    node) is refused as well; the check is not loosened for it.
+  - *Started at the path the node serves.* An app's site answers a folder
+    asked without its last slash with a redirect to the path with it
+    (`/account` to `/account/`), and the page there says the path it is at,
+    which would not be the one the dock started. The dock cannot tell a
+    folder from a file or a route by the path's letters, so for a path
+    that does not end in a slash or a file's name it asks the node first,
+    through its own host (`/proxy/<app><path>` and the same with the
+    slash, at once; a redirect is answered there with a refusal that says
+    so, a page with a refusal to deliver it): redirected and served with
+    the slash, it starts the path with the slash, and the app's place and
+    the tab's address say that path. Anything else is started as written.
+    The answer is kept per app and path while the dock's page lives; the
+    cost is one request before the frame is given its address, for such a
+    path the first time (not for `/`). No answer within 1.5 s: started as
+    written. A redirect that leads elsewhere (the node's gate, to the
+    sign-in page) is not smoothed: the document there is not the app's,
+    gets no word, and after 2.5 s the dock says "<App> cannot open inside
+    this page." with the link to a tab of its own.
+  - *A page goes on through the dock:* `{type:"go", path}` from the slot's
+    own frame window at the app's own origin. The dock takes that frame
+    away and makes a new one at the app's origin plus the path (a new word,
+    that path), records the place and its own address as for a `route`, and
+    shows it at its hello. Nothing is said to the page that asked: the new
+    page's hello is the confirmation. A new frame, not a new address in the
+    old one: a real load whatever the address (a fragment too), no old page
+    left in the window, and no entry of the tab's history that belongs to a
+    frame. A refusal is posted back, `{type:"refused", path, why}`, the
+    path exactly as asked, and THE DOCK SHOWS NOTHING for it (the page's
+    library says it in words): `bad-path` (not a path of the app: `//host`,
+    a scheme, a backslash, too long), `not-your-slot` (names another app;
+    the page that asks is covered, or was refused or left at any time, its
+    frame loaded or not; an approval page), `keys-slot`
+    ("Account & keys" asks for the tab with `want:"go"` and nothing else),
+    `approval-open` (a question is over the app), `busy` (the page is not
+    shown yet and its frame has not loaded).
+  - *"Account & keys" has a second word.* To the frame it opened as its
+    keys view, and to no other, the dock also posts `{type:"keys-open",
+    word}` (a word of its own, for the supervisor's origin) when that
+    frame's hello is taken, not at its load: a document that has not shown
+    it is the page the dock started is told nothing. The page answers
+    `{type:"keys-ready", word}`. The hello says a
+    document of that origin at that path is there; the keys-open word says
+    the dock chose to open it as its keys view. That slot is shown when
+    both are back. The sign-in page draws its controls only after a
+    keys-open, so loaded by an app in the app's own slot it stays blank,
+    and covered.
+  - *The approval window's frame* is under the same rule (a word, the
+    path of the owning app's `approve.html`, one load; `slot.ts`
+    `askPage`): nothing of its page is drawn, and it takes no press, until
+    its hello is taken. A page there that brings neither, or moves itself,
+    is never shown, and the window says nothing can be answered here.
+  - One limit: the cover comes at the frame's `load`, the first thing the
+    browser tells the dock, so a page that takes its frame elsewhere can be
+    on screen from the other page's first paint until its `load`.
+
+## Somebody who is not signed in
+
+The owner's ruling (2026-12-13): "Home should frame the store, it frames all
+apps, and the store is just an app"; and "in home with no user, the user drop
+down becomes the call to signup/signin".
+
+- **An app is framed for a visitor as for anybody.** At `home/@<app>/<path>`
+  with nobody signed in, the app's page is loaded in a slot under the same
+  rule as any slot (not drawn, no press, told nothing, until it says hello
+  with the word of its load and the path the dock started), and its hello is
+  answered with `account: null` and `supervisor: false`: NO USER IS GIVEN TO
+  IT, and nothing of it is carried to a supervisor (`main.ts` `showVisitor`,
+  `arrive.ts` `helloTo`).
+- **Home names no app for this and decides nothing.** An app whose own host
+  answers nobody (it made itself public: `http.setPublic`) comes up. Any
+  other is sent to the sign-in page by the node; that page says no hello, so
+  the place stays covered and the dock says "<App> did not open here for
+  somebody who is not signed in", pointing to the bar's call. There is no
+  press in that line: the call is the bar's, and it is the only one.
+- **The welcome has a way to the apps** ("Browse the apps"): the store's
+  page, by the one name Home has for the store (`store.ts` `STORE_APP`),
+  framed as above. The store's page draws its own cards.
+- **Home asks nothing through its own host for a visitor.** `/proxy/<app>/…`
+  answers only somebody, so the path a slot is started at is NOT asked of the
+  node first (`frameFor`): it is started as written. A folder of an app's
+  site named without its last slash is therefore answered with the node's
+  redirect, the page there says another path than the dock started, and the
+  slot is covered ("left for another page", with Reload). Not walked, and
+  not mended: it needs the node to say how a path is served to nobody.
+- **Nothing is kept** for a visitor: no place, no open apps, no settings.
+- **The bar's account control is the call "Sign up / Sign in"** while nobody
+  is signed in: the same button, in the same place (the bar is laid out as
+  for an account, wide and narrow), one press to the network's own sign-in
+  round with the tab's address to come back to. It is not a menu and opens no
+  panel (`arrive.ts` `accountControl`). The network's button, which lists an
+  account's apps, lists nothing for a visitor: with an app in front a press
+  goes back to the welcome.
+- **"You were going to @app … Sign in first" is gone**: the app's address is
+  where the visitor is.
+
+WHAT THIS GIVES UP, to be decided by the owner if it matters: for an account
+the dock frames only apps the account installed, and an address that names
+any other account's site gets a plain line and a link to a tab of its own.
+For a visitor there is no list to go by and the node is not asked, so ANY
+account that makes its host public is framed under the dock's bar at
+`home/@<account>/`, beside the bar's "Sign up / Sign in". The page is told
+nothing and can reach nothing of the dock's; what it gains is the look of
+standing inside the network's own page.
+
+Tested: `arrive.test.ts` ("nobody is signed in"); `ui/e2e/visitor.mjs`, a
+browser with no cookie against a node with the gate on and the store public
+(its top comment lists the steps and the chain it needs).
 
 ## Not done
 
+- REVISIT (with the storage clean-up): Bridge's front page is refused by
+  the path check, and its slot covered, when the tab's session storage
+  holds the mark `bridge:left` (Bridge `ui/src/main.tsx:30-35`: it then
+  does `location.replace("/send" or "/history")`, a load the dock did not
+  start). The mark is set only on a page of Bridge's own host, before a
+  trip to another app (`ui/src/app.tsx:325`), so it takes a person who did
+  that in a tab and then opens Bridge in the dock in the same tab. No walk
+  of Home's reaches it (they use Bridge's host only for a test page);
+  Bridge's own `bridge.mjs` has steps under the dock and was not run
+  against this rule.
 - The wallet's page still makes a supervisor frame of its own for the parts
   of it that use the older supervisor. Every other frame of the supervisor's
   host on the tab is the dock's one. The walk asserts exactly that. Where the
@@ -1612,11 +1806,12 @@ it, each with what it needs.
   (Safari, and Firefox), the dock is not entered by itself: the person presses
   Sign in, once. (A press is never taken for the dock's own quiet try:
   Supervisor `sign-in/quiet.ts`.)
-- `ui/e2e/home.mjs` still presses the old column (`#dock [data-open=…]`,
-  the account sheet): its selectors have to be moved to the bar's panels
-  (`#net`, `#panel-net [data-open=…]`, `#me`, `#panel-me`) before it runs
-  again. The walk of the bar itself is `demo/e2e/shell-walk.mjs` in the
-  Forum demo.
+- `ui/e2e/home.mjs` walks the one bar and a new account's welcome
+  (2026-12-13), in Chromium with frames' storage shared. It has not been
+  run since with frames' storage kept apart (the suites' Safari switch).
+  It puts the apps it opens on the store's pre-added list while it runs
+  and sets the list back when it ends. The walk of the bar itself is
+  `demo/e2e/shell-walk.mjs` in the Forum demo.
 - The safe areas (`env(safe-area-inset-*)`) are measured in Chromium with
   a notch and a home indicator emulated, at 375, 393, 430 and 440 wide
   (`demo/e2e/pwa-walk.mjs` step 7), and have not been seen on a device.
@@ -1636,8 +1831,7 @@ it, each with what it needs.
   steps for them have to be replaced by `e2e/improve.mjs`'s before it
   runs against this build.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
-  Chromium, and in Chromium with frames' storage kept apart per top-level
-  page (the suites' Safari switch).
+  Chromium.
 - Bridge and Symbols appear in the list only where their packages are
   installed and their pages allow the dock to frame them.
 

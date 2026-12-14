@@ -227,7 +227,7 @@ export const App = ({
     framed = window.top !== window,
     windows = framed ? underTheDock : browserWindows,
     view = "send",
-    leave = (path: string) => window.location.assign(path),
+    leave = (path: string) => void dock.go(path).catch(() => undefined),
     openApp = (app: string, path: string) => dock.open(app, path),
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {

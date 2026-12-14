@@ -83,6 +83,8 @@ const page = async ({ whoami = [{ account: null }], session = store(), path = "/
     win.top = framed ? {} : win;
     Object.assign(doc, {
         visibilityState: "visible",
+        // (A document that has loaded: the wait for the dock's answer starts then, src/dock.ts.)
+        readyState: "complete",
         createElement: () => {
             const frame = {
                 ...listeners(),
@@ -114,10 +116,10 @@ const page = async ({ whoami = [{ account: null }], session = store(), path = "/
         if (next instanceof Error) throw next;
         return next instanceof Response ? next : nodeSays(next);
     };
-    const { account } = await import(`../src/account.ts?page=${++pages}`);
+    const { account, dock } = await import(`../src/account.ts?page=${++pages}`);
     /** The vault's frame answers the page's question. */
     const answer = (frame, origin, data) => win.fire("message", { origin, source: frame.contentWindow, data });
-    return { account, win, doc, frames, went, fetched, session, answer, told };
+    return { account, dock, win, doc, frames, went, fetched, session, answer, told };
 };
 
 /** Lets what was started run as far as it can without a timer. */
@@ -1059,6 +1061,8 @@ const docked = async ({ whoami = [{ account: "mallory" }], hello = { account: "a
     const p = await page({ whoami, framed: true, inDock: DOCK });
     const ready = p.account.ready;
     await settle();
+    // (The dock gives the word of the load, the page greets with it, and the dock answers.)
+    if (hello) p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "word", word: "w-0" } });
     if (hello) p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "hello", ...hello } });
     return { ...p, ready };
 };
@@ -1097,4 +1101,195 @@ test("a word that does not come from the dock's window at the dock's origin is n
     assert.equal(p.account.current, null, "nothing was concluded");
     p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "hello", account: "alice", supervisor: true } });
     assert.equal(await p.ready, "alice");
+});
+
+// ---------------------------------------------------------------------
+// THE WORD OF THIS LOAD, AND WHO LOADS A PAGE IN THE FRAME (src/dock.ts, "the word" and "go").
+// The dock posts a fresh word to the frame at each load of it, to the app's origin; the page's hello carries it
+// back, and only that hello is the page's greeting. A framed page asks the dock to load another page of its app
+// in its frame (`go`); it does not load it itself.
+
+/** Where the page itself went that is not a sign-in round (a round an earlier test left on its way lands on whichever page stands). */
+const wentItself = (p) => p.went.filter(([, to]) => !String(to).startsWith(SIGN_IN));
+const said = (p, type) => p.told.filter(([m]) => m?.type === type);
+const fromDock = (p, data) => p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, ...data } });
+
+const HERE = "/issuer?a=1#top";
+
+test("a framed page asks the dock for the word once as it starts, and says no hello until it has one", async () => {
+    const p = await docked({ hello: null });
+    // FAULT: the library waits for the frame's load before it can be greeted (a page with a slow image is uncovered late).
+    assert.deepEqual(said(p, "ask-word"), [[{ dock: 1, type: "ask-word" }, DOCK]]);
+    // FAULT: the library says hello with no word (a hello the dock cannot tell from an earlier document's).
+    assert.deepEqual(said(p, "hello"), []);
+});
+
+test("the first word is answered with ONE hello, which carries the word and the page's own path; the same word again, or another, is not answered", async () => {
+    const p = await docked({ hello: null });
+    fromDock(p, { type: "word", word: "w-1" });
+    // FAULT: the hello does not say which page says it (the dock greets a document other than the one it loaded).
+    assert.deepEqual(said(p, "hello"), [[{ dock: 1, type: "hello", word: "w-1", path: HERE }, DOCK]]);
+    // (The dock's answer to ask-word and the word it posts at the load are the same word: one hello for the load.)
+    fromDock(p, { type: "word", word: "w-1" });
+    // FAULT: a second word makes a second hello (one document is one load: a later word is not this document's).
+    fromDock(p, { type: "word", word: "w-2" });
+    assert.equal(said(p, "hello").length, 1);
+    assert.equal(said(p, "ask-word").length, 1);
+    fromDock(p, { type: "hello", account: "alice", supervisor: true });
+    assert.equal(await p.ready, "alice", "the dock's answer is taken as before");
+});
+
+test("the hello's path is the path the document loaded with: an address the page rewrote before the word came does not change it", async () => {
+    const p = await docked({ hello: null });
+    // (A page that tidies its own address as it starts: `history.replaceState` drops a query.)
+    Object.assign(p.win.location, { pathname: "/moved", search: "?b=2", hash: "" });
+    fromDock(p, { type: "word", word: "w-1" });
+    // FAULT: the path is read when the hello is said (the dock refuses a page that rewrote its address at start).
+    assert.deepEqual(said(p, "hello").map(([m]) => m.path), [HERE]);
+});
+
+test("dock.reload in a frame of the dock asks the dock to load the page's current path again; the frame does not reload itself", async () => {
+    const p = await docked();
+    await p.ready;
+    const reloads = [];
+    p.win.location.reload = () => reloads.push(1);
+    Object.assign(p.win.location, { pathname: "/now", search: "?c=3", hash: "#d" });
+    const going = p.dock.reload();
+    await settle();
+    // FAULT: the page loads itself again (a load the dock did not start: the slot is covered).
+    assert.deepEqual(reloads, []);
+    assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/now?c=3#d" }, DOCK]]);
+    fromDock(p, { type: "refused", path: "/now?c=3#d", why: "busy" });
+    const error = await going.then(() => undefined, (e) => e);
+    assert.equal(error?.name, "DockRefused");
+    assert.equal(error.why, "busy");
+});
+
+test("a go asked before the page has greeted is asked right after its hello, not before", async () => {
+    const p = await docked({ hello: null });
+    const going = p.dock.go("/approve.html?request=1");
+    going.catch(() => undefined);
+    await settle();
+    // FAULT: the dock hears the go before the hello and refuses it (the page is not yet its slot's page).
+    assert.deepEqual(said(p, "go"), []);
+    fromDock(p, { type: "word", word: "w-1" });
+    assert.deepEqual(p.told.map(([m]) => m.type).filter((t) => t === "hello" || t === "go"), ["hello", "go"]);
+    assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/approve.html?request=1" }, DOCK]]);
+});
+
+test("dock.reload on a page of its own is the browser's reload", async () => {
+    const own = await page({ whoami: [{ account: "alice" }] });
+    own.win.parent = own.win;
+    const reloads = [];
+    own.win.location.reload = () => reloads.push(1);
+    await own.dock.reload();
+    assert.deepEqual(reloads, [1]);
+    assert.deepEqual(said(own, "go"), []);
+});
+
+test("a word that is not from the dock's window at the dock's origin, or is not a word, is not answered", async () => {
+    const p = await docked({ hello: null });
+    p.win.fire("message", { origin: "https://evil.psibase.example:8443", source: p.win.parent, data: { dock: 1, type: "word", word: "w-1" } });
+    p.win.fire("message", { origin: DOCK, source: {}, data: { dock: 1, type: "word", word: "w-1" } });
+    fromDock(p, { type: "word" });
+    fromDock(p, { type: "word", word: "" });
+    fromDock(p, { type: "word", word: 7 });
+    fromDock(p, { type: "word", word: "x".repeat(300) });
+    assert.deepEqual(said(p, "hello"), []);
+});
+
+test("a route the dock names, on a page that does not move within itself: the dock is asked to load it; the frame does not load it itself", async () => {
+    const p = await docked();
+    await p.ready;
+    fromDock(p, { type: "route", path: "/app/contacts?x=1" });
+    // FAULT: the library loads the address in the frame (`location.assign`), a request the app's own page makes.
+    assert.deepEqual(wentItself(p), [], "the frame went nowhere by itself");
+    assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/app/contacts?x=1" }, DOCK]]);
+});
+
+test("a page that moves within itself is handed the route, and the dock is asked nothing", async () => {
+    const p = await docked();
+    await p.ready;
+    const routes = [];
+    p.dock.onRoute((path) => routes.push(path));
+    fromDock(p, { type: "route", path: "/app/contacts" });
+    assert.deepEqual(routes, ["/app/contacts"]);
+    assert.deepEqual(said(p, "go"), []);
+    assert.deepEqual(wentItself(p), []);
+});
+
+test("dock.go in a frame of the dock asks the dock, and the dock's refusal rejects it in a sentence a person can read", async () => {
+    const { refusedSentence } = await import("../src/dock.ts");
+    const sentences = new Set();
+    for (const why of ["bad-path", "not-your-slot", "keys-slot", "approval-open", "busy"]) {
+        const p = await docked();
+        await p.ready;
+        const going = p.dock.go("/second?a=1");
+        await settle();
+        assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/second?a=1" }, DOCK]]);
+        assert.deepEqual(wentItself(p), []);
+        fromDock(p, { type: "refused", path: "/second?a=1", why });
+        const error = await going.then(() => undefined, (e) => e);
+        assert.equal(error?.name, "DockRefused");
+        assert.equal(error.why, why);
+        assert.equal(error.path, "/second?a=1");
+        assert.equal(error.message, refusedSentence(why));
+        assert.match(error.message, /^[A-Z].*[a-z]\.$/, "a sentence");
+        assert.ok(!error.message.includes(why), "not the code");
+        sentences.add(error.message);
+    }
+    assert.equal(sentences.size, 5, "each reason has its own sentence");
+    // A reason this library does not know: refused all the same, in the general sentence.
+    const p = await docked();
+    await p.ready;
+    const going = p.dock.go("/second");
+    await settle();
+    fromDock(p, { type: "refused", path: "/second", why: "something-new" });
+    const error = await going.then(() => undefined, (e) => e);
+    assert.equal(error?.name, "DockRefused");
+    assert.equal(error.message, refusedSentence(undefined));
+    assert.ok(!sentences.has(error.message));
+});
+
+test("dock.go to an address that is not this app's is refused here, and the dock is not asked; on a page of its own the page goes itself", async () => {
+    const p = await docked();
+    await p.ready;
+    const error = await p.dock.go("https://contacts.psibase.example:8443/").then(() => undefined, (e) => e);
+    assert.equal(error?.name, "DockRefused");
+    assert.equal(error.why, "bad-path");
+    assert.deepEqual(said(p, "go"), []);
+    assert.deepEqual(wentItself(p), []);
+
+    const own = await page({ whoami: [{ account: "alice" }] });
+    own.win.parent = own.win;
+    await own.dock.go("/second");
+    assert.deepEqual(wentItself(own), [["assign", "/second"]], "not framed: the page loads it, as before");
+});
+
+/** A press on a link, as the window hears it after the page's own handlers. */
+const press = (p, link, event = {}) => {
+    const e = { button: 0, defaultPrevented: false, target: { closest: () => ({ hasAttribute: () => false, target: "", ...link }) }, preventDefault: () => void (e.defaultPrevented = true), ...event };
+    p.win.fire("click", e);
+    return e;
+};
+
+test("a press on a link to another page of this app, in the dock: the dock is asked, and the frame does not follow the link", async () => {
+    const p = await docked();
+    await p.ready;
+    const e = press(p, { href: `${ORIGIN}/second?a=1#b` });
+    // FAULT: the link is left to the browser, which loads it in the frame.
+    assert.equal(e.defaultPrevented, true, "the frame does not follow it");
+    assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/second?a=1#b" }, DOCK]]);
+});
+
+test("what is not such a press is left as it was: one the page handled, a place on this same page, a download, a window of its own, a held key", async () => {
+    const p = await docked();
+    await p.ready;
+    press(p, { href: `${ORIGIN}/second` }, { defaultPrevented: true });
+    press(p, { href: `${ORIGIN}/issuer?a=1#other` });
+    press(p, { href: `${ORIGIN}/file`, hasAttribute: (name) => name === "download" });
+    press(p, { href: `${ORIGIN}/second`, target: "_blank" });
+    press(p, { href: `${ORIGIN}/second` }, { metaKey: true });
+    press(p, { href: `${ORIGIN}/second` }, { button: 1 });
+    assert.deepEqual(said(p, "go"), []);
 });

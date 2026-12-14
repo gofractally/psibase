@@ -18,6 +18,19 @@
 //   (`backToDock`, `takeNotice`). Nothing of this is in an address: a link can neither start an action nor make
 //   this page say things.
 //
+// - NOTHING IS DRAWN IN A FRAME UNTIL THE DOCK SAYS IT OPENED THIS FRAME AS ITS KEYS VIEW (2026-12-13, the owner:
+//   "the page draws its account and key controls only when the dock opened it as its own Keys view; in any other
+//   frame it stays blank"). That the parent is the dock is not enough: an app's page in a slot of the dock can load
+//   this address in its own frame, and its parent is the dock too. What that frame never gets is the dock's
+//   `{ dock: 1, type: "keys-open", word }`: the dock posts it only to the frame it opened as "Account & keys", and
+//   addressed to this origin. It is taken only from the parent's window at the dock's origin, as the browser
+//   reports both (`keysOpenWord`), answered with `{ dock: 1, type: "keys-ready", word }`, and only then is the
+//   page shown (`keysOpened`). Until then the whole document is hidden: no account's name, no control.
+// - THE HELLO CARRIES THE WORD OF THIS LOAD AND THIS PAGE'S PATH, as an app's page's does (common-lib `dock.ts`):
+//   the page asks for the word once as its script starts (`{ dock: 1, type: "ask-word" }`), the dock gives it
+//   (`{ dock: 1, type: "word", word }`, then or at the frame's load), and the first word is answered with one
+//   `{ dock: 1, type: "hello", word, path }`. It says no hello of its own.
+//
 // What the dock is asked: `{ dock: 1, type: "account", want: "go", href }`, to its own origin and nowhere else.
 // The dock goes only to this page, the vault's passkey page or itself (Home `main.ts`).
 
@@ -72,19 +85,59 @@ const takePreferences = (said: unknown) => {
         // The look is not worth a page that does not come up.
     }
 };
-if (inDock) {
-    window.addEventListener("message", (event: MessageEvent) => {
-        // The dock's window at the dock's origin, as the browser reports them; only its word on the preferences.
-        if (event.source !== window.parent || event.origin !== DOCK_ORIGIN) return;
-        const said = event.data as { dock?: unknown; type?: unknown; preferences?: unknown } | null;
-        if (said && said.dock === 1 && (said.type === "hello" || said.type === "preferences")) takePreferences(said.preferences);
-    });
-}
+const MAX_WORD = 128;
+const isWord = (word: unknown): word is string => typeof word === "string" && word.length > 0 && word.length <= MAX_WORD;
 
-/** Says hello to the dock, as an app's page does: the dock then knows the page is there. */
-export const helloDock = () => {
-    if (inDock) window.parent.postMessage({ dock: 1, type: "hello" }, DOCK_ORIGIN);
+/**
+ * The word of the dock's `keys-open`, or undefined: not that message. Only from the parent's window, at the dock's
+ * origin, both as the browser reports them; no other message of the dock's (its hello, a load's word) is it.
+ */
+export const keysOpenWord = (event: Pick<MessageEvent, "source" | "origin" | "data">, parent: unknown, dockOrigin: string): string | undefined => {
+    if (event.source !== parent || event.origin !== dockOrigin) return undefined;
+    const said = event.data as { dock?: unknown; type?: unknown; word?: unknown } | null;
+    return said && typeof said === "object" && said.dock === 1 && said.type === "keys-open" && isWord(said.word) ? said.word : undefined;
 };
+
+const sayToDock = (message: object) => window.parent.postMessage({ dock: 1, ...message }, DOCK_ORIGIN);
+
+/**
+ * THE DOCK OPENED THIS FRAME AS ITS KEYS VIEW: resolves then, and never in any other frame (an app's slot that
+ * loaded this address, a frame the dock made for something else). On a page of its own: never; nothing waits for
+ * it there. Until it resolves a framed page is hidden whole.
+ */
+export const keysOpened: Promise<void> = new Promise<void>((resolve) => {
+    if (!inDock) return;
+    // (Hidden from the first line of this script: what the document holds before anything is drawn is not shown either.)
+    document.documentElement.style.visibility = "hidden";
+    // (One hello for this document: the first word the dock gives is this load's.)
+    let greeted = false;
+    const hello = (word: string) => {
+        if (greeted) return;
+        greeted = true;
+        sayToDock({ type: "hello", word, path: `${window.location.pathname}${window.location.search}${window.location.hash}` });
+    };
+    let opened = false;
+    window.addEventListener("message", (event: MessageEvent) => {
+        // The dock's window at the dock's origin, as the browser reports them.
+        if (event.source !== window.parent || event.origin !== DOCK_ORIGIN) return;
+        const said = event.data as { dock?: unknown; type?: unknown; preferences?: unknown; word?: unknown } | null;
+        if (!said || said.dock !== 1) return;
+        // Its word on the preferences.
+        if (said.type === "hello" || said.type === "preferences") return takePreferences(said.preferences);
+        // The word of this load: the hello carries it back.
+        if (said.type === "word" && isWord(said.word)) return hello(said.word);
+        const word = keysOpenWord(event, window.parent, DOCK_ORIGIN);
+        if (word === undefined) return;
+        // (A dock that gave the word only here is greeted with it too.)
+        hello(word);
+        sayToDock({ type: "keys-ready", word });
+        if (opened) return;
+        opened = true;
+        document.documentElement.style.visibility = "";
+        resolve();
+    });
+    sayToDock({ type: "ask-word" });
+});
 
 /** Goes to `href`: the tab does, also from the dock's frame (the dock is asked). */
 export const leave = (href: string, replace = false) => {
