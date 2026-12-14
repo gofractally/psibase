@@ -11,7 +11,12 @@
 //                                        page of another origin is NOT taken as greeted: the dock says the app
 //                                        cannot open here (a greeting is a hello that carries the word the dock
 //                                        posted at THIS load)
-//   a hello with no word, or an old one  not a greeting either; the same page saying this load's word is
+//   a hello with no word, or an old one  not a greeting either; nor one with this load's word that names another
+//                                        path than the one the dock loaded; the same page saying the word and its
+//                                        own path is
+//   the frame loads another page of its  a load the dock did not start: the slot is covered, the page in it is
+//   OWN app by itself                    never greeted, and its ask-word is not answered
+//   a page with a slow image             is uncovered when its library starts, not when the image has arrived
 //   a link to another page of the app    the frame does not load it by itself: the library asks the dock
 //                                        (`go`), the dock loads it in the frame, and the page arrives
 //   a `go` to somewhere else             another app's address, another host: refused, and the page says so
@@ -54,6 +59,7 @@ await context.addInitScript(
         });
         /** By hand, as a page without the library (or a hostile one) would. */
         window.slot.say = (message) => window.parent.postMessage({ dock: 1, ...message }, home);
+        window.slot.path = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
         const run = async () => {
             document.body.replaceChildren();
             const says = document.createElement("p");
@@ -64,6 +70,14 @@ await context.addInitScript(
             next.href = `${harness}?slot=second`;
             next.textContent = "The test app's second page";
             document.body.append(says, next);
+            // (A picture that is slow to arrive: this walk answers it after two seconds. The document's `load` waits for it.)
+            if (new URLSearchParams(window.location.search).get("img")) {
+                const slow = document.createElement("img");
+                slow.id = "slot-slow";
+                slow.src = "/slot-slow.png";
+                slow.addEventListener("load", () => (window.slot.picture = performance.now()));
+                document.body.append(slow);
+            }
             if (mode === "bare") return void (window.slot.ready = true);
             const lib = await import("/common/common-lib.js");
             window.lib = lib;
@@ -77,13 +91,40 @@ await context.addInitScript(
     [HARNESS, APP, HOME],
 );
 
+// The slow picture: answered here, two seconds after it is asked for.
+const SLOW_MS = 2000;
+await context.route(`${originOf(APP)}/slot-slow.png`, async (route) => {
+    await new Promise((r) => setTimeout(r, SLOW_MS));
+    await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64") });
+});
+// WHEN THE DOCK GAVE A FRAME ITS ADDRESS, AND WHEN IT UNCOVERED IT (the dock's own mark on the frame, `data-waiting`,
+// which keeps it out of sight: dock.css), by the dock page's own clock.
+await context.addInitScript((home) => {
+    if (window.top !== window || window.location.origin !== home) return;
+    window.__uncover = {};
+    const watch = () => {
+        const stage = document.getElementById("stage");
+        if (!stage) return void setTimeout(watch, 5);
+        const see = (frame) => {
+            if (!(frame instanceof HTMLIFrameElement) || !frame.dataset.app) return;
+            const entry = (window.__uncover[frame.dataset.app] = { made: performance.now(), shown: frame.dataset.waiting === undefined ? performance.now() : undefined });
+            new MutationObserver(() => {
+                if (entry.shown === undefined && frame.dataset.waiting === undefined) entry.shown = performance.now();
+            }).observe(frame, { attributes: true, attributeFilter: ["data-waiting"] });
+        };
+        stage.querySelectorAll("iframe").forEach(see);
+        new MutationObserver((changes) => changes.forEach((c) => c.addedNodes.forEach(see))).observe(stage, { childList: true });
+    };
+    watch();
+}, HOME);
+
 /** Every document a frame asked the node for, with who the browser said asked (`Sec-Fetch-Site`). */
 const documents = [];
 context.on("request", (request) => {
     if (request.resourceType() !== "document") return;
     const entry = { url: request.url(), site: undefined, dest: undefined };
     documents.push(entry);
-    request.allHeaders().then((h) => ((entry.site = h["sec-fetch-site"]), (entry.dest = h["sec-fetch-dest"])), () => undefined);
+    entry.read = request.allHeaders().then((h) => ((entry.site = h["sec-fetch-site"]), (entry.dest = h["sec-fetch-dest"])), () => undefined);
 });
 
 /** The frame the dock made for `app` (by the element's own mark), whatever document is in it now. */
@@ -106,6 +147,12 @@ const slotAt = async (app, where, ms = T) => {
 /** The dock's own words over the app in front ("… cannot open inside this page"), or "". */
 const note = async () => ((await page.locator("#note:not([hidden])").isVisible().catch(() => false)) ? (await page.locator("#note").innerText()).replace(/\s+/g, " ").trim() : "");
 const CANNOT = /cannot open inside this page/;
+/** Whether the frame the dock made for `app` can be seen at all (the dock keeps a frame it has not uncovered out of sight). */
+const inSight = (app) =>
+    page.evaluate((app) => {
+        const frame = document.querySelector(`#stage iframe[data-app="${app}"]`);
+        return !!frame && frame.getClientRects().length > 0 && getComputedStyle(frame).visibility !== "hidden";
+    }, app);
 /**
  * WHAT A DOCUMENT SHOWS, read inside it: its text as a person reads it, and every control (button, field, link,
  * anything that takes a press) that has a box on the screen and is not hidden.
@@ -183,7 +230,7 @@ await each(`AN APP'S FRAME LOADS THAT SAME PAGE IN ITS OWN SLOT (the test app sa
     await f.evaluate(
         ([to, word]) => {
             // (The extra hello: with the word of this load if the dock gave one, as a page that means to be believed would.)
-            window.slot.say({ type: "hello", ...(word ? { word } : {}) });
+            window.slot.say({ type: "hello", path: window.slot.path(), ...(word ? { word } : {}) });
             window.location.assign(to);
         },
         [keysPage(A), word],
@@ -209,7 +256,7 @@ await each(`AN APP'S FRAME LOADS THAT SAME PAGE IN ITS OWN SLOT (the test app sa
     return `the slot is at ${new URL(stillThere).pathname}, blank (no text, no control); the dock: "${said.slice(0, 80)}"`;
 });
 
-await each(`A HELLO WITHOUT THIS LOAD'S WORD IS NOT A GREETING: a page of the app with no library says nothing (the dock says it cannot open here), then says hello with no word, then with the word of an EARLIER load: the dock's words stay; it says hello with this load's word and they go`, async () => {
+await each(`A HELLO IS A GREETING ONLY WITH THIS LOAD'S WORD AND THE PATH THE DOCK LOADED: a page of the app with no library says nothing (the dock says it cannot open here), then says hello with no word, with the word of an EARLIER load, and with this load's word but ANOTHER path: the dock's words stay; it says hello with this load's word and its own path and they go`, async () => {
     // (A word of an earlier load of this slot.)
     await dockAt(`/@${APP}${at("plain")}`);
     const first = await slotAt(APP, ready("plain"));
@@ -218,21 +265,66 @@ await each(`A HELLO WITHOUT THIS LOAD'S WORD IS NOT A GREETING: a page of the ap
     const f = await slotAt(APP, ready("bare"));
     await page.waitForFunction(() => !document.getElementById("note").hidden, null, { timeout: 10000 }).catch(() => undefined);
     check(CANNOT.test(await note()), `a page that said nothing is not said to be missing; the dock says: "${await note()}"`);
-    await f.evaluate(() => window.slot.say({ type: "hello" }));
+    await f.evaluate(() => window.slot.say({ type: "hello", path: window.slot.path() }));
     await page.waitForTimeout(1200);
     // FAULT CAUGHT: the dock takes a hello with no word for the greeting.
     check(CANNOT.test(await note()), "a hello with NO word took the dock's words away: it was taken for the page's greeting");
     const now = await f.evaluate(() => window.slot.words.at(-1));
     check(typeof old === "string" && old && typeof now === "string" && now && old !== now, `the dock gave no fresh word at each load (an earlier load: ${JSON.stringify(old)}, this one: ${JSON.stringify(now)})`);
-    await f.evaluate((word) => window.slot.say({ type: "hello", word }), old);
+    await f.evaluate((word) => window.slot.say({ type: "hello", word, path: window.slot.path() }), old);
     await page.waitForTimeout(1200);
     // FAULT CAUGHT: the dock takes a hello with any word (an earlier load's) for the greeting.
     check(CANNOT.test(await note()), "a hello with the word of an EARLIER load took the dock's words away");
-    await f.evaluate((word) => window.slot.say({ type: "hello", word }), now);
+    for (const path of [undefined, "/", `${HARNESS}?slot=plain`, `${HARNESS}?slot=bare#x`]) {
+        await f.evaluate(([word, path]) => window.slot.say({ type: "hello", word, ...(path === null ? {} : { path }) }), [now, path ?? null]);
+        await page.waitForTimeout(800);
+        // FAULT CAUGHT: the dock greets a document that is not at the path it loaded (it does not read the hello's path).
+        check(CANNOT.test(await note()), `a hello with this load's word and the path ${JSON.stringify(path ?? "(none)")} took the dock's words away; the dock loaded ${at("bare")}`);
+    }
+    await f.evaluate((word) => window.slot.say({ type: "hello", word, path: window.slot.path() }), now);
     await page.waitForFunction(() => document.getElementById("note").hidden, null, { timeout: 10000 }).catch(() => undefined);
-    // FAULT CAUGHT: the dock never takes a greeting (a word it gave is not the one it waits for).
-    check((await note()) === "", `a hello with this load's word did not take the dock's words away: "${await note()}"`);
-    return "no word: not greeted; an earlier load's word: not greeted; this load's word: greeted";
+    // FAULT CAUGHT: the dock never takes a greeting (a word it gave is not the one it waits for, or the path it loaded is not the one it compares).
+    check((await note()) === "", `a hello with this load's word and the page's own path did not take the dock's words away: "${await note()}"`);
+    return "no word, an earlier load's word, this load's word with no path or another path: not greeted; this load's word and the page's path: greeted";
+});
+
+await each(`THE FRAME LOADS ANOTHER PAGE OF ITS OWN APP BY ITSELF (location.assign to ${at("second")}, a load the dock did not start): the slot is covered and the dock says the app cannot open here; the page in it is given no word, at its library's asking or by hand, is not told the account, and a hello with the earlier load's word changes nothing`, async () => {
+    await dockAt(`/@${APP}${at("plain")}`);
+    const f = await slotAt(APP, ready("plain"));
+    check(await inSight(APP), "the test app's slot is not in sight after its greeting");
+    const old = await f.evaluate(() => window.slot.words.at(-1));
+    await f.evaluate((to) => window.location.assign(to), at("second"));
+    const there = await slotAt(APP, ready("second"), 20000);
+    await page.waitForTimeout(3500);
+    const seen = async () => ({ words: await there.evaluate(() => window.slot.words.length), account: await there.evaluate(() => window.slot.hello?.account ?? null), inSight: await inSight(APP), note: await note() });
+    let s = await seen();
+    // FAULT CAUGHT: the dock gives its word to (or answers the ask-word of) a document it did not load, and greets it.
+    check(s.words === 0, `the page the frame loaded by itself was given a word (${s.words}): its library's ask-word was answered, or the word was posted at its load`);
+    check(s.account === null, `the page the frame loaded by itself was told the dock's account: ${s.account}`);
+    // FAULT CAUGHT: a load the dock did not start is shown as the app.
+    check(!s.inSight, "the slot is in sight with a page the dock did not load in it");
+    check(CANNOT.test(s.note), `the dock does not say the app cannot open here; it says: "${s.note}"`);
+    await there.evaluate(() => window.slot.say({ type: "ask-word" }));
+    await there.evaluate(([word]) => window.slot.say({ type: "hello", word, path: window.slot.path() }), [old]);
+    await page.waitForTimeout(1200);
+    s = await seen();
+    check(s.words === 0 && !s.inSight && CANNOT.test(s.note), `asked by hand and greeted with the earlier load's word, the page got: ${JSON.stringify(s)}`);
+    await shot("own-origin-move");
+    return `covered (not in sight), "${s.note.slice(0, 50)}…", no word given, account not told`;
+});
+
+await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncovered when its library has started, not when the picture has arrived`, async () => {
+    await dockAt(`/@${APP}${at("plain")}&img=1`);
+    const f = await slotAt(APP, ready("plain"));
+    await f.waitForFunction(() => window.slot.picture !== undefined, null, { timeout: 15000 });
+    const t = await page.evaluate((app) => window.__uncover[app], APP);
+    check(t && t.shown !== undefined, `the dock never uncovered the slot: ${JSON.stringify(t ?? null)}`);
+    const ms = Math.round(t.shown - t.made);
+    const shownBeforePicture = await f.evaluate(() => window.slot.picture);
+    // FAULT CAUGHT: the page's greeting waits for the frame's load (the hello answers only a word posted at the load).
+    check(ms < SLOW_MS, `the slot was uncovered ${ms} ms after the dock gave the frame its address: it waited for the picture (${SLOW_MS} ms)`);
+    console.log(`     measured: frame given its address -> uncovered: ${ms} ms (the picture arrived ${Math.round(shownBeforePicture)} ms into the frame's document)`);
+    return `uncovered after ${ms} ms`;
 });
 
 await each(`A LINK TO ANOTHER PAGE OF THE APP, pressed in its slot: the frame does not load it by itself (no request for it that the app's own page made reaches the node); the dock loads it, and the page arrives, greeted`, async () => {
@@ -242,6 +334,8 @@ await each(`A LINK TO ANOTHER PAGE OF THE APP, pressed in its slot: the frame do
     await f.click("#slot-next");
     const target = `${originOf(APP)}${at("second")}`;
     const arrived = await slotAt(APP, ready("second"), 20000).catch(() => undefined);
+    // (What the browser said of each request is read before anything is held of it.)
+    await Promise.all(documents.slice(from).map((d) => d.read));
     const asked = documents.slice(from).filter((d) => d.url === target);
     const all = documents.slice(from).map((d) => `${d.url} (${d.site})`);
     // FAULT CAUGHT: the library lets the frame load the address itself (the node sends such a request to the sign-in page).
