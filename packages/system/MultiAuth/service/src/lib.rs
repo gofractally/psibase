@@ -186,25 +186,7 @@ pub fn claim_number(claim: &Claim) -> u64 {
     u64::from_le_bytes(hash[..8].try_into().unwrap())
 }
 
-/// What the registry's query service is told of a role, for its menu.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    psio::PsszPack,
-    psio::PsszUnpack,
-    psio::PsszView,
-    psio::ToPsszSchema,
-    psio::JsonText,
-    psio::Serde,
-)]
-pub struct RoleInfo {
-    /// Anyone may view the account.
-    pub public: bool,
-    /// Proposals of the account that wait for the person to approve.
-    pub waiting: u32,
-}
+pub use roles::RoleInfo;
 
 /// The members of an account, however they are kept, and what it takes.
 #[derive(
@@ -1680,16 +1662,17 @@ pub mod service {
 
     // ---- reads ---------------------------------------------------------------
 
-    /// What the registry's menu shows of `role` for `person`: whether
+    /// What the roles menu shows of `role` for `person`
+    /// (`roles::RoleInfo`, the action any auth service may have): whether
     /// the account is public, and how many of its proposals wait for the
-    /// person. Answered to the person, and to the registry's query
+    /// person. Answered to the person and to the registry's query
     /// service (`roles+1`), which answers a person about itself and
     /// about the accounts it may act as.
     #[action]
     fn roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo {
         let sender = get_sender();
         check(
-            sender == person || sender == account!("roles+1"),
+            sender == person || sender == roles::QUERY_SERVICE,
             "not authorized: a person is answered about itself",
         );
         RoleInfo {

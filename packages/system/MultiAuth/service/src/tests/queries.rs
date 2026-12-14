@@ -772,3 +772,108 @@ fn working_says_what_the_account_is_doing_about_one_exact_action(
     );
     Ok(())
 }
+
+// FAULTS: (1) the registry's query knows one auth service by name and
+// asks only it, so a role held by any other auth service always reads
+// "nothing waits"; (2) a service that has no `roleInfo` is asked
+// anyway, which fails the whole answer for the person.
+#[psibase::test_case(packages("MultiAuth", "TestDefiner", "AuthSig", "AuthDelegate", "Nft"))]
+fn the_registry_asks_whatever_auth_service_holds_the_role(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    board_of_three(&chain);
+    propose(&chain, BOB, BOARD, vec![mint(BOARD, 951)]);
+    // `union` is held by another auth service, which answers roleInfo;
+    // `plain` by auth-any, which has no such action; `owned` by
+    // auth-delg, which has none either. Each tells the registry of alice.
+    let (union, plain, owned) = (account!("union"), account!("plain"), account!("owned"));
+    open_account(&chain, union);
+    open_account(&chain, plain);
+    owned_account(&chain, owned, ERIN);
+    ok(push(
+        &chain,
+        vec![accounts::Wrapper::pack_from(union).setAuthServ(DEFINER)],
+        &[],
+    ));
+    t_definer::Wrapper::push_from(&chain, ASKER)
+        .setWaiting(union, 3)
+        .get()?;
+    // It has not said that it answers: not asked, nothing waits.
+    roles::Wrapper::push_from(&chain, DEFINER)
+        .tell(ALICE, union, APPROVE)
+        .get()?;
+    let waiting_at_union = |chain: &Chain| {
+        data(
+            &ask_at(
+                chain,
+                roles::SERVICE,
+                Some(ALICE),
+                r#"rolesOf(who: "alice") { account waiting }"#,
+            ),
+            "rolesOf",
+        )
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|role| role["account"] == "union")
+        .unwrap()["waiting"]
+            .clone()
+    };
+    assert_eq!(waiting_at_union(&chain), 0);
+    roles::Wrapper::push_from(&chain, DEFINER)
+        .informs(true)
+        .get()?;
+    assert_eq!(waiting_at_union(&chain), 3);
+    for (service, account) in [
+        (DEFINER, union),
+        (account!("auth-any"), plain),
+        (auth_delegate::SERVICE, owned),
+    ] {
+        roles::Wrapper::push_from(&chain, service)
+            .tell(ALICE, account, APPROVE)
+            .get()?;
+    }
+    let mut list = data(
+        &ask_at(
+            &chain,
+            roles::SERVICE,
+            Some(ALICE),
+            r#"rolesOf(who: "alice") { account authService waiting }"#,
+        ),
+        "rolesOf",
+    )
+    .as_array()
+    .unwrap()
+    .clone();
+    list.sort_by_key(|role| role["account"].as_str().unwrap().to_string());
+    assert_eq!(
+        Value::Array(list),
+        json!([
+            {"account": "board", "authService": "auth-multi", "waiting": 1},
+            {"account": "owned", "authService": "auth-delg", "waiting": 0},
+            {"account": "plain", "authService": "auth-any", "waiting": 0},
+            {"account": "union", "authService": "t-definer", "waiting": 3},
+        ])
+    );
+    // The contract's "who may ask": the person, and not somebody else.
+    assert_eq!(
+        t_definer::Wrapper::push_from(&chain, ALICE)
+            .roleInfo(union, ALICE)
+            .get()?
+            .waiting,
+        3
+    );
+    for service in [DEFINER, Wrapper::SERVICE] {
+        let asked = Action {
+            sender: DAVE,
+            service,
+            method: MethodNumber::from("roleInfo"),
+            rawData: Wrapper::pack_from(DAVE).roleInfo(union, ALICE).rawData,
+        };
+        refused(
+            push(&chain, vec![asked], &[]),
+            "a person is answered about itself",
+        );
+    }
+    Ok(())
+}

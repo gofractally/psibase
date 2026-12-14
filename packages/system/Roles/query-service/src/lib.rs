@@ -28,7 +28,8 @@
 mod service {
     use psibase::services::{accounts, auth_delegate, http_server};
     use psibase::*;
-    use roles::tables::RoleTable;
+    use roles::tables::{InformsTable, RoleTable};
+    use roles::RoleInfo;
 
     const SIGN_IN: &str = "not authorized: sign in to be answered about yourself";
     const NOT_YOURS: &str = "not authorized: only an account you may act as";
@@ -86,9 +87,58 @@ mod service {
         found
     }
 
+    fn level_word(level: u8) -> &'static str {
+        match level {
+            roles::VIEW => "view",
+            roles::PROPOSE => "propose",
+            roles::APPROVE => "approve",
+            _ => "none",
+        }
+    }
+
+    /// Asks `auth_service` its `roleInfo(role, person)`, if it said that
+    /// it answers (`roles::informs`): a service that did not is not
+    /// asked and has said nothing, `{false, 0}`, for this row. At most
+    /// `roles::MAX_ASKED_SERVICES` different services are asked for one
+    /// answer (`asked`); rows of further services get nothing said.
+    fn role_info(
+        asked: &mut Vec<AccountNumber>,
+        auth_service: AccountNumber,
+        role: AccountNumber,
+        person: AccountNumber,
+    ) -> RoleInfo {
+        #[derive(psio::PsszPack)]
+        struct Args {
+            role: AccountNumber,
+            person: AccountNumber,
+        }
+        if InformsTable::with_service(roles::SERVICE)
+            .get_index_pk()
+            .get(&auth_service)
+            .is_none()
+        {
+            return RoleInfo::default();
+        }
+        if !asked.contains(&auth_service) {
+            if asked.len() >= roles::MAX_ASKED_SERVICES {
+                return RoleInfo::default();
+            }
+            asked.push(auth_service);
+        }
+        let answer = psibase::call_or_abort(
+            get_service(),
+            auth_service,
+            MethodNumber::from("roleInfo"),
+            &psio::to_pssz(&Args { role, person }),
+            0,
+        );
+        psio::from_pssz::<RoleInfo>(&answer).unwrap_or_default()
+    }
+
     /// The roles of `who`, then theirs, breadth first.
     fn roles_of(who: AccountNumber) -> Vec<Role> {
         let mut result: Vec<Role> = Vec::new();
+        let mut asked: Vec<AccountNumber> = Vec::new();
         // (account, the lowest level so far, depth)
         let mut frontier: Vec<(AccountNumber, u8, usize)> = vec![(who, roles::APPROVE, 0)];
         let mut at = 0;
@@ -104,18 +154,17 @@ mod service {
                 }
                 let level = level.min(from_level);
                 // What only the account's auth service knows is asked of
-                // it: of the basic service, which answers this service.
-                let info = (authService == auth_multi::SERVICE)
-                    .then(|| auth_multi::Wrapper::call().roleInfo(account, from));
+                // it, whichever service it is (`roles::RoleInfo`).
+                let info = role_info(&mut asked, authService, account, from);
                 result.push(Role {
                     account,
                     authService,
-                    level: auth_multi::level_word(level).to_string(),
-                    public: info.as_ref().is_some_and(|info| info.public),
+                    level: level_word(level).to_string(),
+                    public: info.public,
                     owned,
                     via: (from != who).then_some(from),
                     deeper: false,
-                    waiting: info.map_or(0, |info| info.waiting),
+                    waiting: info.waiting,
                 });
                 if depth + 1 < MAX_DEPTH {
                     frontier.push((account, level, depth + 1));
