@@ -598,6 +598,18 @@ class TestAdminLogin(unittest.TestCase):
         forwarded = {'X-Forwarded-For': '127.0.0.1'}
 
         def nobody_is_let_in():
+            # THE EXPOSURE THIS CLOSES: a program on the node's own machine,
+            # over the socket or from 127.0.0.1, with no session, was an
+            # admin of a node that is not a test node. Each admin route is
+            # refused to both, and the state says so. (The fault: the
+            # socket's or loopback's being an admin, which is a test node's
+            # rule, on any other node.)
+            for way in (sock, tcp):
+                self.assertFalse(way.state()['authorized'])
+                for path in ['/config', '/native/admin/keys', '/native/admin/status', '/native/admin/perf']:
+                    self.assertEqual(way.get(path).status_code, 401, path)
+            self.assertEqual(a.put('/config', service='x-admin', json={}).status_code, 401)
+            self.assertEqual(tcp.request('PUT', '/config', json={}).status_code, 401)
             # the socket by itself (an admin on every node, before)
             self.assertEqual(sock.get('/config').status_code, 401)
             self.assertFalse(sock.state()['authorized'])
@@ -660,6 +672,9 @@ class TestAdminLogin(unittest.TestCase):
         port_b = free_port()
         b = cluster.make_node('b', listen=[tls_listener(port_b)], extra_args=TLS,
                               env={VARIABLE: None, 'PSIBASE_ADMIN_IP': '127.0.0.0/8,::1'})
+        self.assertTrue(Admin(b).state()['authorized'])
+        for path in ['/config', '/native/admin/keys', '/native/admin/status', '/native/admin/perf']:
+            self.assertEqual(Admin(b).get(path).status_code, 200, path)
         self.assertEqual(Admin(b).get('/config').status_code, 200)
         self.assertEqual(Admin(b).get('/config', forwarded).status_code, 401)
         self.assertEqual(TcpAdmin(b, port_b).get('/config').status_code, 401)

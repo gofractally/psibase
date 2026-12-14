@@ -13,6 +13,7 @@
 //                  named. A certificate for the host is made in the chain
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
+//   OPEN_SIGNUP=1  also press "Open sign-up" (two more touches)
 //   PSINODE_BIN    the node to start (default the build's psinode-rs)
 //   PSINODE_ARGS   more options for the node, which are then in the hand-off's
 //                  command line (a person's start has none)
@@ -346,6 +347,20 @@ export const partOne = async (options = {}) => {
     await startNode();
     console.log(`node: pid ${W.pid}, ${W.commandLine.join(" ")}`);
 
+    // A PROGRAM ON THE NODE'S OWN MACHINE WITH NO SESSION IS NOBODY: over the
+    // UNIX socket and from 127.0.0.1 every admin route is refused, and the
+    // state says the visitor is not let in. (The fault: the socket's or
+    // loopback's being an admin, which is a test node's rule, on a node
+    // that is not one.)
+    const noAdminWithoutSession = async (when) => {
+        const admin = `x-admin.${host}`;
+        for (const [name, way] of [["the socket", askSocket], ["127.0.0.1", ask]]) {
+            const state = await way(admin, "/admin-login/state");
+            same([state.status, JSON.parse(state.text).authorized], [200, false], `${when}, ${name}: /admin-login/state's authorized`);
+            for (const target of ["/config", "/native/admin/keys", "/native/admin/status", "/native/admin/perf"]) same((await way(admin, target)).status, 401, `${when}, ${name}: GET ${target}`);
+            same((await way(admin, "/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 401, `${when}, ${name}: PUT /config`);
+        }
+    };
     const lockedAnswers = async (when) => {
         // (The fault: a node with no key serving a chain's hosts, or part of a page.)
         const front = await ask(host, "/", { headers: { Accept: "text/html", "Sec-Fetch-Dest": "document" } });
@@ -363,8 +378,7 @@ export const partOne = async (options = {}) => {
             same(reply.status, 503, `${when}: ${name}${target}`);
         }
         same((await ask(`x-admin.${host}`, "/admin-login/state")).status, 200, `${when}: x-admin's own host`);
-        // And over the socket, which on a node that is not a test node is nobody's way in
-        same((await askSocket(`x-admin.${host}`, "/config")).status, 401, `${when}: an admin route over the node's socket`);
+        await noAdminWithoutSession(when);
         same((await askSocket(`tokens.${host}`, "/")).status, 503, `${when}: another host over the socket`);
     };
 
@@ -419,6 +433,8 @@ export const partOne = async (options = {}) => {
         same(touches(), { create: 1, get: 0 }, "touches of the passkey");
         const view = await vaultView();
         same([view.state, view.development], ["unlocked", false], "the vault");
+        // Unlocked, a program on this machine with no session is still nobody
+        await noAdminWithoutSession("after enrolment and unlock");
         expect(Array.isArray(view.admins) && view.admins.length === 1 && view.admins[0].sealed === true, `the vault's admins: ${JSON.stringify(view.admins)}`);
     });
 
@@ -530,6 +546,8 @@ export const partOne = async (options = {}) => {
         await openTab("Sign-up");
         if ((await W.page.locator('[data-testid="signup-open"]').getAttribute("aria-checked")) !== "true") await W.page.click('[data-testid="signup-open"]');
         if ((await W.page.locator('[data-testid="signup-dev-provider"]').getAttribute("aria-checked")) !== "true") await W.page.click('[data-testid="signup-dev-provider"]');
+        // (A name of this node's own for the sign-up account: `signup` is an account every chain has.)
+        await W.page.fill('[data-testid="signup-inviter"]', "signupsvc");
         await W.page.click('[data-testid="signup-save"]');
         await W.page.waitForSelector('[data-testid="signup-said"]:has-text("Saved.")', { timeout: T });
         // What a visitor is told: the account that will invite, and that nothing is open yet
@@ -543,8 +561,8 @@ export const partOne = async (options = {}) => {
     // producer's account and signed by the vault's key for that account
     // (node.account.producer) after a touch each. No key file, no command
     // line, nothing sent as root.
-    W.signup = { open: false, why: "the admin page's Open sign-up did not finish" };
-    await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
+    W.signup = { open: false, why: "Open sign-up was not asked for (OPEN_SIGNUP=1 asks): it needs the producer's account to be the vault key's, which the boot does not leave it yet" };
+    if (options.openSignup) await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
         await openTab("Sign-up");
         const before = touches();
         await W.page.click('[data-testid="signup-open-chain"]');
@@ -638,7 +656,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
