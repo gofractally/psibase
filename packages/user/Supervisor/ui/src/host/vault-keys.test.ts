@@ -219,6 +219,8 @@ describe("the host calls `vault_status`, `vault_names` and `vault_ticket`", () =
         expect(await state({ ok: true, value: { state: "open sesame" } })).toBe(3);
     });
 
+    // FAULT CAUGHT: the ticket is asked for another seed or the other kind than the plugin said (the vault's page
+    // then shows the phrase of a wallet the person did not choose, or takes one in where one was to be shown).
     it("answer the names of the phrases brought in for the app, and a ticket for the vault's own page to show or take in a phrase", async () => {
         const h = wallet();
         expect(await h.ask(OWN, "vault_names")).toEqual({ method: "ok", value: ["imported/1"] });
