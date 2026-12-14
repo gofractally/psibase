@@ -673,7 +673,12 @@ what the list left open:
 - THE SILENT AND THE FULL ROOM (BUILT): a socket that said nothing for
   two announce intervals (120 s) is closed and leaves its rooms when
   somebody else speaks or arrives (there is no timer; at most 8 a
-  request, the longest silent first). A room keeps at most 2,000 peers:
+  request, the longest silent first). A room keeps at most `max_peers`
+  peers, A SETTING OF THE NODE'S OPERATOR, 2,000 where none is set
+  (`POST /config {"max_peers": n}` to `x-swarm` ON THE NODE'S OWN UNIX
+  SOCKET, 1 to 100,000, 0 for the default; `GET /config` says the bound
+  in force; over TCP the door answers 403 to everybody, and no peer or
+  page sets anything):
   a new peer is not taken into a full room (its page plays from the
   host); one that is in keeps its place. The count an announce is
   answered with is the room's own kept count.

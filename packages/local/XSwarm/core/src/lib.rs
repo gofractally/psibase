@@ -38,8 +38,24 @@ pub const PER_SECOND: u32 = 2;
 pub const SILENT_MS: u64 = 2 * INTERVAL_S as u64 * 1000;
 /// How many silent sockets one request closes (there is no timer: they go when somebody else speaks or arrives).
 pub const SWEEP: usize = 8;
-/// The most peers one room keeps.
+/// The most peers one room keeps, where the node's operator set no other bound (`max_peers`).
 pub const MAX_PEERS: u32 = 2000;
+/// The largest bound an operator may set.
+pub const MAX_PEERS_SETTING: u32 = 100_000;
+
+/// A room's bound, from the operator's setting. 0: none was set, the default.
+pub fn room_bound(setting: u32) -> u32 {
+    if setting == 0 {
+        MAX_PEERS
+    } else {
+        setting
+    }
+}
+
+/// Whether `setting` is one an operator may write: 0 (back to the default) or a bound up to the largest.
+pub fn bound_ok(setting: u64) -> bool {
+    setting <= MAX_PEERS_SETTING as u64
+}
 
 /// Whether a socket last heard at `heard_ms` is silent at `now_ms`. A clock that went back makes nobody silent.
 pub fn silent(heard_ms: u64, now_ms: u64) -> bool {
@@ -51,9 +67,9 @@ pub fn silent_before(now_ms: u64) -> Option<u64> {
     now_ms.checked_sub(SILENT_MS)
 }
 
-/// Whether a room that holds `peers` takes one more. (The silent are dropped before this is asked.)
-pub fn room_takes(peers: u32) -> bool {
-    peers < MAX_PEERS
+/// Whether a room of at most `bound` peers that holds `peers` takes one more. (The silent are dropped before this is asked.)
+pub fn room_takes(peers: u32, bound: u32) -> bool {
+    peers < bound
 }
 
 /// One offer of an announce.

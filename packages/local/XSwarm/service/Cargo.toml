@@ -15,6 +15,7 @@ flags = ["isPrivileged"]
 
 [package.metadata.psibase.dependencies]
 XHttp = "*"
+XAdmin = "*"
 
 [dependencies]
 psio.workspace = true

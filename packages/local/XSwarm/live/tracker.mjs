@@ -241,5 +241,51 @@ check(late.got[0]?.incomplete === 2, `and the silent one left its room: the newc
 await until("L's offer at K", () => keeps.got.some((m) => m.offer_id === "o9"), 3000);
 check(keeps.got.some((m) => m.offer_id === "o9") && !quiet.got.some((m) => m.offer_id === "o9") && !keeps.closed, "the newcomer's offer went to the one that kept announcing, which was not closed, and not to the silent one");
 
+// 10. A ROOM IS BOUNDED, by the node operator's setting (`max_peers`; 2,000 where none is set). THE RUNNER SET IT TO 3
+//     on the node's own socket before this walk (LIVE_SOCKET), and puts the default back after.
+const http = await import("node:http");
+const operator = (method, body) =>
+    new Promise((resolve, reject) => {
+        const request = http.request({ socketPath: process.env.LIVE_SOCKET, path: "/config", method, headers: { Host: `x-swarm.${root}`, ...(body ? { "Content-Type": "application/json" } : {}) } }, (reply) => {
+            let text = "";
+            reply.on("data", (part) => (text += part)).on("end", () => resolve({ status: reply.statusCode, text }));
+        });
+        request.on("error", reject);
+        request.end(body);
+    });
+const overTls = (method, body) =>
+    new Promise((resolve, reject) => {
+        const request = https.request({ ...at("x-swarm"), path: "/config", method, headers: { Host: `x-swarm.${root}`, ...(body ? { "Content-Type": "application/json" } : {}) } }, (reply) => (reply.resume(), resolve(reply.statusCode)));
+        request.on("error", reject);
+        request.end(body);
+    });
+const setting = await operator("GET");
+check(setting.status === 200 && JSON.parse(setting.text).max_peers === 3 && JSON.parse(setting.text).default === 2000, `the operator's door, on the node's socket, says the bound in force: ${setting.text}`);
+check((await overTls("POST", '{"max_peers":50}')) === 403 && (await overTls("GET")) === 403 && JSON.parse((await operator("GET")).text).max_peers === 3, "over TCP the door answers nobody (403), and what was posted there changed nothing");
+check((await operator("POST", '{"max_peers":100001}')).status === 400 && JSON.parse((await operator("GET")).text).max_peers === 3, "a bound larger than a bound may be: refused, and nothing changed");
+const full = (peer_id, offers = [], more = {}) => announce(peer_id, offers, { info_hash: "FULL", ...more });
+const inside = [];
+for (const n of [1, 2, 3]) {
+    const end = await open(`?pass=${signed({ video: "v2", account: `in${n}` })}`);
+    end.say(full(`P${n}`));
+    await until(`P${n}'s announce answered`, () => end.got.length === 1);
+    inside.push(end);
+}
+check(inside.map((end) => end.got[0]?.incomplete).join() === "1,2,3", `three peers fill a room of three (${inside.map((end) => end.got[0]?.incomplete)})`);
+const fourth = await open(`?pass=${signed({ video: "v2", account: "in4" })}`);
+check(fourth.status === 101, "a fourth viewer is admitted to the tracker (its pass is good)");
+fourth.say(full("P4", ["o10"]));
+await sleep(2500);
+check(fourth.got.length === 0 && !inside.some((end) => end.got.some((m) => m.offer_id === "o10")), `but NOT TAKEN INTO THE FULL ROOM: its announce is not answered (${fourth.got.length}) and its offer is handed to nobody`);
+inside[0].say(full("P1", ["o11"]));
+await until("P1's second announce answered", () => inside[0].got.filter((m) => m.interval).length === 2);
+await until("P1's offer at another inside", () => inside.slice(1).some((end) => end.got.some((m) => m.offer_id === "o11")), 3000);
+check(inside[0].got.filter((m) => m.interval)[1]?.incomplete === 3 && inside.slice(1).some((end) => end.got.some((m) => m.offer_id === "o11")) && !fourth.got.some((m) => m.offer_id === "o11"), "the three inside keep their places: one announces again, is told three, and its offer goes to another of them (not to the fourth)");
+inside[1].say(full("P2", [], { event: "stopped" }));
+await sleep(400);
+fourth.say(full("P4", ["o12"]));
+await until("P4's announce answered", () => fourth.got.length === 1);
+check(fourth.got[0]?.incomplete === 3, `when one of them leaves, the fourth is taken at its next announce (${fourth.got[0]?.incomplete})`);
+
 console.log(bad ? `\n${bad} failed` : "\nall passed");
 process.exit(bad ? 1 : 0);

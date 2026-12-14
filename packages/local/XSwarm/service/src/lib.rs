@@ -24,7 +24,9 @@
 //!
 //! THE SILENT AND THE FULL ROOM: a socket that said nothing for two
 //! announce intervals is closed and leaves its rooms, when somebody else
-//! speaks or arrives (a few a request). A room keeps at most 2,000 peers:
+//! speaks or arrives (a few a request). A room keeps at most `max_peers`
+//! peers (2,000 unless the node's operator set another: `/config`, on the
+//! node's own socket only):
 //! a new one is not taken into a full room (it plays from the host), one
 //! that is in keeps its place.
 //!
@@ -102,6 +104,18 @@ pub mod tables {
         }
     }
 
+    /// What the node's operator set (`POST /config` on the node's own socket). No row: nothing was set.
+    #[table(name = "ConfigTable", index = 4, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Config {
+        /// The most peers one room keeps. 0: the default (`core::MAX_PEERS`, 2,000).
+        pub max_peers: u32,
+    }
+    impl Config {
+        #[primary_key]
+        pub fn pk(&self) {}
+    }
+
     /// A pass that was used: its id is not taken again while it could still admit (its end by the host's
     /// clock and the tolerance between the two clocks: `wire::swarm_pass_forget_ms`).
     #[table(name = "UsedTable", index = 2, db = "Subjective")]
@@ -125,6 +139,7 @@ pub mod tables {
 #[psibase::service(name = "x-swarm", tables = "tables")]
 pub mod service {
     use crate::tables::*;
+    use psibase::services::x_admin::Wrapper as XAdmin;
     use psibase::services::x_http::Wrapper as XHttp;
     use psibase::*;
     use x_swarm_core as core;
@@ -240,8 +255,68 @@ pub mod service {
         silent.into_iter().map(|row| row.socket).collect()
     }
 
+    // ---- the operator's door ------------------------------------------------
+    //
+    // `/config` IS ANSWERED ON THE NODE'S OWN (UNIX) SOCKET AND ON NO OTHER, as x-files' operator doors are:
+    // whoever can open that socket file is the operator. Nothing that arrives over TCP is heard here, and no page
+    // (a request that names an `Origin` is refused; what is posted must say it is JSON). A PEER SETS NOTHING.
+
+    fn on_node_socket(socket: Option<i32>) -> bool {
+        let Some(fd) = socket else { return false };
+        let db = KvHandle::new(DbId::NativeSession, &[], KvMode::Read);
+        let row: Option<SocketRow> = kv_get(&db, &socket_key(fd)).ok().flatten();
+        matches!(row.map(|row| row.info), Some(SocketInfo::HttpSocketInfo(HttpSocketInfo { endpoint: Some(SocketEndpoint::LocalEndpoint(_)), .. })))
+    }
+
+    /// The bound of a room now: the operator's, or the default. INSIDE A TRANSACTION.
+    fn room_bound() -> u32 {
+        core::room_bound(ConfigTable::new().get_index_pk().get(&()).map_or(0, |row| row.max_peers))
+    }
+
+    fn serve_config(request: &HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        if !on_node_socket(socket) {
+            return text(403, "this door is answered on the node's own socket only");
+        }
+        if request.get_header("origin").is_some() {
+            return text(403, "this door answers no page");
+        }
+        if let Some(refused) = XAdmin::call().checkAuth(request.clone(), socket) {
+            return Some(refused);
+        }
+        if request.method == "POST" {
+            #[derive(serde::Deserialize)]
+            struct Set {
+                max_peers: u64,
+            }
+            if !request.contentType.to_ascii_lowercase().starts_with("application/json") {
+                return text(415, "post application/json");
+            }
+            let Some(set) = serde_json::from_slice::<Set>(&request.body).ok().filter(|set| core::bound_ok(set.max_peers)) else {
+                return text(400, "{\"max_peers\": <the most peers a room keeps, 1 to 100000; 0: the default, 2000>}");
+            };
+            subjective_tx! {
+                ConfigTable::new().put(&Config { max_peers: set.max_peers as u32 }).unwrap();
+            }
+        } else if request.method != "GET" {
+            return text(405, "GET or POST");
+        }
+        let mut set = 0;
+        subjective_tx! {
+            set = ConfigTable::new().get_index_pk().get(&()).map_or(0, |row| row.max_peers);
+        }
+        Some(HttpReply {
+            status: 200,
+            contentType: "application/json".into(),
+            body: serde_json::json!({ "max_peers": core::room_bound(set), "set": set != 0, "default": core::MAX_PEERS }).to_string().into_bytes().into(),
+            headers: Vec::new(),
+        })
+    }
+
     #[action]
     fn serveSys(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
+        if request.path() == "/config" {
+            return serve_config(&request, socket);
+        }
         if request.path() != "/v1/socket" {
             return None;
         }
@@ -374,7 +449,7 @@ pub mod service {
                                         // that is in it already keeps its place.
                                         let held = peers.get_index_pk().get(&(room.clone(), me.clone())).is_some();
                                         let count = room_count(&room);
-                                        if held || core::room_takes(count) {
+                                        if held || core::room_takes(count, room_bound()) {
                                         if !held {
                                             RoomTable::new().put(&Room { room: room.clone(), peers: count + 1 }).unwrap();
                                         }

@@ -142,8 +142,15 @@ fn silence_is_two_intervals_and_a_room_is_full_at_its_bound() {
     for (at, now) in [(heard, heard + two), (heard, heard + two + 1), (heard + 7, heard + two + 7), (0, two + 1)] {
         assert_eq!(silent(at, now), silent_before(now).is_some_and(|edge| at < edge), "the two say the same at {at}, {now}");
     }
-    assert!(room_takes(0) && room_takes(MAX_PEERS - 1), "the peer that fills the room is taken");
-    assert!(!room_takes(MAX_PEERS) && !room_takes(MAX_PEERS + 1) && !room_takes(u32::MAX));
+    // With no setting of the operator's the bound is 2,000.
+    let bound = room_bound(0);
+    assert!(room_takes(0, bound) && room_takes(MAX_PEERS - 1, bound), "the peer that fills the room is taken");
+    assert!(!room_takes(MAX_PEERS, bound) && !room_takes(MAX_PEERS + 1, bound) && !room_takes(u32::MAX, bound));
     assert_eq!((MAX_PEERS, SILENT_MS), (2000, 120_000));
+    // The operator's setting is the bound, whatever the default.
+    assert_eq!((room_bound(3), room_bound(1), room_bound(MAX_PEERS_SETTING)), (3, 1, 100_000));
+    assert!(room_takes(2, room_bound(3)) && !room_takes(3, room_bound(3)));
+    assert!(room_takes(2500, room_bound(5000)), "a larger bound takes what the default would not");
+    assert!(bound_ok(0) && bound_ok(1) && bound_ok(100_000) && !bound_ok(100_001) && !bound_ok(u64::MAX));
 }
 
