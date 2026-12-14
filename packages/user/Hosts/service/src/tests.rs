@@ -441,6 +441,28 @@ fn registry(chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     assert!(data["host"].is_null());
     assert_eq!(data["claimants"], serde_json::json!(["bob"]));
+    // A HOST THAT LEAVES WITH A KEY HAS WITHDRAWN IT: the latest of its key changes is "none", not the key it
+    // had (the four changes above, and this one). A host that leaves with no key changed no key.
+    Wrapper::push_from(&chain, BOB).unregister().get()?;
+    chain.finish_block();
+    let left = ask(
+        &chain,
+        None,
+        r#"query { keys(host: "alice") { key } bob: keys(host: "bob") { key } }"#,
+    );
+    let told: Vec<&str> = left["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(told.len(), 5, "{left}");
+    assert_eq!(
+        (told[0], told[1].len()),
+        ("", 66),
+        "the host left, and its key with it: {left}"
+    );
+    assert_eq!(left["bob"], serde_json::json!([]), "bob never had a key");
     Ok(())
 }
 

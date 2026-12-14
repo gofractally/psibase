@@ -786,8 +786,8 @@ pub mod service {
     }
 
     /// `host` published the key its nodes sign with from now on (`key`:
-    /// the 33 bytes; empty: it withdrew its key, and no client believes
-    /// it). Every change of a host's key, in order: what a client that
+    /// the 33 bytes; empty: it withdrew its key, or left the registry
+    /// with one, and no client believes it). Every change of a host's key, in order: what a client that
     /// holds something signed under an earlier key, or an account that
     /// asks when its host changed keys, is answered from.
     #[event(history)]
@@ -1014,7 +1014,16 @@ pub mod service {
             domains.erase(&d.pk());
         }
         drop_candidacy(account);
+        // (A host that leaves has no key from then on: said as a withdrawal is, so that the last of its key
+        // changes is never a key it no longer has.)
+        let had_key = HostTable::new()
+            .get_index_pk()
+            .get(&account)
+            .is_some_and(|row| !row.host_key.is_empty());
         HostTable::new().erase(&account);
+        if had_key {
+            Wrapper::emit().history().keySet(account, vec![], now());
+        }
         Wrapper::emit().history().unregistered(account);
     }
 

@@ -164,7 +164,8 @@ per claim.** Built in the `hosts` service and read by `x-files`:
   such a key is one nobody can verify). Every change is a `keySet(host,
   key, time)` event, and `keys(host)` answers anybody a host's changes,
   the latest first: the key in force is public, and so is when a host
-  left an earlier one.
+  left an earlier one. A host that unregisters with a key has withdrawn
+  it: the same event, with the empty key.
 - **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
   host's published wait is over (`setNotice`, at most ninety days; seven if
   the host set none; the wait is fixed when notice is given). **A host
