@@ -978,6 +978,52 @@ export const partOne = async (options = {}) => {
         const got = await socketDelivers("#/logs", "/native/admin/log", () => W.page.click('[data-testid="log-level-debug"]', { timeout: T }));
         console.log(`     ${got.bytes} bytes over ${got.at}`);
     });
+    await step("a Logs socket that is slow to open (a node far away) is still sent the level that was pressed before it opened", async () => {
+        // THE PAGE SEES ITS SOCKET OPEN LATE: for this step the page's WebSocket to the log reports "connecting" for
+        // two seconds after it has in fact opened, and only then tells the page. That is what a node at a distance
+        // is to the page. The level is pressed at once, inside those two seconds.
+        await W.page.evaluate(() => {
+            const Real = window.WebSocket;
+            window.__realWebSocket = Real;
+            window.WebSocket = function (address, protocols) {
+                const real = new Real(address, protocols);
+                if (!new URL(real.url).pathname.endsWith("/native/admin/log")) return real;
+                const late = new EventTarget();
+                let open = false;
+                real.addEventListener("open", () => setTimeout(() => ((open = true), late.dispatchEvent(new Event("open"))), 2000));
+                real.addEventListener("message", (e) => late.dispatchEvent(new MessageEvent("message", { data: e.data })));
+                real.addEventListener("close", (e) => late.dispatchEvent(new CloseEvent("close", { code: e.code, reason: e.reason })));
+                real.addEventListener("error", () => late.dispatchEvent(new Event("error")));
+                Object.defineProperty(late, "readyState", { get: () => (open ? real.readyState : real.readyState === 1 ? 0 : real.readyState) });
+                Object.defineProperty(late, "url", { get: () => real.url });
+                late.send = (data) => {
+                    if (!open) throw new DOMException("Still in CONNECTING state.", "InvalidStateError");
+                    real.send(data);
+                };
+                late.close = (...how) => real.close(...how);
+                return late;
+            };
+            Object.assign(window.WebSocket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+        });
+        const sent = [];
+        const listener = (socket) => {
+            if (new URL(socket.url()).pathname.endsWith("/native/admin/log")) socket.on("framesent", (frame) => sent.push(String(frame.payload)));
+        };
+        W.page.on("websocket", listener);
+        try {
+            // (The fault: a press made before the socket has opened is lost, and the socket is then sent the level the
+            // page had when it was made: the Logs page of a far node shows `debug` pressed and nothing arriving.)
+            const got = await socketDelivers("#/logs", "/native/admin/log", () => W.page.click('[data-testid="log-level-debug"]', { timeout: T }));
+            console.log(`     ${got.bytes} bytes over ${got.at}; the page sent ${JSON.stringify(sent)}`);
+            same(sent.at(-1), '{"filter":"Severity >= debug"}', "the last filter the page sent the node");
+        } finally {
+            W.page.off("websocket", listener);
+            await W.page.evaluate(() => {
+                window.WebSocket = window.__realWebSocket;
+            });
+        }
+    });
+
     await step("the Health page is sent a sample over its socket", async () => {
         const got = await socketDelivers("#/health", "/native/admin/health/stream");
         console.log(`     ${got.bytes} bytes over ${got.at}`);
