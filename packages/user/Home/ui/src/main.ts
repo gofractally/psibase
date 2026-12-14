@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, leftWords, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -2086,11 +2086,39 @@ const confirmedRole = () => {
     for (const go of roleWaiters.splice(0)) go();
 };
 /**
+ * A ROLE WAS LEFT WITHOUT THE PERSON ASKING (the frame did not confirm it), and the notice of it is not acknowledged
+ * yet (`leftRole`): its name, and the app that was in front. UNTIL OK NOTHING GOES OUT AS THE PERSON: no app is
+ * framed, no page is told who is signed in, and what a plugin sends is held (roles-core.ts `sendHold`).
+ */
+let roleLeft: { name: string; front?: string; at?: string } | null = null;
+const leftRole = (name: string) => {
+    const front = active;
+    roleLeft = { name, ...(roleLeft?.front ? { front: roleLeft.front, at: roleLeft.at } : front ? { front, at: desk.routes[front] } : {}) };
+    // (Whatever was typed for the role goes with its frames; the app in front is loaded afresh, as the person, on OK.)
+    unloadAll();
+    document.getElementById("role-left")?.remove();
+    const ok = el("button", { class: "press", type: "button", "data-do": "role-left-ok", id: "role-left-ok" }, "OK");
+    document.body.append(el("div", { id: "role-left", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "role-left-words" }, el("div", { class: "card" }, el("p", { id: "role-left-words" }, leftWords(name, who ? roles.nameOf(who) : "")), ok)));
+    ok.focus();
+};
+/** OK: the notice is acknowledged. The person is themselves from here, and the app that was in front is loaded afresh. */
+const leftRoleSeen = () => {
+    const left = roleLeft;
+    document.getElementById("role-left")?.remove();
+    if (!left) return;
+    roleLeft = null;
+    for (const go of roleWaiters.splice(0)) go();
+    takeSettings();
+    draw();
+    drawDesktop();
+    if (left.front && !active && who) show(left.front, left.at, false);
+};
+/**
  * WHO THE PAGE OF `app` IS TOLD IS SIGNED IN (roles-core.ts `shownAccount`): answered when the stack in use is
  * confirmed, never with a guess (a rung's own auth service is told another account than an ordinary app is).
  */
 /** Runs `go` when the stack in use is confirmed: now, where it is (or none is in use). */
-const whenRoleKnown = (go: () => void): void => (!who || !rolePath.length || roleConfirmed ? go() : void roleWaiters.push(() => whenRoleKnown(go)));
+const whenRoleKnown = (go: () => void): void => (!roleLeft && (!who || !rolePath.length || roleConfirmed) ? go() : void roleWaiters.push(() => whenRoleKnown(go)));
 /** What the dock's hello tells the page of `app` of who is signed in: the account `shownTo` says, with the level where that is the account in use. */
 const pageSession = (app: string): { account: string | null; level?: string } => {
     const told = shownAccount(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app) ?? null;
@@ -2098,7 +2126,7 @@ const pageSession = (app: string): { account: string | null; level?: string } =>
     return told === said.account ? said : { account: told };
 };
 const shownTo = (app: string): string | null | Promise<string | null> => {
-    const told = shownAccount(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app);
+    const told = roleLeft ? undefined : shownAccount(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, app);
     return told !== undefined ? told : new Promise<void>((go) => roleWaiters.push(go)).then(() => shownTo(app));
 };
 /**
@@ -2124,13 +2152,14 @@ const sayRole = async (): Promise<void> => {
     }
     console.debug(`dock: the role was not confirmed: ${told}`);
     // SAID IN WORDS, never carried on silently as the person.
+    // AND ACKNOWLEDGED before anything goes out as the person (`leftRole`): the person may believe they still act
+    // as the role. The frame is told nobody's role is in use; the pages and sends wait for the OK.
     roleSaid = `You are no longer acting as ${roles.nameOf(stack[stack.length - 1])}.`;
-    roleNote(roleSaid);
     rolePath = [];
     roleAuth = [];
     keepRole();
+    leftRole(roles.nameOf(stack[stack.length - 1]));
     await tellRole([]).catch(() => undefined);
-    confirmedRole();
 };
 const roleChanged = () => {
     const front = active;
@@ -2157,6 +2186,8 @@ const roleChanged = () => {
             drawDesktop();
             readRoles();
         }
+        // (A role that was left unasked: the app comes up when the notice is acknowledged, `leftRoleSeen`.)
+        if (roleLeft) return void (roleLeft = front && !roleLeft.front ? { ...roleLeft, front, at } : roleLeft);
         if (front && !active) show(front, at, false);
     });
 };
@@ -2645,6 +2676,8 @@ document.addEventListener("click", (event) => {
             return drawPanels();
         case "ask-close":
             return endAsking(true);
+        case "role-left-ok":
+            return leftRoleSeen();
         case "role-note-close":
             return void document.getElementById("role-note")?.remove();
         case "role-note-page":
@@ -3267,7 +3300,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (!m || m.type !== "ROLES_ASK" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source || !isApp(m.app)) return;
     const slot = frames.get(m.app)?.contentWindow;
     if (!slot || (event.source as Window).parent !== slot) return;
-    const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
+    const word: ReturnType<typeof roleWordFor> = roleLeft ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
     (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: word.role, ...(word.role === "role" ? { as: word.as } : {}) }, event.origin);
 });
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
@@ -3282,9 +3315,11 @@ window.addEventListener("message", (event: MessageEvent) => {
     const slot = isApp(m.app) ? frames.get(m.app)?.contentWindow : undefined;
     const parent = (event.source as Window).parent;
     if (!slot || (parent !== window && parent !== slot)) return;
+    // (A role left unasked whose notice is not acknowledged, or a stack the frame has not confirmed yet: nothing is
+    // sent meanwhile. Asked BEFORE the stack is: the stack of a role that was left is already empty.)
+    const held = sendHold(who, rolePath.map((step) => step.account), roleConfirmed, roleLeft ? roleLeft.name : null);
+    if (held) return back({ role: true, done: true, ok: false, words: held });
     if (!who || !rolePath.length) return back({ role: false });
-    // (A stack the frame has not confirmed yet: nothing is sent meanwhile.)
-    if (!roleConfirmed) return back({ role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
     // THE RUNG IT UNWINDS FROM is the dock's own reading of the stack for this app; the account the frame says the
     // plugin was told (`as`) must be that one, or nothing is sent.
     const word = roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app as string);
@@ -3850,6 +3885,9 @@ const start = (account_: string | null) => {
     rolePath = account_ ? keptPath(sessionStorage.getItem(ROLE_KEY(account_))) : [];
     roleAuth = [];
     roleConfirmed = false;
+    // (A notice of the account before is not this one's to acknowledge.)
+    roleLeft = null;
+    document.getElementById("role-left")?.remove();
     // (Whoever waited to be told who is signed in looks again: `shownTo`, `whenRoleKnown`.)
     for (const go of roleWaiters.splice(0)) go();
     roleRows = undefined;

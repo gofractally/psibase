@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, HELD_CONFIRMING, leftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -295,5 +295,25 @@ describe("the dummy hooks tell the story the walk goes by", () => {
     it("the registry lists the person's roles and a role's own, and the person is listed at each by its level", async () => {
         expect((await roles.rolesOf("alice")).map((r) => `${r.account}:${r.level}`)).toEqual(["acme-treasury:approve", "family:propose", "book-club:approve", "psibase-news:view", "dockers-union:approve"]);
         expect((await roles.rolesOf("acme-treasury")).map((r) => `${r.account}:${r.owned}:${r.via}`)).toEqual(["payroll:true:acme-treasury", "www.acme:true:acme-treasury", "dockers-union:false:acme-treasury"]);
+    });
+});
+
+describe("a role left without the person asking", () => {
+    it("NOTHING GOES OUT AS THE PERSON until the notice of the role that was left is acknowledged", () => {
+        // (The stack is already empty: by the stack alone the send would be the person's, signed at once.)
+        expect(roleWordFor("alice", [], false, [], "profiles")).toEqual({ role: "none" });
+        expect(sendHold("alice", [], false, "Larimer LLC")).toMatch(/^You are no longer acting as Larimer LLC\. Nothing was sent/);
+        expect(sendHold("alice", [], true, "Larimer LLC")).not.toBeNull();
+        // (Acknowledged: the person's sends are the person's again.)
+        expect(sendHold("alice", [], false, null)).toBeNull();
+        expect(sendHold("alice", [], true, null)).toBeNull();
+    });
+    it("a stack in use that is not confirmed yet holds, a confirmed one does not, and nobody signed in is not held", () => {
+        expect(sendHold("alice", ["team"], false, null)).toBe(HELD_CONFIRMING);
+        expect(sendHold("alice", ["team"], true, null)).toBeNull();
+        expect(sendHold(null, [], false, null)).toBeNull();
+    });
+    it("the notice says who the person is now", () => {
+        expect(leftWords("Larimer LLC", "alice")).toBe("You are no longer acting as Larimer LLC. You are now yourself, alice.");
     });
 });

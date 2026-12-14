@@ -208,6 +208,22 @@ export const shownAccount = (person: string | null, stack: readonly string[], co
     return word.role === "none" ? person : word.role === "role" ? word.as : undefined;
 };
 
+/** The blocking notice of a role that was left without the person asking: read, and acknowledged with OK, before anything goes out as the person. */
+export const leftWords = (name: string, person: string): string => `You are no longer acting as ${name}. You are now yourself, ${person}.`;
+/** What a held send is answered: the role's confirmation is under way. */
+export const HELD_CONFIRMING = "The account you act as is still being confirmed. Try again in a moment";
+/**
+ * IS WHAT AN APP SENDS HELD, whatever the stack says? The words it is answered with, or null (the stack decides:
+ * `roleWordFor`). `left`: the name of a role that was left WITHOUT THE PERSON ASKING (the frame did not confirm it)
+ * and whose notice the person has not acknowledged yet: until they press OK NOTHING GOES OUT, least of all as the
+ * person, who may believe they still act as the role (the stack is already empty then, so the stack alone would
+ * answer "no role: sign as the person"). And a stack in use that the frame has not confirmed yet holds as it did.
+ */
+export const sendHold = (person: string | null, stack: readonly string[], confirmed: boolean, left: string | null): string | null => {
+    if (left !== null) return `You are no longer acting as ${left}. Nothing was sent: press OK in the notice first`;
+    return person && stack.length && !confirmed ? HELD_CONFIRMING : null;
+};
+
 /** The words for a send that became a proposal: the dock's own notice, and what the page that sent is answered (with the kind "proposed"). */
 export const proposedWords = (name: string): string => `Proposed for ${name} — waiting for approval`;
 
