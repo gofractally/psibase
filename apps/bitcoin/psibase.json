@@ -13,10 +13,7 @@
             "reason": "holds the keys of your own wallet and signs each payment; the app never has a private key"
         },
         "supervisor": {
-            "reason": "the frame through which the page reaches the vault and its own client plugin"
-        },
-        "host": {
-            "reason": "serves the vault's client code (host:vault)"
+            "reason": "runs the app's client plugin, through which the page reaches the bridge and its keys in the vault"
         },
         "accounts": {
             "reason": "the signed-in account whose wallet and whose bridge balance it is"

@@ -1,8 +1,13 @@
 //! THE CLIENT PLUGIN'S INTERFACE: what the Bitcoin app's page asks about
-//! the bridge, and the three things a person does with it.
+//! the bridge, the three things a person does with it, and the wallet's
+//! keys.
 //!
 //! The app has two halves. The WALLET (a person's own bitcoin) is the
-//! page's: it reads Bitcoin from public servers and has the vault sign.
+//! page's: it reads Bitcoin from public servers, builds each payment and
+//! computes what is to be signed. Its KEYS are the vault's: the page asks
+//! for public keys and signatures through the `wallet_` methods here,
+//! which hand the question to the host as it is (the host knows whose
+//! plugin asks and has the vault use this app's keys and no other's).
 //! The BRIDGE (bitcoin held by three signers, a token on this network) is
 //! the chain's: everything of it is asked for and done here, as the
 //! signed-in account.
@@ -11,6 +16,7 @@
 //! transaction's id is its 32 bytes, in the order a block explorer shows
 //! them. A Bitcoin address is the text a person copies.
 
+pub use psibase_client_plugin::host::{VaultKey, VaultSignItem};
 use psibase_client_plugin::interface;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -134,6 +140,28 @@ interface! {
         fn withdraw(address: String, amount: String, max_fee: String) -> String;
         /// Cancels a withdrawal of the account's that is in no batch yet.
         fn cancel(request: String) -> String;
+
+        // THE WALLET'S KEYS: this app's own sub-seeds in the account's
+        // vault (`psibase_client_plugin::host::vault_sign` says what they
+        // are and who may ask). Nothing here is a private key, a seed or
+        // a phrase, and nobody is asked anything: what a person agrees to
+        // is the page's review screen, before it asks for a signature.
+
+        /// Whether the account's vault can be used on this device now:
+        /// `host::vault_state`.
+        fn wallet_status() -> u8;
+        /// The extended public key at an account path of one of the
+        /// account's wallets (`key.seed`): the 78 bytes of BIP32's
+        /// serialization. The page derives every address from it.
+        fn wallet_xpub(key: VaultKey) -> Vec<u8>;
+        /// A signature (64 bytes) for each item, in the order asked: all
+        /// or none.
+        fn wallet_sign(items: Vec<VaultSignItem>) -> Vec<Vec<u8>>;
+        /// The wallets the account brought in by their recovery phrase.
+        fn wallet_names() -> Vec<String>;
+        /// A ticket for the vault's own page to show a wallet's recovery
+        /// phrase (kind 1) or take one in (kind 2): `host::vault_ticket`.
+        fn wallet_ticket(kind: u8, seed: String) -> String;
     }
 }
 
