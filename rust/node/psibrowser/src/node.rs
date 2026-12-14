@@ -45,6 +45,43 @@ pub struct NodeConfig {
     pub light: bool,
     /// More options of `psinode`, as they would be on its command line
     pub extra: Vec<String>,
+    /// An experiment's settings of the storage engine
+    pub engine: EngineSettings,
+}
+
+/// Settings of the storage engine that are not the node's: for a recording
+/// of the store's segments (trace.rs) under conditions of one's choosing.
+/// They are put on the open store when the node has started and hold
+/// until it stops; the node's next open of the store sets its own again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineSettings {
+    /// The freed space (MiB) at which the compactor takes a segment,
+    /// pinned or not. 32, the size of a segment: only wholly freed ones.
+    pub compact_mb: Option<u32>,
+    /// The read cache on, with a pinned cache of this size (MiB). The node
+    /// runs with it off.
+    pub read_cache_mb: Option<u64>,
+}
+
+impl EngineSettings {
+    /// Puts them on the node's store; says what was done, or why not.
+    fn apply(self, node: &psinode::node::Node) -> Vec<String> {
+        let store = &node.chain.system_context().shared_database;
+        let mut said = Vec::new();
+        if let Some(mb) = self.compact_mb {
+            said.push(match store.set_engine_compact_thresholds(mb, mb) {
+                Ok(()) => format!("the store's compactor takes a segment at {mb} MiB freed"),
+                Err(e) => format!("--engine-compact-mb {mb}: {e}"),
+            });
+        }
+        if let Some(mb) = self.read_cache_mb {
+            said.push(match store.set_engine_read_cache(true, mb) {
+                Ok(()) => format!("the store's read cache is on, with a pinned cache of {mb} MiB"),
+                Err(e) => format!("--engine-read-cache-mb {mb}: {e}"),
+            });
+        }
+        said
+    }
 }
 
 /// What the node thread tells whoever started it.
@@ -93,8 +130,9 @@ impl Progress {
     }
 }
 
-/// The subsystem through which the node hands out its handle.
-struct Link(Box<dyn Fn(NodeEvent) + Send>);
+/// The subsystem through which the node hands out its handle (and, for an
+/// experiment, takes its store's settings).
+struct Link(Box<dyn Fn(NodeEvent) + Send>, EngineSettings);
 
 struct Linked;
 
@@ -103,6 +141,18 @@ impl Subsystem for Link {
         "browser"
     }
     fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String> {
+        let engine = self.1;
+        if engine != EngineSettings::default() {
+            // From a thread of its own: the call waits for the node's
+            // thread, which is this one.
+            let handle = node.clone();
+            std::thread::spawn(move || {
+                let said = handle.blocking_call(move |node| engine.apply(node));
+                for line in said.unwrap_or_default() {
+                    eprintln!("psibrowser: {line}");
+                }
+            });
+        }
         (self.0)(NodeEvent::Started(node));
         Ok(Box::new(Linked))
     }
@@ -302,7 +352,7 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
         trust_producers_for_transaction_proofs: config.light,
         forward_to_producers: crate::forward::to_peers(&config.peers),
     };
-    let subsystems: Vec<Box<dyn Subsystem>> = vec![Box::new(Link(tell))];
+    let subsystems: Vec<Box<dyn Subsystem>> = vec![Box::new(Link(tell, config.engine))];
     let result = psinode::run::run_embedded(
         &options,
         &startup,

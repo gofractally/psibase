@@ -51,6 +51,17 @@ Usage: psibrowser [options] [-- <psinode options>]
                      Record the store's segments four times a second to
                      this file (for segment-sim, which replays compaction
                      policies over it)
+  --engine-compact-mb <n>
+                     An experiment's setting, not the node's: the freed
+                     space (MiB) at which the store's compactor takes a
+                     segment while this program runs. 32, the size of a
+                     segment, leaves it only the wholly freed ones, which
+                     is what a recording that is to judge compaction
+                     policies needs
+  --engine-read-cache-mb <n>
+                     The same kind: the store's read cache on, with a
+                     pinned cache of this size (MiB, 32 a segment), while
+                     this program runs. The node runs with it off
   --headless         No window: the node only; prints where it serves
   --no-wait          Show the network's pages at once, not when the head
                      block is recent
@@ -86,6 +97,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
     let mut host = "psibase.localhost".to_string();
     let mut name = None;
     let mut record = None;
+    let mut engine = node::EngineSettings::default();
     let (mut headless, mut no_wait, mut light) = (false, false, false);
     while let Some(arg) = argv.next() {
         let mut value = |name: &str| argv.next().ok_or(format!("{name} needs a value"));
@@ -112,6 +124,20 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                 )
             }
             "--record-segments" => record = Some(PathBuf::from(value("--record-segments")?)),
+            "--engine-compact-mb" => {
+                engine.compact_mb = Some(
+                    value("--engine-compact-mb")?
+                        .parse::<u32>()
+                        .map_err(|e| format!("--engine-compact-mb: {e}"))?,
+                )
+            }
+            "--engine-read-cache-mb" => {
+                engine.read_cache_mb = Some(
+                    value("--engine-read-cache-mb")?
+                        .parse::<u64>()
+                        .map_err(|e| format!("--engine-read-cache-mb: {e}"))?,
+                )
+            }
             "--headless" => headless = true,
             "--no-wait" => no_wait = true,
             "--" => {
@@ -157,6 +183,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             peers,
             light,
             extra,
+            engine,
         },
         headless,
         no_wait,
