@@ -377,7 +377,9 @@ pub fn create_config_file(
 
 /// `template` with its `listen` lines (those that are not comments)
 /// replaced, where the first of them stands, by one line for each of
-/// `listen`. A node that listens on nothing keeps none.
+/// `listen`. A node that listens on nothing chose nothing: the file is
+/// the template (a node with no HTTP server acts on no listener, and the
+/// same directory may be started later by an installation that has one).
 pub fn config_with_listeners(
     template: &str,
     listen: &[psinode_http::server::ListenSpec],
@@ -388,6 +390,9 @@ pub fn config_with_listeners(
             .strip_prefix("listen")
             .is_some_and(|rest| rest.trim_start().starts_with('='))
     };
+    if listen.is_empty() {
+        return template.to_string();
+    }
     let mut out = String::new();
     let mut placed = false;
     for line in template.split_inclusive('\n') {
@@ -1782,11 +1787,8 @@ mod config_file_tests {
             config_with_listeners(template, &[socket, port]),
             "host     = psibase.localhost\n# listen = https://0.0.0.0:8443\nlisten   = /run/psinode/socket\nlisten   = https://10.1.2.3:443\nmount    = x\nhttp-timeout = 4s\n"
         );
-        // a node that listens on nothing keeps no listener
-        assert_eq!(
-            config_with_listeners(template, &[]),
-            "host     = psibase.localhost\n# listen = https://0.0.0.0:8443\nmount    = x\nhttp-timeout = 4s\n"
-        );
+        // a node that listens on nothing chose nothing: the template
+        assert_eq!(config_with_listeners(template, &[]), template);
         // the template's own listener, for a node started with nothing else
         let own = ListenSpec::Tls("127.0.0.1:8443".parse().unwrap());
         assert_eq!(
