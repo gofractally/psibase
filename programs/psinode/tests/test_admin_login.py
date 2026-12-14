@@ -575,6 +575,74 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.sign_in(passkey).json(), {'signedIn': True, 'vault': 'unlocked'})
 
     @testutil.psinode_test
+    def test_where_a_request_comes_from_is_no_admin(self, cluster):
+        # NOTHING BUT A SESSION IS AN ADMIN ON A NODE THAT IS NOT A TEST
+        # NODE: not its UNIX socket, not a connection from this machine,
+        # not an address the operator once listed (PSIBASE_ADMIN_IP), not a
+        # proxy's header (PSIBASE_USERNAME_FIELD), not a password sent
+        # with the request. The node here is started as a person's is: no
+        # --insecure-test-mode, https, a one-time password in the
+        # environment. Each line names the way in whose return it catches.
+        need_tls(self)
+        port = free_port()
+        a = cluster.make_node('a', listen=[tls_listener(port)], start=False, extra_args=TLS,
+                              env={VARIABLE: PASSWORD, 'PSIBASE_ADMIN_IP': '127.0.0.0/8,::1',
+                                   'PSIBASE_USERNAME_FIELD': 'X-Remote-User'})
+        a.insecure_test_mode = False
+        a.start()
+        sock = Admin(a)
+        tcp = TcpAdmin(a, port)
+        basic = {'Authorization': 'Basic ' + base64.b64encode(('admin:' + PASSWORD).encode()).decode()}
+        named = {'X-Remote-User': 'somebody'}
+        forwarded = {'X-Forwarded-For': '127.0.0.1'}
+
+        def nobody_is_let_in():
+            # the socket by itself (an admin on every node, before)
+            self.assertEqual(sock.get('/config').status_code, 401)
+            self.assertFalse(sock.state()['authorized'])
+            # a connection from this machine, whose address is listed too
+            self.assertEqual(tcp.get('/config').status_code, 401)
+            self.assertEqual(tcp.get('/native/admin/status').status_code, 401)
+            self.assertFalse(tcp.state()['authorized'])
+            # ... forwarded for a listed address
+            self.assertEqual(tcp.get('/config', forwarded).status_code, 401)
+            self.assertEqual(sock.get('/config', forwarded).status_code, 401)
+            # a proxy's header naming a user
+            self.assertEqual(tcp.get('/config', named).status_code, 401)
+            self.assertEqual(sock.get('/config', named).status_code, 401)
+            # a password with the request (the one-time password, even)
+            self.assertEqual(tcp.get('/config', basic).status_code, 401)
+            self.assertEqual(sock.get('/config', basic).status_code, 401)
+
+        # Nobody signed in: the vault is not made, and nothing is open
+        nobody_is_let_in()
+
+        # A passkey enrolled, the vault made and unlocked by it
+        passkey = Passkey(bytes([0x61]) * 32)
+        reply = tcp.enroll(passkey, at_create=True)
+        self.assertEqual((reply.status_code, reply.json()), (200, {'signedIn': True, 'vault': 'made'}))
+        session = session_of(reply)
+        view = tcp.get('/vault', session).json()
+        self.assertEqual((view['state'], view['development']), ('unlocked', False))
+        # (The fault: a vault that is unlocked, by anything, taken for a
+        # test node's, which would make the socket an admin again.)
+        nobody_is_let_in()
+        # The session is the way in, over the port and over the socket
+        self.assertEqual(tcp.get('/config', session).status_code, 200)
+        self.assertEqual(sock.get('/config', dict(REMOTE, **session)).status_code, 200)
+
+        # A TEST NODE's socket is an admin by itself (the tests' and the
+        # scripts' way in), and its port is not. (The faults: the socket an
+        # admin nowhere; loopback an admin on a test node.)
+        port_b = free_port()
+        b = cluster.make_node('b', listen=[tls_listener(port_b)], extra_args=TLS,
+                              env={VARIABLE: None, 'PSIBASE_ADMIN_IP': '127.0.0.0/8,::1'})
+        self.assertEqual(Admin(b).get('/config').status_code, 200)
+        self.assertEqual(Admin(b).get('/config', forwarded).status_code, 401)
+        self.assertEqual(TcpAdmin(b, port_b).get('/config').status_code, 401)
+        self.assertEqual(TcpAdmin(b, port_b).get('/config', basic).status_code, 401)
+
+    @testutil.psinode_test
     def test_tokens_on_a_chain(self, cluster):
         # The admin page's tokens: one for the node's other local services
         # (padm), one of the chain's for the account x-admin. Both end with

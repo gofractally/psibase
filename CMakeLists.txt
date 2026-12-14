@@ -169,7 +169,7 @@ endif()
 if(DEFINED WASI_SDK_PREFIX)
     ProcessorCount(NUM_PROCS)
     # Botan is used by verify-r1 and by the key libraries of AuthSig (Spki,
-    # PrivateKeyInfo), XKeys and XBasic. The kinds of keys supported need to be
+    # PrivateKeyInfo) and XKeys. The kinds of keys supported need to be
     # configured here.  We use a minimized build to keep the size of the services
     # down. Static linking is not enough because the algorithms are looked up
     # dynamically. pcurves_secp256r1 and pcurves_secp256k1 are the fixed-size
@@ -485,7 +485,7 @@ if(DEFINED WASI_SDK_PREFIX)
         Nop Packages Producers HttpServer Sites RAccounts
         RAuthSig RAuthDelegate RDynLd REvents RInvite RPackages RProducers
         RHttpServer RSetCode RTransact SetCode
-        Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XBasic XDb XHttp XKeys XRun XSites XTimer XTransact
+        Transact VerifyBls VerifyBr1 VerifyK1 VerifyR1 XAdmin XDb XHttp XKeys XRun XSites XTimer XTransact
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIntro XIndex XSocketListService WSEcho XDelay XVaultAsk ServerId
@@ -1987,20 +1987,7 @@ psibase_package(
         SERVER x-admin
         DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/local/XAdmin/ui/dist/* /
     DEPENDS wasm ${XAdmin_js_DEP}
-    PACKAGE_DEPENDS XHttp XSites XBasic XCommonApi
-)
-
-psibase_package(
-    OUTPUT ${SERVICE_DIR}/XBasic.psi
-    NAME XBasic
-    VERSION ${PSIBASE_VERSION}.0
-    DESCRIPTION "Supports HTTP Basic Authentication"
-    LOCAL
-    SERVICE x-basic
-        WASM ${CMAKE_CURRENT_BINARY_DIR}/XBasic.wasm
-        SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/XBasic-schema.json
-        FLAGS isPrivileged
-    DEPENDS wasm
+    PACKAGE_DEPENDS XHttp XSites XCommonApi
 )
 
 psibase_package(
@@ -2348,7 +2335,7 @@ write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Provider Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
-    XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
+    XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
     FILES ${SERVICE_DIR}/index.json
@@ -2443,7 +2430,6 @@ install(
           ${SERVICE_DIR}/WsAuth.psi
           ${SERVICE_DIR}/Config.psi
           ${SERVICE_DIR}/XAdmin.psi
-          ${SERVICE_DIR}/XBasic.psi
           ${SERVICE_DIR}/XCommonApi.psi
           ${SERVICE_DIR}/XDb.psi
           ${SERVICE_DIR}/XDefault.psi

@@ -3,7 +3,7 @@
 // The node's `/packages/index.json` lists packages of two scopes:
 //
 //   "network"   a chain's packages (services, their pages, the templates)
-//   "local"     the node's own services (XAdmin, XBasic, ...): they run on
+//   "local"     the node's own services (XAdmin, XHttp, ...): they run on
 //               the node, beside any chain, and import what only the node
 //               gives. They are installed from the Packages page.
 //

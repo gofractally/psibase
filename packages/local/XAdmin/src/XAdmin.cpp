@@ -5,7 +5,6 @@
 #include <psibase/dispatch.hpp>
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
-#include <services/local/XBasic.hpp>
 #include <services/local/XDb.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/local/XPeers.hpp>
@@ -139,44 +138,6 @@ namespace LocalService
             return {};
       }
 
-      struct IPAddressPrefixSet
-      {
-         std::vector<IPAddressPrefix> prefixes;
-         template <typename T>
-         bool contains(const T& address) const
-         {
-            for (const auto& prefix : prefixes)
-               if (prefix.contains(address))
-                  return true;
-            return false;
-         }
-         template <typename... T>
-         bool contains(const std::variant<T...>& address) const
-         {
-            return std::visit([this](auto& addr) { return contains(addr); }, address);
-         }
-         void addEnv(const std::string& name)
-         {
-            if (auto env = getEnv(name))
-            {
-               std::string_view            addrs = *env;
-               std::string_view::size_type prev  = 0;
-               while (true)
-               {
-                  auto pos     = addrs.find(',', prev);
-                  auto addrStr = addrs.substr(prev, pos - prev);
-                  if (auto prefix = parseIPAddressPrefix(addrStr))
-                  {
-                     prefixes.push_back(std::move(*prefix));
-                  }
-                  if (pos == std::string_view::npos)
-                     break;
-                  prev = pos + 1;
-               }
-            }
-         }
-      };
-
       SocketEndpoint getEndpoint(std::int32_t socket)
       {
          auto native = Native::session(KvMode::read);
@@ -188,73 +149,21 @@ namespace LocalService
          return std::move(*info.endpoint);
       }
 
-      // Whether a connection from this endpoint may be an admin's by where
-      // it comes from. On a node administered by passkey
-      // (AdminLogin::inUse) that is the node's UNIX socket alone: loopback
-      // TCP and the addresses of PSIBASE_ADMIN_IP would each be a way
-      // round the passkey (behind a reverse proxy on the same machine
-      // every outside request arrives over loopback).
-      bool isAdminEndpoint(const SocketEndpoint&     endpoint,
-                           const IPAddressPrefixSet& prefixes,
-                           bool                      passkeyAdmin)
+      // WHERE A CONNECTION COMES FROM MAKES NOBODY AN ADMIN, with one
+      // exception: the UNIX socket of a TEST node, one started with
+      // --insecure-test-mode, whose vault says so (`development`;
+      // AdminLogin::development, the test the start refusal uses). On every
+      // other node an admin is a passkey's session, the token it gives, or
+      // an appointed chain account: no network address (loopback included),
+      // no header of a proxy and no password sent with a request is one.
+      // A request that was forwarded is not the socket's own.
+      bool isAdminSocket(std::optional<std::int32_t> socket, bool forwarded)
       {
-         if (passkeyAdmin)
-            return std::holds_alternative<LocalEndpoint>(endpoint);
-         return isLoopback(endpoint) || prefixes.contains(endpoint);
-      }
-
-      bool isAdminSocket(std::optional<std::int32_t>                  socket,
-                         const std::vector<std::optional<IPAddress>>& forwarded)
-      {
-         if (socket)
-         {
-            auto               endpoint = getEndpoint(*socket);
-            IPAddressPrefixSet prefixes;
-            prefixes.addEnv("PSIBASE_ADMIN_IP");
-
-            if (!isAdminEndpoint(endpoint, prefixes, AdminLogin::inUse()))
-               return false;
-            for (const auto& addr : forwarded)
-            {
-               if (!addr || !isLoopback(*addr) && !prefixes.contains(*addr))
-                  return false;
-            }
-            return true;
-         }
-         return false;
-      }
-
-      bool isAdminSocket(std::optional<std::int32_t> socket, const HttpRequest& req)
-      {
-         if (socket)
-         {
-            auto               endpoint = getEndpoint(*socket);
-            IPAddressPrefixSet prefixes;
-            prefixes.addEnv("PSIBASE_ADMIN_IP");
-            bool passkeyAdmin = AdminLogin::inUse();
-
-            if (!isAdminEndpoint(endpoint, prefixes, passkeyAdmin))
-               return false;
-
-            // A header a proxy sets to name the user. Not on a node
-            // administered by passkey, where it would be another way in.
-            if (!passkeyAdmin)
-            {
-               if (auto env = getEnv("PSIBASE_USERNAME_FIELD"))
-               {
-                  if (req.getHeader(*env))
-                     return true;
-               }
-            }
-
-            for (const auto& addr : forwardedFor(req))
-            {
-               if (!addr || !isLoopback(*addr) && !prefixes.contains(*addr))
-                  return false;
-            }
-            return true;
-         }
-         return false;
+         if (!socket || forwarded)
+            return false;
+         if (!std::holds_alternative<LocalEndpoint>(getEndpoint(*socket)))
+            return false;
+         return AdminLogin::development();
       }
 
       bool parseOptionValue(std::string_view value, const bool& default_)
@@ -841,13 +750,12 @@ namespace LocalService
       // A node that can be reached over TCP has a passkey or the means to
       // enrol one, or it does not start. The reset comes first: with no
       // password it ends here. (On a UNIX socket alone there is no admin
-      // page that anyone can reach, and the socket is the administrator.)
+      // page that a browser reaches.)
       if (listen.tcp)
       {
          if (auto help = AdminLogin::startRefusal(resetPasskey, adminPage))
             abortMessage(*help);
       }
-      to<XBasic>().startSession();
       recurse().to<XPeers>().onConfig();
       if (loginMessage)
       {
@@ -877,7 +785,7 @@ namespace LocalService
    std::optional<HttpReply> XAdmin::checkAuth(const HttpRequest&          req,
                                               std::optional<std::int32_t> socket)
    {
-      if (isAdminSocket(socket, req))
+      if (isAdminSocket(socket, !forwardedFor(req).empty()))
          return {};
 
       Authenticator authenticator;
@@ -893,8 +801,6 @@ namespace LocalService
       // Known, and not allowed: forbidden rather than asked to sign in
       if (cookieRefused)
          authenticator.hasUser = true;
-      if (authenticator.add(to<XBasic>().checkAuth(subrequest, socket)))
-         return std::nullopt;
       // Last, so that nothing above gives a different answer than before:
       // the direct admin's session (see AdminLogin.cpp for its rule).
       if (AdminLogin::authorizes(req))
@@ -925,7 +831,7 @@ namespace LocalService
          if (open<AdminAccountTable>().get(*account).has_value())
             return true;
       }
-      return isAdminSocket(socket, forwarded);
+      return isAdminSocket(socket, !forwarded.empty());
    }
 
    std::optional<HttpReply> XAdmin::serveSys(HttpRequest req, std::optional<std::int32_t> socket)
