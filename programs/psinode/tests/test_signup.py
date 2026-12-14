@@ -24,6 +24,9 @@ INVITER = 'signupsvc'
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; "
           "form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 
+# What an admin sets in the node's vault as the stand-in provider's client secret
+PROVIDER_SECRET = 'stand-in-client-secret'
+
 class StandInProvider:
     '''A sign-in provider on this machine: a token for a code, and who the token is.
     The code 'refused' gets no token (the token address answers 400) and the code 'slow' no answer
