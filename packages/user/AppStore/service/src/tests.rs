@@ -1560,7 +1560,10 @@ fn a_visitor_browses_the_store_on_a_node_that_gates_and_is_told_nothing_of_a_per
     }
     assert_eq!(visitor(STORE, "GET", "/pql-schema", false).status, 200);
     let icon = visitor(STORE, "GET", "/listing/todo/icon", false);
-    assert_eq!((icon.status, icon.contentType.as_str()), (200, "image/svg+xml"));
+    assert_eq!(
+        (icon.status, icon.contentType.as_str()),
+        (200, "image/svg+xml")
+    );
     assert_eq!(&icon.body[..], ICON);
 
     // What a visitor browses.
@@ -1600,7 +1603,12 @@ fn a_visitor_browses_the_store_on_a_node_that_gates_and_is_told_nothing_of_a_per
                 .is_some_and(|said| said.contains("sign in")),
             "{personal}: {reply}"
         );
-        assert!(reply["data"].get(personal.split(' ').next().unwrap()).map_or(true, |v| v.is_null()), "{personal}: {reply}");
+        assert!(
+            reply["data"]
+                .get(personal.split(' ').next().unwrap())
+                .map_or(true, |v| v.is_null()),
+            "{personal}: {reply}"
+        );
     }
 
     // The same questions, alice's session asking: they are hers.
