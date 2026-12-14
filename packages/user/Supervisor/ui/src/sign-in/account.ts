@@ -18,6 +18,7 @@ import { takeSent } from "./switch-sent";
 import { tellVaultChosen } from "./passkey";
 import { clearGuestSession, rootHost } from "../guest-session";
 import { signupFailed } from "./failed";
+import { handedWords, idLine, keysBlock, standingOf } from "./handed-keys";
 import { publicKeyPem, sha256Hex } from "./key-format";
 import {
     ANY_NAME_RULE,
@@ -33,6 +34,7 @@ import {
     adoptFor,
     adoptFromVault,
     connectedAccounts,
+    accountExists,
     fetchRecord,
     keysFor,
     dropFromDevice,
@@ -584,6 +586,93 @@ export const runAccountStep = async (ctx: PageContext) => {
         });
     };
 
+    // AN ACCOUNT NO KEY CONTROLS, which may be being handed to this passkey (handed-keys.ts): the passkey's public
+    // keys for it are shown, for the account's own authority to set. Nothing is sent from here, and nothing of the
+    // account changes. Once the keys are set, "Recover" finds them and signs in as for any account.
+    const showHandedOffer = (name: string) => {
+        const words = handedWords(name);
+        frame(words.title, words.lede);
+        const list = $("acct-list");
+        list.textContent = "";
+        const show = document.createElement("button");
+        show.type = "button";
+        show.className = "si-btn si-primary";
+        show.dataset.handed = "show";
+        show.textContent = words.show;
+        show.addEventListener("click", () => void showHandedKeys(name));
+        list.append(show);
+        list.hidden = false;
+        links(backLink);
+    };
+    const showHandedKeys = async (name: string) => {
+        notice();
+        let unlocked: Unlocked | undefined;
+        try {
+            unlocked = await ctx.unlock("Confirm with your passkey", `It shows this passkey's keys for ${name}.`, name);
+            const keys = await accountKeys(unlocked, name, 0n, 0n);
+            const block = keysBlock(name, keys.owner, keys.active);
+            const words = handedWords(name);
+            frame(words.shownTitle, words.shownLede);
+            const list = $("acct-list");
+            list.textContent = "";
+            const ids = document.createElement("ul");
+            ids.className = "si-keys";
+            for (const which of ["owner", "active"] as const) {
+                const line = document.createElement("li");
+                line.dataset.handed = which;
+                line.textContent = idLine(which, keys[which]);
+                ids.append(line);
+            }
+            const paste = document.createElement("p");
+            paste.className = "si-hint";
+            paste.textContent = words.paste;
+            const raw = document.createElement("details");
+            raw.className = "si-raw";
+            const summary = document.createElement("summary");
+            summary.textContent = words.raw;
+            const text = document.createElement("pre");
+            text.className = "si-code";
+            text.dataset.handed = "block";
+            text.textContent = block;
+            raw.append(summary, text);
+            const copy = document.createElement("button");
+            copy.type = "button";
+            copy.className = "si-btn si-provider";
+            copy.dataset.handed = "copy";
+            copy.textContent = words.copy;
+            copy.addEventListener("click", () => {
+                void navigator.clipboard.writeText(block).then(
+                    () => {
+                        copy.textContent = words.copied;
+                        setTimeout(() => (copy.textContent = words.copy), 2000);
+                    },
+                    () => {
+                        // (No clipboard here: the block is shown, to be copied by hand.)
+                        raw.open = true;
+                        notice("It could not be copied from here. Copy the text below.");
+                    },
+                );
+            });
+            const after = document.createElement("p");
+            after.className = "si-hint";
+            after.textContent = words.after;
+            const again = document.createElement("button");
+            again.type = "button";
+            again.className = "si-btn si-primary";
+            again.dataset.handed = "again";
+            again.textContent = words.again;
+            again.addEventListener("click", () => void recover(name, false));
+            list.append(ids, paste, copy, raw, after, again);
+            list.hidden = false;
+            links(backLink);
+        } catch (e) {
+            showHandedOffer(name);
+            report(e);
+        } finally {
+            unlocked?.wipe();
+        }
+    };
+
     // ------------------------------------------------------- importing
     //
     // An account controlled by a key the visitor holds as a file. The key is
@@ -770,6 +859,12 @@ export const runAccountStep = async (ctx: PageContext) => {
             ctx.working("Looking up " + name);
             const record = await fetchRecord(net.siblingOrigin("auth-sig"), name, net.token);
             if (!record) {
+                // No key controls the name. It is no account at all, or it is an account that something else
+                // controls: that one can be handed to this passkey (handed-keys.ts).
+                if (standingOf(false, await accountExists(net.siblingOrigin("accounts"), name, net.token)) === "unkeyed") {
+                    showHandedOffer(name);
+                    return;
+                }
                 showRecoverName();
                 notice(`There is no account named ${name} that a key controls.`);
                 return;
