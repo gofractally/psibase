@@ -1,6 +1,6 @@
 // no-keyroots.mjs: a chain made WITHOUT the KeyRoots package, with this build's Supervisor, Vault and Home.
-// Headless Chromium, a virtual passkey device a context (chat-lib.mjs).
-//   CHAT_SCHEME=https CHAT_HOST=<the chain's name> CHAT_PORT=<its TLS port> CHAT_ACCOUNTS=<file> CHROME=<a Chromium told the
+// Headless Chromium, a virtual passkey device a context (walk-lib.mjs).
+//   PSIBASE_HOST=<the chain's name> PSIBASE_PORT=<its TLS port> WALK_ACCOUNTS=<file> PLAYWRIGHT_CORE=<…> CHROME=<a Chromium told the
 //   scratch certificate> NODE_EXTRA_CA_CERTS=<the scratch CA> /opt/homebrew/opt/node@22/bin/node no-keyroots.mjs
 // THE DOCK DOES NOT ASK WHERE THE SERVICE IS ABSENT. What is shown:
 //   1. sign-up works, and the dock's look at its start (for the notice in the top bar) asks the node NOTHING about
@@ -12,7 +12,7 @@
 //   4. the wallet and Contacts open in the dock; a second device signs in; and the dock's look at its start was
 //      ANSWERED by the supervisor's frame (a request it drops is given up by the dock after twenty seconds).
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
-import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep } from "./chat-lib.mjs";
+import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep } from "./walk-lib.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {

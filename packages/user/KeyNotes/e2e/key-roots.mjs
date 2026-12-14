@@ -1,8 +1,8 @@
-// key-roots.mjs: the key roots, end to end, on the scratch chain (../chain-up.sh; KeyRoots and KeyNotes installed,
-// notes-x and notes-y listed in the store). Headless Chromium, a virtual passkey device a context (chat-lib.mjs).
-//   CHAT_SCHEME=https CHAT_HOST=<the chain> CHAT_PORT=<its TLS port> CHROME=<a Chromium told the scratch certificate>
+// key-roots.mjs: the key roots, end to end, on a test chain (sign-up open; KeyRoots and KeyNotes installed,
+// notes-x and notes-y listed in the store and among every account's apps: appstore.setPreAdded). Headless Chromium, a virtual passkey device a context (walk-lib.mjs).
+//   PSIBASE_HOST=<the chain> PSIBASE_PORT=<its TLS port> PLAYWRIGHT_CORE=<…> CHROME=<a Chromium told the scratch certificate>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> /opt/homebrew/opt/node@22/bin/node key-roots.mjs   (the chain: https on loopback only)
-// Two NEW accounts made by the automated sign-up (by invite: chat-lib.mjs's signUp). What is shown, as it is with
+// Two NEW accounts made by the automated sign-up (by invite: walk-lib.mjs's signUp). What is shown, as it is with
 // the per-app keys (KeyRoots/APP-KEYS-DESIGN.md; the walk of those keys themselves is app-keys.mjs):
 //   1. NOTHING is published unasked: after sign-up an account has no key and no older roots, and a sender is told
 //      so. THERE IS NO PRESS that publishes anything: the dock's account panel has no such row. The account's two
@@ -18,7 +18,7 @@
 //   6. B signs a text in notes-x; A checks it there; the same signature is not B's in notes-y.
 // (The terminal: key-roots-terminal.mjs, run after this one with the two accounts it printed.)
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
-import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep, until } from "./chat-lib.mjs";
+import { launch, newDevice, signUp, signIn, openApp, dockAccount, testName, originOf, sleep, until } from "./walk-lib.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {

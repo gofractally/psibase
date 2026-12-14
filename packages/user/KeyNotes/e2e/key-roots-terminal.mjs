@@ -2,7 +2,7 @@
 // two accounts that walk made and printed. `bob` has a note `alice` sealed in the browser to the key bob PUBLISHED in
 // notes-x (the per-app keys: it rode his first ordinary transaction there, a note to himself, which is in his
 // inbox too).
-//   CLPSI=<clpsi> CLPSI_VAULT_WASM=<vault.wasm> CHAT_SCHEME=https CHAT_HOST=<the chain> CHAT_PORT=<its TLS port> CHROME=<…>
+//   CLPSI=<clpsi> CLPSI_VAULT_WASM=<vault.wasm> PSIBASE_HOST=<the chain> PSIBASE_PORT=<its TLS port> PLAYWRIGHT_CORE=<…> CHROME=<…>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> node key-roots-terminal.mjs <alice> <bob>   (the chain: https on loopback only)
 // What is shown:
 //   0. THE TERMINAL'S VAULT IS LOCKED (KeyRoots/APP-KEYS-DESIGN.md, section 3A): its password is given on standard
@@ -30,7 +30,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { HOST, PORT, SCHEME, known, launch, newDevice, signIn, openApp, dockAccount, until } from "./chat-lib.mjs";
+import { HOST, PORT, known, launch, newDevice, signIn, openApp, dockAccount, until } from "./walk-lib.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -79,7 +79,7 @@ try {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "key-roots-clpsi-"));
     const env = { ...process.env, CLPSI_HOME: home, CLPSI_PASSPHRASE: "walk", CLPSI_PASSPHRASE_STORE: "file", CLPSI_NO_BROWSER: "1" };
     // (The chain listens with TLS on loopback: clpsi is told the scratch CA, as node is by NODE_EXTRA_CA_CERTS.)
-    const node = ["-a", `${SCHEME}://${HOST}:${PORT}`, ...(SCHEME === "https" && process.env.NODE_EXTRA_CA_CERTS ? ["--cacert", process.env.NODE_EXTRA_CA_CERTS] : [])];
+    const node = ["-a", `https://${HOST}:${PORT}`, ...(process.env.NODE_EXTRA_CA_CERTS ? ["--cacert", process.env.NODE_EXTRA_CA_CERTS] : [])];
     /** One clpsi command: { code, out, err }. */
     const clpsi = (args, over = {}) =>
         new Promise((done) => execFile(CLPSI, [...node, ...args], { env: { ...env, ...over }, timeout: 90000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out, err })));
