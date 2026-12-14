@@ -34,14 +34,6 @@ export interface Role {
     waiting: number;
 }
 
-/** What a send as an account becomes for one person (spec section 6; the account service's `sendOutcome`). */
-export type Outcome = "refused" | "propose" | "propose-and-approve" | "approve-and-send";
-export interface SendOutcome {
-    outcome: Outcome;
-    approvalsNeededAfter: number;
-    canApprove: string[];
-}
-
 /**
  * AN ACTION, as the dock carries it from one plugin to the next: who sends it, the service and the method it is
  * for, and the method's argument AS THAT SERVICE PACKED IT. THE DOCK READS NONE OF THE ARGUMENT: only the service
@@ -55,14 +47,29 @@ export interface Action {
     data: unknown;
 }
 /**
- * WHAT A SERVICE'S PLUGIN SAYS OF ITS OWN ACTION (`render`): its sentence, and, for each action it wraps, WHAT THE
- * OWNER OF THAT ACTION SAYS OF IT, asked by the plugin itself, which may do the same again. No sentence and nothing
- * inside: the service draws its action on its own approval page, which the dock frames as it always did.
+ * AN AUTH SERVICE'S OWN ASK PAGE for a send as one of its accounts: the service, and the page of it. The dock puts
+ * it in its one window, as it puts any plugin's ask, AND HANDS IT THE WHOLE of what the account is to send: only an
+ * account's own auth service is handed that (roles-core.ts `mayHandWhole`).
  */
-export interface Rendered {
+export interface AskPage {
     service: string;
-    sentence: string;
-    inner: Rendered[];
+    path: string;
+}
+/**
+ * WHAT A LAYER'S AUTH SERVICE ANSWERS, and it is one of two: THE ACTION ITS PARENT on the stack must send (the
+ * unwinding goes on), or A SET OF KEYS and how many of them it takes (it ends here, if the vault holds enough of
+ * them: the vault signs and the transaction goes out). A person's passkey account is 1 of 1; nothing about the
+ * bottom of the stack is special.
+ */
+export type Answer = { parentAction: Action } | { keys: string[]; needed: number };
+/** What `wrap` says: its answer at once (nothing to ask: the step passes without stopping), or the service's own page to ask on. */
+export type Wrap = { answer: Answer } | { page: AskPage };
+/** What an auth service's page is handed: the account it is asked about, its parent on the stack, and THE WHOLE of what the account is to send. */
+export interface Handed {
+    account: string;
+    /** The parent on the stack: who is to send what the page answers. None: the account is the person, who signs. */
+    parent: string | undefined;
+    whole: Action[];
 }
 /** Whether an account is working on sending an action, as its auth service says it; a line of its own and where it shows it. */
 export interface WorkingOn {
@@ -95,23 +102,23 @@ export interface RolesHooks {
     rolesOf(who: string): Promise<Role[]>;
     /** A number only: how many proposals of `role` await `person`. */
     waitingCount(person: string, role: string): Promise<number>;
-    /** What a send as `account` becomes for `person` (one level: the account's own record). */
-    sendOutcome(account: string, person: string): Promise<SendOutcome>;
     /**
-     * WRAP (every auth service's plugin has it): "to act as `account`, what is sent instead of these actions?". The
-     * answer is the actions THE NEXT ACCOUNT DOWN THE PATH must send. A service whose account can simply sign
-     * answers the actions unchanged.
+     * WRAP (EVERY account's auth service has it, a person's own included): "to act as `account`, what is sent instead
+     * of these actions?", told its PARENT on the stack the person entered (none: the account is the person). THE
+     * SERVICE HAS THE LAST SAY, and whether it asks on its own page (`page`) or answers at once is its own
+     * business: the dock keeps no list of which does which. Its page answers the action the parent must send.
      */
-    wrap(account: string, actions: Action[]): Promise<Action[]>;
+    wrap(account: string, actions: Action[], parent: string | undefined): Promise<Wrap>;
     /**
-     * RENDER (every service's plugin has it): the service's own description of its action, in which it has asked
-     * the owner of each action inside to describe that one in turn.
+     * THE SERVICE'S PAGE IS OPENED in the frame the dock made for it, handed what it may see, and heard: the
+     * actions it answers when the person goes on. (Never called for a page that is not the account's own auth
+     * service's: the dock's rule, not this module's.)
      */
-    render(action: Action): Promise<Rendered>;
+    openPage(frame: HTMLIFrameElement, page: AskPage, handed: Handed): Promise<Answer>;
+    /** The page is told that the vault cannot satisfy the keys it answered (`held` of them, of `needed`): IT says why, in its own words. Nothing was sent. */
+    pageTold(frame: HTMLIFrameElement, short: { needed: number; held: number }): void;
     /** "Is `account` working on sending this action?", routed to its auth service. Undefined: it has no answer, and nothing is shown. */
     workingOn(account: string, action: Action): Promise<WorkingOn | undefined>;
-    /** `sendPreApproved(id)`: an unsigned transaction whose only action's sender is the account; charged to it. */
-    sendPreApproved(id: number): Promise<{ sent: boolean }>;
     /** An account's members changed (event 6). Returns the way to stop hearing. Subscribed, never polled. */
     onMembersChanged(heard: (change: MembersChanged) => void): () => void;
     // ---- Home's own (absent from the services by design) ----
@@ -124,10 +131,12 @@ export interface RolesHooks {
      */
     authServiceOf(account: string): Promise<string | undefined>;
     /**
-     * THE PERSON SIGNS ONE TRANSACTION of the actions the relay ended in (roles-core.ts `relayed`). `id`: the
-     * number the account in use's service gave what now waits there.
+     * THE VAULT SIGNS ONE TRANSACTION of the actions the relay ended at, with the keys that satisfy the set the
+     * layer answered, and it goes out. `id`: the number the account in use's service gave what now waits there.
      */
-    sign(person: string, actions: Action[]): Promise<{ id: number }>;
+    sign(person: string, actions: Action[], keys: string[]): Promise<{ id: number }>;
+    /** THE VAULT: which of these keys it holds. */
+    vaultHolds(keys: string[]): Promise<string[]>;
     /** THE HOST'S OPTIONAL QUESTION: what is waiting that `app` sent as `account`. */
     sentAndWaiting(account: string, app: string): Promise<Waiting[]>;
 }
@@ -141,17 +150,18 @@ const SHARED = "auth-roles";
 const UNION = "union-vote";
 const role = (account: string, level: Level, more: Partial<Role> = {}): Role => ({ account, authService: SHARED, level, public: false, owned: false, deeper: false, waiting: 0, ...more });
 /** The roles of the person (any account that is not one of the story's roles), and of each role. */
-const PERSON: Role[] = [role("acme-treasury", "approve", { deeper: true, waiting: 2 }), role("family", "propose"), role("book-club", "approve"), role("psibase-news", "view", { public: true })];
+const PERSON: Role[] = [role("acme-treasury", "approve", { deeper: true, waiting: 2 }), role("family", "propose"), role("book-club", "approve"), role("psibase-news", "view", { public: true }), role("dockers-union", "approve", { authService: UNION })];
 const OF_ROLE: Record<string, Role[]> = {
     // (TWO DIFFERENTLY-RULED LAYERS: Acme Treasury is a shared account; the Dockers Union, where Acme Treasury holds a
-    // seat, decides by a weighted vote, at another auth service.)
+    // seat, decides by a weighted vote, at another auth service. REACHABLE TWO WAYS: the person holds a seat of the
+    // union too, and it is listed once for each way.)
     "acme-treasury": [role("payroll", "approve", { via: "acme-treasury", owned: true }), role("www.acme", "approve", { via: "acme-treasury", owned: true }), role("dockers-union", "approve", { via: "acme-treasury", authService: UNION })],
 };
 /** Each account's record, by the story: approvals needed, and who else can approve. An owned account is decided where its owner is. */
-const RECORD: Record<string, { needed: number; others: string[]; level: Level }> = {
+const RECORD: Record<string, { needed: number; others: string[]; level: Level; owned?: boolean }> = {
     "acme-treasury": { needed: 2, others: ["bob", "carol"], level: "approve" },
-    payroll: { needed: 2, others: ["bob", "carol"], level: "approve" },
-    "www.acme": { needed: 2, others: ["bob", "carol"], level: "approve" },
+    payroll: { needed: 2, others: ["bob", "carol"], level: "approve", owned: true },
+    "www.acme": { needed: 2, others: ["bob", "carol"], level: "approve", owned: true },
     family: { needed: 1, others: ["mom", "dad"], level: "propose" },
     "book-club": { needed: 1, others: ["erin", "frank"], level: "approve" },
     "psibase-news": { needed: 1, others: ["dan"], level: "view" },
@@ -176,6 +186,68 @@ interface Wrapped {
     actions: Action[];
 }
 const wrappedIn = (action: Action): Wrapped | undefined => ((action.service === SHARED || action.service === UNION) && action.data && typeof action.data === "object" ? (action.data as Wrapped) : undefined);
+/** (The dummy's own hand, below: an account whose `wrap` names a page of a service that is NOT its own.) */
+const wrongPage = new Map<string, string>();
+/** (The dummy's own hand: an account whose set of keys takes more than the one the story's vault holds.) */
+const needsKeys = new Map<string, number>();
+
+/**
+ * THE STORY'S TWO ASK PAGES, drawn by hand into the frame the dock made (the story's services have no site). Each
+ * says its own reading of what it was handed, asks the one thing only it needs, and answers its own action on
+ * Continue. What a real service's page does at its own address.
+ */
+const dummyPage = (frame: HTMLIFrameElement, page: AskPage, handed: Handed): Promise<Answer> =>
+    new Promise((resolve) => {
+        const union = page.service === UNION;
+        const own = !SAYS[handed.account];
+        const draw = () => {
+            const doc = frame.contentDocument;
+            const view = frame.contentWindow as (Window & typeof globalThis) | null;
+            if (!doc || !view) return;
+            const sheet = new view.CSSStyleSheet();
+            sheet.replaceSync(
+                "body{margin:0;padding:16px;font:14px/1.45 system-ui,sans-serif;color:CanvasText;background:Canvas}h1{font-size:16px;margin:0 0 6px}p{margin:0 0 10px}ul{margin:0 0 12px;padding-left:18px}label{display:grid;gap:4px;margin:0 0 12px;font-size:12px}input{font:inherit;padding:6px 8px}button{font:inherit;padding:8px 14px;border-radius:8px;border:0;background:#2a6fdb;color:#fff}small{opacity:.7}:root{color-scheme:light dark}",
+            );
+            doc.adoptedStyleSheets = [sheet];
+            const make = (tag: string, text: string, id?: string) => {
+                const node = doc.createElement(tag);
+                node.textContent = text;
+                if (id) node.id = id;
+                return node;
+            };
+            doc.body.dataset.service = page.service;
+            doc.body.dataset.account = handed.account;
+            // (What it was handed, for a walk to see: the whole of it, by each action's own service.)
+            doc.body.dataset.whole = handed.whole.map((a) => a.service).join(",");
+            const says = SAYS[handed.account];
+            const list = doc.createElement("ul");
+            list.id = "whole";
+            // (Its reading of each action: another auth service's action by that service's own headline; an app's by the app.)
+            for (const action of handed.whole) {
+                const inside = wrappedIn(action);
+                list.append(make("li", inside ? `${NAMES[inside.account] ?? inside.account}: ${SAYS[inside.account]?.sentence(action.sender) ?? ""}` : `What @${action.service} was asked to send (shown above, in its own words).`));
+            }
+            const field = doc.createElement("input");
+            field.id = "note";
+            field.value = union ? "Pay the printer" : "";
+            const label = make("label", union ? "Motion title" : "Reason (optional)");
+            label.append(field);
+            const go = make("button", "Continue", "continue");
+            // (A PERSON'S OWN SERVICE has nothing to wrap: it says what is signed, and answers it as it is.)
+            if (own) {
+                go.textContent = "Sign";
+                // (Its account's keys: one passkey, 1 of 1. The dummy's hand, below, can make it a set the vault holds too few of.)
+                const needed = needsKeys.get(handed.account) ?? 1;
+                go.addEventListener("click", () => resolve({ keys: [`key-of-${handed.account}`, ...(needed > 1 ? [`key-of-${handed.account}#2`] : [])], needed }));
+                return doc.body.replaceChildren(make("small", `@${page.service}`), make("h1", `Sign as ${handed.account}`, "headline"), make("p", "One transaction, signed with your key.", "sentence"), list, go);
+            }
+            go.addEventListener("click", () => resolve({ parentAction: { sender: "", service: page.service, method: says?.method ?? "propose", data: { account: handed.account, actions: handed.whole } satisfies Wrapped } }));
+            doc.body.dataset.parent = handed.parent ?? "";
+            doc.body.replaceChildren(make("small", union ? "Union Vote" : "Shared account"), make("h1", NAMES[handed.account] ?? handed.account, "headline"), make("p", says?.sentence(handed.parent ?? "") ?? "", "sentence"), list, label, go);
+        };
+        frame.addEventListener("load", draw, { once: true });
+        frame.srcdoc = "<!doctype html><title>ask</title><body></body>";
+    });
 const isRole = (account: string) => account in NAMES;
 /** The accounts the story has taken the person out of (`onMembersChanged`, fired by the dummy's own hand below). */
 const removedFrom = new Set<string>();
@@ -202,18 +274,25 @@ export const roles: RolesHooks = {
         const named = ((await reply.json()) as { data?: { getAccount?: { authService?: unknown } | null } }).data?.getAccount?.authService;
         return typeof named === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(named) ? named : undefined;
     },
-    // (A person's own service: they can simply sign, the actions come back as they are. An account of the story:
-    // its service's one action, holding the actions it was asked about. THE SAME ARRAY means "unchanged".)
-    wrap: (account, actions) => {
+    // (THE STORY'S SERVICES, each deciding for itself: an account owned outright has nothing to ask and answers at
+    // once; a shared account and the union ask on their own pages; a person's own service asks before it signs.)
+    wrap: async (account, actions, _parent) => {
         const says = SAYS[account];
-        return Promise.resolve(says ? [{ sender: "", service: says.service, method: says.method, data: { account, actions } satisfies Wrapped }] : actions);
+        if (says && RECORD[account]?.owned) return { answer: { parentAction: { sender: "", service: says.service, method: says.method, data: { account, actions } satisfies Wrapped } } };
+        const service = wrongPage.get(account) ?? says?.service ?? (await roles.authServiceOf(account)) ?? "";
+        return { page: { service, path: `/ask.html?account=${encodeURIComponent(account)}` } };
     },
-    render: async (action) => {
-        const inside = wrappedIn(action);
-        if (!inside) return { service: action.service, sentence: "", inner: [] };
-        return { service: action.service, sentence: SAYS[inside.account]?.sentence(action.sender) ?? "", inner: await Promise.all(inside.actions.map((a) => roles.render(a))) };
+    openPage: (frame, page, handed) => dummyPage(frame, page, handed),
+    pageTold: (frame, short) => {
+        const doc = frame.contentDocument;
+        if (!doc) return;
+        const why = doc.getElementById("why") ?? doc.body.appendChild(doc.createElement("p"));
+        why.id = "why";
+        why.textContent = `Nothing was sent: this takes ${short.needed} of the account's keys, and this device holds ${short.held}.`;
     },
-    sign: (_person, actions) => {
+    // (The story's vault holds the one key of whoever is signed in: any account that is not one of the story's.)
+    vaultHolds: (keys) => ok(keys.filter((key) => key.startsWith("key-of-") && !SAYS[key.slice("key-of-".length)] && !key.endsWith("#2"))),
+    sign: (_person, actions, _keys) => {
         // (Each layer's own record of what now waits at it; the number answered is the account in use's.)
         let id = 0;
         const record = (action: Action): void => {
@@ -232,18 +311,6 @@ export const roles: RolesHooks = {
         if (!waits) return ok(undefined);
         const union = SAYS[account]?.service === UNION;
         return ok({ state: "waiting" as const, line: union ? "Vote open: 25 of 100 cast, 60 pass" : `${waits.have} of ${waits.needed} approved`, link: { app: SAYS[account]?.service ?? SHARED, path: `/?proposal=${waits.id}` } });
-    },
-    sendOutcome: (account, _person) => {
-        const record = RECORD[account] ?? { needed: 1, others: [], level: "none" as Level };
-        if (removedFrom.has(account) || record.level === "view" || record.level === "none") return ok({ outcome: "refused" as const, approvalsNeededAfter: record.needed, canApprove: record.others });
-        if (record.level === "propose") return ok({ outcome: "propose" as const, approvalsNeededAfter: record.needed, canApprove: record.others });
-        if (record.needed > 1) return ok({ outcome: "propose-and-approve" as const, approvalsNeededAfter: record.needed - 1, canApprove: record.others });
-        return ok({ outcome: "approve-and-send" as const, approvalsNeededAfter: 0, canApprove: record.others });
-    },
-    sendPreApproved: (id) => {
-        const at = proposed.findIndex((x) => x.id === id);
-        if (at >= 0) proposed.splice(at, 1);
-        return ok({ sent: true });
     },
     sentAndWaiting: (account, app) =>
         ok(
@@ -265,3 +332,10 @@ export const dummyRemoves = (account: string, who: string): void => {
     removedFrom.add(account);
     for (const heard of [...hearers]) heard({ account, added: [], removed: [who], changed: [] });
 };
+/** The dummy's own hand, for the walk's planted fault: `account`'s `wrap` names a page of `service`, which is not its own (undefined: its own again). */
+export const dummyWrongPage = (account: string, service: string | undefined): void => {
+    if (service) wrongPage.set(account, service);
+    else wrongPage.delete(account);
+};
+/** The dummy's own hand: `account`'s own service answers a set that takes `needed` of its keys; the story's vault holds one. */
+export const dummyNeedsKeys = (account: string, needed: number): void => void needsKeys.set(account, needed);

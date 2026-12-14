@@ -1,13 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, pathWords, planOf, relayed, returnedTo, roleAsk, roleRowWords, sameActions, settingsSlot } from "./roles-core";
-import { type Action, roles } from "./roles-hooks";
+import { type Entered, MAX_PATH, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Action, type Answer, roles } from "./roles-hooks";
 
 const acme: Entered = { account: "acme-treasury", name: "Acme Treasury", level: "approve" };
 const payroll: Entered = { account: "payroll", name: "Payroll", level: "approve", ownedBy: "acme-treasury" };
 const family: Entered = { account: "family", name: "Family", level: "propose" };
 const news: Entered = { account: "psibase-news", name: "psibase-news", level: "view" };
 const name = (account: string) => roles.nameOf(account);
+// (The accounts service, as the dummy asks it of an account that is not one of its story's: a person's own auth service.)
+vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ data: { getAccount: { authService: "auth-sig" } } }))));
 
 describe("the path of roles", () => {
     it("the account in use is the deepest role, or the person", () => {
@@ -91,7 +93,7 @@ describe("the bar's account button", () => {
 
 describe("the Roles section and who pays", () => {
     it("a row says how the account is reached, the level and what waits", () => {
-        expect(roleRowWords({ name: "Acme Treasury", level: "approve", public: false, owned: false }, "", 2)).toEqual({ name: "Acme Treasury", small: "Lists you", level: "Approve", waits: "2 waiting" });
+        expect(roleRowWords({ name: "Acme Treasury", level: "approve", public: false, owned: false }, "", 2)).toEqual({ name: "Acme Treasury", small: "as yourself", level: "Approve", waits: "2 waiting" });
         expect(roleRowWords({ name: "Payroll", level: "approve", public: false, owned: true, via: "acme-treasury" }, "Acme Treasury", 0)).toEqual({ name: "Payroll", small: "Owned by Acme Treasury", level: "Approve", waits: "" });
         expect(roleRowWords({ name: "psibase-news", level: "view", public: true, owned: false }, "", 0).small).toBe("Public");
     });
@@ -103,86 +105,119 @@ describe("the Roles section and who pays", () => {
 const union: Entered = { account: "dockers-union", name: "Dockers Union", level: "approve" };
 const pay: Action = { sender: "", service: "wallet", method: "pay", data: { to: "printer", amount: 500 } };
 
-describe("the relay of a send in a role: each account's own auth plugin wraps, outermost first", () => {
-    it("no role: the person's service answers the actions unchanged, and they are what is signed", async () => {
-        expect(await relayed("alice", [], [pay], roles.wrap)).toEqual([pay]);
-    });
-    it("two layers of two different services: a proposal to open a motion, sent by the person", async () => {
-        const acts = await relayed("alice", [acme, union], [{ ...pay, sender: "dockers-union" }], roles.wrap);
-        expect(acts).toHaveLength(1);
-        // The person's one action is the shared account's, and its sender is the person.
-        expect(acts![0]).toMatchObject({ sender: "alice", service: "auth-roles" });
-        // Inside it (the dummy's own packing, read here only to check the order): the union's action, sent by the seat.
-        const inside = (acts![0].data as { account: string; actions: Action[] }).actions[0];
-        expect(inside).toMatchObject({ sender: "acme-treasury", service: "union-vote" });
-        expect((inside.data as { actions: Action[] }).actions[0]).toMatchObject({ sender: "dockers-union", service: "wallet", method: "pay" });
-    });
-    it("each account on the path is asked once, the account in use first, the person last", async () => {
+/** The stack unwound as the dock unwinds it, with every page's Continue pressed at once (what the dummy's pages answer), until a layer answers keys. */
+const drive = async (person: string, path: Entered[], actions: Action[], asked: string[] = []) => {
+    let relay = relayStart(person, path, actions)!;
+    for (;;) {
+        const account = relay.order[relay.at];
+        asked.push(`${account}<${parentOf(relay) ?? ""}`);
+        const said = await roles.wrap(account, relaySends(relay), parentOf(relay));
+        // (A page: the shared account's and the union's answer their one action around the whole; a person's own answers their key.)
+        const answer: Answer = "answer" in said ? said.answer : account === person ? { keys: [`key-of-${person}`], needed: 1 } : { parentAction: { sender: "", service: said.page.service, method: "propose", data: { account, actions: relaySends(relay) } } };
+        if (!("parentAction" in answer)) return { relay, keys: answer };
+        relay = relayOn(relay, answer.parentAction)!;
+    }
+};
+
+describe("a send in a role unwinds the stack the person entered: each account's own auth service in turn", () => {
+    it("two layers of two different services, then the person, whose service answers their key: 1 of 1", async () => {
         const asked: string[] = [];
-        await relayed("alice", [acme, union], [pay], (account, actions) => (asked.push(account), roles.wrap(account, actions)));
-        expect(asked).toEqual(["dockers-union", "acme-treasury", "alice"]);
+        const { relay, keys } = await drive("alice", [acme, union], [pay], asked);
+        // The account in use first, told its parent on the stack; the person last, with no parent.
+        expect(asked).toEqual(["dockers-union<acme-treasury", "acme-treasury<alice", "alice<"]);
+        // Each layer was handed what the one before answered, with its own account written as the sender.
+        expect(relay.handed.map((h) => `${h[0].sender}>${h[0].service}`)).toEqual(["dockers-union>wallet", "acme-treasury>union-vote", "alice>auth-roles"]);
+        expect(relaySends(relay)).toHaveLength(1);
+        expect(keysToSign(keys, await roles.vaultHolds(keys.keys))).toEqual(["key-of-alice"]);
+        // What the app asked for did not go out as it was: it waits somewhere.
+        expect(relayAnswer(relay)).toBe("proposed");
     });
-    it("a person whose own service does not answer the actions unchanged signs nothing", async () => {
-        expect(await relayed("alice", [acme], [pay], (account, actions) => (account === "alice" ? Promise.resolve([{ ...actions[0], method: "other" }]) : roles.wrap(account, actions)))).toBeUndefined();
+    it("THE SAME ACCOUNT ENTERED TWO WAYS is sent through two different stacks, each the one entered", async () => {
+        const direct: string[] = [];
+        const through: string[] = [];
+        await drive("alice", [union], [pay], direct);
+        await drive("alice", [acme, union], [pay], through);
+        expect(direct).toEqual(["dockers-union<alice", "alice<"]);
+        expect(through).toEqual(["dockers-union<acme-treasury", "acme-treasury<alice", "alice<"]);
+        // The registry lists it once for each way.
+        expect((await roles.rolesOf("alice")).some((r) => r.account === "dockers-union" && !r.via)).toBe(true);
+        expect((await roles.rolesOf("acme-treasury")).some((r) => r.account === "dockers-union" && r.via === "acme-treasury")).toBe(true);
     });
-    it("a path deeper than the dock's bound is not walked, and none deeper is entered", async () => {
+    it("a layer with nothing to ask answers at once, and the dock is told so by the answer alone", async () => {
+        expect(await roles.wrap("payroll", [pay], "acme-treasury")).toMatchObject({ answer: { parentAction: { service: "auth-roles" } } });
+        expect(await roles.wrap("acme-treasury", [pay], "alice")).toEqual({ page: { service: "auth-roles", path: "/ask.html?account=acme-treasury" } });
+        expect(await roles.wrap("dockers-union", [pay], "acme-treasury")).toMatchObject({ page: { service: "union-vote" } });
+    });
+    it("A LAYER HIGHER UP MAY END IT: keys the vault holds, answered by the account in use, and the app's own actions go out", () => {
+        const relay = relayStart("alice", [acme], [pay])!;
+        expect(keysToSign({ keys: ["k-acme-1", "k-acme-2"], needed: 1 }, ["k-acme-2"])).toEqual(["k-acme-2"]);
+        expect(relaySends(relay)).toEqual([{ ...pay, sender: "acme-treasury" }]);
+        expect(relayAnswer(relay)).toBe("sent");
+    });
+    it("THE VAULT HOLDS TOO FEW: nothing to sign with, whatever else it holds", () => {
+        expect(keysToSign({ keys: ["a", "b", "c"], needed: 2 }, ["a"])).toBeUndefined();
+        expect(keysToSign({ keys: ["a", "b", "c"], needed: 2 }, ["a", "x", "y"])).toBeUndefined();
+        expect(keysToSign({ keys: ["a", "a"], needed: 2 }, ["a"])).toBeUndefined();
+        expect(keysToSign({ keys: ["a", "b", "c"], needed: 2 }, ["c", "a", "b"])).toEqual(["a", "b"]);
+        // A set that makes no sense is satisfied by nothing.
+        expect(keysToSign({ keys: ["a"], needed: 0 }, ["a"])).toBeUndefined();
+        expect(keysToSign({ keys: ["a"], needed: 2 }, ["a"])).toBeUndefined();
+        expect(keysToSign({ keys: [], needed: 0 }, [])).toBeUndefined();
+    });
+    it("the person has no parent: an action answered for one has nobody to send it", async () => {
+        const { relay } = await drive("alice", [acme], [pay]);
+        expect(parentOf(relay)).toBeUndefined();
+        expect(relayOn(relay, pay)).toBeUndefined();
+    });
+    it("Back: the layers after are forgotten, and nothing at or beyond the layer in turn is gone back to", async () => {
+        const { relay } = await drive("alice", [acme, union], [pay]);
+        const back = relayBack(relay, 1);
+        expect(back).toMatchObject({ at: 1 });
+        expect(back.handed).toHaveLength(2);
+        expect(relayBack(relay, 2)).toBe(relay);
+        expect(relayBack(relay, -1)).toBe(relay);
+    });
+    it("a path deeper than the dock's bound is not unwound, and none deeper is entered", () => {
         const deep = Array.from({ length: MAX_PATH + 1 }, (_, i): Entered => ({ account: `r${i}`, name: `R${i}`, level: "approve" }));
-        let asked = 0;
-        expect(await relayed("alice", deep, [pay], (_a, actions) => (asked++, Promise.resolve(actions)))).toBeUndefined();
-        expect(asked).toBe(0);
+        expect(relayStart("alice", deep, [pay])).toBeUndefined();
         expect(entered("alice", deep.slice(0, MAX_PATH), deep[MAX_PATH])).toHaveLength(MAX_PATH);
-    });
-    it("the same actions: service, method and the very argument; the sender is the dock's to write", () => {
-        expect(sameActions([pay], [{ ...pay, sender: "bob" }])).toBe(true);
-        expect(sameActions([pay], [{ ...pay, data: { ...(pay.data as object) } }])).toBe(false);
-        expect(sameActions([pay], [pay, pay])).toBe(false);
     });
 });
 
-describe("a send in a role: the plan is the plugins' own nested description, numbered and named by the path", () => {
-    const rendered = async (path: Entered[]) => {
-        const acts = await relayed("alice", path, [{ ...pay, sender: path[path.length - 1].account }], roles.wrap);
-        return Promise.all(acts!.map((a) => roles.render(a)));
-    };
-    it("View: refused, only Close", async () => {
-        const ask = roleAsk("alice", [news], await rendered([news]), { outcome: "refused" }, name);
-        expect(ask).toMatchObject({ title: "You can view psibase-news but not act for it", press: undefined, answer: "refused" });
+describe("only an account's own auth service is handed the whole of what the account sends", () => {
+    it("the account's own service: yes", () => {
+        expect(mayHandWhole({ service: "union-vote" }, "union-vote")).toBe(true);
     });
-    it("Propose: the one layer's own sentence, and the app's call is answered proposed", async () => {
-        const ask = roleAsk("alice", [family], await rendered([family]), { outcome: "propose" }, name);
-        expect(ask).toMatchObject({ title: "Propose for Family", press: "Propose", answer: "proposed", twoStep: undefined });
-        expect(ask.plan).toEqual([{ number: 1, who: "alice, in Family", account: "family", authService: "auth-roles", sentence: "Propose for Family. mom or dad must approve; 1 approval is needed." }]);
+    it("an ordinary app's ask page: no", () => {
+        expect(mayHandWhole({ service: "wallet" }, "union-vote")).toBe(false);
     });
-    it("no count of approvals is the dock's own: the title has none, whatever the service's sentence says", async () => {
-        const ask = roleAsk("alice", [acme], await rendered([acme]), { outcome: "propose-and-approve" }, name);
-        expect(ask).toMatchObject({ title: "Propose for Acme Treasury", press: "Propose and approve", answer: "proposed" });
-        expect(ask.title).not.toMatch(/\d/);
+    it("another account's auth service: no", () => {
+        expect(mayHandWhole({ service: "auth-roles" }, "union-vote")).toBe(false);
     });
-    it("theirs completes it: the person's one transaction and the account's send, said as two steps", async () => {
-        const club: Entered = { account: "book-club", name: "Book Club", level: "approve" };
-        const ask = roleAsk("alice", [club], await rendered([club]), { outcome: "approve-and-send" }, name);
-        expect(ask).toMatchObject({ title: "Send as Book Club", press: "Approve and send", answer: "sent", twoStep: ["Your approval", "Sent as Book Club"] });
+    it("the accounts service has not said whose it is: nobody", () => {
+        expect(mayHandWhole({ service: "union-vote" }, undefined)).toBe(false);
+        expect(mayHandWhole({ service: "" }, "")).toBe(false);
     });
-    it("TWO DIFFERENTLY-RULED LAYERS: one line each, each by its own service, the person's step first", async () => {
-        const ask = roleAsk("alice", [acme, union], await rendered([acme, union]), { outcome: "propose-and-approve" }, name);
-        expect(ask.plan.map((l) => [l.number, l.who, l.account, l.authService])).toEqual([
-            [1, "alice, in Acme Treasury", "acme-treasury", "auth-roles"],
-            [2, "Acme Treasury, in Dockers Union", "dockers-union", "union-vote"],
-        ]);
-        // Each sentence is its service's, as it said it: the shared account counts approvals, the union votes by weight.
-        expect(ask.plan[0].sentence).toContain("first of 2");
-        expect(ask.plan[1].sentence).toContain("25 of 100 votes");
-        expect(ask.title).toBe("Propose for Dockers Union");
-        // A layer above the person's decides in its own way: nothing is "sent" by their press.
-        expect(roleAsk("alice", [acme, union], await rendered([acme, union]), { outcome: "approve-and-send" }, name)).toMatchObject({ answer: "proposed", twoStep: undefined });
+});
+
+describe("the step strip: the path's names, the account in use first, You last, the layer in turn marked", () => {
+    it("Dockers Union > Acme Treasury > You", async () => {
+        const start = relayStart("alice", [acme, union], [pay])!;
+        expect(stripOf(start, name).map((s) => `${s.label}:${s.state}`)).toEqual(["Dockers Union:now", "Acme Treasury:later", "You:later"]);
+        const { relay } = await drive("alice", [acme, union], [pay]);
+        expect(stripOf(relay, name).map((s) => `${s.label}:${s.state}`)).toEqual(["Dockers Union:done", "Acme Treasury:done", "You:now"]);
+        expect(stripOf(relayBack(relay, 1), name).map((s) => s.state)).toEqual(["done", "now", "later"]);
     });
-    it("the target app's own description is no line of the plan: it stays that app's page", async () => {
-        const all = await rendered([acme]);
-        expect(all[0].inner).toEqual([{ service: "wallet", sentence: "", inner: [] }]);
-        expect(planOf("alice", [acme], all, name)).toHaveLength(1);
+});
+
+describe("a level that only views sends nothing, and no service is asked", () => {
+    it("View: said in the dock's words", () => {
+        expect(viewRefusal("alice", [news], name)).toBe("You can view psibase-news but not act for it");
+        expect(viewRefusal("alice", [acme, news], name)).toBe("You can view psibase-news but not act for it");
     });
-    it("nothing the person can sign: refused in words, with no plan", () => {
-        expect(roleAsk("alice", [acme], undefined, { outcome: "propose" }, name)).toMatchObject({ title: "Acme Treasury cannot send this from here", plan: [], press: undefined, answer: "refused" });
+    it("any level that acts: no refusal of the dock's", () => {
+        expect(viewRefusal("alice", [family], name)).toBeUndefined();
+        expect(viewRefusal("alice", [], name)).toBeUndefined();
     });
 });
 
@@ -198,12 +233,8 @@ describe("settings are kept per person, per role account in use", () => {
 });
 
 describe("the dummy hooks tell the story the walk goes by", () => {
-    it("the registry lists the person's roles and a role's own, and the send outcomes are the four of the spec", async () => {
-        expect((await roles.rolesOf("alice")).map((r) => `${r.account}:${r.level}`)).toEqual(["acme-treasury:approve", "family:propose", "book-club:approve", "psibase-news:view"]);
+    it("the registry lists the person's roles and a role's own, and the person is listed at each by its level", async () => {
+        expect((await roles.rolesOf("alice")).map((r) => `${r.account}:${r.level}`)).toEqual(["acme-treasury:approve", "family:propose", "book-club:approve", "psibase-news:view", "dockers-union:approve"]);
         expect((await roles.rolesOf("acme-treasury")).map((r) => `${r.account}:${r.owned}:${r.via}`)).toEqual(["payroll:true:acme-treasury", "www.acme:true:acme-treasury", "dockers-union:false:acme-treasury"]);
-        expect((await roles.sendOutcome("psibase-news", "alice")).outcome).toBe("refused");
-        expect((await roles.sendOutcome("family", "alice")).outcome).toBe("propose");
-        expect((await roles.sendOutcome("acme-treasury", "alice")).outcome).toBe("propose-and-approve");
-        expect((await roles.sendOutcome("book-club", "alice")).outcome).toBe("approve-and-send");
     });
 });

@@ -6,7 +6,7 @@
 //
 // WHAT AN APP IS TOLD is the account in use and the level, and NEVER THE PERSON (`appSession`): an app presents the
 // same interface whichever member is browsing.
-import type { Action, Level, Outcome, Rendered, SendOutcome } from "./roles-hooks";
+import type { Action, Level } from "./roles-hooks";
 
 /** One role entered: the account, its name for people, and the level the step into it gave. */
 export interface Entered {
@@ -86,7 +86,7 @@ export const barOf = (person: string, path: RolePath): { crumbs: Crumb[]; deepes
 /** The words of one row of the Roles section. */
 export const roleRowWords = (role: { name: string; level: Level; public: boolean; owned: boolean; via?: string }, viaName: string, waiting: number): { name: string; small: string; level: string; waits: string } => ({
     name: role.name,
-    small: role.owned && role.via ? `Owned by ${viaName}` : role.public ? "Public" : "Lists you",
+    small: role.owned && role.via ? `Owned by ${viaName}` : role.via ? `via ${viaName}` : role.public ? "Public" : "as yourself",
     level: role.level === "none" ? "" : LEVEL_NAME[role.level],
     waits: waiting > 0 ? `${waiting} waiting` : "",
 });
@@ -101,88 +101,76 @@ export const MAX_PATH = 5;
 export const sameActions = (a: readonly Action[], b: readonly Action[]): boolean => a.length === b.length && a.every((x, i) => x.service === b[i].service && x.method === b[i].method && Object.is(x.data, b[i].data));
 
 /**
- * THE RELAY OF A SEND IN A ROLE (spec, "The two functions every auth service's plugin provides"). The path is walked
- * OUTERMOST FIRST: the account in use's auth plugin is asked to `wrap` what the app sends, the account it was
- * reached through to wrap THAT, and so on; each answer is what the next account down must send, so the dock writes
- * that account as its sender and nothing else. Last, the person's own service is asked, AND MUST ANSWER THE ACTIONS
- * UNCHANGED: the person can sign them, in one transaction. Undefined: it did not (the person cannot simply sign),
- * or the path is deeper than MAX_PATH; nothing is sent. THE DOCK UNDERSTANDS NONE OF THE ACTIONS.
+ * THE RELAY OF A SEND IN A ROLE (spec: "Each layer's approval is its own window", "The path is the stack alice
+ * chose", "Every account's auth service has the last say"). THE STACK OF ROLES THE PERSON ENTERED IS UNWOUND, AND NO
+ * OTHER PATH: the account in use's own auth service is handed THE WHOLE of what the app sends and the name of its
+ * parent on the stack, and answers the action that parent must send; the parent's service is handed THAT; and so
+ * on down to the person, WHOSE OWN SERVICE IS A LAYER LIKE ANY OTHER and has the last say. What it answers is sent.
+ *
+ * THE DOCK UNDERSTANDS NONE OF THE ACTIONS, picks no layer's next, and does not know which service asks and which
+ * answers silently: it writes each answer's sender (the parent) and carries it on.
+ *
+ * `order`: the account in use first, the person last. `handed[i]`: what `order[i]` is to send. `at`: whose turn.
  */
-export const relayed = async (person: string, path: RolePath, actions: Action[], wrap: (account: string, actions: Action[]) => Promise<Action[]>): Promise<Action[] | undefined> => {
+export interface Relay {
+    order: string[];
+    at: number;
+    handed: Action[][];
+}
+/** Undefined: the path is deeper than the dock's bound, and nothing is asked of anybody. */
+export const relayStart = (person: string, path: RolePath, actions: Action[]): Relay | undefined => {
     if (path.length > MAX_PATH) return undefined;
-    let now = actions;
-    for (let at = path.length - 1; at >= 0; at--) {
-        const next = at ? path[at - 1].account : person;
-        now = (await wrap(path[at].account, now)).map((action) => ({ ...action, sender: next }));
-    }
-    return sameActions(await wrap(person, now), now) ? now : undefined;
+    const order = [...path.map((step) => step.account).reverse(), person];
+    return { order, at: 0, handed: [actions.map((action) => ({ ...action, sender: order[0] }))] };
 };
+/** The parent on the stack of the layer in turn: who is to send the action it answers. The person has none. */
+export const parentOf = (relay: Relay): string | undefined => relay.order[relay.at + 1];
+/** The layer in turn answered AN ACTION FOR ITS PARENT: it is the parent's turn, with that. Undefined: it has no parent (the person), and there is nobody to send it. */
+export const relayOn = (relay: Relay, parentAction: Action): Relay | undefined => {
+    const parent = parentOf(relay);
+    return parent === undefined ? undefined : { order: relay.order, at: relay.at + 1, handed: [...relay.handed.slice(0, relay.at + 1), [{ ...parentAction, sender: parent }]] };
+};
+/** Back to a layer before: what the layers after it answered is forgotten, and it is asked again. */
+export const relayBack = (relay: Relay, to: number): Relay => (to < 0 || to >= relay.at ? relay : { order: relay.order, at: to, handed: relay.handed.slice(0, to + 1) });
+/**
+ * WHERE IT ENDS: the layer in turn answered A SET OF KEYS and how many of them it takes. The keys the vault signs
+ * with: `needed` of the set that it holds. UNDEFINED: IT HOLDS TOO FEW (or the set makes no sense), AND NOTHING IS
+ * SENT. Any layer may end it, the person's being only the commonest (one passkey: 1 of 1).
+ */
+export const keysToSign = (set: { keys: readonly string[]; needed: number }, held: readonly string[]): string[] | undefined => {
+    const of = [...new Set(set.keys)];
+    const have = of.filter((key) => held.includes(key));
+    return Number.isInteger(set.needed) && set.needed >= 1 && set.needed <= of.length && have.length >= set.needed ? have.slice(0, set.needed) : undefined;
+};
+/** What is signed and sent when the layer in turn ends it: what that layer was handed. */
+export const relaySends = (relay: Relay): Action[] => relay.handed[relay.at];
+/** What the app's call is answered: "sent" where the account in use's own keys signed what it asked for; else it became something that waits, "proposed". */
+export const relayAnswer = (relay: Relay): "sent" | "proposed" => (relay.at === 0 ? "sent" : "proposed");
 
 /**
- * THE APPROVAL WINDOW IN A ROLE (spec section 6, and its nested section). What the person signs is described BY THE
- * PLUGINS, NESTED (`render`): the service of the account they sit in describes its action and has the owner of the
- * action inside describe that, and so on down to the target app's own description. THE LAYERS MAY BE DIFFERENT
- * SERVICES and none sees the whole, so THE PLAN IS ONE LINE PER LAYER, EACH SENTENCE ITS OWN SERVICE'S: the dock
- * adds only the number and the names of the path, and never a count of approvals of its own. The innermost, the
- * target app's, stays that app's own page.
+ * WHO IS HANDED THE WHOLE of what an account is to send: ONLY THAT ACCOUNT'S OWN AUTH SERVICE, as the accounts
+ * service says it. Not an ordinary app's ask page (it sees its own call and no more), and not the auth service of
+ * another account. Not answered: nobody.
  */
-export interface PlanLine {
-    /** 1 is the person's own step; the last is the account the action is sent as. */
-    number: number;
-    /** "alice, in Acme Treasury": who acts at this layer, and in which account. The dock's own words, from the path. */
-    who: string;
-    account: string;
-    /** The service that wrote the sentence. */
-    authService: string;
-    /** That service's sentence, as it said it. */
-    sentence: string;
-}
-/** The plan, read off the nested description: one line for each layer of the path, outermost description first (the person's own step). */
-export const planOf = (person: string, path: RolePath, rendered: readonly Rendered[], nameOf: (account: string) => string): PlanLine[] => {
-    const plan: PlanLine[] = [];
-    const walk = (all: readonly Rendered[], depth: number): void => {
-        if (depth >= path.length) return;
-        for (const one of all) {
-            plan.push({ number: plan.length + 1, who: `${depth ? nameOf(path[depth - 1].account) : person}, in ${nameOf(path[depth].account)}`, account: path[depth].account, authService: one.service, sentence: one.sentence });
-            walk(one.inner, depth + 1);
-        }
-    };
-    walk(rendered, 0);
-    return plan;
-};
-export interface RoleAsk {
-    outcome: Outcome;
-    title: string;
-    plan: PlanLine[];
-    /** The press that goes on; none where the send is refused (only Close). */
-    press: string | undefined;
-    /** The person's one transaction, and the account's own send that follows it at once, said as two steps under the press. */
-    twoStep: [string, string] | undefined;
-    /** What the app's call is answered with when the person goes on. */
-    answer: "refused" | "proposed" | "sent";
-}
+export const mayHandWhole = (page: { service: string }, authServiceOfAccount: string | undefined): boolean => !!authServiceOfAccount && page.service === authServiceOfAccount;
+
 /**
- * `rendered`: the plugins' description of what the person is to sign (undefined: the relay ended in nothing they
- * can sign). `send`: what the service of the account the person sits in says the send becomes for them, which
- * names the press.
+ * THE STEP STRIP across the top of the window: the names of the path the dock already knows, the account in use
+ * first, "You" last ("Trade Union › Larimer LLC › You"), the layer whose turn it is marked. The dock's whole part
+ * of the window, with the title bar, Back and Cancel.
  */
-export const roleAsk = (person: string, path: RolePath, rendered: readonly Rendered[] | undefined, send: Pick<SendOutcome, "outcome">, nameOf: (account: string) => string): RoleAsk => {
-    const sentAs = path.length ? nameOf(path[path.length - 1].account) : person;
-    if (!rendered) return { outcome: "refused", title: `${sentAs} cannot send this from here`, plan: [], press: undefined, twoStep: undefined, answer: "refused" };
-    const plan = planOf(person, path, rendered, nameOf);
-    switch (send.outcome) {
-        case "refused":
-            return { outcome: send.outcome, title: `You can view ${sentAs} but not act for it`, plan, press: undefined, twoStep: undefined, answer: "refused" };
-        case "propose":
-            return { outcome: send.outcome, title: `Propose for ${sentAs}`, plan, press: "Propose", twoStep: undefined, answer: "proposed" };
-        case "propose-and-approve":
-            return { outcome: send.outcome, title: `Propose for ${sentAs}`, plan, press: "Propose and approve", twoStep: undefined, answer: "proposed" };
-        case "approve-and-send":
-            // (Sent straight away only where the person's layer is the only one: a layer above it decides in its own way.)
-            return path.length > 1
-                ? { outcome: send.outcome, title: `Propose for ${sentAs}`, plan, press: "Approve and send on", twoStep: undefined, answer: "proposed" }
-                : { outcome: send.outcome, title: `Send as ${sentAs}`, plan, press: "Approve and send", twoStep: ["Your approval", `Sent as ${sentAs}`], answer: "sent" };
-    }
+export interface StripStep {
+    account: string;
+    label: string;
+    state: "done" | "now" | "later";
+}
+export const stripOf = (relay: Relay, nameOf: (account: string) => string): StripStep[] =>
+    relay.order.map((account, i) => ({ account, label: i === relay.order.length - 1 ? "You" : nameOf(account), state: i < relay.at ? "done" : i === relay.at ? "now" : "later" }));
+
+/** A level along the path that does not let the person act: said in the window, and nothing is asked of any service. */
+export const viewRefusal = (person: string, path: RolePath, nameOf: (account: string) => string): string | undefined => {
+    const level = levelOf(path);
+    return path.length && (level === "view" || level === "none") ? `You can view ${nameOf(path[path.length - 1].account)} but not act for it` : undefined;
 };
 
 /**

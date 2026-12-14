@@ -48,8 +48,8 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type RoleAsk, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, pathWords, relayed, returnedTo, roleAsk, roleRowWords, settingsSlot } from "./roles-core";
-import { type Action, type Role, dummyRemoves, roles } from "./roles-hooks";
+import { type Entered, type Relay, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Role, dummyNeedsKeys, dummyRemoves, dummyWrongPage, roles } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -2527,8 +2527,8 @@ document.addEventListener("click", (event) => {
         }
         case "role-copy":
             return copyToRole();
-        case "role-go":
-            return goRole();
+        case "role-back":
+            return backRole();
         case "me-settings":
             roleCopied = false;
             readLines();
@@ -2903,13 +2903,14 @@ type Asking = Asked & {
     greeted: boolean;
     timer: number;
     slot: Slot;
-    /** IN A ROLE: what this send becomes (roles-core.ts `roleAsk`); "pending" until the account's service has said. Undefined: no role. */
-    role?: RoleAsk | "pending";
-    /** In a role: the actions the relay ended in, which the person signs as one transaction. */
-    acts?: Action[];
-    /** In a role: the person pressed, and how far the sends have come (the two-step line). */
+    /** IN A ROLE: "pending" while the stack is unwound (`runRelay`); an object: refused, and why. Undefined: no role. */
+    role?: { title: string } | "pending";
+    /** In a role: the relay along the path (roles-core.ts), the layers whose page was shown (Back goes to the last), and the layer whose page is up. */
+    relay?: Relay;
+    shown?: number[];
+    layer?: { account: string; service: string; no: number } | undefined;
+    /** In a role: the vault is signing. */
     busy?: boolean;
-    step?: number;
 };
 let asking: Asking | undefined;
 
@@ -2930,70 +2931,152 @@ const drawAsking = () => {
 };
 
 // ---------------------------------------------------------------------
-// SENDS IN A ROLE (spec section 6). What an app sends while a role is in use is not the person's to send: the
-// account's service says what it becomes for this person (`sendOutcome`), and the window says THAT in its own bar:
-// the title of the outcome and the full path. THE BODY STAYS THE TARGET APP'S OWN DESCRIPTION of what is sent, and
-// takes no press in a role (its own "Approve" would send as the person); the dock's line and the one press are
-// under it. The asking app's call is answered "proposed" (or "sent", or the refusal).
+// SENDS IN A ROLE (spec section 6, and "Each layer's approval is its own window"). What an app sends while a role is
+// in use is not the person's to send. EACH ACCOUNT ON THE PATH HAS ITS OWN AUTH SERVICE, AND EACH ASKS ON ITS OWN
+// PAGE, in this one window whose body changes: the account in use's first, handed the whole of what is sent; what
+// it answers goes to the service of the account nearer the person; last the person, who signs one transaction.
+//
+// THE DOCK'S PART, AND NO MORE: the title bar (who asks), the step strip of the path's names, Back to the layer
+// before, Cancel, and the person's own last press. It composes no plan and counts nobody's approvals.
+// THE TARGET APP'S OWN DESCRIPTION of what is sent stays above, as its own page, and takes no press in a role (its
+// own "Approve" would send as the person). The asking app's call is answered "proposed" (or "sent", or the refusal).
 const drawRoleAsk = () => {
     const had = document.getElementById("ask-role");
+    const hadStrip = document.getElementById("ask-strip");
     const mine = asking;
-    if (!mine || !who || typeof mine.role !== "object") return void had?.remove();
-    const role = mine.role;
-    $("ask-app").textContent = role.title;
-    $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
-    const foot = el(
-        "div",
-        { id: "ask-role", "data-outcome": role.outcome },
-        // THE PLAN: one line per layer, each sentence its own auth plugin's; the number and the names are the dock's.
-        el("ol", { id: "ask-role-plan" }, ...role.plan.map((line) => el("li", { "data-account": line.account, "data-service": line.authService }, el("b", {}, line.who), el("span", { class: "by" }, line.authService), el("p", {}, line.sentence)))),
-        ...(role.twoStep ? [el("div", { class: "two-step", id: "ask-role-steps" }, ...role.twoStep.flatMap((label, i) => [el("span", { class: `d${(mine.step ?? 0) > i ? " y" : ""}` }, (mine.step ?? 0) > i ? "✓" : String(i + 1)), el("span", {}, label)]))] : []),
+    if (!mine || !who || mine.role === undefined) {
+        had?.remove();
+        hadStrip?.remove();
+        $("ask").removeAttribute("data-layer");
+        return;
+    }
+    const refused = typeof mine.role === "object" ? mine.role : undefined;
+    const layer = mine.layer;
+    // THE STEP STRIP: the account in use first, "You" last, the layer in turn marked.
+    const strip = mine.relay
+        ? el("ol", { id: "ask-strip", "aria-label": "The steps of this send" }, ...stripOf(mine.relay, roles.nameOf).map((step) => el("li", { "data-account": step.account, "data-state": step.state, ...(step.state === "now" ? { "aria-current": "step" } : {}) }, step.label)))
+        : undefined;
+    if (strip && hadStrip) hadStrip.replaceWith(strip);
+    else if (strip) $("ask-body").before(strip);
+    else hadStrip?.remove();
+    // THE TITLE BAR: who asks. A layer: its auth service, for its account. Refused: why, in the dock's words.
+    if (refused) {
+        $("ask-app").textContent = refused.title;
+        $("ask-why").textContent = `${pathWords(who, rolePath)} · asked by ${namedApp(mine.askerApp, appOf(mine.askerApp)?.name ?? "")}`;
+    } else if (layer) {
+        $("ask-app").textContent = namedApp(layer.service, appOf(layer.service)?.name ?? "");
+        $("ask-why").textContent = `asks for ${layer.account === who ? "you" : roles.nameOf(layer.account)} · ${pathWords(who, rolePath)}`;
+    }
+    const root = had ?? el("div", { id: "ask-role" }, el("div", { id: "ask-layer-box" }), el("div", { id: "ask-role-foot" }));
+    if (!had) $("ask").append(root);
+    root.dataset.outcome = refused ? "refused" : "";
+    $("ask").dataset.layer = layer?.account ?? "";
+    // THE LAYER'S OWN PAGE, in a frame of its own: made once for each time a layer's turn comes, never moved.
+    const box = root.children[0] as HTMLElement;
+    const key = layer ? String(layer.no) : "";
+    if (box.dataset.key !== key) {
+        box.dataset.key = key;
+        box.replaceChildren(...(layer ? [el("iframe", { id: "ask-layer", title: `${layer.service} asks for ${roles.nameOf(layer.account)}`, "data-account": layer.account, "data-service": layer.service })] : []));
+    }
+    const back = !!mine.shown?.length && !mine.busy;
+    (root.children[1] as HTMLElement).replaceChildren(
         el(
             "div",
             { class: "row" },
-            el("button", { class: `press${role.press ? " quiet" : ""}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, role.press ? "Cancel" : "Close"),
-            ...(role.press ? [el("button", { class: "press", type: "button", "data-do": "role-go", id: "ask-role-go", ...(mine.busy ? { disabled: "" } : {}) }, role.press)] : []),
+            el("button", { class: `press${refused ? "" : " quiet"}`, type: "button", "data-do": "ask-close", id: "ask-role-close" }, refused ? "Close" : "Cancel"),
+            ...(back ? [el("button", { class: "press quiet", type: "button", "data-do": "role-back", id: "ask-role-back" }, "Back")] : []),
         ),
     );
-    if (had) had.replaceWith(foot);
-    else $("ask").append(foot);
 };
-/** The press of the role's window: the person's own sends (propose; or approve, then the account's send), and the app's call is answered. */
-const goRole = () => {
+let layerNo = 0;
+/** What the vault signed for sends in a role since the dock started: for a walk (how many keys, of how many needed). */
+const roleSigned: { account: string; keys: number; needed: number }[] = [];
+/**
+ * THE STACK IS UNWOUND from the layer in turn (roles-core.ts `Relay`). Each account's auth service, the person's own
+ * like any other, is asked to wrap what it is handed, told its parent on the stack. WHETHER IT ASKS OR ANSWERS AT
+ * ONCE IS ITS OWN BUSINESS: the dock keeps no list of which does which. One that names its page has the page put in
+ * the window AND IS HANDED THE WHOLE, if and only if it is that account's own auth service as the accounts service
+ * says it (`mayHandWhole`). AN ACTION FOR THE PARENT: the parent's turn. A SET OF KEYS: it ends here if the vault
+ * holds enough of them (`keysToSign`), the vault signs, and the transaction goes out; too few, and nothing is sent
+ * and the layer's own page says why.
+ */
+const runRelay = async (mine: Asking, person: string): Promise<void> => {
+    for (;;) {
+        const relay = mine.relay;
+        if (!relay) return;
+        const still = () => asking === mine && who === person && mine.relay === relay;
+        const refuse = (title: string) => {
+            mine.layer = undefined;
+            mine.role = { title };
+            drawAsking();
+        };
+        const account = relay.order[relay.at];
+        const turn = relaySends(relay);
+        const parent = parentOf(relay);
+        const said = await roles.wrap(account, turn, parent);
+        if (!still()) return;
+        let frame: HTMLIFrameElement | null = null;
+        let answer = "answer" in said ? said.answer : undefined;
+        if ("page" in said) {
+            const own = await roles.authServiceOf(account).catch(() => undefined);
+            if (!still()) return;
+            // NOT THAT ACCOUNT'S OWN AUTH SERVICE: it is shown nothing, and nothing is sent.
+            if (!mayHandWhole(said.page, own)) return refuse(`${namedApp(said.page.service, "")} is not ${roles.nameOf(account)}'s own sign-in service: it was shown nothing`);
+            mine.layer = { account, service: said.page.service, no: ++layerNo };
+            mine.role = "pending";
+            drawAsking();
+            frame = document.getElementById("ask-layer") as HTMLIFrameElement | null;
+            if (!frame) return;
+            answer = await roles.openPage(frame, said.page, { account, parent, whole: turn });
+            if (!still()) return;
+        }
+        if (!answer) return;
+        if ("parentAction" in answer) {
+            const next = relayOn(relay, answer.parentAction);
+            if (!next) return refuse("Nothing was sent: there is nobody further to send it");
+            if (frame) (mine.shown ??= []).push(relay.at);
+            mine.relay = next;
+            continue;
+        }
+        const held = await roles.vaultHolds(answer.keys);
+        if (!still()) return;
+        const keys = keysToSign(answer, held);
+        if (!keys) {
+            // THE VAULT HOLDS TOO FEW: nothing is sent. The layer's own page says why; one that asked on no page has the dock's plain line.
+            if (frame) return roles.pageTold(frame, { needed: answer.needed, held: held.length });
+            return refuse("Nothing was sent: this device does not hold the keys it takes");
+        }
+        mine.busy = true;
+        drawAsking();
+        const needed = answer.needed;
+        return void roles.sign(person, turn, keys).then(
+            ({ id }) => {
+                if (asking !== mine) return;
+                roleSigned.push({ account, keys: keys.length, needed });
+                carry?.roleAnswer(mine, { result: relayAnswer(relay) });
+                // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
+                tell(mine.askerApp, { type: "role-sent", answer: relayAnswer(relay), id, account: relay.order[0] });
+                endAsking(true);
+            },
+            () => {
+                if (asking !== mine) return;
+                mine.busy = false;
+                refuse("Nothing was sent");
+            },
+        );
+    }
+};
+/** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
+const backRole = () => {
     const mine = asking;
-    const as = who;
-    if (!mine || !as || typeof mine.role !== "object" || !mine.role.press || mine.busy) return;
-    const role = mine.role;
-    const account = inUse(as, rolePath);
-    mine.busy = true;
-    drawRoleAsk();
-    const finish = (id: number) => {
-        if (asking !== mine) return;
-        carry?.roleAnswer(mine, { result: role.answer === "sent" ? "sent" : "proposed" });
-        // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
-        tell(mine.askerApp, { type: "role-sent", answer: role.answer, id, account });
-        endAsking(true);
-    };
-    const failed = () => {
-        if (asking !== mine) return;
-        mine.busy = false;
-        mine.step = 0;
-        drawRoleAsk();
-    };
-    // THE PERSON SIGNS ONE TRANSACTION: the actions the relay ended in. Where theirs completes it, the account's own
-    // send (`sendPreApproved`, signed by nobody) follows at once, and the line under the press says the two steps.
-    void roles
-        .sign(as, mine.acts ?? [])
-        .then(async ({ id }) => {
-            if (!role.twoStep) return finish(id);
-            mine.step = 1;
-            if (asking === mine) drawRoleAsk();
-            await roles.sendPreApproved(id);
-            mine.step = 2;
-            finish(id);
-        })
-        .catch(failed);
+    const person = who;
+    const to = mine?.shown?.pop();
+    if (!mine || !person || !mine.relay || to === undefined || mine.busy) return;
+    mine.relay = relayBack(mine.relay, to);
+    mine.role = "pending";
+    void runRelay(mine, person);
 };
+
 const ask = (asked: Asked) => {
     if (!who) return;
     // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
@@ -3040,26 +3123,19 @@ const ask = (asked: Asked) => {
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
     if (rolePath.length) {
-        // IN A ROLE: THE RELAY ALONG THE PATH (roles-core.ts `relayed`), then the plugins' own nested description of
-        // what the person is to sign (`render`), read into the plan (`roleAsk`). The dock understands none of the
-        // actions: it carries them from one account's auth plugin to the next.
-        mine.role = "pending";
+        // IN A ROLE (`runRelay`, above). A level along the path that does not let the person act refuses the whole
+        // before any service is asked or shown anything.
         const person = who;
         const path = [...rolePath];
-        void (async () => {
-            // (What the app sends, as the dock holds it: the request the supervisor named, of the app that owns it.)
-            const acts = await relayed(person, path, [{ sender: inUse(person, path), service: asked.app, method: "", data: asked.request }], roles.wrap);
-            const rendered = acts && (await Promise.all(acts.map((action) => roles.render(action))));
-            const send = await roles.sendOutcome(path[0].account, person);
-            // (A level along the path that does not let the person act refuses the whole, whatever their own layer says.)
-            const level = levelOf(path);
-            return { acts, role: roleAsk(person, path, rendered, level === "view" || level === "none" ? { outcome: "refused" } : level === "propose" && send.outcome !== "refused" ? { outcome: "propose" } : send, roles.nameOf) };
-        })().then(({ acts, role }) => {
-            if (asking !== mine) return;
-            mine.role = role;
-            if (acts) mine.acts = acts;
-            drawAsking();
-        });
+        const viewOnly = viewRefusal(person, path, roles.nameOf);
+        // (What the app sends, as the dock holds it: the request the supervisor named, of the app that owns it.)
+        // THE STACK THE PERSON ENTERED, and no other way to the account, is what is unwound.
+        const relay = viewOnly ? undefined : relayStart(person, path, [{ sender: "", service: asked.app, method: "", data: asked.request }]);
+        if (relay) {
+            mine.role = "pending";
+            mine.relay = relay;
+            void runRelay(mine, person);
+        } else mine.role = { title: viewOnly ?? `${roles.nameOf(inUse(person, path))} cannot send this from here` };
     }
     frame.src = `${owner}${approve}`;
     /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
@@ -3154,9 +3230,11 @@ const endAsking = (undecided: boolean) => {
     $("ask").classList.remove("hold");
     // (A send in a role that was not gone on with: View is told so in the dock's words; a role's window closed
     // undecided is refused as any is. `goRole` has said its own answer before it comes here.)
-    if (undecided && typeof was.role === "object" && was.role.outcome === "refused") carry?.roleAnswer(was, { refused: was.role.title });
+    if (undecided && typeof was.role === "object") carry?.roleAnswer(was, { refused: was.role.title });
     if (undecided) carry?.undecided(was);
     document.getElementById("ask-role")?.remove();
+    document.getElementById("ask-strip")?.remove();
+    $("ask").removeAttribute("data-layer");
     forget(was.frame);
     was.frame.remove();
     $("ask-body").replaceChildren();
@@ -3761,6 +3839,18 @@ const onDevice = (user: string) => {
     /** THE DUMMY HOOKS' OWN HAND (roles-hooks.ts `dummyRemoves`): the story takes the person out of an account. Gone with the dummy module. */
     dummyRemove(account: string) {
         if (who) dummyRemoves(account, who);
+    },
+    /** THE DUMMY HOOKS' OWN HAND: an account's `wrap` names a page of a service that is not its own. Gone with the dummy module. */
+    dummyWrongPage(account: string, service?: string) {
+        dummyWrongPage(account, service);
+    },
+    /** THE DUMMY HOOKS' OWN HAND: an account whose keys the story's vault holds too few of. Gone with the dummy module. */
+    dummyNeedsKeys(account: string, needed: number) {
+        dummyNeedsKeys(account, needed);
+    },
+    /** What the vault signed for sends in a role: the account whose keys, how many, of how many needed. */
+    get roleSigned() {
+        return roleSigned.map((one) => ({ ...one }));
     },
     get active() {
         return active;
