@@ -172,7 +172,15 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
     // The producer has been billed for the transactions above, and no more.
     let producer_fuel = fuel(&chain, token, PRODUCER_ACCOUNT);
     assert!(producer_fuel < PRODUCER_FUEL && producer_fuel > PRODUCER_FUEL - 100 * PSI);
-    assert_eq!(balance(&chain, token, PRODUCER_ACCOUNT), TREASURY);
+    // THE FIRST PRODUCER'S ACCOUNT HOLDS HALF OF ALL THE PSI THERE WILL EVER
+    // BE: 500,000,000 of 1,000,000,000, said here in figures and not by the
+    // service's own constant. The fuel (each producer's, root's, accounts')
+    // is beside it, not out of it.
+    // (The faults: a treasury that is not half the supply; fuel taken out
+    // of the half.)
+    assert_eq!(MAX_ISSUED, 1_000_000_000 * PSI);
+    assert_eq!(balance(&chain, token, PRODUCER_ACCOUNT), 500_000_000 * PSI);
+    assert_eq!(TREASURY, MAX_ISSUED / 2);
     assert_eq!(fuel(&chain, token, producers::ROOT), ROOT_FUEL);
 
     // Everything else stays with this service until a producer releases it.
@@ -182,6 +190,14 @@ fn a_booted_network_has_its_token_and_billing(chain: Chain) -> Result<(), Error>
             .get()?
             .value,
         MAX_ISSUED - TREASURY - PRODUCER_FUEL - ROOT_FUEL - ACCOUNTS_FUEL
+    );
+    // With one producer: 500,000,000 less 100,000 + 1,000,000 + 100,000 of fuel.
+    assert_eq!(
+        Wrapper::push_from(&chain, PRODUCER_ACCOUNT)
+            .get_remaining()
+            .get()?
+            .value,
+        498_800_000 * PSI
     );
 
     // An account nobody has funded cannot send a transaction.
