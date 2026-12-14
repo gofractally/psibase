@@ -57,6 +57,7 @@ pub use psitri_storage::{
     ReadSession, Result, SegmentHealth, SharedRoot, StoreHealth, StoreSizes, UsageInfo,
     WriteSession, CACHE_ROOT_INDEX, COUNT_KEY, FORMAT_FILE, HEAD_CACHE_ROOT_INDEX, IDENTITY,
     IDENTITY_KEY, INIT_FILE, LOCAL_ROOT_INDEX, MAX_ROOT_LIST, TOP_ROOT_INDEX,
+    USER_READ_BYTES_COUNTED,
 };
 pub use walked::Walked;
 

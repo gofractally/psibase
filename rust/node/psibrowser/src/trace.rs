@@ -25,7 +25,8 @@
 //!           reader_lag: u32       4   oldest read lock behind the recycle queue's end
 //!           recycled: u32         4   emptied segments in the recycle queue
 //!           sessions: u32         4
-//!           flags: u32            4   1 compactor running, 2 cannot grow, 4 key frame
+//!           flags: u32            4   1 compactor running, 2 cannot grow, 4 key frame,
+//!                                     8 user_read_bytes is not counted (see below)
 //!           heated: u32           4   heat entries that follow the entries
 //!           read_sessions: u32    4   sessions by what they were started for
 //!           write_sessions: u32   4
@@ -63,7 +64,10 @@
 //! not have) is refused: the file is not a recording, or is damaged.
 //!
 //! The counters are the engine's (`sal::session_io`): totals, of which two
-//! frames give a rate. The reads are estimates from the reads the read cache
+//! frames give a rate. An engine can be built without the count of the bytes
+//! users read (its feature `user-read-bytes` off): its `user_read_bytes` is
+//! then 0 and says nothing, and the frames of a recording of such a store
+//! have flag 8, so that the 0 is not taken for "nothing was read". The reads are estimates from the reads the read cache
 //! samples, and are of a segment's number: a segment that was emptied and
 //! given out again keeps counting from where it was.
 //!
@@ -96,6 +100,8 @@ pub const MOST_SEGMENTS: usize = 1 << 20;
 pub const FLAG_COMPACTOR_RUNNING: u32 = 1;
 pub const FLAG_CANNOT_GROW: u32 = 2;
 pub const FLAG_KEY_FRAME: u32 = 4;
+/// The engine that was recorded does not count `user_read_bytes`.
+pub const FLAG_USER_READ_NOT_COUNTED: u32 = 8;
 
 /// The engine's segment flags (`segment_meta::segment_flags`).
 pub const STATE_READ_ONLY: u32 = 1;
@@ -469,7 +475,15 @@ pub const INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A frame's store figures from the engine's.
 pub fn store_of(health: &psinode_storage::StoreHealth, time_ms: u64) -> Store {
+    store_from(health, time_ms, psinode_storage::USER_READ_BYTES_COUNTED)
+}
+
+/// [`store_of`], of an engine that counts the bytes users read or does not.
+fn store_from(health: &psinode_storage::StoreHealth, time_ms: u64, read_counted: bool) -> Store {
     let mut flags = 0;
+    if !read_counted {
+        flags |= FLAG_USER_READ_NOT_COUNTED;
+    }
     if health.compactor_running {
         flags |= FLAG_COMPACTOR_RUNNING;
     }
@@ -767,6 +781,21 @@ mod tests {
         );
         health.compactor_running = false;
         assert_eq!(store_of(&health, 99).flags, FLAG_CANNOT_GROW);
+        // An engine built without the count of the bytes users read says so
+        // in every frame; nothing else of the frame differs.
+        assert!(psinode_storage::USER_READ_BYTES_COUNTED, "the tests' build");
+        let uncounted = store_from(&health, 99, false);
+        assert_eq!(
+            uncounted.flags,
+            FLAG_CANNOT_GROW | FLAG_USER_READ_NOT_COUNTED
+        );
+        assert_eq!(
+            Store {
+                flags: FLAG_CANNOT_GROW,
+                ..uncounted
+            },
+            store_of(&health, 99)
+        );
     }
 
     /// A recording's header and one frame as its bytes: the frame says it

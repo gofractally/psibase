@@ -56,8 +56,8 @@ mod trace;
 
 use std::collections::BTreeMap;
 use trace::{
-    Io, Reader, STATE_ACTIVE, STATE_FREE, STATE_PENDING, STATE_PINNED, STATE_QUEUED,
-    STATE_READ_ONLY,
+    Io, Reader, FLAG_USER_READ_NOT_COUNTED, STATE_ACTIVE, STATE_FREE, STATE_PENDING, STATE_PINNED,
+    STATE_QUEUED, STATE_READ_ONLY,
 };
 
 /// What a policy is shown of a segment.
@@ -183,6 +183,9 @@ struct Through {
     /// The engine's counters at the first frame and at the last.
     first: Io,
     last: Io,
+    /// Whether the engine that was recorded counted the bytes users read
+    /// (the frames' flag): where it did not, that figure's 0 is no rate.
+    read_counted: bool,
     /// Live bytes, and those of them in pinned segments, on average over
     /// the frames: a segment's size less what is freed in it, for every
     /// segment that holds data. (The recording has no more: the unwritten
@@ -281,6 +284,7 @@ fn read(path: &str) -> Result<Recording, String> {
                 Through {
                     first: store.io,
                     last: store.io,
+                    read_counted: store.flags & FLAG_USER_READ_NOT_COUNTED == 0,
                     live: 0.0,
                     pinned: 0.0,
                     reads: Vec::new(),
@@ -586,13 +590,17 @@ fn through_text(through: &Through, seconds: f64) -> String {
     let allocated = moved(|io| io.allocated_bytes);
     let mut out = format!(
         "through the store while recorded:\n  \
-         users read {}, wrote {}\n  \
+         users {}, wrote {}\n  \
          allocated {} (the advance of the allocation positions, by all sessions): \
          {} of it by background sessions, {} left unused by syncs\n  \
          write amplification {} (allocated less that padding, for a byte users wrote)\n  \
          the read cache promoted {} ({} of it into segments that are not pinned); \
          the compactor copied {}\n",
-        kib(moved(|io| io.user_read_bytes)),
+        if through.read_counted {
+            format!("read {}", kib(moved(|io| io.user_read_bytes)))
+        } else {
+            "read: not counted (the engine was built without that count)".to_string()
+        },
         kib(moved(|io| io.user_write_bytes)),
         kib(allocated),
         of_100(moved(|io| io.background_allocated_bytes), allocated),
@@ -1093,6 +1101,39 @@ mod tests {
         let text = report(&quiet, &[], RATES);
         assert!(text.contains("no read was sampled"), "{text}");
         assert!(!text.contains("of the live bytes"), "{text}");
+
+        // An engine built without the count of the bytes users read: its 0
+        // is not said as a rate.
+        let mut file = Vec::new();
+        let mut writer = Writer::new(
+            &mut file,
+            Header {
+                interval_ms: 250,
+                segment_bytes: u64::from(SIZE),
+                started_ms: 0,
+            },
+        )
+        .unwrap();
+        for frame in 0..=4u64 {
+            let store = Store {
+                time_ms: frame * 250,
+                flags: FLAG_USER_READ_NOT_COUNTED,
+                io: Io {
+                    user_write_bytes: frame * 1024,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            writer.frame(store, &segments(frame), &[]).unwrap();
+        }
+        drop(writer);
+        let text = report(&read_back(&file, "uncounted"), &[], RATES);
+        assert!(
+            text.contains(
+                "users read: not counted (the engine was built without that count), wrote 4.0 KiB/s"
+            ),
+            "{text}"
+        );
     }
 
     #[test]
