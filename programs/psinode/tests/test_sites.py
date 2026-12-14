@@ -39,9 +39,10 @@ class TestSites(unittest.TestCase):
         # Browser navigations on accounts without an index get the default page
         page = self.defaultPageFile(a)
         for (path, account) in [('/', 'baz'), ('/a/route', 'baz'), ('/page.html', 'baz'), ('/notes.txt', 'baz'), ('/', 'bar'), ('/', 'nosuchacct')]:
-            self.assertDefaultPage(a.get(path, account, headers=PAGE_LOAD), page)
-        # ... one that does not take Brotli cannot be sent the page: the plain 404
-        self.assertPlainNotFound(a.get('/', 'baz', headers=NAVIGATE), '/')
+            self.assertDefaultPage(a.get(path, account, headers=PAGE_LOAD, stream=True), page)
+        # ... one that does not take Brotli cannot be sent the page: the plain 404. (Said outright:
+        # where python has a Brotli module, requests offers br by itself.)
+        self.assertPlainNotFound(a.get('/', 'baz', headers=dict(NAVIGATE, **{'Accept-Encoding': 'identity'})), '/')
 
         # Subresources, fetch(), and CLI clients never get the default page
         for (path, account) in [('/', 'baz'), ('/a/route', 'baz'), ('/plugin.wasm', 'baz'), ('/', 'nosuchacct'), ('/x.wasm', 'nosuchacct')]:
@@ -51,17 +52,17 @@ class TestSites(unittest.TestCase):
 
         # The default page is served only when the client weighs text/html above text/plain
         for accept in ['TEXT/HTML', 'text/html;q=0.9, text/plain;q=0.5', 'text/plain;q=0.5, text/*;q=0.8, text/html']:
-            self.assertDefaultPage(a.get('/', 'baz', headers=dict(BROTLI, Accept=accept)), page)
+            self.assertDefaultPage(a.get('/', 'baz', headers=dict(BROTLI, Accept=accept), stream=True), page)
         for accept in [None, '', '*/*', 'text/*', 'text/html;q=0', 'text/html;q=0, */*', 'text/html, text/plain', 'text/plain, text/html;q=0.5', 'text/html;q=0.000, text/*;q=0.1']:
             self.assertPlainNotFound(a.get('/', 'baz', headers=dict(BROTLI, Accept=accept)), '/')
 
         # An account's own content takes precedence, and the default page's assets can't conflict with it
         self.assertResponse(a.get('/about.html', 'bar', headers=NAVIGATE), 'bar about')
         self.assertResponse(a.get('/style.css', 'bar'), 'bar css')
-        with a.get('/common/default-pages/style.css', 'bar', headers=BROTLI) as reply:
+        with a.get('/common/default-pages/style.css', 'bar', headers=BROTLI, stream=True) as reply:
             reply.raise_for_status()
             self.assertEqual(reply.headers['Content-Encoding'], 'br')
-            self.assertNotEqual(reply.content, b'bar css')
+            self.assertNotEqual(reply.raw.read(decode_content=False), b'bar css')
 
         # Accounts with an index or a proxy handle their own misses
         self.assertResponse(a.get('/', 'foo', headers=NAVIGATE), 'foo home')
@@ -883,26 +884,33 @@ class TestSites(unittest.TestCase):
         act('qux', 'enableSpa', {'enable': False})
         act('qux', 'clearProxy', {})
         self.assertPlainNotFound(a.get('/about.html', 'qux'), '/about.html')
-        self.assertDefaultPage(a.get('/', 'qux', headers=PAGE_LOAD), self.defaultPageFile(a))
+        self.assertDefaultPage(a.get('/', 'qux', headers=PAGE_LOAD, stream=True), self.defaultPageFile(a))
 
     def assertResponse(self, response, expected):
         response.raise_for_status()
         self.assertEqual(response.text, expected)
 
     def defaultPageFile(self, a):
-        '''The shared library's default page, as the file store sends it (compressed).'''
-        with a.get('/common/default-pages/index.html', 'common-api', headers=BROTLI) as reply:
+        '''The shared library's default page: the compressed file the package CommonApi carries
+        (the set the node booted from), which is what the file store must send, byte for byte.'''
+        import os, zipfile
+        package = os.path.join(os.path.dirname(a.executable), 'share', 'psibase', 'packages', 'CommonApi.psi')
+        with zipfile.ZipFile(package) as archive:
+            carried = archive.read('site/common-api/common/default-pages/index.html.br')
+        self.assertGreater(len(carried), 100)
+        # (stream: the body as sent. Where python has a Brotli module, requests would decode it.)
+        with a.get('/common/default-pages/index.html', 'common-api', headers=BROTLI, stream=True) as reply:
             reply.raise_for_status()
             self.assertEqual(reply.headers['Content-Encoding'], 'br')
-            self.assertGreater(len(reply.content), 100)
-            return reply.content
+            self.assertEqual(reply.raw.read(decode_content=False), carried)
+        return carried
 
     def assertDefaultPage(self, response, page):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding')
         self.assertNotIn('ETag', response.headers)
         self.assertEqual(response.headers.get('Content-Encoding'), 'br')
-        self.assertEqual(response.content, page)
+        self.assertEqual(response.raw.read(decode_content=False), page)
 
     def assertPlainNotFound(self, response, path):
         self.assertEqual(response.status_code, 404)
