@@ -15,7 +15,7 @@ services = ["auth-dyn"]
 [package.metadata.psibase.dependencies]
 Host = "0.29.0"
 HttpServer = "0.29.0"
-Sites = "0.29.0"
+Ipfs = "0.29.0"
 Permissions = "0.29.0"
 Transact = "0.29.0"
 

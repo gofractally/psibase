@@ -1,51 +1,6 @@
 [
     {
         "sender": "vault",
-        "service": "sites",
-        "method": "setcsp",
-        "data": {
-            "path": "*",
-            "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';"
-        }
-    },
-    {
-        "sender": "vault",
-        "service": "sites",
-        "method": "setcsp",
-        "data": {
-            "path": "/passkey.html",
-            "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self' x-signup.{{root}};base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';"
-        }
-    },
-    {
-        "sender": "vault",
-        "service": "sites",
-        "method": "setcsp",
-        "data": {
-            "path": "/frame.html",
-            "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors {{root}} *.{{root}};"
-        }
-    },
-    {
-        "sender": "vault",
-        "service": "sites",
-        "method": "setcsp",
-        "data": {
-            "path": "/cli-login.html",
-            "csp": "default-src 'none';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action http://127.0.0.1:*;object-src 'none';frame-ancestors 'none';"
-        }
-    },
-    {
-        "sender": "vault",
-        "service": "sites",
-        "method": "setcsp",
-        "data": {
-            "path": "/enter.html",
-            "csp": "default-src 'none';script-src 'self';connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors *.{{root}};"
-        }
-    },
-    {
-        "sender": "vault",
         "service": "http",
         "method": "setPublic",
         "data": {

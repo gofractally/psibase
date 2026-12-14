@@ -22,9 +22,15 @@
 //! - `_csp`: the text of the Content-Security-Policy for every reply of
 //!   the site, in place of the default. `{{root}}` in it is replaced by
 //!   the network's host, as `sites` does.
+//! - `_csp-paths`: the policies of single paths, where they differ from
+//!   the site's (a JSON object, path to policy). The rule is
+//!   `ipfs::core::site_policy`, the one copy of it.
 //! - `_immutable.txt`: the paths of the files the site's build named by their
 //!   content, one a line. Such a file, where its name also has a bundler's
 //!   shape under `assets`, is answered to be kept without asking again.
+//!
+//! A FILE STORED COMPRESSED is sent as stored, to a client that takes
+//! Brotli; one that does not is told so (406). Nothing is decoded here.
 //!
 //! READS (rows read from the database) for one request, with the site in a
 //! folder one name deep (`site`):
@@ -57,7 +63,8 @@ pub const SITE_FOLDER: &str = "site";
 /// site changed under it.
 pub const VERSION_HEADER: &str = "Psibase-Site-Version";
 pub const SPA_FILE: &str = "_spa";
-pub const CSP_FILE: &str = "_csp";
+pub const CSP_FILE: &str = core::site_policy::SITE_FILE;
+pub const PATHS_FILE: &str = core::site_policy::PATHS_FILE;
 /// The files the site's build named by their content, one path a line
 /// (`assets/index-B7hKq2Lx.js`): see [`listed_immutable.txt`].
 pub const IMMUTABLE_FILE: &str = "_immutable.txt";
@@ -67,8 +74,10 @@ pub const INDEX: &str = "index.html";
 /// What every host answers under this is not a site's
 /// (`HttpServer::commonApiPrefix`).
 pub const COMMON_PREFIX: &str = "/common/";
+/// The account whose site is the shared library: the only one served under `COMMON_PREFIX`.
+pub const COMMON_API: AccountNumber = psibase::account!("common-api");
 /// A policy file longer than this is not used.
-pub const MAX_CSP: u64 = 4096;
+pub const MAX_CSP: u64 = core::site_policy::MAX_SITE;
 
 /// The policy of a site that sets none: THE SAME WORDS as
 /// `DEFAULT_CSP_HEADER` in `packages/user/Sites/src/Sites.cpp` (read there
@@ -135,20 +144,42 @@ fn root_domain(request: &HttpRequest) -> String {
     format!("{root}{port}")
 }
 
-/// The site's own policy, if it has a usable one: a file of one chunk, at
-/// most `MAX_CSP` bytes of printable text on one line (it becomes a
-/// header's value).
-fn own_policy(site: &Folder) -> Option<String> {
-    // (Stored as it is: a policy that was stored compressed is not one. The uploaders never compress it.)
-    let entry = site.file(CSP_FILE).filter(|entry| {
-        entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == core::PLAIN
-    })?;
+/// The site's own policy (`_csp`), if it has a usable one: a file of one
+/// chunk, at most `MAX_CSP` bytes of printable text on one line (it
+/// becomes a header's value).
+fn own_policy(site: &Folder) -> Option<Option<String>> {
+    // None: the site has no `_csp`. Some(None): it has one that is not
+    // usable (not a file, longer than `MAX_CSP`, more than one line,
+    // stored compressed: the uploaders never compress it), which CLOSES
+    // THE SITE as an unreadable `_csp-paths` does (`core::site_policy`).
+    let entry = site.get(CSP_FILE)?;
+    if entry.kind != FILE
+        || !entry.cid.is_raw()
+        || entry.tsize > MAX_CSP
+        || entry.encoding != core::PLAIN
+    {
+        return Some(None);
+    }
     let bytes = read::chunk_bytes(&entry.cid.digest)
         .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
-    let text = String::from_utf8(bytes).ok()?;
-    let text = text.trim();
-    (!text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic()))
-        .then(|| text.to_string())
+    Some(core::site_policy::site(&bytes))
+}
+
+/// The policies of single paths (`_csp-paths`). None: the site has no
+/// such file. Some(None): it has one that cannot be read, which closes
+/// the site (`core::site_policy`).
+fn path_policies(site: &Folder) -> Option<Option<core::site_policy::Paths>> {
+    let entry = site.get(PATHS_FILE)?;
+    if entry.kind != FILE
+        || !entry.cid.is_raw()
+        || entry.tsize > core::site_policy::MAX_PATHS
+        || entry.encoding != core::PLAIN
+    {
+        return Some(None);
+    }
+    let bytes = read::chunk_bytes(&entry.cid.digest)
+        .unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
+    Some(core::site_policy::Paths::read(&bytes))
 }
 
 /// Whether the site's build said that the file at `path` (from the site's
@@ -210,87 +241,65 @@ fn has_extension(name: &str) -> bool {
     name.contains('.')
 }
 
-/// Kept by a browser and used again without asking (not "public": a site
-/// may be behind the sign-in gate). THE SAME WORDS as `keepForever` in
-/// `packages/user/Sites/src/Sites.cpp`.
-pub const KEEP_FOREVER: &str = "max-age=31536000, immutable";
-/// Kept, and asked about each time (304 where it is still that content).
-pub const REVALIDATE: &str = "no-cache";
-
-/// Whether a file's name says what it holds, as a bundler writes it: under
-/// an `assets` folder, and before its extension a `-` or `.` and eight
-/// characters of the base64url alphabet with a digit or a capital among
-/// them (`index-B7hKq2Lx.js`). THE SAME RULE as `hasHashedName` in
-/// `packages/user/Sites/src/Sites.cpp` (gofractally/psibase#2291). HERE
-/// the shape is not enough by itself: the name must also be on the site's
-/// own list ([`listed_immutable.txt`]). `sites`, which is deprecated and has no
-/// such list, still goes by the shape alone.
-pub fn has_hashed_name(path: &str) -> bool {
-    if !path.contains("/assets/") {
-        return false;
-    }
-    let name = path.rsplit('/').next().unwrap_or("");
-    let Some((stem, _)) = name.rsplit_once('.') else {
-        return false;
-    };
-    let stem = stem.as_bytes();
-    if stem.len() < 10 {
-        return false;
-    }
-    let separator = stem[stem.len() - 9];
-    if separator != b'-' && separator != b'.' {
-        return false;
-    }
-    let hash = &stem[stem.len() - 8..];
-    hash.iter()
-        .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
-        && hash
-            .iter()
-            .any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-}
-
-/// Whether the address of a request names the content it is answered with,
-/// so that the answer can be kept without asking again: `?v=<the file's
-/// id>` (its ETag), or a hashed name that the site's build listed
-/// (`listed`, asked only for a name of that shape), for the file stored
-/// under that very name (never for the page sent in place of a path that
-/// names nothing).
-fn names_content(
-    query: Option<&str>,
-    path: &str,
-    id: &str,
-    own_name: bool,
-    listed: impl FnOnce() -> bool,
-) -> bool {
-    let versioned = query.is_some_and(|query| {
-        query.split('&').any(|part| {
-            part.strip_prefix("v=")
-                .is_some_and(|v| v.eq_ignore_ascii_case(id))
-        })
-    });
-    versioned || (own_name && has_hashed_name(path) && listed())
-}
+/// Caching: the one copy of the rule is `core::site_policy` (a light
+/// client makes the same header from the proven folder). A hashed name is
+/// kept without asking again only if the site's own list names it
+/// ([`listed_immutable`]).
+pub use core::site_policy::{has_hashed_name, KEEP_FOREVER, REVALIDATE};
+use core::site_policy::{names_content, sent_path};
 
 /// What `request` gets from `folder` of `account`'s files, as that
 /// account's site. None: the folder is not there, or it has nothing at
 /// that path and no `index.html` of its own (it is not a site): the
 /// caller's own not-found applies.
 pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Option<HttpReply> {
+    serve_as(account, folder, request, true)
+}
+
+/// As `serve`. With `single_page` false the folder's `_spa` is not used: a
+/// path that names no file is not answered with the folder's `index.html`
+/// (a folder's own index, `/` and `<folder>/`, is a file it names and is
+/// served). That is what the http service asks for an account WITH a
+/// server whose server had no answer (`serveSiteFiles`): a query that the
+/// server does not know must stay a 404, never a document with 200.
+pub fn serve_as(
+    account: AccountNumber,
+    folder: &str,
+    request: &HttpRequest,
+    single_page: bool,
+) -> Option<HttpReply> {
     if request.method != "GET" && request.method != "HEAD" {
         return None;
     }
     // `/common/` on every host is the shared library and the common
-    // queries, which `sites` answers when this has no answer: it is never
-    // a path of a site (nor, with `_spa`, the app's to route).
-    if request.path().starts_with(COMMON_PREFIX) {
+    // queries: it is never a path of an app's site (nor, with `_spa`, the
+    // app's to route), whatever the app's folder holds. THE ONE ACCOUNT
+    // whose folder has files there is `common-api`: the shared library is
+    // its site (`/site/common/...`). The http service asks for a `/common/`
+    // path as `common-api` on every host, before it looks at whose host it
+    // is (HttpServer.cpp, commonApiPrefix), so what runs on every app's
+    // origin from `/common/` can only be a file that `common-api` itself
+    // put in its own folder, as it could only be a row of `common-api` in
+    // `sites` before.
+    if request.path().starts_with(COMMON_PREFIX) && account != COMMON_API {
         return None;
     }
-    let target = request.target.to_str().ok()?;
-    let (raw_path, query) = target
-        .split_once('?')
-        .map_or((target, None), |(path, query)| (path, Some(query)));
+    let target = request.target.to_str().ok();
+    let (raw_path, query) = target.map_or(("", None), |target| {
+        target
+            .split_once('?')
+            .map_or((target, None), |(path, query)| (path, Some(query)))
+    });
     let path = request.path();
-    let names = core::split_path(&path).ok()?;
+    // None: not a path of any site (more than 16 names, a name too long
+    // or with a character no name has). Said below, once the site is
+    // known: A SITE ANSWERS FOR EVERY PATH OF ITS HOST, this one with its
+    // own not-found. (Returning nothing here let `sites` answer with its
+    // page for an account that has none, script and all, on this origin.)
+    let parsed = target.and_then(|_| core::split_path(&path).ok());
+    let names: Vec<&str> = parsed.clone().unwrap_or_default();
+    // The path as the site has it: of the names, each once (`sent_path`).
+    let norm = sent_path(&names);
 
     // The folder: the account's top row, then one row for each name of `folder`.
     let mut at = store::root_of(IPFS, account)?;
@@ -329,9 +338,47 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     };
     let site = if app { &pages } else { &top };
     let index = site.file(INDEX);
-    let spa = site.get(SPA_FILE).is_some();
+    let spa = single_page && site.get(SPA_FILE).is_some();
     // Where the path's first name is looked up.
     let start = if reserved { &top } else { site };
+
+    // The policy of the reply that sends the site's file at `sent` (the
+    // path of the FILE, not of the request: an index page's, and the
+    // single page's, is `…/index.html`).
+    let policy = |sent: &str| {
+        let paths = path_policies(site);
+        core::site_policy::of(
+            sent,
+            paths.as_ref().map(Option::as_ref),
+            own_policy(site).as_ref().map(Option::as_deref),
+            DEFAULT_CSP,
+        )
+        .replace("{{root}}", &root_domain(request))
+    };
+    let common = |headers: &mut Vec<HttpHeader>, sent: &str| {
+        headers.push(HttpHeader::new("Content-Security-Policy", &policy(sent)));
+        headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
+        headers.push(HttpHeader::new(VERSION_HEADER, &version));
+    };
+    // The site's own not-found (see below, where a path names nothing).
+    let not_found = |sent: &str| {
+        let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
+        headers.extend(cross_origin());
+        common(&mut headers, sent);
+        HttpReply {
+            status: 404,
+            contentType: "text/plain".into(),
+            body: b"Not found".to_vec().into(),
+            headers,
+        }
+    };
+    if parsed.is_none() {
+        if !app {
+            index.as_ref()?;
+        }
+        // (No file is sent and no path was read: the site's policy, or a path's whose key is `/`.)
+        return Some(not_found("/"));
+    }
 
     // The path: the first name is in the site's row, read already.
     let mut found: Option<Entry> = None;
@@ -355,24 +402,21 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     // The settings are not pages of the site.
     if !reserved
         && names.len() == 1
-        && (names[0] == SPA_FILE || names[0] == CSP_FILE || names[0] == IMMUTABLE_FILE)
+        && (names[0] == SPA_FILE
+            || names[0] == CSP_FILE
+            || names[0] == PATHS_FILE
+            || names[0] == IMMUTABLE_FILE)
     {
         found = None;
         missing = true;
     }
 
-    let policy = || {
-        own_policy(site)
-            .unwrap_or_else(|| DEFAULT_CSP.to_string())
-            .replace("{{root}}", &root_domain(request))
-    };
-    let common = |headers: &mut Vec<HttpHeader>| {
-        headers.push(HttpHeader::new("Content-Security-Policy", &policy()));
-        headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
-        headers.push(HttpHeader::new(VERSION_HEADER, &version));
-    };
-
     let mut file: Option<(Entry, &str)> = None;
+    // The path, in the site, of the file that is sent.
+    // FROM THE NAMES, not from the path as written: `//frame.html`,
+    // `/frame.html/` and `/%2Fframe.html` are the file `frame.html` and
+    // get the policy of `/frame.html`.
+    let mut sent = norm.clone();
     // The file stored under the very name the address says (not an index page, not the single page).
     let mut own_name = false;
     if !missing {
@@ -384,15 +428,21 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
             // A folder, or the site itself: its index page, at the address that ends in '/'.
             folder_entry => {
                 if !raw_path.ends_with('/') {
+                    // (To the path of the names: `//assets` written back as it came would name a host, `//assets/`.)
+                    let folder = if names.is_empty() {
+                        "/".to_string()
+                    } else {
+                        format!("{norm}/")
+                    };
                     let mut headers = vec![HttpHeader::new(
                         "Location",
                         &match query {
-                            Some(query) => format!("{raw_path}/?{query}"),
-                            None => format!("{raw_path}/"),
+                            Some(query) => format!("{folder}?{query}"),
+                            None => folder,
                         },
                     )];
                     headers.push(HttpHeader::new("Cache-Control", "no-cache"));
-                    common(&mut headers);
+                    common(&mut headers, &norm);
                     return Some(HttpReply {
                         status: 302,
                         contentType: "text/html".into(),
@@ -406,6 +456,11 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
                     None => index.clone(),
                 };
                 file = page.map(|entry| (entry, INDEX));
+                sent = if names.is_empty() {
+                    format!("/{INDEX}")
+                } else {
+                    format!("{norm}/{INDEX}")
+                };
             }
         }
     }
@@ -413,6 +468,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !has_extension(name))
     {
         file = index.clone().map(|entry| (entry, INDEX));
+        sent = format!("/{INDEX}");
     }
 
     let Some((entry, name)) = file else {
@@ -427,15 +483,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // 404 it cannot read is a failed fetch, not "it has none"). The
         // same headers as a found file's, so whoever may read the one may
         // read the other, and nobody else.
-        let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
-        headers.extend(cross_origin());
-        common(&mut headers);
-        return Some(HttpReply {
-            status: 404,
-            contentType: "text/plain".into(),
-            body: b"Not found".to_vec().into(),
-            headers,
-        });
+        return Some(not_found(&norm));
     };
 
     // As `sites` answers a site's file: any origin may read it.
@@ -450,7 +498,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // second time, only the page that names them does.
         HttpHeader::new(
             "Cache-Control",
-            if names_content(query, &path, &entry.cid.to_string(), own_name, || {
+            if names_content(query, &sent, &entry.cid.to_string(), own_name, || {
                 // (A reserved name of an app folder is not under its pages: never listed.)
                 !reserved && listed_immutable(site, &names.join("/"))
             }) {
@@ -461,10 +509,10 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         ),
     ];
     headers.extend(cross_origin());
-    common(&mut headers);
+    common(&mut headers, &sent);
     // A file stored compressed is sent as it is stored, and says so; a
     // request that does not take Brotli is told so (406), with the site's
-    // version as on every reply of the site.
+    // version as on every reply of the site. Nothing is decoded here.
     crate::encoded(&mut headers, entry.encoding);
     if names_tag(request, &entry.cid.to_string()) {
         return Some(HttpReply {

@@ -73,8 +73,8 @@ pub struct OutsideResponse {
 
 ## Where the policy is, and why the request has a page of its own
 
-`packages/user/Supervisor/postinstall.json` sets one policy for an exact path or `*`
-(everything else; `sites` has no prefix). The shared worker's script
+`packages/user/Supervisor/site-settings/` holds the policies, as files of the site in Files:
+`_csp-paths` one for an exact path, `_csp` for everything else (written `*` below). The shared worker's script
 (`/assets/worker-<hash>.js`) is under `*`, like `sign-in.html` and `prompt.html`;
 `/index.html` (the legacy supervisor) has its own.
 

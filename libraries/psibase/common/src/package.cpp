@@ -11,6 +11,8 @@
 #include <services/system/SetCode.hpp>
 #include <services/user/Packages.hpp>
 #include <services/user/Sites.hpp>
+#include <algorithm>
+#include <list>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -734,6 +736,55 @@ namespace psibase
          }
       }
 
+      // A SITE'S NEED FOR FILES ORDERS ONLY THE SITE STEP (the rule of
+      // rust/psibase/src/package.rs, order_services; the sites are stored
+      // after every postinstall, DefaultTestChain.cpp). A package that
+      // names the file store's package only to keep its site there does
+      // not make the packages that depend on IT wait for the file store.
+      // Without this the packages the file store itself needs (the
+      // service that sets code, the common api, an auth service) could
+      // not keep a site in Files: each would have to be installed before
+      // the other.
+      std::list<std::vector<PackageRef>> without_files;
+      if (auto files = provides_service.find(AccountNumber{"ipfs"}); files != provides_service.end())
+      {
+         const std::string& files_package = files->second->meta.name;
+         // WHICH packages: only those the file store's package itself
+         // needs (reachable from its dependencies). Every other package
+         // keeps the edge, site or not: whether its service calls the
+         // file store at run time cannot be read from a package.
+         std::unordered_map<std::string_view, const std::vector<PackageRef>*> depends;
+         for (PackagedService& package : packages)
+            depends.insert({package.meta.name, &package.meta.depends});
+         std::unordered_set<std::string_view> needed_by_files;
+         std::vector<std::string_view>        todo;
+         for (const PackageRef& dep : files->second->meta.depends)
+            todo.push_back(dep.name);
+         while (!todo.empty())
+         {
+            auto name = todo.back();
+            todo.pop_back();
+            if (!needed_by_files.insert(name).second)
+               continue;
+            if (auto pos = depends.find(name); pos != depends.end())
+               for (const PackageRef& dep : *pos->second)
+                  todo.push_back(dep.name);
+         }
+         for (PackagedService& package : packages)
+         {
+            auto pos = service_deps.find(package.meta.name);
+            if (pos == service_deps.end() || !package.hasSite() ||
+                !needed_by_files.contains(package.meta.name))
+               continue;
+            auto required = RequiredAccounts{package, packages}.services;
+            if (std::ranges::find(required, AccountNumber{"ipfs"}) != required.end())
+               continue;
+            auto& deps = without_files.emplace_back(package.meta.depends);
+            std::erase_if(deps, [&](const PackageRef& dep) { return dep.name == files_package; });
+            pos->second = &deps;
+         }
+      }
+
       // Construct a graph describing constraints on install order
       // All services that might be run during installation must
       // be installed first.
@@ -757,7 +808,9 @@ namespace psibase
                   all_required_packages.push_back(required_package->meta.name);
                }
             }
-            for (const PackageRef& dep : required_package->meta.depends)
+            auto deps = service_deps.find(required_package->meta.name);
+            for (const PackageRef& dep : deps != service_deps.end() ? *deps->second
+                                                                    : required_package->meta.depends)
             {
                get_transitive_services(dep.name, service_deps, visited, all_required_packages);
             }

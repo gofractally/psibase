@@ -2362,7 +2362,7 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(
             "{name}"
         );
     }
-    // A path that names nothing: 404 for a request; for a page load, the Files page (this app's own, from `sites`), which says so.
+    // A path that names nothing: 404 for a request; for a page load, the Files page (this app's own site: tests/site.rs), which says so.
     assert_eq!(chain.get(IPFS, "/@alice/sites/nope.cpp")?.status, 404);
     assert_eq!(
         chain.get(IPFS, &format!("/ipfs/{site}/nothing"))?.status,

@@ -729,8 +729,13 @@ mod service {
         .then_some(user)
         .flatten();
 
+        // The queries, then the site: the pages are the folder `site` of
+        // this account's files in the file store (`site-store = "files"`
+        // in ../service/Cargo.toml), which an account with a server of its
+        // own names itself.
         None.or_else(|| serve_graphql(&request, Query { user }))
             .or_else(|| serve_graphiql(&request))
+            .or_else(|| psibase::serve_site(&request, "site"))
     }
 }
 

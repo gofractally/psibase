@@ -61,6 +61,20 @@ impl PsibaseMetadata {
     }
 }
 
+/// Whether a package that keeps a site in Files is without the file store:
+/// it must depend on the package Ipfs, through whose service the installer
+/// puts the site there. The one package that needs no such line is the one
+/// that carries the file store itself (the account `ipfs`): its own site is
+/// stored after its own service is set, as every site is stored after
+/// every package's code (rust/psibase/src/package.rs, `order_services`).
+fn lacks_the_file_store(
+    keeps_a_site_in_files: bool,
+    mut accounts: impl Iterator<Item = AccountNumber>,
+    depends_on_ipfs: bool,
+) -> bool {
+    keeps_a_site_in_files && !depends_on_ipfs && !accounts.any(|a| a == psibase::account!("ipfs"))
+}
+
 fn find_dep<'a>(
     packages: &HashMap<&str, &'a Package>,
     ids: &[PackageId],
@@ -299,6 +313,33 @@ fn claim_plugin_path(
         ));
     }
     plugin_paths.insert(path.to_string(), plugin_crate.to_string());
+    Ok(())
+}
+
+/// A policy for a path that is no file of the site (`_csp-paths`), found
+/// WHERE THE PACKAGE IS BUILT: such a package is not produced. The install
+/// refuses it too (psibase `site_plans`), but by then it stops every boot
+/// that includes it, and the first to learn of a renamed page is whoever
+/// boots a chain.
+fn reject_csp_paths_naming_nothing(
+    files: &[(AccountNumber, String, PathBuf)],
+    in_files: &HashSet<AccountNumber>,
+) -> Result<(), anyhow::Error> {
+    let plain = |dest: &str| format!("/{}", dest.trim_start_matches('/'));
+    for account in in_files {
+        let own: Vec<_> = files.iter().filter(|(a, _, _)| a == account).collect();
+        let Some((_, _, src)) = own.iter().find(|(_, dest, _)| plain(dest) == "/_csp-paths") else {
+            continue;
+        };
+        let names: Vec<String> = own.iter().map(|(_, dest, _)| plain(dest)).collect();
+        let names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        if let Some(key) = psibase::csp_path_naming_nothing(&std::fs::read(src)?, &names) {
+            return Err(anyhow!(
+                "the site of {account} gives a policy to {key} (in {}), which is no file of the site. A page that was renamed would be served under the site's general policy instead of its own.",
+                src.display()
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -555,11 +596,17 @@ impl<'a> PackageBuilder<'a> {
                 in_files.insert(crate_to_account[p.name.as_str()]);
             }
         }
-        if !in_files.is_empty() && !depends.iter().any(|dep| dep.name == "Ipfs") {
+        if lacks_the_file_store(
+            !in_files.is_empty(),
+            crate_to_account.values().copied(),
+            depends.iter().any(|dep| dep.name == "Ipfs"),
+        ) {
             return Err(anyhow!(
                 "{package_name} keeps a site in Files (site-store = \"files\") and must depend on the package Ipfs: add it to [package.metadata.psibase.dependencies]"
             ));
         }
+
+        reject_csp_paths_naming_nothing(&data_files, &in_files)?;
 
         let meta = Meta {
             name: package_name.to_string(),
@@ -853,6 +900,54 @@ async fn build_packages_together(
 
 #[cfg(test)]
 mod tests {
+
+    // A `_csp-paths` key that names no file of the site stops the package
+    // being built; one that names a file, a folder or a compressed file does not.
+    #[test]
+    fn a_policy_for_a_path_that_is_no_file_of_the_site_stops_the_build() {
+        let dir =
+            std::env::temp_dir().join(format!("cargo-psibase-csp-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = dir.join("_csp-paths");
+        let app = psibase::account!("app");
+        let other = psibase::account!("other");
+        let files = |names: &[&str]| -> Vec<(AccountNumber, String, PathBuf)> {
+            let mut out: Vec<_> = names
+                .iter()
+                .map(|n| (app, n.to_string(), dir.join("unread")))
+                .collect();
+            out.push((app, "/_csp-paths".to_string(), paths.clone()));
+            out
+        };
+        let in_files: HashSet<AccountNumber> = [app].into_iter().collect();
+        std::fs::write(
+            &paths,
+            r#"{"/approve.html":"default-src 'none'","/docs/":"default-src 'self'"}"#,
+        )
+        .unwrap();
+        reject_csp_paths_naming_nothing(
+            &files(&["/approve.html.br", "/docs/a.html", "/index.html"]),
+            &in_files,
+        )
+        .unwrap();
+        // The page was renamed: the key names nothing.
+        let err =
+            reject_csp_paths_naming_nothing(&files(&["/approval.html", "/docs/a.html"]), &in_files)
+                .unwrap_err()
+                .to_string();
+        assert!(
+            err.contains("/approve.html") && err.contains("no file of the site"),
+            "{err}"
+        );
+        // A site kept in `sites` (not in Files) is not looked at, nor another account's.
+        reject_csp_paths_naming_nothing(
+            &files(&["/approval.html"]),
+            &[other].into_iter().collect(),
+        )
+        .unwrap();
+        std::fs::remove_file(&paths).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
     use super::*;
 
     #[test]

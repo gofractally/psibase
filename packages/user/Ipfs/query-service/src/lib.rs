@@ -1054,15 +1054,23 @@ mod service {
 
     /// The Files page itself (`../ui`, this app's site), for a page load
     /// of an address that names nothing: the page says so in its own
-    /// words ("… has no folder …") and leads to the account's files. Asked
-    /// of `sites` as its front page, whatever the address is: left to
-    /// itself, `sites` answers a missing name that has an ending
-    /// (`nope.cpp`) with its bare "The resource … was not found".
-    /// None: `sites` has no page for this app (the caller's not-found applies).
+    /// words ("… has no folder …") and leads to the account's files. It is
+    /// the front page of this account's own site folder (`site` of its
+    /// files, as every app's site is: SITES.md), whatever the address is:
+    /// left to itself, the site answers a missing name that has an ending
+    /// (`nope.cpp`) with its bare not-found.
+    /// None: this app has no site (the caller's not-found applies).
     fn files_page(request: &HttpRequest) -> Option<HttpReply> {
         let mut front = request.clone();
         front.target = "/".to_string().into();
-        psibase::services::sites::Wrapper::call().serveSys(front, None)
+        own_site(&front)
+    }
+
+    /// `request` answered from this app's own site: the folder `site` of
+    /// the account `ipfs`'s files (this service is that account's server),
+    /// served by the one rule every app's site is served by (`site.rs`).
+    fn own_site(request: &HttpRequest) -> Option<HttpReply> {
+        site::serve(ipfs::Wrapper::SERVICE, "site", request)
     }
 
     fn unescape(text: &str) -> Option<String> {
@@ -1323,6 +1331,21 @@ mod service {
         site::serve(account, &folder, &request)
     }
 
+    /// As `serveSite`, files only: the folder's single-page setting
+    /// (`_spa`) is not used, so a path that names no file is the site's
+    /// 404 and never its `index.html`. For the http service, where an
+    /// account's registered server has no answer (HttpServer.cpp,
+    /// `siteFallbackApplies`): the files, policies and headers are the
+    /// folder's, exactly as `serveSite` sends them.
+    #[action]
+    fn serveSiteFiles(
+        account: AccountNumber,
+        folder: String,
+        request: HttpRequest,
+    ) -> Option<HttpReply> {
+        site::serve_as(account, &folder, &request, false)
+    }
+
     #[action]
     #[allow(unused_variables)]
     fn serveSys(
@@ -1334,5 +1357,7 @@ mod service {
             .or_else(|| serve_pql(&request, &crate::apps::Apps))
             .or_else(|| serve_graphql(&request, Query))
             .or_else(|| serve_graphiql(&request))
+            // The page and the client plugin: this app's own site.
+            .or_else(|| own_site(&request))
     }
 }

@@ -364,7 +364,17 @@ fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                old_manifest = Some((get_installed_manifest(&old.name, sender)?, old.name.clone()));
+                let installed = get_installed_manifest(&old.name, sender)?;
+                // A site leaves `sites` by the command line and no other
+                // way (psibase::site_move_refused): this plugin reaches its
+                // own service only, and cannot ask the chain what that
+                // installer asks first.
+                if let Some(words) =
+                    psibase::site_move_refused(package.name(), &installed, &package.manifest())
+                {
+                    return Err(ErrorType::PackageResolutionError(words).into());
+                }
+                old_manifest = Some((installed, old.name.clone()));
             }
             psibase::PackageOpFull::Remove(old) => {
                 out.set_label(format!("Removing {}", old.name));

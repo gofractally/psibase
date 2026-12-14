@@ -6,6 +6,9 @@ edition.workspace = true
 publish.workspace = true
 
 [package.metadata.psibase]
+# The site (the plugin) is kept in Files: the folder `site` of this
+# account's files in `ipfs` (packages/user/Ipfs/SITES.md).
+site-store = "files"
 server = "r-auth-recover"
 plugins = ["auth-recover-plugin"]
 

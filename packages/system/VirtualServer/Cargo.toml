@@ -13,7 +13,6 @@ package-name = "VirtualServer"
 services = ["virtual-server"]
 
 [package.metadata.psibase.dependencies]
-Sites = "0.29.0"
 Accounts = "0.29.0"
 Host = "0.29.0"
 Nft = "0.29.0"

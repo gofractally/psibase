@@ -14,7 +14,6 @@ services = ["diff-adjust"]
 
 [package.metadata.psibase.dependencies]
 HttpServer = "0.29.0"
-Sites = "0.29.0"
 
 [lib]
 crate-type = ["rlib"]

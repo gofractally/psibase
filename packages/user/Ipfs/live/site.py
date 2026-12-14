@@ -49,12 +49,15 @@ def push(sender, service, *actions):
     return run.returncode == 0
 
 
-def http(account, target, method='GET', headers=()):
-    """(status, content type, body bytes, {header: value}) from https://<account>.<host>:<port>, as any client gets it."""
+def http(account, target, method='GET', headers=(), brotli=False):
+    """(status, content type, body bytes, {header: value}) from https://<account>.<host>:<port>, as any client gets it.
+    brotli: asked as a browser asks (Accept-Encoding: br); the body is the bytes as sent, not decoded (a curl
+    without Brotli cannot). Otherwise identity: the files this walk stores are not compressed, and a compressed
+    file is not sent to such a client (406)."""
     out, head = f'{DIR}/site-reply.bin', f'{DIR}/site-reply.head'
     if os.path.exists(out):
         os.remove(out)
-    cmd = ['curl', '-sS', '-H', 'Accept-Encoding: identity', '--cacert', f'{CA}/ca.pem', '--resolve', f'{account}.{HOST}:{PORT}:127.0.0.1', '-o', out, '-D', head, f'https://{account}.{HOST}:{PORT}{target}']
+    cmd = ['curl', '-sS', '-H', 'Accept-Encoding: ' + ('br' if brotli else 'identity'), '--cacert', f'{CA}/ca.pem', '--resolve', f'{account}.{HOST}:{PORT}:127.0.0.1', '-o', out, '-D', head, f'https://{account}.{HOST}:{PORT}{target}']
     cmd += ['-I'] if method == 'HEAD' else ['-X', method]
     for h in headers:
         cmd += ['-H', h]
@@ -144,8 +147,16 @@ for path, (data, _) in FILES.items():
 check('put back: the first tree has the id it had', http(SITE, '/')[3].get('psibase-site-version') == version)
 
 # The account with nothing: the node's own page, as a page load gets it.
+# The page is a file of the shared library's site in Files, stored compressed and sent as stored: a page load that
+# takes Brotli (every browser) gets it; one that does not gets the plain 404 (SITES.md). Here it is compared, as
+# sent, with the file the package CommonApi carries; what the page SAYS is read in the browser below.
+import zipfile
+with zipfile.ZipFile(f'{BUILD}/share/psibase/packages/CommonApi.psi') as package:
+    carried = package.read('site/common-api/common/default-pages/index.html.br')
+status, kind, body, headers = http(NONE, '/', headers=['Accept: text/html'], brotli=True)
+check('an account with no server, nothing in sites and no site folder: 404 with the "nothing here yet" page, the library\'s file as the package carries it', status == 404 and headers.get('content-encoding') == 'br' and len(carried) > 100 and body == carried, f'{status} {kind} {headers.get("content-encoding")} {len(body)} bytes for {len(carried)}')
 status, kind, body, headers = http(NONE, '/', headers=['Accept: text/html'])
-check('an account with no server, nothing in sites and no site folder: 404 with the "nothing here yet" page', status == 404 and b'Nothing here yet' in body and b'site folder in Files' in body and b'Workshop' not in body, f'{status} {kind} {body[:80]}')
+check('... and a page load that does not take Brotli gets the plain 404', status == 404 and body == b"The resource '/' was not found", f'{status} {kind} {body[:80]}')
 
 # A browser.
 pw = os.environ.get('PLAYWRIGHT_CORE')

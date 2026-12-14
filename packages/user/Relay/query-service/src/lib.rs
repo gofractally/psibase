@@ -1006,7 +1006,8 @@ mod service {
     }
 
     /// ANSWERED WITH NO SESSION (the `relay` account makes its host public
-    /// at install). Nothing but these queries is served: no page, no file.
+    /// at install). Besides these queries the account's site is served: the
+    /// folder `site` of its files in the file store.
     #[action]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
         // CONTENT OF THIS CHAIN'S STORE, AS BYTES (how relay's client
@@ -1028,6 +1029,10 @@ mod service {
                 headers: psibase::allow_cors_with_origin("*"),
             });
         }
-        serve_graphql(&request, Query)
+        // The queries, then the site: the pages and the client plugin are
+        // the folder `site` of this account's files in the file store
+        // (`site-store = "files"` in ../service/Cargo.toml), which an
+        // account with a server of its own names itself.
+        serve_graphql(&request, Query).or_else(|| psibase::serve_site(&request, "site"))
     }
 }

@@ -16,7 +16,7 @@ services = ["nft"]
 HttpServer = "0.29.0"
 Host = "0.29.0"
 Permissions = "0.29.0"
-Sites = "0.29.0"
+Ipfs = "0.29.0"
 Transact = "0.29.0"
 Events = "0.29.0"
 

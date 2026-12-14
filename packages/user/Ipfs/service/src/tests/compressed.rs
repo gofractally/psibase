@@ -71,7 +71,7 @@ fn hex_text(size: usize) -> Vec<u8> {
 /// Stores the compressed form of `file` and puts it at `path` as an
 /// uploader does: by the name of the IPFS form (`<path>.br`). Its stored
 /// bytes and their id.
-fn put_compressed(
+pub(super) fn put_compressed(
     chain: &Chain,
     who: AccountNumber,
     path: &str,
@@ -680,7 +680,8 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
     );
     assert_eq!(*cid, core::handle_of(stored));
 
-    // A policy that was stored compressed is not a policy: the default applies (the uploaders never do this).
+    // A policy that was stored compressed is not a policy, and a `_csp` that is there and is not one CLOSES THE
+    // SITE: never the default in place of what a developer wrote (the uploaders never compress it).
     let squeezed = compress::compress(&policy, compress::BEST);
     let squeezed_id = store(&chain, alice, &squeezed);
     Wrapper::push_from(&chain, alice)
@@ -688,11 +689,9 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
         .get()?;
     chain.finish_block();
     let reply = ask(&chain, "alice", "GET", "/logo.png", &[]);
-    assert!(
-        header(&reply, "Content-Security-Policy")
-            .starts_with("default-src 'self';script-src 'self';"),
-        "{}",
-        header(&reply, "Content-Security-Policy")
+    assert_eq!(
+        header(&reply, "Content-Security-Policy"),
+        crate::core::site_policy::UNREADABLE
     );
     Ok(())
 }

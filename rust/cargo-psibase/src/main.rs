@@ -514,6 +514,84 @@ enum Command {
 
     /// Build and install a psibase package
     Install(InstallCommand),
+
+    /// Compress the files of a site folder in place, as `package` carries
+    /// a site kept in Files: each file that Brotli makes at least 5%
+    /// smaller becomes `<name>.br` (psibase::files_format::compress, the
+    /// one rule). For a packer that is not this program (the CMake
+    /// `SITE` rule). No Cargo project is read.
+    CompressSite {
+        /// The folder: `site/<account>` of a package being put together
+        dir: PathBuf,
+    },
+}
+
+/// `compress-site`: every file under `dir`, by the rule `package` uses.
+/// The file is replaced, never written through: a packer may have put it
+/// there as a hard link to its source.
+fn compress_site(top: &Path, dir: &Path) -> Result<(u64, u64, u32), Error> {
+    use psibase::files_format::{compress, BR_ENDING};
+    let (mut before, mut after, mut files) = (0u64, 0u64, 0u32);
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<_, _>>()?;
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            let (b, a, f) = compress_site(top, &path)?;
+            (before, after, files) = (before + b, after + a, files + f);
+            continue;
+        }
+        let name = format!("/{}", path.strip_prefix(top)?.to_string_lossy());
+        let bytes = std::fs::read(&path)?;
+        before += bytes.len() as u64;
+        match compress::stored_form(&name, &bytes, compress::BEST) {
+            Some(compressed) => {
+                after += compressed.len() as u64;
+                files += 1;
+                let mut stored = path.clone().into_os_string();
+                stored.push(BR_ENDING);
+                std::fs::remove_file(&path)?;
+                std::fs::write(stored, compressed)?;
+            }
+            None => after += bytes.len() as u64,
+        }
+    }
+    Ok((before, after, files))
+}
+
+/// Every file under `dir`, as the site names it (`/a/b.html`).
+fn site_names(top: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Error> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            site_names(top, &path, out)?;
+        } else {
+            out.push(format!("/{}", path.strip_prefix(top)?.to_string_lossy()));
+        }
+    }
+    Ok(())
+}
+
+/// A policy for a path that is no file of the site (`_csp-paths`): the
+/// site is not packed. This is the step every CMake `SITE` package passes
+/// through, so a package with such a key cannot be produced there either.
+fn refuse_csp_paths_naming_nothing(dir: &Path) -> Result<(), Error> {
+    let paths = dir.join("_csp-paths");
+    if !paths.is_file() {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    site_names(dir, dir, &mut names)?;
+    let names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    if let Some(key) = psibase::csp_path_naming_nothing(&std::fs::read(&paths)?, &names) {
+        return Err(anyhow!(
+            "{} gives a policy to {key}, which is no file of the site in {}. A page that was renamed would be served under the site's general policy instead of its own.",
+            paths.display(),
+            dir.display()
+        ));
+    }
+    Ok(())
 }
 
 fn pretty(label: &str, message: &str) {
@@ -1722,6 +1800,20 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
         Args::parse()
     };
 
+    if let Command::CompressSite { dir } = &args.command {
+        refuse_csp_paths_naming_nothing(dir)?;
+        let (before, after, files) = compress_site(dir, dir)
+            .with_context(|| format!("compressing the site in {}", dir.display()))?;
+        pretty(
+            "Compressed",
+            &format!(
+                "{files} file(s) of {}: {before} -> {after} bytes",
+                dir.display()
+            ),
+        );
+        return Ok(());
+    }
+
     let jobs = AsyncJobServer::new(jclient, args.jobs)?;
 
     let metadata = get_metadata(&args)?;
@@ -1787,6 +1879,7 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
             test(&jobs, &args, opts, &MetadataIndex::new(&metadata)).await?;
             pretty("Done", "All tests passed");
         }
+        Command::CompressSite { .. } => unreachable!("answered above"),
         Command::Install(opts) => {
             install(&jobs, &args, opts, &MetadataIndex::new(&metadata)).await?;
         }

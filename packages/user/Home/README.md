@@ -393,7 +393,7 @@ Each with the alternative that was not taken.
     (`Supervisor/ui/src/sign-in/in-dock.ts`). "Choose an account" and
     "Recover an account" are the sign-in page's own steps in the tab; no
     step but `manage` shows anything in a frame.
-    WHO MAY FRAME IT: the node says (`Supervisor/postinstall.json`,
+    WHO MAY FRAME IT: the node says (`Supervisor/site-settings/_csp-paths`,
     `/sign-in.html`: `frame-ancestors 'self' home.<root>`); every other
     page of that policy and the switching page are as before.
     WHAT THIS GIVES UP: the dock's page can now draw over, or make a person

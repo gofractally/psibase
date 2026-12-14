@@ -504,6 +504,23 @@ namespace SystemService
          std::optional<SiteConfigRow> config;
       };
 
+      // Whether `path` of `site` can be a row at all. A row's key is the
+      // table's prefix, the index, the account and the path, and the node
+      // refuses a key longer than a key may be (128 bytes at most:
+      // nativeTables.hpp) with an error, for a read as for a write. So
+      // nothing was ever stored at a longer path: it is asked of no table,
+      // and is simply not there (the caller's not-found, never the node's
+      // error for the whole request).
+      bool canBeARow(psibase::AccountNumber site, const std::string& path)
+      {
+         constexpr std::size_t maxKeySize = 128;
+         // (As Table.hpp makes it: tablePrefix, then the index's byte, then the key.)
+         auto key = psio::encode(psio::key{}, std::tuple{Sites::service, std::uint16_t{0}});
+         key.push_back(0);
+         psio::to_key(SitesContentKey{site, path}, key);
+         return key.size() <= maxKeySize;
+      }
+
       // Looks for `target` on `site`, then along its proxy chain. `site` comes
       // in as the site asked, with its configuration, and is left as the last
       // site looked on, with that site's configuration: when content is
@@ -513,6 +530,13 @@ namespace SystemService
          auto index = Sites::Tables{getReceiver(), KvMode::read}
                           .open<SitesContentTable>()
                           .getIndex<0>();
+         auto row = [&](psibase::AccountNumber account,
+                        const std::string&     path) -> std::optional<SitesContentRow>
+         {
+            if (!canBeARow(account, path))
+               return std::nullopt;
+            return index.get(SitesContentKey{account, path});
+         };
 
          while (true)
          {
@@ -521,15 +545,15 @@ namespace SystemService
             if (site.config && site.config->spa)
             {
                auto t  = isStaticAsset(target) ? target : "/index.html";
-               content = index.get(SitesContentKey{site.account, t});
+               content = row(site.account, t);
             }
             else
             {
-               content = index.get(SitesContentKey{site.account, target});
+               content = row(site.account, target);
                if (!content)
                {
                   auto t  = target.ends_with('/') ? target : target + '/';
-                  content = index.get(SitesContentKey{site.account, t + "index.html"});
+                  content = row(site.account, t + "index.html");
                }
             }
 
