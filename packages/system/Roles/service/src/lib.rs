@@ -32,6 +32,55 @@ pub const VIEW: u8 = 1;
 pub const PROPOSE: u8 = 2;
 pub const APPROVE: u8 = 3;
 
+/// The registry's query service: the one account, besides the person
+/// asked about, that an auth service answers `roleInfo` to.
+pub const QUERY_SERVICE: psibase::AccountNumber = psibase::account!("roles+1");
+
+/// The most auth services one answer of `rolesOf` asks for `roleInfo`.
+pub const MAX_ASKED_SERVICES: usize = 8;
+
+/// WHAT ANY AUTH SERVICE MAY ANSWER FOR THE ROLES MENU. An auth service
+/// that has something to say of a role beyond "this person may act as it
+/// at this level" has the action
+///
+/// ```text
+/// roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo
+/// ```
+///
+/// which it answers when the sender is `QUERY_SERVICE` (`roles+1`) or
+/// `person` itself, and refuses anybody else; AND IT SAYS SO ONCE, as
+/// itself: `roles::informs(true)` (a package's postinstall does it).
+///
+/// `roles+1` asks the auth service of each row it answers, whichever
+/// service that is, by this name, if that service said it answers. A
+/// service that did not say so is not asked: its rows read
+/// `{public: false, waiting: 0}`. (It has to be known beforehand: a
+/// caller cannot go on after a service it called aborted, and calling an
+/// action a service does not have is an abort. For the same reason a
+/// service that said it answers and then aborts fails the answer of the
+/// people who hold a row of it, and of nobody else.) An answer that is
+/// not a `RoleInfo` reads as nothing said.
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct RoleInfo {
+    /// Anyone may view the account.
+    pub public: bool,
+    /// How many things of the account wait for the person to decide
+    /// (proposals to approve, motions to vote on: the service's own).
+    pub waiting: u32,
+}
+
 /// One user and its level, as `set` takes them.
 #[derive(
     Debug,
@@ -53,6 +102,25 @@ pub struct Grant {
 #[psibase::service_tables]
 pub mod tables {
     use psibase::*;
+
+    /// An auth service that said it answers `roleInfo`.
+    #[table(name = "InformsTable", index = 1)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Informs {
+        #[primary_key]
+        pub service: AccountNumber,
+    }
 
     #[table(name = "RoleTable", index = 0)]
     #[derive(
@@ -134,6 +202,20 @@ pub mod service {
             authService,
             level,
         });
+    }
+
+    /// The sender, a service, says that it answers `roleInfo(role,
+    /// person) -> RoleInfo` to the registry's query service (`answers`),
+    /// or that it no longer does.
+    #[action]
+    fn informs(answers: bool) {
+        let table = InformsTable::read_write();
+        let service = get_sender();
+        if answers {
+            table.put(&Informs { service }).unwrap();
+        } else {
+            table.erase(&service);
+        }
     }
 
     /// The sender, `account`'s auth service, says who may act as
