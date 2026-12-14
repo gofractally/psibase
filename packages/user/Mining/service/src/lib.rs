@@ -206,11 +206,33 @@ pub mod service {
             get_sender() == get_service(),
             "only the service's own account starts mining",
         );
-        let table = StateTable::new();
         require(
-            table.get_index_pk().get(&()).is_none(),
+            StateTable::new().get_index_pk().get(&()).is_none(),
             "mining has been started",
         );
+        begin(
+            windowBlocks,
+            freshness,
+            proofBlocks,
+            target,
+            easiest,
+            chainNumber,
+            keep,
+        );
+    }
+
+    /// Writes the rules and opens the first window: mining has not been
+    /// started (the caller checked).
+    fn begin(
+        windowBlocks: u32,
+        freshness: u32,
+        proofBlocks: u32,
+        target: Target,
+        easiest: Target,
+        chainNumber: u32,
+        keep: u32,
+    ) {
+        let table = StateTable::new();
         let rules = Rules {
             window_blocks: windowBlocks,
             freshness,
@@ -251,6 +273,70 @@ pub mod service {
             })
             .unwrap();
         Wrapper::emit().history().opened(window, target, 0, 0);
+    }
+
+    /// STARTS MINING AS A FAUCET OF THE NETWORK'S TOKEN, where that can be
+    /// done and has not been: what this package's own install scripts
+    /// send, as the service's account. The rules are `start`'s; `pot` is
+    /// what a window pays, in the smallest units of THE TOKEN THE NETWORK
+    /// BILLS IN (the resource service's), which is asked for here: a script
+    /// cannot know its number, which is another chain's on another chain.
+    /// The service's account accepts that token and lets payments land in
+    /// its balance, so that whoever funds the pot does it with an
+    /// ordinary transfer.
+    ///
+    /// NOTHING IS DONE AND THE ANSWER IS FALSE, with no error, where the
+    /// network bills in no token yet, or where mining HAS BEEN STARTED:
+    /// by this action before, or by `start`. So it is safe to send again:
+    /// installing the package again (an upgrade sends its scripts again)
+    /// changes neither the rules, which are set once, nor a pot that was
+    /// set since with `setPot`. True: mining was started by this call.
+    /// Rules that cannot be kept are refused, as `start` refuses them.
+    ///
+    /// The pot is paid from the service's own balance, which this does
+    /// not fill: until somebody pays the service, a window's payments
+    /// fail (`pay`) and its proofs wait. The window open at this moment
+    /// pays nothing, as after `start` and `setPot`.
+    #[action]
+    fn startFaucet(
+        windowBlocks: u32,
+        freshness: u32,
+        proofBlocks: u32,
+        target: Target,
+        easiest: Target,
+        chainNumber: u32,
+        keep: u32,
+        pot: u64,
+    ) -> bool {
+        use psibase::services::tokens::STATE_ACCEPT;
+        use psibase::services::virtual_server::Wrapper as VirtualServer;
+        require(
+            get_sender() == get_service(),
+            "only the service's own account starts mining",
+        );
+        if StateTable::new().get_index_pk().get(&()).is_some() {
+            return false;
+        }
+        let Some(token) = VirtualServer::call().get_billing_token() else {
+            return false;
+        };
+        Tokens::call().accept(token);
+        Tokens::call().setState(token, STATE_ACCEPT);
+        begin(
+            windowBlocks,
+            freshness,
+            proofBlocks,
+            target,
+            easiest,
+            chainNumber,
+            keep,
+        );
+        let mut state = state();
+        state.token = token;
+        state.pot = pot;
+        StateTable::new().put(&state).unwrap();
+        Wrapper::emit().history().potSet(token, pot);
+        true
     }
 
     /// The service's own authority sets what a window opened from now on
