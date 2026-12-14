@@ -808,39 +808,44 @@ fn role_info(
         .get()
 }
 
-// FAULT: `waiting` counts every open motion (the member's own votes are
-// not left out), or motions that ended, or counts for somebody who is
-// not a member; or anybody is answered about anybody.
+// FAULT: `waiting` counts what the member voted on, or what already
+// passed, or motions that ended, or counts for somebody who is not a
+// member; `ready` counts what has not passed, or what ended, or is told
+// to somebody outside; or anybody is answered about anybody.
 #[psibase::test_case(packages("UnionVote", "Nft"))]
 fn the_registry_is_told_what_waits_for_a_members_vote(
     chain: psibase::Chain,
 ) -> Result<(), psibase::Error> {
     trade_union(&chain);
-    let waiting = |who| role_info(&chain, who, UNION, who).unwrap().waiting;
-    assert_eq!(role_info(&chain, DAVE, UNION, DAVE)?.waiting, 0);
+    // (waiting, ready) of the union for `who`, asked by itself.
+    let counts = |who| {
+        let info = role_info(&chain, who, UNION, who).unwrap();
+        (info.waiting, info.ready)
+    };
+    assert_eq!(counts(DAVE), (0, 0));
     assert!(role_info(&chain, DAVE, UNION, DAVE)?.public);
 
-    // Three motions: the llc opens the first with its yes, the second
-    // without a vote; dave opens the third with his yes.
+    // BEFORE VOTES. Three motions: the llc opens the first with its yes,
+    // the second without a vote; dave opens the third with his yes.
     let first = propose(&chain, LLC, vec![mint(UNION, 631)], true);
     let second = propose(&chain, LLC, vec![mint(UNION, 632)], false);
     let third = propose(&chain, DAVE, vec![mint(UNION, 633)], true);
-    assert_eq!(waiting(LLC), 2);
-    assert_eq!(waiting(DAVE), 2);
-    assert_eq!(waiting(ERIN), 3);
+    assert_eq!(counts(LLC), (2, 0));
+    assert_eq!(counts(DAVE), (2, 0));
+    assert_eq!(counts(ERIN), (3, 0));
     // A no is a vote as well.
     vote(&chain, ERIN, second, false);
-    assert_eq!(waiting(ERIN), 2);
-    // Somebody outside waits for nothing, and an account that is not a
-    // union has nothing waiting and is not public.
-    assert_eq!(waiting(MALLORY), 0);
+    assert_eq!(counts(ERIN), (2, 0));
+    // Somebody outside is told nothing, and an account that is not a
+    // union has nothing and is not public.
+    assert_eq!(counts(MALLORY), (0, 0));
     let none = role_info(&chain, DAVE, MALLORY, DAVE)?;
-    assert_eq!((none.public, none.waiting), (false, 0));
+    assert_eq!((none.public, none.waiting, none.ready), (false, 0, 0));
     // The same for an account that does not exist, and for the
     // registry's query service asking about one: never a refusal.
     for sender in [DAVE, roles::QUERY_SERVICE] {
         let none = role_info(&chain, sender, account!("nounion"), DAVE)?;
-        assert_eq!((none.public, none.waiting), (false, 0));
+        assert_eq!((none.public, none.waiting, none.ready), (false, 0, 0));
     }
     // The package said to the registry that this service answers.
     assert!(chain
@@ -849,31 +854,42 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
         .get(&Wrapper::SERVICE)
         .is_some());
 
-    // A motion carried out waits for nobody: dave's 20 and erin's 16 are
-    // 36 of 60 on the third.
+    // AT PASS. Dave's 20 and erin's 16 are 36 of 60 on the third: it
+    // waits for nobody's vote any more (frank and the llc have not
+    // voted on it), and every member is told it is ready; mallory is not.
     assert!(vote(&chain, ERIN, third, true));
+    assert_eq!(counts(ERIN), (1, 1));
+    assert_eq!(counts(DAVE), (2, 1));
+    assert_eq!(counts(LLC), (1, 1));
+    assert_eq!(counts(FRANK), (2, 1));
+    assert_eq!(counts(MALLORY), (0, 0));
+    // Carried out, it is ready no more.
     ok(execute(&chain, MALLORY, third));
-    assert_eq!(waiting(ERIN), 1);
-    assert_eq!(waiting(LLC), 1);
-    assert_eq!(waiting(FRANK), 2);
-    // Nor one withdrawn.
+    assert_eq!(counts(ERIN), (1, 0));
+    assert_eq!(counts(FRANK), (2, 0));
+    // A motion withdrawn waits for nobody.
     ok(push(
         &chain,
         vec![Wrapper::pack_from(LLC).close(first)],
         &[],
     ));
-    assert_eq!(waiting(FRANK), 1);
-    assert_eq!(waiting(DAVE), 1);
-    // Nor one whose voting period ended, closed or not.
+    assert_eq!(counts(FRANK), (1, 0));
+    assert_eq!(counts(DAVE), (1, 0));
+    // Nor does one whose voting period ended, closed or not; and one
+    // that passed and was not carried out in time is not ready.
+    // (Dave's 20 and the llc's 12 are 32 of 60 on the second.)
+    assert!(!vote(&chain, DAVE, second, true));
+    assert!(vote(&chain, LLC, second, true));
+    assert_eq!(counts(HARBOR), (0, 1));
     after(&chain, PERIOD + 1);
-    assert_eq!(waiting(FRANK), 0);
-    assert_eq!(waiting(DAVE), 0);
+    assert_eq!(counts(HARBOR), (0, 0));
+    assert_eq!(counts(DAVE), (0, 0));
 
     // A person is answered about itself; the registry's query service
     // about anybody; nobody else.
     propose(&chain, LLC, vec![mint(UNION, 634)], false);
     let told = role_info(&chain, roles::QUERY_SERVICE, UNION, DAVE)?;
-    assert_eq!((told.public, told.waiting), (true, 1));
+    assert_eq!((told.public, told.waiting, told.ready), (true, 1, 0));
     for sender in [MALLORY, ERIN] {
         let error = role_info(&chain, sender, UNION, DAVE).unwrap_err();
         assert!(

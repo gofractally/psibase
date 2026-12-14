@@ -387,21 +387,32 @@ pub mod read {
             .collect()
     }
 
-    /// How many motions of `account` wait for the vote of `member`:
-    /// open, in their voting period, and not voted on by it. None for
-    /// an account this service does not govern, or one that does not
-    /// list `member`.
-    pub fn waiting_count(member: AccountNumber, account: AccountNumber, now: u32) -> u32 {
+    /// What the registry is told of `account` for `member`, as
+    /// `(waiting, ready)`. `waiting`: the motions `member` can still
+    /// vote on: open, in their voting period, not yet passed, and not
+    /// voted on by it. `ready`: the motions that passed and only wait to
+    /// be carried out (open, in their voting period). Both are none for
+    /// an account this service does not govern, and for anybody who is
+    /// not a member of it.
+    pub fn counts(member: AccountNumber, account: AccountNumber, now: u32) -> (u32, u32) {
         let Some(union) = governing(account) else {
-            return 0;
+            return (0, 0);
         };
         if union.votes_of(member).is_none() {
-            return 0;
+            return (0, 0);
         }
-        motions_of(account)
-            .iter()
-            .filter(|m| m.is_open(now) && !m.votes.iter().any(|v| v.member == member))
-            .count() as u32
+        let (mut waiting, mut ready) = (0, 0);
+        for motion in motions_of(account) {
+            if !motion.is_open(now) {
+                continue;
+            }
+            if tally(&union, &motion).passed() {
+                ready += 1;
+            } else if !motion.votes.iter().any(|v| v.member == member) {
+                waiting += 1;
+            }
+        }
+        (waiting, ready)
     }
 
     /// Whether `account` has a motion that could be carried out now.
@@ -797,13 +808,15 @@ pub mod service {
     /// What the registry's menu shows of `role` for `person`: whether
     /// anyone may view the account (a union's members, votes and
     /// motions are answered to anybody, so: yes, for an account this
-    /// service governs), and how many of its motions wait for the
-    /// person's vote. The registry's contract (`roles::RoleInfo`; this
-    /// service says that it answers, `roles::informs`, as its package is
-    /// installed): answered to the person and to the registry's query
-    /// service (`roles+1`), anybody else is refused. Those two are never
-    /// refused: an account that is not a union, or a person who is not a
-    /// member, is answered `{false, 0}` and `{.., 0}`.
+    /// service governs); how many of its motions the person can still
+    /// vote on (`waiting`); and how many passed and only wait to be
+    /// carried out (`ready`: told to every member). The registry's
+    /// contract (`roles::RoleInfo`; this service says that it answers,
+    /// `roles::informs`, as its package is installed): answered to the
+    /// person and to the registry's query service (`roles+1`), anybody
+    /// else is refused. Those two are never refused: an account that is
+    /// not a union answers `{false, 0, 0}`, and somebody who is not a
+    /// member is told no motions.
     #[action]
     fn roleInfo(role: AccountNumber, person: AccountNumber) -> RoleInfo {
         let sender = get_sender();
@@ -811,9 +824,11 @@ pub mod service {
             sender == person || sender == roles::QUERY_SERVICE,
             "not authorized: a person is answered about itself",
         );
+        let (waiting, ready) = read::counts(person, role, now());
         RoleInfo {
             public: read::governing(role).is_some(),
-            waiting: read::waiting_count(person, role, now()),
+            waiting,
+            ready,
         }
     }
 
