@@ -72,9 +72,11 @@ last line counts them ("N checks passed, M skipped").
 --keep leaves the node running when the script ends.
 --from <phase> (c3b, c5 or c6) runs from that phase on the chain and the vaults
 a run with --keep left: for working on one phase without the others.
---tcp also checks the node over TLS on TCP with a bearer token (the
-development certificate authority in ~/.psibase-dev-ca), not only over
-the unix socket.
+--tcp also checks the node over TLS on TCP with a bearer token, not only
+over the unix socket. The certificate authority that signed the node's
+certificate is the one the boot script was given: PSIBASE_CA, its
+directory (ca.pem in it). It has no default: without it --tcp is refused
+before anything is booted.
 """
 import json
 import os
@@ -111,6 +113,12 @@ PSIBASE = NODE + '/rust/release/psibase'
 # the boot script) where a node of somebody else's already runs as psibase.localhost.
 HOSTNAME = os.environ.get('CLPSI_HOST', 'psibase.localhost')
 API = ['-a', 'http://' + HOSTNAME + '/', '--proxy', 'unix:' + CHAIN + '/socket']
+# --tcp: the certificate authority of the node's certificate, by the name the boot script takes it by. No
+# default: a test never reaches for a certificate authority in the home of whoever runs it.
+TCP_CA = os.environ.get('PSIBASE_CA', '') + '/ca.pem'
+if '--tcp' in sys.argv and not os.path.isfile(TCP_CA):
+    sys.exit('--tcp needs PSIBASE_CA, the directory of the certificate authority the chain is booted with '
+             '(ca.pem in it): ' + ('it is not set' if not os.environ.get('PSIBASE_CA') else 'there is no ' + TCP_CA))
 PASSPHRASE = 'not a secret: a test'
 # The password of each test home's vault. It is given to `clpsi vault unlock` on standard input: clpsi reads
 # it from no variable and no file.
@@ -301,7 +309,7 @@ class User:
                         CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
         unlock_vault(self.env)
-        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
+        self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', TCP_CA]
                      if tcp else API)
         self.dev = ['--dev', 'tokens=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
                     # The plugins of the apps the wallet works with, and the
