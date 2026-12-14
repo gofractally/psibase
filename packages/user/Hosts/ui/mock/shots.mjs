@@ -26,61 +26,28 @@ const is = (got, want, what) => {
 };
 /** The states, in the story's order: where it starts, what is pressed, what must be on the screen. */
 const STATES = [
-    { n: "01", name: "nobody-yet", at: "me=alice&as=larimerllc&state=empty", check: async (p) => is(await p.locator(".empty").innerText(), "Nobody yet. Until somebody is added, nobody can write files for larimerllc.", "the empty list") },
-    { n: "02", name: "adding-alice", at: "me=alice&as=larimerllc&state=empty&typed=alice", check: async (p) => is(await p.locator("input[name=person]").inputValue(), "alice", "what is typed") },
+    { n: "01", name: "provide-hosting", at: "view=provider&me=acmehosting", check: async (p) => is(await p.locator("h1").innerText(), "Provide hosting", "the head") },
+    { n: "02", name: "registered", at: "view=provider&me=acmehosting", act: (p) => p.click("[data-do=register]"), check: async (p) => (is(await p.locator("h1").innerText(), "acmehosting is a provider", "the head"), is(await said(p), "acmehosting is registered.", "what the page says")) },
+    { n: "03", name: "your-providers", at: "me=alice", check: async (p) => (is(await p.locator("h1").innerText(), "Your providers", "the head"), is(await p.locator("[data-balance]").innerText(), "12.40 PSI", "the balance")) },
     {
-        n: "03",
-        name: "proposed",
-        at: "me=alice&as=larimerllc&state=empty&typed=alice",
-        act: (p) => p.click("[data-do=add]"),
+        n: "04",
+        name: "money-added",
+        at: "me=alice",
+        act: (p) => p.click("[data-do=pay]"),
+        check: async (p) => (is(await said(p), "5.00 PSI paid in advance to Acme Hosting.", "what the page says"), is(await p.locator("[data-balance]").innerText(), "17.40 PSI", "the balance after")),
+    },
+    {
+        n: "05",
+        name: "limit-for-a-shared-account",
+        at: "me=bob&as=larimerllc",
+        act: async (p) => (await p.fill("input[name=limit]", "8.00"), await p.click("[data-do=limit]")),
         check: async (p) => {
             is(await said(p), "Proposed for larimerllc — waiting for approval", "what the page says");
-            is(await p.locator("#said").getAttribute("data-kind"), "proposed", "its kind");
-            is(await p.locator("[data-waiting=alice] small").innerText(), "Proposed by alice · 1 of 2 approvals", "the waiting row");
-            is(await p.locator("[data-writer]").count(), 0, "people listed before the approval");
+            is(await p.locator("[data-limit]").innerText(), "Acme Hosting may take at most 5.00 PSI a month. Lowering it counts from next month.", "the limit that holds until it is approved");
         },
     },
-    { n: "04", name: "approver-reads", at: "view=approve&me=bob&state=proposed", check: async (p) => is(await p.locator(".sheet b").innerText(), "Let alice write files for larimerllc", "the sentence an approver reads") },
-    { n: "05", name: "approved-and-sent", at: "view=approve&me=bob&state=proposed", act: (p) => p.click("[data-do=approve]"), check: async (p) => is(await said(p), "Approved and sent.", "what the page says") },
-    { n: "06", name: "listed", at: "me=bob&as=larimerllc&state=listed", check: async (p) => is(await p.locator("[data-writer=alice] small").innerText(), "Since Dec 14 · approved by alice and bob", "the listed row") },
-    {
-        n: "07",
-        name: "removal-proposed",
-        at: "me=bob&as=larimerllc&state=listed",
-        act: (p) => p.click("[data-remove=alice]"),
-        check: async (p) => {
-            is(await said(p), "Proposed for larimerllc — waiting for approval", "what the page says");
-            is(await p.locator("[data-writer=alice] .chip").innerText(), "Removal waiting for approval", "the row");
-        },
-    },
-    { n: "08", name: "writer-as-herself", at: "me=alice&state=listed", check: async (p) => is(await p.locator("[data-leave=larimerllc]").innerText(), "Stop writing for larimerllc", "the writer's own button") },
-    { n: "09", name: "stop-writing-asked", at: "me=alice&state=listed", act: (p) => p.click("[data-leave=larimerllc]"), check: async (p) => is(await p.locator(".sheet b").innerText(), "Stop writing files for larimerllc?", "the question") },
-    {
-        n: "10",
-        name: "stopped-writing",
-        at: "me=alice&state=listed",
-        act: async (p) => (await p.click("[data-leave=larimerllc]"), await p.click("[data-do=leave]")),
-        check: async (p) => {
-            is(await said(p), "You no longer write files for larimerllc.", "what the page says");
-            is(await p.locator("[data-writes-for]").count(), 0, "accounts she still writes for");
-        },
-    },
-    { n: "11", name: "not-on-the-list", at: "view=files&me=carol&as=larimerllc&state=listed", check: async (p) => is(await said(p), "carol is not allowed to write files for larimerllc. Nothing was uploaded.", "the refusal") },
-    { n: "12", name: "one-person", at: "me=dave&state=own", check: async (p) => is(await p.locator("[data-writer=erin] small").innerText(), "Since Dec 12 · added by you", "one person's list") },
-    {
-        n: "13",
-        name: "one-person-adds",
-        at: "me=dave&state=own&typed=bob",
-        act: (p) => p.click("[data-do=add]"),
-        check: async (p) => {
-            is(await said(p), "bob may write files for dave now.", "what the page says");
-            is(await p.locator("#said").getAttribute("data-kind"), "done", "its kind (no approvals for one person)");
-        },
-    },
-    { n: "14", name: "provide-hosting", at: "view=provider&me=acmehosting", check: async (p) => is(await p.locator("h1").innerText(), "Provide hosting", "the head") },
-    { n: "15", name: "registered", at: "view=provider&me=acmehosting", act: (p) => p.click("[data-do=register]"), check: async (p) => is(await p.locator("h1").innerText(), "acmehosting is a provider", "the head") },
 ];
-const PLUMBING = /host key|root update|session|signature|multi-?sig|auth service|\baction\b|pssz|\bcid\b/i;
+const PLUMBING = /host key|root update|session|signature|multi-?sig|auth service|\baction\b|pssz|\bcid\b|\bcap\b|deposit|writer/i;
 
 const browser = await chromium.launch({ executablePath: exe, headless: true });
 let failed = 0;

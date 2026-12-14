@@ -1,12 +1,15 @@
 // THE HOSTS PAGE, AS A LAYOUT TO LOOK AT (see hooks.js: every answer is made up, nothing is sent).
 //
-// Two things a person does here: say WHO MAY WRITE FILES for an account ("People"), and register as a provider
-// ("Provide hosting"). The page holds no rule of its own: what an account's send becomes (done at once, or a
-// proposal that waits for the account's approvers) is the answer's kind, as for every app in a role.
+// Only what is the same for every kind of provider: an account's providers, what it paid each in advance and
+// the most each may take in a month ("Your providers"), and registering as a provider ("Provide hosting").
+// WHO MAY CHANGE WHICH FOLDER IS NOT HERE: that is a share, on the folder itself, in Files
+// (../../../Ipfs/ui/mockups/change.html). The page holds no rule of its own: what an account's send becomes
+// (done at once, or a proposal that waits for the account's approvers) is the answer's kind, as for every app
+// in a role.
 //
-// WORDS. On the screen: provider, files, write, approve, balance. Never: host key, root, session, signature,
-// multi-sig, auth service, action.
-import { acting, hooks, me, scheme } from "./hooks.js";
+// WORDS. On the screen: provider, balance, paid in advance, limit, approve. Never: host key, root, session,
+// signature, multi-sig, auth service, action, deposit address, cap.
+import { hooks, me, scheme } from "./hooks.js";
 
 if (scheme === "dark" || scheme === "light") document.documentElement.dataset.scheme = scheme;
 const here = new URLSearchParams(location.search);
@@ -36,155 +39,38 @@ const tabs = (on) =>
     h(
         "nav",
         { class: "tabs" },
-        h("a", { href: `?${new URLSearchParams({ ...Object.fromEntries(here), view: "people" })}`, class: on === "people" ? "on" : "", text: "People" }),
+        h("a", { href: `?${new URLSearchParams({ ...Object.fromEntries(here), view: "mine" })}`, class: on === "mine" ? "on" : "", text: "Your providers" }),
         h("a", { href: `?${new URLSearchParams({ ...Object.fromEntries(here), view: "provider" })}`, class: on === "provider" ? "on" : "", text: "Provide hosting" }),
     );
 
-// ------------------------------------------------------------------ who may write files for an account
+// ------------------------------------------------------------------ an account's providers: balance, money in advance, monthly limit
 
-const people = () => {
+const mine = () => {
     const account = hooks.account();
     const how = hooks.sends(account);
-    const own = !acting;
-    const writers = hooks.writers(account);
-    const waiting = hooks.waiting(account);
-    const input = h("input", { name: "person", placeholder: "Account name", autocomplete: "off", autocapitalize: "none", maxlength: "18", "aria-label": "Add a person" });
-    if (here.get("typed")) input.value = here.get("typed");
-    const add = () => {
-        const who = input.value.trim().toLowerCase();
-        if (!who) return;
-        here.delete("typed");
-        if (!hooks.exists(who)) said = { kind: "bad", text: `There is no account ${who}. Nothing was sent.` };
-        else if (writers.some((w) => w.who === who)) said = { kind: "bad", text: `${who} may write files for ${account} already.` };
-        else sayOf(hooks.add(account, who), account, `${who} may write files for ${account} now.`);
-        draw();
-    };
-    const remove = (who) => {
-        sayOf(hooks.remove(account, who), account, `${who} can no longer write files for ${account}.`);
-        draw();
-    };
-    const rows = [
-        ...writers.map((w) => {
-            const leaving = waiting.some((p) => p.remove === w.who);
-            return h(
-                "div",
-                { class: "row", "data-writer": w.who },
-                face(w.who),
-                h("div", { class: "who" }, h("b", { text: w.who }), h("small", { text: `Since ${w.since} · ${how.shared ? `approved by ${list(w.by)}` : "added by you"}` })),
-                leaving ? h("span", { class: "chip", text: "Removal waiting for approval" }) : h("button", { class: "btn danger", type: "button", "data-remove": w.who, onclick: () => remove(w.who), text: "Remove" }),
-            );
-        }),
-        ...waiting
-            .filter((p) => p.add)
-            .map((p) =>
+    const own = account === me;
+    return [
+        tabs("mine"),
+        h("h1", { text: own ? "Your providers" : `${account}'s providers` }),
+        h("p", { class: "lead", text: `Who keeps ${own ? "your" : `${account}'s`} files, what ${own ? "you have" : `${account} has`} paid each in advance, and the most each may take in a month.${how.shared ? ` A change here needs ${how.needed} of ${account}'s ${how.of} approvers.` : ""}` }),
+        saidLine(),
+        hooks.providers(account).map((p) => {
+            const limit = h("input", { name: "limit", value: p.limit, inputmode: "decimal", "aria-label": "Monthly limit in PSI", style: "max-width:110px;flex:none" });
+            const amount = h("input", { name: "amount", value: "5.00", inputmode: "decimal", "aria-label": "Amount in PSI", style: "max-width:110px;flex:none" });
+            return [
+                h("h2", { text: p.offers.join(" · ") }),
                 h(
                     "div",
-                    { class: "row", "data-waiting": p.add },
-                    face(p.add),
-                    h("div", { class: "who" }, h("b", { text: p.add }), h("small", { text: `Proposed by ${p.by} · ${p.approved.length} of ${how.needed} approvals` })),
-                    h("span", { class: "chip", text: "Waiting for approval" }),
+                    { class: "card", "data-provider": p.account },
+                    h("div", { class: "row" }, face(p.account), h("div", { class: "who" }, h("b", { text: p.name }), h("small", { text: `${p.account} · ${p.countries} · ${p.verified ? "verified" : "not verified"} · ${p.price}` }))),
+                    h("div", { class: "row" }, h("div", { class: "who" }, h("b", { "data-balance": "", text: `${p.balance} PSI` }), h("small", { text: `Paid in advance · ${p.used} PSI used this month` })), h("form", { class: "pair", onsubmit: (e) => (e.preventDefault(), sayOf(hooks.pay(account, p.account, amount.value), account, `${amount.value} PSI paid in advance to ${p.name}.`), draw()) }, amount, h("button", { class: "btn", type: "submit", "data-do": "pay", text: "Add money" }))),
+                    h("div", { class: "row" }, h("div", { class: "who" }, h("b", { text: "Monthly limit" }), h("small", { "data-limit": "", text: `${p.name} may take at most ${p.limit} PSI a month. Lowering it counts from next month.` })), h("form", { class: "pair", onsubmit: (e) => (e.preventDefault(), sayOf(hooks.setLimit(account, p.account, limit.value), account, `${p.name} may take at most ${limit.value} PSI a month now.`), draw()) }, limit, h("button", { class: "btn", type: "submit", "data-do": "limit", text: "Save" }))),
                 ),
-            ),
-    ];
-    const mine = own ? hooks.writesFor(me) : [];
-    const leavingAsk = here.get("ask") === "leave" && mine[0];
-    return [
-        tabs("people"),
-        h("h1", { text: `Who may write files for ${own ? "you" : account}` }),
-        h("p", {
-            class: "lead",
-            text: how.shared
-                ? `${account} sends only what ${how.needed} of its ${how.of} approvers agree to, so it cannot save a file by itself. The people here write its files on their own, each signing in as themselves. ${account}'s balance with its providers pays for what they store.`
-                : "You can always write your own files. People you add here can write them too, and your balance with your providers pays for what they store.",
+            ];
         }),
-        saidLine(),
-        h("h2", { text: "People" }),
-        h("div", { class: "card" }, rows.length ? rows : h("p", { class: "empty", text: how.shared ? `Nobody yet. Until somebody is added, nobody can write files for ${account}.` : "Nobody but you." }), h("form", { class: "add row", onsubmit: (e) => (e.preventDefault(), add()) }, input, h("button", { class: "btn pri", type: "submit", "data-do": "add", text: "Add" }))),
-        h("p", {
-            class: "foot",
-            text: `Somebody on this list can add, replace and delete ${own ? "your" : `${account}'s`} files and use up ${own ? "your" : "its"} storage. They cannot change this list, add money or take money back.${how.shared ? ` Changing the list needs ${how.needed} approvals.` : ""}`,
-        }),
-        mine.length
-            ? [
-                  h("h2", { text: "Accounts you write files for" }),
-                  h(
-                      "div",
-                      { class: "card" },
-                      mine.map((a) =>
-                          h(
-                              "div",
-                              { class: "row", "data-writes-for": a },
-                              face(a),
-                              h("div", { class: "who" }, h("b", { text: a }), h("small", { text: "You write its files as yourself" })),
-                              h("button", { class: "btn danger", type: "button", "data-leave": a, onclick: () => ((said = undefined), here.set("ask", "leave"), draw()), text: `Stop writing for ${a}` }),
-                          ),
-                      ),
-                  ),
-                  leavingAsk
-                      ? h(
-                            "div",
-                            { class: "card sheet", role: "alertdialog", "aria-label": `Stop writing for ${leavingAsk}` },
-                            h("p", {}, h("b", { text: `Stop writing files for ${leavingAsk}?` })),
-                            h("p", { class: "lead", text: `You will still read its files as long as you are one of its approvers. To write again, ${leavingAsk} has to add you, which needs its approvals.` }),
-                            h(
-                                "div",
-                                { class: "acts" },
-                                h("button", { class: "btn", type: "button", onclick: () => (here.delete("ask"), draw()), text: "Cancel" }),
-                                h("button", { class: "btn pri", type: "button", "data-do": "leave", onclick: () => (hooks.leave(leavingAsk), here.delete("ask"), (said = { kind: "done", text: `You no longer write files for ${leavingAsk}.` }), draw()), text: "Stop writing" }),
-                            ),
-                        )
-                      : null,
-              ]
-            : null,
+        h("p", { class: "foot", text: `Up to 5 providers. To take back what is paid in advance, give the provider notice first (${hooks.providers(account)[0]?.notice ?? "30 days"}).` }),
     ];
 };
-
-// ------------------------------------------------------------------ what an approver is shown (Shared accounts' page)
-
-const approval = () => {
-    const p = hooks.waiting("larimerllc")[0];
-    const how = hooks.sends("larimerllc");
-    const sentence = p && (p.add ? `Let ${p.add} write files for larimerllc` : `Stop ${p.remove} writing files for larimerllc`);
-    return [
-        h("h1", { text: "What an approver sees" }),
-        h("p", { class: "lead", text: `${me} opens larimerllc's waiting list in Shared accounts. The sentence and the lines under it are Hosts' own words for what would be sent.` }),
-        h(
-            "div",
-            { class: "frame" },
-            h("small", { text: "Shared accounts · larimerllc · Waiting" }),
-            saidLine(),
-            p
-                ? h(
-                      "div",
-                      { class: "card sheet" },
-                      h("p", {}, h("b", { text: sentence })),
-                      h("p", { class: "lead", text: p.add ? `${p.add} will be able to add, replace and delete larimerllc's files at its providers, signing in as ${p.add}. larimerllc's balance pays. ${p.add} cannot change this list or move money.` : `${p.remove} will no longer be able to write larimerllc's files. What ${p.remove} wrote stays.` }),
-                      h("p", { class: "foot", style: "margin:10px 0 0", text: `Proposed by ${p.by} · ${p.approved.length} of ${how.needed} approvals (${list(p.approved)})` }),
-                      h(
-                          "div",
-                          { class: "acts" },
-                          h("button", { class: "btn", type: "button", text: "Not now" }),
-                          h("button", { class: "btn pri", type: "button", "data-do": "approve", onclick: () => ((said = hooks.approve(p.id).kind === "sent" ? { kind: "done", text: "Approved and sent." } : { kind: "done", text: "Approved. It waits for one more." }), draw()), text: "Approve and send" }),
-                      ),
-                  )
-                : h("p", { class: "empty", text: "Nothing waits for you." }),
-        ),
-    ];
-};
-
-// ------------------------------------------------------------------ what somebody not on the list is told (Files' page)
-
-const refusal = () => [
-    h("h1", { text: "Somebody who is not on the list" }),
-    h("p", { class: "lead", text: `${me} is one of larimerllc's approvers and reads its files, but is not on the list. This is what Files says when ${me} tries to upload.` }),
-    h(
-        "div",
-        { class: "frame" },
-        h("small", { text: "Files · larimerllc" }),
-        h("p", { id: "said", class: "said bad", role: "alert", "data-kind": "bad", text: `${me} is not allowed to write files for larimerllc. Nothing was uploaded.` }),
-        h("div", { class: "card sheet" }, h("p", { class: "lead", text: "An approver of larimerllc can add you under Hosts › People. It needs larimerllc's approvals." }), h("div", { class: "acts" }, h("button", { class: "btn plain", type: "button", text: "Open Hosts" }))),
-    ),
-];
 
 // ------------------------------------------------------------------ a provider registers
 
@@ -216,7 +102,7 @@ const provider = () => {
 };
 
 function draw() {
-    const view = here.get("view") ?? "people";
-    page.replaceChildren(...(view === "approve" ? approval() : view === "files" ? refusal() : view === "provider" ? provider() : people()).flat(Infinity).filter(Boolean));
+    const view = here.get("view") ?? "mine";
+    page.replaceChildren(...(view === "provider" ? provider() : mine()).flat(Infinity).filter(Boolean));
 }
 draw();

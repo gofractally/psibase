@@ -54,3 +54,6 @@ h2 { font-size:13px; font-weight:400; color:var(--dim); text-transform:uppercase
     .acts .btn { flex:1; }
     .mockline { padding:0 28px; }
 }
+.pair { display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:flex-end; }
+.pair input { min-height:44px; border:1px solid var(--line); border-radius:10px; padding:0 12px; background:var(--bg); }
+@media (max-width:700px) { .row > .pair { margin-left:0; flex:1 1 100%; justify-content:flex-start; } }
