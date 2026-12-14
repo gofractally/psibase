@@ -15,8 +15,10 @@
 //   g  two deep: a LEGACY call from the union's own page is told the team, never the person; a legacy vote unwinds
 //      from the team downward (auth-multi's ask only) into one proposal
 //   h  a rung that cannot be entered (hold, through the team) leaves the person IN THE TEAM, in plain words
-//   j  A REAL REMOVAL ON THE CHAIN: the person is taken out of an account they act as (by a key that is a member of
-//      it, from the command line) while its form is typed in; the next Save sends NOTHING and the blocking notice is up
+//   j  A REAL REMOVAL ON THE CHAIN, NOTHING PRESSED: the person is taken out of an account they act as (by a key that
+//      is a member of it, from the command line) while its form is typed in on an app's page; the blocking notice
+//      comes up BY ITSELF (the auth service's client plugin says the members changed, and the stack is confirmed again
+//      at that event's block), no app stays framed and nothing is sent
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
 //
@@ -36,7 +38,10 @@
 //   Home, `mayFrame` without the stack's auth services                                          -> e
 //   Home, `sendHold`/`leftRole` not holding (the role left with a passing note, frames kept)    -> i
 //   Home, `confirmDown` dropping the whole role                                                 -> h
-//   Home, a send in a role not confirmed again before it goes on                                -> j
+//   Home, the members event not listened to (`hearMembers`)                                     -> j
+//   Home, the frame not told the event's block (`roleUse`): the level is read before the block is done -> j, most runs
+//   (Home, a send in a role not confirmed again before it goes on: by its unit test only since j changed; a
+//   removal on the chain is now heard before anything can be pressed.)
 //   Supervisor, `legacySaid` letting get-current-user run                                       -> g
 //   Supervisor, `callAnswer` answering a proposal as done                                       -> d
 // (The exports an app may call in a role are walked apart: roles-x.mjs.)
@@ -346,7 +351,7 @@ try {
     }
 
     // j. A REAL REMOVAL. The person enters `gone`, types in its Profile form; the walk's key (a member) then takes
-    // the person out of the account ON THE CHAIN; the Save that follows must send nothing.
+    // the person out of the account ON THE CHAIN. NOTHING IS PRESSED: the notice must come by itself.
     await page.goto(`${HOME}/`);
     await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
     if ((await rolePath())?.length) {
@@ -363,18 +368,18 @@ try {
         await gf.fill("#display-name", "Gone " + gone);
         if (await gf.locator("#save:not([disabled])").waitFor({ timeout: 10000 }).then(() => true, () => false)) break;
     }
-    cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([keyMember])]));
-    push([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: gone } }]);
     from = p.log.length;
     const appliedBefore = p.log.filter((l) => /Transaction applied/.test(l)).length;
-    await gf.click("#save");
-    const noticed = await page.waitForSelector("#role-left", { timeout: 40000 }).then(() => true, () => false);
+    cli(["push", "-s", keyFile, "-"], JSON.stringify([goneRecord([keyMember])]));
+    const noticed = await page.waitForSelector("#role-left", { timeout: 20000 }).then(() => true, () => false);
+    // (The registry's list of the person's accounts, brought up to date: after the wait, so that it is not what was heard.)
+    push([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: gone } }]);
     await page.waitForTimeout(6000);
     const goneWords = noticed ? (await page.locator("#role-left-words").innerText()).trim() : "(no blocking notice came up)";
     const window_ = await page.locator("#ask-strip").count();
     const out = p.log.filter((l) => /Transaction applied/.test(l)).length - appliedBefore;
     await shot("j-removed");
-    say(noticed && goneWords.includes(gone) && window_ === 0 && out === 0 && (await rolePath()) === null && (await page.evaluate(() => window.__home.frames.length)) === 0, `j. TAKEN OUT OF THE ACCOUNT ON THE CHAIN, THE NEXT SAVE SENDS NOTHING AND THE NOTICE IS UP: "${goneWords}"; a question window: ${window_}; applied since the press: ${out}; role: ${JSON.stringify(await rolePath())}`);
+    say(noticed && goneWords.includes(gone) && window_ === 0 && out === 0 && (await rolePath()) === null && (await page.evaluate(() => window.__home.frames.length)) === 0, `j. TAKEN OUT OF THE ACCOUNT ON THE CHAIN WITH ITS FORM OPEN, NOTHING PRESSED: THE NOTICE COMES BY ITSELF within 20 s: "${goneWords}"; a question window: ${window_}; applied since the press: ${out}; role: ${JSON.stringify(await rolePath())}`);
     await page.locator("#role-left-ok").click({ timeout: 5000 }).catch(() => undefined);
     let jf;
     for (let i = 0; i < 60 && !(jf = frameOf(page, "profiles")); i++) await page.waitForTimeout(500);
