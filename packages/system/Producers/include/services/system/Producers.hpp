@@ -88,6 +88,17 @@ namespace SystemService
       /// |--------|-----------|------------|
       /// | weak   | 1         | ⌈n/3⌉      |
       /// | strong | ⌊n/2⌋ + 1 | ⌊2n/3⌋ + 1 |
+      ///
+      /// Who the producers are is proven by their ACCOUNTS
+      /// (gofractally/psibase#2536). For a transaction (`checkAuthSys`)
+      /// each producer of the consensus in force is asked through its own
+      /// account's auth service, with the transaction's claims, and those
+      /// that say yes are counted against the threshold; for a staged
+      /// transaction (`isAuthSys`, `isRejectSys`) the producers' accounts
+      /// among those that accepted or rejected are counted. The key a
+      /// producer signs blocks with signs nothing else: its claim in a
+      /// transaction counts for nothing, and a producer without one
+      /// authorizes no more than its account does.
       static constexpr auto producerAccountWeak   = psibase::AccountNumber("producers+2");
       static constexpr auto producerAccountStrong = psibase::AccountNumber("producers+3");
 

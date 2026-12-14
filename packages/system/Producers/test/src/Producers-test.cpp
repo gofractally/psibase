@@ -158,8 +158,8 @@ SCENARIO("Producers")
       {
          auto newProds = std::vector<Producer>{prod_dana, prod_elena, prod_frank};
          REQUIRE(producers.to<Producers>().setProducers(newProds).succeeded());
-         REQUIRE(alice.to<Producers>().getThreshold(weak).returnVal() == 1);
-         REQUIRE(alice.to<Producers>().getThreshold(strong).returnVal() == 2);
+         REQUIRE(rando.to<Producers>().getThreshold(weak).returnVal() == 1);
+         REQUIRE(rando.to<Producers>().getThreshold(strong).returnVal() == 2);
       }
 
       WHEN("CFT Producer set changed")
@@ -1298,6 +1298,18 @@ TEST_CASE("Producers: a producer's account that is another account's is asked th
       CHECK(!acts(root, {gary_keys}));
       // ... and the two others still decide
       CHECK(acts(root, {gary_keys, elena_keys}));
+   }
+
+   SECTION("a producer whose name is no account's is not counted, and stops nothing")
+   {
+      t.setAuth<AuthSig::AuthSig>(frank.id, frank_keys.first);
+      auto withNobody = std::vector<Producer>{keyless(AccountNumber{"nobody"}), keyless(dana.id),
+                                              keyless(elena.id), keyless(frank.id)};
+      REQUIRE(producers.to<Producers>().setProducers(withNobody).succeeded());
+      settle(t);
+      // Four producers under CFT: three must agree, and three can
+      CHECK(!acts(root, {gary_keys, elena_keys}));
+      CHECK(acts(root, {gary_keys, elena_keys, frank_keys}));
    }
 
    SECTION("a chain of owners that does not end is cut by the limit of nested calls")
