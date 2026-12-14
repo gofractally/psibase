@@ -290,7 +290,9 @@ const main = async () => {
             expect(shown.heading === "This host does not create accounts" && shown.title === shown.heading, `the page's heading and title: ${JSON.stringify([shown.heading, shown.title])}`);
             expect(!/create an account/i.test(`${shown.title} ${shown.words}`), `the page speaks of creating an account: ${shown.words}`);
             same([shown.ways, shown.steps], [0, 0], "ways to sign up offered, and the steps of a sign-up shown");
-            expect(shown.words.includes(`x-signup.${hostB} is not giving invitations`), `the page does not say that this host gives no invitations: ${shown.words}`);
+            expect(shown.words.includes("this host is not giving invitations"), `the page does not say that this host gives no invitations: ${shown.words}`);
+            // (The fault: the service's own address on the node, "x-signup.<host>", said to a visitor.)
+            expect(!shown.words.includes("x-signup."), `the page names the sign-up service's own address: ${shown.words}`);
             // What is true there is offered: the way to log in
             same(shown.logIn, `https://supervisor.${hostB}:${B.port}/sign-in.html?app=home&path=%2F`, "where \"Log in\" goes");
             console.log(`     node B's page: ${shown.words}`);
