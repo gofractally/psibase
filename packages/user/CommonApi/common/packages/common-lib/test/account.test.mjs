@@ -1061,6 +1061,8 @@ const docked = async ({ whoami = [{ account: "mallory" }], hello = { account: "a
     const p = await page({ whoami, framed: true, inDock: DOCK });
     const ready = p.account.ready;
     await settle();
+    // (The dock gives the word of the load, the page greets with it, and the dock answers.)
+    if (hello) p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "word", word: "w-0" } });
     if (hello) p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "hello", ...hello } });
     return { ...p, ready };
 };
@@ -1161,6 +1163,18 @@ test("dock.reload in a frame of the dock asks the dock to load the page's curren
     const error = await going.then(() => undefined, (e) => e);
     assert.equal(error?.name, "DockRefused");
     assert.equal(error.why, "busy");
+});
+
+test("a go asked before the page has greeted is asked right after its hello, not before", async () => {
+    const p = await docked({ hello: null });
+    const going = p.dock.go("/approve.html?request=1");
+    going.catch(() => undefined);
+    await settle();
+    // FAULT: the dock hears the go before the hello and refuses it (the page is not yet its slot's page).
+    assert.deepEqual(said(p, "go"), []);
+    fromDock(p, { type: "word", word: "w-1" });
+    assert.deepEqual(p.told.map(([m]) => m.type).filter((t) => t === "hello" || t === "go"), ["hello", "go"]);
+    assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/approve.html?request=1" }, DOCK]]);
 });
 
 test("dock.reload on a page of its own is the browser's reload", async () => {
