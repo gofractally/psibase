@@ -5,7 +5,9 @@
 // A request names an operation and a key reference. What goes back is a
 // public key, a signature or derived bytes; never a private key, a
 // sub-seed or V.
+import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
+import { createBase58check } from "@scure/base";
 
 import { ERASABLE, IMPORTED, type KeyRef, Keys, VaultError } from "./core";
 import { type Epochs, grantOf } from "./enter/kept";
@@ -47,10 +49,19 @@ export type Op =
     | { op: "list-erasable" }
     /** From Supervisor's `host` service only: the plugins' key store. */
     | KeyStoreOp
+    /**
+     * From Supervisor's `host` service only: ONE APP'S OWN KEYS, FOR THAT APP'S CLIENT PLUGIN. `app` is the app
+     * whose plugin asked, by the host's word (its broker's stamp); `request` is one of `OWN_OPS`, answered
+     * exactly as it is answered to that app itself. The same keys by another way, and no others.
+     */
+    | { op: "ks/own"; account: string; app: string; request: Op }
     /** Asks that the vault's own page destroy one, after its prompt and the passkey. */
     | { op: "destroy-ticket"; seed: string };
 
 const MAX_ITEMS = 256;
+
+/** What `ks/own` carries: what a wallet asks about its own sub-seeds' keys. Nothing that hands out a secret, makes or destroys a sub-seed, or is the host's own. */
+const OWN_OPS = ["status", "extended-public", "sign", "list-imported", "export-ticket", "import-ticket"];
 
 const refOf = (wire: WireRef): KeyRef => ({
     seed: wire.seed,
@@ -89,6 +100,20 @@ export const answer = async (service: string, account: string, request: Op, epoc
         // who asked has the visitor taken to where the keys are placed.
         if (await grantOf(await chainHex(), account, epochs)) return { state: "unlocked", partition: true };
         throw await notPlaced(account);
+    }
+
+    if (request.op === "ks/own") {
+        // THE HOST SAYS WHICH APP'S PLUGIN ASKED, and nobody else can: an app that sent these words (through
+        // `host:vault`, where Supervisor names the app itself as the caller) is refused.
+        if (service !== "host") throw new VaultError("invalid-input", "not a request an app can make");
+        const { app, request: inner } = request;
+        if (typeof app !== "string" || accountNumber(app) === 0n) throw new VaultError("invalid-input", "the app is not an account's name");
+        if (typeof inner?.op !== "string" || !OWN_OPS.includes(inner.op)) throw new VaultError("invalid-input", "not a request about an app's own keys");
+        // Answered as to the app itself: the same code, the same keys.
+        const said = await answer(app, String(request.account), inner, epochs);
+        // (Bytes: the extended key's 78, not their text.)
+        if (inner.op === "extended-public") return { key: bytesToHex(createBase58check(sha256).decode((said as { extendedPublic: string }).extendedPublic)) };
+        return said;
     }
 
     if (typeof request.op === "string" && request.op.startsWith("ks/")) {
