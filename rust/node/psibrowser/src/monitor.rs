@@ -506,13 +506,14 @@ fn ratio_text(value: Option<f32>) -> String {
     }
 }
 
-/// How long promotions at `promoted_pinned` bytes a second take to write as
-/// much as is pinned. Not how often the pinned set is rewritten: while there
-/// is a pinned cache every session allocates into pinned segments, so the
-/// set turns over at the rate of all that is allocated.
-fn rewritten_text(pinned_live: u64, promoted_pinned: f32) -> String {
-    if promoted_pinned > 0.0 && pinned_live > 0 {
-        match pinned_live as f32 / promoted_pinned / 60.0 {
+/// How long writing at `rate` bytes a second takes to write `bytes`: the
+/// promotions into pinned segments, as much as is live in the pinned ones;
+/// and all that is allocated, as many segments as are pinned (while there
+/// is a pinned cache every session allocates into pinned segments, so that
+/// is how long the pinned set takes to turn over).
+fn rewritten_text(bytes: u64, rate: f32) -> String {
+    if rate > 0.0 && bytes > 0 {
+        match bytes as f32 / rate / 60.0 {
             minutes if minutes < 99999.95 => format!("{minutes:.1} min"),
             _ => ">99999 min".to_string(),
         }
@@ -623,9 +624,17 @@ fn figures(shown: &Said, read_counted: bool) -> [Vec<Figure>; 3] {
     // objects that found theirs in a pinned segment (an estimate from
     // the sampled ones), against the part of the live bytes that is
     // pinned. And how long the promotions into pinned segments take to
-    // write as much as is pinned, at their rate of the last ten seconds.
+    // write as much as is pinned, at their rate of the last ten seconds;
+    // and how long all that is allocated takes to fill as many segments
+    // as are pinned, which is how long a segment stays pinned: while
+    // there is a pinned cache every session allocates into pinned
+    // segments, and the oldest gives way.
     let hot_share = slow.hot_share();
     let rewritten = rewritten_text(pinned_live, slow.promoted_pinned);
+    let turnover = rewritten_text(
+        u64::from(said.segments_pinned) * SEGMENT_BYTES,
+        slow.allocated,
+    );
     let cache = [
         (
             "Hot share",
@@ -658,6 +667,7 @@ fn figures(shown: &Said, read_counted: bool) -> [Vec<Figure>; 3] {
             "0000.0",
         ),
         ("Promotions refill pinned in", rewritten, "00000.0 min"),
+        ("Pinned turns over in", turnover, "00000.0 min"),
     ];
     [fields.into(), through.into(), cache.into()]
 }
@@ -1761,6 +1771,7 @@ mod tests {
             read_sessions: 2,
             write_sessions: 1,
             background_sessions: 3,
+            segments_pinned: 3,
             ..Default::default()
         };
         let now = Flow {
@@ -1819,6 +1830,8 @@ mod tests {
                 ("Lift", "3.0"),
                 // 64 MiB pinned, half a MiB a second into pinned segments
                 ("Promotions refill pinned in", "2.1 min"),
+                // three segments pinned, 5000 bytes a second allocated
+                ("Pinned turns over in", "335.5 min"),
             ]
         );
         // Every value has the room it is given, in letters of one width for
@@ -1865,6 +1878,7 @@ mod tests {
             "Pinned",
             "Lift",
             "Promotions refill pinned in",
+            "Pinned turns over in",
         ] {
             dash(label);
         }
@@ -1901,6 +1915,7 @@ mod tests {
             Sessions read write background Read by users not counted Written by users Allocated \
             Write amp Background Sync padding Hot share % of object reads Samples /s \
             Pinned % of live bytes Lift Promoted Promotions refill pinned in min - > \
+            Pinned turns over in \
             Operations / s Synced / s Oldest reader behind emptied Active Read-only \
             Compactable Pending Queued Free Pinned Reads / s by segment, most \
             Freed / s by segment, most B KiB MiB GiB TiB 0123456789.";
