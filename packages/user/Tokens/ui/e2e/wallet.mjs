@@ -14,8 +14,10 @@
 //   CHAIN_DIR the node's directory (its socket): BOTH ARE NEEDED; without
 //             them the script says which is missing and does not start
 //             (chain-cli.mjs has their defaults)
-//   BOOT_KEY  the producer's private key file, on a chain whose producer
-//             signs (chain-cli.mjs: what the command line sends is signed)
+//   BOOT_KEY  the private key file of the producer's account, on a chain
+//             whose producer signs; its block-signing key is found in
+//             CHAIN_DIR (chain-cli.mjs: what the command line sends is
+//             signed, and BOOT_BLOCK_KEY)
 //   SHOTS     where screenshots go (default /tmp/tokens-shots)
 //   HISTORY_N how many extra transfers are made so that History has a
 //             second page (default 24; 0 skips the pagination check)

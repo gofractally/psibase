@@ -6,17 +6,27 @@
 //   PSIBASE    the client (default ~/psibase-tokens-build/rust/release/psibase)
 //   CHAIN_DIR  the node's directory, which holds its `socket` (default:
 //              the /tmp/tokens-chain* whose psinode listens on the port)
-//   BOOT_KEY   the producer's private key file, on a chain whose producer
-//              signs (boot-chain.sh's BOOT_KEY; default: `block.key` in
-//              CHAIN_DIR, if there is one). A chain booted without a key
-//              needs none.
+//   BOOT_KEY   the private key file of the producer's ACCOUNT (`prod`), on
+//              a chain whose producer signs (boot-chain.sh's BOOT_KEY). A
+//              chain booted without a key needs none.
+//   BOOT_BLOCK_KEY  the producer's BLOCK-SIGNING key file (default:
+//              `block.key` in CHAIN_DIR, where boot-chain.sh puts the one
+//              it makes for a chain with BOOT_KEY). It is another key than
+//              BOOT_KEY: it signs for the producers, whose authority `root`
+//              and the services' own accounts (`symbol` ...) end at, and
+//              `psibase create` sends as `root`.
 //
 // EVERYTHING THIS CLIENT SENDS IS SIGNED. The accounts it makes
 // (`cli.account`) authenticate with auth-sig and a key made for the run,
-// and each push carries that key's signature and, where there is one, the
-// producer's: so the same calls work on a chain with no `auth-any`
-// (ProdDefault) and on one whose accounts sign with nothing (DevDefault,
-// where a signature nobody asked for is checked and then not needed).
+// and each push carries that key's signature and, where there are any, the
+// producer's account's and the block key's: so the same calls work on a
+// chain with no `auth-any` (ProdDefault) and on one whose accounts sign
+// with nothing (DevDefault, where a signature nobody asked for is checked
+// and then not needed).
+//
+// A CHAIN WITH BOOT_KEY IS ASKED FIRST WHETHER THE PRODUCERS' AUTHORITY
+// TAKES A SIGNATURE (`producersSign`, below): the client is not made for
+// one where it does not.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -50,6 +60,66 @@ export function requireCli(port) {
     process.exit(2);
 }
 
+/**
+ * ON A CHAIN WHOSE PRODUCER SIGNS, WHAT IS SENT AS THE PRODUCERS' NEEDS THE
+ * BLOCK KEY'S SIGNATURE. Three things are asked of the chain, and what each
+ * answer other than the expected one means is said in the error thrown:
+ *
+ *  1. a push as `root` with no signature (`genesis.get_token`, which changes
+ *     nothing), over the node's socket, is REFUSED for want of `root`'s
+ *     authorization. Taken: the chain was booted without `--block-key`
+ *     (the producer's claim on chain is empty).
+ *  2. `psibase create` with no signature, through the https port as anybody
+ *     can reach it, is REFUSED for want of authorization, and no such
+ *     account exists afterwards (nobody can sign in as it). Made: as 1.
+ *  3. the push of 1 signed with the block key is TAKEN. Refused: the key
+ *     in the file is not the one the chain was booted with (`--block-key`
+ *     named another, or the file is another chain's), and nothing here
+ *     that acts as `root` or a service's account can work.
+ *
+ * `run` is the client's (arguments, standard input) over the socket; `bin`,
+ * `host`, `port` are for the request through the port; `accountKey` is any
+ * private key file (the account that must not come to exist would be on
+ * it). Returns one line saying what was seen.
+ */
+export function producersSign({ run, bin, host, port, accountKey, blockKey }) {
+    const probe = JSON.stringify([{ sender: "root", service: "genesis", method: "get_token", data: {} }]);
+    const said = (fn) => {
+        try {
+            fn();
+            return null; // taken
+        } catch (e) {
+            return `${e.stderr ?? ""}${e.stdout ?? ""}`.trim() || e.message;
+        }
+    };
+    const last = (text) => text.split("\n").filter(Boolean).pop()?.trim().slice(0, 160);
+    const unauthorized = /Authorization for \S+ -> \S+ failed/;
+
+    const unsigned = said(() => run(["push", "-"], probe));
+    if (unsigned === null)
+        throw new Error(
+            "an UNSIGNED push as `root` was taken: this chain was booted without `--block-key` (the producer's claim is empty). boot-chain.sh boots a chain that has BOOT_KEY with a block key",
+        );
+    if (!unauthorized.test(unsigned)) throw new Error(`an unsigned push as \`root\` failed, but not for want of authorization: ${last(unsigned)}`);
+
+    const name = `nokey${Array.from({ length: 5 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("")}`;
+    const api = ["-a", `https://${host}:${port}/`];
+    const created = said(() => execFileSync(bin, ["create", ...api, "-k", accountKey, name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+    const signsIn = said(() => execFileSync(bin, ["login", ...api, "--sign", accountKey, name], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) === null;
+    if (created === null || signsIn)
+        throw new Error(
+            `an UNSIGNED \`psibase create ${name}\` through port ${port} made the account: this chain was booted without \`--block-key\` (the producer's claim is empty)`,
+        );
+    if (!unauthorized.test(created)) throw new Error(`an unsigned \`psibase create\` through port ${port} failed, but not for want of authorization: ${last(created)}`);
+
+    const signed = said(() => run(["push", "--sign", blockKey, "-"], probe));
+    if (signed !== null)
+        throw new Error(
+            `a push as \`root\` signed with the block key (${blockKey}) was refused: that key is not the one this chain was booted with (\`--block-key\` named another key, or the file is another chain's). ${last(signed)}`,
+        );
+    return `unsigned as root: "${last(unsigned)}"; unsigned create through the port: "${last(created)}", and no account ${name}; signed with the block key: taken`;
+}
+
 /** The client for the node behind `port`; `null` if it or the node's socket cannot be found. */
 export function findCli(port) {
     const bin = process.env.PSIBASE ?? path.join(os.homedir(), "psibase-tokens-build/rust/release/psibase");
@@ -80,13 +150,33 @@ export function findCli(port) {
     const key = path.join(os.tmpdir(), `psibase-e2e-${process.pid}-${Date.now().toString(36)}.key`);
     execFileSync(bin, ["key", "generate", "-o", key], { stdio: ["ignore", "pipe", "pipe"] });
     process.on("exit", () => fs.rmSync(key, { force: true }));
-    // The producer's key, where the chain's producer signs.
-    const producerKey = process.env.BOOT_KEY ?? (fs.existsSync(`${dir}/block.key`) ? `${dir}/block.key` : undefined);
-    if (producerKey && !fs.existsSync(producerKey)) {
-        console.error(`cannot run: there is no key file at ${producerKey} (BOOT_KEY)`);
+    // The keys of a chain whose producer signs: its account's (`prod`)
+    // and its block-signing key, which signs for the producers (`root`,
+    // the services' accounts).
+    const producerKey = process.env.BOOT_KEY;
+    const blockKey = process.env.BOOT_BLOCK_KEY ?? (fs.existsSync(`${dir}/block.key`) ? `${dir}/block.key` : undefined);
+    for (const [file, variable] of [
+        [producerKey, "BOOT_KEY"],
+        [blockKey, "BOOT_BLOCK_KEY"],
+    ]) {
+        if (file && !fs.existsSync(file)) {
+            console.error(`cannot run: there is no key file at ${file} (${variable})`);
+            process.exit(2);
+        }
+    }
+    if (producerKey && !blockKey) {
+        console.error(`cannot run: the chain has BOOT_KEY, and its block-signing key is not at ${dir}/block.key, where boot-chain.sh puts it: set BOOT_BLOCK_KEY to the file`);
         process.exit(2);
     }
-    const signing = ["--sign", key, ...(producerKey ? ["--sign", producerKey] : [])];
+    if (producerKey) {
+        try {
+            console.log(`ok   what is the producers' needs the block key's signature — ${producersSign({ run, bin, host: process.env.PSIBASE_HOST ?? "psibase.localhost", port, accountKey: key, blockKey })}`);
+        } catch (e) {
+            console.error(`FAIL what is the producers' needs the block key's signature — ${e.message}`);
+            process.exit(1);
+        }
+    }
+    const signing = ["--sign", key, ...(producerKey ? ["--sign", producerKey] : []), ...(blockKey ? ["--sign", blockKey] : [])];
     /** A subcommand that sends a transaction, signed (see the top of this file). */
     const signed = ([sub, ...rest], input) => run([sub, ...signing, ...rest], input);
     const push = (actions) => signed(["push", "-"], JSON.stringify(actions));
