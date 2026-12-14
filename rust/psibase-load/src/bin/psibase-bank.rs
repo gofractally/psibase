@@ -111,9 +111,11 @@ struct SetupArgs {
     #[clap(long, value_name = "KEY")]
     sign: AnyPrivateKey,
 
-    /// Signs what the producers authorize (creating accounts): the block key
+    /// The key of the producer's account (not its block key): signs what
+    /// the producer sends (fuel) and what the producers authorize
+    /// (creating accounts)
     #[clap(long, value_name = "KEY")]
-    block_key: AnyPrivateKey,
+    producer_key: AnyPrivateKey,
 
     /// The producer, whose treasury pays the fuel
     #[clap(long, default_value = "prod", value_parser = AccountNumber::from_exact)]
@@ -693,7 +695,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                         &args.account_key,
                     ));
                 }
-                // Fuel, from the producer's treasury (the producer signs with nothing)
+                // Fuel, from the producer's treasury (signed with its account's key)
                 let fuel: Vec<psibase::Action> = names
                     .iter()
                     .zip(indexes)
@@ -739,10 +741,10 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                 }
                 let mut steps: Vec<(&str, Vec<psibase::Action>, Vec<AnyPrivateKey>)> = Vec::new();
                 if from_step == 0 {
-                    steps.push(("create", create, vec![args.block_key.clone()]));
+                    steps.push(("create", create, vec![args.producer_key.clone()]));
                 }
                 if args.fuel > 0 && from_step <= 1 {
-                    steps.push(("fuel", fuel, vec![]));
+                    steps.push(("fuel", fuel, vec![args.producer_key.clone()]));
                 }
                 steps.push(("fund", fund, vec![args.sign.clone()]));
                 let mut ok = true;
