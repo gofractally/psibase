@@ -268,7 +268,8 @@ class TestSites(unittest.TestCase):
             with a.get('/common/tapos/head', 'foo', headers={'Authorization': 'Bearer ' + value}) as reply:
                 self.assertNotEqual(reply.status_code, 500, value[:40])
 
-        # With the gate on, such a visitor is a signed-out visitor: sent to sign in, or refused, never 500
+        # With the gate on, such a visitor is a signed-out visitor: sent to enter (the chain as
+        # booted has a vault that takes part, so that is the entering page), or refused, never 500
         with a.put('/identity_gate', service='x-http', json={'required': True}) as reply:
             reply.raise_for_status()
         visit = dict(NAVIGATE)
@@ -277,7 +278,7 @@ class TestSites(unittest.TestCase):
             cookie = {'Cookie': '__Host-SESSION=' + value}
             with a.get('/index.html', 'foo', headers=dict(visit, **cookie), allow_redirects=False) as reply:
                 self.assertEqual(reply.status_code, 302, value[:40])
-                self.assertIn('/sign-in.html', reply.headers['Location'])
+                self.assertEqual(reply.headers['Location'], '/common/enter?path=/index.html')
             with a.get('/index.html', 'foo', headers=cookie, allow_redirects=False) as reply:
                 self.assertEqual(reply.status_code, 401, value[:40])
         # ... and the last step of sign-in does not set as a session what is not of a token's form
@@ -487,15 +488,23 @@ class TestSites(unittest.TestCase):
                 self.assertEqual(reply.headers['Cache-Control'], 'no-store')
                 return reply.headers['Location']
 
-        # No vault that takes part: straight to the sign-in page, as before
+        # The chain as booted has a vault that takes part: Supervisor names Vault, and every
+        # set has Supervisor. The entering page, on the app's own host, with the path
+        self.assertEqual(sent_to('/about.html?x=1'), '/common/enter?path=/about.html%3Fx%3D1')
+
+        # A vault that takes no part (one from before the entering page: its site has no
+        # frame for it): straight to the sign-in page, as before
+        gate(False)
+        a.push_action('vault', 'sites', 'remove', {'path': '/enter.html'})
+        a.wait(new_block())
+        gate(True)
         self.assertIn('//supervisor.%s/sign-in.html?app=foo&path=' % a.hostname, sent_to('/about.html?x=1'))
 
+        # The vault's pages as this test reads them, in place of the package's own
         gate(False)
-        vault = TestPackage('Vault', '1.0.0').depends('Sites')
-        vault.service('vault', data={'enter.html': 'the frame', 'frame.html': 'the own frame', 'other.html': 'another page'})
-        with tempfile.TemporaryDirectory() as dir:
-            make_package_repository(dir, [vault])
-            a.install(['Vault'], sources=[dir])
+        for path, text in [('/enter.html', 'the frame'), ('/frame.html', 'the own frame'), ('/other.html', 'another page')]:
+            a.push_action('vault', 'sites', 'storeSys', {'path': path, 'contentType': 'text/html',
+                                                          'contentEncoding': None, 'content': text.encode().hex()})
         # The app's own policy, which must not reach the page (below)
         a.push_action('foo', 'sites', 'setCsp', {'path': '*', 'csp': "default-src *; frame-ancestors *"})
         a.wait(new_block())
