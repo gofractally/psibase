@@ -17,12 +17,28 @@
 //! frees). Those segments are judged by the same policy in their turn. A
 //! segment with nothing live in it is released at no cost by any policy.
 //!
+//! Every policy sits under the engine's gate, as the rule it stands for
+//! does in the engine (`sal/src/compactor.rs`, `compact_threshold_pass`):
+//! a pass of the compactor takes the 8 youngest of the segments the rule
+//! names, and only if what is dead in them comes to a whole segment; a
+//! wholly freed segment waits at that gate too. `--no-gate` lifts it, to
+//! see what the gate costs or saves. (The engine adds to that sum the freed
+//! bytes of a segment that a younger one then pushes out of the 8; this
+//! program sums the 8 it takes.)
+//!
 //! # What comes out, per policy
 //!
 //! * **copied**: bytes the compactor wrote; and the write amplification,
-//!   (written + copied) / written, `written` being the sealed lives'.
+//!   (written + copied) / written. `written` is what the sessions that are
+//!   not the store's own put into the segments by the engine's counters
+//!   (allocated, less the background sessions' part and what syncs left
+//!   unused); in a recording without counters, the sealed segments, each
+//!   taken to be full.
 //! * **dead held**: bytes that were dead and still held, on average over
 //!   the recording and at their peak; and as a share of what was held.
+//! * **bloat**: what was held (segments, whole) over what was live in it,
+//!   on average and at its peak. The unwritten rest of a segment that is
+//!   being written counts as live, here as in the monitor.
 //! * **segments held**: at the end and at the peak.
 //!
 //! # What went through
@@ -98,8 +114,24 @@ enum Policy {
     Quiet { from: f64, to: f64, over_s: f64 },
     /// Move it when what is dead in it is more than its present rate of
     /// freeing would free in `patience_s` seconds, and at least `floor` of
-    /// it is dead.
-    Rate { patience_s: f64, floor: f64 },
+    /// it is dead. The rate is the larger of two averages of what is freed
+    /// in it a second, a fast one and a slow one ([`Rates`]).
+    ///
+    /// `from_sealing`: the averages begin when the segment is sealed, at
+    /// the freed count it has then, and are the means of what they have
+    /// seen since; and nothing is moved before it has been sealed for
+    /// `warm_s` seconds (a rate has to be seen before it is acted on).
+    /// Without it (`rate-from-zero`, as this program first had the rule) the
+    /// averages run from the segment's first frame and from 0, so that all
+    /// that is freed at sealing (the rest of a segment its session left
+    /// unwritten) is a burst of freeing in that quarter of a second, and an
+    /// average over an hour is next to nothing for most of its first hour.
+    Rate {
+        patience_s: f64,
+        floor: f64,
+        warm_s: f64,
+        from_sealing: bool,
+    },
 }
 
 impl Policy {
@@ -111,10 +143,29 @@ impl Policy {
                 let t = (s.quiet_for / over_s).clamp(0.0, 1.0);
                 share >= from + (to - from) * t
             }
-            Policy::Rate { patience_s, floor } => {
-                share >= floor && s.dead >= patience_s * s.fast.max(s.slow)
+            Policy::Rate {
+                patience_s,
+                floor,
+                warm_s,
+                ..
+            } => {
+                s.sealed_for >= warm_s
+                    && share >= floor
+                    && s.dead >= patience_s * s.fast.max(s.slow)
             }
         }
+    }
+
+    /// Whether a segment's averages begin at its sealing (see
+    /// [`Policy::Rate`]).
+    fn rate_from_sealing(&self) -> bool {
+        matches!(
+            self,
+            Policy::Rate {
+                from_sealing: true,
+                ..
+            }
+        )
     }
 
     fn parse(text: &str) -> Result<Policy, String> {
@@ -144,10 +195,18 @@ impl Policy {
             "rate" => Policy::Rate {
                 patience_s: take("patience", 600.0),
                 floor: take("floor", 0.05),
+                warm_s: take("warm", 30.0),
+                from_sealing: true,
+            },
+            "rate-from-zero" => Policy::Rate {
+                patience_s: take("patience", 600.0),
+                floor: take("floor", 0.05),
+                warm_s: 0.0,
+                from_sealing: false,
             },
             _ => {
                 return Err(format!(
-                    "{text}: no policy named {name} (fixed, quiet, rate)"
+                    "{text}: no policy named {name} (fixed, quiet, rate, rate-from-zero)"
                 ))
             }
         };
@@ -278,13 +337,23 @@ struct Recording {
 /// file can ask for any amount in a few megabytes, and is refused here.
 const MOST_CURVE_VALUES: usize = 1 << 30;
 
-fn read(path: &str) -> Result<Recording, String> {
+/// The part of a recording that is replayed: the frames whose time (Unix
+/// milliseconds) is from the first of these to the second.
+type Window = (u64, u64);
+const ALL: Window = (0, u64::MAX);
+
+fn read(path: &str, window: Window) -> Result<Recording, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
     let input = std::io::BufReader::with_capacity(1 << 20, file);
-    read_within(path, input, MOST_CURVE_VALUES)
+    read_within(path, input, window, MOST_CURVE_VALUES)
 }
 
-fn read_within(path: &str, input: impl std::io::Read, most: usize) -> Result<Recording, String> {
+fn read_within(
+    path: &str,
+    input: impl std::io::Read,
+    window: Window,
+    most: usize,
+) -> Result<Recording, String> {
     let mut reader = Reader::new(input).map_err(|e| format!("{path}: {e}"))?;
     let mut values = 0usize;
     let segment_bytes = reader.header.segment_bytes as f64;
@@ -297,6 +366,14 @@ fn read_within(path: &str, input: impl std::io::Read, most: usize) -> Result<Rec
     let mut through: Option<Through> = None;
     let mut reads_first: Vec<f64> = Vec::new();
     while let Some(store) = reader.next_frame().map_err(|e| format!("{path}: {e}"))? {
+        // (a frame before the window is read all the same: the frames after
+        // it say only what changed)
+        if store.time_ms < window.0 {
+            continue;
+        }
+        if store.time_ms > window.1 {
+            break;
+        }
         let frame = times_ms.len();
         times_ms.push(store.time_ms);
         written.get_or_insert(store.bytes_written);
@@ -438,8 +515,39 @@ struct Held {
     sealed_at: Option<usize>,
     fast: f64,
     slow: f64,
+    /// What is left, in each average, of the 0 it began at: an average that
+    /// began at a segment's sealing is divided by what is not ([`Held::rate`]).
+    fast_start: f64,
+    slow_start: f64,
     dead_before: f64,
     quiet_since: usize,
+}
+
+impl Held {
+    fn new(parts: Vec<Part>, capacity: f64, sealed_at: Option<usize>, frame: usize) -> Held {
+        Held {
+            parts,
+            capacity,
+            sealed_at,
+            fast: 0.0,
+            slow: 0.0,
+            fast_start: 1.0,
+            slow_start: 1.0,
+            dead_before: 0.0,
+            quiet_since: frame,
+        }
+    }
+
+    /// An average that began at 0 when the segment was sealed, as the mean
+    /// of what it has seen: without this the average over an hour says
+    /// almost nothing was freed for most of its first hour, whatever was.
+    fn rate(average: f64, start: f64) -> f64 {
+        if start < 1.0 {
+            average / (1.0 - start)
+        } else {
+            0.0
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -448,6 +556,9 @@ struct Outcome {
     written: f64,
     dead_sum: f64,
     dead_peak: f64,
+    live_sum: f64,
+    /// The most that what was held was of what was live in it.
+    bloat_peak: f64,
     held_sum: f64,
     held_peak: usize,
     held_end: usize,
@@ -460,12 +571,24 @@ struct Outcome {
 /// size less this.
 const FOOTER_BYTES: f64 = 64.0;
 
-fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
+/// How many segments one pass of the engine's compactor takes at most (its
+/// pass over the segments that are not pinned: `compact_threshold_pass`).
+const PASS_SEGMENTS: usize = 8;
+
+/// Replays `recording` under `policy`. `gate`: the engine's compactor moves
+/// nothing in a pass unless the segments it would take (the
+/// [`PASS_SEGMENTS`] youngest of those the rule names) have a whole
+/// segment's worth dead between them (`sal/src/compactor.rs`,
+/// `compact_threshold_pass`); a wholly freed segment waits at that gate
+/// like any other. Without it every segment the rule names is moved in the
+/// frame it is named, and one with nothing live is released at once.
+fn simulate(recording: &Recording, policy: Policy, rates: Rates, gate: bool) -> Outcome {
     // What a segment can hold: all of it but the footer.
     let size = (recording.segment_bytes - FOOTER_BYTES).max(1.0);
     let live_of = |part: &Part, frame: usize| {
         part.share * (size - recording.lives[part.life].freed_at(frame, size)).max(0.0)
     };
+    let from_sealing = policy.rate_from_sealing();
     let mut held: Vec<Held> = Vec::new();
     let mut outcome = Outcome::default();
     // The compactor's segment being filled.
@@ -485,42 +608,58 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
         while next_life < by_start.len() && recording.lives[by_start[next_life]].first <= frame {
             let life = by_start[next_life];
             next_life += 1;
-            held.push(Held {
-                parts: vec![Part { life, share: 1.0 }],
-                capacity: size,
-                sealed_at: None,
-                fast: 0.0,
-                slow: 0.0,
-                dead_before: 0.0,
-                quiet_since: frame,
-            });
+            held.push(Held::new(
+                vec![Part { life, share: 1.0 }],
+                size,
+                None,
+                frame,
+            ));
         }
-        let mut moved: Vec<Part> = Vec::new();
-        held.retain_mut(|segment| {
+        // What each segment is now, and whether it is to go: (its place,
+        // the frame it was sealed at, what is dead in it, what is live).
+        let mut named: Vec<(usize, usize, f64, f64)> = Vec::new();
+        let mut going = vec![false; held.len()];
+        for (place, segment) in held.iter_mut().enumerate() {
             let live: f64 = segment.parts.iter().map(|part| live_of(part, frame)).sum();
-            if live <= 0.5 {
-                // Nothing live: released, at no cost.
-                return false;
-            }
+            let dead = (segment.capacity - live).max(0.0);
             // A recorded segment is sealed when the recording says so.
             if segment.sealed_at.is_none() {
                 let life = &recording.lives[segment.parts[0].life];
                 if life.sealed.is_some_and(|at| at <= frame) {
                     segment.sealed_at = Some(frame);
                     outcome.written += size;
+                    if from_sealing {
+                        // The rate is of what is freed from here on: not of
+                        // what was freed while it was written, nor of what
+                        // its session left unwritten, which is freed bytes
+                        // from this frame.
+                        (segment.fast, segment.slow) = (0.0, 0.0);
+                        (segment.fast_start, segment.slow_start) = (1.0, 1.0);
+                        segment.dead_before = dead;
+                        segment.quiet_since = frame;
+                    }
                 }
             }
-            let dead = (segment.capacity - live).max(0.0);
             let rate = (dead - segment.dead_before).max(0.0) / dt;
-            segment.fast += (rate - segment.fast) * (dt / rates.fast_s).min(1.0);
-            segment.slow += (rate - segment.slow) * (dt / rates.slow_s).min(1.0);
+            let (fast, slow) = ((dt / rates.fast_s).min(1.0), (dt / rates.slow_s).min(1.0));
+            segment.fast += (rate - segment.fast) * fast;
+            segment.slow += (rate - segment.slow) * slow;
+            segment.fast_start *= 1.0 - fast;
+            segment.slow_start *= 1.0 - slow;
             if dead > segment.dead_before {
                 segment.quiet_since = frame;
             }
             segment.dead_before = dead;
             let Some(sealed_at) = segment.sealed_at else {
-                return true;
+                // (still being written; with nothing live in it, it is gone)
+                going[place] = live <= 0.5;
+                continue;
             };
+            if live <= 0.5 {
+                // Nothing live: released at no cost, by any rule.
+                named.push((place, sealed_at, dead, 0.0));
+                continue;
+            }
             // (wall clock times again: set back, a time is 0 s, not a panic
             // or eighteen thousand billion seconds)
             let seconds = |from: usize| {
@@ -529,19 +668,53 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
             let seen = Seen {
                 dead,
                 capacity: segment.capacity,
-                fast: segment.fast,
-                slow: segment.slow,
+                fast: if from_sealing {
+                    Held::rate(segment.fast, segment.fast_start)
+                } else {
+                    segment.fast
+                },
+                slow: if from_sealing {
+                    Held::rate(segment.slow, segment.slow_start)
+                } else {
+                    segment.slow
+                },
                 sealed_for: seconds(sealed_at),
                 quiet_for: seconds(segment.quiet_since),
             };
-            let _ = seen.sealed_for;
             if dead > 0.0 && policy.moves(&seen) {
+                named.push((place, sealed_at, dead, live));
+            }
+        }
+        if gate {
+            // The youngest first, a pass at a time, for as long as a pass
+            // has a whole segment's worth dead in what it would take.
+            named.sort_by(|a, b| (b.1, b.0).cmp(&(a.1, a.0)));
+            for pass in named.chunks(PASS_SEGMENTS) {
+                let dead: f64 = pass.iter().map(|&(_, _, dead, _)| dead).sum();
+                if dead < recording.segment_bytes {
+                    break;
+                }
+                for &(place, ..) in pass {
+                    going[place] = true;
+                }
+            }
+        } else {
+            for &(place, ..) in &named {
+                going[place] = true;
+            }
+        }
+        let mut moved: Vec<Part> = Vec::new();
+        for &(place, _, _, live) in &named {
+            if going[place] && live > 0.5 {
                 outcome.copied += live;
                 outcome.moves += 1;
-                moved.extend(segment.parts.iter().copied());
-                return false;
+                moved.extend(held[place].parts.iter().copied());
             }
-            true
+        }
+        let mut place = 0;
+        held.retain(|_| {
+            place += 1;
+            !going[place - 1]
         });
         // What was moved fills the compactor's segments, in order; a part
         // that does not fit is split.
@@ -564,24 +737,22 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
                     share: left.share * fits,
                 });
                 left.share *= 1.0 - fits;
-                held.push(Held {
-                    parts: std::mem::take(&mut filling),
-                    capacity: size,
-                    sealed_at: Some(frame),
-                    fast: 0.0,
-                    slow: 0.0,
-                    dead_before: 0.0,
-                    quiet_since: frame,
-                });
+                held.push(Held::new(
+                    std::mem::take(&mut filling),
+                    size,
+                    Some(frame),
+                    frame,
+                ));
                 filled = 0.0;
             }
         }
         // What is held and how much of it is dead, this frame. The segment
         // being filled is held too.
-        let mut dead = 0.0;
+        let (mut dead, mut live) = (0.0, 0.0);
         for segment in &held {
-            let live: f64 = segment.parts.iter().map(|part| live_of(part, frame)).sum();
-            dead += (segment.capacity - live).max(0.0);
+            let now: f64 = segment.parts.iter().map(|part| live_of(part, frame)).sum();
+            dead += (segment.capacity - now).max(0.0);
+            live += now;
         }
         // (A segment being filled whose every part has died is released too.)
         filling.retain(|part| live_of(part, frame) > 0.5);
@@ -590,9 +761,15 @@ fn simulate(recording: &Recording, policy: Policy, rates: Rates) -> Outcome {
         }
         let filling_live: f64 = filling.iter().map(|part| live_of(part, frame)).sum();
         dead += (filled - filling_live).max(0.0);
+        live += filling_live;
         let count = held.len() + usize::from(!filling.is_empty());
         outcome.dead_sum += dead;
         outcome.dead_peak = outcome.dead_peak.max(dead);
+        outcome.live_sum += live;
+        if live > 0.0 {
+            let bloat = count as f64 * recording.segment_bytes / live;
+            outcome.bloat_peak = outcome.bloat_peak.max(bloat);
+        }
         outcome.held_sum += count as f64;
         outcome.held_peak = outcome.held_peak.max(count);
         outcome.held_end = count;
@@ -701,7 +878,24 @@ fn through_text(through: &Through, seconds: f64) -> String {
     out
 }
 
-fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) -> String {
+/// What the sessions that are not the store's own put into the segments
+/// while it was recorded, by the engine's counters: what was allocated, less
+/// the background sessions' part and what syncs left unused. `None`: the
+/// recording has no counters (version 1), or they did not move.
+fn written_by_users(through: &Through) -> Option<f64> {
+    let moved = |of: fn(&Io) -> u64| of(&through.last).saturating_sub(of(&through.first));
+    let written = moved(|io| io.allocated_bytes)
+        .saturating_sub(moved(|io| io.background_allocated_bytes))
+        .saturating_sub(moved(|io| io.sync_padding_bytes));
+    (written > 0).then_some(written as f64)
+}
+
+fn report(
+    recording: &Recording,
+    policies: &[(String, Policy)],
+    rates: Rates,
+    gate: bool,
+) -> String {
     let size = recording.segment_bytes;
     let seconds = recording.times_ms[recording.times_ms.len() - 1]
         .saturating_sub(recording.times_ms[0]) as f64
@@ -738,8 +932,27 @@ fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) ->
             "NOTE: {ended_live} lives ended with data still in them: the recorded compactor moved their survivors, and from then on they count as dead here. Costs below are too low and data looks shorter-lived than it was; record with the compactor's threshold at the segment size to avoid it.\n"
         ));
     }
+    let counted = recording.through.as_ref().and_then(written_by_users);
+    out.push_str(&match counted {
+        Some(written) => format!(
+            "written, for the amplification: {} MiB (the engine's counters: allocated, less the \
+             background sessions' part and what syncs left unused)\n",
+            mib(written)
+        ),
+        None => "written, for the amplification: the sealed segments, each taken to be full (the \
+                 recording has no counters)\n"
+            .to_string(),
+    });
+    out.push_str(if gate {
+        "the compactor's gate: as the engine has it (a pass takes the 8 youngest segments the \
+         rule names, and only if a whole segment's worth is dead in them; a wholly freed segment \
+         waits there too)\n"
+    } else {
+        "the compactor's gate: lifted (every segment the rule names is moved in the frame it is \
+         named, and a wholly freed one is released at once)\n"
+    });
     out.push_str(&format!(
-        "\n{:<34} {:>11} {:>7} {:>7} {:>13} {:>13} {:>8} {:>9} {:>9}\n",
+        "\n{:<34} {:>11} {:>7} {:>7} {:>13} {:>13} {:>8} {:>10} {:>10} {:>9} {:>9}\n",
         "policy",
         "copied MiB",
         "moves",
@@ -747,20 +960,23 @@ fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) ->
         "dead avg MiB",
         "dead peak MiB",
         "dead %",
+        "bloat avg",
+        "bloat peak",
         "held end",
         "held peak"
     ));
     for (name, policy) in policies {
-        let o = simulate(recording, *policy, rates);
+        let o = simulate(recording, *policy, rates, gate);
         let frames = o.frames.max(1) as f64;
-        let amp = if o.written > 0.0 {
-            (o.written + o.copied) / o.written
+        let written = counted.unwrap_or(o.written);
+        let amp = if written > 0.0 {
+            (written + o.copied) / written
         } else {
             1.0
         };
         let held_bytes = (o.held_sum / frames) * size;
         out.push_str(&format!(
-            "{:<34} {:>11} {:>7} {:>7.3} {:>13} {:>13} {:>7.1}% {:>9} {:>9}\n",
+            "{:<34} {:>11} {:>7} {:>7.3} {:>13} {:>13} {:>7.1}% {:>10.2} {:>10.2} {:>9} {:>9}\n",
             name,
             mib(o.copied),
             o.moves,
@@ -772,6 +988,13 @@ fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) ->
             } else {
                 0.0
             },
+            // what was held over what was live in it: on average, at most
+            if o.live_sum > 0.0 {
+                o.held_sum * size / o.live_sum
+            } else {
+                0.0
+            },
+            o.bloat_peak,
             o.held_end,
             o.held_peak,
         ));
@@ -780,16 +1003,28 @@ fn report(recording: &Recording, policies: &[(String, Policy)], rates: Rates) ->
 }
 
 const USAGE: &str = "\
-Usage: segment-sim <recording> [--fast <s>] [--slow <s>] [policy ...]
+Usage: segment-sim <recording> [options] [policy ...]
 
   A policy is a name and its numbers:
     fixed:share=0.5                    move a segment once this share of it is dead
     quiet:from=0.5,to=0.05,over=86400  the share falls with the seconds nothing was freed in it
-    rate:patience=600,floor=0.05       move it when what is dead exceeds `patience` seconds of
-                                       its present rate of freeing, and at least `floor` is dead
+    rate:patience=600,floor=0.05,warm=30
+                                       move it when what is dead exceeds `patience` seconds of
+                                       its present rate of freeing, and at least `floor` is dead;
+                                       the rate is of what was freed since it was sealed, and
+                                       nothing is moved in its first `warm` seconds sealed
+    rate-from-zero:patience=600,floor=0.05
+                                       the same with the rate kept from the segment's first
+                                       frame and from 0 (what its session left unwritten is
+                                       then a burst of freeing when it is sealed)
   --fast, --slow  the seconds the two averages of the rate look back over (30, 3600)
+  --no-gate       lift the engine's gate: without this a pass of the compactor takes the 8
+                  youngest segments the rule names, and only if a whole segment's worth is
+                  dead in them
+  --from-ms, --to-ms
+                  replay the frames from and to these times only (Unix milliseconds)
 
-  With no policy: never, fixed at 0.5, quiet, and rate at four patiences.
+  With no policy: never, fixed at 0.5, quiet, rate at four patiences, and rate-from-zero.
 ";
 
 fn main() -> std::process::ExitCode {
@@ -802,6 +1037,7 @@ fn main() -> std::process::ExitCode {
             slow_s: 3600.0,
         },
     );
+    let (mut gate, mut window) = (true, ALL);
     while let Some(arg) = args.next() {
         let mut number = |name: &str| {
             args.next()
@@ -815,6 +1051,12 @@ fn main() -> std::process::ExitCode {
             }
             "--fast" => number("--fast").map(|v| rates.fast_s = v.max(0.25)),
             "--slow" => number("--slow").map(|v| rates.slow_s = v.max(0.25)),
+            "--no-gate" => {
+                gate = false;
+                Ok(())
+            }
+            "--from-ms" => number("--from-ms").map(|v| window.0 = v as u64),
+            "--to-ms" => number("--to-ms").map(|v| window.1 = v as u64),
             _ if path.is_none() => {
                 path = Some(arg);
                 Ok(())
@@ -839,6 +1081,7 @@ fn main() -> std::process::ExitCode {
             "rate:patience=120",
             "rate:patience=600",
             "rate:patience=3600",
+            "rate-from-zero:patience=600",
         ] {
             policies.push((
                 text.to_string(),
@@ -846,9 +1089,9 @@ fn main() -> std::process::ExitCode {
             ));
         }
     }
-    match read(&path) {
+    match read(&path, window) {
         Ok(recording) => {
-            print!("{}", report(&recording, &policies, rates));
+            print!("{}", report(&recording, &policies, rates, gate));
             std::process::ExitCode::SUCCESS
         }
         Err(message) => {
@@ -917,11 +1160,17 @@ mod tests {
         file
     }
 
-    /// Reads a recording, by way of a file of its own.
+    /// Reads a recording, by way of a file of its own (tests run at the
+    /// same time, and two may ask for a recording of one name).
     fn read_back(file: &[u8], name: &str) -> Recording {
-        let path = std::env::temp_dir().join(format!("segment-sim-{}-{name}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "segment-sim-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         std::fs::write(&path, file).unwrap();
-        let recording = read(path.to_str().unwrap()).unwrap();
+        let recording = read(path.to_str().unwrap(), ALL).unwrap();
         std::fs::remove_file(path).unwrap();
         recording
     }
@@ -947,17 +1196,17 @@ mod tests {
             to: 0.05,
             over_s: 3600.0,
         };
-        let outcome = simulate(&r, quiet, RATES);
+        let outcome = simulate(&r, quiet, RATES, false);
         assert_eq!((outcome.moves, outcome.copied), (0, 0.0));
         assert_eq!(outcome.held_end, 1);
         // And where the last frame is not after the first, no rate is said.
-        let text = report(&r, &[("quiet".to_string(), quiet)], RATES);
+        let text = report(&r, &[("quiet".to_string(), quiet)], RATES, false);
         assert!(text.contains("the clock was set back"), "{text}");
         assert!(!text.contains("/s"), "{text}");
         // (the same recording with a clock that goes forward says rates)
         let times: Vec<u64> = (0..43u64).map(|frame| frame * 250).collect();
         let forward = read_back(&recorded(&times, 1, |_, _| 0), "clock-forward");
-        assert!(report(&forward, &[], RATES).contains("KiB/s"));
+        assert!(report(&forward, &[], RATES, false).contains("KiB/s"));
     }
 
     #[test]
@@ -972,13 +1221,149 @@ mod tests {
         });
         // A rule that never moves anything holds the other one alone.
         let never = Policy::Fixed { share: 2.0 };
-        let outcome = simulate(&r, never, RATES);
+        let outcome = simulate(&r, never, RATES, false);
         assert_eq!((outcome.moves, outcome.copied), (0, 0.0));
         assert_eq!((outcome.held_peak, outcome.held_end), (2, 1));
         // And a rule that would move it has nothing to copy for it.
-        let outcome = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        let outcome = simulate(&r, Policy::Fixed { share: 0.5 }, RATES, false);
         assert_eq!((outcome.moves, outcome.copied), (0, 0.0));
         assert_eq!(outcome.held_end, 1);
+    }
+
+    #[test]
+    fn the_rate_is_of_what_is_freed_after_the_sealing() {
+        // A session gave its segment up with 30 of its 32 MiB unwritten:
+        // freed bytes from the frame it is sealed in, and nothing after.
+        let r = recording(4 * 60, 1, |_, s| if s < 0.25 { 0 } else { 30 << 20 });
+        let rule = |from_sealing| Policy::Rate {
+            patience_s: 600.0,
+            floor: 0.05,
+            warm_s: if from_sealing { 5.0 } else { 0.0 },
+            from_sealing,
+        };
+        // The rule that begins at the sealing has seen nothing freed: it
+        // moves the segment when it has watched it for its five seconds.
+        let new = simulate(&r, rule(true), RATES, false);
+        assert_eq!(new.moves, 1);
+        assert!(
+            (new.copied - (2 << 20) as f64).abs() < 1024.0,
+            "{}",
+            new.copied
+        );
+        // (30 MiB dead in the twenty frames from the sealing to the move)
+        assert_eq!(new.dead_sum, 20.0 * (30 << 20) as f64);
+        // The rule as it was takes them for 30 MiB freed in a quarter of a
+        // second and waits for that to be forgotten: a minute is not enough.
+        let old = simulate(&r, rule(false), RATES, false);
+        assert_eq!((old.moves, old.copied), (0, 0.0));
+        assert_eq!(old.dead_sum, 239.0 * (30 << 20) as f64);
+    }
+
+    #[test]
+    fn a_rate_since_the_sealing_is_the_mean_of_what_was_seen() {
+        // Frees 8 MiB in its first 8 seconds and then nothing.
+        let r = recording(4 * 600, 1, |_, s| (s.min(8.0) * (1 << 20) as f64) as u32);
+        let rule = |from_sealing| Policy::Rate {
+            patience_s: 60.0,
+            floor: 0.05,
+            warm_s: 0.0,
+            from_sealing,
+        };
+        let new = simulate(&r, rule(true), RATES, false);
+        let old = simulate(&r, rule(false), RATES, false);
+        // Both move it once, after the freeing stopped, for the 24 MiB left.
+        for outcome in [&new, &old] {
+            assert_eq!(outcome.moves, 1);
+            assert!((outcome.copied - 24.0 * (1 << 20) as f64).abs() < 1024.0);
+        }
+        // The rule as it was has forgotten the freeing some nine seconds
+        // after it stopped: its average over a minute never got far from
+        // the 0 it began at. From the sealing, that average is the mean of
+        // what was seen, 8 MiB over the seconds so far, and a minute of it
+        // is no more than the 8 MiB dead only some 45 s in: the 8 MiB are
+        // held for about 37 s, not 9.
+        let held_for = |outcome: &Outcome| {
+            // (the frames at 8 MiB dead: what is over the ramp of the first
+            // eight seconds, in seconds)
+            (outcome.dead_sum / (8 << 20) as f64 - 16.0) / 4.0
+        };
+        let (new, old) = (held_for(&new), held_for(&old));
+        assert!((7.0..12.0).contains(&old), "{old}");
+        assert!((33.0..41.0).contains(&new), "{new}");
+    }
+
+    #[test]
+    fn the_engines_gate_holds_back_what_does_not_give_a_segment() {
+        let fixed = Policy::Fixed { share: 0.5 };
+        // Three fifths of a segment dead from its second second on: the
+        // rule names it, and a pass that would give back 19 MiB is not made.
+        let dead = (SIZE / 5) * 3;
+        let of = |segments| recording(4 * 10, segments, |_, s| if s < 1.0 { 0 } else { dead });
+        let held = simulate(&of(1), fixed, RATES, true);
+        assert_eq!((held.moves, held.copied, held.held_end), (0, 0.0, 1));
+        assert_eq!(simulate(&of(1), fixed, RATES, false).moves, 1);
+        // Two of them have 38 MiB dead between them: both go.
+        assert_eq!(simulate(&of(2), fixed, RATES, true).moves, 2);
+        // Nine: a pass takes eight, and the ninth is one alone again. What
+        // the eight had live is 3.2 segments of the compactor's.
+        let nine = simulate(&of(9), fixed, RATES, true);
+        assert_eq!((nine.moves, nine.held_end), (8, 5));
+        // A wholly freed segment waits at the gate too: one alone is held
+        // to the end, two are released, and neither costs a byte.
+        let wholly = SIZE - 64;
+        let of = |segments| recording(4 * 10, segments, |_, s| if s < 1.0 { 0 } else { wholly });
+        let alone = simulate(&of(1), fixed, RATES, true);
+        assert_eq!((alone.held_end, alone.moves, alone.copied), (1, 0, 0.0));
+        assert_eq!(simulate(&of(1), fixed, RATES, false).held_end, 0);
+        let pair = simulate(&of(2), fixed, RATES, true);
+        assert_eq!((pair.held_end, pair.moves, pair.copied), (0, 0, 0.0));
+    }
+
+    #[test]
+    fn bloat_is_what_is_held_over_what_is_live_in_it() {
+        // Three quarters of a segment dead from the first second on, under
+        // a rule that never moves it: 32 MiB held for 8 live.
+        let r = recording(4 * 10, 1, |_, s| if s < 1.0 { 0 } else { (SIZE / 4) * 3 });
+        let never = Policy::Fixed { share: 2.0 };
+        let outcome = simulate(&r, never, RATES, false);
+        assert!(
+            (outcome.bloat_peak - 4.0).abs() < 0.001,
+            "{}",
+            outcome.bloat_peak
+        );
+        // On average: forty frames of 32 MiB held, over four of 32 MiB live
+        // and thirty-six of 8.
+        let text = report(&r, &[("never".to_string(), never)], RATES, false);
+        assert!(
+            text.contains("bloat avg") && text.contains("bloat peak"),
+            "{text}"
+        );
+        assert!(text.contains(" 3.08 ") && text.contains(" 4.00 "), "{text}");
+        assert!(text.contains("the compactor's gate: lifted"), "{text}");
+        assert!(report(&r, &[], RATES, true).contains("the compactor's gate: as the engine has it"));
+    }
+
+    #[test]
+    fn a_window_of_a_recording_is_replayed_alone() {
+        let times: Vec<u64> = (0..40u64).map(|frame| 1_000 + frame * 250).collect();
+        let file = recorded(&times, 2, |_, s| (s * 1000.0) as u32);
+        let all = read_within("f", file.as_slice(), ALL, 1 << 20).unwrap();
+        assert_eq!(all.times_ms.len(), 40);
+        // From the eleventh frame to the twenty-first, both of them in it.
+        let part = read_within("f", file.as_slice(), (3_500, 6_000), 1 << 20).unwrap();
+        assert_eq!(
+            (part.times_ms[0], part.times_ms[part.times_ms.len() - 1]),
+            (3_500, 6_000)
+        );
+        assert_eq!(part.times_ms.len(), 11);
+        // The segments are as the frames before the window left them: lives
+        // that begin at its first frame, with what was freed by then.
+        assert_eq!(part.lives.len(), 2);
+        assert_eq!((part.lives[0].first, part.lives[0].freed[0]), (0, 2500));
+        assert_eq!(part.bytes_written, (10, 20));
+        // A window with one frame in it is no more a recording than a file
+        // with one.
+        assert!(read_within("f", file.as_slice(), (3_500, 3_600), 1 << 20).is_err());
     }
 
     #[test]
@@ -987,10 +1372,13 @@ mod tests {
         let times: Vec<u64> = (0..8u64).map(|frame| frame * 250).collect();
         let file = recorded(&times, 3, |_, _| 0);
         assert_eq!(
-            read_within("f", file.as_slice(), 24).unwrap().lives.len(),
+            read_within("f", file.as_slice(), ALL, 24)
+                .unwrap()
+                .lives
+                .len(),
             3
         );
-        let refused = read_within("f", file.as_slice(), 23)
+        let refused = read_within("f", file.as_slice(), ALL, 23)
             .err()
             .expect("refused");
         assert!(
@@ -1005,7 +1393,7 @@ mod tests {
         let r = recording(4 * 40, 1, |_, s| (s * (1 << 20) as f64) as u32);
         assert_eq!(r.lives.len(), 1);
         // Today's rule moves it at half, and writes 16 MiB for nothing.
-        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES, false);
         assert_eq!(fixed.moves, 1);
         assert!(
             (fixed.copied - 16.0 * (1 << 20) as f64).abs() < (1 << 20) as f64,
@@ -1019,8 +1407,11 @@ mod tests {
             Policy::Rate {
                 patience_s: 60.0,
                 floor: 0.05,
+                warm_s: 0.0,
+                from_sealing: false,
             },
             RATES,
+            false,
         );
         assert_eq!((rate.moves, rate.copied), (0, 0.0));
         // Both end with nothing held.
@@ -1032,7 +1423,7 @@ mod tests {
         // Frees 8 MiB in the first 8 seconds and then nothing.
         let r = recording(4 * 600, 1, |_, s| (s.min(8.0) * (1 << 20) as f64) as u32);
         // A quarter dead: today's rule never moves it, and 8 MiB stay dead.
-        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES, false);
         assert_eq!(fixed.moves, 0);
         assert!((fixed.dead_peak - 8.0 * (1 << 20) as f64).abs() < 1024.0);
         // The rate rule moves it when the averages have decayed: after the
@@ -1042,8 +1433,11 @@ mod tests {
             Policy::Rate {
                 patience_s: 60.0,
                 floor: 0.05,
+                warm_s: 0.0,
+                from_sealing: false,
             },
             RATES,
+            false,
         );
         assert_eq!(rate.moves, 1);
         assert!(
@@ -1066,6 +1460,7 @@ mod tests {
                 over_s: 300.0,
             },
             RATES,
+            false,
         );
         assert_eq!(quiet.moves, 1);
     }
@@ -1082,7 +1477,7 @@ mod tests {
                 SIZE
             }
         });
-        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES);
+        let fixed = simulate(&r, Policy::Fixed { share: 0.5 }, RATES, false);
         // Both are moved at half: 32 MiB copied into one segment of the
         // compactor's, which is all dead at 100 s and is released.
         assert_eq!(fixed.moves, 2);
@@ -1093,7 +1488,7 @@ mod tests {
         );
         assert_eq!(fixed.held_peak, 2);
         // Never moving costs nothing and holds both until they are dead.
-        let never = simulate(&r, Policy::Fixed { share: 1.0 }, RATES);
+        let never = simulate(&r, Policy::Fixed { share: 1.0 }, RATES, false);
         assert_eq!((never.moves, never.copied, never.held_end), (0, 0.0, 0));
         assert!(never.dead_sum > fixed.dead_sum);
     }
@@ -1193,10 +1588,13 @@ mod tests {
         );
         // 4096 allocated, 1024 of them left unused, for 1024 written.
         assert_eq!(through.write_amplification(), Some(3.0));
+        // And 2048 of them the background sessions': 1024 a frame are the
+        // users' sessions' own, over forty frames.
+        assert_eq!(written_by_users(through), Some(40960.0));
         // 1200 of the 1600 reads were of the first segment, one of five.
         assert_eq!(through.reads, [1200.0, 360.0, 40.0, 0.0, 0.0]);
         assert_eq!(through.most_read(), Some((1, 0.75)));
-        let text = report(&recorded, &[], RATES);
+        let text = report(&recorded, &[], RATES, false);
         for part in [
             "users read 20.0 KiB/s, wrote 4.0 KiB/s",
             "allocated 16.0 KiB/s",
@@ -1220,7 +1618,7 @@ mod tests {
 
         // Without samples (the read cache off) there is no share to state.
         let quiet = recording(3, 1, |_, _| 0);
-        let text = report(&quiet, &[], RATES);
+        let text = report(&quiet, &[], RATES, false);
         assert!(text.contains("no read was sampled"), "{text}");
         assert!(!text.contains("of the live bytes"), "{text}");
 
@@ -1249,7 +1647,7 @@ mod tests {
             writer.frame(store, &segments(frame), &[]).unwrap();
         }
         drop(writer);
-        let text = report(&read_back(&file, "uncounted"), &[], RATES);
+        let text = report(&read_back(&file, "uncounted"), &[], RATES, false);
         assert!(
             text.contains(
                 "users read: not counted (the engine was built without that count), wrote 4.0 KiB/s"
@@ -1262,7 +1660,7 @@ mod tests {
     fn policies_are_read_from_their_names() {
         assert!(matches!(Policy::parse("fixed").unwrap(), Policy::Fixed { share } if share == 0.5));
         assert!(
-            matches!(Policy::parse("rate:patience=30,floor=0.1").unwrap(), Policy::Rate { patience_s, floor } if patience_s == 30.0 && floor == 0.1)
+            matches!(Policy::parse("rate:patience=30,floor=0.1").unwrap(), Policy::Rate { patience_s, floor, warm_s, from_sealing } if patience_s == 30.0 && floor == 0.1 && warm_s == 30.0 && from_sealing)
         );
         assert!(
             matches!(Policy::parse("quiet:over=60").unwrap(), Policy::Quiet { over_s, .. } if over_s == 60.0)
@@ -1275,6 +1673,7 @@ mod tests {
             &r,
             &[("fixed".to_string(), Policy::parse("fixed").unwrap())],
             RATES,
+            false,
         );
         assert!(
             text.contains("1 lives, 1 sealed") && text.contains("fixed"),

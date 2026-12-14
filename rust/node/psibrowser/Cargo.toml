@@ -33,6 +33,13 @@ path = "src/main.rs"
 name = "segment-sim"
 path = "src/bin/segment-sim.rs"
 
+# Writes a bare store of the storage engine at a pace of one's choosing and
+# records its segments with the same recorder: a recording to judge a
+# compaction policy by that a node at one block a second is too slow for.
+[[bin]]
+name = "segment-load"
+path = "src/bin/segment-load.rs"
+
 [dependencies]
 psibase = { path = "../../psibase" }
 # `embedding`: what only a program that links the node may ask of it
@@ -47,6 +54,9 @@ muda = "0.22"
 # The storage monitor (src/monitor.rs)
 softbuffer = { version = "0.4", default-features = false, features = ["kms", "x11", "wayland"] }
 psinode-storage = { path = "../psinode-storage" }
+# The engine itself, for src/bin/segment-load.rs only: the revision
+# psinode-storage pins, so that there is one engine in the program.
+psitri = { git = "https://github.com/gofractally/psitri.git", rev = "b9cbdfe8" }
 fontdue = "0.9"
 # The passkeys this program keeps (src/passkeys.rs)
 serde = { version = "1.0", features = ["derive"] }
