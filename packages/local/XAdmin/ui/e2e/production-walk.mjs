@@ -357,6 +357,34 @@ export const removeSecret = async (label) => {
     });
 };
 
+/**
+ * THE FAUCET: the operator pays the miner's pot at Sign-up ("Pay the miner's pot"), `amount` of the network's
+ * token from the producer's account, with ONE touch. Answers what the page says the pot holds before and after
+ * (the mining service's own word, which the page reads).
+ */
+export const payMinerPot = async (amount) => {
+    await openTab("Sign-up");
+    await W.page.waitForSelector('[data-testid="miner-pot-pay"]:not([disabled])', { timeout: T });
+    const holds = async () => (await W.page.locator('[data-testid="miner-pot-holds"]').innerText()).trim();
+    const before = await holds();
+    await changed(`pay ${amount} to the miner's pot`, async () => {
+        await W.page.fill('[data-testid="miner-pot-amount"]', String(amount));
+        await W.page.click('[data-testid="miner-pot-pay"]');
+        try {
+            await W.page.waitForSelector('[data-testid="miner-pot-said"]:text-is("The pot is paid.")', { timeout: 120000 });
+        } catch (e) {
+            throw new Error(`the page said: ${(await W.page.locator('[data-testid="miner-pot-said"]').innerText().catch(() => "")) || e.message}`);
+        }
+    });
+    // (The page asks the mining service again every few seconds, and at once after the payment.)
+    let after = await holds();
+    for (const until = Date.now() + 30000; Date.now() < until && after === before; ) {
+        await pause(500);
+        after = await holds();
+    }
+    return { before, after };
+};
+
 /** `prepare` and `activate` have no control on the page yet: the page's own session and a touch through the page's own passkey, sent as the page's client code sends them. */
 const labelled = async (method, label) => {
     await changed(`${method} ${label}`, async () => {
@@ -618,7 +646,7 @@ export const partOne = async (options = {}) => {
     await step("the store of the new chain lists the apps whose packages carry a listing, each by the name the dock gives it", async () => {
         // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
         // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
-        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
+        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "mining", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
         const listed = async () => {
             const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
             expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
@@ -1020,7 +1048,7 @@ export const partOne = async (options = {}) => {
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
-        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
+        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet, producerHolds: null, producerHoldsWhy: "nothing on this node says another account's balance to its admin: the token service answers an address only to its trustee and its beneficiary, and the admin's chain token is not the producer's account" },
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
