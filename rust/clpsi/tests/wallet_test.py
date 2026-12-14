@@ -1762,7 +1762,8 @@ def c9_landing(alice, bob):
         landing('5. bob sent 2 PSI: the wallet\'s card changed', parts[1])
         check('www │ alice' in parts[0].splitlines()[0] and 'signed in as alice' in parts[0] and 'Your apps' in parts[0] and 'Sign in' not in parts[0],
               'signed in: the landing page shows alice\'s apps')
-        check('Wallet' in parts[0] and before + ' PSI' in parts[0] and '2  Profile' in parts[0],
+        # (Profile's number is its place in the one list of apps among those shown: not looked at here.)
+        check('1  Wallet' in parts[0] and before + ' PSI' in parts[0] and re.search(r'\d  Profile', parts[0]) is not None,
               'each app as its own client plugin describes itself (card): the wallet says %s PSI' % before)
         check(after + ' PSI' in parts[1], 'a transfer from bob changes the wallet\'s card while it is shown: %s PSI' % after)
         check('tokens │ alice' in parts[2].splitlines()[0] and '^G home' in parts[2], 'Enter opens the app (the view asked the client); the frame says where one is')
