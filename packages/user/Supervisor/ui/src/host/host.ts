@@ -113,6 +113,9 @@ export type Payload =
     /** The frame's own answer to the dock's `key-rows` (./publish-roots.ts `keyRowsAsked`): the account's own published keys, an app each. */
     | { kind: "key-rows"; id: number; ok: true; rows: { app: string; kind: number; other?: true }[] }
     | { kind: "key-rows"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
+    /** The frame's own answer to the dock's `roles-wrap` and `roles-send` (./roles-wire.ts): a send in a role, unwound by the dock. */
+    | { kind: "roles"; id: number; ok: true; value: unknown }
+    | { kind: "roles"; id: number; ok: false; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }

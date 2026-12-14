@@ -43,6 +43,7 @@
 // behind `transact`, and a client plugin's transaction is handed to it
 // (`legacy.submit`). The host never sees a key. (The design's vault, its
 // own origin running vault.wasm, replaces this; it is not built.)
+import { type WireAction, actionsOf, isAccount, saidOf } from "./roles-wire";
 import {
     CLIENT_PLUGIN_MESSAGE,
     type ClientPluginRequest,
@@ -123,6 +124,9 @@ export type Legacy = {
      * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
      */
     preferences?(account: string, token: () => Promise<string | undefined>): Promise<Record<string, unknown> | undefined>;
+    /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the bottom layer signs (supervisor.ts). Optional. */
+    rolesWrap?(origin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<unknown>;
+    rolesSend?(origin: string, person: string, account: string, actions: WireAction[]): Promise<void>;
     /**
      * A page at its own address (not under the dock, not the terminal) is `account`'s from now: where this device
      * keeps nothing of the account's preferences the frame's own page learns them (host-entry.ts), so that every
@@ -605,6 +609,29 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             );
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "key-rows", id: request.id, ...said });
+        }
+        if (request.action === "roles-wrap" || request.action === "roles-send") {
+            // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and
+            // the sending of what the bottom layer signs. TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it
+            // is signed in as.
+            const fail = (message: string) => post({ kind: "roles", id: request.id, ok: false, message: message.slice(0, 300) });
+            const user = page.host ? page.user : undefined;
+            if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true) return fail("only the dock unwinds a send");
+            if (!user || request.as !== user) return fail("this page is not signed in as that account");
+            const actions = actionsOf(request.actions);
+            if (!isAccount(request.account) || !actions) return fail("not a send the host can read");
+            const account = request.account;
+            const doing =
+                request.action === "roles-wrap"
+                    ? legacy.rolesWrap?.(page.origin, account, isAccount(request.parent) ? request.parent : undefined, actions, saidOf(request.said))
+                    : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
+            if (!doing) return fail("this frame does not unwind sends");
+            const said = await doing.then(
+                (value) => ({ ok: true as const, value }),
+                (e: unknown) => ({ ok: false as const, message: String((e as Error)?.message ?? e).slice(0, 300) }),
+            );
+            if (page.closed || page.user !== user) return;
+            return post({ kind: "roles", id: request.id, ...said });
         }
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to

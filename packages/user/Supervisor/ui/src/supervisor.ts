@@ -1,3 +1,5 @@
+import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
+import { ROLES_HOOK } from "./plugin/roles-host";
 import {
     type Refusal,
     QualifiedFunctionCallArgs,
@@ -361,7 +363,11 @@ export class Supervisor implements AppInterface {
     }
 
     private replyToParent(id: string, result: any) {
-        if (id.startsWith(OWN_CALL)) return;
+        if (id.startsWith(OWN_CALL)) {
+            // (A call of this frame's own that waits for its answer: `ownCall`.)
+            if (this.ownResults.has(id)) this.ownResults.set(id, result);
+            return;
+        }
         assertTruthy(this.parentOrigination, "Unknown reply target");
         window.parent.postMessage(
             buildFunctionCallResponse(id, result),
@@ -441,6 +447,96 @@ export class Supervisor implements AppInterface {
 
     getClientKey(): Uint8Array {
         return getClientKeyBytes();
+    }
+
+    // ------------------------------------------------- sends in a role
+    //
+    // THE DOCK UNWINDS A SEND IN A ROLE (Home; agents/app/notes/roles/auth-plugin-contract.wit). Two things it asks
+    // of this frame, and only the dock's own page may (host/frame.ts): the `wrap` of an account's own auth plugin,
+    // and the sending of what the bottom layer signs. Both are calls of the legacy kind, made as the dock's page:
+    // the plugin sees `home` as its caller, and what is sent is signed as the signed-in person by the path every
+    // legacy plugin's transaction takes (start-tx ... finish-tx). host/consent.ts is not part of that path and is
+    // not changed.
+
+    /** The answers of calls this frame made for itself and waits for (`ownCall`). */
+    private ownResults = new Map<string, any>();
+    /** What `rolesSend` is adding to the transaction of the call that is running. */
+    private rolesSending: { service: string; method: string; data: Uint8Array }[] | undefined;
+
+    /** A call of the legacy kind made for the dock's page, in its turn, whose answer comes back here. A plugin's error is thrown as an Error with its words. */
+    private async ownCall(callerOrigin: string, args: QualifiedFunctionCallArgs, sending?: { service: string; method: string; data: Uint8Array }[]): Promise<any> {
+        const id = `${OWN_CALL}${window.crypto.randomUUID()}`;
+        const run = async () => {
+            this.ownResults.set(id, undefined);
+            this.rolesSending = sending;
+            try {
+                await this.lockedEntry(callerOrigin, id, args, performance.now());
+                return this.ownResults.get(id);
+            } finally {
+                this.rolesSending = undefined;
+                this.ownResults.delete(id);
+            }
+        };
+        const next = this.entryQueue.then(run, run);
+        this.entryQueue = next.catch(() => undefined);
+        const result = await next;
+        if (result instanceof Error || (result && typeof result === "object" && typeof result.name === "string" && /ErrorObject$/.test(result.name)))
+            throw new Error(String(result.message ?? result).slice(0, 300));
+        return result;
+    }
+
+    private rolesAdd(actions: { service: string; method: string; data: Uint8Array }[]): undefined {
+        assertTruthy(this.context, "Uninitialized call context");
+        for (const action of actions) {
+            // (The service of an action the transact plugin is given is its caller's: the host's own stack says it.)
+            this.context.stack.push(action.service, "roles");
+            try {
+                this.call(getCallArgs("transact", "plugin", "api", "add-action-to-transaction", [action.method, action.data]));
+            } finally {
+                this.context.stack.pop();
+            }
+        }
+        return undefined;
+    }
+
+    /** The auth service of `account` as the chain names it now (the accounts service's own plugin); undefined: no such account. */
+    private async rolesAuthService(callerOrigin: string, account: string): Promise<string | undefined> {
+        const said = await this.ownCall(callerOrigin, getCallArgs("accounts", "query", "api", "get-account", [account]));
+        const service = said?.authService;
+        return typeof service === "string" && service ? service : undefined;
+    }
+
+    /**
+     * `wrap` OF THE AUTH PLUGIN OF `account`: which plugin that is is read from the chain HERE, so the whole of
+     * what the account sends reaches its own auth service's plugin and no other. Answers the service asked and
+     * what it said.
+     */
+    async rolesWrap(callerOrigin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<{ service: string; answer: WireAnswer }> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        const no = whyNotWrapped(account, actions);
+        if (no) throw new Error(`roles: ${no}`);
+        const service = await this.rolesAuthService(callerOrigin, account);
+        if (!service) throw new Error(`roles: ${account} is no account the chain names`);
+        const answer = await this.ownCall(
+            callerOrigin,
+            getCallArgs(service, "plugin", ROLES_HOOK, "wrap", [account, parent, actions.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: fromHex(a.data) })), said]),
+        );
+        return { service, answer: answerOf(answer) };
+    }
+
+    /**
+     * WHAT THE BOTTOM LAYER SIGNS IS SENT, as the signed-in person: actions of the auth service of `account` (the
+     * layer that answered them), and of no other service (host/roles-wire.ts `whyNotSent`).
+     */
+    async rolesSend(callerOrigin: string, person: string, account: string, actions: WireAction[]): Promise<void> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock unwinds a send");
+        const no = whyNotSent(person, await this.rolesAuthService(callerOrigin, account), actions);
+        if (no) throw new Error(`roles: ${no}`);
+        await this.ownCall(
+            callerOrigin,
+            getCallArgs("transact", "plugin", "api", "add-action-to-transaction", []),
+            actions.map((a) => ({ service: a.service, method: a.method, data: fromHex(a.data) })),
+        );
     }
 
     getServiceStack(): string[] {
@@ -2054,7 +2150,8 @@ export class Supervisor implements AppInterface {
 
                             // Make a *synchronous* call into the plugin. It can be fully synchronous since everything was
                             //   preloaded.
-                            const result = this.call(args);
+                            // (A SEND AT THE BOTTOM OF AN UNWIND, `rolesSend`: the actions are added, each as its own service's.)
+                            const result = this.rolesSending ? this.rolesAdd(this.rolesSending) : this.call(args);
 
                             // Closes the current tx context. If actions were added, tx is submitted.
                             const txResult = this.supervisorCall(

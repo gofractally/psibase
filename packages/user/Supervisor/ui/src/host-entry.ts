@@ -143,6 +143,9 @@ const host = createClientPluginHost(
             return (await legacySupervisor()).hostIdentity(origin);
         },
         submit: async (origin, user, transaction) => (await legacySupervisor()).hostSubmit(origin, user, transaction),
+        // A send in a role, unwound by the dock (supervisor.ts `rolesWrap`, `rolesSend`): calls of the legacy kind.
+        rolesWrap: async (origin, account, parent, actions, said) => (await legacySupervisor()).rolesWrap(origin, account, parent, actions, said),
+        rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in
         // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
         seed: async (origin, again) => {
