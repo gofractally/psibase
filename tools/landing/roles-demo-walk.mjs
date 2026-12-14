@@ -215,6 +215,11 @@ let ended = "";
 try {
     alice = await castMember("alice");
     await step(alice, "alice-roles", "alice signs in with her key file; her account menu lists the shared account she may act as", "page", async () => {
+        // The Account page is no app of the list (no store listing, not pre-added) and opens all the same.
+        await alice.page.goto(`${HOME}/@auth-sig/#/security`);
+        await frame(alice, "auth-sig", async (f) => (await f.locator("#page h1, #page h2").count()) > 0, "the Account page (Sign-in & security)");
+        await homeAsSelf(alice);
+        if (process.env.NO_ACCOUNT_TILE === "1") check((await alice.page.locator('a.app-row[data-open="auth-sig"]').count()) === 0, "Home's app list has a tile for the Account page");
         const row = await menu(alice);
         check(/larimerllc/.test(row) && /Approve/.test(row), `the menu's row says: ${row}`);
         const rows = asPerson("alice", "roles", "roles_of", { who: "alice" });

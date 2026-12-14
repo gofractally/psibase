@@ -1434,7 +1434,7 @@ psibase_package(
     SERVICE auth-sig
         SITE ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
         # The account page (auth-sig.<network>/, opened from Home's account menu): plain files of the
-        # folder, nothing to build; `profile.json` is its listing in the store. Its terminal side
+        # folder, nothing to build. (No store listing: it is reached from the account menu.) Its terminal side
         # (AuthSig/client-plugin and AuthSig/cli-view) is built by packages/system/MultiAuth/ui/roles-ui.cmake.
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/index.html /index.html
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/_csp /_csp
@@ -1445,7 +1445,6 @@ psibase_package(
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/security-data.js /security-data.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/hooks.js /hooks.js
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page-config.js /page-config.js
-        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/profile.json /profile.json
         SITE ${ROLES_UI_AUTH_SIG_CLIENT} /client/client-plugin.wasm
         SITE ${ROLES_UI_AUTH_SIG_CLI} /cli/cli.wasm
     DEPENDS ${Plugins_DEP} RolesUiClientPlugins
