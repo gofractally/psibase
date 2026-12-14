@@ -129,6 +129,10 @@ fn proposal_lines(p: &Proposal, user: &str, selected: bool, details: bool) -> Ve
     if !p.reason.is_empty() {
         out.push(format!("          \"{}\"", p.reason));
     }
+    // (Said with the proposal itself, not behind Details: it is read before an approval.)
+    for caution in &p.cautions {
+        out.push(format!("        ! {caution}"));
+    }
     if details {
         for a in &p.actions {
             out.push(format!(
@@ -173,6 +177,9 @@ pub fn account_lines(a: &Account, m: &Model, at: &mut usize) -> Vec<String> {
             format!(" (through {})", a.via)
         }
     )];
+    if a.record.as_ref().is_some_and(|r| r.public) {
+        out.push(format!("  Public. {}", api::PUBLIC_MEANS));
+    }
     let open = match &a.open {
         Ok(open) => open,
         Err(why) => {

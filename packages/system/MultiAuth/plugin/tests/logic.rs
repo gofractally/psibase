@@ -397,3 +397,29 @@ fn an_answer_with_errors_is_the_services_refusal_in_its_words() {
     assert!(matches!(answer_data("{}"), Err(Said::Garbled(_))));
     assert!(matches!(answer_data("<html>"), Err(Said::Garbled(_))));
 }
+
+#[test]
+fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_approver() {
+    let members = [NewMember {
+        account: Some("alice".to_string()),
+        key: None,
+        level: "approve".to_string(),
+        label: String::new(),
+    }];
+    let change = |public: bool| {
+        let args = set_record_proposal("larimerllc", &members, 1, 1, public, 0, "").unwrap();
+        let (_, list, ..) = psio::from_pssz::<Proposed>(&args).unwrap();
+        act("larimerllc", "auth-multi", "setRecord", &list[0].rawData)
+    };
+    // The whole sentence: everything a member with View sees, every app, an audit, who pays. No lesser public.
+    assert_eq!(
+        cautions(&change(true)),
+        ["larimerllc would be public. Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading."]
+    );
+    // Turning it off, or leaving it off, is plain.
+    assert_eq!(cautions(&change(false)), Vec::<String>::new());
+    // Another action with the same bytes, and another service's setRecord, say nothing.
+    let public = change(true);
+    assert!(cautions(&act("larimerllc", "auth-multi", "setDefiner", &public.data)).is_empty());
+    assert!(cautions(&act("larimerllc", "other", "setRecord", &public.data)).is_empty());
+}

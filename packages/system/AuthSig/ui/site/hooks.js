@@ -126,7 +126,7 @@
  * @property {(id: number, reason: string) => Promise<void>} reject
  * @property {(id: number) => Promise<void>} withdraw
  * @property {(fn: (event: RecordEvent) => void) => () => void} onEvent   The service's events 0 to 6. Returns the function that stops it.
- * @property {(action: ActionView) => Promise<{ app: string, title: string, lines: [string, string][] }>} describe
+ * @property {(action: ActionView) => Promise<{ app: string, title: string, lines: [string, string][], cautions?: string[] }>} describe
  *   NOT THE ACCOUNT SERVICE'S: what an action says in words is told by the service it belongs to (its plugin
  *   renders it). Here until that path exists for a page.
  * @property {(account: Account) => string} nameOf                        NOT THE ACCOUNT SERVICE'S: an account's display name is its profile's.
@@ -161,12 +161,14 @@ const proposals = (person) => {
     const p = (id, o, said) => {
         SAID.set(`${id}/0`, said);
         const approvals = o.approved.length;
-        return { id, account: "acme-treasury", onBehalfOf: [], proposer: o.approved[0].member, expired: false, control: false, rejected: [], approvalsNeeded: 2, approvals, complete: approvals >= 2, steps: [{ account: "acme-treasury", have: approvals, needed: 2 }], sentAs: "acme-treasury", ...o, actions: [{ sender: o.sentAs ?? "acme-treasury", service: said.service, method: said.method, rawData: BYTES }] };
+        return { id, account: "acme-treasury", onBehalfOf: [], proposer: o.approved[0].member, expired: false, control: false, rejected: [], approvalsNeeded: 2, approvals, complete: approvals >= 2, steps: [{ account: "acme-treasury", have: approvals, needed: 2 }], sentAs: "acme-treasury", ...o, actions: [{ sender: o.sentAs ?? "acme-treasury", service: said.service, method: said.method, rawData: said.bytes ?? BYTES }] };
     };
     return [
         p(51, { reason: "Invoice 118: website hosting for December", proposed: ago(3 * HOUR), expires: ahead(7 * DAY - 3 * HOUR), approved: [{ member: "bob", when: ago(3 * HOUR) }], canStillApprove: [person, "carol"] }, { service: "tokens", method: "credit", app: "Wallet", title: "Send 500 PSI to dave", lines: [["To", "dave"], ["Amount", "500 PSI"], ["Note", "Invoice 118"]] }),
         p(52, { onBehalfOf: ["payroll"], sentAs: "payroll", reason: "December pay run", proposed: ago(5 * HOUR), expires: ahead(3 * DAY), approved: [{ member: "carol", when: ago(5 * HOUR) }], canStillApprove: [person, "bob"] }, { service: "tokens", method: "credit", app: "Wallet", title: "Pay 1,200 PSI to erin", lines: [["To", "erin"], ["Amount", "1,200 PSI"], ["Note", "December"]] }),
         p(53, { control: true, reason: "Dave signs off invoices from January", proposed: ago(20 * HOUR), expires: ahead(6 * DAY), approved: [{ member: person, when: ago(20 * HOUR) }], canStillApprove: ["bob", "carol"] }, { service: "auth-multi", method: "setRecord", app: "Account", title: "Make dave an approver of Acme Treasury", lines: [["dave", "Propose → Approve"], ["Approvals needed", "2 of 4"]] }),
+        // (bob wants the account public: what that opens is said to whoever is asked to approve, `cautions`.)
+        p(55, { control: false, reason: "The auditors start on Monday", proposed: ago(2 * HOUR), expires: ahead(7 * DAY - 2 * HOUR), approved: [{ member: "bob", when: ago(2 * HOUR) }], canStillApprove: [person, "carol"] }, { service: "auth-multi", method: "setRecord", bytes: new Uint8Array([55]), app: "Account", title: "Change who controls acme-treasury: 2 of 3, 5 listed, public", lines: [], cautions: ["acme-treasury would be public. Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading."] }),
     ];
 };
 const closedHere = new Set(); // sample proposals answered on this page
@@ -197,6 +199,6 @@ export const hooks = {
     reject: (id, reason) => ok(void closedHere.add(id)),
     withdraw: (id) => ok(void closedHere.add(id)),
     onEvent: (fn) => () => {},
-    describe: (action) => ok(structuredClone([...SAID.values()].find((s) => s.service === action.service && s.method === action.method && (s.method !== "credit" || s.title.includes(action.sender === "payroll" ? "Pay" : "Send"))) ?? { app: action.service, title: `${action.service}: ${action.method}`, lines: [] })),
+    describe: (action) => ok(structuredClone(SAID.get(`${action.rawData?.[0]}/0`) ?? [...SAID.values()].find((s) => s.service === action.service && s.method === action.method && (s.method !== "credit" || s.title.includes(action.sender === "payroll" ? "Pay" : "Send"))) ?? { app: action.service, title: `${action.service}: ${action.method}`, lines: [] })),
     nameOf: (account) => NAMES[account] ?? account,
 };

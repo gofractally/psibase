@@ -362,11 +362,14 @@ pub fn headline(act: &Act) -> String {
             match psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(
                 &act.data,
             ) {
-                Ok((role, members, needed, ..)) => {
+                // (A record that is public says so in its one line too: where only this line is shown, an
+                // approver still reads the word. What it opens is `cautions`.)
+                Ok((role, members, needed, _, public, _)) => {
                     let approvers = members.iter().filter(|m| m.level == 3).count();
                     format!(
-                        "Change who controls {role}: {needed} of {approvers}, {} listed",
-                        members.len()
+                        "Change who controls {role}: {needed} of {approvers}, {} listed{}",
+                        members.len(),
+                        if public { ", public" } else { "" }
                     )
                 }
                 Err(_) => "Change who controls a shared account".to_string(),
@@ -376,6 +379,23 @@ pub fn headline(act: &Act) -> String {
         "refresh" => "Tell the registry who the members are".to_string(),
         other => format!("auth-multi · {other}"),
     })
+}
+
+/// WHAT "PUBLIC" OPENS (the owner, 2026-12-14): everything a member with View sees, in every app; there is no
+/// lesser public. The same words as the client plugin's `api::PUBLIC_MEANS` (two workspaces, one sentence; a
+/// test of each holds its copy to the text).
+pub const PUBLIC_MEANS: &str = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
+
+/// What an approver must be told about one action beyond its headline; empty for most. A `setRecord` of this
+/// service whose record is public: what public opens, whether the account was public before or not.
+pub fn cautions(act: &Act) -> Vec<String> {
+    if act.service != SERVICE_NAME || act.method != "setRecord" {
+        return Vec::new();
+    }
+    match psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(&act.data) {
+        Ok((role, _, _, _, true, _)) => vec![format!("{role} would be public. {PUBLIC_MEANS}")],
+        _ => Vec::new(),
+    }
 }
 
 /// The page of this service's own site that shows the action in full.

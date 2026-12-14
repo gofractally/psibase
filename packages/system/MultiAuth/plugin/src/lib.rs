@@ -259,6 +259,11 @@ impl Api for AuthMulti {
         RolesHost::render_action(&action)
     }
 
+    fn cautions(action: Action) -> Result<Vec<String>, Error> {
+        own_page_only("cautions")?;
+        Ok(logic::cautions(&act(&action)))
+    }
+
     fn account_rule(account: String) -> Result<Option<Rule>, Error> {
         own_page_only("account-rule")?;
         name(&account)?;

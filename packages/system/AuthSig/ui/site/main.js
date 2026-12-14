@@ -298,11 +298,17 @@ setInterval(() => {
 
 const LEVELS = [["view", "View"], ["propose", "Propose"], ["approve", "Approve"]];
 const WORD = Object.fromEntries(LEVELS);
+/**
+ * WHAT "PUBLIC" OPENS (the owner, 2026-12-14): everything a member with View sees, in every app. There is no lesser
+ * public, in words or in code. Said where the switch is, BEFORE the change is proposed; the service's plugin says
+ * the same to every approver (`cautions`).
+ */
+const PUBLIC_MEANS = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
 const PRESETS = [
     ["just-me", "Just me", "You sign, it happens. As now."],
     ["second", "Me, with a second approval for everything", "2 of 2, with another person or a second device."],
     ["shared", "Shared account", "Pick the people. 2 of 3 is a good start."],
-    ["public", "Public page", "Just me, and anyone can view."],
+    ["public", "Public account", "Just me acting; anyone signed in can see all of it."],
 ];
 let peopleEdit; // what the person changed on the People tab and has not saved
 const drawPeople = async () => {
@@ -327,7 +333,7 @@ const drawPeople = async () => {
     for (const a of edit.removed) said.push(`${a} is removed`);
     for (const [a, level] of Object.entries(edit.levels)) said.push(`${a} goes to ${WORD[level]}`);
     if (needed !== r.approvalsNeeded) said.push(`approvals needed become ${needed} of ${approvers}`);
-    if (edit.public !== r.public) said.push(edit.public ? "anyone can view this account" : "the account is no longer public");
+    if (edit.public !== r.public) said.push(edit.public ? "the account becomes public" : "the account is no longer public");
     const changed = said.length > 0;
     // (Who may view is not who controls: only the list, the levels and the count are.)
     const control = said.length > (edit.public !== r.public ? 1 : 0);
@@ -387,13 +393,16 @@ const drawPeople = async () => {
                 ),
             ),
         );
-    const publicRow = h("div", { class: "pc-row" }, h("div", {}, h("b", { text: "Public" }), h("small", { text: "Anyone can view this account. Nobody can act for it without being listed above." })), h("button", { class: `switch${edit.public ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(edit.public), "aria-label": "Public", disabled: !mayChange, onclick: () => ((edit.public = !edit.public), redraw()) }));
+    const publicRow = h("div", { class: "pc-row" }, h("div", {}, h("b", { text: "Public" }), h("small", { data: { public: String(edit.public) }, text: edit.public ? "Anyone signed in sees all of this account. Nobody can act for it without being listed above." : "Only the people listed above see this account." })), h("button", { class: `switch${edit.public ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(edit.public), "aria-label": "Public", disabled: !mayChange, onclick: () => ((edit.public = !edit.public), redraw()) }));
     settings.append(solo ? flat(publicRow) : publicRow);
+    // TURNING IT ON says what it opens at once, under the switch, before anything is saved or proposed. Turning it
+    // off is plain.
+    if (edit.public && !r.public) settings.append(h("div", { class: "banner warn", data: { publicWarning: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("b", { text: `This makes ${who} public.` }), h("small", { text: PUBLIC_MEANS }))));
     if (!solo && !r.definedBy) settings.append(h("div", { class: "pc-row" }, h("div", {}, h("b", { text: "Changes to this page need" })), h("span", { class: "val", text: r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers` })));
     body.push(settings);
     if (r.changes > 0) body.push(h("p", { class: "pays", text: `Changed ${count(r.changes, "time")}, last ${when(r.changed)}.` }));
     if (edit.confirm)
-        body.push(h("div", { class: "banner warn", data: { preview: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("b", { text: `${said.join("; ").replace(/^./, (c) => c.toUpperCase())}.` }), h("small", { text: `${control ? "This changes who controls the account. " : ""}${r.approvers > 1 ? `It becomes a proposal: ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} must agree.` : "You are its only approver, so it needs nobody else."}` }))));
+        body.push(h("div", { class: "banner warn", data: { preview: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("b", { text: `${said.join("; ").replace(/^./, (c) => c.toUpperCase())}.` }), h("small", { text: `${edit.public && !r.public ? `${PUBLIC_MEANS} ` : ""}${control ? "This changes who controls the account. " : ""}${r.approvers > 1 ? `It becomes a proposal: ${r.controlNeeded >= r.approvers ? "all approvers" : `${r.controlNeeded} of ${r.approvers} approvers`} must agree.` : "You are its only approver, so it needs nobody else."}` }))));
     if (mayChange)
         body.push(
             h(
@@ -450,6 +459,8 @@ const drawWaiting = async () => {
             "div",
             { class: "card", data: { proposal: String(p.id) } },
             h("button", { class: "plain card-top", type: "button", onclick: () => (location.hash = at("waiting", p.id)) }, mark(p.actions[0].service), h("div", { class: "words" }, h("div", { class: "title", text: `${p.onBehalfOf.length ? `${forWhom(p)}: ` : ""}${told.get(p.id).title}` }), h("div", { class: "sub2", text: `${hooks.nameOf(p.account)} · proposed by ${own ? "you" : p.proposer} · ${when(p.proposed)}` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
+            // (What the action's own service says an approver must know before approving: read above the buttons.)
+            (told.get(p.id).cautions ?? []).map((text) => h("div", { class: "banner warn", data: { caution: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("small", { text })))),
             p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" }),
             p.reason && h("p", { class: "why", text: p.reason }),
             h("div", { class: "prog" }, h("span", { class: "faces" }, yes.map((m) => face(m, "", h("span", { class: "tick", text: "✓" }))), p.canStillApprove.map((m) => face(m, "wait"))), h("div", { class: "meter" }, h("div", { class: "bar" }, Array.from({ length: p.approvalsNeeded }, (_, i) => h("i", { class: i < p.approvals ? "y" : "" }))), h("small", {}, h("b", { text: `${p.approvals} of ${p.approvalsNeeded}` }), p.complete ? " approved · ready to send" : ` approved · ${orList(p.canStillApprove.map((m) => (m === who ? "you" : m)))} can approve`))),
@@ -540,6 +551,8 @@ const openProposal = (p, told, who) => {
         h("button", { class: "back plain", type: "button", text: "‹ Waiting", onclick: () => (location.hash = at("waiting")) }),
         h("div", { class: "acct-head" }, face(p.account, "sq"), h("div", { class: "grow2" }, h("b", { text: forWhom(p) }), h("div", { class: "sub2", text: `${p.approvalsNeeded} must approve` })), h("span", { class: "left", text: `◷ ${left(p.expires)}` })),
         h("div", { class: "says" }, h("div", { class: "says-head" }, mark(p.actions[0].service), h("span", {}, h("b", { text: told.app }), " describes this")), h("div", { class: "says-body" }, h("div", { class: "big-title", text: told.title }), h("table", {}, told.lines.map(([k, v]) => h("tr", {}, h("td", { class: "dim", text: k }), h("td", { text: v })))))),
+        // (What the action's own service says an approver must know before approving: read above the buttons.)
+        (told.cautions ?? []).map((text) => h("div", { class: "banner warn", data: { caution: "" } }, h("span", { class: "ico", text: "!" }), h("div", {}, h("small", { text })))),
         p.control && h("p", { class: "ctl", text: "⚠ Changes who controls this account" }),
         (p.steps.length > 1 || p.onBehalfOf.length > 0) && [h("h2", { text: "Steps" }), ladder],
         h(

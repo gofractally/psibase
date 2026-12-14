@@ -206,3 +206,31 @@ fn several_actions_are_counted_and_none_is_said() {
     p.actions.clear();
     assert_eq!(what(&p), "nothing");
 }
+
+#[test]
+fn what_public_opens_is_said_with_the_account_and_with_the_proposal_not_behind_details() {
+    const MEANS: &str = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
+    // A proposal whose record would be public: the caution is under it, with Details off.
+    let mut p = proposal(7, "alice", &["alice"], &["bob", "carol"], false);
+    p.cautions = vec![format!("larimerllc would be public. {MEANS}")];
+    let m = model(vec![p]);
+    assert!(!m.details);
+    let screen = text(&m);
+    assert!(
+        screen.contains(&format!("        ! larimerllc would be public. {MEANS}")),
+        "{screen}"
+    );
+    // An account that is not public says nothing of it; one that is says the whole sentence.
+    assert!(!screen.contains("  Public."));
+    let mut m = model(vec![]);
+    m.accounts.as_mut().unwrap()[0]
+        .record
+        .as_mut()
+        .unwrap()
+        .public = true;
+    assert!(
+        text(&m).contains(&format!("  Public. {MEANS}")),
+        "{}",
+        text(&m)
+    );
+}

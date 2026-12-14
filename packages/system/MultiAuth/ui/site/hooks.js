@@ -163,7 +163,9 @@ export const hooks = {
             // (The host asks only a plugin that is loaded: it loads nothing in the middle of a call.)
             await getSupervisor().preLoadPlugins([{ service: action.service, plugin: "plugin" }]);
             const said = await command("api", "describe", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]);
-            return said?.headline ? { ...plain, title: said.headline } : plain;
+            // (What an approver must be told beyond that line is this service's own word about its own actions.)
+            const cautions = action.service === SERVICE ? await command("api", "cautions", [{ sender: action.sender, service: action.service, method: action.method, rawData: action.rawData }]) : [];
+            return { ...plain, ...(said?.headline ? { title: said.headline } : {}), cautions: [...(cautions ?? [])] };
         } catch {
             return plain;
         }

@@ -509,3 +509,34 @@ fn only_this_services_accounts_are_shared_accounts() {
         ("larimerllc", "propose", "partners", 2, 1)
     );
 }
+
+#[test]
+fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_approver() {
+    let members = [Member {
+        account: "alice".to_string(),
+        level: "approve".to_string(),
+        ..Member::default()
+    }];
+    let change = |public: bool| {
+        let args = set_record_args("larimerllc", &members, 1, 1, public, 86_400).unwrap();
+        act("larimerllc", "auth-multi", "setRecord", &args)
+    };
+    assert_eq!(
+        caution(&change(true)).as_deref(),
+        Some("larimerllc would be public. Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.")
+    );
+    assert_eq!(caution(&change(false)), None);
+    let public = change(true);
+    assert_eq!(
+        caution(&act("larimerllc", "auth-multi", "setDefiner", &public.data)),
+        None
+    );
+    assert_eq!(
+        caution(&act("larimerllc", "other", "setRecord", &public.data)),
+        None
+    );
+    // A proposal read from the service carries the caution of its actions.
+    let mut value = proposal();
+    value["actions"] = json!([{ "sender": "larimerllc", "service": "auth-multi", "method": "setRecord", "rawData": hex(&public.data) }]);
+    assert_eq!(read_proposal(&value).unwrap().cautions.len(), 1);
+}

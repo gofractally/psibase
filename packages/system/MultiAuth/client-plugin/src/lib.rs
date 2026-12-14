@@ -190,6 +190,7 @@ pub fn read_proposal(value: &Value) -> Result<Proposal> {
             })
             .collect(),
         sent_as: text(value, "sentAs"),
+        cautions: actions.iter().filter_map(caution).collect(),
         actions,
     })
 }
@@ -386,11 +387,14 @@ pub fn headline(act: &Act) -> String {
             match psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(
                 &act.data,
             ) {
-                Ok((role, members, needed, ..)) => {
+                // (A record that is public says so in its one line too: where only this line is shown, an
+                // approver still reads the word. What it opens is `cautions`.)
+                Ok((role, members, needed, _, public, _)) => {
                     let approvers = members.iter().filter(|m| m.level == 3).count();
                     format!(
-                        "Change who controls {role}: {needed} of {approvers}, {} listed",
-                        members.len()
+                        "Change who controls {role}: {needed} of {approvers}, {} listed{}",
+                        members.len(),
+                        if public { ", public" } else { "" }
                     )
                 }
                 Err(_) => "Change who controls a shared account".to_string(),
@@ -400,6 +404,18 @@ pub fn headline(act: &Act) -> String {
         "refresh" => "Tell the registry who the members are".to_string(),
         other => format!("auth-multi · {other}"),
     })
+}
+
+/// What an approver must be told about one action beyond its headline; none for most. A `setRecord` of this
+/// service whose record is public: what public opens (`api::PUBLIC_MEANS`), whether the account was public
+/// before or not (the action holds the whole record that would be; the warning is of that record).
+pub fn caution(act: &Act) -> Option<String> {
+    if act.service != api::SERVICE || act.method != "setRecord" {
+        return None;
+    }
+    let (role, _, _, _, public, _) =
+        psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(&act.data).ok()?;
+    public.then(|| format!("{role} would be public. {}", api::PUBLIC_MEANS))
 }
 
 /// Where this service's page for an account is, on its own site.

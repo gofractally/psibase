@@ -109,7 +109,17 @@ pub struct Proposal {
     pub steps: Vec<Step>,
     pub sent_as: String,
     pub actions: Vec<Act>,
+    /// What an approver must be told before approving, beyond what each action says of itself: one line for
+    /// each action that needs it (today: a record that leaves the account public, [`PUBLIC_MEANS`]).
+    pub cautions: Vec<String>,
 }
+
+/// WHAT "PUBLIC" OPENS (the owner, 2026-12-14): "Everything a View member sees, in every app: balances, files,
+/// messages. A view would not be a view if it had a subset of permission ... Useful for case of audit. Views /
+/// read only are always billed to the user doing the viewing not the role." THERE IS NO LESSER PUBLIC: no word
+/// and no code here may suggest a part of the account can be opened. Said wherever the account is made public,
+/// before it is proposed, and to every approver. (The page's plugin keeps the same words, `logic::PUBLIC_MEANS`.)
+pub const PUBLIC_MEANS: &str = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Method {
