@@ -34,7 +34,7 @@ import { clearHostState } from "../host/storage-keys";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
-import { DOCK_ORIGIN, fromDock, helloDock, inDock, leave } from "./in-dock";
+import { DOCK_ORIGIN, fromDock, inDock, keysOpened, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import type { GuestSigner } from "./signup";
@@ -1534,10 +1534,13 @@ const verifyRemembered = async () => {
 const start = async () => {
     // IN THE DOCK'S FRAME, THIS PAGE IS ITS MANAGE STEP AND NOTHING ELSE (in-dock.ts): any other step is asked in a
     // tab of its own, where the address bar says who asks. Nothing of it is shown or done here.
+    // (Hidden there, as every framed step is: in-dock.ts `keysOpened`.)
     if (inDock && step !== "manage") return leave(window.location.href, true);
     if (inDock) {
+        // NOTHING OF THE MANAGE STEP IS DRAWN OR READ UNTIL THE DOCK SAYS IT OPENED THIS FRAME AS ITS KEYS VIEW. In
+        // an app's slot that loaded this address by itself that is never said, and this page stays blank for good.
+        await keysOpened;
         document.body.dataset.layout = "dock";
-        helloDock();
     }
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
     if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);

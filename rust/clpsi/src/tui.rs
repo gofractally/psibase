@@ -151,6 +151,12 @@ pub struct App {
     /// Opened as `clpsi <app>`: when its view is done, so is clpsi.
     direct: bool,
     home_selected: usize,
+    /// The home screen's list: the digits of a number typed so far while
+    /// a longer one is possible, until when that waits, and the first row
+    /// shown (the rule of `term::numbered`, as the landing page's view).
+    home_typed: String,
+    home_due: Option<Instant>,
+    home_offset: usize,
     /// What an app in the background said last, and which app.
     notice: String,
     /// A view that is in front because its plugin asked for it, for a
@@ -206,6 +212,8 @@ impl App {
             .any(|app| app == landing)
             .then(|| landing.to_string());
         let available: Vec<String> = available.into_iter().filter(|app| app != landing).collect();
+        // (In the one order apps are numbered in, whatever order they were found in.)
+        let available = psibase_client_plugin::apps::in_order(available, |app| app.as_str());
         driver.terminal(seat).listed = available.clone();
         let direct = named && home.is_none();
         // A terminal is open: a view can be brought to the front.
@@ -220,6 +228,9 @@ impl App {
             front: None,
             direct,
             home_selected: 0,
+            home_typed: String::new(),
+            home_due: None,
+            home_offset: 0,
             notice: String::new(),
             presenting: None,
             left: std::collections::HashSet::new(),
@@ -536,6 +547,7 @@ impl App {
 
     pub fn settle(&mut self, driver: &mut Driver) {
         driver.settle();
+        self.home_waited(driver);
         self.sync_chooser(driver);
         for message in driver.heard(self.seat) {
             if message.in_reply_to.is_some() || message.method != "notice" {
@@ -876,34 +888,73 @@ impl App {
     /// The home screen's keys: an app by its row or its number; `u`: the
     /// next account of the vault; `o`: sign out; `q`: leave.
     fn home_key(&mut self, driver: &mut Driver, key: &Key) {
+        use term::numbered::{self, Meant};
         let count = self.available.len();
-        match key.code.as_str() {
-            "q" => driver.terminal(self.seat).quit = true,
-            "Up" | "k" => self.home_selected = self.home_selected.saturating_sub(1),
-            "Down" | "j" => {
+        // (A number that waited is over with any key; a digit may start the wait again.)
+        let waited = self.home_due.take().is_some();
+        if waited {
+            self.notice.clear();
+        }
+        match (
+            key.code.as_str(),
+            numbered::meant(&mut self.home_typed, &key.code, count),
+        ) {
+            (_, Meant::Open(index)) => self.open_listed(driver, index),
+            (_, Meant::Wait(index)) => {
+                self.home_selected = index;
+                let name = psibase_client_plugin::apps::name_of(&self.available[index]);
+                self.notice = numbered::waiting(&self.home_typed, name, count);
+                self.home_due =
+                    Some(Instant::now() + Duration::from_millis(numbered::WAIT_MS as u64));
+                // (The driver's step ends then, and `settle` looks at the clock.)
+                driver.wake(self.seat, "", numbered::WAIT_MS);
+            }
+            ("q", _) => driver.terminal(self.seat).quit = true,
+            ("Up" | "k", _) => self.home_selected = self.home_selected.saturating_sub(1),
+            ("Down" | "j", _) => {
                 self.home_selected = (self.home_selected + 1).min(count.saturating_sub(1))
             }
-            "Enter" => self.open_listed(driver, self.home_selected),
-            "u" => {
+            ("Enter", _) => self.open_listed(driver, self.home_selected),
+            ("u", _) => {
                 let accounts = driver.accounts();
                 if let Some(next) = next_account(&accounts, &driver.user) {
                     driver.terminal(self.seat).switch = Some(Some(next));
                     driver.terminal(self.seat).quit = true;
                 }
             }
-            "o" if !driver.user.is_empty() => {
+            ("o", _) if !driver.user.is_empty() => {
                 driver.terminal(self.seat).switch = Some(None);
                 driver.terminal(self.seat).quit = true;
             }
-            code => {
-                if let Some(n) = code
-                    .chars()
-                    .next()
-                    .and_then(|c| c.to_digit(10))
-                    .filter(|n| *n >= 1 && *n as usize <= count)
-                {
-                    self.open_listed(driver, n as usize - 1);
-                }
+            _ => {}
+        }
+        self.home_offset = self.home_window().0;
+    }
+
+    /// The home screen's list in its room: the first row shown and how
+    /// many rows there is room for (what the heading, and the accounts
+    /// under the list, leave of the view's region).
+    fn home_window(&self) -> (usize, usize) {
+        let (_, _, _, rows) = screen::view_region(self.size.0, self.size.1);
+        let height = (rows.saturating_sub(HOME_FIRST_ROW + HOME_BELOW) as usize).max(1);
+        let offset = term::numbered::scrolled(
+            self.home_offset,
+            self.home_selected,
+            1,
+            self.available.len(),
+            height,
+        );
+        (offset, height)
+    }
+
+    /// The number that waited for its next digit is taken as it is.
+    fn home_waited(&mut self, driver: &mut Driver) {
+        if self.home_due.is_some_and(|due| Instant::now() >= due) {
+            self.home_due = None;
+            self.notice.clear();
+            let typed = std::mem::take(&mut self.home_typed);
+            if let (true, Some(index)) = (self.front.is_none(), typed.parse::<usize>().ok()) {
+                self.open_listed(driver, index.saturating_sub(1));
             }
         }
     }
@@ -1015,9 +1066,12 @@ impl App {
             }
             // The home screen: a click on an app's row opens it.
             None if kind == "down" => {
+                let (offset, height) = self.home_window();
                 if let Some(index) = (y - vy)
                     .checked_sub(HOME_FIRST_ROW)
                     .map(usize::from)
+                    .filter(|row| *row < height)
+                    .map(|row| row + offset)
                     .filter(|i| *i < self.available.len())
                 {
                     self.open_listed(driver, index);
@@ -1065,7 +1119,19 @@ impl App {
                 style,
             });
         };
-        line(1, "Your apps".to_string(), 15, term::style::BOLD);
+        // The list scrolls with the selection; what is under it stays.
+        let count = self.available.len();
+        let (offset, height) = self.home_window();
+        let last = (offset + height).min(count);
+        let heading = match count > height {
+            true => format!(
+                "Your apps   {}",
+                term::numbered::shown(offset, last - 1, count, offset > 0, last < count)
+            ),
+            false => "Your apps".to_string(),
+        };
+        line(1, heading, 15, term::style::BOLD);
+        let digits = count.to_string().len();
         if self.available.is_empty() {
             line(
                 HOME_FIRST_ROW,
@@ -1075,13 +1141,13 @@ impl App {
                 0,
             );
         }
-        for (i, service) in self.available.iter().enumerate() {
+        for (i, service) in self.available.iter().enumerate().skip(offset).take(height) {
             let open = self.open.iter().any(|o| o == service);
             let mark = if i == self.home_selected { "▸" } else { " " };
             // (By the name a person reads, where the app has one: the one list, psibase_client_plugin::apps.)
             let name = psibase_client_plugin::apps::name_of(service);
             let text = format!(
-                "{mark} {}  {name:<14}{}",
+                "{mark} {:>digits$}  {name:<14}{}",
                 i + 1,
                 if open {
                     "open, live in the background"
@@ -1090,7 +1156,7 @@ impl App {
                 }
             );
             line(
-                HOME_FIRST_ROW + i as u16,
+                HOME_FIRST_ROW + (i - offset) as u16,
                 text,
                 0,
                 if i == self.home_selected {
@@ -1100,7 +1166,7 @@ impl App {
                 },
             );
         }
-        let below = HOME_FIRST_ROW + self.available.len().max(1) as u16 + 1;
+        let below = HOME_FIRST_ROW + (last - offset).max(1) as u16 + 1;
         let accounts = driver.accounts();
         let who = if driver.user.is_empty() {
             "nobody is signed in".to_string()
@@ -1224,6 +1290,8 @@ impl App {
 
 /// The row of the home screen its first app is on.
 const HOME_FIRST_ROW: u16 = 3;
+/// The lines the home screen keeps under its list: an empty one and the two of the accounts.
+const HOME_BELOW: u16 = 3;
 
 /// The account after `current` among those the vault has a key for.
 fn next_account(accounts: &[String], current: &str) -> Option<String> {

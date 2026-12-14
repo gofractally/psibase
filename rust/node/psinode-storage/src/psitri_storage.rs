@@ -1357,6 +1357,20 @@ impl WriteSession {
             None => self.read.view.state.writer(),
         }
     }
+    /// An [`OwnedWriter`] that writes through this session's engine session:
+    /// the thread's own, which lives as long as the thread's handle. (An
+    /// engine session of its own for every writer would end with the
+    /// writer, and the engine seals the segment a session was allocating
+    /// in when the session ends: a writer made for every block gave up a
+    /// whole segment a block.)
+    pub fn owned_writer(&self) -> Result<OwnedWriter> {
+        self.writable()?;
+        Ok(OwnedWriter {
+            state: self.read.view.state.clone(),
+            session: self.engine()?.clone(),
+            apart: self.own.is_some(),
+        })
+    }
     /// One edit of `source`: continue from it, change it, make the result a
     /// root.
     fn edit(
@@ -1717,6 +1731,10 @@ impl Drop for LocalTransaction {
 pub struct OwnedWriter {
     state: Arc<State>,
     session: engine::WriteSession,
+    /// The session is not the one that commits the store's roots (it is
+    /// the session of a thread that did not open the store): what it writes
+    /// is synced here, since no commit of its own ever does.
+    apart: bool,
 }
 
 /// Publishes `tree` as root `root` in the engine's transaction on that root,
@@ -1754,6 +1772,19 @@ impl OwnedWriter {
         // A detached tree: no root of the engine refers to it until the
         // block's entry in the fork database links it.
         *source = retain(state, session.share(tree));
+        if self.apart {
+            // The commit that links the tree is another session's, and a
+            // commit vouches only for what its own session wrote: this
+            // session's writes are synced now, as the store's sync mode
+            // says (`engine::WriteSession::sync`).
+            let sync = match state.config.sync {
+                _ if state.temporary.load(Ordering::Relaxed) => psitri::SyncMode::None,
+                Durability::None => psitri::SyncMode::None,
+                Durability::Flush => psitri::SyncMode::Fsync,
+                Durability::Full => psitri::SyncMode::Full,
+            };
+            session.sync(sync)?;
+        }
         Ok(())
     }
 }
@@ -2184,6 +2215,8 @@ impl Database {
         Ok(OwnedWriter {
             state: self.view.state.clone(),
             session: self.view.state.writer_here()?,
+            // (a session of its own off the opening thread: its end syncs)
+            apart: false,
         })
     }
     /// The read session of the thread that opened the store (it shares the

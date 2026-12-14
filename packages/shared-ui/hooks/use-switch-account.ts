@@ -41,11 +41,40 @@ export const switchHere = (name: string): Promise<void> => {
     });
 };
 
+// THIS TAB'S OWN "LOG OUT", from the press until the page is left: the
+// supervisor's frame under this page is ending the app's session (the
+// token is retired at the node, the host drops its cookie, the record of
+// who the app is entered as goes), and the frame is this document's. What
+// the page hears of it meanwhile (the host says nobody) is its own doing
+// and nothing to follow: a page that loaded again now would unload the
+// frame in the middle of it. The library leaves the page when the frame
+// has answered.
+let leaving = false;
+if (typeof window !== "undefined")
+    window.addEventListener("pageshow", (event) => {
+        // (Brought back from the browser's page cache: no press is pending.)
+        if (event.persisted) leaving = false;
+    });
+
+/**
+ * The menu's "Log out". The promise does not settle when it is done (the
+ * page is left); it rejects when the sign-out could not be begun, and the
+ * page stays as it is.
+ */
+export const signOutHere = (): Promise<void> => {
+    leaving = true;
+    return account.signOut().finally(() => {
+        leaving = false;
+    });
+};
+
 /**
  * Follows a change of account: in place if it is the one this tab's
- * visitor just pressed for, by loading again otherwise.
+ * visitor just pressed for, by loading again otherwise. Not at all while
+ * this tab is being logged out (`leaving`).
  */
 const follow = (now: string | null, client: QueryClient) => {
+    if (leaving) return;
     if (now === null || now !== pressedFor) return window.location.reload();
     void client.resetQueries();
 };
@@ -263,7 +292,7 @@ const useHostAgrees = (
                 await new Promise((done) => setTimeout(done, SETTLE_MS));
                 found = await disagrees();
             }
-            if (stopped || !found) return;
+            if (stopped || leaving || !found) return;
             if (found === "behind") return follow(nowIs, client);
             // IN A FRAME (the dock's, or any other): never. The dock has
             // been told who this app's host says is signed in (the
