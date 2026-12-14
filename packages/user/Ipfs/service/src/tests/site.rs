@@ -1785,6 +1785,19 @@ fn a_path_too_long_to_be_a_row_of_sites_is_not_found_on_every_host_and_never_the
             );
         }
     }
+    // NEAR THE BOUND, a path that can be a row and is none: `sites` then
+    // looks for its index page, `<path>/index.html`, which cannot be a row.
+    // That second question is not asked either.
+    for bytes in longest - 12..=longest {
+        let target = format!("/{}", "m".repeat(bytes - 1));
+        for account in ["bob", "alice", "carol"] {
+            assert_eq!(
+                get(&chain, account, &target).status,
+                404,
+                "{account}, {bytes} bytes, no row: the index page under it"
+            );
+        }
+    }
     // (alice's is her site's own not-found: it says which site it is of.)
     assert!(!header(&get(&chain, "alice", &named(256)), VERSION).is_empty());
     Ok(())
