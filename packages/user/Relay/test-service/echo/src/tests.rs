@@ -3603,5 +3603,43 @@ fn the_producers_account_key_acts_for_root_and_for_every_account_root_owns(
             panic!("as {sender}, with the producer's account key: {error}");
         }
     }
+
+    // AFTER THE HAND-OVER the same authority is the producer's OWN key's,
+    // and the bootstrap key's no longer: the producer's account takes a
+    // key of its own (auth-sig `setKeys`, accounts `setAuthServ`) in one
+    // transaction signed with the bootstrap key; `root`'s accounts then
+    // answer to the new key alone.
+    use psibase::services::auth_sig;
+    use relay_testing::PRODUCER;
+    let own = Key::account(79);
+    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    chain
+        .push_signed(
+            vec![
+                psibase::set_key_action(PRODUCER, &own_key),
+                psibase::set_auth_service_action(PRODUCER, auth_sig::SERVICE),
+            ],
+            &[held],
+        )
+        .ok()?;
+    chain.chain.start_block();
+    for sender in ["mining", "vserver", "root"] {
+        let sender: AccountNumber = sender.parse().unwrap();
+        let act = |keys: &[&Key]| {
+            let trace = chain.push_signed(
+                vec![http_server::Wrapper::pack_from(sender).setPublic(false)],
+                keys,
+            );
+            chain.chain.start_block();
+            trace
+        };
+        let unauthorized = format!("Authorization for {sender} -> ");
+        refused(act(&[held]), &unauthorized);
+        refused(act(&[block]), &unauthorized);
+        refused(act(&[]), &unauthorized);
+        if let Err(error) = act(&[&own]).ok() {
+            panic!("after the hand-over, as {sender}, with the producer's own key: {error}");
+        }
+    }
     Ok(())
 }
