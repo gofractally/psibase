@@ -572,6 +572,17 @@ export const partOne = async (options = {}) => {
     delete W.env.PSINODE_DEV_VAULT_SECRET;
     await startNode();
     console.log(`node: pid ${W.pid}, ${W.commandLine.join(" ")}`);
+    // (A fault of the walk's own that nothing catches ends the process: the node it started is not left running.)
+    for (const kind of ["uncaughtException", "unhandledRejection"])
+        process.once(kind, (e) => {
+            console.log(`FAIL the walk itself stopped: ${e?.stack ?? e}`);
+            try {
+                if (W.pid) process.kill(W.pid, "SIGTERM");
+            } catch {
+                /* gone */
+            }
+            process.exit(1);
+        });
 
     // A PROGRAM ON THE NODE'S OWN MACHINE WITH NO SESSION IS NOBODY: over the
     // UNIX socket and from 127.0.0.1 every admin route is refused, and the
@@ -698,25 +709,29 @@ export const partOne = async (options = {}) => {
         // on the node, and the page has to come to its end all the same.
         // (The fault: the page waiting for ever on a boot the node finished, with no screen and nothing to press.)
         if (options.stallLastPush)
-            await W.context.route(
-                (url) => url.host === `transact.${host}:${W.port}` && url.pathname === "/push_transaction",
-                async (route) => {
-                    const response = await route.fetch();
-                    const body = await response.text();
-                    // (The last one is the one that ends the boot: its trace names the action.)
-                    if (body.includes("finishBoot")) {
-                        W.stalled = Date.now();
-                        return; // never answered
+            await W.page.evaluate(() => {
+                const real = window.fetch;
+                window.fetch = async (input, init) => {
+                    const reply = await real(input, init);
+                    const address = new URL(String(input?.url ?? input), window.location.href);
+                    if (address.pathname !== "/push_transaction") return reply;
+                    // (The last one is the one after which the node says the boot ran to its end.)
+                    const boot = await real("/boot", { credentials: "same-origin", cache: "no-store" }).then((r) => r.json(), () => undefined);
+                    if (boot?.finished === true) {
+                        window.__stalled = Date.now();
+                        return new Promise(() => undefined); // never answered
                     }
-                    await route.fulfill({ response, body });
-                },
-            );
+                    return reply;
+                };
+            });
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
         // (The fault: a key for the account made in the page, shown to be saved, and typed back.)
-        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
+        // (The boot's end, or a failure with "Try again". A step that is only late says so and goes on waiting: that is not an end.)
+        await W.page.waitForSelector('[data-testid="boot-installed"], :text("Private Key"), :text("Secure your block producer account"), [data-testid="boot-failure"] button:has-text("Try again")', { timeout: options.createWait ?? 15 * 60 * 1000 });
         if (options.stallLastPush) {
-            expect(W.stalled, "the walk did not hold back the answer to the boot's last transaction: no answer named finishBoot");
-            console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - W.stalled) / 1000)} s after`);
+            const stalled = await W.page.evaluate(() => window.__stalled);
+            expect(stalled, "the walk did not hold back the answer to the boot's last transaction: the node never said the boot was finished after a push");
+            console.log(`     the answer to the last transaction was held back; the page showed the boot's end ${Math.round((Date.now() - stalled) / 1000)} s after`);
         }
         if (await W.page.locator('button:has-text("Try again")').count()) throw new Error(`the boot stopped: ${(await W.page.locator("body").innerText()).replace(/\s+/g, " ").slice(0, 900)}`);
         same(await W.page.locator(':text("Private Key"), :text("Secure your block producer account")').count(), 0, "screens that show a key of the account's");
