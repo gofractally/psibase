@@ -50,7 +50,13 @@
 // dock takes as the app's greeting only a hello from the frame's window,
 // at the app's origin, with the word of this load. A page therefore SAYS
 // NO HELLO OF ITS OWN: one said before the word could not be told from a
-// hello of the document that was there before.
+// hello of the document that was there before. A library that starts
+// only after the document has loaded (a page that imports it late) may
+// have missed the word, which the dock posts once, at the load: it asks,
+// `{ dock: 1, type: "ask-word" }`, and the dock posts the word of the
+// frame's newest load again, to the app's origin as before. Asking gives
+// a page nothing it did not have: only a document of the app's origin in
+// that frame is answered, and it is the one the word was posted to.
 //
 // WHO LOADS A PAGE IN THE FRAME: THE DOCK. A framed page does not load
 // another address in its frame by itself. Where it would (a route the dock
@@ -521,8 +527,11 @@ const start = (): Promise<DockHello | null> => {
         // NO HELLO IS SAID HERE: the dock gives this load's word once the frame has loaded, and the hello answers it.
         // The wait for the dock's answer therefore starts when this document has loaded, not now.
         const wait = () => void (timer = setTimeout(() => end(framed === true ? { account: null, supervisor: false } : null), HELLO_WAIT_MS));
-        if (document.readyState === "complete") wait();
-        else window.addEventListener("load", wait, { once: true });
+        if (document.readyState === "complete") {
+            // (Started after the load: the word may have been posted before anything here could hear it.)
+            post({ type: "ask-word" });
+            wait();
+        } else window.addEventListener("load", wait, { once: true });
     }));
 };
 

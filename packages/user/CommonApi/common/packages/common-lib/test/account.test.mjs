@@ -1123,6 +1123,17 @@ test("a framed page says no hello of its own: it answers the dock's word with a 
     assert.equal(await p.ready, "alice", "the dock's answer is taken as before");
 });
 
+test("a library that starts after the document has loaded asks the dock for the word, once, and says no hello until it has it", async () => {
+    // (The page of this file's stand-in has loaded: `readyState` is "complete".)
+    const p = await docked({ hello: null });
+    // FAULT: a page that imports the library late is never greeted (the dock posts the word once, at the load).
+    assert.deepEqual(said(p, "ask-word"), [[{ dock: 1, type: "ask-word" }, DOCK]]);
+    assert.deepEqual(said(p, "hello"), []);
+    fromDock(p, { type: "word", word: "w-1" });
+    assert.deepEqual(said(p, "hello").map(([m]) => m.word), ["w-1"]);
+    assert.equal(said(p, "ask-word").length, 1);
+});
+
 test("a word that is not from the dock's window at the dock's origin, or is not a word, is not answered", async () => {
     const p = await docked({ hello: null });
     p.win.fire("message", { origin: "https://evil.psibase.example:8443", source: p.win.parent, data: { dock: 1, type: "word", word: "w-1" } });
