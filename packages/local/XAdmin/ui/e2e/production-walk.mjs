@@ -27,6 +27,11 @@
 //                  to this node" gets no answer, and one of its readings of
 //                  the vault is answered 503, as from a node too busy to
 //                  answer: the boot has to go on to its end all the same
+//   HAND_OVER=1    at the end, also pay the miner's pot and HAND THE PRODUCER'S
+//                  ACCOUNT OVER to keys the walk makes (standing for the keys of
+//                  a person's passkey), at Configuration → Sign-up, "Producer
+//                  account" (two more touches). Needs OPEN_SIGNUP=1 before it:
+//                  after it the page opens no sign-up
 //   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
 //                  before they are saved (default: what the page has)
 //   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
@@ -42,7 +47,9 @@
 // NO KEY AND NO SECRET IS WRITTEN TO DISK BY THIS WALK, but the TLS
 // listener's own key (which the node reads from a file and which signs
 // nothing of the chain). The producer's account and its blocks are on keys
-// of the node's vault.
+// of the node's vault. (With HAND_OVER=1 the walk's OWN stand-in for a
+// person's key is written in the chain directory, for the command line to
+// sign with, and goes with that directory: it is no key of the node's.)
 //
 // VISITORS: a chain booted from the page asks every visitor to sign in (the
 // node's identity gate, x-http's `/identity_gate`), and the operator turns
@@ -75,7 +82,7 @@
 //
 // Each step says the fault it is there to catch.
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import http from "node:http";
@@ -1259,6 +1266,132 @@ export const partOne = async (options = {}) => {
         await visitorRefused("after the restart");
     });
 
+    // THE HAND-OVER: the producer's account goes from the key in the node's vault to keys of the person's own.
+    // The person's half (their passkey's keys for the account, given by the sign-in page as one line of text)
+    // is stood in for: the walk makes two key pairs and writes the line itself.
+    W.producerStanding = "held";
+    if (options.handOver) {
+        const chainSays = async (service, query) => {
+            const reply = await askChain(`${service}.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
+            expect(reply.status === 200, `${service}: ${reply.status} ${reply.text.slice(0, 200)}`);
+            return JSON.parse(reply.text).data;
+        };
+        const pair = () => generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+        const person = { owner: pair(), active: pair() };
+        const der = (key) => key.publicKey.export({ type: "spki", format: "der" });
+        const short = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 8).replace(/^(....)/, "$1 ");
+        const line = (account) => JSON.stringify({ account, owner: { key: der(person.owner).toString("hex"), seq: "0" }, active: { key: der(person.active).toString("hex"), seq: "0" } });
+        const block = () => W.page.locator('[data-testid="producer-account"]');
+
+        await step("before the hand-over the operator does what only this page can: the miner's pot is paid, as the producer's account, with one touch", async () => {
+            // (The fault: an order of the page's steps in which the pot can no longer be paid from here.)
+            const said = await payMinerPot("1000");
+            expect(/^The pot holds 1,000 /.test(said.after), `after the payment the page said: ${said.after}`);
+        });
+
+        await step(`Producer account: the page says ${W.producer} is held by this node; keys pasted for ANOTHER account are refused in words, and nothing can be sent`, async () => {
+            await openTab("Sign-up");
+            await block().waitFor({ timeout: T });
+            same(await block().getAttribute("data-standing"), "held", "the standing the page reads from the chain");
+            expect((await W.page.locator('[data-testid="producer-standing"]').innerText()).startsWith(`${W.producer} is held by this node`), "the page does not say who holds the account");
+            // (The faults: keys the person asked for under another name set on this account; text that is no block taken for one.)
+            await W.page.fill('[data-testid="producer-keys"]', line("alice"));
+            const refused = (await W.page.locator('[data-testid="producer-keys-refused"]').innerText({ timeout: T })).trim();
+            expect(refused.includes("These keys are for the account alice") && refused.includes(W.producer), `the page said: ${refused}`);
+            expect(await W.page.locator('[data-testid="producer-hand-over"]').isDisabled(), "Hand over can be pressed with keys for another account");
+            await W.page.fill('[data-testid="producer-keys"]', "not the block");
+            await W.page.locator('[data-testid="producer-keys-refused"]:has-text("copy the whole block again")').waitFor({ timeout: T });
+            console.log(`     refused: ${refused}`);
+        });
+
+        await step("the block for this account is read: the account's name, and each key's number and SHORT ID, which are the ones of the keys the person holds", async () => {
+            // (The fault: an id computed another way than the sign-in page's, so that the two cannot be compared.)
+            await W.page.fill('[data-testid="producer-keys"]', `${line(W.producer)}\n`);
+            await W.page.locator('[data-testid="producer-keys-read"]').waitFor({ timeout: T });
+            const owner = (await W.page.locator('[data-testid="producer-key-owner"]').innerText()).replace(/\s+/g, " ").trim();
+            const active = (await W.page.locator('[data-testid="producer-key-active"]').innerText()).replace(/\s+/g, " ").trim();
+            same([owner, active], [`owner #0: ${short(der(person.owner))}`, `active #0: ${short(der(person.active))}`], "the keys as the page shows them");
+            expect((await W.page.locator('[data-testid="producer-keys-read"]').innerText()).includes(W.producer), "the page does not name the account of the block");
+            console.log(`     ${owner}; ${active}`);
+        });
+
+        await step("Hand over: ONE transaction as the producer's account, signed by the node's vault after ONE touch; the page then reads from the chain that the account is handed over, and says how to sign in as it", async () => {
+            // (The faults: a hand-over with no touch, or with two; a page that says "handed over" from its own memory.)
+            await changed("hand over", async () => {
+                await W.page.click('[data-testid="producer-hand-over"]');
+                try {
+                    await W.page.waitForSelector('[data-testid="producer-account"][data-standing="handed-over"]', { timeout: 120000 });
+                } catch (e) {
+                    throw new Error(`the page said: ${(await W.page.locator('[data-testid="producer-said"]').innerText().catch(() => "")) || e.message}`);
+                }
+            });
+            const said = (await W.page.locator('[data-testid="producer-standing"]').innerText()).trim();
+            same(said, `${W.producer} is handed over to your passkey. Sign in to Home as ${W.producer}: Log in → Recover an account.`, "what the page says after it");
+            same(await W.page.locator('[data-testid="producer-hand-over"], [data-testid="producer-keys"]').count(), 0, "controls of the hand-over still offered");
+            W.producerStanding = "handed-over";
+        });
+
+        await step("THE CHAIN: the producer's account is on auth-sig with exactly those two keys, and the account that held the node's key for it can never act again", async () => {
+            // (The faults: other keys than the pasted ones; one key in both places; the node's key left naming an account.)
+            same((await chainSays("accounts", `{ getAccount(accountName: "${W.producer}") { authService } }`)).getAccount?.authService, "auth-sig", "the producer account's auth service");
+            const record = (await chainSays("auth-sig", `{ account(name: "${W.producer}") { owner { key seq } active { key seq } } }`)).account;
+            const bare = (text) => String(text).replace(/\\n|[^A-Za-z0-9+/]/g, "").toLowerCase();
+            const is = (said, key) => bare(said).includes(bare(der(key).toString("base64"))) || String(said).toLowerCase().includes(der(key).toString("hex"));
+            expect(record && is(record.owner.key, person.owner) && is(record.active.key, person.active), `auth-sig's record of ${W.producer} does not hold the pasted keys: ${JSON.stringify(record).slice(0, 400)}`);
+            expect(!is(record.owner.key, person.active), "the owner key on chain is the pasted ACTIVE key");
+            same([String(record.owner.seq), String(record.active.seq)], ["0", "0"], "the keys' numbers on chain");
+            same((await chainSays("accounts", '{ getAccount(accountName: "fndrkey") { authService } }')).getAccount?.authService, "auth-none", "the auth service of the account that held the node's key");
+        });
+
+        await step("after the hand-over the page offers none of what the chain would refuse: no Open sign-up or Pay the account, no Pay the miner's pot; each says to send from the Wallet", async () => {
+            // (The fault: a button whose transaction the chain refuses, and an operator who does not know why.)
+            await openTab("Sign-up");
+            const sentence = `The producer account is yours now: send from your Wallet as ${W.producer}.`;
+            same((await W.page.locator('[data-testid="miner-pot-instead"]').innerText({ timeout: T })).trim(), sentence, "what the Faucet block says");
+            same((await W.page.locator('[data-testid="signup-instead"]').innerText({ timeout: T })).trim(), sentence, "what the sign-up account's block says");
+            same(await W.page.locator('[data-testid="miner-pot-pay"], [data-testid="miner-pot-amount"], [data-testid="signup-open-chain"], [data-testid="signup-fund-balance"]').count(), 0, "bootstrap controls still offered");
+        });
+
+        await step("a transaction as the producer's account SIGNED BY THE PERSON'S KEY is taken by the chain", async () => {
+            // (The fault: an account handed to keys that cannot act as it.)
+            const file = path.join(chainDir, "walk-person-active.pem");
+            fs.writeFileSync(file, person.active.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+            const before = touches();
+            const out = execFileSync(
+                W.tools.psibase,
+                ["push", "-a", `https://${W.host}:${W.port}/`, "--ca", W.caCert, "--token", await adminToken("chain"), "--sign", file, "--sequenced", "-"],
+                { input: JSON.stringify([{ sender: W.producer, service: "http", method: "setPublic", data: { isPublic: false } }]), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 120000 },
+            );
+            same(touches(), before, "touches of the admin's passkey for the person's own transaction");
+            console.log(`     the command line: ${out.split("\n").filter(Boolean).slice(-1)[0]?.slice(0, 160) ?? "(no words)"}`);
+        });
+
+        await step("a transaction as the producer's account SIGNED THROUGH THE NODE'S VAULT is refused by the chain", async () => {
+            // (The fault: the node's key still an authority of the account after it was handed over.)
+            // The page no longer offers such a transaction. It is made to: its question to the chain about the
+            // account's auth service is answered HERE, as it was before the hand-over, so that the Faucet block
+            // shows its button again; the press then goes the whole way (a touch, the vault's signature, the push).
+            const accounts = `https://accounts.${host}:${W.port}/graphql`;
+            const allowed = { "Access-Control-Allow-Origin": `https://x-admin.${host}:${W.port}`, "Access-Control-Allow-Credentials": "true", "Access-Control-Allow-Headers": "authorization, content-type, accept", "Access-Control-Allow-Methods": "POST, GET, OPTIONS" };
+            await W.context.route(accounts, (route) => route.fulfill({ status: 200, contentType: "application/json", headers: allowed, body: route.request().method() === "OPTIONS" ? "" : JSON.stringify({ data: { getAccount: { authService: "auth-delg" } } }) }));
+            try {
+                await W.page.waitForSelector('[data-testid="miner-pot-pay"]:not([disabled])', { timeout: 30000 });
+                const before = touches();
+                await W.page.fill('[data-testid="miner-pot-amount"]', "1");
+                await W.page.click('[data-testid="miner-pot-pay"]');
+                await W.page.waitForFunction(() => /authoriz|refused|failed/i.test(document.querySelector('[data-testid="miner-pot-said"]')?.textContent ?? "") || document.querySelector('[data-testid="miner-pot-said"]')?.textContent?.trim() === "The pot is paid.", null, { timeout: 120000 });
+                const said = (await W.page.locator('[data-testid="miner-pot-said"]').innerText()).trim();
+                expect(said !== "The pot is paid.", "a payment signed by the node's vault was taken after the hand-over");
+                expect(/authoriz/i.test(said), `the chain's refusal, as the page says it: ${said}`);
+                same(touches().get - before.get, 1, "touches: the vault did sign");
+                console.log(`     the chain said: ${said.slice(0, 200)}`);
+            } finally {
+                await W.context.unroute(accounts);
+            }
+            await W.page.locator('[data-testid="miner-pot-instead"]').waitFor({ timeout: 30000 });
+        });
+    }
+
     // What the hand-off says of the gate is x-http's answer to the admin page, or why there is none
     let gateOn = null;
     let gateWhy = "";
@@ -1288,7 +1421,7 @@ export const partOne = async (options = {}) => {
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
-        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet, producerHolds: null, producerHoldsWhy: "nothing on this node says another account's balance to its admin: the token service answers an address only to its trustee and its beneficiary, and the admin's chain token is not the producer's account" },
+        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet, producerStanding: W.producerStanding, producerHolds: null, producerHoldsWhy: "nothing on this node says another account's balance to its admin: the token service answers an address only to its trustee and its beneficiary, and the admin's chain token is not the producer's account" },
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
@@ -1313,7 +1446,7 @@ const main = async () => {
     const keep = process.env.KEEP_RUNNING === "1";
     let handoff;
     try {
-        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
+        handoff = await partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: process.env.OPEN_SIGNUP === "1", handOver: process.env.HAND_OVER === "1", stallLastPush: process.env.STALL_LAST_PUSH === "1", delayMs: process.env.DELAY_MS, dropWatch: process.env.DROP_WATCH === "1", createWait: process.env.STALL_LAST_PUSH === "1" || process.env.DROP_WATCH === "1" ? 6 * 60 * 1000 : undefined, node: process.env.PSINODE_BIN || undefined, extraArgs: (process.env.PSINODE_ARGS ?? "").split(" ").filter(Boolean) });
         console.log(JSON.stringify(handoff, null, 2));
         if (keep) {
             const file = `${W.chainDir}.handoff.json`;
