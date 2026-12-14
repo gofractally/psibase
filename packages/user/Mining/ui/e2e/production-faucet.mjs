@@ -13,6 +13,8 @@
 //   PSIBASE_CA    the directory of the CA that signs it (ca.pem, ca.key); required
 //   POT           what the operator pays, in the network's token [1000000]
 //   MINE_SECONDS  how long the person mines after the first payment, for the figure "paid a minute" [60]
+//   DELAY_MS      every request of the person's browser to the node is held this long before it is sent,
+//                 from the press of Start on: a person far from the node [0]
 // Run from a directory that holds node_modules/playwright-core, part 1 as production-walk-node.mjs, Home's
 // e2e/lib.mjs, and apps.txt (rust/psibase_client_plugin), as tools/landing/production-walk.sh lays them out.
 //
@@ -27,6 +29,7 @@ if (!build || !/^\d+$/.test(port ?? "") || !chainDir || !process.env.PSIBASE_CA)
 }
 const POT = process.env.POT ?? "1000000";
 const MINE_SECONDS = Number(process.env.MINE_SECONDS ?? 60);
+const DELAY_MS = Number(process.env.DELAY_MS ?? 0);
 
 const one = await import("./production-walk-node.mjs");
 const handOff = await one.partOne({ build, port, chainDir, host: process.env.PSIBASE_HOST, ca: process.env.PSIBASE_CA, packageSet: "prod", openSignup: true });
@@ -152,6 +155,8 @@ await step(p, "the person opens Mining from the dock: its page comes up in its f
 
 await step(p, "the person presses Start: a proof is found and taken by the chain", async () => {
     // (The faults: rules no browser meets in a person's patience; a proof the chain refuses.)
+    // (A person far from the node: each request of their browser waits before it leaves.)
+    if (DELAY_MS > 0) await p.context.route("**/*", async (route) => (await new Promise((sent) => setTimeout(sent, DELAY_MS)), route.continue().catch(() => undefined)));
     measured.pressed = Date.now();
     await mining.click("#start");
     await mining.waitForSelector("#stop", { timeout: T });
@@ -205,6 +210,7 @@ await step(p, "with the wallet in front the miner PAUSED (its page says so, and 
 await step(p, `mining for ${MINE_SECONDS} s more, in front: what one browser is paid in a minute`, async () => {
     const from = await paidOf();
     const at = Date.now();
+    const states = () => mining.locator("#found li").evaluateAll((rows) => rows.reduce((n, r) => ((n[r.getAttribute("data-state")] = (n[r.getAttribute("data-state")] ?? 0) + 1), n), {}));
     await page.waitForTimeout(MINE_SECONDS * 1000);
     const to = await paidOf();
     const minutes = (Date.now() - at) / 60000;
@@ -212,8 +218,12 @@ await step(p, `mining for ${MINE_SECONDS} s more, in front: what one browser is 
     check(to > from, `nothing more was paid in ${MINE_SECONDS} s`);
     measured.rate = (await mining.locator("#rate").innerText()).replace(/\s+/g, " ").trim();
     // (How the proofs in the page's list stand: one "refused" was not taken by the chain.)
-    measured.states = await mining.locator("#found li").evaluateAll((rows) => rows.reduce((n, r) => ((n[r.getAttribute("data-state")] = (n[r.getAttribute("data-state")] ?? 0) + 1), n), {}));
-    return `${JSON.stringify(measured.states)}; ${(to - from).toFixed(4)} in ${(minutes * 60).toFixed(0)} s: ${measured.perMinute.toFixed(1)} a minute; ${(await mining.locator("#proofs").innerText()).replace(/\s+/g, " ").trim()}; ${measured.rate}`;
+    measured.states = await states();
+    // (The page lists its newest 12 proofs, and counts those the chain took.)
+    const newest = Object.values(measured.states).reduce((a, b) => a + b, 0);
+    measured.refusedShare = newest > 0 ? (measured.states.refused ?? 0) / newest : 0;
+    measured.why = await mining.locator('#found li[data-state="refused"]').first().innerText().catch(() => "");
+    return `delay ${DELAY_MS} ms; of the newest ${newest} proofs ${measured.states.refused ?? 0} were refused${measured.why ? ` ("${measured.why.replace(/\s+/g, " ").slice(0, 110)}")` : ""}; all: ${JSON.stringify(measured.states)}; ${(to - from).toFixed(4)} in ${(minutes * 60).toFixed(0)} s: ${measured.perMinute.toFixed(1)} a minute; ${(await mining.locator("#proofs").innerText()).replace(/\s+/g, " ").trim()}; ${measured.rate}`;
 });
 
 await step(p, `${name} tells the wallet ONCE to take the network's token in automatically (the wallet's own switch); mining's payments then LAND in the balance with no Claim pressed`, async () => {
