@@ -871,6 +871,19 @@ export class ClientHost {
     private hostCall(call: HostCall) {
         const id = call.id;
         if ((globalThis as any).HOST_TRACE) this.deps.log(`host call ${id} ${call.app} ${call.method} ${call.json.slice(0, 200)}`);
+        // A STREAM ITS ASKER LET GO OF (the broker's own word, a notification about the call `id`). It has no
+        // arguments, and the broker says of a body it has no shape for that it is unreadable: so it is taken
+        // here, before the arguments are looked at. (Looked at after them it was never heard: a subscription a
+        // plugin dropped stayed open on the node's socket, and nothing counted it: `letGo`.)
+        if (call.method === "cancelled") {
+            for (const [sub, entry] of this.subs)
+                if (entry.call === id) {
+                    this.subs.delete(sub);
+                    if (!entry.head) this.socket?.unsubscribe(sub);
+                    this.letGo(entry);
+                }
+            return;
+        }
         let args: any;
         try {
             args = JSON.parse(call.json);
@@ -897,15 +910,6 @@ export class ClientHost {
                 return void settle(this.readFor(call, args.request, blockNumber(Number(args.at_least))).then(stampedJson));
             case "subscribe":
                 return this.subscribe(call, args.request);
-            case "cancelled": {
-                for (const [sub, entry] of this.subs)
-                    if (entry.call === id) {
-                        this.subs.delete(sub);
-                        if (!entry.head) this.socket?.unsubscribe(sub);
-                        this.letGo(entry);
-                    }
-                return;
-            }
             case "submit": {
                 // WHICH PAGE asked is established here: the broker says which
                 // of the calls the host started this transaction answers

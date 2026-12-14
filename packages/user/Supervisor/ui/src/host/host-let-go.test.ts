@@ -53,6 +53,14 @@ const made = () => {
         inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: false, confirm: false, method, json: JSON.stringify(args) } as unknown as HostCall);
         return id;
     };
+    /**
+     * The plugin dropped the stream of call `id`, AS THE BROKER SAYS IT (rust/psibase_broker wasm.rs `host_call`): a
+     * notification with the call's own id, whose empty body the broker has no shape for and calls unreadable.
+     */
+    const dropped = (id: number) =>
+        inner.hostCall({ id, from: "tokens", app: "tokens", origin: "tokens", root: 7, notification: true, confirm: false, method: "cancelled", json: '{"unreadable":"no method cancelled"}' } as unknown as HostCall);
+    /** What the socket was told to stop. */
+    const stopped = () => sockets.flatMap((s) => s.sent.filter((m) => m.unsubscribe).flatMap((m) => m.unsubscribe as number[]));
     /** The subscriptions the socket was asked for so far. */
     const asked = () => sockets.flatMap((s) => s.sent.filter((m) => m.query).map((m) => m.query.sub as number));
     /** The clock moves on by `ms`, and the timers due by then run. */
@@ -69,7 +77,7 @@ const made = () => {
         messages.set(data, message);
         sockets[sockets.length - 1].onmessage!({ data });
     };
-    return { call, asked, pass, said, sockets, timers };
+    return { call, dropped, stopped, asked, pass, said, sockets, timers };
 };
 
 const request = { content_type: "application/graphql", body: toHex(new TextEncoder().encode("{ wallet }")) };
@@ -89,7 +97,7 @@ describe("a subscription that is answered and let go of at once (host.ts `letGo`
         const waits: number[] = [];
         for (let sub = 1; sub <= 4; ++sub) {
             h.said({ type: "result", sub, block: 10, status: 200, body: refusal });
-            h.call("cancelled", {}, turn);
+            h.dropped(turn);
             turn = h.call("subscribe", { request });
             await turns();
             // NOT ASKED YET: that is the whole of it. (A hundred more turns of the page change nothing.)
@@ -102,6 +110,8 @@ describe("a subscription that is answered and let go of at once (host.ts `letGo`
             waits.push(waited);
         }
         expect(waits).toEqual([2000, 4000, 8000, 16000]);
+        // AND EACH ONE DROPPED IS STOPPED AT THE NODE (the socket is told, once for each): none stays open on it.
+        expect(h.stopped()).toHaveLength(4);
     });
     it("one that was kept is not: the next is asked at once, and what failed before is forgotten", async () => {
         const h = made();
@@ -110,14 +120,14 @@ describe("a subscription that is answered and let go of at once (host.ts `letGo`
         h.sockets[0].onopen!({});
         h.said({ type: "subscribed", block: 10 });
         h.said({ type: "result", sub: 1, block: 10, status: 200, body: refusal });
-        h.call("cancelled", {}, first);
+        h.dropped(first);
         const second = h.call("subscribe", { request });
         await h.pass(2000);
         expect(h.asked()).toEqual([1, 2]);
         // This one is of use: the plugin keeps it, and lets go of it later (its query changed).
         h.said({ type: "result", sub: 2, block: 11, status: 200, body: new TextEncoder().encode("{}") });
         await h.pass(KEPT_MS);
-        h.call("cancelled", {}, second);
+        h.dropped(second);
         h.call("subscribe", { request });
         await turns();
         expect(h.asked()).toEqual([1, 2, 3]);
