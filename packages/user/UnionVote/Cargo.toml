@@ -21,7 +21,7 @@ Transact = "0.29.0"
 Roles = "0.29.0"
 # The plugin's imports (`host:client`, `host:http`, ...) are answered by the package Host.
 Host = "0.29.0"
-# The store: the package lists itself (`union-vote.listInStore`, sent as it is installed).
+# The store: the package lists itself (the service's postinstall and postboot: `appstore.listIfReady`).
 AppStore = "0.29.0"
 
 [lib]

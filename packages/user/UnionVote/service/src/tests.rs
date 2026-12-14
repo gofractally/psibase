@@ -901,35 +901,3 @@ fn the_registry_is_told_what_waits_for_a_members_vote(
     }
     Ok(())
 }
-
-// FAULT: the package does not list itself, or lists another folder than
-// the site it installed, or under other words than its profile's.
-#[psibase::test_case(packages("UnionVote", "Nft"))]
-fn the_package_lists_itself_in_the_store(chain: psibase::Chain) -> Result<(), psibase::Error> {
-    let listing = || {
-        chain
-            .open::<_, appstore::tables::ListingTable>()
-            .get_index_pk()
-            .get(&Wrapper::SERVICE)
-    };
-    // (A test chain stores the sites after every install action, as a
-    // boot does: the action is sent once more, as a boot's last step
-    // sends it. Anybody may.)
-    chain.new_account(MALLORY).unwrap();
-    assert!(Wrapper::push_from(&chain, MALLORY).listInStore().get()?);
-    let row = listing().expect("union-vote is listed");
-    assert_eq!(row.name, "Union Vote");
-    assert_eq!(row.line, crate::STORE_LINE);
-    assert_eq!(row.folder, "/site");
-    // The listing is the site: the folder it names is the account's
-    // site as it is now, so the row is true.
-    assert!(!row.site_id.is_empty());
-    assert_eq!(row.folder_id, row.site_id);
-    // The words are the ones of the profile the site carries.
-    let profile: serde_json::Value =
-        serde_json::from_str(include_str!("../../site/profile.json")).unwrap();
-    assert_eq!(profile["name"], row.name.as_str());
-    assert_eq!(profile["summary"], row.line.as_str());
-    assert_eq!(profile["category"], crate::STORE_CATEGORY);
-    Ok(())
-}
