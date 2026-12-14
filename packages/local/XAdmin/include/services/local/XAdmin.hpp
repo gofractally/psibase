@@ -78,6 +78,28 @@ namespace LocalService
    using AdminEnrollTriesTable = psibase::Table<AdminEnrollTriesRow, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(AdminEnrollTriesTable)
 
+   /// What kind of node this run is, written ONCE, when its session
+   /// starts, and read by `isTestNode` (which asks nothing else, so that
+   /// what goes by it on every request costs one read).
+   ///
+   /// `listens`: it has a listener of some kind (a port or a UNIX socket),
+   /// so that somebody can reach it. A chain in the tester has none.
+   ///
+   /// `development`: what the vault said then: unlocked as
+   /// --insecure-test-mode unlocks one. The node does that before the
+   /// session starts, and refuses the option on a vault a passkey made;
+   /// a vault that is not made or is locked at the start is a passkey's,
+   /// and no unlock later makes it a test node's. So `false` here is "not
+   /// a test node" for the whole run, never "not known yet".
+   struct AdminRunRow
+   {
+      bool listens     = false;
+      bool development = false;
+      PSIO_REFLECT(AdminRunRow, listens, development)
+   };
+   using AdminRunTable = psibase::Table<AdminRunRow, psibase::SingletonKey{}>;
+   PSIO_REFLECT_TYPENAME(AdminRunTable)
+
    /// A challenge that was issued and not yet used. `challenge` is 32 random
    /// bytes in base64url. `vaultNonce`, of a sign-in challenge: the nonce of
    /// the challenge the node's vault gave with it (32 bytes), which names
@@ -168,7 +190,8 @@ namespace LocalService
                                                    AdminChainTokenTable>;
       using Session    = psibase::SessionTables<AdminOptionsTable,
                                                 AdminEnrollTriesTable,
-                                                AdminChallengeTable>;
+                                                AdminChallengeTable,
+                                                AdminRunTable>;
       /// Returns true if the account or the remote end of socket is a node admin
       bool isAdmin(std::optional<psibase::AccountNumber>          account,
                    std::optional<std::int32_t>                    socket,
@@ -182,13 +205,25 @@ namespace LocalService
       void startSession();
       /// This action can be called inside a subjective tx
       AdminOptionsRow options();
+
+      /// Whether this is a node for development and tests, and not one
+      /// that people are served by: a test node (one started with
+      /// --insecure-test-mode, whose vault said `development` when the
+      /// session started), a node that has not started its session, or
+      /// one that listens to nobody (a chain in the tester, whichever
+      /// vault it has). On every other node it is false. x-http, the only
+      /// caller, goes by it for what a node does that no admin has set
+      /// (whether visitors must sign in), on every request: it reads
+      /// AdminRunRow and asks nothing of the vault.
+      bool isTestNode();
    };
    PSIO_REFLECT(XAdmin,
                 method(isAdmin, account, socket, forwardedFor),
                 method(checkAuth, req, socket),
                 method(serveSys, req, socket),
                 method(startSession),
-                method(options))
+                method(options),
+                method(isTestNode))
    PSIBASE_REFLECT_TABLES(XAdmin, XAdmin::Subjective, XAdmin::Session)
 
    /// The CORS headers by which the admin page, and no other, may use a

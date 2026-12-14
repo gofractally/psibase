@@ -1936,6 +1936,110 @@ TEST_CASE("x-admin login: whether visitors must sign in is set by the admin page
    CHECK(f.send("PUT", "/identity_gate", on, page(), host).status == HttpStatus::unauthorized);
 }
 
+TEST_CASE("x-http: with nothing set visitors must sign in, except on a test node; what an admin sets is what counts on both")
+{
+   // The gate's readers (packages/local/XHttp/src/XHttp.cpp, identityGate):
+   // the request path, which is what refuses a visitor here, and the
+   // admin's route, which says what the node goes by. (The fault: a reader
+   // with a default of its own, so that the route says one thing and the
+   // node does another, or a node that no admin has touched is open.)
+   const std::string host = "x-http.psibase.io";
+   const std::string on   = R"({"required":true})";
+   const std::string off  = R"({"required":false})";
+   const std::string https = R"([{"protocol":"https","address":"127.0.0.1","port":8443}])";
+   // Somebody signed in to nothing asks an app of the chain a question
+   auto visitor = [](Fixture& f)
+   {
+      const std::string query = R"({ getAccount(accountName: "accounts") { accountNum } })";
+      auto reply = f.t.http(HttpRequest{.host        = "accounts.psibase.io",
+                                        .method      = "POST",
+                                        .target      = "/graphql",
+                                        .contentType = "application/graphql",
+                                        .headers     = {remote},
+                                        .body        = std::vector<char>(query.begin(), query.end())});
+      return std::pair{reply.status, std::string{reply.body.begin(), reply.body.end()}};
+   };
+   auto served = [&](Fixture& f)
+   {
+      auto [status, body] = visitor(f);
+      INFO(body);
+      if (status == HttpStatus::ok)
+         return true;
+      // Refused by the gate and by nothing else
+      CHECK(status == HttpStatus::unauthorized);
+      CHECK(body == R"({"error":"sign-in required"})");
+      return false;
+   };
+
+   SECTION("a node that is not a test node")
+   {
+      // No vault but a passkey's, and a listener: a node people reach
+      DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+      Fixture          f(chain);
+      REQUIRE(!f.startListening(password, https).has_value());
+      std::string tok;
+      auto        page = [&]() -> std::vector<HttpHeader>
+      { return {remote, {"Origin", ownOrigin}, {"Authorization", "Bearer padm." + tok}}; };
+      auto said = [&]
+      {
+         auto reply = f.send("GET", "/identity_gate", "", page(), host);
+         REQUIRE(reply.status == HttpStatus::ok);
+         return std::string{reply.body.begin(), reply.body.end()};
+      };
+      // BEFORE ITS VAULT IS MADE OR UNLOCKED, and after: the node's kind is
+      // recorded when its session starts, when such a node's vault says
+      // nothing of development. (The fault: that "nothing said yet" read
+      // as "a test node", so that the node is open until, or after, the
+      // passkey unlocks it.)
+      auto enrolled = cookieOf(f.enroll());
+      REQUIRE(enrolled.size() == 43);
+      tok = f.token({remote, cookie(enrolled)});
+      CHECK(said() == on);
+      CHECK(!served(f));
+      auto [made, session] = f.vaultSignIn(secretOf(0x41));
+      REQUIRE(made == "made");
+      tok = f.token({remote, cookie(session)});
+      // No admin has set anything
+      CHECK(said() == on);
+      CHECK(!served(f));
+      // The admin's word, either way, is what counts from then on
+      CHECK(f.send("PUT", "/identity_gate", off, page(), host).status == HttpStatus::ok);
+      CHECK(said() == off);
+      CHECK(served(f));
+      CHECK(f.send("PUT", "/identity_gate", on, page(), host).status == HttpStatus::ok);
+      CHECK(said() == on);
+      CHECK(!served(f));
+   }
+   SECTION("a chain in the tester, which listens to nobody, is not gated whichever vault it has")
+   {
+      // (The fault: every chain test that reads as a visitor refused.)
+      DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
+      Fixture          f(chain);
+      CHECK(served(f));
+   }
+   SECTION("a test node")
+   {
+      // Its vault unlocked as --insecure-test-mode unlocks one, and a listener
+      DefaultTestChain chain;
+      Fixture          f(chain);
+      REQUIRE(!f.startListening(password, https).has_value());
+      auto said = [&]
+      {
+         auto reply = f.send("GET", "/identity_gate", "", {}, host);
+         REQUIRE(reply.status == HttpStatus::ok);
+         return std::string{reply.body.begin(), reply.body.end()};
+      };
+      CHECK(said() == off);
+      CHECK(served(f));
+      CHECK(f.send("PUT", "/identity_gate", on, {}, host).status == HttpStatus::ok);
+      CHECK(said() == on);
+      CHECK(!served(f));
+      CHECK(f.send("PUT", "/identity_gate", off, {}, host).status == HttpStatus::ok);
+      CHECK(said() == off);
+      CHECK(served(f));
+   }
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")

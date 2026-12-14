@@ -169,6 +169,13 @@ namespace LocalService
          return XAdmin{}.open<AdminOptionsTable>().get({}).has_value();
       }
 
+      // THE VAULT IS ASKED EACH TIME HERE, and not the record of the
+      // session's start (AdminRunRow, which XAdmin::isTestNode reads):
+      // whose the socket is has to follow the vault. A test node whose
+      // vault is locked while it runs (POST /vault/lock) stops taking its
+      // socket for an admin, and a chain in the tester becomes a test
+      // node's when its vault is unlocked, which a test does after the
+      // session has started.
       bool isAdminSocket(std::optional<std::int32_t> socket, bool forwarded)
       {
          if (!socket || forwarded)
@@ -661,6 +668,10 @@ namespace LocalService
       // Forget the direct admin's passkey: only ever from the command line,
       // so that it shows in how the node was started.
       bool        resetPasskey = false;
+      // What the vault says as the session starts, for AdminRunRow: a test
+      // node's vault is unlocked before this runs, and a vault that is not
+      // unlocked by now is a passkey's.
+      const bool  development = AdminLogin::development();
       Listeners   listen;
       std::string adminPage;
       std::vector<std::string> unknownKeys;
@@ -753,6 +764,7 @@ namespace LocalService
             listen = listeners(*option);
          adminPage = adminUrl(listen, adminOpts.hosts);
          open<AdminOptionsTable>().put(adminOpts);
+         open<AdminRunTable>().put({.listens = listen.any, .development = development});
       }
       // Before anything is forgotten: the reset is refused on a node whose
       // vault is made (AdminLogin::resetRefusal says why).
@@ -798,6 +810,18 @@ namespace LocalService
       auto sender = getSender();
       check(sender == XHttp::service || sender == XPeers::service, "Wrong sender");
       return open<AdminOptionsTable>().get({}).value_or(AdminOptionsRow{});
+   }
+
+   bool XAdmin::isTestNode()
+   {
+      check(getSender() == XHttp::service, "Wrong sender");
+      // One read, and nothing asked of the vault: x-http asks on every
+      // request of a node on which no admin has set the gate. No row: the
+      // session has not started. Not listening: a node nobody can reach
+      // (the tester's: startSession, where the start rule makes the same
+      // exception).
+      auto run = open<AdminRunTable>().get({});
+      return !run || !run->listens || run->development;
    }
 
    // Returns nullopt on success, an appropriate error on failure

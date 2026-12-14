@@ -6,7 +6,9 @@
 // by the chain's apps: a browser is sent to the sign-in page, a request is
 // refused. Signing up and signing in are open either way. It is this
 // node's own rule (another node of the same network has its own), and it
-// is kept across restarts.
+// is kept across restarts. A node on which no admin has set it has it on
+// (a test node, off): a network made or joined from these pages asks
+// visitors to sign in with nothing done here.
 //
 // It is asked of x-http's host, as every other setting of a node service
 // is: with the admin's token, through `adminFetch`
