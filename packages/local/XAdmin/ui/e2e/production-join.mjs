@@ -19,6 +19,12 @@
 // enrols a passkey in a second browser context, with a passkey device of its
 // own, and joins A from the admin page's "Join network".
 //
+// SIGN-UP IS EACH NODE'S OWN (its settings, the key it signs as the sign-up
+// account with, and that account's funds): node A's admin opens it at A,
+// node B's does not. The walk shows what a visitor is offered at each, and
+// records, as a data point and not as a rule, what node B's admin page says
+// when its admin presses "Open sign-up" there.
+//
 // Both nodes are stopped by their PIDs at the end and both chain directories
 // (made under the system's temporary directory) are removed, by their paths.
 //
@@ -34,7 +40,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { askChain, close, expect, makeCertificate, pageAskNode, partOne, pause, results, same, step, walk } from "./production-walk.mjs";
+import { ask as askA, askChain, close, expect, makeCertificate, pageAskNode, partOne, pause, results, same, step, walk } from "./production-walk.mjs";
 
 const T = 30000;
 
@@ -95,7 +101,8 @@ const main = async () => {
 
     try {
         // NODE A: a chain booted from its admin page (production-walk.mjs, every step of it).
-        await partOne({ build, port: portA, host: hostA, ca, packageSet: process.env.PACKAGE_SET ?? "prod" });
+        // (Sign-up is opened at node A by its admin: what node B's admin has not done is told apart from it below.)
+        await partOne({ build, port: portA, host: hostA, ca, packageSet: process.env.PACKAGE_SET ?? "prod", openSignup: true });
         const A = walk();
         expect(results.failed.length === 0, "node A's own walk failed: the join is not walked");
 
@@ -238,6 +245,101 @@ const main = async () => {
             same([gate.status, gate.status === 200 ? JSON.parse(gate.text).required : gate.text.slice(0, 80)], [200, true], "the gate as node B's x-http says it to its admin page");
             // and node A's is as its own walk left it
             same(JSON.parse((await pageAskNode("x-http", "/identity_gate")).text).required, true, "node A's gate");
+        });
+
+        /** What a visitor who is signed in to nothing is shown at a node's sign-up page (a browser profile of its own). */
+        const signupPage = async (host, port) => {
+            const context = await A.browser.newContext();
+            try {
+                const page = await context.newPage();
+                await page.goto(`https://x-signup.${host}:${port}/?${new URLSearchParams({ app: "home", path: "/" })}`);
+                // The page has said what this host does once its heading is written
+                await page.waitForFunction(() => document.getElementById("title")?.textContent.trim() && document.getElementById("lede")?.textContent.trim(), null, { timeout: T });
+                return {
+                    title: await page.title(),
+                    heading: (await page.locator("#title").innerText()).trim(),
+                    words: (await page.locator("main").innerText()).replace(/\s+/g, " ").trim(),
+                    ways: await page.locator("#providers button:visible").count(),
+                    steps: await page.locator("ol.steps:visible").count(),
+                    logIn: (await page.locator("#login:visible").count()) ? await page.locator("#login").getAttribute("href") : null,
+                };
+            } finally {
+                await context.close();
+            }
+        };
+        const statusOf = async (way, host) => {
+            const reply = await way(`x-signup.${host}`, "/status", { headers: { Accept: "application/json" } });
+            expect(reply.status === 200, `x-signup.${host}/status: ${reply.status} ${reply.text.slice(0, 120)}`);
+            return JSON.parse(reply.text);
+        };
+
+        await step("node B, where no admin has opened sign-up, says so, and its sign-up page offers no account: it says that this host does not create accounts", async () => {
+            const status = await statusOf(askB, hostB);
+            same([status.open, status.providers], [false, []], "node B's /status: open, providers");
+            const shown = await signupPage(hostB, B.port);
+            // (The fault: "Create an account" offered, in the heading, the title, the steps or a button, by a host that cannot make one.)
+            expect(shown.heading === "This host does not create accounts" && shown.title === shown.heading, `the page's heading and title: ${JSON.stringify([shown.heading, shown.title])}`);
+            expect(!/create an account/i.test(`${shown.title} ${shown.words}`), `the page speaks of creating an account: ${shown.words}`);
+            same([shown.ways, shown.steps], [0, 0], "ways to sign up offered, and the steps of a sign-up shown");
+            expect(shown.words.includes(`x-signup.${hostB} is not giving invitations`), `the page does not say that this host gives no invitations: ${shown.words}`);
+            // What is true there is offered: the way to log in
+            same(shown.logIn, `https://supervisor.${hostB}:${B.port}/sign-in.html?app=home&path=%2F`, "where \"Log in\" goes");
+            console.log(`     node B's page: ${shown.words}`);
+        });
+
+        await step("node A, where the admin opened sign-up, still offers an account at its sign-up page", async () => {
+            const status = await statusOf(askA, hostA);
+            expect(status.open === true && status.providers.length > 0, `node A's /status: ${JSON.stringify(status)}`);
+            const shown = await signupPage(hostA, portA);
+            // (The fault: the offer taken away everywhere.)
+            same([shown.heading, shown.title, shown.steps, shown.logIn], ["Create an account", "Create an account", 1, null], "node A's page: heading, title, steps, Log in");
+            expect(shown.ways >= 1, `node A's page offers no way to sign up: ${shown.words}`);
+        });
+
+        // A DATA POINT, NOT A RULE: nobody has decided what "Open sign-up" at a node that
+        // joined is to do. What is asserted is only that nothing is left half-made
+        // that makes node B offer accounts it cannot make.
+        await step("DATA POINT: node B's admin sets sign-up up at B with an account of its own and presses \"Open sign-up\"; whatever comes of it, B offers no account it cannot make", async () => {
+            const note = {};
+            await B.page.goto(`https://x-admin.${hostB}:${B.port}/#/configuration`);
+            await B.page.getByRole("tab", { name: "Sign-up", exact: true }).click();
+            await B.page.waitForSelector('[data-testid="signup-save"]', { timeout: T });
+            if ((await B.page.locator('[data-testid="signup-open"]').getAttribute("aria-checked")) !== "true") await B.page.click('[data-testid="signup-open"]');
+            if ((await B.page.locator('[data-testid="signup-dev-provider"]').getAttribute("aria-checked")) !== "true") await B.page.click('[data-testid="signup-dev-provider"]');
+            await B.page.fill('[data-testid="signup-inviter"]', "signupb");
+            await B.page.click('[data-testid="signup-save"]');
+            await B.page.waitForSelector('[data-testid="signup-said"]', { timeout: T });
+            note.saved = (await B.page.locator('[data-testid="signup-said"]').innerText()).trim();
+            const words = async (id) => (await B.page.locator(`[data-testid="${id}"]`).count()) ? (await B.page.locator(`[data-testid="${id}"]`).first().innerText()).replace(/\s+/g, " ").trim() : null;
+            // (The page asks the node again every five seconds: what it says of the account now named)
+            await pause(6000);
+            note.standing = await words("signup-key-standing");
+            note.panel = await words("signup-open-on-chain");
+            const press = B.page.locator('[data-testid="signup-open-chain"]');
+            note.button = (await press.count()) ? ((await press.isDisabled()) ? "shown, and cannot be pressed" : "shown") : "not shown";
+            note.producerNameAtB = JSON.parse((await pageB("/config")).text).producer;
+            if (note.button === "shown") {
+                await press.click();
+                // What the page says when it has stopped saying it is working (two minutes at most)
+                let said = "";
+                for (const until = Date.now() + 120000; Date.now() < until; ) {
+                    await pause(1000);
+                    const now = (await words("signup-said")) ?? "";
+                    if (now && now === said && !(await press.isDisabled())) break;
+                    said = now;
+                }
+                note.afterThePress = said;
+            }
+            note.standingAfter = await words("signup-key-standing");
+            const status = await statusOf(askB, hostB);
+            note.status = status;
+            console.log(`     DATA POINT, node B's admin page and node: ${JSON.stringify(note, null, 1).split("\n").join("\n     ")}`);
+            const shown = await signupPage(hostB, B.port);
+            console.log(`     node B's sign-up page after it: ${shown.heading} (${shown.ways} way(s) offered)`);
+            // (The fault: settings saved, or an account half-made, that turn the offer on at a node that cannot make an invitation.
+            // A node that says it is open has to be shown to make an account, which this walk does not do: so "open" fails here.)
+            expect(status.open === false, `node B now says that sign-up is open, and no sign-up at B has been shown to work: ${JSON.stringify(status)}`);
+            same([shown.heading, shown.ways], ["This host does not create accounts", 0], "node B's sign-up page after its admin's try");
         });
     } catch (e) {
         results.failed.push(`the walk itself: ${e?.message ?? e}`);

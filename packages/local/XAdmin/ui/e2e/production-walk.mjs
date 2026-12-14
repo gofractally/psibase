@@ -95,7 +95,7 @@ const step = async (name, run) => {
 };
 
 /** A request to the node's https port as a program on this machine makes it: `name` is the host asked for. */
-const ask = (name, target, { method = "GET", headers = {}, body } = {}) =>
+export const ask = (name, target, { method = "GET", headers = {}, body } = {}) =>
     new Promise((resolve, reject) => {
         const request = https.request(
             { host: "127.0.0.1", port: W.port, servername: name, path: target, method, ca: fs.readFileSync(W.caCert), headers: { Host: `${name}:${W.port}`, ...headers } },
