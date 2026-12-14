@@ -37,9 +37,12 @@ pub fn refusal_words(body: &str) -> String {
 }
 
 pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow::Error> {
-    let mut response = builder.send().await?;
+    let response = builder.send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(unauthorized(response).await);
+    }
     if response.status().is_client_error() {
-        response = response.error_for_status()?;
+        return Err(refused(response).await);
     }
     if response.status().is_server_error() {
         return Err(anyhow::Error::new(Error::Message {
@@ -47,6 +50,90 @@ pub async fn as_text(builder: reqwest::RequestBuilder) -> Result<String, anyhow:
         }));
     }
     Ok(response.text().await?)
+}
+
+/// What to say of a request the node answered 401: what it said, and, when
+/// that is the refusal of a node that answers only someone it knows
+/// (`{"error":"sign-in required"}`), how this tool says who it is.
+async fn unauthorized(response: reqwest::Response) -> anyhow::Error {
+    let url = response.url().clone();
+    let body = response.text().await.unwrap_or_default();
+    let message = unauthorized_words(url.as_str(), &body);
+    anyhow::Error::new(Error::Message { message })
+}
+
+/// What to say of a request the node refused (a 4xx): the address, the
+/// status, and the node's own reason when it gave one.
+async fn refused(response: reqwest::Response) -> anyhow::Error {
+    let url = response.url().clone();
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    let message = refused_words(url.as_str(), &status.to_string(), &body);
+    anyhow::Error::new(Error::Message { message })
+}
+
+fn refused_words(url: &str, status: &str, body: &str) -> String {
+    let words = refusal_words(body);
+    let words = words.trim();
+    if words.is_empty() {
+        format!("{url}: {status}")
+    } else {
+        format!("{url}: {status}: {words}")
+    }
+}
+
+fn unauthorized_words(url: &str, body: &str) -> String {
+    let sign_in = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+        .is_some_and(|e| e == "sign-in required");
+    if sign_in {
+        format!(
+            "{url}: 401 Unauthorized: sign-in required\n\
+             This node answers only someone it knows. Sign in with \
+             `psibase login <ACCOUNT> --sign <KEY>` and give what it prints \
+             as --token, or in PSIBASE_TOKEN."
+        )
+    } else {
+        format!("{url}: 401 Unauthorized: {}", refusal_words(body))
+    }
+}
+
+#[cfg(test)]
+mod unauthorized_tests {
+    use super::{refused_words, unauthorized_words};
+
+    #[test]
+    fn a_refusal_carries_the_nodes_reason() {
+        assert_eq!(
+            refused_words(
+                "https://t.example/login",
+                "400 Bad Request",
+                "No such account\n"
+            ),
+            "https://t.example/login: 400 Bad Request: No such account"
+        );
+        assert_eq!(
+            refused_words("https://t.example/login", "404 Not Found", ""),
+            "https://t.example/login: 404 Not Found"
+        );
+    }
+
+    #[test]
+    fn the_gate_refusal_says_how_to_sign_in() {
+        let words = unauthorized_words("https://p.example/q", r#"{"error":"sign-in required"}"#);
+        assert!(words.contains("psibase login"), "{words}");
+        assert!(words.contains("--token"), "{words}");
+    }
+
+    #[test]
+    fn another_refusal_is_given_as_it_is() {
+        let words = unauthorized_words("https://x-admin.example/q", "Not authorized");
+        assert_eq!(
+            words,
+            "https://x-admin.example/q: 401 Unauthorized: Not authorized"
+        );
+    }
 }
 
 pub async fn as_json<T: DeserializeOwned>(
@@ -60,9 +147,12 @@ async fn as_json_or_pssz<
 >(
     builder: reqwest::RequestBuilder,
 ) -> Result<T, anyhow::Error> {
-    let mut response = builder.send().await?;
+    let response = builder.send().await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(unauthorized(response).await);
+    }
     if response.status().is_client_error() {
-        response = response.error_for_status()?;
+        return Err(refused(response).await);
     }
     if response.status().is_server_error() {
         return Err(anyhow::Error::new(Error::Message {

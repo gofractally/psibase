@@ -139,6 +139,28 @@ true while that folder is unchanged and the account has a site, so an
 upgrade of the app's package does not take it out of the store. This is a stopgap until
 packages carry a listing, or the network's apps are deployed as folders.
 
+**A package that lists itself** carries the listing in its site
+(`profile.json` and `appstore/` among the site's files) and names
+`appstore.listIfReady` (the arguments of `list`, sent by the app's own
+account, with `folder = "/site"`) in BOTH its postinstall and its
+postboot:
+
+```
+postinstall = [{ sender = "todo", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "To do", line = "A list", category = "productivity" } }]
+postboot    = [{ sender = "todo", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "To do", line = "A list", category = "productivity" } }]
+```
+
+`listIfReady` is `list`, except that it answers false and lists nothing,
+with no error, where the sender has no site or the folder is not there
+yet. `psibase install` names a package's site before its postinstall, so
+there the postinstall lists (and an upgrade's brings the row up to date
+with the new site). A boot and a test chain store every site after every
+postinstall and then run the postboot, so there the postinstall answers
+false and the postboot lists. `list` itself stays strict: a developer
+who sends it is told why nothing was listed. Words that could never be
+listed (the name, the line, the category) are refused by both. The
+package names `AppStore` as a dependency.
+
 ## Adding an app
 
 ```

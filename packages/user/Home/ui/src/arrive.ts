@@ -278,9 +278,20 @@ export const helloTo = (who: string | null, carrier: boolean): { account: string
  * THE BAR'S ACCOUNT CONTROL. With an account it is that account's menu. WITH NOBODY SIGNED IN IT IS THE CALL TO SIGN
  * UP OR SIGN IN, in the same place: one press, to the network's own round, and no menu of an account's things. It is
  * the one such call the dock has while an app is in front (the note over an app that asks for sign-in points to it).
+ * WHILE IT IS NOT KNOWN WHO IS THERE (`undefined`, see `knownWho`) it is neither, and takes no press.
  */
 export const SIGN_CALL = "Sign up / Sign in";
-export const accountControl = (who: string | null): { is: "menu" } | { is: "call"; label: string } => (who ? { is: "menu" } : { is: "call", label: SIGN_CALL });
+export const accountControl = (who: string | null | undefined): { is: "menu" } | { is: "call"; label: string } | { is: "wait" } =>
+    who === undefined ? { is: "wait" } : who ? { is: "menu" } : { is: "call", label: SIGN_CALL };
+
+/**
+ * WHO THE DOCK DRAWS FOR. Until the network has answered who is signed in, NOBODY IS KNOWN: not an account, and not
+ * a visitor either (`undefined`). The dock then offers no sign-in and no welcome: somebody who is signed in, on a
+ * slow line, is not shown the visitor's page, and a press that came early does not send them to sign in again.
+ */
+export const knownWho = (answered: boolean, who: string | null): string | null | undefined => (answered ? who : undefined);
+/** Whether the visitor's welcome is the dock's page: for a visitor who is KNOWN to be one, with no app in front. */
+export const welcomeShown = (who: string | null | undefined, appInFront: boolean): boolean => who === null && !appInFront;
 
 /**
  * A VISITOR, AND THE APP'S PAGE SAID NO HELLO (the node sent it to the sign-in page: the app answers only somebody;

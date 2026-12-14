@@ -47,10 +47,12 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, confirmDown, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { askUntilAnswered, unreachedWords } from "./reach";
+import { type Carried, accountControl, knownWho, welcomeShown, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
+import { type Entered, type Relay, proposedWords,  roleWordFor, sendHold, roleLeftWords, confirmDown, stackOnStart, stackFor, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
+import { mayAskApps, throughHome } from "./asks";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 import { schemaCheck } from "./peer-schema";
@@ -104,6 +106,8 @@ const save = () => {
 
 /** Who is signed in to the dock: every frame is this account's. The node's word (this host's session). */
 let who: string | null = null;
+/** Whether the network has answered who is signed in (arrive.ts `knownWho`): until then `who` says nothing. */
+let answered = false;
 /**
  * Who the supervisor's frame says the dock is entered as ON THIS DEVICE ("": nobody; undefined: it has not said
  * since the dock started as `who`). It is what every app's page here acts through (carry.ts, top).
@@ -320,7 +324,10 @@ const canonicalPath = async (app: string, path: string): Promise<string> => {
     const pathname = path.slice(0, path.search(/[?#]/) < 0 ? path.length : path.search(/[?#]/));
     const one = async (at: string): Promise<Served> => {
         try {
-            const reply = await fetch(`/proxy/${app}${at}`, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_ASK_MS) });
+            // (FOR THE ACCOUNT THAT IS SIGNED IN: asks.ts has no address for a visitor, whose path is started as written.)
+            const address = throughHome(who, app, at);
+            if (!address) return "none";
+            const reply = await fetch(address, { cache: "no-store", signal: AbortSignal.timeout(CANONICAL_ASK_MS) });
             const said = reply.status === 502 ? ((await reply.json().catch(() => undefined)) as { error?: unknown } | undefined) : undefined;
             return servedAs(reply.status, said?.error);
         } catch {
@@ -456,7 +463,7 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 /** The one supervisor for every app here, and what it carries (carry.ts). Made when somebody is signed in. */
 let carry: Carrier | undefined;
 // (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor.)
-connectRoles((app, method, args) => (carry ? carry.ask(app, method, args) : Promise.reject(new Error("no supervisor yet"))));
+connectRoles((app, method, args) => (carry ? carry.ask(app, method, args) : Promise.reject(new Error("no supervisor yet"))), () => knownWho(answered, who));
 connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, payload) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
@@ -490,8 +497,9 @@ const peer = peerRouter({
     // WHERE AN ACCOUNT IS ASKED FOR: the node its public profile names (Profiles `provider`), read from this node.
     // None named, or this node: here.
     providerOf: async (other) => {
-        if (!isAccount(other)) return undefined;
-        const reply = await fetch("/proxy/profiles/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ provider(account: "${other}") }`, cache: "no-store" });
+        const address = throughHome(who, "profiles", "/graphql");
+        if (!isAccount(other) || !address) return undefined;
+        const reply = await fetch(address, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: `{ provider(account: "${other}") }`, cache: "no-store" });
         if (!reply.ok) return undefined;
         const named = ((await reply.json()) as { data?: { provider?: unknown } }).data?.provider;
         return typeof named === "string" && named && named !== ownProvider() ? named : undefined;
@@ -819,7 +827,8 @@ const draw = () => {
     $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
     $("tiles").hidden = !!stray;
     // (A visitor with an app in front: the app's place, not the welcome.)
-    $("welcome").hidden = !!who || !!active;
+    // (And only for somebody KNOWN to be a visitor: not while who is signed in is still being asked.)
+    $("welcome").hidden = !welcomeShown(knownWho(answered, who), !!active);
     drawCarried();
 
     const known = active ? appOf(active) : undefined;
@@ -950,7 +959,7 @@ let listSoon: ReturnType<typeof setTimeout> | undefined;
 
 const noteCards = (cards: readonly StoreCard[]) => {
     for (const card of cards) {
-        const named = namedOf(card);
+        const named = namedOf(card, who);
         if (named) storeKnown.set(named.app, named);
     }
 };
@@ -998,7 +1007,7 @@ const readDock = async (): Promise<boolean> => {
         const cards = cardsOf(await carry.ask(STORE_APP, "my_apps"));
         if (who !== as) return false;
         noteCards(cards);
-        apps = dockOf(cards, CANDIDATES);
+        apps = dockOf(cards, CANDIDATES, as);
         dockRead = true;
         dropGone();
         // (The account's apps are known: the dock is present for those that may reach it while closed.)
@@ -1709,11 +1718,13 @@ const drawTop = () => {
         intro.replaceChildren(el("span", { class: "dot", "aria-hidden": "true" }), el("b", {}, String(count)));
     }
 
-    const me = $("me");
+    const me = $<HTMLButtonElement>("me");
     me.setAttribute("aria-expanded", String(panel === "me"));
     // NOBODY IS SIGNED IN: this place is THE CALL TO SIGN UP OR SIGN IN, and not a menu (arrive.ts `accountControl`).
-    const call = accountControl(who);
-    if (call.is === "call" || !who) {
+    const call = accountControl(knownWho(answered, who));
+    // (Not known yet who is there: no call and no menu, and no press is taken.)
+    me.disabled = call.is === "wait";
+    if (call.is !== "menu" || !who) {
         me.dataset.notice = "";
         me.dataset.call = "1";
         const label = call.is === "call" ? call.label : "";
@@ -1729,7 +1740,8 @@ const drawTop = () => {
     // IN A ROLE THE BUTTON SAYS SO, ALWAYS (roles-core.ts `barOf`): the path, each crumb a step back, and the level's
     // chip; on a narrow bar the deepest name, the depth and the chip (dock.css). Only what the dock knows is here:
     // the person, the accounts entered, the level.
-    const role = barOf(who, rolePath);
+    // (NO ROLE IS DRAWN BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN, nor while it cannot be reached: `stackFor`.)
+    const role = barOf(who, stackFor(knownWho(answered, who), rolePath));
     document.body.dataset.role = role ? "1" : "";
     me.classList.toggle("path", !!role);
     if (role) {
@@ -2691,6 +2703,8 @@ document.addEventListener("click", (event) => {
         case "account":
             // (Nobody is signed in: the control is the call to sign up or sign in, and a press makes that round,
             // back to this address. Never the account's menu: there is no account.)
+            // (Not known yet who is there: the press is not taken.)
+            if (!answered) return;
             if (accountControl(who).is === "call") return void account.signIn({ path: hereNow() });
             return panel === "me" ? closePanel() : openPanel("me");
         case "net":
@@ -2819,6 +2833,7 @@ document.addEventListener("click", (event) => {
         case "outside-close":
             return closeOutside();
         case "sign-in":
+            if (!answered) return;
             return void account.signIn({ path: `${location.pathname}${location.search}${location.hash}` });
         case "welcome-store":
             // (The welcome's way to the apps: the store's page, framed as any app's is. `showVisitor`.)
@@ -3391,7 +3406,8 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (!m || m.type !== "ROLES_ASK" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source || !isApp(m.app)) return;
     const slot = frames.get(m.app)?.contentWindow;
     if (!slot || (event.source as Window).parent !== slot) return;
-    const word: ReturnType<typeof roleWordFor> = roleLeft ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
+    // (BEFORE THE NETWORK HAS ANSWERED WHO IS SIGNED IN nothing is known of a role either: "unknown", and nothing is sent.)
+    const word: ReturnType<typeof roleWordFor> = roleLeft || !answered ? { role: "unknown" } : roleWordFor(who, rolePath.map((step) => step.account), roleConfirmed, roleAuth, m.app);
     (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: word.role, ...(word.role === "role" ? { as: word.as } : {}) }, event.origin);
 });
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
@@ -3981,7 +3997,8 @@ const start = (account_: string | null) => {
     if (who !== account_) peer.reset();
     // (Another account, or nobody: no role of the last one is in use. The account's own stack, kept across a reload of
     // this page, is taken up again; the supervisor's frame confirms it or it is left: `sayRole`, below.)
-    rolePath = account_ ? keptPath(sessionStorage.getItem(ROLE_KEY(account_))) : [];
+    // (Only for an account the network has answered, and only what was kept under it: roles-core.ts `stackOnStart`.)
+    rolePath = stackOnStart(knownWho(true, account_), (account) => sessionStorage.getItem(ROLE_KEY(account)));
     roleAuth = [];
     roleConfirmed = false;
     // (A notice of the account before is not this one's to acknowledge.)
@@ -3995,11 +4012,12 @@ const start = (account_: string | null) => {
     sessionAuth = undefined;
     who = account_;
     void readSessionAuth();
+    answered = true;
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
     // (The network's name and logo as its profile says them: read for an account, never for a visitor. brand.ts.)
-    if (who) brand.read();
+    if (mayAskApps(who)) brand.read(who);
     if (who) window.setTimeout(() => readKeyRows(true), KEY_NOTICE_AFTER_MS);
     // (What the supervisor's frame said was said of the dock as it was: it is asked again, below.)
     device = undefined;
@@ -4211,12 +4229,14 @@ const onDevice = (user: string) => {
 
 // For a test, and for anybody looking: what the dock has.
 (window as unknown as { __home: object }).__home = {
+    /** The account signed in; null: nobody is; undefined: the network has not answered yet. */
     get account() {
-        return who;
+        return knownWho(answered, who);
     },
     /** The role in use: the accounts of the path (the person first), the account in use, the level. Null: none. */
     get role() {
-        return who && rolePath.length ? { path: [who, ...rolePath.map((step) => step.account)], account: inUse(who, rolePath), level: levelOf(rolePath) } : null;
+        const stack = stackFor(knownWho(answered, who), rolePath);
+        return who && stack.length ? { path: [who, ...stack.map((step) => step.account)], account: inUse(who, stack), level: levelOf(stack) } : null;
     },
     /** What the vault signed for sends in a role: the account whose keys, how many, of how many needed. */
     get roleSigned() {
@@ -4353,9 +4373,18 @@ account.on("change", (now) => {
     // (The accounts to switch among became known, or changed: the panel that lists them is drawn again.)
     drawPanels();
 });
-void account.ready.then((answer) => {
-    if (answer === undefined) return;
-    start(answer);
-    // Nobody is signed in to the dock, and the browser is signed in to the network: entered with no question.
-    if (answer === null) account.enterQuietly();
-});
+// (No answer: nothing is concluded, the node is asked again, and after a few seconds the dock's page says so. reach.ts.)
+askUntilAnswered(
+    { first: account.ready, again: () => account.refresh() },
+    {
+        answer: (answer, retried) => {
+            if (!retried || !answered) start(answer);
+            // Nobody is signed in to the dock, and the browser is signed in to the network: entered with no question.
+            if (answer === null) account.enterQuietly();
+        },
+        late: (is) => {
+            $("unreached").hidden = !is;
+            $("unreached").textContent = is ? unreachedWords(networkLabel()) : "";
+        },
+    },
+);

@@ -27,6 +27,14 @@
 // nothing of the chain). The producer's account and its blocks are on keys
 // of the node's vault.
 //
+// VISITORS: a chain booted from the page asks every visitor to sign in (the
+// node's identity gate, x-http's `/identity_gate`), and the operator turns
+// that off and on at the Sign-up settings (the admin's session is what
+// changes it: no touch of the passkey, which the node's vault takes only
+// for what is done to the vault). The walk asks the chain's own
+// services as the admin (the token the admin page uses), because a program
+// that is signed in to nothing is answered nothing by such a chain.
+//
 // SIGN-UP is opened from the admin page: its settings (open, the
 // development provider), and "Open sign-up", which makes and pays the
 // sign-up account as the producer's account with two touches. Where that
@@ -37,7 +45,10 @@
 // browser with its secret): `partOne(options)` does all of the above,
 // returns the hand-off object and KEEPS the browser and the node; the
 // functions below it drive this walk's own browser for an admin's touches
-// (`setSecret`, `removeSecret`, `prepare`, `activate`, `lock`, `unlock`);
+// (`setSecret`, `removeSecret`, `prepare`, `activate`, `lock`, `unlock`),
+// and `pageAskNode` asks one of the node's own services (`x-…`) what only
+// its admin may ask, as the admin page does (on such a node the socket is
+// nobody's way in);
 // `close()` stops the node by its PID and cleans up.
 //
 // WHAT IS NOT SHOWN: a real passkey device (the authenticator is
@@ -168,6 +179,7 @@ const stopNode = async () => {
         await pause(500);
     }
     W.pid = undefined;
+    W.tokens = {};
 };
 
 /** What the passkey was asked, counted where the page asks: one `create` or `get` is one touch. */
@@ -183,6 +195,88 @@ const pageGet = (target) => W.page.evaluate(async (t) => {
     const r = await fetch(t, { credentials: "same-origin", cache: "no-store" });
     return { status: r.status, text: await r.text() };
 }, target);
+
+/**
+ * The admin's two tokens, as the admin page asks for them (src/lib/admin-requests.ts):
+ * `node` for the node's own services (`x-…`), from POST /admin-login/token;
+ * `chain` for the chain's services, from GET /admin_login. Kept for three
+ * minutes (the node keeps only a few per session), and forgotten when the
+ * node stops.
+ */
+const adminToken = async (kind) => {
+    W.tokens ??= {};
+    const held = W.tokens[kind];
+    if (held && Date.now() - held.since < 180000) return held.value;
+    const value = await W.page.evaluate(async (kind) => {
+        if (kind === "node") {
+            const r = await fetch("/admin-login/token", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: "{}" });
+            return r.ok ? `padm.${(await r.json()).token}` : null;
+        }
+        const r = await fetch("/admin_login", { credentials: "same-origin", cache: "no-store", headers: { Accept: "application/json" } });
+        return r.ok ? (await r.json()).access_token : null;
+    }, kind);
+    expect(value, `the node gave the admin page no ${kind} token`);
+    W.tokens[kind] = { value, since: Date.now() };
+    return value;
+};
+/** A request to one of the chain's services as the admin: a chain that asks visitors to sign in answers nobody else. */
+const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+/** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
+export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
+    const token = await adminToken("node");
+    return W.page.evaluate(
+        async ({ address, method, body, token }) => {
+            const r = await fetch(address, { method, cache: "no-store", headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? { Accept: "application/json" } : { "Content-Type": "application/json" }) }, body });
+            return { status: r.status, text: await r.text() };
+        },
+        { address: `https://${service}.${W.host}:${W.port}${target}`, method, body, token },
+    );
+};
+
+/**
+ * What somebody who is signed in to nothing is answered at an app's address
+ * that holds a page (`tokens`): `asked`, what a script or a program gets;
+ * `page`, what a browser opening the address gets, and where it is sent.
+ */
+const visitor = async () => {
+    // (Asked as a browser asks: a page is stored compressed and is sent only to somebody who takes it so.)
+    const asked = await ask(`tokens.${W.host}`, "/", { headers: { Accept: "application/json", "Accept-Encoding": "br, gzip" } });
+    const page = await ask(`tokens.${W.host}`, "/", { headers: { Accept: "text/html", "Accept-Encoding": "br, gzip", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } });
+    return { asked: asked.status, page: page.status, to: page.headers.location ?? null, ...(asked.status === 200 ? {} : { words: asked.text.slice(0, 120) }) };
+};
+const visitorRefused = async (when) => {
+    const v = await visitor();
+    // (The faults: a chain that hands its apps' pages and answers to anybody; a refusal that still sends the page.)
+    expect(v.asked === 401 && v.page === 302 && v.to, `${when}, a visitor who is signed in to nothing must be refused (401 to a request, the sign-in page for a browser): ${JSON.stringify(v)}`);
+};
+const visitorServed = async (when) => {
+    const v = await visitor();
+    // (The fault: the switch turned off and the node still refusing.)
+    expect(v.page === 200 && v.asked !== 401, `${when}, a visitor who is signed in to nothing must be served the page: ${JSON.stringify(v)}`);
+};
+/** The switch at the Sign-up settings: what it shows the gate to be, read from the node. */
+const gateSwitch = async () => {
+    await openTab("Sign-up");
+    const control = W.page.locator('[data-testid="visitor-gate"]:not([disabled])');
+    await control.waitFor({ timeout: T });
+    return control;
+};
+/** Presses the switch and waits for the page to say what the node now does. */
+const turnGate = async (on) => {
+    const control = await gateSwitch();
+    same(await control.getAttribute("aria-checked"), on ? "false" : "true", `the switch before it is turned ${on ? "on" : "off"}`);
+    await control.click();
+    await W.page.waitForSelector(`[data-testid="visitor-gate"][aria-checked="${on}"]:not([disabled])`, { timeout: T });
+    await W.page.waitForSelector('[data-testid="visitor-gate-said"]', { timeout: T });
+};
+/** The gate as x-http says it to the admin page. */
+const gateAsked = async () => {
+    const reply = await pageAskNode("x-http", "/identity_gate");
+    expect(reply.status === 200, `x-http's answer to the admin page about the gate: ${reply.status} ${reply.text.slice(0, 120)}`);
+    const said = JSON.parse(reply.text).required;
+    expect(typeof said === "boolean", `x-http's answer about the gate is not one: ${reply.text.slice(0, 120)}`);
+    return said;
+};
 
 const openTab = async (name) => {
     if (!W.page.url().includes("#/configuration")) {
@@ -466,6 +560,11 @@ export const partOne = async (options = {}) => {
         // (The fault: a second touch asked for by the boot.)
         same(touches(), { create: 1, get: 0 }, "touches of the passkey after the boot");
     });
+    await step("a chain booted from the page asks visitors to sign in: somebody signed in to nothing is refused at an app's address", async () => {
+        // (The fault: a new network that anybody can read until the operator finds a switch.)
+        await visitorRefused("after Create");
+        same(await gateAsked(), true, "the gate, as x-http says it to the admin page");
+    });
     let blockKeyHex = "";
     await step("the chain's producer signs blocks with the vault's key, and the node has no other", async () => {
         const view = await vaultView();
@@ -475,7 +574,7 @@ export const partOne = async (options = {}) => {
         // What the chain says its producer's key is
         let said = "";
         for (let i = 0; i < 40 && !said.includes(blockKeyHex); i += 1) {
-            const reply = await ask(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ producers { name auth { service rawData } } }" });
+            const reply = await askChain(`producers.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: "{ producers { name auth { service rawData } } }" });
             said = `${reply.status} ${reply.text}`.toLowerCase();
             if (!said.includes(blockKeyHex)) await pause(500);
         }
@@ -488,7 +587,7 @@ export const partOne = async (options = {}) => {
         // (The fault: the block-signing key made to sign for an account too.)
         expect(account.public.toLowerCase() !== blockKeyHex, "the account's key is the block-signing key");
         const graphql = async (service, query) => {
-            const reply = await ask(`${service}.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
+            const reply = await askChain(`${service}.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
             expect(reply.status === 200, `${service}: ${reply.status} ${reply.text.slice(0, 200)}`);
             return JSON.parse(reply.text).data;
         };
@@ -507,7 +606,7 @@ export const partOne = async (options = {}) => {
         expect(!/^\s*key\s*=/m.test(config), "the node's config file has a key in it");
         // And blocks are produced
         const head = async () => {
-            const reply = await ask(`producers.${host}`, "/common/tapos/head", { headers: { Accept: "application/json" } });
+            const reply = await askChain(`producers.${host}`, "/common/tapos/head", { headers: { Accept: "application/json" } });
             expect(reply.status === 200, `the chain's head: ${reply.status} ${reply.text.slice(0, 120)}`);
             return JSON.parse(reply.text).refBlockIndex;
         };
@@ -524,7 +623,7 @@ export const partOne = async (options = {}) => {
         expect(!/For more information|Usage:|error sending request|certificate/i.test(refused), `the command did not reach the chain: ${refused.slice(0, 300)}`);
         console.log(`     the chain said: ${refused.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 240)}`);
         // And the account was not made
-        const made = await ask(`accounts.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: '{ getAccount(accountName: "walkacct") { accountNum } }' });
+        const made = await askChain(`accounts.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: '{ getAccount(accountName: "walkacct") { accountNum } }' });
         expect(made.status === 200 && /"getAccount":\s*null/.test(made.text), `the account after the refusal: ${made.status} ${made.text.slice(0, 200)}`);
     });
 
@@ -598,8 +697,69 @@ export const partOne = async (options = {}) => {
         expect(status.open, `sign-up did not open: ${JSON.stringify(status)}`);
         W.signup = { open: true, inviter: status.inviter, gift: status.gift, fuel: status.fuel };
         // The account on the chain has the key the page showed, and the producer's account as its recovery partner
-        const funds = (await W.page.locator('[data-testid="signup-funds"]').innerText()).trim();
-        expect(/enough for [1-9]\d* more invitations/.test(funds), `what the page says the account holds: ${funds}`);
+        // The page asks the node again every few seconds, and the node's view of the chain is a block or two behind the payment:
+        // waited for until the sentence shows a holding that is not zero. (The fault: the payment not arriving, or the page never showing it.)
+        let funds = "";
+        const paid = (words) => Number(/^It holds ([0-9.]+) /.exec(words)?.[1] ?? 0) > 0 && /enough for [1-9]\d* more invitations/.test(words);
+        for (const until = Date.now() + 60000; Date.now() < until && !paid(funds); ) {
+            funds = (await W.page.locator('[data-testid="signup-funds"]').innerText().catch(() => "")).trim();
+            if (!paid(funds)) await pause(500);
+        }
+        expect(paid(funds), `60 s after the payment the page still says of the sign-up account: ${funds || "(nothing)"}`);
+    });
+
+    await step("the operator reads at Sign-up that visitors must sign in, turns that off and a visitor is served, turns it on and a visitor is refused again", async () => {
+        const control = await gateSwitch();
+        // (The fault: a switch that shows a state of its own and not the node's.)
+        same(await control.getAttribute("aria-checked"), "true", "what the switch shows after Create");
+        await turnGate(false);
+        same(await gateAsked(), false, "the gate after it was turned off");
+        await visitorServed("with the switch off");
+        await turnGate(true);
+        same(await gateAsked(), true, "the gate after it was turned on");
+        await visitorRefused("with the switch on again");
+    });
+
+    await step("the gate is the admin's alone: nobody without the admin page's token reads or sets it, and a token is nothing from another site's page", async () => {
+        const door = `x-http.${host}`;
+        const off = JSON.stringify({ required: false });
+        const put = { method: "PUT", headers: { "Content-Type": "application/json" }, body: off };
+        // (The fault: the socket or loopback being an admin of this node.)
+        for (const [name, way] of [["the socket", askSocket], ["127.0.0.1", ask]]) {
+            same((await way(door, "/identity_gate")).status, 401, `${name}, with no token: GET`);
+            same((await way(door, "/identity_gate", put)).status, 401, `${name}, with no token: PUT`);
+        }
+        // The admin's session cookie is x-admin's own: sent to this host by hand it is nothing
+        const cookies = (await W.context.cookies(adminUrl())).map((c) => `${c.name}=${c.value}`).join("; ");
+        expect(cookies.includes("__Host-ADMIN="), "the admin page has no session cookie to try");
+        same((await ask(door, "/identity_gate", { ...put, headers: { ...put.headers, Cookie: cookies, Origin: `https://x-admin.${host}:${W.port}` } })).status, 401, "the admin's cookie sent to x-http: PUT");
+        // A LIVE TOKEN OF THE ADMIN'S, FROM A PAGE OF ANOTHER HOST OF THE NETWORK.
+        // (The fault: the token taken from whatever page presents it, so that
+        // an app's page that got hold of one administers the node.)
+        const token = await adminToken("node");
+        for (const origin of [`https://tokens.${host}:${W.port}`, `https://x-http.${host}:${W.port}`, `https://${host}:${W.port}`])
+            same((await ask(door, "/identity_gate", { ...put, headers: { ...put.headers, Authorization: `Bearer ${token}`, Origin: origin } })).status, 401, `the admin's token from ${origin}: PUT`);
+        // ... and by a browser, from a page at another host of the network: its own rules stop the request, or the node refuses it
+        const other = await W.context.newPage();
+        try {
+            await other.goto(`https://x-signup.${host}:${W.port}/status`);
+            const got = await other.evaluate(
+                async ({ address, token, body }) => {
+                    try {
+                        return (await fetch(address, { method: "PUT", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body })).status;
+                    } catch {
+                        return "stopped by the browser";
+                    }
+                },
+                { address: `https://${door}:${W.port}/identity_gate`, token, body: off },
+            );
+            expect(got === 401 || got === "stopped by the browser", `a PUT with the admin's token from a page of x-signup's host was answered ${got}`);
+        } finally {
+            await other.close();
+        }
+        // None of that changed anything
+        same(await gateAsked(), true, "the gate after the refused requests");
+        await visitorRefused("after the refused requests");
     });
 
     await step("the node restarted is locked again: nothing but x-admin answers, and the passkey's sign-in unlocks it with one touch", async () => {
@@ -628,12 +788,33 @@ export const partOne = async (options = {}) => {
         expect(status.open, `sign-up is not open after the unlock: ${JSON.stringify(status)}`);
     });
 
-    const gate = await pageGet(`https://x-http.${host}:${W.port}/identity_gate`).catch(() => undefined);
+    await step("after the restart and the unlock visitors must still sign in: the switch shows it and a visitor is refused", async () => {
+        // (The fault: the setting kept only while the node runs, so that a restart opens the network.)
+        same(await (await gateSwitch()).getAttribute("aria-checked"), "true", "what the switch shows after the restart");
+        same(await gateAsked(), true, "the gate after the restart");
+        await visitorRefused("after the restart");
+    });
+
+    // What the hand-off says of the gate is x-http's answer to the admin page, or why there is none
     let gateOn = null;
+    let gateWhy = "";
     try {
-        gateOn = JSON.parse(gate?.text ?? "").required === true;
-    } catch {
-        gateOn = null;
+        gateOn = await gateAsked();
+    } catch (e) {
+        gateWhy = String(e?.message ?? e);
+    }
+    // The token the network bills in, as the sign-up service says it to the admin page (GET /inviter):
+    // it is the chain's, whether or not sign-up was opened.
+    let tokenId = null;
+    let tokenIdWhy = "";
+    try {
+        const reply = await pageAskNode("x-signup", "/inviter");
+        expect(reply.status === 200, `${reply.status} ${reply.text.slice(0, 120)}`);
+        const said = JSON.parse(reply.text).token;
+        if (Number.isInteger(said)) tokenId = said;
+        else tokenIdWhy = "the sign-up service says that the network bills in no token yet";
+    } catch (e) {
+        tokenIdWhy = `the sign-up service did not say which token the network bills in: ${e?.message ?? e}`;
     }
     const view = await vaultView().catch(() => ({}));
     const packageSet = set === "dev" ? "DevDefault" : "ProdDefault";
@@ -643,11 +824,11 @@ export const partOne = async (options = {}) => {
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
-        chain: { producer: W.producer, tokenId: W.tokenId ?? null, ...(W.tokenId ? {} : { tokenIdWhy: "the network's token was not asked for (sign-up was not opened)" }), packageSet },
-        admin: { unlocked: view.state === "unlocked", development: view.development === true, url: adminUrl() },
+        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
+        admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
-        gate: { on: gateOn, ...(gateOn === null ? { onWhy: "x-http did not answer the admin page's question about the identity gate" } : {}) },
+        gate: { on: gateOn, ...(gateOn === null ? { onWhy: gateWhy } : {}) },
         packages: {
             installed: packageSet,
             installMore: null,

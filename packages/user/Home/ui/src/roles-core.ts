@@ -198,6 +198,18 @@ export const keptPath = (text: string | null): Entered[] => {
 };
 
 /**
+ * NOTHING OF A ROLE BEFORE THE PERSON IS KNOWN. `known`: who the network has answered is signed in (arrive.ts
+ * `knownWho`): an account; null, nobody; UNDEFINED, IT HAS NOT ANSWERED (a slow line, or a node that cannot be
+ * reached: the dock then says so and shows no role).
+ *   `stackOnStart`  the stack kept across a reload is taken up again only for an account the network has answered,
+ *                   and only the one kept UNDER THAT ACCOUNT (`kept` reads the tab's store by account: nothing is
+ *                   read for anybody else, or while nobody is known);
+ *   `stackFor`      what is drawn, or said to a frame, of the stack in use: the stack for a known account, and none
+ *                   at all otherwise.
+ */
+export const stackOnStart = (known: string | null | undefined, kept: (account: string) => string | null): Entered[] => (typeof known === "string" && known !== "" ? keptPath(kept(known)) : []);
+export const stackFor = <S>(known: string | null | undefined, stack: readonly S[]): readonly S[] => (typeof known === "string" && known !== "" ? stack : []);
+/**
  * WHO THE PAGE OF `app` IS TOLD IS SIGNED IN, by the dock's own answer to its page (`session`, `accounts`): the same
  * account its plugin is told (`roleWordFor`). The auth service of the first account entered, and the person's own, are
  * told the PERSON; a deeper rung's service the rung below; any other app the account in use. UNDEFINED: not known yet

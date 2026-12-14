@@ -7,6 +7,7 @@
 //
 // NO APP IS NAMED IN HOME FOR THIS: an account's "Sign-in & security" page lives at the account's own auth service,
 // whichever the accounts service says that is (`authServiceOf`). The names below are the dummy story's data.
+import { type Who, throughHome } from "./asks";
 import { roleUse } from "./roles-core";
 
 /**
@@ -159,9 +160,11 @@ export interface RolesHooks {
 
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 const LEVELS: ReadonlySet<string> = new Set(["none", "view", "propose", "approve"]);
-/** A query service asked in GraphQL text through the dock's own host, as the signed-in account. Undefined: no answer. */
+/** A query service asked in GraphQL text through the dock's own host, FOR the signed-in account (asks.ts: there is no address to ask at for a visitor, or before it is known who is there). Undefined: no answer. */
 const asked = async (service: string, query: string): Promise<Record<string, unknown> | undefined> => {
-    const reply = await fetch(`/proxy/${service}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
+    const at = throughHome(person(), service, "/graphql");
+    if (!at) return undefined;
+    const reply = await fetch(at, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query, cache: "no-store" });
     if (!reply.ok) return undefined;
     const data = ((await reply.json()) as { data?: unknown }).data;
     return data && typeof data === "object" ? (data as Record<string, unknown>) : undefined;
@@ -179,7 +182,12 @@ const roleOf = (row: unknown): Role | undefined => {
 export const REGISTRY_APP = "roles";
 /** The dock's way of asking an app's client plugin as that app's view (carry.ts `ask`), given by main.ts once the supervisor's frame is there. */
 let plugin: (app: string, method: string, args: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
-export const connectRoles = (ask: typeof plugin): void => void (plugin = ask);
+/** Who the dock is open as, as the network has answered (main.ts gives it: arrive.ts `knownWho`). */
+let person: () => Who = () => undefined;
+export const connectRoles = (ask: typeof plugin, who: () => Who): void => {
+    plugin = ask;
+    person = who;
+};
 /** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
 let request: (action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
 export const connectRolesSend = (ask: typeof request): void => void (request = ask);

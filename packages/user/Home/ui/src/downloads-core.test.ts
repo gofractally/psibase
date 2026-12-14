@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { PjsonObject, pjsonEncode } from "../../../../../external/psio/js/src/pjson";
-import { type Downloads, type Platform, LIST_ADDRESS, buttonOf, fileAddress, filesHost, notBuilt, offerOf, platformName, platformOf, readDownloads, sizeText } from "./downloads-core";
+import { type Downloads, type Platform, buttonOf, fileAddress, filesHost, notBuilt, listAddress, offerOf, platformName, platformOf, readDownloads, sizeText } from "./downloads-core";
 import { readPjson } from "./pjson";
 
 const SHA = "86e1eb6e4aeaa816f69dd4dcab8a2151f0ea34dc7ed4ccbbf9407ae5b15eec22";
@@ -113,11 +113,14 @@ describe("the list of downloads", () => {
         for (const not of [null, "x", 7, {}, { ...DOCUMENT, v: 2 }, { ...DOCUMENT, files: "none" }, { ...DOCUMENT, program: 7 }]) expect(readDownloads(not)).toBeUndefined();
     });
     it("is in the network's Files, in the dock's own account's folder, and a file is downloaded from the Files' own address", () => {
-        expect(LIST_ADDRESS).toBe("/proxy/ipfs/@home/downloads/downloads.pjson");
+        expect(listAddress("alice")).toBe("/proxy/ipfs/@home/downloads/downloads.pjson");
+        // FOR A VISITOR, AND BEFORE IT IS KNOWN WHO IS SIGNED IN, THERE IS NO ADDRESS: the list is not asked for.
+        expect(listAddress(null)).toBeUndefined();
+        expect(listAddress(undefined)).toBeUndefined();
         expect(filesHost("home.psinet.example")).toBe("ipfs.psinet.example");
         expect(fileAddress({ protocol: "https:", host: "home.psinet.example:8443" }, MAC_ARM)).toBe("https://ipfs.psinet.example:8443/@home/downloads/psibrowser-0.29.0-macos-arm64.tar.gz");
         // NEVER THE DEPRECATED SITES SERVICE.
-        expect(`${LIST_ADDRESS} ${fileAddress({ protocol: "https:", host: "home.psinet.example" }, MAC_ARM)}`).not.toMatch(/sites/);
+        expect(`${listAddress("alice")} ${fileAddress({ protocol: "https:", host: "home.psinet.example" }, MAC_ARM)}`).not.toMatch(/sites/);
     });
     it("says a size as people read one", () => {
         expect([sizeText(10758555), sizeText(503), sizeText(45_300), sizeText(30_315_952)]).toEqual(["10.8 MB", "503 bytes", "45 kB", "30.3 MB"]);

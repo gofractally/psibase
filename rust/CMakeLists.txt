@@ -314,6 +314,12 @@ set_tests_properties(rust-node-build-vm-reference PROPERTIES
 # Removes ${CMAKE_BINARY_DIR}/rust-node-fixtures: each directory a step made,
 # by name, then the directory itself. It runs after the last test that needs
 # any of the fixtures, whether they passed or not.
+#
+# It also runs at the end of a ctest call that ran only a setup step
+# (`ctest -R rust-node-capture-corpus`), so a later call finds nothing and
+# the crate tests fail with "the full capture is missing". Run the steps and
+# the tests that need them in one call, or keep what a call made with
+# `ctest -FC .` (no fixture cleanup).
 add_test(
     NAME rust-node-fixtures-clean
     COMMAND ${rust_node_ci} clean --fixtures ${rust_node_fixtures}
@@ -821,11 +827,13 @@ set_tests_properties(clpsi-drivers PROPERTIES
 )
 
 # The ignored tests of psinode-net/tests/live.rs, run by
-# psinode-net/live/p2p_live.py against a C++ node it boots. The script
+# psinode-net/live/p2p_live.py against a node it boots (the Rust node: see
+# the captures above; its plain TCP case is not run then). The script
 # builds the test with cargo; the arguments name the target directory.
 add_test(
     NAME rust-node-live-p2p
     COMMAND ${rust_node_ci} p2p --build ${CMAKE_BINARY_DIR} --fixtures ${rust_node_fixtures} --tools ${rust_node_tools}
+            ${rust_node_capture_node}
             --out ${CMAKE_BINARY_DIR}/rust-node-live/p2p --time-limit 840
             --cargo-arg=--release --cargo-arg=--locked --cargo-arg=--target-dir --cargo-arg=${rust_node_target}
 )

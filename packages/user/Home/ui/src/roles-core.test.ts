@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, stackOnStart, stackFor, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -412,5 +412,30 @@ describe("the dock's small notice (roleNoteOf, roleNoteAfter)", () => {
         expect(roleNoteAfter(note, { now: 1000 + PROPOSED_NOTE_MS })).toBeUndefined();
         expect(roleNoteAfter(note, "closed")).toBeUndefined();
         expect(roleNoteAfter(undefined, { now: 5 })).toBeUndefined();
+    });
+});
+
+describe("nothing of a role before the person is known (stackOnStart, stackFor)", () => {
+    const kept = JSON.stringify([{ account: "larimerllc", name: "Larimer LLC", level: "approve" }]);
+    it("THE KEPT STACK IS TAKEN UP ONLY FOR AN ACCOUNT THE NETWORK HAS ANSWERED, and only what was kept under that account; nothing is even read otherwise", () => {
+        const read: string[] = [];
+        const store = (account: string) => (read.push(account), account === "alice" ? kept : null);
+        expect(stackOnStart(undefined, store)).toEqual([]);
+        expect(stackOnStart(null, store)).toEqual([]);
+        expect(stackOnStart("", store)).toEqual([]);
+        expect(read).toEqual([]);
+        expect(stackOnStart("alice", store).map((s) => s.account)).toEqual(["larimerllc"]);
+        // (Another account signed in, in the same tab: alice's stack is not bob's.)
+        expect(stackOnStart("bob", store)).toEqual([]);
+        expect(read).toEqual(["alice", "bob"]);
+    });
+    it("WHILE THE NETWORK HAS NOT ANSWERED (or cannot be reached) NO ROLE IS DRAWN OR SAID, whatever is held; for a known account the stack is as it is", () => {
+        const stack = keptPath(kept);
+        expect(stackFor(undefined, stack)).toEqual([]);
+        expect(stackFor(null, stack)).toEqual([]);
+        expect(stackFor("alice", stack)).toBe(stack);
+        // (So the bar has no role in it: the account's own word alone.)
+        expect(barOf("alice", stackFor(undefined, stack) as Entered[])).toEqual(barOf("alice", []));
+        expect(barOf("alice", stack)).not.toEqual(barOf("alice", []));
     });
 });

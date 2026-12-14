@@ -136,9 +136,14 @@ def need(path, what):
         raise SystemExit('%s is missing: %s' % (what, path))
 
 
-def check_build(build):
-    need(os.path.join(build, 'psinode'), 'the C++ psinode (is --build the CMake build directory?)')
-    need(os.path.join(build, 'psitest'), 'the C++ psitest')
+def check_build(build, psinode=True, psitest=True):
+    """What a step needs of the build directory. A step that starts no C++
+    node, or reads nothing with the C++ tester, says so: a tree built for
+    the Rust tester has neither program."""
+    if psinode:
+        need(os.path.join(build, 'psinode'), 'the C++ psinode (is --build the CMake build directory?)')
+    if psitest:
+        need(os.path.join(build, 'psitest'), 'the C++ psitest')
     need(os.path.join(build, 'rust', 'release', 'psibase'), 'the psibase command line tool')
     need(os.path.join(build, 'share', 'psibase', 'packages', 'index.json'), 'the package index')
 
@@ -231,7 +236,7 @@ def copy_regular_files(source, target):
 
 
 def step_corpus(args):
-    check_build(args.build)
+    check_build(args.build, psinode=not args.psinode_rs, psitest=not args.psinode_rs)
     check_tools(args.tools)
     need(args.state_dump, 'state-dump.wasm')
     out = os.path.join(args.fixtures, 'corpus')
@@ -249,7 +254,7 @@ def step_corpus(args):
 
 
 def step_kept(args):
-    check_build(args.build)
+    check_build(args.build, psinode=not args.psinode_rs)
     check_tools(args.tools)
     need(args.state_dump, 'state-dump.wasm')
     kept = os.path.join(args.fixtures, 'kept')
@@ -282,7 +287,7 @@ def step_kept(args):
 
 
 def step_logs(args):
-    check_build(args.build)
+    check_build(args.build, psinode=not args.psinode_rs, psitest=not args.psinode_rs)
     out = os.path.join(args.fixtures, 'logs')
     fresh(out)
     work = scratch('psinode-rs-ci-')
@@ -370,14 +375,16 @@ def step_live(args):
 
 
 def step_p2p(args):
-    check_build(args.build)
+    check_build(args.build, psinode=not args.psinode_rs, psitest=not args.psinode_rs)
     check_tools(args.tools, ('ws-relay',))
     fresh(args.out)
     work = scratch('psinode-rs-ci-')
     try:
         run([sys.executable, P2P_LIVE, '--build', args.build, '--tools', args.tools, '--work', work,
              '--aot-seed', os.path.join(args.fixtures, 'aot-cache'), '--report', os.path.join(args.out, 'report.txt'),
-             '--time-limit', str(args.time_limit)] + args.rest, args.time_limit + 1860)
+             '--time-limit', str(args.time_limit)]
+            + (['--psinode-rs', os.path.abspath(args.psinode_rs)] if args.psinode_rs else [])
+            + args.rest, args.time_limit + 1860)
     finally:
         # The logs of its nodes are in its scratch directory.
         if os.path.isdir(os.path.join(work, 'out')):
@@ -387,7 +394,7 @@ def step_p2p(args):
 
 
 def step_node_test(args):
-    check_build(args.build)
+    check_build(args.build, psinode=False, psitest=False)
     need(args.psinode_rs, 'psinode-rs')
     script = os.path.join(NODE_TESTS, args.test + '.py')
     need(script, 'the test')

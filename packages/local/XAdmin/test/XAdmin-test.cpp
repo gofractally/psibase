@@ -1875,6 +1875,67 @@ TEST_CASE("x-admin login: the admin page's browser can use the other local servi
          HttpStatus::unauthorized);
 }
 
+TEST_CASE("x-admin login: whether visitors must sign in is set by the admin page and nobody else")
+{
+   // x-http's /identity_gate, as the admin page's switch uses it
+   // (ui/src/lib/visitor-gate.ts), on a node that is not a test node: no
+   // connection is an admin's by itself.
+   Fixture f{Fixture::production};
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   auto [made, session] = f.vaultSignIn(secretOf(0x41));
+   REQUIRE(made == "made");
+   auto tok = f.token({remote, cookie(session)});
+   REQUIRE(tok.size() == 43);
+
+   const std::string host = "x-http.psibase.io";
+   const std::string on   = R"({"required":true})";
+   const std::string off  = R"({"required":false})";
+   auto              page = [&](std::string origin = ownOrigin) -> std::vector<HttpHeader>
+   { return {remote, {"Origin", std::move(origin)}, {"Authorization", "Bearer padm." + tok}}; };
+   auto required = [&]
+   {
+      auto reply = f.send("GET", "/identity_gate", "", page(), host);
+      REQUIRE(reply.status == HttpStatus::ok);
+      return std::string{reply.body.begin(), reply.body.end()};
+   };
+
+   CHECK(required() == off);
+   // (The fault: a change that is answered 200 and not kept.)
+   CHECK(f.send("PUT", "/identity_gate", on, page(), host).status == HttpStatus::ok);
+   CHECK(required() == on);
+
+   // NOBODY ELSE TURNS IT OFF. The faults, in order: a connection that is an
+   // admin's by itself on such a node; the admin's cookie taken on a host
+   // that is not the admin's; a token taken from whatever page presents it
+   // (an app's page that got hold of one would open the network to
+   // everybody); a token taken from a caller that names no page at all.
+   CHECK(f.send("PUT", "/identity_gate", off, {}, host).status == HttpStatus::unauthorized);
+   CHECK(f.send("PUT", "/identity_gate", off, {remote}, host).status == HttpStatus::unauthorized);
+   CHECK(f.send("PUT", "/identity_gate", off, {remote, cookie(session), {"Origin", ownOrigin}}, host)
+             .status == HttpStatus::unauthorized);
+   for (std::string origin :
+        {"https://tokens.psibase.io", "https://x-http.psibase.io", "https://psibase.io",
+         "https://x-admin.psibase.io.evil.example", "http://x-admin.psibase.io"})
+   {
+      INFO(origin);
+      CHECK(f.send("PUT", "/identity_gate", off, page(origin), host).status ==
+            HttpStatus::unauthorized);
+   }
+   CHECK(f.send("PUT", "/identity_gate", off, {remote, {"Authorization", "Bearer padm." + tok}}, host)
+             .status == HttpStatus::unauthorized);
+   CHECK(f.send("GET", "/identity_gate", "", {remote}, host).status == HttpStatus::unauthorized);
+   CHECK(required() == on);
+
+   // The admin page turns it off again
+   CHECK(f.send("PUT", "/identity_gate", off, page(), host).status == HttpStatus::ok);
+   CHECK(required() == off);
+
+   // Signed out, the token the page held is nothing
+   CHECK(f.post("/admin-login/out", "", {cookie(session)}).status == HttpStatus::noContent);
+   CHECK(f.send("PUT", "/identity_gate", on, page(), host).status == HttpStatus::unauthorized);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")

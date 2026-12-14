@@ -1,6 +1,14 @@
 // SOMEBODY WHO IS NOT SIGNED IN, IN THE DOCK, end to end in Chromium against a running node that answers only
 // requests somebody answers for (the identity gate), with a browser that holds no cookie.
 //
+// THE IDENTITY GATE MUST BE ON, and the walk looks first: on a node that answers anybody, "a visitor's Home asks
+// nothing of other apps" would hold of a Home that asks everything, since nothing is refused. A test chain made by
+// tools/page-load/boot-chain.sh has it on (the boot's own `PUT http://x-http.<network>/identity_gate
+// {"required":true}` over the node's socket). With the gate off the walk says so and runs nothing (exit status 2).
+//
+// HELD AT EVERY STEP WHERE NOBODY IS SIGNED IN: Home's own host was asked to pass nothing on to an app (no request
+// under its `/proxy/`), and the node refused this browser nothing (no 401, no 403), whoever asked.
+//
 // The rule (Home `main.ts` `showVisitor`, `arrive.ts`): Home frames an app for a visitor as it does for anybody, in a
 // slot under the same word gate, and tells its page that NOBODY is signed in. Which apps a visitor sees is not Home's
 // to say: an app whose own host answers nobody (it made itself public, `http.setPublic`) comes up; any other is sent
@@ -28,7 +36,7 @@
 //
 // Run from a directory that holds lib.mjs and node_modules/playwright-core. Headless Chromium only. It changes
 // nothing of the chain but the one account it makes.
-import { HOME, T, carryOn, check, done, originOf, person, rand, root, shots, step } from "./lib.mjs";
+import { HOME, T, browser, carryOn, check, done, originOf, person, rand, root, shots, step } from "./lib.mjs";
 
 const A = `vi${rand()}`;
 const PUBLIC_APP = process.env.PUBLIC_APP ?? "appstore";
@@ -37,6 +45,28 @@ const PUBLIC_PAGE = process.env.PUBLIC_PAGE ?? `/app/${LISTED}`;
 const GATED_APP = process.env.GATED_APP ?? "tokens";
 const MUTE = "/page/mute";
 const CALL = "Sign up / Sign in";
+
+// THE GATE, LOOKED AT BEFORE ANYTHING: a browser with no cookie asks for the page of an app that is not public.
+// A node with the gate on sends it to the network's sign-in page (or refuses it); one with the gate off serves the page.
+{
+    const probe = await browser.newContext();
+    const asked = await probe.newPage();
+    const reply = await asked.goto(`${originOf(GATED_APP)}/`, { waitUntil: "domcontentloaded" }).catch(() => null);
+    const at = new URL(asked.url());
+    // (The node's way to the sign-in page is its own `/common/enter` at the app's host, which leads on to the network's sign-in.)
+    const on = reply?.status() === 401 || reply?.status() === 403 || at.pathname === "/common/enter" || (at.host === `supervisor.${root}` && at.pathname === "/sign-in.html");
+    await probe.close();
+    if (!on) {
+        console.error(
+            `NOT RUN: the identity gate is OFF on this chain (a browser with no cookie was served @${GATED_APP}'s page: ${reply?.status() ?? "no answer"} at ${at.host}${at.pathname}).\n` +
+                `This walk is of a node that answers only requests somebody answers for. Turn the gate on over the node's own socket:\n` +
+                `  curl --unix-socket <chain-dir>/socket -X PUT http://x-http.${root.split(":")[0]}/identity_gate -H 'Content-Type: application/json' -d '{"required":true}'\n` +
+                `(tools/page-load/boot-chain.sh does this for every chain it makes), or name with GATED_APP an app that is not public.`,
+        );
+        await browser.close();
+        process.exit(2);
+    }
+}
 
 const p = await person();
 const { page, context } = p;
@@ -60,6 +90,8 @@ await context.route(
 const proxied = [];
 /** Every answer that turned the visitor away from the public app's host. */
 const turnedAway = [];
+/** EVERY REFUSAL (401, 403) THE NODE GAVE THIS BROWSER, whoever asked: Home, a frame, a worker. A visitor meets none but the one a step names. */
+const refusals = [];
 context.on("request", (r) => {
     const u = new URL(r.url());
     if (u.host === `home.${root}` && u.pathname.startsWith("/proxy/")) proxied.push(`${r.method()} ${u.pathname}`.slice(0, 120));
@@ -67,7 +99,13 @@ context.on("request", (r) => {
 context.on("response", (r) => {
     const u = new URL(r.url());
     if (u.host === `${PUBLIC_APP}.${root}` && [401, 403].includes(r.status())) turnedAway.push(`${r.status()} ${u.pathname}`.slice(0, 120));
+    if ([401, 403].includes(r.status())) refusals.push({ host: u.host, said: `${r.status()} ${r.request().method()} ${u.host}${u.pathname}`.slice(0, 160) });
 });
+/** What a visitor's step holds of the two lists: Home asked nothing of an app through its own host, and the node refused this browser nothing. */
+const askedNothing = (where) => {
+    check(proxied.length === 0, `${where}: asked through the dock's own host: ${proxied.join("; ")}`);
+    check(refusals.length === 0, `${where}: the node refused the visitor: ${refusals.map((r) => r.said).join("; ")}`);
+};
 
 const slotOf = (app) => page.evaluate((a) => window.__home.slots[a] ?? null, app);
 const slotFrame = async (app) => (await page.locator(`#stage > iframe[data-app="${app}"]`).elementHandle({ timeout: T })).contentFrame();
@@ -125,7 +163,7 @@ await step(p, `A VISITOR, WITH NO COOKIE, AT THE DOCK: the welcome, with "Sign i
     // FAULT CAUGHT: a visitor is shown the account's menu.
     check(c.visible && c.text === CALL && c.label === CALL && !c.menu, `a visitor's account control is not the call to sign up or sign in: ${JSON.stringify(c)}`);
     check((await page.locator("#stage iframe").count()) === 0, "a frame was made at the welcome");
-    check(proxied.length === 0, `asked through the dock's own host: ${proxied.join("; ")}`);
+    askedNothing("at the welcome");
     await shot("1-welcome");
     return `the welcome's presses: ${(await page.locator("#welcome button:visible").allInnerTexts()).join(" | ")}; the bar: "${c.text}"`;
 });
@@ -150,7 +188,7 @@ await step(p, `THE WELCOME'S WAY TO THE APPS FRAMES THE STORE: @${PUBLIC_APP}'s 
     const c = await control();
     check(c.text === CALL && !c.menu, `with an app in front the account control is ${JSON.stringify(c)}`);
     check(turnedAway.length === 0, `the node turned the visitor away: ${turnedAway.join("; ")}`);
-    check(proxied.length === 0, `asked through the dock's own host: ${proxied.join("; ")}`);
+    askedNothing("with the store framed");
     await nobody("with the store framed");
     await shot("2-store");
     return `cards: ${cards.join(", ")}; the hello: ${JSON.stringify(said[0])}`;
@@ -166,7 +204,7 @@ await step(p, `A CARD LEADS TO THE APP'S PAGE, in the store's slot: the tab's ad
     check((await g.locator('[data-testid="sign-in-to-add"]').count()) === 1 && (await g.locator('[data-testid="add-app"], [data-testid="in-dock"]').count()) === 0, "the app's page offers a visitor more than signing in");
     const said = await told(PUBLIC_APP);
     check(said.every((h) => h.account === null && h.supervisor === false), `A VISITOR'S PAGE WAS GIVEN A USER: ${JSON.stringify(said)}`);
-    check(proxied.length === 0, `asked through the dock's own host: ${proxied.join("; ")}`);
+    askedNothing("at the app's page of the store");
     await shot("3-app-page");
     return (await g.locator('[data-testid="app-page"]').innerText()).replace(/\s+/g, " ").slice(0, 100);
 });
@@ -180,13 +218,31 @@ await step(p, `THAT ADDRESS, LOADED BY ITSELF (${PUBLIC_PAGE}): no welcome first
     for (const end = Date.now() + 5000; (await told(PUBLIC_APP)).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
     const said = await told(PUBLIC_APP);
     check(said.length >= 1 && said.every((h) => h.account === null && h.supervisor === false), `A VISITOR'S PAGE WAS GIVEN A USER: ${JSON.stringify(said)}`);
-    check(proxied.length === 0, `asked through the dock's own host: ${proxied.join("; ")}`);
+    askedNothing("at that address loaded by itself");
     await page.click("#net");
     await page.waitForFunction(() => !document.getElementById("welcome").hidden && location.pathname === "/", null, { timeout: T });
     check((await page.evaluate(() => window.__home.active ?? null)) === null, "the app is still in front at the welcome");
     await page.goBack();
     await shown(PUBLIC_APP, null);
     return `the slot: ${JSON.stringify(await slotOf(PUBLIC_APP))}`;
+});
+
+await step(p, `HOME'S PAGE OF WAYS (/ways.html), FOR A VISITOR: the page is there with its three ways and how the app is built; THE DOWNLOAD'S PART IS NOT (the list of downloads is in the network's Files, and a visitor's Home asks nothing of other apps), and nothing was asked or refused`, async () => {
+    await page.goto(`${HOME}/ways.html`);
+    await page.waitForSelector("#way-app #way-build", { timeout: T });
+    // (The page asks its own host who it is open as, and would ask for the list after that: given time to.)
+    await page.waitForTimeout(2500);
+    const part = await page.evaluate(() => {
+        const part = document.getElementById("way-download");
+        const block = document.getElementById("get-downloads");
+        return { part: !!part, drawn: !!part && part.getClientRects().length > 0, state: block?.dataset.state ?? null, cards: document.querySelectorAll(".w-card").length };
+    });
+    // FAULT CAUGHT: the list of downloads is asked for a visitor.
+    check(part.part && !part.drawn && part.state === "nobody", `a visitor is shown the download's part: ${JSON.stringify(part)}`);
+    check(part.cards === 3, `the page of ways has ${part.cards} cards`);
+    askedNothing("at the page of ways");
+    await shot("3b-ways");
+    return `the download's part: ${JSON.stringify(part)}`;
 });
 
 await step(p, `A PAGE THAT SAYS NO HELLO IS NOT SHOWN TO A VISITOR EITHER: a page of @${PUBLIC_APP}'s with no library (${MUTE}) is not drawn and takes no press, and is told nothing; a hello with NO word and one with a MADE-UP word lift nothing; when the wait runs out the dock says so in its own line, which has no press of its own and points to "${CALL}"`, async () => {
@@ -218,6 +274,7 @@ await step(p, `A PAGE THAT SAYS NO HELLO IS NOT SHOWN TO A VISITOR EITHER: a pag
     await page.waitForFunction((a) => window.__home.slots[a]?.cover === "silent", PUBLIC_APP, { timeout: 10000 });
     const place = await notShown("when the wait ran out");
     check(/did not open here for somebody who is not signed in/.test(place.note) && place.note.includes(CALL) && place.presses === 0, `the dock's line: ${JSON.stringify(place)}`);
+    askedNothing("at a page that says no hello");
     await shot("4-no-hello");
     return `the dock's line: "${place.note}"`;
 });
@@ -233,10 +290,15 @@ await step(p, `AN APP THAT IS NOT PUBLIC (@${GATED_APP}): the node sends its fra
     const c = await control();
     check(c.text === CALL && !c.menu && c.visible, `the account control: ${JSON.stringify(c)}`);
     check((await page.locator('#stage button:visible, #note button:visible, #note a:visible').count()) === 0, "a second call to sign in was put in the app's place");
+    // (THE ONE REFUSAL A VISITOR MEETS, and it is not Home's asking: the node's answer to the frame's own load of
+    // an app that is not public, at that app's host. Named here, and then the list is empty again.)
     check(proxied.length === 0, `asked through the dock's own host: ${proxied.join("; ")}`);
+    const others = refusals.filter((r) => r.host !== `${GATED_APP}.${root}`);
+    check(others.length === 0, `at @${GATED_APP}: the node refused the visitor elsewhere than at that app's own host: ${others.map((r) => r.said).join("; ")}`);
+    const gatedRefusals = refusals.splice(0).map((r) => r.said);
     await nobody(`at @${GATED_APP}`);
     await shot("5-not-public");
-    return `the frame holds ${held.host}${held.pathname} (not drawn); the dock's line: "${place.note}"`;
+    return `the frame holds ${held.host}${held.pathname} (not drawn); the node's refusals, all at that app's host: ${gatedRefusals.join("; ") || "none"}; the dock's line: "${place.note}"`;
 });
 
 /** The control's box in each of the four looks, with the app's page of the store in front. */
@@ -267,6 +329,7 @@ await step(p, `THE BAR'S CALL, WITH A PUBLIC APP IN FRONT, wide and narrow, ligh
         check(c.visible && c.inBar && !c.clipped && c.right >= 0 && c.right <= 16 && c.height === (name.startsWith("narrow") ? 44 : 32) && c.ink !== c.ground, `${name}: the call's box: ${JSON.stringify(c)}`);
     }
     check(callLooks["wide light"].ink !== callLooks["wide dark"].ink, `the call's ink is the same in light and dark: ${callLooks["wide light"].ink}`);
+    askedNothing("with a public app in front, before the press");
     await page.click("#me");
     const went = await page.waitForURL((u) => u.host === `supervisor.${root}` && u.pathname === "/sign-in.html", { timeout: 20000 }).then(() => true, () => false);
     if (!went) {
@@ -293,6 +356,14 @@ await step(p, `SIGNED UP FROM THERE (${A}): the same spot is now the ACCOUNT'S M
     await page.click("#me");
     await page.waitForSelector("#panel-me.open", { timeout: T });
     check((await page.locator("#panel-me.open").innerText()).includes(A), "the account's panel does not name the account");
+    // AND WHAT WAS NOT ASKED FOR A VISITOR IS ASKED NOW, for the account: the page of ways, in a tab beside this one,
+    // asks for the list of downloads through Home's own host and shows the download's part (whatever the list says).
+    const ways = await context.newPage();
+    await ways.goto(`${HOME}/ways.html`);
+    await ways.waitForFunction(() => !["nobody", "asking", undefined].includes(document.getElementById("get-downloads")?.dataset.state), null, { timeout: T });
+    const part = await ways.evaluate(() => ({ drawn: document.getElementById("way-download").getClientRects().length > 0, state: document.getElementById("get-downloads").dataset.state }));
+    await ways.close();
+    check(part.drawn && proxied.includes("GET /proxy/ipfs/@home/downloads/downloads.pjson"), `signed in, the download's part: ${JSON.stringify(part)}; asked through the dock's host: ${proxied.filter((x) => x.includes("downloads")).join("; ") || "nothing of the downloads"}`);
     await shot("6-menu");
     return `the menu's boxes: ${Object.entries(menu).map(([n, c]) => `${n} ${c.height}px, ${c.right}px from the right`).join("; ")}`;
 });
@@ -301,6 +372,11 @@ await step(p, `SIGNED OUT, A VISITOR AGAIN at the store's page of an app; SIGNED
     await page.locator('#panel-me.open [data-do="sign-out"]:visible').first().click({ timeout: T });
     const out = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false));
     await carryOn(p, "", out, 60000).catch(async () => check(await out(), `signing out did not end at the dock as nobody: ${page.url()}`));
+    // (A VISITOR AGAIN, in a browser that was somebody's a moment ago: what Home kept of that account on this
+    // device asks nothing either. The two lists start anew here: what was asked as the account is not a visitor's.)
+    await page.waitForTimeout(500);
+    proxied.length = 0;
+    refusals.length = 0;
     await page.goto(`${HOME}/@${PUBLIC_APP}${PUBLIC_PAGE}`);
     await page.waitForFunction(() => window.__home && window.__home.account === null, null, { timeout: T });
     await shown(PUBLIC_APP, PUBLIC_PAGE);
@@ -310,6 +386,7 @@ await step(p, `SIGNED OUT, A VISITOR AGAIN at the store's page of an app; SIGNED
     check(saidBefore.length >= 1 && saidBefore.every((h) => h.account === null && h.supervisor === false), `signed out, A VISITOR'S PAGE WAS GIVEN A USER: ${JSON.stringify(saidBefore)}`);
     const c = await control();
     check(c.text === CALL && !c.menu, `signed out, the account control is ${JSON.stringify(c)}`);
+    askedNothing("signed out, a visitor again");
     await before.evaluate(() => (window.__visitorDocument = true));
     await Promise.all([page.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T }), page.click("#me")]);
     const back = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate((a) => window.__home?.account === a, A).catch(() => false));
@@ -327,6 +404,82 @@ await step(p, `SIGNED OUT, A VISITOR AGAIN at the store's page of an app; SIGNED
     check(now.menu && now.label.includes(A) && Math.abs(now.right - callLooks["wide light"].right) <= 1, `signed in, the account control is ${JSON.stringify(now)}`);
     await shot("7-signed-in");
     return `back at ${new URL(page.url()).pathname}; the page was told ${JSON.stringify(said[0])}; it now offers "${(await after.locator('[data-testid="app-actions"]').innerText()).replace(/\s+/g, " ").slice(0, 60)}"`;
+});
+
+await step(p, `ON A SLOW LINE, ${A} IS NOT TAKEN FOR A VISITOR: while the network has not yet said who is signed in, the dock says of nobody that they are one (no welcome, no "Sign in", the account control empty and taking no press, and the tab stays); when the answer comes it is ${A}'s menu`, async () => {
+    // (The network's answer to "who is signed in", held back for a while: a line of a few seconds.)
+    let release;
+    const held = new Promise((go) => (release = go));
+    const hold = async (route) => {
+        await held;
+        await route.continue();
+    };
+    await p.context.route(/\/common\/whoami/, hold);
+    try {
+        await page.goto(`${HOME}/`);
+        await page.waitForFunction(() => window.__home !== undefined, null, { timeout: T });
+        await page.waitForTimeout(1500);
+        const seen = () =>
+            page.evaluate(() => ({
+                account: window.__home.account === undefined ? "not known" : window.__home.account,
+                label: document.getElementById("me").textContent,
+                takesPress: !document.getElementById("me").disabled,
+                welcome: !document.getElementById("welcome").hidden,
+                signIn: [...document.querySelectorAll('[data-do="sign-in"]')].filter((b) => b.offsetParent).length,
+            }));
+        const early = await seen();
+        check(early.account === "not known", `before the answer the dock says the account is ${JSON.stringify(early.account)}`);
+        check(!early.welcome && early.signIn === 0, `before the answer the visitor's welcome is shown: ${JSON.stringify(early)}`);
+        check(early.label === "" && !early.takesPress, `before the answer the account control is ${JSON.stringify(early)}`);
+        // A press that comes early (as a script's does, which waits for nothing): no round to the sign-in page.
+        await page.evaluate(() => document.getElementById("me").click());
+        await page.waitForTimeout(700);
+        check(new URL(page.url()).host === `home.${root}`, `an early press on the account control took the tab to ${page.url().slice(0, 100)}`);
+        release();
+        await page.waitForFunction((a) => window.__home.account === a, A, { timeout: T });
+        const late = await seen();
+        check(late.label.includes(A) && late.takesPress && !late.welcome, `after the answer: ${JSON.stringify(late)}`);
+        return `before: ${JSON.stringify(early)}; after: "${late.label.replace(/\s+/g, " ").trim()}"`;
+    } finally {
+        release();
+        await p.context.unroute(/\/common\/whoami/, hold);
+    }
+});
+
+await step(p, `THE NETWORK DOES NOT ANSWER WHO IS SIGNED IN: the dock concludes nothing (${A} is not taken for a visitor: no welcome, no "Sign in"), after a few seconds its own page says one line that it cannot reach the network and is trying again, and when the network answers again the line goes and it is ${A}'s menu`, async () => {
+    let down = true;
+    let asked = 0;
+    const cut = async (route) => {
+        asked++;
+        if (down) return route.abort("connectionrefused");
+        await route.continue();
+    };
+    await p.context.route(/\/common\/whoami/, cut);
+    try {
+        await page.goto(`${HOME}/`);
+        const line = page.locator("#unreached");
+        await line.waitFor({ state: "visible", timeout: 12000 });
+        const words = (await line.innerText()).trim();
+        check(/^Can't reach .+\. Trying again…$/.test(words), `the dock's line is "${words}"`);
+        const while_ = await page.evaluate(() => ({
+            account: window.__home.account === undefined ? "not known" : window.__home.account,
+            welcome: !document.getElementById("welcome").hidden,
+            signIn: [...document.querySelectorAll('[data-do="sign-in"]')].filter((b) => b.offsetParent).length,
+            takesPress: !document.getElementById("me").disabled,
+        }));
+        check(while_.account === "not known" && !while_.welcome && while_.signIn === 0 && !while_.takesPress, `with no answer the dock has ${JSON.stringify(while_)}`);
+        check(new URL(page.url()).host === `home.${root}`, `with no answer the tab went to ${page.url().slice(0, 100)}`);
+        const before = asked;
+        check(before >= 2, `the network was asked ${before} time(s) while it did not answer`);
+        down = false;
+        await page.waitForFunction((a) => window.__home.account === a, A, { timeout: T });
+        check(await line.isHidden(), "the network answered, and the dock still says it cannot reach it");
+        check((await page.locator("#me").innerText()).includes(A), "the network answered, and the account control is not the account's");
+        return `"${words}"; asked ${before} times unanswered, then answered`;
+    } finally {
+        down = false;
+        await p.context.unroute(/\/common\/whoami/, cut);
+    }
 });
 
 await done();

@@ -7,6 +7,8 @@
 // Both are fetched from the network's Files and CHECKED AGAINST THEIR IDS before they are shown.
 
 /** The most bytes a profile document and a logo have (Branding `MAX_PROFILE`, `MAX_LOGO`). */
+import { type Who, throughHome } from "./asks";
+
 export const MAX_PROFILE = 16 * 1024;
 export const MAX_LOGO = 32 * 1024;
 
@@ -38,7 +40,7 @@ export const names = (id: string, hash: Uint8Array): boolean => {
 };
 
 /** The address of what an id names, through the dock's own host. */
-export const byId = (id: string) => `/proxy/ipfs/ipfs/${id}`;
+export const byId = (who: Who, id: string): string | undefined => throughHome(who, "ipfs", `/ipfs/${id}`);
 
 /** The longest name shown. */
 export const MAX_NAME = 45;

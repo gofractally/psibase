@@ -15,21 +15,21 @@ describe("the store's answers, as the dock takes them", () => {
         expect(got).toEqual({ account: "forum", name: "Forum", line: "x".repeat(100), category: "social", icon: "/listing/forum/icon?v=bafyabc", preAdded: true });
         expect(cardOf(card("Not An Account"))).toBeUndefined();
         for (const icon of ["https://evil.example/x.svg", "//evil.example/x", "/listing/tokens/icon", "/listing/forum/../x", "/listing/forum/icon?v=a&x=1", "javascript:1"]) expect(cardOf(card("forum", { icon }))?.icon).toBe("");
-        expect(pictureOf("/listing/forum/icon?v=bafyabc")).toBe("/proxy/appstore/listing/forum/icon?v=bafyabc");
-        expect(pictureOf("https://evil.example/")).toBe("");
+        expect(pictureOf("/listing/forum/icon?v=bafyabc", "alice")).toBe("/proxy/appstore/listing/forum/icon?v=bafyabc");
+        expect(pictureOf("https://evil.example/", "alice")).toBe("");
     });
 
     it("the dock is the account's apps in the store's order: a listing's own words, or the network's name for an app with no listing; one with neither is left out", () => {
         const cards = cardsOf([card("tokens", { name: "Wallet", line: "Send and receive.", icon: "/listing/tokens/icon?v=b1", pre_added: true }), card("contacts", { pre_added: true }), card("bridge", { pre_added: true }), card("nobody", { pre_added: true }), card("tokens", { name: "Twice" })]);
         expect(cards.map((c) => c.account)).toEqual(["tokens", "contacts", "bridge", "nobody"]);
-        const dock = dockOf(cards, CANDIDATES);
+        const dock = dockOf(cards, CANDIDATES, "alice");
         expect(dock).toEqual([
             { app: "tokens", name: "Wallet", about: "Send and receive.", icon: "/proxy/appstore/listing/tokens/icon?v=b1" },
             { app: "contacts", name: "Contacts", about: "Accounts you named." },
             CANDIDATES.find((c) => c.app === "bridge"),
         ]);
-        expect(namedOf(cards[1])).toBeUndefined();
-        expect(namedOf(cards[0])?.name).toBe("Wallet");
+        expect(namedOf(cards[1], "alice")).toBeUndefined();
+        expect(namedOf(cards[0], "alice")?.name).toBe("Wallet");
     });
 
     it("a page of the store's list gives its cards and whether there is more", () => {
