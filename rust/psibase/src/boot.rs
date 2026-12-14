@@ -392,11 +392,20 @@ pub fn get_initial_actions<
 /// a set of service WASMs. The remainder initialize the services
 /// and install apps and documentation.
 ///
-/// If `initial_key` is set, then this initializes all accounts to use
-/// that key and sets the key the initial producer signs blocks with.
-/// If it is not set, then this initializes all accounts to use
-/// `auth-any` (no keys required) and sets it up so producers
-/// don't need to sign blocks.
+/// The two keys are apart, and each does one thing
+/// (gofractally/psibase#2536):
+///
+/// - `tx_signing_key` is the key of the producer's ACCOUNT: with it the
+///   account is on `auth-sig` with that key; without it the account is
+///   on `auth-any`. What is the producers' (`root`, and the accounts
+///   `root` owns) is authorized by the producers' accounts, so by this
+///   key, or, without it, by anybody: a chain booted without it is a
+///   chain for tests, whatever `block_signing_key` is.
+///   ([`create_boot_transactions_as`] has the third form, a key a node
+///   holds for the account.)
+/// - `block_signing_key` is the key the producer signs blocks with;
+///   without it the producer's blocks are not signed. It authorizes no
+///   transaction.
 pub fn create_boot_transactions<R: Read + Seek>(
     block_signing_key: &Option<AnyPublicKey>,
     tx_signing_key: &Option<AnyPublicKey>,
@@ -788,5 +797,92 @@ mod tests {
             boot(FOUNDER_KEY_ACCOUNT).err().unwrap().to_string(),
             "fndrkey holds the node's key for the producer's account: the producer needs another name"
         );
+    }
+
+    /// The producer's account is on the key given for it (-k) and on
+    /// nothing else: the key that signs blocks (--block-key) is the
+    /// producer's claim in the consensus and no key of its account. With
+    /// a block key alone the account is on auth-any, as with no key at
+    /// all: the form for tests, where the producer's account takes
+    /// anything, and with it what is the producers'.
+    #[test]
+    fn the_producers_account_is_on_the_account_key_and_never_on_the_block_key() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let key = |bytes: &[u8]| {
+            Some(AnyPublicKey {
+                key: Claim {
+                    service: crate::KeyType::Secp256r1.verifier(),
+                    rawData: bytes.to_vec().into(),
+                },
+            })
+        };
+        let account_key = key(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let block_key = key(&[9, 10, 11, 12, 13, 14, 15, 16]);
+        let boot = |block: &Option<AnyPublicKey>, account: &Option<AnyPublicKey>| {
+            let mut packages = [package("Accounts", "network")];
+            let (first, groups) = create_boot_transactions(
+                block,
+                account,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            // (All of the boot's transactions, the first block's and the
+            // later ones, as one run of bytes.)
+            first
+                .iter()
+                .chain(
+                    groups
+                        .iter()
+                        .flat_map(|(_, transactions, _)| transactions.iter()),
+                )
+                .flat_map(|trx| trx.transaction.bytes().to_vec())
+                .collect::<Vec<u8>>()
+        };
+        let has = |bytes: &[u8], wanted: &[u8]| bytes.windows(wanted.len()).any(|w| w == wanted);
+        let made_with = |auth| {
+            accounts::Wrapper::pack()
+                .newAccount(producer, auth, accounts::NewAccountMode::KeepExisting)
+                .rawData
+        };
+        let set_key =
+            |key: &Option<AnyPublicKey>| set_key_action(producer, key.as_ref().unwrap()).rawData;
+        let producers_set = |key: &Option<AnyPublicKey>| {
+            let claim = key.as_ref().map_or_else(Default::default, to_claim);
+            set_producers_action(producer, claim).rawData
+        };
+
+        // -k and --block-key: the account on the account's key, the
+        // producer's claim the block key
+        let all = boot(&block_key, &account_key);
+        assert!(has(&all, &producers_set(&block_key)));
+        assert!(has(&all, &made_with(auth_sig::SERVICE)));
+        assert!(has(&all, &set_key(&account_key)));
+        assert!(!has(&all, &set_key(&block_key)));
+        assert!(!has(&all, &made_with(auth_any::SERVICE)));
+
+        // --block-key alone: the blocks are signed, the account is on
+        // auth-any and has no key
+        let all = boot(&block_key, &None);
+        assert!(has(&all, &producers_set(&block_key)));
+        assert!(has(&all, &made_with(auth_any::SERVICE)));
+        assert!(!has(&all, &set_key(&block_key)));
+        assert!(!has(&all, &made_with(auth_sig::SERVICE)));
+
+        // -k alone: the account on its key, no block key
+        let all = boot(&None, &account_key);
+        assert!(has(&all, &producers_set(&None)));
+        assert!(has(&all, &made_with(auth_sig::SERVICE)));
+        assert!(has(&all, &set_key(&account_key)));
+
+        // neither: auth-any, no block key
+        let all = boot(&None, &None);
+        assert!(has(&all, &producers_set(&None)));
+        assert!(has(&all, &made_with(auth_any::SERVICE)));
+        assert!(!has(&all, &made_with(auth_sig::SERVICE)));
     }
 }

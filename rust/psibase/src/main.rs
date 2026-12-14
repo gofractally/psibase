@@ -163,7 +163,10 @@ struct BootArgs {
     /// Sets the producer account to use this key for transaction authentication.
     /// KEY may be a PEM/DER-encoded public key file, a PKCS #11 URI, or a
     /// secp256k1 private key in WIF or a file holding one, which stands for
-    /// its public key.
+    /// its public key. What is the producers' (`root` and the accounts it
+    /// owns) is authorized by the producer's account, so by this key.
+    /// Without it the producer's account is on auth-any and the chain
+    /// takes anything from anybody: a chain for tests.
     #[clap(short = 'k', long, value_name = "KEY")]
     account_key: Option<AnyPublicKey>,
 
@@ -174,7 +177,9 @@ struct BootArgs {
     producer_account_key: Option<AnyPublicKey>,
 
     /// Sets the producer's block signing key: the public key of a key that
-    /// the node holds, in any form that -k takes
+    /// the node holds, in any form that -k takes. It signs blocks and
+    /// authorizes no transaction: it does not close a chain booted
+    /// without -k.
     #[clap(long, value_name = "BLOCK_KEY")]
     block_key: Option<AnyPublicKey>,
 
@@ -1360,6 +1365,17 @@ async fn get_package_registry(
 }
 
 async fn boot(args: &BootArgs) -> Result<(), anyhow::Error> {
+    if args.account_key.is_none() && args.producer_account_key.is_none() {
+        eprintln!(
+            "Note: booting without -k: the producer's account {} is on auth-any, so what is the producers' (root, the services' accounts) is taken from anybody{}. This is a chain for tests.",
+            args.producer,
+            if args.block_key.is_some() {
+                "; the block key signs blocks and does not change that"
+            } else {
+                ""
+            }
+        );
+    }
     let client = build_client(&args.node_args.proxy).await?;
     let now_plus_120secs = Utc::now() + Duration::seconds(120);
     let expiration = TimePointSec::from_chrono_floor(now_plus_120secs).unwrap();
