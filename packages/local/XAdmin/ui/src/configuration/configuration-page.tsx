@@ -34,6 +34,7 @@ import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { MinerPotContent } from "./miner-pot";
 import { NodeAdminsContent } from "./node-admins";
+import { ProducerAccountContent } from "./producer-account";
 import { ServiceSecretsContent } from "./service-secrets";
 import { SignupSettingsContent } from "./signup-settings";
 import { VisitorGateContent } from "./visitor-gate";
@@ -490,6 +491,7 @@ export const ConfigurationForm = ({
                                 }
                             />
                             <MinerPotContent />
+                            <ProducerAccountContent />
                         </TabsContent>
 
                         {chainReady && (
