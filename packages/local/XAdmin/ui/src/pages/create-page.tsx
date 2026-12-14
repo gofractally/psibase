@@ -20,7 +20,11 @@ import { Steps } from "@/components/steps";
 
 import { bootSender, prepareBoot } from "@/lib/boot-chain";
 import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
-import { bootPackageList, chainPackages } from "@/lib/chain-packages";
+import {
+    bootPackageList,
+    chainPackages,
+    producerNameRefusal,
+} from "@/lib/chain-packages";
 import { chain } from "@/lib/chain-endpoints";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
@@ -66,6 +70,11 @@ export const CreatePage = () => {
     // passkey unlocked: no device is chosen (src/lib/vault-key.ts).
     const { mutateAsync: vaultBlockSigningKey } = useAddServerKey();
 
+    // (What the stepper's check reads when Boot is pressed: the index and the selection as they are then.)
+    const indexRef = useRef<PackageInfo[]>([]);
+    const rowsRef = useRef<Record<string, boolean>>({});
+    const [nameRefusal, setNameRefusal] = useState("");
+
     const blockProducerForm = useForm<z.infer<typeof BlockProducerSchema>>({
         resolver: zodResolver(BlockProducerSchema),
         defaultValues: {
@@ -98,6 +107,26 @@ export const CreatePage = () => {
             checkCanProceed: {
                 [Step.ChainType]: () => chainTypeForm.trigger(),
                 [Step.BlockProducer]: () => blockProducerForm.trigger(),
+                // A producer name that one of the boot's packages holds
+                // is refused here, when Boot is pressed: before anything
+                // is set on the node, fetched, built or sent.
+                [Step.PreBootConfirmation]: async () => {
+                    let taken: string | undefined;
+                    try {
+                        taken = producerNameRefusal(
+                            bootPackageList(
+                                indexRef.current,
+                                Object.keys(rowsRef.current),
+                                getRequiredPackages,
+                            ),
+                            blockProducerForm.getValues("name"),
+                        );
+                    } catch (e) {
+                        taken = e instanceof Error ? e.message : String(e);
+                    }
+                    setNameRefusal(taken ?? "");
+                    return !taken;
+                },
             }[each.step as string],
         })),
     );
@@ -142,6 +171,9 @@ export const CreatePage = () => {
         packages,
         confirmRowChange,
     );
+
+    indexRef.current = index ?? [];
+    rowsRef.current = rows;
 
     useEffect(() => {
         if (currentStep === Step.PreBootConfirmation) {
@@ -353,6 +385,16 @@ export const CreatePage = () => {
                                 />
                             </div>
                         )}
+                        {currentStep === Step.PreBootConfirmation &&
+                            nameRefusal && (
+                                <p
+                                    className="text-destructive mb-4 text-sm"
+                                    data-testid="producer-name-refused"
+                                >
+                                    {nameRefusal} Nothing was sent to the
+                                    chain: go back and change the name.
+                                </p>
+                            )}
                         {currentStep === Step.PreBootConfirmation && (
                             <InstallationSummary
                                 template={template ?? "prod"}

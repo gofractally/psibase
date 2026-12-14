@@ -442,6 +442,17 @@ export const partOne = async (options = {}) => {
         if (!W.page.url().includes("#/setup")) await W.page.goto(adminUrl("#/setup"));
         await W.page.click(':text("Create network")');
         await W.page.click(`button:has(h2:text-is("${set === "dev" ? "Development" : "Production"}"))`);
+        // A PRODUCER NAME THE NETWORK RESERVES IS REFUSED BEFORE ANYTHING IS SENT.
+        // (The fault: the boot sent with such a name, which stops in its last
+        // step and leaves a chain that cannot be finished.)
+        await W.page.fill('input[placeholder="Block producer name"]', "admin");
+        await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
+        await W.page.click('[data-testid="setup-buttons"] button:has-text("Boot")');
+        const refusal = (await W.page.locator('[data-testid="producer-name-refused"]').innerText({ timeout: T })).trim();
+        expect(/^admin is a name this network reserves/.test(refusal), `the page said: ${refusal}`);
+        same(JSON.parse((await pageGet("/config")).text).producer, "", "the node's producer name after the refusal");
+        same(JSON.parse((await pageGet("/native/admin/status")).text).includes("needgenesis"), true, "the node still has no chain after the refusal");
+        await W.page.click('[data-testid="setup-buttons"] button:has-text("Back")');
         await W.page.fill('input[placeholder="Block producer name"]', W.producer);
         await W.page.click('[data-testid="setup-buttons"] button:has-text("Continue")');
         // (The fault: a step that asks for a security device, or offers to make a block key.)
