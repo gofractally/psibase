@@ -601,11 +601,21 @@ const showVisitor = (app: string, path: string | undefined, push: boolean): void
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
     if (!isApp(app)) return;
     if (!who) return showVisitor(app, path, push);
+    // (A role was left unasked and the notice is not acknowledged: NO APP IS FRAMED meanwhile. It comes up on OK.)
+    if (roleLeft) return void (roleLeft = { ...roleLeft, front: app, at: path });
+    // (Whether it is the auth service of an account on the stack in use is not known until the frame has confirmed
+    // the stack: shown through here again when it has.)
+    if (!mayShow(app) && rolePath.length && !roleConfirmed) {
+        const as = who;
+        const before = rolePath;
+        return void roleWaiters.push(() => void (who === as && (roleLeft || rolePath === before) && show(app, path, push, asker, how)));
+    }
     // (Whether it is the account in use's own auth service is not known yet: asked of the accounts service first.)
     if (!mayShow(app) && sessionAuth?.of !== inUse(who, rolePath)) {
         const as = who;
         const of = inUse(who, rolePath);
-        return void readSessionAuth().then(() => who === as && inUse(as, rolePath) === of && sessionAuth?.of === of && show(app, path, push, asker, how));
+        // (The role was left unasked meanwhile: the app asked for is the one that comes up on OK, `roleLeft`.)
+        return void readSessionAuth().then(() => who === as && (roleLeft ? show(app, path, push, asker, how) : inUse(as, rolePath) === of && sessionAuth?.of === of && show(app, path, push, asker, how)));
     }
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
@@ -2092,10 +2102,15 @@ const confirmedRole = () => {
  */
 let roleLeft: { name: string; front?: string; at?: string } | null = null;
 const leftRole = (name: string) => {
-    const front = active;
-    roleLeft = { name, ...(roleLeft?.front ? { front: roleLeft.front, at: roleLeft.at } : front ? { front, at: desk.routes[front] } : {}) };
+    // (The app in front; or the one an address asked for that still waits for the store's list, `pending`.)
+    const front = active ?? pending?.app;
+    roleLeft = { name, ...(roleLeft?.front ? { front: roleLeft.front, at: roleLeft.at } : front ? { front, at: active ? desk.routes[front] : pending?.path } : {}) };
     // (Whatever was typed for the role goes with its frames; the app in front is loaded afresh, as the person, on OK.)
     unloadAll();
+    active = undefined;
+    // (An address that waited for the stack's confirmation is the app that comes up on OK: `show` notes it. A page
+    // that waited to be told who is signed in is gone with its frame, and waits on.)
+    for (const go of roleWaiters.splice(0)) go();
     document.getElementById("role-left")?.remove();
     const ok = el("button", { class: "press", type: "button", "data-do": "role-left-ok", id: "role-left-ok" }, "OK");
     document.body.append(el("div", { id: "role-left", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "role-left-words" }, el("div", { class: "card" }, el("p", { id: "role-left-words" }, roleLeftWords(name, who ? roles.nameOf(who) : "")), ok)));
@@ -2107,11 +2122,12 @@ const leftRoleSeen = () => {
     document.getElementById("role-left")?.remove();
     if (!left) return;
     roleLeft = null;
+    console.debug(`dock: the notice of the role that was left is acknowledged; in front: ${left.front ?? "nothing"}`);
     for (const go of roleWaiters.splice(0)) go();
     takeSettings();
     draw();
     drawDesktop();
-    if (left.front && !active && who) show(left.front, left.at, false);
+    if (left.front && who) show(left.front, left.at, false);
 };
 /**
  * WHO THE PAGE OF `app` IS TOLD IS SIGNED IN (roles-core.ts `shownAccount`): answered when the stack in use is
