@@ -11,6 +11,8 @@
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> ROLES_SOCKET=<the node's unix socket> ROLES_BUILD=<tool set dir> ROLES_CHAIN=<chain dir>
 //   node roles-x.mjs <port>
 // (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use.)
+// (Like the other walks here it is run from a folder where `playwright-core` resolves, beside lib.mjs; copied there,
+// it is told where fuel.sh is with ROLES_FUEL=<this tree>/tools/apps-demo/fuel.sh.)
 // It ends "all held" or "<n> failed", each export on a line of its own. Faults it is known to catch, by name: the
 // accounts reader answering the person (`legacySaid`), the vault's status naming the person (`vaultNamed`), a vault
 // operation let through (`vaultRefusal`).
@@ -19,7 +21,7 @@ import { HOME, person, signUpAtWww, rand, T, browser, frameOf } from "./lib.mjs"
 import { fileURLToPath } from "node:url";
 const need = (name) => process.env[name] || (console.error(`roles-x: ${name} is not set (see the top of this file)`), process.exit(2));
 const A = ["-a", `http://${process.env.PSIBASE_HOST}/`, "--proxy", `unix:${need("ROLES_SOCKET")}`];
-const FUEL = fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
+const FUEL = process.env.ROLES_FUEL || fileURLToPath(new URL("../../../../../tools/apps-demo/fuel.sh", import.meta.url));
 const cli = (args, input) => execFileSync(process.env.PSIBASE, [...args, ...A], { input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const name = "rp" + rand();
 const team = "team" + rand();
