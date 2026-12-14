@@ -6,6 +6,17 @@
 //   PSIBASE    the client (default ~/psibase-tokens-build/rust/release/psibase)
 //   CHAIN_DIR  the node's directory, which holds its `socket` (default:
 //              the /tmp/tokens-chain* whose psinode listens on the port)
+//   BOOT_KEY   the producer's private key file, on a chain whose producer
+//              signs (boot-chain.sh's BOOT_KEY; default: `block.key` in
+//              CHAIN_DIR, if there is one). A chain booted without a key
+//              needs none.
+//
+// EVERYTHING THIS CLIENT SENDS IS SIGNED. The accounts it makes
+// (`cli.account`) authenticate with auth-sig and a key made for the run,
+// and each push carries that key's signature and, where there is one, the
+// producer's: so the same calls work on a chain with no `auth-any`
+// (ProdDefault) and on one whose accounts sign with nothing (DevDefault,
+// where a signature nobody asked for is checked and then not needed).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -64,7 +75,21 @@ export function findCli(port) {
             // an action; the default, 1 MB, is less than two actions' worth.
             maxBuffer: 256 * 1024 * 1024,
         });
-    const push = (actions) => run(["push", "-"], JSON.stringify(actions));
+    // The key of the accounts this client makes: one for the run, in a
+    // file of its own that is removed when the script ends.
+    const key = path.join(os.tmpdir(), `psibase-e2e-${process.pid}-${Date.now().toString(36)}.key`);
+    execFileSync(bin, ["key", "generate", "-o", key], { stdio: ["ignore", "pipe", "pipe"] });
+    process.on("exit", () => fs.rmSync(key, { force: true }));
+    // The producer's key, where the chain's producer signs.
+    const producerKey = process.env.BOOT_KEY ?? (fs.existsSync(`${dir}/block.key`) ? `${dir}/block.key` : undefined);
+    if (producerKey && !fs.existsSync(producerKey)) {
+        console.error(`cannot run: there is no key file at ${producerKey} (BOOT_KEY)`);
+        process.exit(2);
+    }
+    const signing = ["--sign", key, ...(producerKey ? ["--sign", producerKey] : [])];
+    /** A subcommand that sends a transaction, signed (see the top of this file). */
+    const signed = ([sub, ...rest], input) => run([sub, ...signing, ...rest], input);
+    const push = (actions) => signed(["push", "-"], JSON.stringify(actions));
     /**
      * Pushes actions and gives what `service`'s `method` returned to the
      * account that was pushed as its sender. (A trace has other calls of
@@ -72,7 +97,7 @@ export function findCli(port) {
      * with the token service's own queries.)
      */
     const pushed = (actions, service, method) => {
-        const trace = JSON.parse(run(["push", "--trace", "json", "-"], JSON.stringify(actions)));
+        const trace = JSON.parse(signed(["push", "--trace", "json", "-"], JSON.stringify(actions)));
         if (trace.error) throw new Error(trace.error);
         const senders = new Set(actions.filter((a) => a.service === service && a.method === method).map((a) => a.sender));
         let found;
@@ -86,7 +111,7 @@ export function findCli(port) {
         walk(trace);
         return found;
     };
-    const cli = { run, push, pushed };
+    const cli = { run, push, pushed, key };
 
     // A chain that bills from its boot (the Genesis package): the network's
     // token exists, `prod` holds its treasury, and an account without fuel
@@ -142,7 +167,8 @@ export function findCli(port) {
         cli.fuel(name);
     };
     /**
-     * Makes an account the command line acts as (nobody signs for it), and
+     * Makes an account the command line acts as (it authenticates with
+     * auth-sig and this run's key, which signs what is pushed as it), and
      * gives it what a script's custodian or issuer needs: fuel, and
      * 100.0000 of the network's token IN ITS OWN BALANCE. Nothing lands in
      * a balance without its account's act, so the account acts, here, by
@@ -152,10 +178,7 @@ export function findCli(port) {
      * person's wallet reads and this client does not.)
      */
     cli.account = (name) => {
-        // (On a chain whose producer signs, an account is made with the
-        // chain's block key, which is in its directory.)
-        const key = `${dir}/block.key`;
-        run(fs.existsSync(key) ? ["create", "--sign", key, "-i", name] : ["create", "-i", name]);
+        signed(["create", "-k", key, name]);
         const token = cli.networkToken();
         if (!token) return;
         cli.fuel(name);
