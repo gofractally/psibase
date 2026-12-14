@@ -164,12 +164,13 @@ walk(json.load(sys.stdin))' > "$dir/psi-token" || true
     # WHAT THE NETWORK CALLS ITSELF (NAME_A, NAME_B), set before the other
     # chain registers this one, so that the registration proves the name too.
     local called; called=$([ "$name" = a ] && echo "${NAME_A-alpha-net}" || echo "${NAME_B-beta-net}")
-    # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters), proven with the name: set first,
-    # in the same transaction, so that the name event the other chain proves carries both. Its picture is the neutral
-    # mark the pages make from its name until a network's picture can be proven too.
+    # AND WHAT IT SAYS OF ITSELF (DESC_A, DESC_B: one line, at most 80 characters): the `description` of the network's
+    # profile, the one document branding keeps (Branding/PROFILE.md; branding.setProfileJson), with its name. Set first,
+    # in the same transaction, so that the name event the other chain proves names that document. It names no picture:
+    # the pages make the neutral mark from the name.
     local says; says=$([ "$name" = a ] && echo "${DESC_A-A test network. Anyone can make an account here.}" || echo "${DESC_B-A second test network, to send tokens to and from.}")
     if [ -n "$called" ]; then
-        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setDescription",{"description":sys.argv[3]})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
+        python3 -c 'import json,sys; first=json.loads(sys.argv[1]); b=lambda m,d:{"sender":"branding","service":"branding","method":m,"data":d}; print(json.dumps([first]+([b("setProfileJson",{"text":json.dumps({"name":sys.argv[2],"description":sys.argv[3]})})] if sys.argv[3] else [])+[b("setNetworkName",{"name":sys.argv[2]})]))' "$first" "$called" "$says" |
             P push $api --sign "$dir/block.key" - > "$dir/name.log" 2>&1 || echo "naming chain ${name} as ${called} failed; see $dir/name.log" >&2
     fi
     echo "chain $name: https://$host:$port  directory $dir  pid $pid"
