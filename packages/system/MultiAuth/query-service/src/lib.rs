@@ -12,10 +12,10 @@
 //! - `record(account)`: a member of the account (any level) and the
 //!   account, in full. Where the account is public anybody is answered,
 //!   WITHOUT the member list (`membersHidden`).
-//! - `proposalsOf`, `proposal`, `history`: a member of the account (any
+//! - `proposalsOf`, `readyOf`, `proposal`, `history`: a member of the account (any
 //!   level: a viewer sees what the account sees) and the account.
-//! - `awaiting`, `proposedBy`, `waitingCount`, `sendOutcome`: the person
-//!   about itself.
+//! - `awaiting`, `proposedBy`, `waitingCount`, `readyCount`,
+//!   `sendOutcome`: the person about itself.
 //!
 //! - `working(account, hash)`: anybody who is signed
 //!   in. The asker already knows the exact action; it is told a state
@@ -513,8 +513,9 @@ mod service {
             })
         }
 
-        /// The open proposals `person` can approve, across accounts:
-        /// not expired, and not approved by it yet.
+        /// The open proposals `person` can still approve, across
+        /// accounts: not expired, short of the approvals they need, and
+        /// not approved by it yet.
         fn awaiting(&self, person: AccountNumber) -> Answer<Vec<ProposalView>> {
             self.only(person)?;
             let now = now();
@@ -525,10 +526,32 @@ mod service {
                 .collect())
         }
 
-        /// How many proposals of `role` wait for `person`.
+        /// How many proposals of `role` wait for `person` to approve:
+        /// open, short of the approvals they need, and not approved by
+        /// it. (Not those that are approved and only wait to be sent:
+        /// `readyCount`.)
         fn waitingCount(&self, person: AccountNumber, role: AccountNumber) -> Answer<u32> {
             self.only(person)?;
             Ok(read::waiting_count(person, role, now()))
+        }
+
+        /// How many proposals of `role` have the approvals they need
+        /// and only wait to be sent, as `person`, a member of any
+        /// level, is told. (Anyone may push the send.)
+        fn readyCount(&self, person: AccountNumber, role: AccountNumber) -> Answer<u32> {
+            self.only(person)?;
+            Ok(read::ready(person, role, now()).len() as u32)
+        }
+
+        /// The proposals of `account` that have the approvals they
+        /// need and only wait to be sent. For a member of any level.
+        fn readyOf(&self, account: AccountNumber) -> Answer<Vec<ProposalView>> {
+            self.as_member(account)?;
+            let now = now();
+            Ok(read::ready(account, account, now)
+                .iter()
+                .map(|proposal| proposal_view(proposal, now))
+                .collect())
         }
 
         /// The open proposals of `account`, expired ones included until
