@@ -231,6 +231,31 @@ namespace
              .put(SocketIdentityRow{sock, AccountNumber{}, host, std::move(visitor)});
       }
    }
+
+   // WHETHER VISITORS MUST SIGN IN (the node's identity gate), for every
+   // place that asks: the request path (serve), a query over the events
+   // socket (query), x-events (identityRequired) and the admin's own route
+   // (GET /identity_gate). What an admin set is what counts: the row. A
+   // node on which no admin has set it requires it, unless it is a test
+   // node (x-admin's word, XAdmin::isTestNode: a node started with
+   // --insecure-test-mode, by the same fact that makes its socket an
+   // admin, or a chain in the tester, which listens to nobody), which
+   // does not. So a node that boots a chain and a node that joins
+   // one both answer nobody who is signed in to nothing until an admin
+   // says otherwise.
+   //
+   // x-admin is asked outside the section, and only where there is no row.
+   bool identityGate()
+   {
+      std::optional<IdentityGateRow> row;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         row = XHttp{}.open<IdentityGateTable>().get({});
+      }
+      if (row)
+         return row->required;
+      return !to<XAdmin>().isTestNode();
+   }
 }  // namespace
 
 #ifndef PSIBASE_GENERATE_SCHEMA
@@ -728,13 +753,7 @@ std::optional<HttpReply> XHttp::query(HttpRequest request)
                     return header.matches(XHttp::gateHeader) ||
                            header.matches(XHttp::localBypassHeader);
                  });
-   bool requireIdentity = false;
-   PSIBASE_SUBJECTIVE_TX
-   {
-      requireIdentity =
-          XHttp{}.open<IdentityGateTable>().get({}).value_or(IdentityGateRow{}).required;
-   }
-   if (requireIdentity)
+   if (identityGate())
       request.headers.push_back({XHttp::gateHeader, "1"});
    // The chain's HTTP service asks this one for the root host while it
    // answers
@@ -744,12 +763,7 @@ std::optional<HttpReply> XHttp::query(HttpRequest request)
 bool XHttp::identityRequired()
 {
    check(getSender() == AccountNumber{"x-events"}, "Wrong sender");
-   bool required = false;
-   PSIBASE_SUBJECTIVE_TX
-   {
-      required = open<IdentityGateTable>().get({}).value_or(IdentityGateRow{}).required;
-   }
-   return required;
+   return identityGate();
 }
 
 std::string XHttp::rootHost(psio::pssz_view<std::string> host)
@@ -853,12 +867,10 @@ auto XHttp::serveSys(HttpRequest request, std::optional<std::int32_t> socket)
       }
       if (request.method != "GET")
          return HttpReply::methodNotAllowed(request);
-      IdentityGateRow row;
-      PSIBASE_SUBJECTIVE_TX
-      {
-         row = open<IdentityGateTable>().get({}).value_or(IdentityGateRow{});
-      }
-      HttpReply reply{.contentType = "application/json", .headers = std::move(headers)};
+      // What the node goes by now: the row an admin wrote, or, with none,
+      // what a node of its kind does (identityGate)
+      IdentityGateRow row{.required = identityGate()};
+      HttpReply       reply{.contentType = "application/json", .headers = std::move(headers)};
       psio::to_ijson(row, reply.body);
       return reply;
    }
@@ -1145,15 +1157,7 @@ extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::
    // Decide whether this request must be identified before app code runs.
    // Only this service can see the connection, so it makes the decision and
    // the chain's HTTP service applies it.
-   bool requireIdentity = false;
-   PSIBASE_SUBJECTIVE_TX
-   {
-      requireIdentity = XHttp{}
-                            .open<IdentityGateTable>()
-                            .get({})
-                            .value_or(IdentityGateRow{})
-                            .required;
-   }
+   bool requireIdentity = identityGate();
    bool bypassRequested = false;
    bool forwarded       = false;
    for (const auto& header : req.headers)

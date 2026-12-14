@@ -33,6 +33,15 @@ mod service {
         unimplemented!()
     }
 
+    /// Whether this is a node for development and tests: a test node
+    /// (started with --insecure-test-mode), a node that has not started
+    /// its session, or one that listens to nobody (a chain in the
+    /// tester). Called by x-http.
+    #[action]
+    fn isTestNode() -> bool {
+        unimplemented!()
+    }
+
     #[derive(
         Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
     )]
