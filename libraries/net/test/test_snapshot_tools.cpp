@@ -262,11 +262,11 @@ namespace
 
    // The tester opens a directory for writing with a session of the local
    // services: on a new directory it first installs the package XDefault
-   // of the installation, and then calls x-http, which calls x-admin,
-   // x-basic and x-peers, which open their tables through x-db. A build
-   // tree has the services and may not have the packages (they need the
-   // user interfaces), so the directory a file is loaded into gets these
-   // five here, as the rows the tester itself writes. A directory with
+   // of the installation, and then calls x-http, which calls x-admin
+   // and x-peers, which open their tables through x-db. A build tree has
+   // the services and may not have the packages (they need the user
+   // interfaces), so the directory a file is loaded into gets these four
+   // here, as the rows the tester itself writes. A directory with
    // any local service is left to its owner by the tester, so the tool
    // runs the same with and without the packages.
    void withLocalServices(const std::filesystem::path& dir)
@@ -275,8 +275,7 @@ namespace
       auto           writer = database.createWriter();
       for (auto [account, file] :
            {std::pair{"x-http", "XHttp.wasm"}, std::pair{"x-admin", "XAdmin.wasm"},
-            std::pair{"x-basic", "XBasic.wasm"}, std::pair{"x-peers", "XPeers.wasm"},
-            std::pair{"x-db", "XDb.wasm"}})
+            std::pair{"x-peers", "XPeers.wasm"}, std::pair{"x-db", "XDb.wasm"}})
       {
          REQUIRE(std::filesystem::exists(file));
          const auto code = bytesOf(file);
