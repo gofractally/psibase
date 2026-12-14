@@ -467,9 +467,23 @@ class Chain:
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
         self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
-                    'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', 'producers', 31),
-                             'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}],
+                    'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
+                             'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
+                   for name in ['producers'] + [o['name'] for o in others]],
                   sign=self.state['producer_key'], name='fuel-producers')
+        # A producer with a key joins a set only as a candidate that has
+        # proven the key (regCandidate): the node that holds the key signs
+        # a digest made for that account and that claim (its admin API),
+        # and the account registers with the signature.
+        for o, producer in zip(others, producers[1:]):
+            status, body = unix_request(node_socket(o['dir']), 'POST', '/native/admin/keys/prove',
+                                        body=json.dumps({'account': o['name'], 'claim': producer['auth']}).encode(),
+                                        content_type='application/json')
+            if status != 200:
+                raise Exception('%s does not prove its block key: %s %s' % (o['name'], status, body[-300:]))
+            self.push([{'sender': o['name'], 'service': 'producers', 'method': 'regCandidate',
+                        'data': {'endpoint': '', 'claim': producer['auth'], 'proof': json.loads(body)['proof']}}],
+                      name='candidate-' + o['name'])
         self.push([{'sender': 'producers', 'service': 'producers', 'method': 'setConsensus',
                     'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['producer_key'], name='consensus')
         self.state['consensus'] = '%s, %d producers' % (a.consensus, len(producers))
