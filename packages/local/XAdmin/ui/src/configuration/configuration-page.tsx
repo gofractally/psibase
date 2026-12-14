@@ -33,6 +33,8 @@ import { useChainReady } from "../hooks/use-statuses";
 import { Logger } from "../log/logger";
 import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { NodeAdminsContent } from "./node-admins";
+import { ServiceSecretsContent } from "./service-secrets";
+import { SignupSettingsContent } from "./signup-settings";
 import { newId, writeConfig } from "./utils";
 
 const getHumanFriendlyNumber = (
@@ -270,6 +272,10 @@ export const ConfigurationForm = ({
                             <TabsTrigger value="node-specs">
                                 Node Specs
                             </TabsTrigger>
+                            <TabsTrigger value="secrets">
+                                Service secrets
+                            </TabsTrigger>
+                            <TabsTrigger value="sign-up">Sign-up</TabsTrigger>
                             {chainReady && (
                                 <TabsTrigger value="node-admins">
                                     Node admins
@@ -468,6 +474,14 @@ export const ConfigurationForm = ({
 
                         <TabsContent value="node-specs">
                             <NodeSpecsContent />
+                        </TabsContent>
+
+                        <TabsContent value="secrets">
+                            <ServiceSecretsContent />
+                        </TabsContent>
+
+                        <TabsContent value="sign-up">
+                            <SignupSettingsContent />
                         </TabsContent>
 
                         {chainReady && (
