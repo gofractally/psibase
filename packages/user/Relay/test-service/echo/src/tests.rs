@@ -3475,3 +3475,89 @@ fn a_chain_is_registered_and_named_in_one_transaction(
     assert!(of(&[7u8; 32])["registeredBy"].is_null());
     Ok(())
 }
+
+/// THE PRODUCERS' AUTHORITY IS THEIR ACCOUNTS', ON A CHAIN BOOTED AS A
+/// PRODUCTION CHAIN IS (gofractally/psibase#2536): `psibase`'s own boot
+/// with `ProducerAccount::HeldByNode`, so the producer's account is on
+/// auth-delegate, owned by `fndrkey`, which is on auth-sig with the key a
+/// node would hold; the producer also has a block key. An act of the
+/// chain's own (making an account, which `accounts` sends and `root`
+/// owns) is taken with that key's signature alone, and not with the block
+/// key's or with none. Then the hand-over: the producer's account takes a
+/// key of its own in ONE transaction sent as the account and signed with
+/// the held key (auth-sig `setKeys`, accounts `setAuthServ`), after which
+/// the held key authorizes nothing as the producers and the new key does.
+/// (The fault this catches in `producers`: an auth service of the
+/// producer's account that is remembered or resolved wrongly, and a block
+/// key that still counts.)
+#[psibase::test_case(packages("Merkle", "Relay", "RelayTest"))]
+fn the_producers_authority_follows_the_producers_account(
+    _chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::{accounts, auth_delegate, auth_sig};
+    use relay_testing::{Key, PRODUCER};
+    let chain = TestChain::boot(3, &["RelayTest"]);
+    let held = &chain.account_key;
+    let block = &chain.key;
+    let own = Key::account(77);
+    assert_ne!(held.claim(), block.claim());
+    chain.new_account(ALICE).unwrap();
+    let auth_of = |account: AccountNumber| {
+        accounts::Wrapper::push_from(&chain.chain, ALICE)
+            .getAuthOf(account)
+            .get()
+            .unwrap()
+    };
+    assert_eq!(auth_of(PRODUCER), auth_delegate::SERVICE);
+    assert_eq!(auth_of(psibase::FOUNDER_KEY_ACCOUNT), auth_sig::SERVICE);
+    assert_eq!(
+        chain.status().consensus.current.data.producers()[0].auth,
+        block.claim()
+    );
+
+    // An act of the chain's own, a new one each time.
+    let count = std::cell::Cell::new(0u8);
+    let act = |keys: &[&Key]| {
+        count.set(count.get() + 1);
+        let name: AccountNumber = format!("made{}", (b'a' + count.get()) as char)
+            .parse()
+            .unwrap();
+        let trace = chain.push_signed(
+            vec![accounts::Wrapper::pack().newAccount(
+                name,
+                account!("auth-any"),
+                accounts::NewAccountMode::RequireNew,
+            )],
+            keys,
+        );
+        chain.chain.start_block();
+        trace
+    };
+    let unauthorized = "Authorization for accounts -> accounts::";
+
+    act(&[held]).ok()?;
+    refused(act(&[block]), unauthorized);
+    refused(act(&[]), unauthorized);
+    refused(act(&[&own]), unauthorized);
+
+    // The hand-over, in one transaction
+    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    chain
+        .push_signed(
+            vec![
+                psibase::set_key_action(PRODUCER, &own_key),
+                psibase::set_auth_service_action(PRODUCER, auth_sig::SERVICE),
+            ],
+            &[held],
+        )
+        .ok()?;
+    chain.chain.start_block();
+    assert_eq!(auth_of(PRODUCER), auth_sig::SERVICE);
+
+    refused(act(&[held]), unauthorized);
+    act(&[&own]).ok()?;
+    refused(act(&[block]), unauthorized);
+    refused(act(&[]), unauthorized);
+    refused(act(&[held, block]), unauthorized);
+    Ok(())
+}
