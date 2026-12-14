@@ -60,13 +60,14 @@ fn cards(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 /// those accounts: their packages cannot name the store (STORE.md).
 /// Not `profiles`: its pages are kept in `sites`, and the store lists an
 /// app with a site in Files.
-const PRODUCTION: [(&str, &str); 9] = [
+const PRODUCTION: [(&str, &str); 10] = [
     ("appstore", "App Store"),
     ("cli", "Terminal"),
     ("contacts", "Contacts"),
     ("favor", "Favor"),
     ("invite", "Invite"),
     ("ipfs", "Files"),
+    ("mining", "Mining"),
     ("symbol", "Symbols"),
     ("tokens", "Wallet"),
     ("vserver", "Resources"),
