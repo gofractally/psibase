@@ -13,6 +13,7 @@ use psinode::settings::Settings;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
 
@@ -63,24 +64,70 @@ pub struct EngineSettings {
     pub read_cache_mb: Option<u64>,
 }
 
+/// A segment of the store, in MiB (`sal::SEGMENT_SIZE`).
+const SEGMENT_MB: u64 = 32;
+/// The largest pinned cache: every segment a store can have
+/// (`sal::config::MAX_SEGMENT_COUNT`).
+const MOST_READ_CACHE_MB: u64 = SEGMENT_MB << 20;
+
+/// An experiment's settings did not get onto the store: the program's exit
+/// code says so ([`engine_settings_failed`]).
+static ENGINE_SETTINGS_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the settings that were asked for could not be put on the store
+/// (the node was then asked to stop: what would be recorded is not what was
+/// asked for).
+pub fn engine_settings_failed() -> bool {
+    ENGINE_SETTINGS_FAILED.load(Ordering::Relaxed)
+}
+
 impl EngineSettings {
-    /// Puts them on the node's store; says what was done, or why not.
-    fn apply(self, node: &psinode::node::Node) -> Vec<String> {
+    /// Whether they are settings the engine has, said before a node is
+    /// started. The engine would take some of what is refused here and do
+    /// something else with it: a pinned cache is whole segments, so one of
+    /// less than a segment pins nothing, and one of 0 samples reads with
+    /// nowhere to put what they find.
+    pub fn check(&self) -> Result<(), String> {
+        if self.compact_mb.is_some_and(|mb| u64::from(mb) > SEGMENT_MB) {
+            return Err(format!(
+                "--engine-compact-mb: 0 to {SEGMENT_MB} (the size of a segment)"
+            ));
+        }
+        if self
+            .read_cache_mb
+            .is_some_and(|mb| mb == 0 || mb % SEGMENT_MB != 0 || mb > MOST_READ_CACHE_MB)
+        {
+            return Err(format!(
+                "--engine-read-cache-mb: a multiple of {SEGMENT_MB} (the pinned cache is whole \
+                 segments), from {SEGMENT_MB} to {MOST_READ_CACHE_MB}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Puts them on the node's store and says what was done; or why not,
+    /// at the first that the engine refuses.
+    fn apply(self, node: &psinode::node::Node) -> Result<Vec<String>, String> {
         let store = &node.chain.system_context().shared_database;
         let mut said = Vec::new();
         if let Some(mb) = self.compact_mb {
-            said.push(match store.set_engine_compact_thresholds(mb, mb) {
-                Ok(()) => format!("the store's compactor takes a segment at {mb} MiB freed"),
-                Err(e) => format!("--engine-compact-mb {mb}: {e}"),
-            });
+            store
+                .set_engine_compact_thresholds(mb, mb)
+                .map_err(|e| format!("--engine-compact-mb {mb}: {e}"))?;
+            said.push(format!(
+                "the store's compactor takes a segment at {mb} MiB freed"
+            ));
         }
         if let Some(mb) = self.read_cache_mb {
-            said.push(match store.set_engine_read_cache(true, mb) {
-                Ok(()) => format!("the store's read cache is on, with a pinned cache of {mb} MiB"),
-                Err(e) => format!("--engine-read-cache-mb {mb}: {e}"),
-            });
+            store
+                .set_engine_read_cache(true, mb)
+                .map_err(|e| format!("--engine-read-cache-mb {mb}: {e}"))?;
+            said.push(format!(
+                "the store's read cache is on, with a pinned cache of {mb} MiB ({} segments)",
+                mb / SEGMENT_MB
+            ));
         }
-        said
+        Ok(said)
     }
 }
 
@@ -141,19 +188,41 @@ impl Subsystem for Link {
         "browser"
     }
     fn start(self: Box<Self>, node: NodeHandle) -> Result<Box<dyn Running>, String> {
-        let engine = self.1;
-        if engine != EngineSettings::default() {
-            // From a thread of its own: the call waits for the node's
-            // thread, which is this one.
-            let handle = node.clone();
-            std::thread::spawn(move || {
-                let said = handle.blocking_call(move |node| engine.apply(node));
-                for line in said.unwrap_or_default() {
-                    eprintln!("psibrowser: {line}");
-                }
-            });
+        let Link(tell, engine) = *self;
+        if engine == EngineSettings::default() {
+            tell(NodeEvent::Started(node));
+            return Ok(Box::new(Linked));
         }
-        (self.0)(NodeEvent::Started(node));
+        // From a thread of its own: the call waits for the node's thread,
+        // which is this one. Whoever started the node hears that it runs
+        // once the settings are on its store, so that a recording begins
+        // under them (a pass the compactor had already begun still ends
+        // under the thresholds it began with).
+        std::thread::spawn(move || {
+            match node.blocking_call(move |node| engine.apply(node)) {
+                Some(Ok(said)) => {
+                    for line in said {
+                        eprintln!("psibrowser: {line}");
+                    }
+                    tell(NodeEvent::Started(node));
+                }
+                // Not the store that was asked for: nothing is to be
+                // learned from this run, and it must not look as if it had
+                // gone well.
+                Some(Err(why)) => {
+                    ENGINE_SETTINGS_FAILED.store(true, Ordering::Relaxed);
+                    eprintln!("psibrowser: {why}; stopping: the store is not as was asked");
+                    request_stop();
+                }
+                None => {
+                    ENGINE_SETTINGS_FAILED.store(true, Ordering::Relaxed);
+                    eprintln!(
+                        "psibrowser: the node stopped before the engine's settings were put on \
+                         its store"
+                    );
+                }
+            }
+        });
         Ok(Box::new(Linked))
     }
 }
@@ -398,4 +467,41 @@ pub fn free_port() -> std::io::Result<u16> {
     Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?
         .local_addr()?
         .port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_experiments_settings_are_ones_the_engine_has() {
+        let with = |compact_mb, read_cache_mb| EngineSettings {
+            compact_mb,
+            read_cache_mb,
+        };
+        for good in [
+            with(None, None),
+            with(Some(0), None),
+            with(Some(32), Some(32)),
+            with(Some(16), Some(256)),
+            with(None, Some(MOST_READ_CACHE_MB)),
+        ] {
+            assert_eq!(good.check(), Ok(()), "{good:?}");
+        }
+        // More than a segment; a cache that would pin nothing, or part of a
+        // segment, or more than a store has, or that overflows in bytes.
+        for bad in [
+            with(Some(33), None),
+            with(Some(u32::MAX), Some(32)),
+            with(None, Some(0)),
+            with(None, Some(31)),
+            with(Some(32), Some(48)),
+            with(None, Some(MOST_READ_CACHE_MB + 32)),
+            with(None, Some(1 << 44)),
+            with(None, Some(u64::MAX)),
+        ] {
+            let why = bad.check().expect_err("refused");
+            assert!(why.starts_with("--engine-"), "{bad:?}: {why}");
+        }
+    }
 }
