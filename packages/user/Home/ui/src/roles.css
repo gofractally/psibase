@@ -38,3 +38,9 @@ body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minm
 #ask-role .two-step .d { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--track); font-size: 11px; font-weight: 700; color: var(--text); }
 #ask-role .two-step .d.y { background: var(--warn); color: var(--bar, #fff); }
 #ask-role .row { justify-content: flex-end; margin-top: 0; }
+#ask-role-plan { margin: 0; padding-left: 22px; display: grid; gap: 8px; }
+#ask-role-plan li b { font-weight: 650; }
+#ask-role-plan li .by { margin-left: 8px; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--dim); }
+#ask-role-plan li p { margin: 2px 0 0; color: var(--dim); }
+/* (A stack of cards, one per layer, each from its own service.) */
+#ask-role-plan li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; list-style-position: inside; }

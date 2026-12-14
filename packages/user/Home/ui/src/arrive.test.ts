@@ -16,6 +16,15 @@ describe("only an app the person has installed is framed", () => {
         expect(mayFrame({ app: "appstore", inDock: false })).toBe(true);
         expect(mayFrame({ app: "supervisor", inDock: false })).toBe(true);
     });
+    it("the auth service of the account in use is framed, in nobody's list; no other account's, and none before the accounts service answered", () => {
+        expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: "auth-sig" })).toBe(true);
+        // Another account's auth service, and any app outside the list, are not let in by it.
+        expect(mayFrame({ app: "auth-other", inDock: false, sessionAuth: "auth-sig" })).toBe(false);
+        expect(mayFrame({ app: "evil", inDock: false, sessionAuth: "auth-sig" })).toBe(false);
+        // Not answered yet (or no such account): nothing by this rule.
+        expect(mayFrame({ app: "auth-sig", inDock: false, sessionAuth: undefined })).toBe(false);
+        expect(mayFrame({ app: "", inDock: false, sessionAuth: "" })).toBe(false);
+    });
 });
 
 describe("another app's approval page on top of the app in front", () => {

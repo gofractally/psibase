@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { type Entered, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, pathWords, returnedTo, roleAsk, roleRowWords, settingsSlot } from "./roles-core";
-import { roles } from "./roles-hooks";
+import { type Entered, MAX_PATH, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, pathWords, planOf, relayed, returnedTo, roleAsk, roleRowWords, sameActions, settingsSlot } from "./roles-core";
+import { type Action, roles } from "./roles-hooks";
 
 const acme: Entered = { account: "acme-treasury", name: "Acme Treasury", level: "approve" };
 const payroll: Entered = { account: "payroll", name: "Payroll", level: "approve", ownedBy: "acme-treasury" };
@@ -100,28 +100,89 @@ describe("the Roles section and who pays", () => {
     });
 });
 
-describe("a send in a role, by what the account's service says it becomes", () => {
-    it("View: refused, one line, only Close", () => {
-        const ask = roleAsk([news], { outcome: "refused", approvalsNeededAfter: 1, canApprove: ["dan"] }, 1, name);
-        expect(ask).toMatchObject({ title: "You can view psibase-news but not act for it", line: "Nothing was sent.", press: undefined, answer: "refused" });
+const union: Entered = { account: "dockers-union", name: "Dockers Union", level: "approve" };
+const pay: Action = { sender: "", service: "wallet", method: "pay", data: { to: "printer", amount: 500 } };
+
+describe("the relay of a send in a role: each account's own auth plugin wraps, outermost first", () => {
+    it("no role: the person's service answers the actions unchanged, and they are what is signed", async () => {
+        expect(await relayed("alice", [], [pay], roles.wrap)).toEqual([pay]);
     });
-    it("Propose: a proposal, and who must approve", () => {
-        const ask = roleAsk([family], { outcome: "propose", approvalsNeededAfter: 1, canApprove: ["mom", "dad"] }, 1, name);
+    it("two layers of two different services: a proposal to open a motion, sent by the person", async () => {
+        const acts = await relayed("alice", [acme, union], [{ ...pay, sender: "dockers-union" }], roles.wrap);
+        expect(acts).toHaveLength(1);
+        // The person's one action is the shared account's, and its sender is the person.
+        expect(acts![0]).toMatchObject({ sender: "alice", service: "auth-roles" });
+        // Inside it (the dummy's own packing, read here only to check the order): the union's action, sent by the seat.
+        const inside = (acts![0].data as { account: string; actions: Action[] }).actions[0];
+        expect(inside).toMatchObject({ sender: "acme-treasury", service: "union-vote" });
+        expect((inside.data as { actions: Action[] }).actions[0]).toMatchObject({ sender: "dockers-union", service: "wallet", method: "pay" });
+    });
+    it("each account on the path is asked once, the account in use first, the person last", async () => {
+        const asked: string[] = [];
+        await relayed("alice", [acme, union], [pay], (account, actions) => (asked.push(account), roles.wrap(account, actions)));
+        expect(asked).toEqual(["dockers-union", "acme-treasury", "alice"]);
+    });
+    it("a person whose own service does not answer the actions unchanged signs nothing", async () => {
+        expect(await relayed("alice", [acme], [pay], (account, actions) => (account === "alice" ? Promise.resolve([{ ...actions[0], method: "other" }]) : roles.wrap(account, actions)))).toBeUndefined();
+    });
+    it("a path deeper than the dock's bound is not walked, and none deeper is entered", async () => {
+        const deep = Array.from({ length: MAX_PATH + 1 }, (_, i): Entered => ({ account: `r${i}`, name: `R${i}`, level: "approve" }));
+        let asked = 0;
+        expect(await relayed("alice", deep, [pay], (_a, actions) => (asked++, Promise.resolve(actions)))).toBeUndefined();
+        expect(asked).toBe(0);
+        expect(entered("alice", deep.slice(0, MAX_PATH), deep[MAX_PATH])).toHaveLength(MAX_PATH);
+    });
+    it("the same actions: service, method and the very argument; the sender is the dock's to write", () => {
+        expect(sameActions([pay], [{ ...pay, sender: "bob" }])).toBe(true);
+        expect(sameActions([pay], [{ ...pay, data: { ...(pay.data as object) } }])).toBe(false);
+        expect(sameActions([pay], [pay, pay])).toBe(false);
+    });
+});
+
+describe("a send in a role: the plan is the plugins' own nested description, numbered and named by the path", () => {
+    const rendered = async (path: Entered[]) => {
+        const acts = await relayed("alice", path, [{ ...pay, sender: path[path.length - 1].account }], roles.wrap);
+        return Promise.all(acts!.map((a) => roles.render(a)));
+    };
+    it("View: refused, only Close", async () => {
+        const ask = roleAsk("alice", [news], await rendered([news]), { outcome: "refused" }, name);
+        expect(ask).toMatchObject({ title: "You can view psibase-news but not act for it", press: undefined, answer: "refused" });
+    });
+    it("Propose: the one layer's own sentence, and the app's call is answered proposed", async () => {
+        const ask = roleAsk("alice", [family], await rendered([family]), { outcome: "propose" }, name);
         expect(ask).toMatchObject({ title: "Propose for Family", press: "Propose", answer: "proposed", twoStep: undefined });
-        expect(ask.line).toBe("mom or dad must approve. 1 approval is needed.");
+        expect(ask.plan).toEqual([{ number: 1, who: "alice, in Family", account: "family", authService: "auth-roles", sentence: "Propose for Family. mom or dad must approve; 1 approval is needed." }]);
     });
-    it("Approve, more needed: a proposal with the person's approval, counted in the title", () => {
-        const ask = roleAsk([acme], { outcome: "propose-and-approve", approvalsNeededAfter: 1, canApprove: ["bob", "carol"] }, 2, name);
-        expect(ask).toMatchObject({ title: "Propose for Acme Treasury — 1 of 2 after you", press: "Propose and approve", answer: "proposed" });
+    it("no count of approvals is the dock's own: the title has none, whatever the service's sentence says", async () => {
+        const ask = roleAsk("alice", [acme], await rendered([acme]), { outcome: "propose-and-approve" }, name);
+        expect(ask).toMatchObject({ title: "Propose for Acme Treasury", press: "Propose and approve", answer: "proposed" });
+        expect(ask.title).not.toMatch(/\d/);
     });
-    it("Approve, and theirs completes it: two sends, said as two steps", () => {
+    it("theirs completes it: the person's one transaction and the account's send, said as two steps", async () => {
         const club: Entered = { account: "book-club", name: "Book Club", level: "approve" };
-        const ask = roleAsk([club], { outcome: "approve-and-send", approvalsNeededAfter: 0, canApprove: ["erin", "frank"] }, 1, name);
+        const ask = roleAsk("alice", [club], await rendered([club]), { outcome: "approve-and-send" }, name);
         expect(ask).toMatchObject({ title: "Send as Book Club", press: "Approve and send", answer: "sent", twoStep: ["Your approval", "Sent as Book Club"] });
     });
-    it("nested: the account that decides, for the account it is sent as", () => {
-        const ask = roleAsk([acme, payroll], { outcome: "propose-and-approve", approvalsNeededAfter: 1, canApprove: ["bob", "carol"] }, 2, name);
-        expect(ask.title).toBe("Propose for Acme Treasury, for Payroll — 1 of 2 after you");
+    it("TWO DIFFERENTLY-RULED LAYERS: one line each, each by its own service, the person's step first", async () => {
+        const ask = roleAsk("alice", [acme, union], await rendered([acme, union]), { outcome: "propose-and-approve" }, name);
+        expect(ask.plan.map((l) => [l.number, l.who, l.account, l.authService])).toEqual([
+            [1, "alice, in Acme Treasury", "acme-treasury", "auth-roles"],
+            [2, "Acme Treasury, in Dockers Union", "dockers-union", "union-vote"],
+        ]);
+        // Each sentence is its service's, as it said it: the shared account counts approvals, the union votes by weight.
+        expect(ask.plan[0].sentence).toContain("first of 2");
+        expect(ask.plan[1].sentence).toContain("25 of 100 votes");
+        expect(ask.title).toBe("Propose for Dockers Union");
+        // A layer above the person's decides in its own way: nothing is "sent" by their press.
+        expect(roleAsk("alice", [acme, union], await rendered([acme, union]), { outcome: "approve-and-send" }, name)).toMatchObject({ answer: "proposed", twoStep: undefined });
+    });
+    it("the target app's own description is no line of the plan: it stays that app's page", async () => {
+        const all = await rendered([acme]);
+        expect(all[0].inner).toEqual([{ service: "wallet", sentence: "", inner: [] }]);
+        expect(planOf("alice", [acme], all, name)).toHaveLength(1);
+    });
+    it("nothing the person can sign: refused in words, with no plan", () => {
+        expect(roleAsk("alice", [acme], undefined, { outcome: "propose" }, name)).toMatchObject({ title: "Acme Treasury cannot send this from here", plan: [], press: undefined, answer: "refused" });
     });
 });
 
@@ -139,7 +200,7 @@ describe("settings are kept per person, per role account in use", () => {
 describe("the dummy hooks tell the story the walk goes by", () => {
     it("the registry lists the person's roles and a role's own, and the send outcomes are the four of the spec", async () => {
         expect((await roles.rolesOf("alice")).map((r) => `${r.account}:${r.level}`)).toEqual(["acme-treasury:approve", "family:propose", "book-club:approve", "psibase-news:view"]);
-        expect((await roles.rolesOf("acme-treasury")).map((r) => `${r.account}:${r.owned}:${r.via}`)).toEqual(["payroll:true:acme-treasury", "www.acme:true:acme-treasury"]);
+        expect((await roles.rolesOf("acme-treasury")).map((r) => `${r.account}:${r.owned}:${r.via}`)).toEqual(["payroll:true:acme-treasury", "www.acme:true:acme-treasury", "dockers-union:false:acme-treasury"]);
         expect((await roles.sendOutcome("psibase-news", "alice")).outcome).toBe("refused");
         expect((await roles.sendOutcome("family", "alice")).outcome).toBe("propose");
         expect((await roles.sendOutcome("acme-treasury", "alice")).outcome).toBe("propose-and-approve");

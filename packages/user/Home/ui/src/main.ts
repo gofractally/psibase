@@ -48,8 +48,8 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type RoleAsk, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, pathWords, returnedTo, roleAsk, roleRowWords, settingsSlot } from "./roles-core";
-import { type Role, dummyRemoves, roles } from "./roles-hooks";
+import { type Entered, type RoleAsk, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, pathWords, relayed, returnedTo, roleAsk, roleRowWords, settingsSlot } from "./roles-core";
+import { type Action, type Role, dummyRemoves, roles } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -154,7 +154,30 @@ const inDock = (app: string) => apps.some((a) => a.app === app);
  * (arrive.ts `mayFrame`; README, decision 45). An app the store lists that the account has not installed is never
  * framed: its page in the store is shown instead (`show`, "carried").
  */
-const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app) });
+const mayShow = (app: string) => mayFrame({ app, inDock: inDock(app), sessionAuth: sessionAuth?.service });
+/**
+ * THE AUTH SERVICE OF THE ACCOUNT IN USE (the person's; the role's while in a role), as the accounts service said
+ * it for THAT account: the one app the dock frames that is in nobody's list (arrive.ts `mayFrame`). It is where the
+ * account's "Sign-in & security" page is. Undefined: not answered yet for the account now in use, and nothing is
+ * framed by this rule; an answer for an account that is no longer the one in use is dropped.
+ */
+let sessionAuth: { of: string; service: string | undefined } | undefined;
+let sessionAuthAsked: { of: string; answer: Promise<void> } | undefined;
+const readSessionAuth = (): Promise<void> => {
+    const as = who;
+    if (!as) return Promise.resolve();
+    const of = inUse(as, rolePath);
+    if (sessionAuth?.of === of) return Promise.resolve();
+    if (sessionAuthAsked?.of === of) return sessionAuthAsked.answer;
+    const answer = roles
+        .authServiceOf(of)
+        .catch(() => undefined)
+        .then((service) => {
+            if (who === as && inUse(as, rolePath) === of) sessionAuth = { of, service };
+        });
+    sessionAuthAsked = { of, answer };
+    return answer;
+};
 /**
  * WHERE THE PERSON WAS GOING when the dock took them to the store's page of an app they have not installed
  * (arrive.ts). The dock's own record, in this page's memory: no page is told it and none can change it. Said in the
@@ -574,6 +597,12 @@ const showVisitor = (app: string, path: string | undefined, push: boolean): void
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
     if (!isApp(app)) return;
     if (!who) return showVisitor(app, path, push);
+    // (Whether it is the account in use's own auth service is not known yet: asked of the accounts service first.)
+    if (!mayShow(app) && sessionAuth?.of !== inUse(who, rolePath)) {
+        const as = who;
+        const of = inUse(who, rolePath);
+        return void readSessionAuth().then(() => who === as && inUse(as, rolePath) === of && sessionAuth?.of === of && show(app, path, push, asker, how));
+    }
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
     // asked for waits for the store's answer and is shown through here again, by the list as it is now: `known`.)
@@ -2027,6 +2056,9 @@ const roleChanged = () => {
     const at = front ? desk.routes[front] : undefined;
     unloadAll();
     roleRows = undefined;
+    // (The auth service that may be framed was the account before's.)
+    sessionAuth = undefined;
+    void readSessionAuth();
     takeSettings();
     closePanel();
     draw();
@@ -2481,12 +2513,17 @@ document.addEventListener("click", (event) => {
         case "net-main":
             return openPanel("net");
         case "role-page": {
-            // "Sign-in & security": the page of the account in use, at its own account service. The dock is told
-            // where it lives and shows it as it shows any app's page.
+            // "Sign-in & security": the page of the account in use, AT ITS OWN AUTH SERVICE, whichever the accounts
+            // service says that is. The dock shows it as it shows any app's page (`mayShow`: the one app framed
+            // that is in nobody's list).
             const as = who;
             if (!as) return;
             closePanel();
-            return void roles.page(inUse(as, rolePath)).then((at) => who === as && show(at.app, at.path, true, undefined, "pressed"));
+            const of = inUse(as, rolePath);
+            return void readSessionAuth().then(() => {
+                const service = sessionAuth?.of === of ? sessionAuth.service : undefined;
+                if (who === as && service) show(service, "/", true, undefined, "pressed");
+            });
         }
         case "role-copy":
             return copyToRole();
@@ -2711,6 +2748,16 @@ window.addEventListener("message", (event: MessageEvent) => {
             const account = inUse(who, rolePath);
             return void roles.sentAndWaiting(account, app).then((items) => tell(app, { type: "waiting-sent", id, account, items }), () => tell(app, { type: "waiting-sent", id, account, items: [] }));
         }
+        case "working-on": {
+            // A QUESTION AN ACCOUNT SERVICE'S PAGE ASKS THE DOCK: "is account X working on sending this action?". It
+            // is routed to X's own auth service, whichever that is; its line and link are passed back as they are.
+            // NO ANSWER: nothing is said back, and the page shows nothing.
+            const said = m as { id?: unknown; account?: unknown; action?: { sender?: unknown; service?: unknown; method?: unknown; data?: unknown } };
+            if (!who || typeof said.id !== "number" || !isApp(said.account) || !isApp(said.action?.sender) || !isApp(said.action?.service) || typeof said.action?.method !== "string") return;
+            const id = said.id;
+            const account = said.account;
+            return void roles.workingOn(account, { sender: said.action.sender, service: said.action.service, method: said.action.method, data: said.action.data }).then((answer) => answer && tell(app, { type: "working-on", id, account, ...answer }), () => undefined);
+        }
         case "height":
             // KEPT, AND NOT USED TO SIZE THE FRAME. The mock made each frame as tall as its page, so that the
             // tab has one scroll bar. Tried with the real apps, that breaks what they place against the window:
@@ -2858,6 +2905,8 @@ type Asking = Asked & {
     slot: Slot;
     /** IN A ROLE: what this send becomes (roles-core.ts `roleAsk`); "pending" until the account's service has said. Undefined: no role. */
     role?: RoleAsk | "pending";
+    /** In a role: the actions the relay ended in, which the person signs as one transaction. */
+    acts?: Action[];
     /** In a role: the person pressed, and how far the sends have come (the two-step line). */
     busy?: boolean;
     step?: number;
@@ -2896,7 +2945,8 @@ const drawRoleAsk = () => {
     const foot = el(
         "div",
         { id: "ask-role", "data-outcome": role.outcome },
-        el("p", { id: "ask-role-line" }, role.line),
+        // THE PLAN: one line per layer, each sentence its own auth plugin's; the number and the names are the dock's.
+        el("ol", { id: "ask-role-plan" }, ...role.plan.map((line) => el("li", { "data-account": line.account, "data-service": line.authService }, el("b", {}, line.who), el("span", { class: "by" }, line.authService), el("p", {}, line.sentence)))),
         ...(role.twoStep ? [el("div", { class: "two-step", id: "ask-role-steps" }, ...role.twoStep.flatMap((label, i) => [el("span", { class: `d${(mine.step ?? 0) > i ? " y" : ""}` }, (mine.step ?? 0) > i ? "✓" : String(i + 1)), el("span", {}, label)]))] : []),
         el(
             "div",
@@ -2930,12 +2980,12 @@ const goRole = () => {
         mine.step = 0;
         drawRoleAsk();
     };
+    // THE PERSON SIGNS ONE TRANSACTION: the actions the relay ended in. Where theirs completes it, the account's own
+    // send (`sendPreApproved`, signed by nobody) follows at once, and the line under the press says the two steps.
     void roles
-        .propose(account, mine.askerApp, "", ROLE_LIFETIME)
+        .sign(as, mine.acts ?? [])
         .then(async ({ id }) => {
-            if (role.outcome !== "approve-and-send") return finish(id);
-            // "APPROVE AND SEND" IS TWO SENDS: the person's approval, then the account's own (`sendPreApproved`).
-            await roles.approve(id);
+            if (!role.twoStep) return finish(id);
             mine.step = 1;
             if (asking === mine) drawRoleAsk();
             await roles.sendPreApproved(id);
@@ -2944,9 +2994,6 @@ const goRole = () => {
         })
         .catch(failed);
 };
-/** How long a proposal made from the dock's window lives: seven days, the spec's default. */
-const ROLE_LIFETIME = 7 * 24 * 3600;
-
 const ask = (asked: Asked) => {
     if (!who) return;
     // One at a time, and ONLY FOR THE APP IN FRONT: a page the person is not looking at raises nothing over the one
@@ -2993,14 +3040,24 @@ const ask = (asked: Asked) => {
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
     if (rolePath.length) {
-        // IN A ROLE: what this send becomes for this person, asked of the account's service now.
+        // IN A ROLE: THE RELAY ALONG THE PATH (roles-core.ts `relayed`), then the plugins' own nested description of
+        // what the person is to sign (`render`), read into the plan (`roleAsk`). The dock understands none of the
+        // actions: it carries them from one account's auth plugin to the next.
         mine.role = "pending";
-        const account = inUse(who, rolePath);
-        const person = rolePath.length > 1 ? rolePath[rolePath.length - 2].account : who;
-        const path = rolePath;
-        void Promise.all([roles.sendOutcome(account, person), roles.approvalsNeeded(rolePath[rolePath.length - 1].ownedBy ?? account)]).then(([send, needed]) => {
+        const person = who;
+        const path = [...rolePath];
+        void (async () => {
+            // (What the app sends, as the dock holds it: the request the supervisor named, of the app that owns it.)
+            const acts = await relayed(person, path, [{ sender: inUse(person, path), service: asked.app, method: "", data: asked.request }], roles.wrap);
+            const rendered = acts && (await Promise.all(acts.map((action) => roles.render(action))));
+            const send = await roles.sendOutcome(path[0].account, person);
+            // (A level along the path that does not let the person act refuses the whole, whatever their own layer says.)
+            const level = levelOf(path);
+            return { acts, role: roleAsk(person, path, rendered, level === "view" || level === "none" ? { outcome: "refused" } : level === "propose" && send.outcome !== "refused" ? { outcome: "propose" } : send, roles.nameOf) };
+        })().then(({ acts, role }) => {
             if (asking !== mine) return;
-            mine.role = roleAsk(path, send, needed, roles.nameOf);
+            mine.role = role;
+            if (acts) mine.acts = acts;
             drawAsking();
         });
     }
@@ -3492,7 +3549,9 @@ const start = (account_: string | null) => {
     rolePath = [];
     roleRows = undefined;
     roleSaid = "";
+    sessionAuth = undefined;
     who = account_;
+    void readSessionAuth();
     // THE NOTICE of a published key that is not this device's: looked for once the dock has settled, by one read
     // (the rows and the host's marks; the vault is not asked and nothing is sent). Where the supervisor's frame is
     // not there yet, the account's panel reads it when it is opened.
