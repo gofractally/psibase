@@ -1,6 +1,6 @@
 // roles.mjs <port> : ACTING AS A SHARED ACCOUNT, in real Home on a scratch chain, one person from sign-up to the end.
 //
-//   person > team (auth-multi, 1 of 2 with alice) > union (union-vote, the team holds 20 of 25 votes)
+//   person > team (auth-multi, 1 of 2 with another account of the walk's) > union (union-vote, the team holds 20 of 25 votes)
 //   hold: an auth-multi account whose member is the TEAM (the same auth service on two rungs)
 //   other: an auth-multi account the person has NO role in
 //
@@ -20,8 +20,8 @@
 //   i  a role the frame does not confirm at all is left with a BLOCKING notice; until OK no app is framed; on OK the
 //      app in front is loaded afresh as the person
 //
-// HOW IT IS RUN (a scratch chain with Home, Supervisor, CommonApi, Profiles, AuthMulti and union-vote installed and an
-// account `alice`; never somebody's demo). Like the other walks here, from a folder where `playwright-core` resolves,
+// HOW IT IS RUN (a scratch chain with Home, Supervisor, CommonApi, Profiles, AuthMulti and union-vote installed;
+// never somebody's demo). Like the other walks here, from a folder where `playwright-core` resolves,
 // beside lib.mjs:
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
 //   NODE_EXTRA_CA_CERTS=<the scratch CA> SHOTS=<folder for the pictures> ROLES_SOCKET=<the node's unix socket>
@@ -72,12 +72,15 @@ const push = (actions) => cli(["push", "-"], JSON.stringify(actions));
 const cli0 = (args) => execFileSync(process.env.PSIBASE, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
 const name = "rp" + rand();
 const team = "team" + rand();
+// (The other member of every account made here: an account of the walk's own, which sends nothing and is given no fuel.)
+const mate = "mate" + rand();
 const union = "uni" + rand();
 const hold = "hold" + rand();
 const other = "oth" + rand();
 const gone = "gone" + rand();
 const p = await person();
 await signUpAtWww(p, name);
+cli(["create", "-i", mate]);
 for (const account of [team, union, hold, other, gone]) {
     cli(["create", "-i", account]);
     execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), account, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
@@ -89,12 +92,12 @@ const record = (account, members) => [
 ];
 // (The union, told to the registry while the team is still its own; and a motion that stays open, moved without the team's vote.)
 push([
-    { sender: union, service: "union-vote", method: "setUnion", data: { account: union, members: [{ account: team, votes: 20 }, { account: "alice", votes: 5 }], period: 259200 } },
+    { sender: union, service: "union-vote", method: "setUnion", data: { account: union, members: [{ account: team, votes: 20 }, { account: mate, votes: 5 }], period: 259200 } },
     { sender: union, service: "accounts", method: "setAuthServ", data: { authService: "union-vote" } },
 ]);
 push([{ sender: team, service: "union-vote", method: "refresh", data: { account: union } }]);
 push([{ sender: team, service: "union-vote", method: "propose", data: { account: union, title: "The walk's open motion", actions: [{ sender: union, service: "profiles", method: "setProfile", rawData: "" }], voteYes: false } }]);
-push([...record(team, [name, "alice"]), ...record(hold, [team, "alice"]), ...record(other, ["alice"])]);
+push([...record(team, [name, mate]), ...record(hold, [team, mate]), ...record(other, [mate])]);
 // (gone: the person, and A KEY of the walk's own, made now. A transaction of the account that carries that key's
 // signature meets its control rule: that is how the walk takes the person out later, as another member would.)
 fs.mkdirSync(shots, { recursive: true });

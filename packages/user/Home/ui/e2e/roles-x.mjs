@@ -46,13 +46,16 @@ const ACCOUNTS_MADE = 1;
 }
 const name = "rp" + rand();
 const team = "team" + rand();
+// (The other member of every account made here: an account of the walk's own, which sends nothing and is given no fuel.)
+const mate = "mate" + rand();
 const p = await person();
 await signUpAtWww(p, name);
+cli(["create", "-i", mate]);
 cli(["create", "-i", team]);
 execFileSync("bash", [FUEL, need("ROLES_BUILD"), need("ROLES_CHAIN"), team, FUEL_EACH], { env: { ...process.env }, encoding: "utf8" });
 const m = (a) => ({ account: a, key: null, level: 3, label: "" });
 cli(["push", "-"], JSON.stringify([
-    { sender: team, service: "auth-multi", method: "setRecord", data: { account: team, members: [m(name), m("alice")], needed: 1, control: 1, public: false, lifetime: 604800 } },
+    { sender: team, service: "auth-multi", method: "setRecord", data: { account: team, members: [m(name), m(mate)], needed: 1, control: 1, public: false, lifetime: 604800 } },
     { sender: team, service: "accounts", method: "setAuthServ", data: { authService: "auth-multi" } },
 ]));
 cli(["push", "-"], JSON.stringify([{ sender: "prod", service: "auth-multi", method: "refresh", data: { account: team } }]));
