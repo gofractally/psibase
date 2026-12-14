@@ -607,7 +607,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         if (request.action === "seal" || request.action === "unseal") {
             // THE VAULT SEALS OR OPENS THE APP'S DATA (./seal.ts): whose it is, is decided HERE, from the origin that
             // posted, what this frame made the channel as, and whom its host runs as; nothing in the message names an app.
-            const whose = sealWhose(app, page.channel, page.host ? page.user : undefined, request);
+            const whose = sealWhose(app, page.channel, page.host ? page.user : undefined, request, page.told);
             if (!whose.ok) return post({ kind: "seal", id: request.id, ok: false, code: whose.code, message: whose.message });
             const said = legacy.seal ? await legacy.seal(whose.op, whose.account, whose.app, whose.name, whose.data).catch(() => ({ ok: false, code: "unavailable" })) : { ok: false, code: "unavailable" };
             // (The page left, or its host is another account's by now: what was opened for the one is not handed to the other.)

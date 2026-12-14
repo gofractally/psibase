@@ -478,9 +478,20 @@ export class ClientHost {
     private keysFor(call: HostCall, kind: "status" | "uses the person's secrets" = "uses the person's secrets"): NonNullable<HostDeps["appKeys"]> | undefined {
         const door = this.ownDoor;
         if (!door) return void this.fail(call.id, `${UNKNOWN_METHOD}${call.method}`);
+        return this.refusedInRole(call, kind) ? undefined : door;
+    }
+
+    /**
+     * THE RULE ITSELF, for a plugin's call (./acting.ts `keysRefusal`): true, and the call is answered with the one
+     * sentence, where this host's plugins are told a role and the call's kind is not "status". `keysFor` asks it; a
+     * call that uses the person's keys WITHOUT taking the door (`app_publish`: the key is queued and rides their next
+     * transaction; `app_seal`, `app_open`) asks it by itself, first.
+     */
+    private refusedInRole(call: HostCall, kind: "status" | "uses the person's secrets" = "uses the person's secrets"): boolean {
         const refused = keysRefusal(kind, this.deps.told === undefined ? undefined : { as: this.deps.told });
-        if (refused !== undefined) return void this.fail(call.id, failure("host", `${call.method}: ${refused}`));
-        return door;
+        if (refused === undefined) return false;
+        this.fail(call.id, failure("host", `${call.method}: ${refused}`));
+        return true;
     }
 
     // ----------------------------------------------------------- pages
@@ -1039,6 +1050,8 @@ export class ClientHost {
             // app's own) and that the kind is one of the two: the app is its word, never an argument.
             case "app_publish": {
                 if (call.notification) return;
+                // (IN A ROLE: refused. It would write the PERSON's key in the app beside what the role sends.)
+                if (this.refusedInRole(call)) return;
                 if (args.kind !== 1 && args.kind !== 2) return this.fail(id, failure("host", "app_publish: a published key is plain (1) or extended (2)"));
                 return void settle(this.publications().asked(call.app, args.kind as PublishKind));
             }
@@ -1377,6 +1390,15 @@ export class ClientHost {
                 // surface of its own to ask on yet, and never asks through
                 // a page. Unanswered is declined.
                 return this.fail(id, failure("declined", "this client cannot ask that question yet"));
+            // THE APP'S OWN SEALED DATA OF THE USER (`psibase_client_plugin::host::app_seal`, `app_open`): this host
+            // does not have them (a plugin is answered "no such method", below, and falls back). IN A ROLE THEY ARE
+            // REFUSED IN THE WORDS FIRST, by the rule and by name, so that whoever gives this host the two calls
+            // finds the refusal already here: opening uses the person's key, and a sealed box is not handed to an
+            // app in a role until its format is checked to carry nothing static of the person.
+            case "app_seal":
+            case "app_open":
+                if (call.notification || this.refusedInRole(call)) return;
+                return this.fail(id, `${UNKNOWN_METHOD}${call.method}`);
             default:
                 // A service this host does not have: said in the ONE form a plugin recognises
                 // (`psibase_client_plugin::Error::is_unknown_method`), with no kind before it, so

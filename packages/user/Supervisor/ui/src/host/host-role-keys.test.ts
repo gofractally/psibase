@@ -82,6 +82,15 @@ const made = (told: string | undefined) => {
     return { asked, queries, ask };
 };
 
+/**
+ * Calls that use the person's keys WITHOUT taking the vault's door in the call itself: `app_publish` queues the
+ * person's key in the app to ride their next transaction; `app_seal` and `app_open` this host does not have yet.
+ */
+const NO_DOOR_CALLS: [string, string, object][] = [
+    ["bitcoin", "app_publish", { kind: 1 }],
+    ["bitcoin", "app_seal", { name: "prefs", data: "00" }],
+    ["bitcoin", "app_open", { name: "prefs", sealed: "00".repeat(40) }],
+];
 /** Every host call of a plugin that has the vault use the person's keys: [the plugin's app, the call, its arguments]. */
 const SECRET_CALLS: [string, string, object][] = [
     ["bitcoin", "vault_xpub", { key: { ...KEY, path: KEY.path.slice(0, 3) } }],
@@ -96,6 +105,7 @@ const SECRET_CALLS: [string, string, object][] = [
     ["key-roots", "key_ask", { to: "bob", app: "chat" }],
     ["key-roots", "key_answer", { to: "bob", app: "bitcoin", ask: "00".repeat(49) }],
     ["key-roots", "key_answer_open", { from: "bob", app: "chat", answer: "00".repeat(66) }],
+    ...NO_DOOR_CALLS,
 ];
 
 describe("a plugin that is told a role (the host's `told`) and the person's vault", () => {
@@ -125,10 +135,20 @@ describe("a plugin that is told a role (the host's `told`) and the person's vaul
     // FAULT CAUGHT: the refusal does not depend on the role (the person's own wallet stops working).
     it("as the person (no role told) the same calls reach the vault", async () => {
         const h = made(undefined);
-        for (const [app, method, args] of SECRET_CALLS.filter(([a]) => a === "bitcoin")) {
+        const reach = SECRET_CALLS.filter(([a, m]) => a === "bitcoin" && !NO_DOOR_CALLS.some(([, n]) => n === m));
+        for (const [app, method, args] of reach) {
             const said = await h.ask(app, method, args);
             expect(said?.method, `${method}: ${JSON.stringify(said?.value)}`).toBe("ok");
         }
-        expect(h.asked.length).toBe(SECRET_CALLS.filter(([a]) => a === "bitcoin").length);
+        expect(h.asked.length).toBe(reach.length);
+    });
+
+    // FAULT CAUGHT: the role's refusal is said to everybody (a plugin written for a host that seals would no longer
+    // fall back on "no such method" as the person), or `app_publish` is refused to the person.
+    it("as the person app_seal and app_open are answered as a host without them is, and app_publish is not refused for a role", async () => {
+        const h = made(undefined);
+        expect(await h.ask("bitcoin", "app_seal", { name: "prefs", data: "00" })).toEqual({ method: "error", value: "no such method: app_seal" });
+        expect(await h.ask("bitcoin", "app_open", { name: "prefs", sealed: "00" })).toEqual({ method: "error", value: "no such method: app_open" });
+        expect(JSON.stringify(await h.ask("bitcoin", "app_publish", { kind: 1 }))).not.toContain("Keys are not available");
     });
 });
