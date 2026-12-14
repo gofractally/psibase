@@ -182,18 +182,25 @@ export class Supervisor {
         // A page may have started the frame itself, in its HTML, so that it
         // loads beside the page's scripts. It is taken over as it is. It
         // may have said it was ready before anything here listened, so it
-        // is asked (and asked again when it loads, if it had not yet).
+        // is asked: now if the supervisor's document is in it, and when it
+        // loads.
         const existing = document.getElementById(SupervisorIFrameId);
         if (existing instanceof HTMLIFrameElement && sameOrigin(existing.src, this.supervisorSrc)) {
-            const ask = () => {
+            const ask = () => existing.contentWindow?.postMessage({ type: SUPERVISOR_PING }, this.supervisorSrc);
+            // A frame that has not loaded yet still holds its first, empty
+            // document, which is this page's own: a message posted to it
+            // for the supervisor's origin does not throw, the browser drops
+            // it and logs that as a fault of the page. Such a frame can be
+            // read from here; the supervisor's cannot.
+            const notLoadedYet = () => {
                 try {
-                    existing.contentWindow?.postMessage({ type: SUPERVISOR_PING }, this.supervisorSrc);
+                    return existing.contentWindow?.location.href !== undefined;
                 } catch {
-                    // Not loaded yet: it says when it is.
+                    return false;
                 }
             };
             existing.addEventListener("load", ask);
-            ask();
+            if (!notLoadedYet()) ask();
             return;
         }
         // One that is something else's is not used.
