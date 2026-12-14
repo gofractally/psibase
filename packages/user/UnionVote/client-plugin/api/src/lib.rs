@@ -3,6 +3,8 @@
 //! It reads: the unions the signed-in account is a member of, and one
 //! union by name, each with its members, the votes they hold and its
 //! motions. Every read is of the chain; nothing is kept, nothing is sent.
+//! It also follows the service's events, and tells its views when a
+//! union's members changed (`events`).
 //! (Voting is done on Union Vote's page in the browser, through the
 //! service's `/plugin.wasm`.)
 
@@ -64,4 +66,25 @@ interface! {
         /// One union by its account name.
         fn union(account: String) -> Union;
     }
+}
+
+/// What the client plugin tells its views.
+pub mod events {
+    use super::*;
+
+    interface! {
+        pub trait Api = "union-vote.events" {
+            /// The members of the union `account`, or the votes they
+            /// hold, changed (the service's member-change event). The
+            /// name and the argument are the roles contract's
+            /// (notes/roles/auth-plugin-contract-calling.md): every auth
+            /// service's client plugin says it so, and Home listens for
+            /// it. Told for every change the plugin is sent, whoever made
+            /// it and whoever is signed in.
+            fn roles_members_changed(account: String);
+        }
+    }
+
+    /// The argument record of the event: `{ account }`.
+    pub type MembersChanged = api::args::roles_members_changed;
 }

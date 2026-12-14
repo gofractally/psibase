@@ -186,8 +186,89 @@ async fn union(account: &str) -> Result<Union> {
     read_union(account, &host::user(), &answer)
 }
 
+// ---------------------------------------------------------------- events
+
+/// Which of the service's events says that a union's members changed
+/// (`union_vote::events::MEMBERS_CHANGED`).
+pub const MEMBERS_CHANGED_EVENT: u8 = 6;
+
+/// The data of that event, as the service packs it: the union.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema)]
+pub struct MembersChangedData {
+    pub account: psibase::AccountNumber,
+}
+
+/// An event's body as a subscriber is sent it: the union whose members
+/// changed, if it is `service`'s member-change event. Nothing of who is
+/// signed in is asked: the event is told for every change that arrives.
+pub fn members_changed(body: &[u8], service: u64) -> Option<String> {
+    let (emitter, index, data) = event_wire::unpack_body(body)?;
+    if emitter != service || index != MEMBERS_CHANGED_EVENT {
+        return None;
+    }
+    let event = psio::from_pssz::<MembersChangedData>(data).ok()?;
+    (event.account.value != 0).then(|| event.account.to_string())
+}
+
+/// What the plugin tells its views for the events of one update: one
+/// `roles_members_changed` per member change in it, in order.
+pub fn to_tell(events: &[Vec<u8>], service: u64) -> Vec<api::events::MembersChanged> {
+    events
+        .iter()
+        .filter_map(|body| members_changed(body, service))
+        .map(|account| api::events::MembersChanged { account })
+        .collect()
+}
+
+fn tell(event: api::events::MembersChanged) {
+    api::events::api::Proxy(psibase_client_plugin::Notify::views())
+        .roles_members_changed(event.account);
+}
+
+thread_local! {
+    /// The subscription to the service's events was started.
+    static FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Follows the service's events for as long as the instance lives: the
+/// node sends a subscriber the events the signed-in account may read.
+/// The subscription's query asks for nothing that is kept.
+async fn follow() -> Result<()> {
+    let service = psibase::AccountNumber::from_exact(api::SERVICE)
+        .map_err(|_| Error::new("the service's own name"))?
+        .value;
+    loop {
+        let user = host::user();
+        if user.is_empty() {
+            let _ = host::sleep(2_000).await;
+            continue;
+        }
+        let mut heard = false;
+        let mut updates = host::subscribe(unions_query(&user)?);
+        while let Some(update) = updates.next().await {
+            let Ok(update) = update else { break };
+            heard = true;
+            for event in to_tell(&update.events, service) {
+                tell(event);
+            }
+        }
+        // Subscribed again at once: the host holds the next subscription
+        // until the node can be asked. One that ended before it said
+        // anything is not asked for in a loop.
+        if !heard {
+            let _ = host::sleep(2_000).await;
+        }
+    }
+}
+
 impl ApiHandler for UnionVote {
+    /// The broker signs the plugin in when a view of the app is opened
+    /// (a page, the terminal, or the dock with nothing asked): the
+    /// service's events are followed from then on.
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
+        if !FOLLOWING.with(|f| f.replace(true)) {
+            psibase_client_plugin::spawn(follow());
+        }
         Ok(())
     }
 
@@ -210,7 +291,7 @@ impl ApiHandler for UnionVote {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag],
+    interfaces: [api::api::Tag, api::events::api::Tag],
     tables: [],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&UnionVote, &m.method, &m.body).await

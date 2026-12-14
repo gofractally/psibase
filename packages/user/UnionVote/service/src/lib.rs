@@ -182,6 +182,8 @@ pub fn check_actions(account: AccountNumber, actions: &[Action]) -> Result<(), &
     Ok(())
 }
 
+pub mod events;
+
 #[psibase::service_tables]
 pub mod tables {
     use psibase::*;
@@ -466,20 +468,41 @@ pub mod service {
 
     /// Tells the registry who may act as `account` now: every member, at
     /// the level approve. Only while this service is the account's.
-    fn publish(union: &Union) {
+    /// Answers who the registry had been told before, if that is not the
+    /// same people: None where nothing was told (the service is not the
+    /// account's) or nobody was added or removed.
+    fn publish(union: &Union) -> Option<Vec<AccountNumber>> {
         if !read::in_force(union.account) {
-            return;
+            return None;
         }
-        roles::Wrapper::call().set(
+        let before: Vec<AccountNumber> = roles::Wrapper::call()
+            .set(
+                union.account,
+                union
+                    .members
+                    .iter()
+                    .map(|m| roles::Grant {
+                        user: m.account,
+                        level: roles::APPROVE,
+                    })
+                    .collect(),
+            )
+            .into_iter()
+            .map(|grant| grant.user)
+            .collect();
+        let same = before.len() == union.members.len()
+            && union.members.iter().all(|m| before.contains(&m.account));
+        (!same).then_some(before)
+    }
+
+    /// Says that the members of `union`, or their votes, changed: to the
+    /// account, its members now and those before.
+    fn tell_members_changed(union: &Union, before: &[AccountNumber]) {
+        let after: Vec<u64> = union.members.iter().map(|m| m.account.value).collect();
+        let before: Vec<u64> = before.iter().map(|a| a.value).collect();
+        events::emit_members_changed(
             union.account,
-            union
-                .members
-                .iter()
-                .map(|m| roles::Grant {
-                    user: m.account,
-                    level: roles::APPROVE,
-                })
-                .collect(),
+            events::readers(union.account.value, &after, &before),
         );
     }
 
@@ -553,6 +576,7 @@ pub mod service {
                 })
                 .unwrap();
         }
+        let before_members: Vec<Member> = before.as_ref().map_or(Vec::new(), |u| u.members.clone());
         let union = Union {
             account,
             members,
@@ -561,7 +585,16 @@ pub mod service {
             changed: now(),
         };
         UnionTable::read_write().put(&union).unwrap();
-        publish(&union);
+        let told = publish(&union);
+        // Told once, where a member came or went or a member's votes
+        // changed (a new voting period alone is no change of members), or
+        // where the registry had been told other people.
+        let was: Vec<AccountNumber> = before_members.iter().map(|m| m.account).collect();
+        if before_members != union.members || told.is_some() {
+            let mut before = was;
+            before.extend(told.into_iter().flatten());
+            tell_members_changed(&union, &before);
+        }
         // Approvals given elsewhere under the old members are void. (Does
         // nothing unless this service is the account's.)
         accounts::Wrapper::call().incAuthSeq(account);
@@ -572,7 +605,12 @@ pub mod service {
     /// (its union was set before, when nothing could be told).
     #[action]
     fn refresh(account: AccountNumber) {
-        publish(&governing(account));
+        let union = governing(account);
+        // Where the registry had been told other people (the account has
+        // just come under this service), who may act as it changed.
+        if let Some(before) = publish(&union) {
+            tell_members_changed(&union, &before);
+        }
     }
 
     // ---- what transact and accounts require of an auth service -----------
