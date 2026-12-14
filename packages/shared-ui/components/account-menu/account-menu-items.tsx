@@ -21,6 +21,7 @@ import { useCurrentUser } from "@shared/hooks/use-current-user";
 import { useLogout } from "@shared/hooks/use-logout";
 import { useProfile } from "@shared/hooks/use-profile";
 import {
+    signOutHere,
     switchHere,
     useConnectedAccounts,
 } from "@shared/hooks/use-switch-account";
@@ -199,10 +200,15 @@ export const AccountMenuItems = ({ onProfile, children }: Props) => {
                         onClick={async () => {
                             // The page's own part first (a legacy page
                             // has its plugin forget the account; see
-                            // useLogout); the sign-in app then brings the
-                            // visitor back as a guest.
+                            // useLogout). Then the supervisor's frame
+                            // ends the app's session and the page is
+                            // left. Until then it shows the account it
+                            // shows; if that could not be begun, it says
+                            // so and stays.
                             await logout().catch(() => undefined);
-                            void account.signOut();
+                            await signOutHere().catch(() =>
+                                toast.error("Could not sign out: try again"),
+                            );
                         }}
                     >
                         <LogOut />
