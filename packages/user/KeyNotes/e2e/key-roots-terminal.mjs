@@ -25,12 +25,13 @@
 //   6. with the vault process stopped the roots are gone: the passphrase unlocks the signing key and nothing more,
 //      and the plugin is told `vault-locked`, to sign in through the browser again.
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { HOST, PORT, known, launch, newDevice, signIn, openApp, dockAccount, until } from "./walk-lib.mjs";
+import { HOST, PORT, known, launch, newDevice, signIn, signUp, openApp, dockAccount, testName, until } from "./walk-lib.mjs";
 
 let failed = 0;
 const say = (ok, what, detail = "") => {
@@ -103,13 +104,13 @@ try {
     let sealedX = "";
     try {
         /**
-         * bob's sign-in through the browser, whole: clpsi's own sign-in screen (nobody at it), the Vault's page, the
+         * An account's sign-in through the browser (bob's, in his browser D, unless said), whole: clpsi's own sign-in screen (nobody at it), the Vault's page, the
          * passkey. What the page said, what the terminal's tab said.
          */
-        const throughTheBrowser = async () => {
+        const throughTheBrowser = async (who = bob, device = D) => {
             const linkFile = path.join(home, "link.txt");
             if (fs.existsSync(linkFile)) fs.unlinkSync(linkFile);
-            const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x30", "--keys", `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${bob} Enter until:Type_it_there dump wait:15000 dump wait:15000 dump wait:15000 dump wait:90000`], {
+            const child = spawn(CLPSI, [...node, "open", "--headless", "--size", "120x30", "--keys", `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${who} Enter until:Type_it_there dump wait:15000 dump wait:15000 dump wait:15000 dump wait:90000`], {
                 env: { ...env, CLPSI_SIGNIN_LINK_FILE: linkFile },
                 stdio: ["ignore", "pipe", "pipe"],
             });
@@ -122,29 +123,29 @@ try {
                 const [link, code] = await until("the terminal's link and code", () => (fs.existsSync(linkFile) && fs.readFileSync(linkFile, "utf8").split("\n").length >= 3 ? fs.readFileSync(linkFile, "utf8").split("\n") : undefined), 60000);
                 if (!/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(code)) throw new Error(`the terminal's code: ${code}`);
                 // (The link is the terminal's own, for the network's https: opened as it is written.)
-                const page = D.page;
+                const page = device.page;
                 await page.goto("about:blank");
                 await page.goto(link);
                 await page.waitForURL((u) => u.host === `vault.${HOST}:${PORT}` && u.pathname === "/cli-login.html", { timeout: 30000 });
                 await page.waitForSelector("#cl-name:not([hidden])", { timeout: 30000 });
-                await page.fill("#cl-name", bob);
+                await page.fill("#cl-name", who);
                 // The page asks for the terminal's code BEFORE the passkey, and seals only to the key whose code it is.
                 await page.fill("#cl-code", code);
                 const what = ((await page.textContent("#cl-what")) ?? "").replace(/\s+/g, " ");
-                if (!what.includes(`act as ${bob}`) || !what.includes(`read everything sealed to ${bob} on this network, in every app, including apps you have not opened yet`) || !what.includes("There is no way yet to take this back.")) throw new Error(`the page says: ${what}`);
+                if (!what.includes(`act as ${who}`) || !what.includes(`read everything sealed to ${who} on this network, in every app, including apps you have not opened yet`) || !what.includes("There is no way yet to take this back.")) throw new Error(`the page says: ${what}`);
                 // Approved with the passkey (and, for a passkey that carries no secret of its own, the password the
                 // password manager keeps). The page tells the terminal in a new tab: at once where the browser lets
                 // it, else by its button ("One more step").
                 let tab;
-                D.context.once("page", (opened) => (tab = opened));
+                device.context.once("page", (opened) => (tab = opened));
                 await page.click("#cl-approve");
                 let typed = false, pressed = false, refusal = "";
                 await until("the page to tell the terminal", async () => {
                     if (tab) return true;
                     const shown = (id) => page.locator(`#${id}:not([hidden])`).isVisible().catch(() => false);
                     if (await shown("notice")) return (refusal = (await page.locator("#notice").innerText()).slice(0, 300));
-                    if (!typed && (await shown("view-password")) && known(bob)?.password) {
-                        await page.fill("#pw-input", known(bob).password);
+                    if (!typed && (await shown("view-password")) && known(who)?.password) {
+                        await page.fill("#pw-input", known(who).password);
                         await page.locator("#pw-form button[type=submit]").click();
                         typed = true;
                     } else if (!pressed && (await shown("view-send")) && (await shown("cl-send"))) {
@@ -157,8 +158,8 @@ try {
                 await tab.waitForLoadState("domcontentloaded");
                 const said = (await tab.locator("body").innerText()).replace(/\s+/g, " ");
                 await tab.close();
-                // The terminal's own verdict: it acts as bob now, or its screen says why it does not.
-                await until("the terminal's verdict", async () => (screens.includes("does NOT act as") || (await clpsi(["whoami"])).out.includes(bob) ? true : undefined), 40000).catch((e) => {
+                // The terminal's own verdict: it acts as the account now, or its screen says why it does not.
+                await until("the terminal's verdict", async () => (screens.includes("does NOT act as") || (await clpsi(["whoami"])).out.includes(who) ? true : undefined), 40000).catch((e) => {
                     console.log(screens.split("----").slice(-2).join("----").split("\n").filter((l) => l.trim()).map((l) => `      | ${l.trimEnd()}`).join("\n"));
                     throw e;
                 });
@@ -335,6 +336,72 @@ try {
             const files = fs.readdirSync(path.join(home, "keys")).sort();
             if (files.join(",") !== `${bob}.key`) throw new Error(files.join(","));
             return `"${r.text.split("\n").slice(-1)[0].slice(0, 130)}…"; still signed in as ${bob}; keys/${files.join(",")}`;
+        });
+        // THE OLDER KEY ROOTS OF ANOTHER PASSKEY, AS HOME SHOWS THEM (KeyRoots/APP-KEYS-DESIGN.md: the row with no app's
+        // name). A NEW account, before its first transaction, signs this terminal in; with the signing key the terminal
+        // was handed, the walk publishes for the account a pair of roots that NO passkey of this walk makes (the
+        // directory takes a first pair from the account itself and never writes over it). The account's first
+        // ordinary transaction in the browser then finds a pair that is not its vault's.
+        const carol = testName("krca");
+        const E = await newDevice(browser, { label: "E (carol: a new account whose published roots are another passkey's)" });
+        const otherRootsRow = (device) => device.page.locator('#panel-me [data-key-row=""][data-key-state="other-roots"]');
+        const openMe = async (device) => {
+            if (!(await device.page.locator("#panel-me #me-who").isVisible().catch(() => false))) await device.page.locator("#me").click();
+            await until("the dock to hear of the account's keys", async () => ((await device.page.evaluate(() => window.__home.keyRows))?.rows ? "said" : undefined), 30000);
+        };
+        await step(`a NEW account ${carol} signs the terminal in before its first transaction, and a pair of key roots that is NOT its passkey's is published for it with the key the terminal holds`, async () => {
+            const psibase = process.env.PSIBASE, api = process.env.PSIBASE_ARGS;
+            if (!psibase || !api) throw new Error("PSIBASE (the psibase command) and PSIBASE_ARGS (how it reaches the chain) are needed");
+            await signUp(E, carol);
+            // (The terminal is signed out of bob first: its sign-in screen is for whoever comes next.)
+            const out = await clpsi(["logout"]);
+            if (out.code !== 0) throw new Error(`logout: ${(out.err || out.out).slice(0, 200)}`);
+            const { said } = await throughTheBrowser(carol, E);
+            if (!said.includes(`signed in as ${carol}`)) throw new Error(`the terminal's tab says: ${said.slice(0, 200)}`);
+            const exported = await clpsiWith(VAULT_PASSWORD, ["key", "export", carol, "--password-stdin"]);
+            if (exported.code !== 0 || !exported.out.trim()) throw new Error(`the export: ${exported.err.trim().slice(0, 200)}`);
+            const keyFile = path.join(home, "carol-export.key");
+            fs.writeFileSync(keyFile, exported.out, { mode: 0o600 });
+            // (A root: a point of secp256k1, compressed, and 32 bytes after it. Two, of keys nobody keeps.)
+            const root = () => {
+                const key = crypto.createECDH("secp256k1");
+                key.generateKeys();
+                return Buffer.concat([key.getPublicKey(null, "compressed"), crypto.randomBytes(32)]).toString("hex");
+            };
+            const action = JSON.stringify([{ sender: carol, service: "key-roots", method: "set", data: { expectVersion: 0, suite: 1, encRoot: root(), sigRoot: root() } }]);
+            try {
+                execFileSync(psibase, ["push", ...api.split(" "), "--sign", keyFile, "-"], { input: action, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+            } catch (e) {
+                throw new Error(`the push: ${String(e.stderr || e.message).trim().split("\n").slice(-2).join(" ").slice(0, 400)}`);
+            } finally {
+                fs.unlinkSync(keyFile);
+            }
+            return "published";
+        });
+        await step(`${carol}'s FIRST ordinary transaction in the browser (a note to herself in notes-x); her account's panel in Home then shows, under Published keys, that her account's key roots are NOT THIS DEVICE'S, with what that means, and nothing to press`, async () => {
+            const f = await openApp(E, "notes-x", { ready });
+            await f.locator("#to").fill(carol);
+            await f.locator("#text").fill(`to myself ${Date.now()}`);
+            await f.locator("#send-button").click();
+            const sent = await settled(f, "sent", "Sealing…");
+            await openMe(E);
+            const row = otherRootsRow(E);
+            await until("the row of the other passkey's key roots", async () => ((await row.count()) === 1 && (await row.isVisible()) ? true : undefined), 30000).catch(async (e) => {
+                throw new Error(`${e.message}; the panel's rows: ${JSON.stringify(await E.page.evaluate(() => window.__home.keyRows)).slice(0, 300)}; notes-x said: ${sent}`);
+            });
+            const says = (await row.innerText()).replace(/\s+/g, " ");
+            if (!says.includes("Your account's key roots: not this device's") || !says.includes("were not made by the passkey on this device")) throw new Error(`the row says: ${says}`);
+            if ((await row.evaluate((el) => el.tagName)) === "BUTTON" || (await row.locator("button").count())) throw new Error("the row can be pressed");
+            await E.page.keyboard.press("Escape");
+            return `"${says.slice(0, 110)}…"`;
+        });
+        await step(`and ${bob}'s panel, whose published roots ARE his passkey's, has no such row`, async () => {
+            await D.page.goto(`https://home.${HOST}:${PORT}/`);
+            await openMe(D);
+            const rows = await D.page.evaluate(() => window.__home.keyRows);
+            if (await otherRootsRow(D).count()) throw new Error(`the row is shown: ${JSON.stringify(rows).slice(0, 300)}`);
+            await D.page.keyboard.press("Escape");
+            return `${rows.rows.length} row(s), none of another passkey's roots`;
         });
     } finally {
         await clpsi(["vault", "stop"]);
