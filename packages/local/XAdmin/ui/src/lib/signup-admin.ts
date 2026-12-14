@@ -84,14 +84,21 @@ export const inviterStanding = (
 
 const url = (path: string) => siblingUrl(null, "x-signup", path);
 
-const said = async (reply: Response): Promise<Error> => {
-    const text = await reply.text().catch(() => "");
-    return new Error(
-        text && text.length < 300 && !text.includes("<")
-            ? text
-            : `The sign-up service refused the request (${reply.status}).`,
-    );
+/** The service's own words for a refusal: it says them as `{"error": words}`; anything else short and plain as it came. */
+export const refusalWords = (status: number, text: string): string => {
+    try {
+        const error = (JSON.parse(text) as { error?: unknown } | null)?.error;
+        if (typeof error === "string" && error) return error;
+    } catch {
+        /* not JSON */
+    }
+    return text && text.length < 300 && !text.includes("<") && !text.trimStart().startsWith("{")
+        ? text
+        : `The sign-up service refused the request (${status}).`;
 };
+
+const said = async (reply: Response): Promise<Error> =>
+    new Error(refusalWords(reply.status, await reply.text().catch(() => "")));
 
 export const signupAdmin = (ask: typeof adminFetch = adminFetch) => {
     const get = async <T>(path: string): Promise<T> => {
