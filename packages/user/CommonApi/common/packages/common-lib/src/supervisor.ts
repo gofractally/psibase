@@ -376,8 +376,15 @@ export class Supervisor {
         if (isPluginErrorObject(result)) {
             const { service, plugin } = result.pluginId;
 
-            console.error(`Call to ${resolved.details} failed`);
-            console.error(`[${service}:${plugin}] ${result.message}`);
+            // A SEND THAT BECAME A PROPOSAL (a shared account is in use) is answered as not done, with the kind
+            // "proposed: " first, so that the page says so. It is what was expected, not a failure: one line, as
+            // information. Anything else is an error, as ever.
+            if (result.message.startsWith("proposed: ")) {
+                console.info(`${resolved.details}: ${result.message}`);
+            } else {
+                console.error(`Call to ${resolved.details} failed`);
+                console.error(`[${service}:${plugin}] ${result.message}`);
+            }
             const resultAsError = new PluginError(
                 result.pluginId,
                 result.message,

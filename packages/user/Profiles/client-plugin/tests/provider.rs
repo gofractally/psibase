@@ -1,4 +1,4 @@
-//! The preferred provider (`provider`, `set_provider`): an account's is
+//! The preferred provider (`provider`, `save`): an account's is
 //! read from the service's `provider(account)` and held as a profile is;
 //! the user's own is ONE transaction of the service's `setProvider(origin)`
 //! and is then what is held; what is plainly not a node's origin is refused
@@ -6,6 +6,7 @@
 //! no broker: a host is played here.
 
 use profiles_client_plugin::__dispatcher as plugin;
+use profiles_client_plugin::api::Words;
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
 use psibase_client_plugin::host::api::args;
 use psibase_client_plugin::host::{Action, Applied};
@@ -128,11 +129,21 @@ impl Host {
     }
 
     fn set(&mut self, origin: &str) -> Envelope {
+        self.save(None, Some(origin))
+    }
+
+    fn save(&mut self, words: Option<(&str, &str)>, origin: Option<&str>) -> Envelope {
         self.ask(
             "profiles/view",
             "profiles",
-            "set_provider",
-            psio::to_pssz(&(origin.to_string(),)),
+            "save",
+            psio::to_pssz(&(
+                words.map(|(display_name, bio)| Words {
+                    display_name: display_name.to_string(),
+                    bio: bio.to_string(),
+                }),
+                origin.map(str::to_string),
+            )),
         )
     }
 }
@@ -169,7 +180,45 @@ fn an_accounts_provider_is_read_from_the_service_and_held() {
 }
 
 #[test]
-fn the_users_own_is_one_transaction_of_set_provider_and_is_then_what_is_held() {
+fn one_save_of_the_words_and_the_provider_is_one_transaction_of_both_actions() {
+    // THE FAULT THIS HOLDS: one press of Save going out as two transactions (to an account that acts through others'
+    // approval: two questions and two proposals).
+    let mut host = Host::start();
+    let reply = host.save(Some(("Alice", "Hello")), Some("https://node.example"));
+    assert_eq!(reply.method, OK, "{}", String::from_utf8_lossy(&reply.body));
+    assert_eq!(host.submitted.len(), 1, "one Save is one transaction");
+    let methods: Vec<&str> = host.submitted[0]
+        .iter()
+        .map(|a| a.method.as_str())
+        .collect();
+    assert_eq!(methods, ["setProfile", "setProvider"]);
+    assert_eq!(
+        host.submitted[0][0].data,
+        psio::to_pssz(&("Alice".to_string(), "Hello".to_string()))
+    );
+    assert_eq!(
+        host.submitted[0][1].data,
+        psio::to_pssz(&("https://node.example".to_string(),))
+    );
+    // Both are then what is held: the node is not asked.
+    let reads = host.reads.len();
+    assert_eq!(host.provider("alice"), "https://node.example");
+    assert_eq!(host.reads.len(), reads);
+    // The words alone: one action. Nothing changed: a failure, and nothing is sent.
+    assert_eq!(host.save(Some(("Alice A.", "Hello")), None).method, OK);
+    assert_eq!(host.submitted[1].len(), 1);
+    assert_eq!(host.submitted[1][0].method, "setProfile");
+    assert_eq!(host.save(None, None).method, ERROR);
+    // A provider that is not one refuses THE WHOLE save: the words do not go out without it.
+    assert_eq!(
+        host.save(Some(("Alice B.", "")), Some("not a node")).method,
+        ERROR
+    );
+    assert_eq!(host.submitted.len(), 2);
+}
+
+#[test]
+fn the_provider_alone_is_one_transaction_of_set_provider_and_is_then_what_is_held() {
     let mut host = Host::start();
     assert_eq!(host.provider("alice"), "");
     let reply = host.set("http://psichat.localhost:8380");
@@ -222,8 +271,8 @@ fn only_profiles_own_view_sets_it_and_another_apps_view_is_not_answered() {
         host.ask(
             "chat/view",
             "chat",
-            "set_provider",
-            psio::to_pssz(&("https://node.example".to_string(),))
+            "save",
+            psio::to_pssz(&(None::<Words>, Some("https://node.example".to_string())))
         )
         .method,
         ERROR

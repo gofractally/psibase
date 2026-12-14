@@ -7,7 +7,7 @@
 
 pub use profiles_client_api as api;
 
-use api::{events, ApiHandler, Asking, Granted, Profile};
+use api::{events, ApiHandler, Asking, Granted, Profile, Words};
 use psibase::AccountNumber;
 use psibase_client_plugin::{
     self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Result, Table,
@@ -697,50 +697,81 @@ impl ApiHandler for Profiles {
         }))
     }
 
-    async fn set_profile(&self, display_name: String, bio: String) -> Result<String> {
+    async fn save(&self, profile: Option<Words>, provider: Option<String>) -> Result<String> {
         own_view_only()?;
         let user = signed_in()?;
-        if display_name.chars().count() > 50 || bio.chars().count() > 300 {
-            return Err(Error::new(
-                "a display name is at most 50 characters, the words about yourself 300",
-            ));
+        if profile.is_none() && provider.is_none() {
+            return Err(Error::new("nothing was changed: there is nothing to save"));
         }
+        if let Some(words) = &profile {
+            if words.display_name.chars().count() > 50 || words.bio.chars().count() > 300 {
+                return Err(Error::new(
+                    "a display name is at most 50 characters, the words about yourself 300",
+                ));
+            }
+        }
+        if let Some(origin) = &provider {
+            if !origin.is_empty() && !provider_form(origin) {
+                return Err(Error::new("a provider is a node's address: https://, its host, nothing after (https://node.example)"));
+            }
+        }
+        // ONE TRANSACTION for all of it: one press of Save is one thing to
+        // sign, and to an account that acts through others' approval one
+        // thing to approve.
         let mut transaction = host::transaction();
-        // The service's `setProfile(display_name, bio)`.
-        transaction.add(
-            "setProfile",
-            psio::to_pssz(&(display_name.clone(), bio.clone())),
-        );
+        if let Some(words) = &profile {
+            // The service's `setProfile(display_name, bio)`.
+            transaction.add(
+                "setProfile",
+                psio::to_pssz(&(words.display_name.clone(), words.bio.clone())),
+            );
+        }
+        if let Some(origin) = &provider {
+            // The service's `setProvider(origin)`.
+            transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
+        }
         let applied = transaction.submit().await?;
-        // What is held of the user's own profile is what was just set: the
-        // transaction is in a published block, and the plugin knows what
-        // it said: nothing is read again to learn of it.
-        // (Its picture is not changed by this: it is the one held, if any.)
-        let avatar = Table::<Mirror>::new()
-            .get(&user)
-            .await?
-            .filter(|held| held.found)
-            .map(|held| held.profile.avatar)
-            .unwrap_or_default();
-        let profile = Profile {
-            account: user.clone(),
-            display_name,
-            bio,
-            avatar,
-        };
-        // As of the block the transaction was applied in: a read answered
-        // at an earlier block never puts the old profile back. (The
-        // service emits no event for a profile changing: that is a gap in
-        // the SERVICE; another device's change is seen at the next read.)
-        Table::<Mirror>::new()
-            .put(&Mirror {
-                account: user.clone(),
-                found: true,
-                profile,
-                read_at: pcp::now_ms(),
-                block: applied.block.clone(),
-            })
-            .await?;
+        if let Some(words) = profile {
+            // What is held of the user's own profile is what was just set: the
+            // transaction is in a published block, and the plugin knows what
+            // it said: nothing is read again to learn of it.
+            // (Its picture is not changed by this: it is the one held, if any.)
+            let avatar = Table::<Mirror>::new()
+                .get(&user)
+                .await?
+                .filter(|held| held.found)
+                .map(|held| held.profile.avatar)
+                .unwrap_or_default();
+            // As of the block the transaction was applied in: a read answered
+            // at an earlier block never puts the old profile back. (The
+            // service emits no event for a profile changing: that is a gap in
+            // the SERVICE; another device's change is seen at the next read.)
+            Table::<Mirror>::new()
+                .put(&Mirror {
+                    account: user.clone(),
+                    found: true,
+                    profile: Profile {
+                        account: user.clone(),
+                        display_name: words.display_name,
+                        bio: words.bio,
+                        avatar,
+                    },
+                    read_at: pcp::now_ms(),
+                    block: applied.block.clone(),
+                })
+                .await?;
+        }
+        if let Some(origin) = provider {
+            // Held as of the block it was applied in, as the profile is.
+            Table::<ProviderMirror>::new()
+                .put(&ProviderMirror {
+                    account: user,
+                    origin,
+                    read_at: pcp::now_ms(),
+                    block: applied.block.clone(),
+                })
+                .await?;
+        }
         emit().profile_changed();
         Ok(applied.id)
     }
@@ -800,29 +831,6 @@ impl ApiHandler for Profiles {
         signed_in()?;
         allowed(&sender, &host::origin(), &account).await?;
         read_provider(&account).await
-    }
-
-    async fn set_provider(&self, origin: String) -> Result<String> {
-        own_view_only()?;
-        let user = signed_in()?;
-        if !origin.is_empty() && !provider_form(&origin) {
-            return Err(Error::new("a provider is a node's address: https://, its host, nothing after (https://node.example)"));
-        }
-        let mut transaction = host::transaction();
-        // The service's `setProvider(origin)`.
-        transaction.add("setProvider", psio::to_pssz(&(origin.clone(),)));
-        let applied = transaction.submit().await?;
-        // Held as of the block it was applied in, as the profile is.
-        Table::<ProviderMirror>::new()
-            .put(&ProviderMirror {
-                account: user,
-                origin,
-                read_at: pcp::now_ms(),
-                block: applied.block.clone(),
-            })
-            .await?;
-        emit().profile_changed();
-        Ok(applied.id)
     }
 
     async fn permissions(&self, page: Page) -> Result<Connection<Granted>> {
