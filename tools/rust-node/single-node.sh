@@ -1,7 +1,7 @@
 #!/bin/bash
 # One Rust node as the only producer of a throwaway chain, set up for the
-# apps exactly as tools/page-load/boot-chain.sh sets up a C++ node
-# (gofractally/psibase#2389).
+# apps by tools/page-load/boot-chain.sh (gofractally/psibase#2389). A TEST
+# NODE: boot-chain.sh starts it with --insecure-test-mode.
 #
 #   tools/rust-node/single-node.sh <cpp-build-dir> <port> [chain-dir]
 #
@@ -41,15 +41,9 @@ if [ -z "$RS" ]; then
 fi
 [ -x "$RS" ] || { echo "no psinode-rs at $RS" >&2; exit 1; }
 
-# What boot-chain.sh expects of a build directory, with the Rust node under
-# the name it starts. Links only: nothing of the build is copied or changed.
-mkdir -p "$DIR"
-PREFIX=$DIR/prefix
-mkdir -p "$PREFIX/rust/release"
-ln -sfn "$BUILD/share" "$PREFIX/share"
-ln -sfn "$BUILD/rust/release/psibase" "$PREFIX/rust/release/psibase"
-printf '#!/bin/bash\nexport PSINODE_RS_PREFIX=%q\nexec %q "$@"\n' "$PREFIX" "$RS" > "$PREFIX/psinode"
-chmod +x "$PREFIX/psinode"
+# boot-chain.sh starts the node PSINODE_BIN names, with the build
+# directory's packages and `psibase` command.
+export PSINODE_BIN=$RS
 
 # The one-time password for the admin page. The node takes it from its
 # environment, which it inherits from the boot script.
@@ -61,17 +55,11 @@ fi
 [ ${#PSIBASE_ADMIN_ENROLL_PASSWORD} -ge 16 ] || { echo "PSIBASE_ADMIN_ENROLL_PASSWORD must have 16 characters or more" >&2; exit 1; }
 export PSIBASE_ADMIN_ENROLL_PASSWORD
 
-# boot-chain.sh gives --insecure-test-mode (the vault unlocked with no
-# passkey; rust/node/psinode/VAULT.md) to a node named psinode-rs. Here the
-# Rust node is behind the name psinode, so it is given here, under the same
-# PSINODE_TEST_MODE=0 that starts the node without it.
-[ "${PSINODE_TEST_MODE:-1}" = 0 ] || export PSINODE_ARGS="--insecure-test-mode ${PSINODE_ARGS:-}"
-
 # (Not exec: the password is printed after it. A boot script that sets up
 # sign-up with admin requests over the TCP port fails on packages that have
 # the rule; one that uses the node's socket for them works with both.)
 STATUS=0
-bash "$ROOT/tools/page-load/boot-chain.sh" "$PREFIX" "$PORT" "$DIR" || STATUS=$?
+bash "$ROOT/tools/page-load/boot-chain.sh" "$BUILD" "$PORT" "$DIR" || STATUS=$?
 echo "admin: https://x-admin.${PSIBASE_HOST:-psibase.localhost}:$PORT"
 if [ -n "$MADE" ]; then
     echo "one-time password for the admin page: $PSIBASE_ADMIN_ENROLL_PASSWORD"
