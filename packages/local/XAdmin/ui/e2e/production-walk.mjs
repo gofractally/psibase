@@ -797,6 +797,19 @@ export const partOne = async (options = {}) => {
     } catch (e) {
         gateWhy = String(e?.message ?? e);
     }
+    // The token the network bills in, as the sign-up service says it to the admin page (GET /inviter):
+    // it is the chain's, whether or not sign-up was opened.
+    let tokenId = null;
+    let tokenIdWhy = "";
+    try {
+        const reply = await pageAskNode("x-signup", "/inviter");
+        expect(reply.status === 200, `${reply.status} ${reply.text.slice(0, 120)}`);
+        const said = JSON.parse(reply.text).token;
+        if (Number.isInteger(said)) tokenId = said;
+        else tokenIdWhy = "the sign-up service says that the network bills in no token yet";
+    } catch (e) {
+        tokenIdWhy = `the sign-up service did not say which token the network bills in: ${e?.message ?? e}`;
+    }
     const view = await vaultView().catch(() => ({}));
     const packageSet = set === "dev" ? "DevDefault" : "ProdDefault";
     const handoff = {
@@ -805,7 +818,7 @@ export const partOne = async (options = {}) => {
         signup: W.signup.open
             ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
-        chain: { producer: W.producer, tokenId: W.tokenId ?? null, ...(W.tokenId ? {} : { tokenIdWhy: "the network's token was not asked for (sign-up was not opened)" }), packageSet },
+        chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
         admin: { unlocked: view.state === "unlocked", development: view.development === true, url: adminUrl() },
         xfiles: { installed: null, installedWhy: "x-files is not part of this line", hostAccount: null, hostAccountWhy: "x-files is not part of this line", hostAccountKey: null, hostAccountKeyWhy: "x-files is not part of this line", relaySecretSet: null, relaySecretSetWhy: "x-files is not part of this line", relayUrl: null, relayUrlWhy: "x-files is not part of this line" },
         node: { pid: W.pid, commandLine: W.commandLine, environment: { PSIBASE_ADMIN_ENROLL_PASSWORD: "(spent: the passkey is enrolled)", PSINODE_RS_PREFIX: build } },
