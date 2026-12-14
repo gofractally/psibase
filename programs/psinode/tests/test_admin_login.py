@@ -363,9 +363,9 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.post('/admin_accounts', grant, REMOTE).status_code, 401)
         self.assertEqual(admin.post('/admin_accounts', grant, remote, origin=False).status_code, 401)
         self.assertEqual(admin.post('/admin_accounts', grant, remote, origin='https://evil.a').status_code, 401)
-        self.assertEqual(admin.get('/admin_accounts').json(), [])
+        self.assertEqual(admin.get('/admin_accounts', remote).json(), [])
         self.assertEqual(admin.post('/admin_accounts', grant, remote).status_code, 200)
-        self.assertEqual(admin.get('/admin_accounts').json(), ['alice'])
+        self.assertEqual(admin.get('/admin_accounts', remote).json(), ['alice'])
         self.assertEqual(admin.post('/admin_accounts', {'account': 'alice', 'admin': False}, remote).status_code, 200)
         # The cookie is the admin host's own
         reply = a.get('/identity_gate', service='x-http', headers=remote)
@@ -442,7 +442,7 @@ class TestAdminLogin(unittest.TestCase):
         def other_host():
             # (A route anybody may ask: on a node that is not a test node
             # the socket is nobody's way to an admin's.)
-            reply = a.get('/status', service='x-signup')
+            reply = a.get('/', service='x-signup')
             return (reply.status_code, reply.text.strip() if reply.status_code == 503 else '')
         self.assertEqual(other_host(), (503, GATE))
         # Enrolment by the one-time password does not make the vault
@@ -521,9 +521,9 @@ class TestAdminLogin(unittest.TestCase):
         self.assertEqual(admin.post('/vault/approve', body, session, origin='https://evil.a').status_code, 401)
         self.assertEqual(admin.post('/vault/approve', body, REMOTE).status_code, 401)
         self.assertEqual(admin.post('/vault/approve', dict(body, acting='00'), session).status_code, 400)
-        # The node's own socket is an admin and no passkey
-        self.assertEqual(admin.post('/vault/lock').status_code, 403)
-        self.assertEqual(admin.vault()['thisCredential'], None)
+        # The node's own socket is nobody on a node that is not a test node
+        self.assertEqual(admin.post('/vault/lock').status_code, 401)
+        self.assertEqual(admin.get('/vault').status_code, 401)
         self.assertEqual(admin.vault(session)['admins'], [mine])
 
         # Locked by an admin passkey's session, and unlocked by a sign-in
