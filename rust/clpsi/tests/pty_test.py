@@ -1046,8 +1046,10 @@ def stand_in_for_the_opener():
 
 def main():
     home = os.path.realpath(w.CHAIN + '-homes')
-    own = os.path.realpath(os.path.expanduser('~'))
-    if w.PORT in ('8573', '8593', '8603', '8613', '8713') or home.startswith(own + os.sep) or os.environ.get('CLPSI_HOME'):
+    # (What is kept from: a person's own clpsi home. Scratch elsewhere under the home directory is fine: on
+    # some machines every folder a run may write, TMPDIR included, is under it.)
+    own = os.path.realpath(os.path.join(os.path.expanduser('~'), '.clpsi'))
+    if w.PORT in ('8573', '8593', '8603', '8613', '8713') or home == own or home.startswith(own + os.sep) or os.environ.get('CLPSI_HOME'):
         sys.exit('this test runs on a chain, a port and clpsi homes of its own: not port %s, not homes in %s, and with no CLPSI_HOME given' % (w.PORT, home))
     for path in [w.CLPSI, os.path.join(os.path.dirname(w.CLPSI), 'vault.wasm'), w.PSIBASE, w.DEV + '/client/client-plugin.wasm', w.DEV + '/cli/cli.wasm',
                  w.APPS + '/profiles/cli/cli.wasm', w.APPS + '/shop/cli/cli.wasm', w.APPS + '/www/client/client-plugin.wasm', w.APPS + '/www/cli/cli.wasm']:
