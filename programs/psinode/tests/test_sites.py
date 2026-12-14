@@ -8,8 +8,12 @@ import json
 import tempfile
 import unittest
 
-DEFAULT_PAGE_MARKER = '/common/default-pages/page.js'
 NAVIGATE = {'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'}
+# The shared library's files (the default page among them) are kept in Files, compressed, and
+# are sent as stored to a client that takes Brotli, as every browser does; one that does not is
+# told so (406). These tests do not decode: the page is compared with the file as it is served.
+BROTLI = {'Accept-Encoding': 'br'}
+PAGE_LOAD = dict(NAVIGATE, **BROTLI)
 STYLESHEET = {'Accept': 'text/css,*/*;q=0.1'}
 
 class TestSites(unittest.TestCase):
@@ -33,8 +37,11 @@ class TestSites(unittest.TestCase):
         a.wait(new_block())
 
         # Browser navigations on accounts without an index get the default page
+        page = self.defaultPageFile(a)
         for (path, account) in [('/', 'baz'), ('/a/route', 'baz'), ('/page.html', 'baz'), ('/notes.txt', 'baz'), ('/', 'bar'), ('/', 'nosuchacct')]:
-            self.assertDefaultPage(a.get(path, account, headers=NAVIGATE))
+            self.assertDefaultPage(a.get(path, account, headers=PAGE_LOAD), page)
+        # ... one that does not take Brotli cannot be sent the page: the plain 404
+        self.assertPlainNotFound(a.get('/', 'baz', headers=NAVIGATE), '/')
 
         # Subresources, fetch(), and CLI clients never get the default page
         for (path, account) in [('/', 'baz'), ('/a/route', 'baz'), ('/plugin.wasm', 'baz'), ('/', 'nosuchacct'), ('/x.wasm', 'nosuchacct')]:
@@ -44,16 +51,17 @@ class TestSites(unittest.TestCase):
 
         # The default page is served only when the client weighs text/html above text/plain
         for accept in ['TEXT/HTML', 'text/html;q=0.9, text/plain;q=0.5', 'text/plain;q=0.5, text/*;q=0.8, text/html']:
-            self.assertDefaultPage(a.get('/', 'baz', headers={'Accept': accept}))
+            self.assertDefaultPage(a.get('/', 'baz', headers=dict(BROTLI, Accept=accept)), page)
         for accept in [None, '', '*/*', 'text/*', 'text/html;q=0', 'text/html;q=0, */*', 'text/html, text/plain', 'text/plain, text/html;q=0.5', 'text/html;q=0.000, text/*;q=0.1']:
-            self.assertPlainNotFound(a.get('/', 'baz', headers={'Accept': accept}), '/')
+            self.assertPlainNotFound(a.get('/', 'baz', headers=dict(BROTLI, Accept=accept)), '/')
 
         # An account's own content takes precedence, and the default page's assets can't conflict with it
         self.assertResponse(a.get('/about.html', 'bar', headers=NAVIGATE), 'bar about')
         self.assertResponse(a.get('/style.css', 'bar'), 'bar css')
-        with a.get('/common/default-pages/style.css', 'bar') as reply:
+        with a.get('/common/default-pages/style.css', 'bar', headers=BROTLI) as reply:
             reply.raise_for_status()
-            self.assertNotEqual(reply.text, 'bar css')
+            self.assertEqual(reply.headers['Content-Encoding'], 'br')
+            self.assertNotEqual(reply.content, b'bar css')
 
         # Accounts with an index or a proxy handle their own misses
         self.assertResponse(a.get('/', 'foo', headers=NAVIGATE), 'foo home')
@@ -495,7 +503,8 @@ class TestSites(unittest.TestCase):
         # A vault that takes no part (one from before the entering page: its site has no
         # frame for it): straight to the sign-in page, as before
         gate(False)
-        a.push_action('vault', 'sites', 'remove', {'path': '/enter.html'})
+        # (The vault's site is kept in Files: the frame is that file of its folder `site`.)
+        a.push_action('vault', 'ipfs', 'unpin', {'path': '/site/enter.html'})
         a.wait(new_block())
         gate(True)
         self.assertIn('//supervisor.%s/sign-in.html?app=foo&path=' % a.hostname, sent_to('/about.html?x=1'))
@@ -874,17 +883,26 @@ class TestSites(unittest.TestCase):
         act('qux', 'enableSpa', {'enable': False})
         act('qux', 'clearProxy', {})
         self.assertPlainNotFound(a.get('/about.html', 'qux'), '/about.html')
-        self.assertDefaultPage(a.get('/', 'qux', headers=NAVIGATE))
+        self.assertDefaultPage(a.get('/', 'qux', headers=PAGE_LOAD), self.defaultPageFile(a))
 
     def assertResponse(self, response, expected):
         response.raise_for_status()
         self.assertEqual(response.text, expected)
 
-    def assertDefaultPage(self, response):
+    def defaultPageFile(self, a):
+        '''The shared library's default page, as the file store sends it (compressed).'''
+        with a.get('/common/default-pages/index.html', 'common-api', headers=BROTLI) as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.headers['Content-Encoding'], 'br')
+            self.assertGreater(len(reply.content), 100)
+            return reply.content
+
+    def assertDefaultPage(self, response, page):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(response.headers.get('Vary'), 'Accept, Accept-Encoding')
         self.assertNotIn('ETag', response.headers)
-        self.assertIn(DEFAULT_PAGE_MARKER, response.text)
+        self.assertEqual(response.headers.get('Content-Encoding'), 'br')
+        self.assertEqual(response.content, page)
 
     def assertPlainNotFound(self, response, path):
         self.assertEqual(response.status_code, 404)
