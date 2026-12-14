@@ -172,15 +172,19 @@ export const REGISTRY_APP = "roles";
 let plugin: (app: string, method: string, args: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
 export const connectRoles = (ask: typeof plugin): void => void (plugin = ask);
 /** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
-let request: (action: "roles-wrap" | "roles-send" | "roles-use", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
+let request: (action: "roles-wrap" | "roles-send" | "roles-use" | "roles-render", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
 export const connectRolesSend = (ask: typeof request): void => void (request = ask);
 /**
  * THE SUPERVISOR'S FRAME IS TOLD WHICH ROLE IS IN USE (Supervisor host/acting.ts), or that none is: from then on the
- * plugin of an app the dock shows is told the role account. `stack`: the accounts entered, in order; `auth`: the auth
- * services of the person and of each of them. The frame asks each account's own auth service the level NOW and
- * refuses a role it does not confirm: rejects with its words.
+ * plugin of an app the dock shows is told the role account. `stack`: the accounts entered, in order. THE FRAME reads
+ * from the chain which service is each rung's own and asks each the level NOW; it refuses a stack it does not
+ * confirm (rejects with its words). Resolves with the services that are a rung's own (the person's included): those
+ * act for the person; every other app's sends are unwound.
  */
-export const tellRole = (stack: readonly string[], auth: readonly string[]): Promise<unknown> => request("roles-use", stack.length ? { account: stack[stack.length - 1], stack: [...stack], auth: [...auth] } : {});
+export const tellRole = async (stack: readonly string[]): Promise<string[]> => {
+    const said = (await request("roles-use", stack.length ? { account: stack[stack.length - 1], stack: [...stack] } : {})) as { auth?: unknown } | null;
+    return Array.isArray(said?.auth) ? said.auth.filter((s): s is string => typeof s === "string") : [];
+};
 /** An action as it crosses to the supervisor's frame: its argument is the hex its service's plugin answered, never read here. */
 const wire = (a: Action) => ({ sender: a.sender, service: a.service, method: a.method, data: typeof a.data === "string" ? a.data : "" });
 /** How each layer page that is up is told something. */
@@ -233,8 +237,22 @@ export const roles: RolesHooks = {
                 const m = event.data as { dock?: unknown; type?: unknown; id?: unknown; said?: unknown; reason?: unknown; action?: { service?: unknown; method?: unknown } } | null;
                 if (event.source !== frame.contentWindow || event.origin !== origin || !m || m.dock !== 1) return;
                 if (m.type === "wrap-ready") tell({ type: "wrap-whole", account: handed.account, ...(handed.parent ? { parent: handed.parent } : {}), actions: handed.whole.map((a) => ({ sender: a.sender, service: a.service, method: a.method, rawData: a.data })) });
-                // NOT BUILT: an action is described by its own service's plugin. Until the dock can ask it, the plain line.
-                else if (m.type === "render-action" && typeof m.id === "number") tell({ type: "rendered", id: m.id, headline: `${String(m.action?.service ?? "").slice(0, 18)}: ${String(m.action?.method ?? "").slice(0, 32)}`, detail: null });
+                // AN ACTION IS DESCRIBED BY THE PLUGIN OF THE SERVICE THAT OWNS IT (its `render`), asked through the
+                // supervisor's frame; where that service has no line for it, the plain line. The page that asks is the
+                // layer's own, and is told only of actions it was handed.
+                else if (m.type === "render-action" && typeof m.id === "number") {
+                    const id = m.id;
+                    const asked = m.action as { service?: unknown; method?: unknown; rawData?: unknown } | undefined;
+                    const mine = handed.whole.find((a) => a.service === asked?.service && a.method === asked?.method && a.data === asked?.rawData);
+                    const plain = { headline: `${String(asked?.service ?? "").slice(0, 18)}: ${String(asked?.method ?? "").slice(0, 32)}`, detail: null };
+                    void (mine ? request("roles-render", { account: handed.account, actions: [wire(mine)] }) : Promise.resolve(null)).then(
+                        (said) => {
+                            const line = said as { headline?: unknown; detail?: unknown } | null;
+                            tell({ type: "rendered", id, ...(line && typeof line.headline === "string" && line.headline ? { headline: line.headline.slice(0, 160), detail: typeof line.detail === "string" ? line.detail : null } : plain) });
+                        },
+                        () => tell({ type: "rendered", id, ...plain }),
+                    );
+                }
                 else if (m.type === "wrap-said" && typeof m.said === "string" && /^(?:[0-9a-f]{2})*$/.test(m.said) && m.said.length <= 2 * 64 * 1024) {
                     window.removeEventListener("message", heard);
                     resolve({ said: m.said });

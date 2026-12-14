@@ -196,3 +196,11 @@ export const keptPath = (text: string | null): Entered[] => {
         return [];
     }
 };
+
+/**
+ * WHAT A LEGACY PAGE'S FRAME IS ANSWERED when it asks whether `app` is used in a role. `auth`: the services that are
+ * a rung's own ON THE STACK IN USE, as the supervisor's frame read them from the chain (never the registry's rows of
+ * the person: an auth service of an account that is not on the stack is an app like any other).
+ */
+export const roleWordFor = (person: string | null, depth: number, confirmed: boolean, auth: readonly string[], app: string): "none" | "role" | "unknown" =>
+    !person || depth === 0 ? "none" : !confirmed ? "unknown" : auth.includes(app) ? "none" : "role";

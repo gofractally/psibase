@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, keptPath, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, keptPath, roleWordFor, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -2070,25 +2070,34 @@ const keepRole = () => {
         /* storage refused: the stack lasts as long as the page */
     }
 };
-/** The auth services of the stack the frame was last told (they learn the person: what they send is not unwound). */
-let roleAuth: string[] = [];
 /**
- * THE SUPERVISOR'S FRAME IS TOLD THE ROLE IN USE (roles-hooks.ts `tellRole`). It asks each account's own auth service
- * the level now; a role it does not confirm is LEFT, with everything, and the panel says so. Resolves when it is told.
+ * The services that are a rung's own on the stack in use (the person's included), AS THE SUPERVISOR'S FRAME READ THEM
+ * FROM THE CHAIN when it confirmed the stack (`sayRole`): they act for the person. `roleConfirmed`: the frame has
+ * answered for the stack as it is now; until then nothing an app sends goes out.
+ */
+let roleAuth: string[] = [];
+let roleConfirmed = false;
+/**
+ * THE SUPERVISOR'S FRAME IS TOLD THE ROLE IN USE (roles-hooks.ts `tellRole`). It reads each rung's auth service from
+ * the chain and asks each the level now; a stack it does not confirm is LEFT, with everything, and Home says so in
+ * words. Resolves when it is told.
  */
 const sayRole = async (): Promise<void> => {
     const as = who;
+    roleConfirmed = false;
     if (!as || !carry) return;
     const stack = rolePath.map((step) => step.account);
     const same = () => who === as && rolePath.map((step) => step.account).join() === stack.join();
-    const auth = stack.length ? (await Promise.all([as, ...stack].map((account) => roles.authServiceOf(account).catch(() => undefined)))).filter((s): s is string => !!s) : [];
-    if (!same()) return;
-    roleAuth = auth;
-    const told = await tellRole(stack, auth).then(
-        () => true,
+    const told = await tellRole(stack).then(
+        (auth) => auth,
         (e: unknown) => String((e as Error)?.message ?? e),
     );
-    if (!same() || told === true || !stack.length) return;
+    if (!same()) return;
+    if (typeof told !== "string" || !stack.length) {
+        roleAuth = typeof told === "string" ? [] : told;
+        roleConfirmed = true;
+        return;
+    }
     console.debug(`dock: the role was not confirmed: ${told}`);
     // SAID IN WORDS, never carried on silently as the person.
     roleSaid = `You are no longer acting as ${roles.nameOf(stack[stack.length - 1])}.`;
@@ -2096,7 +2105,8 @@ const sayRole = async (): Promise<void> => {
     rolePath = [];
     roleAuth = [];
     keepRole();
-    await tellRole([], []).catch(() => undefined);
+    await tellRole([]).catch(() => undefined);
+    roleConfirmed = true;
 };
 const roleChanged = () => {
     const front = active;
@@ -3212,6 +3222,17 @@ const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["role
     draw();
     underAsking(true);
 };
+// A LEGACY PAGE'S FRAME ASKS, before each call of its page: is this app used in a role just now? "role": what its
+// plugins send is the dock's to unwind. "none": no role is in use, or the app is the auth service of an account ON
+// THE STACK IN USE (the frame's reading of the chain, `roleAuth`; never the registry's rows): it acts for the person.
+// "unknown": a stack the frame has not confirmed yet; nothing is sent meanwhile.
+window.addEventListener("message", (event: MessageEvent) => {
+    const m = event.data as { type?: unknown; id?: unknown; app?: unknown } | null;
+    if (!m || m.type !== "ROLES_ASK" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source || !isApp(m.app)) return;
+    const slot = frames.get(m.app)?.contentWindow;
+    if (!slot || (event.source as Window).parent !== slot) return;
+    (event.source as Window).postMessage({ type: "ROLES_ASK_REPLY", id: m.id, role: roleWordFor(who, rolePath.length, roleConfirmed, roleAuth, m.app) }, event.origin);
+});
 // THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
 // always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
 // from a window of the supervisor's own origin.
@@ -3225,13 +3246,14 @@ window.addEventListener("message", (event: MessageEvent) => {
     const parent = (event.source as Window).parent;
     if (!slot || (parent !== window && parent !== slot)) return;
     if (!who || !rolePath.length) return back({ role: false });
-    // (The auth services of the stack act for the person who is looking: what they send is theirs, and is not unwound.)
-    if (isApp(m.app) && roleAuth.includes(m.app)) return back({ role: false });
+    // (A stack the frame has not confirmed yet: nothing is sent meanwhile.)
+    if (!roleConfirmed) return back({ role: true, done: true, ok: false, words: "The account you act as is still being confirmed. Try again in a moment" });
     const sender = inUse(who, rolePath);
     const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];
     const read = actions.flatMap((a): Action[] => (isApp(a?.service) && typeof a.method === "string" && typeof a.data === "string" ? [{ sender, service: a.service, method: a.method, data: a.data }] : []));
     back({ role: true });
-    if (m.user !== who || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
+    // (`user`: said by the frame that knows it, the dock's own; a legacy page's frame says none.)
+    if ((m.user !== undefined && m.user !== who) || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
     askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }));
 });
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */

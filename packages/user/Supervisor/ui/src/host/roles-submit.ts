@@ -60,7 +60,7 @@ let asked = 0;
  * Asks the dock, and where a role is in use hands it the send and waits for the end.
  * `actions`: the app's own, without the fuel prefix.
  */
-export const submitInRole = (doors: RoleDoors, app: string, user: string, actions: { service: string; method: string; data: Uint8Array }[]): Promise<RoleSubmitted> =>
+export const submitInRole = (doors: RoleDoors, app: string, user: string | undefined, actions: { service: string; method: string; data: Uint8Array }[]): Promise<RoleSubmitted> =>
     new Promise((resolve) => {
         const id = `${Date.now().toString(36)}-${++asked}`;
         let inRole = false;
@@ -88,5 +88,65 @@ export const submitInRole = (doors: RoleDoors, app: string, user: string, action
             else end({ role: true, answered: true, ok: false, words: words || "it was not sent" });
         });
         let stopTimer = doors.timer(() => end({ role: false, answered: false }), ROLE_ASK_MS);
-        doors.post({ type: ROLES_SUBMIT, id, app, user, actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
+        doors.post({ type: ROLES_SUBMIT, id, app, ...(user === undefined ? {} : { user }), actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
     });
+
+// ---------------------------------------------------------------------
+// THE LEGACY FRAME OF AN APP'S PAGE UNDER THE DOCK (supervisor.ts `entry`, `roleCapture`). A legacy plugin's
+// transaction is made and signed inside the plugins; so the frame asks the dock BEFORE the call whether the page's
+// app is used in a role, and in one it lets nothing be signed or pushed and hands over what the plugins added.
+
+export const ROLES_ASK = "ROLES_ASK";
+export const ROLES_ASK_REPLY = "ROLES_ASK_REPLY";
+
+/** The dock's page as this frame reaches it: the top window, at the origin the browser lists above the app's page. */
+const dockDoors = (): RoleDoors => {
+    const dock = window.location.ancestorOrigins[1];
+    return {
+        post: (message) => window.top?.postMessage(message, dock),
+        hear: (heard) => {
+            const on = (event: MessageEvent) => {
+                if (event.source === window.top && event.origin === dock) heard(event.data);
+            };
+            window.addEventListener("message", on);
+            return () => window.removeEventListener("message", on);
+        },
+        timer: (then, ms) => {
+            const t = setTimeout(then, ms);
+            return () => clearTimeout(t);
+        },
+    };
+};
+
+/** What the dock said of an app: read strictly. Anything that is not one of the three words is "none" only from a dock that did not answer. */
+export const roleWord = (said: unknown): "none" | "role" | "unknown" => (said === "role" ? "role" : said === "none" ? "none" : "unknown");
+
+/**
+ * Is `app` used in a role just now? "role": what its plugins send is the dock's to unwind. "none": no role, or the
+ * app is the auth service of an account on the stack (it acts for the person). "unknown": the dock has a stack it
+ * has not confirmed yet, or said something else: nothing is sent. No answer in time: "none" (a dock that does not
+ * know roles).
+ */
+export const roleOfPage = (app: string, doors: RoleDoors = dockDoors()): Promise<"none" | "role" | "unknown"> =>
+    new Promise((resolve) => {
+        const id = `${Date.now().toString(36)}-${++asked}`;
+        const end = (said: "none" | "role" | "unknown") => {
+            stop();
+            stopTimer();
+            resolve(said);
+        };
+        const stop = doors.hear((data) => {
+            const m = data as { type?: unknown; id?: unknown; role?: unknown } | null;
+            if (m && m.type === ROLES_ASK_REPLY && m.id === id) end(roleWord(m.role));
+        });
+        const stopTimer = doors.timer(() => end("none"), ROLE_ASK_MS);
+        doors.post({ type: ROLES_ASK, id, app });
+    });
+
+/** Hands the dock what a legacy call's plugins added, and waits for how it ended. */
+export const handToDock = async (app: string, actions: { service: string; method: string; data: string }[], doors: RoleDoors = dockDoors()): Promise<{ ok: true } | { ok: false; words: string }> => {
+    if (!actions.length) return { ok: false, words: "Nothing was sent: what was to be sent could not be read" };
+    const said = await submitInRole(doors, app, undefined, actions.map((a) => ({ service: a.service, method: a.method, data: Uint8Array.from(a.data.match(/../g) ?? [], (pair) => parseInt(pair, 16)) })));
+    if (said.role && said.ok) return { ok: true };
+    return { ok: false, words: said.role ? said.words : "Nothing was sent: the dock did not take it for the account you act as" };
+};

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, keptPath, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, keptPath, roleWordFor, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import type { Action, Answer } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -108,6 +108,21 @@ describe("the Roles section and who pays", () => {
         expect(keptPath(JSON.stringify([{ account: "Not A Name", name: "x", level: "view" }]))).toEqual([]);
         expect(keptPath("{")).toEqual([]);
         expect(keptPath(null)).toEqual([]);
+    });
+    it("an auth service is a rung's own only for an account ON THE STACK: any other is an app, and its sends are unwound", () => {
+        // alice > larimerllc: the stack's own services are auth-sig and auth-multi. union-vote is the auth service of an
+        // account she ALSO has a row for in the registry, but it is not on the stack: an app like any other.
+        const auth = ["auth-sig", "auth-multi"];
+        // THE FAULT THIS HOLDS: union-vote's vote going out as alice, with no question.
+        expect(roleWordFor("alice", 1, true, auth, "union-vote")).toBe("role");
+        expect(roleWordFor("alice", 1, true, auth, "auth-multi")).toBe("none");
+        expect(roleWordFor("alice", 1, true, auth, "tokens")).toBe("role");
+        expect(roleWordFor("alice", 0, true, [], "union-vote")).toBe("none");
+    });
+    it("a stack the frame has not confirmed yet sends nothing", () => {
+        // THE FAULT THIS HOLDS: after a reload, a rung's own service judged before the rungs were read.
+        expect(roleWordFor("alice", 1, false, [], "auth-multi")).toBe("unknown");
+        expect(roleWordFor("alice", 1, false, [], "tokens")).toBe("unknown");
     });
     it("who is charged is said in words: each account its own step", () => {
         expect(billedWords("alice", "Larimer LLC")).toBe("Your own step is charged to @alice; what Larimer LLC then does is charged to Larimer LLC.");

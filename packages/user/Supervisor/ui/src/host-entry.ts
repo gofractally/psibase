@@ -149,7 +149,8 @@ const host = createClientPluginHost(
             // frame's parent at the top); or by the frame of an app's page under the dock (host/origin.ts `underDock`).
             const from = serviceFromOrigin(origin);
             const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
-            const app = carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
+            // (An auth service of an account on the stack acts for the person: signed as ever, and nobody is asked.)
+            const app = told === null ? undefined : carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
             const { whereItGoes } = await import("./host/acting");
             let dockSays: boolean | undefined;
             let said: import("./host/roles-submit").RoleSubmitted | undefined;
@@ -194,6 +195,8 @@ const host = createClientPluginHost(
         // A send in a role, unwound by the dock (supervisor.ts `rolesWrap`, `rolesSend`): calls of the legacy kind.
         rolesWrap: async (origin, account, parent, actions, said) => (await legacySupervisor()).rolesWrap(origin, account, parent, actions, said),
         rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),
+        rolesRender: async (origin, action) => (await legacySupervisor()).rolesRender(origin, action),
+        rolesAuthOf: async (origin, account) => (await legacySupervisor()).rolesAuthOf(origin, account),
         rolesLevel: async (origin, account, person) => (await legacySupervisor()).rolesLevel(origin, account, person),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in
         // (signed-mark.ts): elsewhere the legacy path is not loaded for it.

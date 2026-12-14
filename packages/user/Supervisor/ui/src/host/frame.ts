@@ -96,8 +96,8 @@ export type Legacy = {
      * (consent.ts) itself, on what it is about to sign.
      */
     /** Resolves when applied, with the block the transaction is in (0: the node did not say) and the block the session then reads from. */
-    /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none. */
-    submit(origin: string, user: string, transaction: HostTransaction, told?: string): Promise<{ block: number; floor: number }>;
+    /** `told`: the role account the plugin that made the transaction was told it runs as; absent: none; null: the app is the auth service of an account on the stack (it acts for the person). */
+    submit(origin: string, user: string, transaction: HostTransaction, told?: string | null): Promise<{ block: number; floor: number }>;
     /** Takes up, for `origin`'s app, a sign-in that this frame's own storage does not record yet (see `seeded`). Optional. */
     /** `again`: although it was taken up for this origin before (the app has just been entered as another account: `reread`). */
     seed?(origin: string, again?: boolean): Promise<void>;
@@ -129,8 +129,12 @@ export type Legacy = {
     /** A send in a role, unwound by the dock: `wrap` of the auth plugin of `account`, and the sending of what the bottom layer signs (supervisor.ts). Optional. */
     rolesWrap?(origin: string, account: string, parent: string | undefined, actions: WireAction[], said: Uint8Array | undefined): Promise<unknown>;
     rolesSend?(origin: string, person: string, account: string, actions: WireAction[]): Promise<void>;
+    /** What an action says, by the plugin of the service that owns it; undefined: it has no line for it. */
+    rolesRender?(origin: string, action: WireAction): Promise<{ headline: string; detail: string | null } | undefined>;
     /** The level `person` has in `account`, by that account's own auth plugin, asked now (./acting.ts `mayBeTold`). */
-    rolesLevel?(origin: string, account: string, person: string): Promise<string | undefined>;
+    rolesLevel?(origin: string, account: string, person: string): Promise<{ service: string; level: string | undefined } | undefined>;
+    /** The auth service of an account, as the chain says it now. */
+    rolesAuthOf?(origin: string, account: string): Promise<string | undefined>;
     /**
      * A page at its own address (not under the dock, not the terminal) is `account`'s from now: where this device
      * keeps nothing of the account's preferences the frame's own page learns them (host-entry.ts), so that every
@@ -233,7 +237,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         const { checkSubmit } = await import("./consent");
         await checkSubmit(transaction, page, user, await chainIdPromise, await stores(origin, user), shell);
         // (Whether the plugin that made it was told a role account: ./acting.ts `whereItGoes`.)
-        const told = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin)?.told;
+        // (null: the page's app is the auth service of an account on the stack; it acts for the person, and nobody is asked.)
+        const asked = [...pages.values()].find((p) => p.channel === request.channel && p.origin === origin);
+        const told = asked?.told ?? (asked && acting && acting.person === user && acting.auth.includes(asked.channel.app) ? null : undefined);
         const { block, floor } = await legacy.submit(origin, user, transaction, told);
         // The receipt's block is written down for a host that starts in the next moment (this tab
         // reloaded: the host that holds the floor ends with it). A block number and a time, at this
@@ -638,17 +644,25 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const user = page.host ? page.user : undefined;
             if (app !== DOCK_APP || page.channel.app !== DOCK_APP || page.channel.shell !== undefined || page.channel.terminal === true || !user || request.as !== user)
                 return post({ kind: "roles", id: request.id, ok: false, message: "only the dock says which role is in use" });
-            let next = request.account === undefined ? undefined : actingOf(user, request.account, request.auth);
-            let why = request.account !== undefined && !next ? "not a role the host can read" : "";
-            if (next) {
-                // THE LEVEL BOUND, asked now of each account's own auth service: the person in the first account
-                // entered, each account in the one entered from it. The stack is the dock's word; the levels are not.
-                const stack = Array.isArray(request.stack) && request.stack.length <= 8 && request.stack.every((a) => isAccount(a)) ? (request.stack as string[]) : [];
-                const levels = stack.length && stack[stack.length - 1] === next.account ? await Promise.all(stack.map((account, i) => (legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user) ?? Promise.resolve(undefined)).catch(() => undefined))) : [];
-                if (page.closed || page.user !== user) return;
-                if (!mayBeTold(levels)) {
-                    next = undefined;
-                    why = "the account's own sign-in service does not say this person may see it";
+            // WHICH SERVICES ARE A RUNG'S OWN IS READ HERE, FROM THE CHAIN, RUNG BY RUNG: the auth service of the
+            // person and of each account on the stack, each asked NOW for the level of the one who entered it. The
+            // stack is the dock's word; neither the services nor the levels are. (./acting.ts)
+            let next: Acting | undefined;
+            let why = "";
+            if (request.account !== undefined) {
+                const stack = Array.isArray(request.stack) && request.stack.length > 0 && request.stack.length <= 8 && request.stack.every((a) => isAccount(a)) ? (request.stack as string[]) : [];
+                if (!stack.length || stack[stack.length - 1] !== request.account) why = "not a role the host can read";
+                else {
+                    const [own, ...rungs] = await Promise.all([
+                        (legacy.rolesAuthOf?.(page.origin, user) ?? Promise.resolve(undefined)).catch(() => undefined),
+                        ...stack.map((account, i) => (legacy.rolesLevel?.(page.origin, account, i ? stack[i - 1] : user) ?? Promise.resolve(undefined)).catch(() => undefined)),
+                    ]);
+                    if (page.closed || page.user !== user) return;
+                    const services = rungs.map((rung) => rung?.service);
+                    if (!own || services.some((s) => !s)) why = "the sign-in service of an account on the way could not be read";
+                    else if (!mayBeTold(rungs.map((rung) => rung?.level))) why = "the account's own sign-in service does not say this person may see it";
+                    else next = actingOf(user, request.account, [own, ...(services as string[])]);
+                    if (!why && !next) why = "not a role the host can read";
                 }
             }
             // (Refused: no role is in use here, whatever was before.)
@@ -656,9 +670,10 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             await Promise.all([...pages.values()].filter((p) => p !== page && !p.closed).map((p) => (p.changing = p.changing.then(() => changed(p)).catch(() => undefined))));
             if (page.closed || page.user !== user) return;
             if (why) return post({ kind: "roles", id: request.id, ok: false, message: why });
-            return post({ kind: "roles", id: request.id, ok: true, value: acting?.account ?? null });
+            // (Said back: the services that are a rung's own, so that the dock answers the same for a legacy page.)
+            return post({ kind: "roles", id: request.id, ok: true, value: acting ? { account: acting.account, auth: [...acting.auth] } : null });
         }
-        if (request.action === "roles-wrap" || request.action === "roles-send") {
+        if (request.action === "roles-wrap" || request.action === "roles-send" || request.action === "roles-render") {
             // A SEND IN A ROLE, UNWOUND BY THE DOCK (./roles-wire.ts): the `wrap` of an account's own auth plugin, and
             // the sending of what the bottom layer signs. TO THE DOCK'S OWN CHANNEL AND NO OTHER, for the account it
             // is signed in as.
@@ -669,10 +684,14 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             const actions = actionsOf(request.actions);
             if (!isAccount(request.account) || !actions) return fail("not a send the host can read");
             const account = request.account;
+            // (`roles-render`: one action, described by the plugin of the service that owns it, for a layer's ask page.)
+            if (request.action === "roles-render" && actions.length !== 1) return fail("one action is described at a time");
             const doing =
                 request.action === "roles-wrap"
                     ? legacy.rolesWrap?.(page.origin, account, isAccount(request.parent) ? request.parent : undefined, actions, saidOf(request.said))
-                    : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
+                    : request.action === "roles-render"
+                      ? legacy.rolesRender?.(page.origin, actions[0]).then((said) => said ?? null)
+                      : legacy.rolesSend?.(page.origin, user, account, actions).then(() => true);
             if (!doing) return fail("this frame does not unwind sends");
             const said = await doing.then(
                 (value) => ({ ok: true as const, value }),
