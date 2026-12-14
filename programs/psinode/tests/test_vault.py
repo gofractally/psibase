@@ -58,7 +58,15 @@ class TestVault(unittest.TestCase):
         a.shutdown()
         a.insecure_test_mode = False
         a.start()
-        self.assertEqual(claims(), [])
+        # (Its socket is nobody's way in: an admin route is refused, and
+        # so is a request to stop the node. The fault: a node that is not
+        # a test node stopped, or read, by whoever reaches its socket.)
+        with a.get('/native/admin/keys', service='x-admin') as reply:
+            self.assertEqual(reply.status_code, 401)
+        with a.post('/shutdown', service='x-admin', json={'force': False}) as reply:
+            self.assertEqual(reply.status_code, 401)
+        time.sleep(1)
+        self.assertIsNone(a.child.poll())
         for service in ('transact', 'common-api', None):
             with a.get('/common/tapos/head', service=service) as reply:
                 self.assertEqual(reply.status_code, 503)
