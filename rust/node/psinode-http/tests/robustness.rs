@@ -34,6 +34,50 @@ fn no_sockets_left(node: &TestNode) {
     });
 }
 
+/// The node's own addresses are answered only for a request that x-admin
+/// said is an admin's. With x-admin no longer asked (its row with x-http
+/// removed) nobody says so, and every one of them is refused; if x-http
+/// will not remove the row, that is as good.
+#[test]
+fn native_endpoints_need_x_admin_to_say_so() {
+    let Some(node) = TestNode::start("native-unsaid", Setup::default()) else {
+        return;
+    };
+    status_ok(&node);
+    let removed = node
+        .exchange(&post(
+            "x-http",
+            "/unregister_server",
+            "application/json",
+            b"\"x-admin\"",
+        ))
+        .unwrap();
+    if removed.status != 200 {
+        // x-admin stays registered: it is still asked, and still answers.
+        status_ok(&node);
+        return;
+    }
+    for target in [
+        "/native/admin/status",
+        "/native/admin/keys",
+        "/native/admin/keys/devices",
+        "/native/admin/nothing",
+    ] {
+        let reply = node.get("x-admin", target).unwrap();
+        assert_eq!(
+            (reply.status, reply.text().as_str()),
+            (401, "Not authorized"),
+            "{target}"
+        );
+    }
+    for target in ["/native/admin/keys", "/native/admin/keys/unlock"] {
+        let reply = node
+            .exchange(&post("x-admin", target, "application/json", b"{}"))
+            .unwrap();
+        assert_eq!(reply.status, 401, "{target}: {}", reply.text());
+    }
+}
+
 #[test]
 fn native_endpoints_and_static_content() {
     let Some(node) = TestNode::start("native", Setup::default()) else {

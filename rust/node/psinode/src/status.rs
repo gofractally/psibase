@@ -383,6 +383,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// answered by a closure the node thread runs ([`NodeHandle::call`]).
 pub struct StatusEndpoint {
     pub paths: Vec<PathBuf>,
+    /// Whether the node is a test node (`--insecure-test-mode`). On any
+    /// other node there is nobody here who could say that a request is an
+    /// admin's (that is x-admin's to say, and this node has no x-admin),
+    /// so every request is refused.
+    pub test_node: bool,
 }
 
 struct RunningStatusEndpoint {
@@ -402,7 +407,7 @@ fn answer(node: &Node, target: &str) -> (u16, String) {
     }
 }
 
-async fn serve(listener: tokio::net::UnixListener, node: NodeHandle) {
+async fn serve(listener: tokio::net::UnixListener, node: NodeHandle, test_node: bool) {
     loop {
         let Ok((mut stream, _)) = listener.accept().await else {
             return;
@@ -435,7 +440,9 @@ async fn serve(listener: tokio::net::UnixListener, node: NodeHandle) {
             let mut parts = text.lines().next().unwrap_or("").split(' ');
             let method = parts.next().unwrap_or("");
             let target = parts.next().unwrap_or("").to_string();
-            let (status, body) = if method != "GET" {
+            let (status, body) = if !test_node {
+                (401, "{\"error\":\"Not authorized\"}".to_string())
+            } else if method != "GET" {
                 (405, "{\"error\":\"only GET\"}".to_string())
             } else {
                 // The node answers between two events: not while a block
@@ -448,6 +455,7 @@ async fn serve(listener: tokio::net::UnixListener, node: NodeHandle) {
             };
             let reason = match status {
                 200 => "OK",
+                401 => "Unauthorized",
                 404 => "Not Found",
                 405 => "Method Not Allowed",
                 _ => "Service Unavailable",
@@ -474,7 +482,7 @@ impl Subsystem for StatusEndpoint {
             let _ = std::fs::remove_file(path);
             let listener = tokio::net::UnixListener::bind(path)
                 .map_err(|e| format!("listen {}: {e}", path.display()))?;
-            listeners.push(tokio::spawn(serve(listener, node.clone())));
+            listeners.push(tokio::spawn(serve(listener, node.clone(), self.test_node)));
         }
         Ok(Box::new(RunningStatusEndpoint {
             paths: self.paths,

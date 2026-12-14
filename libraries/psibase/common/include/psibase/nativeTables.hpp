@@ -1096,7 +1096,13 @@ namespace psibase
                                   UsageTable,
                                   UsageConfigTable,
                                   SocketIdentityTable,
-                                  RunOriginTable>;
+                                  RunOriginTable,
+                                  // 24, 25 and 26 are the node's own: no
+                                  // service opens them here
+                                  void,
+                                  void,
+                                  void,
+                                  AdminSocketTable>;
       static Tables tables(KvMode mode = KvMode::readWrite)
       {
          return Tables{proxyKvOpen(DbId::native, {}, mode), mode};
