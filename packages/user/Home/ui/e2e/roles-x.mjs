@@ -10,6 +10,10 @@
 // app's plugin: its `wallet_*` methods hand each straight to the host), told the team. As the person the extended
 // public key IS answered (the control); in the role only the status is, a number, and every other one is refused in
 // the same words, and the person's key is in no answer.
+// AND A CLIENT PLUGIN'S OTHER HOST CALLS THAT USE THE PERSON'S KEYS (`app_pub`, `app_xpub`, `app_sign`, `app_decap`,
+// `app_publish`, `app_seal`, `app_open`, and through the key directory's plugin `key_ask`, `key_answer`,
+// `key_answer_open`): each refused in the role in the same words; as the person none is (the control), and the
+// person's key in the app, which the control reads, is in no answer in the role.
 //
 // HOW IT IS RUN (a scratch chain with Home, Supervisor, AuthMulti and Profiles installed, never somebody's demo):
 //   PSIBASE=<the psibase binary> PSIBASE_HOST=<root host> PSIBASE_SCHEME=https PLAYWRIGHT_CORE=<dir with playwright-core>
@@ -18,6 +22,13 @@
 //   ROLES_WALLET_APP=<an account whose site is a page that loads /common/common-lib.js and whose
 //   /client/client-plugin.wasm is the Bitcoin app's client plugin (apps/bitcoin/client-plugin); pre-added in the store
 //   (appstore `setPreAdded`) so that the dock frames it. Nothing of the Bitcoin app's service is needed, or called.>
+//   ROLES_KEYS_APP=<an account, listed and pre-added likewise, whose /client/client-plugin.wasm is this folder's
+//   role-keys-plugin (built: `cargo build --offline -r --target wasm32-unknown-unknown` in e2e/role-keys-plugin). It
+//   passes app_pub, app_xpub, app_sign, app_decap, app_publish, app_seal and app_open through to the host. FOR
+//   key_ask, key_answer AND key_answer_open, which the host lets only the key directory's plugin make, THE SAME
+//   MODULE IS PUT AS key-roots' CLIENT PLUGIN FOR THE TIME OF THE WALK (a folder holding client/client-plugin.wasm,
+//   `psibase files upload <folder> -S key-roots --to /site`), and the package is installed again afterwards
+//   (`psibase install --reinstall KeyRoots`). A scratch chain only.>
 //   node roles-x.mjs <port>
 // (ROLES_BUILD and ROLES_CHAIN are what tools/apps-demo/fuel.sh takes: the team needs fuel to be an account in use.)
 // (Like the other walks here it is run from a folder where `playwright-core` resolves, beside lib.mjs; copied there,
@@ -124,8 +135,28 @@ const walletCalls = [
     ["wallet_ticket", { kind: 1, seed: "bitcoin" }, "vault_ticket (show)"],
     ["wallet_ticket", { kind: 2, seed: "imported/1" }, "vault_ticket (bring in)"],
 ];
-/** The page of the wallet's app, framed by the dock; each call is made by the page to its own app's client plugin, as the account the page is told. */
-const walletAnswers = async () => {
+/**
+ * A CLIENT PLUGIN'S OTHER HOST CALLS THAT USE THE PERSON'S KEYS: [the walk's plugin's method (e2e/role-keys-plugin),
+ * its arguments, the host call it makes]. The `directory_*` ones are made by the key directory's plugin, asked by
+ * this app's. (The bytes are nothing: no key, box or ask that exists.)
+ */
+const KEYS_APP = need("ROLES_KEYS_APP");
+const CONTEXT = Buffer.from("walk/1").toString("hex");
+const ASK = "00".repeat(49);
+const keyCalls = [
+    ["app_pub", { label: "enc" }, "app_pub"],
+    ["app_xpub", { label: "room" }, "app_xpub"],
+    ["app_sign", { expected: "", items: [{ digest: "33".repeat(32), context: CONTEXT }] }, "app_sign"],
+    ["app_decap", { key: { kind: 0, label: "", child: 0 }, expected: "", items: [{ eph: "02" + "11".repeat(32), context: CONTEXT }] }, "app_decap"],
+    ["app_publish", { kind: 1 }, "app_publish"],
+    ["app_seal", { name: "prefs", data: "00" }, "app_seal"],
+    ["app_open", { name: "prefs", sealed: "00".repeat(40) }, "app_open"],
+    ["directory_key_ask", { to: mate, app: KEYS_APP }, "key_ask"],
+    ["directory_key_answer", { from: mate, app: KEYS_APP, ask: ASK }, "key_answer"],
+    ["directory_key_answer_open", { from: mate, app: KEYS_APP, ask: ASK, answer: "00".repeat(66) }, "key_answer_open"],
+];
+/** The page of an app, framed by the dock; each call is made by the page to its own app's client plugin, as the account the page is told. */
+const pluginAnswers = async (WALLET, walletCalls) => {
     await page.goto(`${HOME}/@${WALLET}/`);
     await page.waitForFunction((a) => window.__home?.account && window.__home.active === a, WALLET, { timeout: T });
     let f;
@@ -186,9 +217,14 @@ try {
     const ownCarry = own.out.filter(([, r]) => carries(r, name)).map(([n]) => n);
     say(own.told === name && ownCarry.includes("host:accounts/api.getCurrentUser"), `CONTROL, AS THE PERSON: the page is told ${own.told}; the person is carried by ${JSON.stringify(ownCarry)}`);
     // THE CONTROL OF THE WALLET'S HOST CALLS, as the person: their vault answers the app's extended public key, so the refusal below can fail.
-    const ownWallet = await walletAnswers();
+    const ownWallet = await pluginAnswers(WALLET, walletCalls);
     const ownKey = ownWallet.out.find(([n]) => n === "vault_xpub")?.[1]?.answer;
     say(ownWallet.told === name && typeof ownKey === "string" && /^[0-9a-f]{156}$/i.test(ownKey), `CONTROL, AS THE PERSON: the page of ${WALLET} is told ${ownWallet.told}; its plugin's host calls are answered: ${ownWallet.out.map(([n, r]) => `${n} ${short(r).slice(0, 60)}`).join("; ")}`);
+    // THE CONTROL OF THE OTHER KEY CALLS, as the person: none is refused for a role, and the person's key in the app is answered.
+    const ownKeys = await pluginAnswers(KEYS_APP, keyCalls);
+    const ownAppKey = ownKeys.out.find(([n]) => n === "app_pub")?.[1]?.answer;
+    const roleWords = "Keys are not available while acting as";
+    say(ownKeys.told === name && typeof ownAppKey === "string" && /^[0-9a-f]{66}$/i.test(ownAppKey) && !ownKeys.out.some(([, r]) => JSON.stringify(r).includes(roleWords)), `CONTROL, AS THE PERSON: the page of ${KEYS_APP} is told ${ownKeys.told}; none of its plugin's host calls is refused for a role: ${ownKeys.out.map(([n, r]) => `${n} ${short(r).slice(0, 70)}`).join("; ")}`);
     await page.goto(`${HOME}/`);
     await page.waitForFunction(() => window.__home?.account, null, { timeout: T });
     await page.locator("#me").click();
@@ -206,12 +242,19 @@ try {
     const status = role.out.find(([n]) => n === "host:vault/keys.status")?.[1];
     say(status?.answer?.account === team && !status.answer.page, `host:vault/keys.status names the role and no page: ${short(status ?? { failed: "(not called)" })}`);
     // A CLIENT PLUGIN'S HOST CALLS FOR ITS APP'S OWN KEYS, in the role: the status and nothing else.
-    const roleWallet = await walletAnswers();
+    const roleWallet = await pluginAnswers(WALLET, walletCalls);
     say(roleWallet.told === team, `IN THE ROLE the page of ${WALLET} is told ${roleWallet.told} (the team, ${team})`);
     for (const [hostCall, r] of roleWallet.out) {
         if (hostCall === "vault_status") say(typeof r.answer === "number" && r.answer >= 0 && r.answer <= 3, `${hostCall} (a client plugin's host call) is answered a state, a number, and nothing else: ${short(r)}`);
         else say("failed" in r && r.failed.includes(words), `${hostCall} (a client plugin's host call) is REFUSED in the role, in the words: ${short(r)}`);
         say(!carries(r, name) && !(typeof ownKey === "string" && JSON.stringify(r).toLowerCase().includes(ownKey.toLowerCase())), `${hostCall} carries neither the person nor the person's key in the role`);
+    }
+    // A CLIENT PLUGIN'S OTHER HOST CALLS THAT USE THE PERSON'S KEYS, in the role: every one refused in the words.
+    const roleKeys = await pluginAnswers(KEYS_APP, keyCalls);
+    say(roleKeys.told === team, `IN THE ROLE the page of ${KEYS_APP} is told ${roleKeys.told} (the team, ${team})`);
+    for (const [hostCall, r] of roleKeys.out) {
+        say("failed" in r && r.failed.includes(words), `${hostCall} (a client plugin's host call) is REFUSED in the role, in the words: ${short(r)}`);
+        say(!carries(r, name) && !(typeof ownAppKey === "string" && JSON.stringify(r).toLowerCase().includes(ownAppKey.toLowerCase())), `${hostCall} carries neither the person nor the person's key in the app in the role`);
     }
     say((await page.evaluate(() => window.__home.role?.path?.length)) === 2, "the role is still in use after the calls");
 } catch (e) {
