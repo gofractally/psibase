@@ -1086,6 +1086,10 @@ TEST_CASE("x-admin login: signing in with the passkey")
          refused(f.signInFinish(c, get(c), wrong, f.passkey.sign(wrong, get(c))));
       }
    }
+   // (More sign-ins are begun in this test than are in the life of one
+   // challenge: the node is started again here and below, which forgets
+   // the challenges of the run before and nothing else.)
+   f.start(password);
    {
       // Not the enrolled credential
       auto c = f.signInChallenge();
@@ -1126,6 +1130,7 @@ TEST_CASE("x-admin login: signing in with the passkey")
       refused(f.post("/admin-login/finish", std::string(20000, ' ')));
    }
 
+   f.start(password);
    // The real thing, and then the same message again
    {
       auto c         = f.signInChallenge();
@@ -1153,22 +1158,46 @@ TEST_CASE("x-admin login: signing in with the passkey")
       CHECK(reply.status == HttpStatus::ok);
    }
 
-   // At most 16 challenges are outstanding: the oldest gives way
+   // At most 16 challenges are issued in the life of one: a begin beyond
+   // that is refused, and the ones before it stand
    {
+      // (A start of the node forgets the challenges of the run before.)
+      f.start(password);
       auto first = f.signInChallenge();
-      for (int i = 0; i < 20; ++i)
+      for (int i = 0; i < 15; ++i)
          f.signInChallenge();
       CHECK(challengeCount() == 16);
-      refused(f.signInFinish(first, get(first), auth, f.passkey.sign(auth, get(first))));
+      for (int i = 0; i < 5; ++i)
+      {
+         auto reply = f.post("/admin-login/begin", "{}");
+         CHECK(reply.status == HttpStatus::tooManyRequests);
+         CHECK(hasHeader(reply, "retry-after"));
+      }
+      CHECK(challengeCount() == 16);
+      // (The fault: the first one pushed out by those after it.)
+      auto reply = f.signInFinish(first, get(first), auth, f.passkey.sign(auth, get(first)));
+      INFO(text(reply));
+      CHECK(reply.status == HttpStatus::ok);
+      // A challenge that was used still counts until it expires
+      CHECK(challengeCount() == 16);
+      CHECK(f.post("/admin-login/begin", "{}").status == HttpStatus::tooManyRequests);
    }
    // At most 16 sessions: the oldest gives way
    {
+      f.start(password);
       auto oldest = cookieOf(f.signIn());
       REQUIRE(oldest.size() == 43);
       CHECK(f.state({cookie(oldest)}).signedIn);
       std::string newest;
       for (int i = 0; i < 16; ++i)
+      {
+         // (Seventeen sign-ins are more than are begun in the life of one
+         // challenge: the node is started again part-way, which keeps the
+         // sessions.)
+         if (i == 8)
+            f.start(password);
          newest = cookieOf(f.signIn());
+      }
       CHECK(!f.state({cookie(oldest)}).signedIn);
       CHECK(f.state({cookie(newest)}).signedIn);
       std::size_t sessions = 0;
