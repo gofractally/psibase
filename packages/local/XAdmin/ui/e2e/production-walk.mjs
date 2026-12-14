@@ -234,9 +234,10 @@ const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
  * `page`, what a browser opening the address gets, and where it is sent.
  */
 const visitor = async () => {
-    const asked = await ask(`tokens.${W.host}`, "/", { headers: { Accept: "application/json" } });
-    const page = await ask(`tokens.${W.host}`, "/", { headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } });
-    return { asked: asked.status, page: page.status, to: page.headers.location ?? null, words: asked.text.slice(0, 120) };
+    // (Asked as a browser asks: a page is stored compressed and is sent only to somebody who takes it so.)
+    const asked = await ask(`tokens.${W.host}`, "/", { headers: { Accept: "application/json", "Accept-Encoding": "br, gzip" } });
+    const page = await ask(`tokens.${W.host}`, "/", { headers: { Accept: "text/html", "Accept-Encoding": "br, gzip", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" } });
+    return { asked: asked.status, page: page.status, to: page.headers.location ?? null, ...(asked.status === 200 ? {} : { words: asked.text.slice(0, 120) }) };
 };
 const visitorRefused = async (when) => {
     const v = await visitor();
