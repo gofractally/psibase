@@ -83,6 +83,8 @@ const page = async ({ whoami = [{ account: null }], session = store(), path = "/
     win.top = framed ? {} : win;
     Object.assign(doc, {
         visibilityState: "visible",
+        // (A document that has loaded: the wait for the dock's answer starts then, src/dock.ts.)
+        readyState: "complete",
         createElement: () => {
             const frame = {
                 ...listeners(),
