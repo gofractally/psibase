@@ -342,7 +342,14 @@ class Chain:
             r = subprocess.run([self.psibase, 'key', 'generate'], capture_output=True, text=True, check=True)
             with open(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
                 f.write(r.stdout.split()[0] + '\n')
-            self.state = {'block_key': key, 'merge': a.merge, 'extra': a.node_option}
+            # The producer's ACCOUNT has a key of its own: what the producer
+            # sends, and what the producers authorize, is signed with it. The
+            # block key signs blocks and nothing else.
+            account_key = os.path.join(self.work, 'prod-account.wif')
+            r = subprocess.run([self.psibase, 'key', 'generate'], capture_output=True, text=True, check=True)
+            with open(os.open(account_key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+                f.write(r.stdout.split()[0] + '\n')
+            self.state = {'block_key': key, 'producer_key': account_key, 'merge': a.merge, 'extra': a.node_option}
         self.write_config(self.dir)
         with open(self.state['block_key']) as f:
             secret = f.read().strip()
@@ -354,7 +361,8 @@ class Chain:
                'merge': self.state.get('merge') or 'default (16,2,100000000)'}
         if new:
             t = time.time()
-            self.psibase_cli(['boot', '-a', self.url(), '-p', 'prod', '--block-key', self.state['block_key']])
+            self.psibase_cli(['boot', '-a', self.url(), '-p', 'prod', '--block-key', self.state['block_key'],
+                              '-k', self.state['producer_key']])
             count, since = -1, time.time()
             deadline = time.time() + 300
             while time.time() < deadline:
@@ -376,10 +384,11 @@ class Chain:
                     return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
                 self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                             'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', 'vserver', 31),
-                                     'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}], name='fuel-vserver')
+                                     'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}],
+                          sign=self.state['producer_key'], name='fuel-vserver')
                 self.push([{'sender': 'vserver', 'service': 'vserver', 'method': m,
                             'data': {'idle_ppm': 999998, 'congested_ppm': 999999}} for m in ('cpu_thresholds', 'net_thresholds')],
-                          sign=self.state['block_key'], name='thresholds')
+                          sign=self.state['producer_key'], name='thresholds')
             self.state['congestion_pricing'] = bool(a.congestion_pricing)
             out['congestion_pricing'] = self.state['congestion_pricing']
             self.state['booted'] = True
@@ -447,15 +456,22 @@ class Chain:
         # every node at the producer's head before the set changes
         for o in others:
             self.wait_head(node_socket(o['dir']), o['pid'], self.head() - 1, 300)
+        # A producer authorizes through its ACCOUNT: a producer whose name
+        # is no account's counts for nothing, and with too few that count
+        # the producers could authorize nothing after the change. The
+        # other producers' accounts are open (auth-any): a benchmark's.
+        for o in others:
+            self.psibase_cli(['create', '-a', self.url(), '-s', self.state['producer_key'], '-i', o['name']], timeout=120)
         mode = 'BftConsensus' if a.consensus == 'bft' else 'CftConsensus'
         # (the sender of a transaction pays for it: `producers` needs fuel)
         def address(trustee, beneficiary, kind):
             return {'trustee': trustee, 'beneficiary': beneficiary, 'kind': kind, 'tag': ''}
         self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                     'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', 'producers', 31),
-                             'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}], name='fuel-producers')
+                             'amount': {'value': 10 ** 8}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}],
+                  sign=self.state['producer_key'], name='fuel-producers')
         self.push([{'sender': 'producers', 'service': 'producers', 'method': 'setConsensus',
-                    'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['block_key'], name='consensus')
+                    'data': {'consensus': {mode: {'producers': producers}}}}], sign=self.state['producer_key'], name='consensus')
         self.state['consensus'] = '%s, %d producers' % (a.consensus, len(producers))
         self.save()
         time.sleep(8)
@@ -530,7 +546,7 @@ class Chain:
             with open(os.open(pem, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
                 f.write(r.stdout)
             for attempt in range(8):
-                r = self.psibase_cli(['create', '-a', self.url(), '-s', s['block_key'], '-k', wif, ISSUER], timeout=120, check=False)
+                r = self.psibase_cli(['create', '-a', self.url(), '-s', s['producer_key'], '-k', wif, ISSUER], timeout=120, check=False)
                 if r.returncode == 0:
                     break
                 time.sleep(2)
@@ -542,7 +558,7 @@ class Chain:
             self.push([{'sender': 'prod', 'service': 'tokens', 'method': 'transfer',
                         'data': {'token_id': 1, 'from': address('prod', 'prod', 0), 'to': address('vserver', name, 31),
                                  'amount': {'value': 500000 * 10000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}
-                       for name in [ISSUER, 'transact', 'accounts']], name='fuel')
+                       for name in [ISSUER, 'transact', 'accounts']], sign=s['producer_key'], name='fuel')
             self.push([{'sender': ISSUER, 'service': 'tokens', 'method': 'create',
                         'data': {'precision': 4, 'max_issued': {'value': 9 * 10 ** 15}}}], sign=wif, name='create')
             token = None
@@ -563,7 +579,7 @@ class Chain:
         if a.accounts > first:
             argv = [self.bank, 'setup', '-a', self.url(), '--unix', self.socket,
                     '--accounts', str(a.accounts), '--first', str(first), '--account-key', s['account_wif'],
-                    '--sign', s['account_pem'], '--block-key', s['block_key'], '--issuer', ISSUER,
+                    '--sign', s['account_pem'], '--producer-key', s['producer_key'], '--issuer', ISSUER,
                     '--token-id', str(s['token']), '--balance', str(a.balance), '--fuel', str(a.fuel),
                     '--hot-fuel', str(a.hot_fuel), '--chunk', str(a.chunk), '--parallel', str(a.parallel)]
             head0, cpu0, t = self.head(), cpu_seconds(s['pid']), time.time()
