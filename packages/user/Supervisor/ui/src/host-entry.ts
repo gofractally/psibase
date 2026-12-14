@@ -142,7 +142,7 @@ const host = createClientPluginHost(
             }
             return (await legacySupervisor()).hostIdentity(origin);
         },
-        submit: async (origin, user, transaction) => {
+        submit: async (origin, user, transaction, told) => {
             // WHILE A ROLE IS IN USE the dock unwinds the send and nothing is signed here (host/roles-submit.ts).
             // Asked only for an app the dock shows, after the door passed the transaction: by the dock's ONE frame,
             // for a channel it carries for that app (`view`: the app; the origin is the dock's, and its page is this
@@ -150,10 +150,14 @@ const host = createClientPluginHost(
             const from = serviceFromOrigin(origin);
             const carried = from === DOCK_APP && window.parent === window.top && transaction.view !== undefined && transaction.view !== DOCK_APP && !transaction.terminal;
             const app = carried ? transaction.view : from !== DOCK_APP && underDock() ? from : undefined;
+            const { whereItGoes } = await import("./host/acting");
+            let dockSays: boolean | undefined;
+            let said: import("./host/roles-submit").RoleSubmitted | undefined;
             if (app) {
                 const dock = carried ? origin : window.location.ancestorOrigins[1];
                 const { submitInRole, whyNotHanded } = await import("./host/roles-submit");
-                const said = await submitInRole(
+                const no = whyNotHanded(transaction);
+                const answer = await submitInRole(
                     {
                         post: (message) => window.top?.postMessage(message, dock),
                         hear: (heard) => {
@@ -170,21 +174,27 @@ const host = createClientPluginHost(
                     },
                     app,
                     user,
-                    whyNotHanded(transaction) ? [] : transaction.actions.slice(transaction.fuel),
+                    // (What may not be handed over is not: the dock is asked with nothing, and refuses it in words.)
+                    no || !told ? [] : transaction.actions.slice(transaction.fuel),
                 );
-                if (said.role) {
-                    const no = whyNotHanded(transaction);
-                    if (no) throw new Error(`Nothing was sent: ${no}`);
-                    if (!said.ok) throw new Error(said.words || "Nothing was sent");
-                    // (No block of this frame's: the transaction that went out is the dock's, as the person.)
-                    return { block: 0, floor: 0 };
-                }
+                dockSays = answer.answered ? answer.role : undefined;
+                said = answer;
+                if (answer.role && no) throw new Error(`Nothing was sent: ${no}`);
+            }
+            // WHAT A PLUGIN MADE AS A ROLE NEVER REACHES THE VAULT WITH THE PERSON'S KEY (host/acting.ts).
+            const goes = whereItGoes(!!told, dockSays);
+            if (goes === "nothing") throw new Error(told ? "Nothing was sent: this was made for an account you act as, and the dock did not take it" : "Nothing was sent: you are acting as another account now. Load the page again");
+            if (goes === "dock") {
+                if (!said?.role || !said.ok) throw new Error((said?.role && said.words) || "Nothing was sent");
+                // (No block of this frame's: the transaction that went out is the dock's, as the person.)
+                return { block: 0, floor: 0 };
             }
             return (await legacySupervisor()).hostSubmit(origin, user, transaction);
         },
         // A send in a role, unwound by the dock (supervisor.ts `rolesWrap`, `rolesSend`): calls of the legacy kind.
         rolesWrap: async (origin, account, parent, actions, said) => (await legacySupervisor()).rolesWrap(origin, account, parent, actions, said),
         rolesSend: async (origin, person, account, actions) => (await legacySupervisor()).rolesSend(origin, person, account, actions),
+        rolesLevel: async (origin, account, person) => (await legacySupervisor()).rolesLevel(origin, account, person),
         // Only where this frame is kept apart from the sign-in pages while the browser is signed in
         // (signed-mark.ts): elsewhere the legacy path is not loaded for it.
         seed: async (origin, again) => {

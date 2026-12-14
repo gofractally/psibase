@@ -524,6 +524,15 @@ export class Supervisor implements AppInterface {
         return { service, answer: answerOf(answer) };
     }
 
+    /** THE LEVEL `person` has in `account`, as the plugin of that account's own auth service says NOW (`level` of roles-hook-auth); undefined: no such account. */
+    async rolesLevel(callerOrigin: string, account: string, person: string): Promise<string | undefined> {
+        if (serviceFromOrigin(callerOrigin) !== DOCK_APP) throw new Error("roles: only the dock says which role is in use");
+        const service = await this.rolesAuthService(callerOrigin, account);
+        if (!service) return undefined;
+        const said: unknown = await this.ownCall(callerOrigin, getCallArgs(service, "plugin", ROLES_HOOK, "level", [account, person]));
+        return typeof said === "string" ? said : undefined;
+    }
+
     /**
      * WHAT THE BOTTOM LAYER SIGNS IS SENT, as the signed-in person: actions of the auth service of `account` (the
      * layer that answered them), and of no other service (host/roles-wire.ts `whyNotSent`).

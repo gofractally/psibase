@@ -33,7 +33,8 @@ export const ROLE_ASK_MS = 3000;
 /** How long the unwinding may take: the person may be asked on a page of each layer. */
 export const ROLE_DONE_MS = 10 * 60 * 1000;
 
-export type RoleSubmitted = { role: false } | { role: true; ok: true; result: "proposed" | "sent"; words: string } | { role: true; ok: false; words: string };
+/** `answered`: the dock said it (false: it did not answer in time, and no role is assumed). */
+export type RoleSubmitted = { role: false; answered: boolean } | { role: true; answered: true; ok: true; result: "proposed" | "sent"; words: string } | { role: true; answered: true; ok: false; words: string };
 
 /** What the frame needs of the browser (tests give their own). */
 export type RoleDoors = {
@@ -74,18 +75,18 @@ export const submitInRole = (doors: RoleDoors, app: string, user: string, action
             const words = typeof m.words === "string" ? m.words.replace(/\s+/g, " ").trim().slice(0, 200) : "";
             if (m.role !== true) {
                 // ("No role" is heard only as the FIRST answer: once the dock took the send, nothing is signed here.)
-                if (!inRole) end({ role: false });
+                if (!inRole) end({ role: false, answered: true });
                 return;
             }
             if (!inRole) {
                 inRole = true;
                 stopTimer();
-                stopTimer = doors.timer(() => end({ role: true, ok: false, words: "the dock did not say how the send ended" }), ROLE_DONE_MS);
+                stopTimer = doors.timer(() => end({ role: true, answered: true, ok: false, words: "the dock did not say how the send ended" }), ROLE_DONE_MS);
             }
             if (m.done !== true) return;
-            if (m.ok === true && (m.result === "proposed" || m.result === "sent")) end({ role: true, ok: true, result: m.result, words });
-            else end({ role: true, ok: false, words: words || "it was not sent" });
+            if (m.ok === true && (m.result === "proposed" || m.result === "sent")) end({ role: true, answered: true, ok: true, result: m.result, words });
+            else end({ role: true, answered: true, ok: false, words: words || "it was not sent" });
         });
-        let stopTimer = doors.timer(() => end({ role: false }), ROLE_ASK_MS);
+        let stopTimer = doors.timer(() => end({ role: false, answered: false }), ROLE_ASK_MS);
         doors.post({ type: ROLES_SUBMIT, id, app, user, actions: actions.map((a) => ({ service: a.service, method: a.method, data: toHex(a.data) })) });
     });

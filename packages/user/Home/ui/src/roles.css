@@ -56,3 +56,5 @@ body[data-width="narrow"] #ask-layer { height: 260px; }
 #ask[data-own] #ask-body { display: none; }
 #ask[data-own] #ask-role { width: min(var(--ask-w), 100%); background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; overflow: hidden; }
 #ask[data-own] #ask-layer { height: min(420px, 60vh); }
+/* The dock's own notice after a send in a role became a proposal. */
+#role-note { position: fixed; z-index: 30; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: min(560px, calc(100vw - 24px)); padding: 10px 14px; background: var(--card); color: var(--ink, inherit); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, .18); font-size: 14px; }

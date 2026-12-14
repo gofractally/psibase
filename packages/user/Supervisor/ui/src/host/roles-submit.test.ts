@@ -30,7 +30,7 @@ describe("a client plugin's transaction while a role is in use", () => {
         const t = doors();
         const p = submitInRole(t.d, "wallet", "alice", ACTIONS);
         t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: false });
-        expect(await p).toEqual({ role: false });
+        expect(await p).toMatchObject({ role: false });
         expect(t.listening()).toBe(false);
     });
     it("no answer from the dock in time: signed as before", async () => {
@@ -38,7 +38,7 @@ describe("a client plugin's transaction while a role is in use", () => {
         const p = submitInRole(t.d, "wallet", "alice", ACTIONS);
         expect(t.timers[0].ms).toBe(ROLE_ASK_MS);
         t.timers[0].then();
-        expect(await p).toEqual({ role: false });
+        expect(await p).toEqual({ role: false, answered: false });
     });
     it("a role: waits for the end, and the dock's later 'no role' does not make this frame sign", async () => {
         const t = doors();
@@ -49,7 +49,7 @@ describe("a client plugin's transaction while a role is in use", () => {
         // THE FAULT THIS HOLDS: a "no role" after the dock took the send would have it sent twice, once as the person.
         t.say({ type: ROLES_SUBMIT_REPLY, id, role: false });
         t.say({ type: ROLES_SUBMIT_REPLY, id, role: true, done: true, ok: true, result: "proposed", words: "as larimerllc" });
-        expect(await p).toEqual({ role: true, ok: true, result: "proposed", words: "as larimerllc" });
+        expect(await p).toMatchObject({ role: true, ok: true, result: "proposed", words: "as larimerllc" });
     });
     it("a role, refused: the words, and never 'no role'", async () => {
         const t = doors();
@@ -57,14 +57,14 @@ describe("a client plugin's transaction while a role is in use", () => {
         const id = t.posted[0].id;
         t.say({ type: ROLES_SUBMIT_REPLY, id, role: true });
         t.say({ type: ROLES_SUBMIT_REPLY, id, role: true, done: true, ok: false, words: "It was not gone on with" });
-        expect(await p).toEqual({ role: true, ok: false, words: "It was not gone on with" });
+        expect(await p).toMatchObject({ role: true, ok: false, words: "It was not gone on with" });
     });
     it("an answer to another asking is not heard", async () => {
         const t = doors();
         const p = submitInRole(t.d, "wallet", "alice", ACTIONS);
         t.say({ type: ROLES_SUBMIT_REPLY, id: "other", role: true, done: true, ok: true, result: "sent" });
         t.say({ type: ROLES_SUBMIT_REPLY, id: t.posted[0].id, role: false });
-        expect(await p).toEqual({ role: false });
+        expect(await p).toMatchObject({ role: false });
     });
     it("a result that is not one of the two is a refusal", async () => {
         const t = doors();

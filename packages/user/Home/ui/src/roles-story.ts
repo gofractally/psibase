@@ -9,7 +9,7 @@ const NAMES: Record<string, string> = { "dockers-union": "Dockers Union", "acme-
 /** The story's two auth services: a shared account ("N of M approve"), and a union that votes by weight. */
 const SHARED = "auth-roles";
 const UNION = "union-vote";
-const role = (account: string, level: Level, more: Partial<Role> = {}): Role => ({ account, authService: SHARED, level, public: false, owned: false, deeper: false, waiting: 0, ...more });
+const role = (account: string, level: Level, more: Partial<Role> = {}): Role => ({ account, authService: SHARED, level, public: false, owned: false, deeper: false, waiting: 0, ready: 0, ...more });
 /** The roles of the person (any account that is not one of the story's roles), and of each role. */
 const PERSON: Role[] = [role("acme-treasury", "approve", { deeper: true, waiting: 2 }), role("family", "propose"), role("book-club", "approve"), role("psibase-news", "view", { public: true }), role("dockers-union", "approve", { authService: UNION })];
 const OF_ROLE: Record<string, Role[]> = {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, keptPath, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import type { Action, Answer } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -97,6 +97,17 @@ describe("the Roles section and who pays", () => {
         expect(roleRowWords({ name: "Acme Treasury", level: "approve", public: false, owned: false }, "", 2)).toEqual({ name: "Acme Treasury", small: "as yourself", level: "Approve", waits: "2 waiting" });
         expect(roleRowWords({ name: "Payroll", level: "approve", public: false, owned: true, via: "acme-treasury" }, "Acme Treasury", 0)).toEqual({ name: "Payroll", small: "Owned by Acme Treasury", level: "Approve", waits: "" });
         expect(roleRowWords({ name: "psibase-news", level: "view", public: true, owned: false }, "", 0).small).toBe("Public");
+    });
+    it("ready to send is said beside waiting", () => {
+        expect(roleRowWords({ name: "Acme", level: "approve", public: false, owned: false }, "", 2, 1).waits).toBe("2 waiting · 1 ready to send");
+        expect(roleRowWords({ name: "Acme", level: "approve", public: false, owned: false }, "", 0, 1).waits).toBe("1 ready to send");
+    });
+    it("the stack kept across a reload is read strictly", () => {
+        expect(keptPath(JSON.stringify([{ account: "larimerllc", name: "Larimer LLC", level: "approve" }]))).toEqual([{ account: "larimerllc", name: "Larimer LLC", level: "approve" }]);
+        expect(keptPath(JSON.stringify([{ account: "larimerllc", name: "x", level: "owner" }]))).toEqual([]);
+        expect(keptPath(JSON.stringify([{ account: "Not A Name", name: "x", level: "view" }]))).toEqual([]);
+        expect(keptPath("{")).toEqual([]);
+        expect(keptPath(null)).toEqual([]);
     });
     it("who is charged is said in words: each account its own step", () => {
         expect(billedWords("alice", "Larimer LLC")).toBe("Your own step is charged to @alice; what Larimer LLC then does is charged to Larimer LLC.");

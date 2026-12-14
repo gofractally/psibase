@@ -40,7 +40,17 @@ export type ToHost =
      * the frame's origin has a young record of one (floor-record.ts): the
      * host reads nothing below it. A block number; absent: none.
      */
-    | { t: "hello"; user: string; token: string | undefined; chain: string; siblingTemplate: string; lock: string; floor?: number }
+    | {
+          t: "hello";
+          user: string;
+          /** WHILE A ROLE IS IN USE (./acting.ts): the account the plugins and pages of this host are told. A name: the token, the keys and every check stay `user`'s. Absent: `user`. */
+          told?: string;
+          token: string | undefined;
+          chain: string;
+          siblingTemplate: string;
+          lock: string;
+          floor?: number;
+      }
     /** `shell`: the frame made this channel as the network's terminal page's (./shell.ts), the view of `app`. Said by a frame, which read the page's origin. */
     | { t: "attach"; ch: string; app: string; shell?: string; terminal?: boolean }
     /** For a terminal page's channel: its app's terminal view (`view-module`), or which of `apps` have one (`views`). */

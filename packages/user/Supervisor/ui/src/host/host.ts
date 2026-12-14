@@ -237,6 +237,12 @@ export type SubmitRequest = {
 export type HostDeps = {
     /** "": nobody is signed in; plugins then answer what is public. */
     user: string;
+    /**
+     * WHILE A ROLE IS IN USE (./acting.ts): the account the plugins and the pages are TOLD they run as (the broker's
+     * user, the state's). Everything this host does for them (the token of a query, the check of a transaction, the
+     * keys, the standing permissions) stays `user`'s. Absent: `user`.
+     */
+    told?: string;
     /** The chain's id, hex. */
     chain: string;
     /** The user's token as it is now (it is replaced when the node refuses it). */
@@ -640,7 +646,7 @@ export class ClientHost {
     private start(): Promise<void> {
         return (this.starting ??= this.deps
             .broker()
-            .then((module) => Broker.start(module, this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
+            .then((module) => Broker.start(module, this.deps.told ?? this.deps.user, this.deps.chain, (line) => this.deps.log(`[broker] ${line}`)))
             .then((broker) => {
                 this.broker = broker;
                 // A signed-in user's fuel is kept up by the resource app's plugin, asked by the broker itself.
@@ -696,7 +702,7 @@ export class ClientHost {
     // ------------------------------------------------- what comes out
 
     private stateFor(app: string, loaded: boolean): HostState {
-        const base = { user: this.deps.user, service: app, session: this.deps.session };
+        const base = { user: this.deps.told ?? this.deps.user, service: app, session: this.deps.session };
         if (!loaded) return { ...base, status: "starting", reason: "" };
         const s = this.socketState;
         if (!s || s.status === "live") return { ...base, status: "live", reason: "" };

@@ -48,8 +48,8 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
-import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles } from "./roles-hooks";
+import { type Entered, type Relay, keptPath, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -2054,9 +2054,56 @@ const readRoles = () => {
  * THE ACCOUNT IN USE CHANGED (a role entered or left): nothing of the account before stays loaded, the settings are
  * the new account's (kept per person, per role), and the app in front is loaded anew as it.
  */
+/**
+ * Where Home keeps the stack of the account across a reload of its own page: THIS TAB'S session storage at Home's own
+ * origin (no app's frame is of this origin; another tab has its own stack; it ends with the browser session). What is
+ * read back is only a claim: the supervisor's frame asks each account's own auth service the person's level NOW, and
+ * until it has, nothing an app sends goes out (the frame signs nothing for a page the dock says is in a role).
+ */
+const ROLE_KEY = (account: string) => `psibase-home-role:${account}`;
+const keepRole = () => {
+    if (!who) return;
+    try {
+        if (rolePath.length) sessionStorage.setItem(ROLE_KEY(who), JSON.stringify(rolePath));
+        else sessionStorage.removeItem(ROLE_KEY(who));
+    } catch {
+        /* storage refused: the stack lasts as long as the page */
+    }
+};
+/** The auth services of the stack the frame was last told (they learn the person: what they send is not unwound). */
+let roleAuth: string[] = [];
+/**
+ * THE SUPERVISOR'S FRAME IS TOLD THE ROLE IN USE (roles-hooks.ts `tellRole`). It asks each account's own auth service
+ * the level now; a role it does not confirm is LEFT, with everything, and the panel says so. Resolves when it is told.
+ */
+const sayRole = async (): Promise<void> => {
+    const as = who;
+    if (!as || !carry) return;
+    const stack = rolePath.map((step) => step.account);
+    const same = () => who === as && rolePath.map((step) => step.account).join() === stack.join();
+    const auth = stack.length ? (await Promise.all([as, ...stack].map((account) => roles.authServiceOf(account).catch(() => undefined)))).filter((s): s is string => !!s) : [];
+    if (!same()) return;
+    roleAuth = auth;
+    const told = await tellRole(stack, auth).then(
+        () => true,
+        (e: unknown) => String((e as Error)?.message ?? e),
+    );
+    if (!same() || told === true || !stack.length) return;
+    console.debug(`dock: the role was not confirmed: ${told}`);
+    // SAID IN WORDS, never carried on silently as the person.
+    roleSaid = `You are no longer acting as ${roles.nameOf(stack[stack.length - 1])}.`;
+    roleNote(roleSaid);
+    rolePath = [];
+    roleAuth = [];
+    keepRole();
+    await tellRole([], []).catch(() => undefined);
+};
 const roleChanged = () => {
     const front = active;
     const at = front ? desk.routes[front] : undefined;
+    const as = who;
+    const before = rolePath;
+    keepRole();
     unloadAll();
     roleRows = undefined;
     // (The auth service that may be framed was the account before's.)
@@ -2067,7 +2114,17 @@ const roleChanged = () => {
     draw();
     drawDesktop();
     readRoles();
-    if (front) show(front, at, false);
+    // (The app in front is shown again when the frame knows the role: its plugin starts as the account it is told.)
+    void sayRole().then(() => {
+        if (who !== as) return;
+        if (rolePath !== before) {
+            takeSettings();
+            draw();
+            drawDesktop();
+            readRoles();
+        }
+        if (front && !active) show(front, at, false);
+    });
 };
 /** One role deeper: only one the registry lists for the account in use, at the level it gives NOW. */
 const enterRole = (account: string) => {
@@ -2118,7 +2175,7 @@ const rolesSection = (): Node[] => {
         head,
         ...rows.map((r) => {
             const name = roles.nameOf(r.account);
-            const words = roleRowWords({ ...r, name }, r.via ? roles.nameOf(r.via) : "", r.waiting);
+            const words = roleRowWords({ ...r, name }, r.via ? roles.nameOf(r.via) : "", r.waiting, r.ready);
             return el(
                 "button",
                 { class: "item role-row", type: "button", "data-role-enter": r.account, "aria-label": `Act as ${words.name}: ${words.level}${words.waits ? `, ${words.waits}` : ""}` },
@@ -2554,6 +2611,11 @@ document.addEventListener("click", (event) => {
             return drawPanels();
         case "ask-close":
             return endAsking(true);
+        case "role-note-close":
+            return void document.getElementById("role-note")?.remove();
+        case "role-note-page":
+            document.getElementById("role-note")?.remove();
+            return showRolePage();
         case "ask-role-page":
             // (After a send that was not sent: the page of the account in use at its own auth service.)
             endAsking(true);
@@ -3091,6 +3153,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                 else carry?.roleAnswer(mine, { result: relayAnswer(relay) });
                 // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
                 tell(mine.askerApp, { type: "role-sent", answer: relayAnswer(relay), id, account: relay.order[0] });
+                if (relayAnswer(relay) === "proposed") roleNote(`Proposed for ${roles.nameOf(relay.order[0])} — waiting for approval`, true);
                 delete mine.roleSend;
                 endAsking(true);
             },
@@ -3105,6 +3168,18 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
             },
         );
     }
+};
+/**
+ * THE DOCK'S OWN SMALL NOTICE after a send in a role became a proposal: the app that sent may well say "Saved".
+ * It says what happened and has the press to the account's page at its own auth service.
+ */
+let roleNoteTimer = 0;
+const roleNote = (words: string, page = false) => {
+    document.getElementById("role-note")?.remove();
+    clearTimeout(roleNoteTimer);
+    const note = el("div", { id: "role-note", role: "status" }, el("span", {}, words), ...(page ? [el("button", { class: "link", type: "button", "data-do": "role-note-page" }, "See it")] : []), el("button", { class: "link", type: "button", "data-do": "role-note-close", "aria-label": "Close" }, "×"));
+    document.body.append(note);
+    roleNoteTimer = window.setTimeout(() => note.remove(), 20_000);
 };
 /** How many times in a row one layer's page may be put up for one send. */
 const MAX_LAYER_ASKS = 3;
@@ -3150,6 +3225,8 @@ window.addEventListener("message", (event: MessageEvent) => {
     const parent = (event.source as Window).parent;
     if (!slot || (parent !== window && parent !== slot)) return;
     if (!who || !rolePath.length) return back({ role: false });
+    // (The auth services of the stack act for the person who is looking: what they send is theirs, and is not unwound.)
+    if (isApp(m.app) && roleAuth.includes(m.app)) return back({ role: false });
     const sender = inUse(who, rolePath);
     const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];
     const read = actions.flatMap((a): Action[] => (isApp(a?.service) && typeof a.method === "string" && typeof a.data === "string" ? [{ sender, service: a.service, method: a.method, data: a.data }] : []));
@@ -3705,8 +3782,10 @@ const start = (account_: string | null) => {
     listAsk++;
     // (Another account, or nobody: the last one's connection to the introducer is closed and nothing of it is kept.)
     if (who !== account_) peer.reset();
-    // (Another account, or nobody: no role of the last one is kept.)
-    rolePath = [];
+    // (Another account, or nobody: no role of the last one is in use. The account's own stack, kept across a reload of
+    // this page, is taken up again; the supervisor's frame confirms it or it is left: `sayRole`, below.)
+    rolePath = account_ ? keptPath(sessionStorage.getItem(ROLE_KEY(account_))) : [];
+    roleAuth = [];
     roleRows = undefined;
     roleSaid = "";
     sessionAuth = undefined;
@@ -3762,6 +3841,18 @@ const start = (account_: string | null) => {
             (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP),
         device: onDevice,
     });
+    // (A stack kept from before this page was loaded: the frame is told it, and confirms it or it is left.)
+    if (rolePath.length) {
+        const as = who;
+        const before = rolePath;
+        void sayRole().then(() => {
+            if (who !== as || rolePath === before) return;
+            takeSettings();
+            draw();
+            drawDesktop();
+            readRoles();
+        });
+    }
     if (!listening) {
         listening = true;
         // (The account paid for a transaction, or its balance moved: the bar's figures are asked for again.)

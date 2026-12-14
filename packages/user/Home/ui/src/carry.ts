@@ -137,7 +137,7 @@ export interface Carrier {
      * the frame finds from the chain) and `roles-send` (what the bottom layer signs, sent as the person `as`).
      * Resolves with the frame's answer; rejects with its words.
      */
-    roles(action: "roles-wrap" | "roles-send", as: string, payload: object): Promise<unknown>;
+    roles(action: "roles-wrap" | "roles-send" | "roles-use", as: string, payload: object): Promise<unknown>;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
     /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */
@@ -297,6 +297,16 @@ export const carrier = (deps: {
     let sealId = 100;
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    /**
+     * WHO A HOST OF AN APP'S CHANNEL RUNS FOR, from the account its state names. In a role the supervisor's frame
+     * tells an app's plugin the ROLE account (Supervisor host/acting.ts), and that is the account the dock itself told
+     * the page (`shownTo`): such a host runs for the person the dock is signed in as, and is not "another account".
+     */
+    const entered = (told: string | undefined): string | undefined => {
+        const role = deps.shownTo?.();
+        const person = deps.who();
+        return told !== undefined && role && person && role !== person && told === role ? person : told;
+    };
     /** The dock's requests for a send in a role that wait for the frame's answer (`roles`). */
     const roling = new Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     return {
@@ -536,7 +546,7 @@ export const carrier = (deps: {
             const mine = asks.get(m.channel);
             if (mine) {
                 const said = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; json?: unknown; message?: unknown; name?: unknown; state?: { session?: unknown } };
-                const runsAs = userOfState(m.payload);
+                const runsAs = entered(userOfState(m.payload));
                 if (runsAs !== undefined) {
                     deps.device(runsAs);
                     // (Another session of the host: what was asked of the last one is not answered any more.)
@@ -565,7 +575,7 @@ export const carrier = (deps: {
             // never held the account the node's session names: see the top of this file). The page is NOT told: it
             // never acts or draws as another account, or as a visitor with its own "Sign in", inside this account's
             // dock. The dock is told, and puts it right.
-            const runsAs = userOfState(m.payload);
+            const runsAs = entered(userOfState(m.payload));
             if (runsAs !== undefined) {
                 const shown = deps.who();
                 deps.device(runsAs);

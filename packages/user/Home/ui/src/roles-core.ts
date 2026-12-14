@@ -84,11 +84,12 @@ export const barOf = (person: string, path: RolePath): { crumbs: Crumb[]; deepes
 };
 
 /** The words of one row of the Roles section. */
-export const roleRowWords = (role: { name: string; level: Level; public: boolean; owned: boolean; via?: string }, viaName: string, waiting: number): { name: string; small: string; level: string; waits: string } => ({
+export const roleRowWords = (role: { name: string; level: Level; public: boolean; owned: boolean; via?: string }, viaName: string, waiting: number, ready = 0): { name: string; small: string; level: string; waits: string } => ({
     name: role.name,
     small: role.owned && role.via ? `Owned by ${viaName}` : role.via ? `via ${viaName}` : role.public ? "Public" : "as yourself",
     level: role.level === "none" ? "" : LEVEL_NAME[role.level],
-    waits: waiting > 0 ? `${waiting} waiting` : "",
+    // (Waiting: what this person can still approve. Ready: approved, and only waiting to be sent.)
+    waits: [waiting > 0 ? `${waiting} waiting` : "", ready > 0 ? `${ready} ready to send` : ""].filter(Boolean).join(" · "),
 });
 
 /**
@@ -183,3 +184,15 @@ export const viewRefusal = (person: string, path: RolePath, nameOf: (account: st
 export const settingsOwner = (person: string, path: RolePath): { person: string; role: string | undefined } => ({ person, role: path.length ? path[path.length - 1].account : undefined });
 /** The name a device keeps a person's settings in a role under: beside the person's own, never the same. */
 export const settingsSlot = (person: string, path: RolePath): string => (path.length ? `${person}/roles/${path[path.length - 1].account}` : person);
+
+/** The role stack as Home keeps it across a reload of its page, read strictly; anything else is no stack. */
+export const keptPath = (text: string | null): Entered[] => {
+    try {
+        const kept: unknown = JSON.parse(text ?? "null");
+        if (!Array.isArray(kept) || kept.length > MAX_PATH) return [];
+        const ok = kept.every((s: Partial<Entered> | null) => !!s && typeof s.account === "string" && /^[a-z][a-z0-9-]{0,17}$/.test(s.account) && typeof s.name === "string" && s.name.length <= 64 && (s.level === "view" || s.level === "propose" || s.level === "approve") && (s.ownedBy === undefined || typeof s.ownedBy === "string"));
+        return ok ? (kept as Entered[]).map((s) => ({ account: s.account, name: s.name, level: s.level, ...(s.ownedBy ? { ownedBy: s.ownedBy } : {}) })) : [];
+    } catch {
+        return [];
+    }
+};

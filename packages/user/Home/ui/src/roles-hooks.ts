@@ -31,6 +31,8 @@ export interface Role {
     deeper: boolean;
     /** How many proposals of it await the asker. */
     waiting: number;
+    /** Proposals of the account that are approved and only wait to be sent (the registry's `ready`; 0 where it says none). */
+    ready: number;
 }
 
 /**
@@ -162,7 +164,7 @@ const roleOf = (row: unknown): Role | undefined => {
     const r = given && { ...given, authService: given.authService ?? given.auth_service };
     if (!r || typeof r.account !== "string" || !ACCOUNT.test(r.account) || typeof r.authService !== "string" || !ACCOUNT.test(r.authService) || typeof r.level !== "string" || !LEVELS.has(r.level)) return undefined;
     const via = typeof r.via === "string" && ACCOUNT.test(r.via) ? r.via : undefined;
-    return { account: r.account, authService: r.authService, level: r.level as Level, public: r.public === true, owned: r.owned === true, ...(via ? { via } : {}), deeper: r.deeper === true, waiting: typeof r.waiting === "number" && r.waiting > 0 ? Math.floor(r.waiting) : 0 };
+    return { account: r.account, authService: r.authService, level: r.level as Level, public: r.public === true, owned: r.owned === true, ...(via ? { via } : {}), deeper: r.deeper === true, waiting: typeof r.waiting === "number" && r.waiting > 0 ? Math.floor(r.waiting) : 0, ready: typeof (r as { ready?: unknown }).ready === "number" && ((r as { ready: number }).ready) > 0 ? Math.floor((r as { ready: number }).ready) : 0 };
 };
 /** The role registry's app: the one whose client plugin the dock asks which accounts an account may act as. */
 export const REGISTRY_APP = "roles";
@@ -170,8 +172,15 @@ export const REGISTRY_APP = "roles";
 let plugin: (app: string, method: string, args: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
 export const connectRoles = (ask: typeof plugin): void => void (plugin = ask);
 /** The dock's two requests of the supervisor's frame for a send in a role (carry.ts `roles`), given by main.ts. */
-let request: (action: "roles-wrap" | "roles-send", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
+let request: (action: "roles-wrap" | "roles-send" | "roles-use", payload: object) => Promise<unknown> = () => Promise.reject(new Error("no supervisor yet"));
 export const connectRolesSend = (ask: typeof request): void => void (request = ask);
+/**
+ * THE SUPERVISOR'S FRAME IS TOLD WHICH ROLE IS IN USE (Supervisor host/acting.ts), or that none is: from then on the
+ * plugin of an app the dock shows is told the role account. `stack`: the accounts entered, in order; `auth`: the auth
+ * services of the person and of each of them. The frame asks each account's own auth service the level NOW and
+ * refuses a role it does not confirm: rejects with its words.
+ */
+export const tellRole = (stack: readonly string[], auth: readonly string[]): Promise<unknown> => request("roles-use", stack.length ? { account: stack[stack.length - 1], stack: [...stack], auth: [...auth] } : {});
 /** An action as it crosses to the supervisor's frame: its argument is the hex its service's plugin answered, never read here. */
 const wire = (a: Action) => ({ sender: a.sender, service: a.service, method: a.method, data: typeof a.data === "string" ? a.data : "" });
 /** How each layer page that is up is told something. */
