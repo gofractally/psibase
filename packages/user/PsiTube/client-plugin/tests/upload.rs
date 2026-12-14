@@ -11,7 +11,7 @@ use played::{serve, CHAIN_HEX, DOMAIN, LISTED, NODE, NOW, OUTSIDE};
 use psibase_client_plugin::envelope::{Envelope, OK};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psitube_client_plugin::__dispatcher as plugin;
-use psitube_client_plugin::api::{HostAt, Stored, LIST, PUBLIC, SIGNED_IN};
+use psitube_client_plugin::api::{Cut, HostAt, Piece, Stored, LIST, PUBLIC, SIGNED_IN};
 use psitube_core as core;
 use std::cell::RefCell;
 use xfiles_wire as wire;
@@ -224,4 +224,59 @@ fn an_upload_holds_no_more_blocks_than_its_bound() {
     let before = outside();
     assert!(put("hosta", &bound.to_le_bytes()).unwrap_err().contains("at most"));
     assert_eq!(outside(), before, "the block over the bound is sent nowhere");
+}
+
+fn write(host: &str, cut: &Cut) -> Result<Vec<u8>, String> {
+    call("upload_manifest", psio::to_pssz(&(host.to_string(), cut.clone()))).map(|b| psio::from_pssz(&b).unwrap())
+}
+
+#[test]
+fn a_video_the_page_cut_gets_its_manifest_from_what_was_stored() {
+    begin();
+    // Segments of unlike sizes and lengths, so that their order, each one's size and the peak rate all show.
+    let init = vec![0x21u8; 700];
+    let segments: Vec<(Vec<u8>, u32)> = vec![(vec![0x22; 9000], 4000), (vec![0x23; 30_000], 1500), (vec![0x24; 5000], 3000)];
+    let stray = vec![0x29u8; 800];
+    for block in [&init, &stray].into_iter().chain(segments.iter().map(|(bytes, _)| bytes)) {
+        put("hosta", block).unwrap();
+    }
+    let cut = Cut { codecs: "avc1.64001e,mp4a.40.2".into(), width: 640, height: 360, init: id_of(&init), segments: segments.iter().map(|(bytes, ms)| Piece { cid: id_of(bytes), duration_ms: *ms }).collect() };
+    let stored_before = NODE.with(|n| n.borrow().blocks.len());
+
+    // REFUSED, AND NOTHING STORED: a segment or an init that was not stored in this upload (stored nowhere; or the
+    // id of bytes this person never sent); a length no segment has; another app's page.
+    let never = id_of(&[0x55u8; 64]);
+    let mut wrong = cut.clone();
+    wrong.segments[1].cid = never.clone();
+    assert!(write("hosta", &wrong).unwrap_err().contains("was not stored in this upload"));
+    let mut wrong = cut.clone();
+    wrong.init = never;
+    assert!(write("hosta", &wrong).unwrap_err().contains("was not stored in this upload"));
+    let mut wrong = cut.clone();
+    wrong.segments[0].cid.truncate(20);
+    assert!(write("hosta", &wrong).unwrap_err().contains("was not stored in this upload"));
+    for length in [0, core::MAX_SEGMENT_MS + 1] {
+        let mut wrong = cut.clone();
+        wrong.segments[2].duration_ms = length;
+        assert!(write("hosta", &wrong).unwrap_err().contains("duration"));
+    }
+    assert!(call_from("ipfs/view", "ipfs", "upload_manifest", psio::to_pssz(&("hosta".to_string(), cut.clone()))).is_err());
+    // (Stored at this host by this person, but the upload asked about is at a host where nothing was stored.)
+    assert!(write("hostb", &cut).unwrap_err().contains("was not stored in this upload"));
+    assert_eq!(NODE.with(|n| n.borrow().blocks.len()), stored_before, "none of that stored a block");
+
+    // THE MANIFEST IS THE ONE THE MANIFEST CODE MAKES FROM THE BYTES THEMSELVES: each size is what was stored, the
+    // order is the cut's, the peak is counted (here the second segment's: 30,000 bytes in a second and a half).
+    let parts: Vec<(&[u8], u32)> = segments.iter().map(|(bytes, ms)| (&bytes[..], *ms)).collect();
+    let rendition = core::rendition("avc1.64001e,mp4a.40.2", 640, 360, &init, &parts);
+    assert_eq!(rendition.bandwidth, 160_000);
+    let expected = core::pack(&core::VideoManifest { version: core::VERSION, renditions: vec![rendition] }).unwrap();
+    let id = write("hosta", &cut).unwrap();
+    assert_eq!(id, id_of(&expected));
+    NODE.with(|n| assert_eq!(n.borrow().blocks.get(&text(&expected)), Some(&expected), "the host has that block"));
+
+    // And it is adopted as a prepared video's is: the manifest and what it names, not the stray block.
+    let stored = adopt("hosta", SIGNED_IN).unwrap();
+    assert_eq!(stored, Stored { manifest: id, duration_ms: 8500, width: 640, height: 360, bytes: 44_000, blocks: 5 });
+    assert!(!live().contains(&text(&stray)));
 }

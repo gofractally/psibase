@@ -8,7 +8,7 @@
 
 pub use psitube_client_api as api;
 
-use api::{ApiHandler, HostAt, NewVideo, Playing, Stored, Video, Videos, CID_LEN, LIST, MAX_HOSTS, MAX_PAGE, MAX_TITLE, PUBLIC, SIGNED_IN};
+use api::{ApiHandler, Cut, HostAt, NewVideo, Playing, Stored, Video, Videos, CID_LEN, LIST, MAX_HOSTS, MAX_PAGE, MAX_TITLE, PUBLIC, SIGNED_IN};
 use psibase_client_plugin::{envelope, host, kind, rt, Error, Remote, Result};
 use psitube_core::VideoManifest;
 use serde_json::Value;
@@ -415,6 +415,35 @@ async fn own_host(host: &str) -> Result<HostAt> {
 }
 
 /// Whose upload to which host: what one account stored is not another's to adopt.
+/// Stores one block of `user`'s upload at `host` and notes it in the draft.
+async fn store_block(user: &str, host: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() > psitube_core::MAX_BLOCK as usize {
+        return Err(Error::new(format!("a block is at most {} bytes", psitube_core::MAX_BLOCK)));
+    }
+    let key = draft_of(user, host);
+    if DRAFTS.with(|d| d.borrow().get(&key).is_some_and(|draft| draft.stored.len() >= api::MAX_UPLOAD_BLOCKS)) {
+        return Err(Error::new(format!("an upload holds at most {} blocks", api::MAX_UPLOAD_BLOCKS)));
+    }
+    let at = own_host(host).await?;
+    let store = session_as(user, &at).await?;
+    let cid = match store.put(&bytes).await {
+        Ok(cid) => cid,
+        Err(error) => {
+            forget(user, &at.domain);
+            return Err(error);
+        }
+    };
+    DRAFTS.with(|d| {
+        let mut d = d.borrow_mut();
+        let draft = d.entry(key).or_default();
+        draft.stored.insert(cid.clone(), bytes.len() as u64);
+        if psitube_core::open(&cid, &bytes).is_ok() && !draft.manifests.iter().any(|(id, _)| *id == cid) {
+            draft.manifests.push((cid.clone(), bytes));
+        }
+    });
+    Ok(cid)
+}
+
 fn draft_of(user: &str, host: &str) -> (String, String) {
     (user.to_string(), host.to_string())
 }
@@ -451,31 +480,28 @@ impl ApiHandler for PsiTube {
 
     async fn upload_block(&self, host: String, bytes: Vec<u8>) -> Result<Vec<u8>> {
         let user = own_page()?;
-        if bytes.is_empty() || bytes.len() > psitube_core::MAX_BLOCK as usize {
-            return Err(Error::new(format!("a block is at most {} bytes", psitube_core::MAX_BLOCK)));
-        }
-        let key = draft_of(&user, &host);
-        if DRAFTS.with(|d| d.borrow().get(&key).is_some_and(|draft| draft.stored.len() >= api::MAX_UPLOAD_BLOCKS)) {
-            return Err(Error::new(format!("an upload holds at most {} blocks", api::MAX_UPLOAD_BLOCKS)));
-        }
-        let at = own_host(&host).await?;
-        let store = session_as(&user, &at).await?;
-        let cid = match store.put(&bytes).await {
-            Ok(cid) => cid,
-            Err(error) => {
-                forget(&user, &at.domain);
-                return Err(error);
-            }
+        store_block(&user, &host, bytes).await
+    }
+
+    async fn upload_manifest(&self, host: String, cut: Cut) -> Result<Vec<u8>> {
+        let user = own_page()?;
+        // EACH SEGMENT'S SIZE IS WHAT WAS STORED IN THIS UPLOAD: an id that was not is refused, and nothing is stored.
+        let sizes = DRAFTS.with(|d| d.borrow().get(&draft_of(&user, &host)).map(|draft| draft.stored.clone())).unwrap_or_default();
+        let stored = |id: &[u8]| -> Result<([u8; 36], u64)> {
+            let (id, size) = sizes.get_key_value(id).ok_or_else(|| Error::new("the cut names a block that was not stored in this upload"))?;
+            // (What the store answered for a block it took: a content id, 36 bytes.)
+            let mut cid = [0u8; 36];
+            cid.copy_from_slice(id);
+            Ok((cid, *size))
         };
-        DRAFTS.with(|d| {
-            let mut d = d.borrow_mut();
-            let draft = d.entry(key).or_default();
-            draft.stored.insert(cid.clone(), bytes.len() as u64);
-            if psitube_core::open(&cid, &bytes).is_ok() && !draft.manifests.iter().any(|(id, _)| *id == cid) {
-                draft.manifests.push((cid.clone(), bytes));
-            }
-        });
-        Ok(cid)
+        let mut segments = Vec::with_capacity(cut.segments.len());
+        for piece in &cut.segments {
+            let (cid, size) = stored(&piece.cid)?;
+            segments.push(psitube_core::Segment { cid, bytes: size as u32, duration_ms: piece.duration_ms });
+        }
+        let rendition = psitube_core::Rendition { codecs: cut.codecs, width: cut.width, height: cut.height, bandwidth: psitube_core::peak(&segments), init: stored(&cut.init)?.0, segments };
+        let block = psitube_core::pack(&VideoManifest { version: psitube_core::VERSION, renditions: vec![rendition] }).map_err(Error::new)?;
+        store_block(&user, &host, block).await
     }
 
     async fn upload_adopt(&self, host: String, read: u8) -> Result<Stored> {

@@ -156,27 +156,34 @@ pub fn open(cid: &[u8], bytes: &[u8]) -> Result<VideoManifest, String> {
 /// What a segmenter made, for one rendition: each piece's bytes are named
 /// by their own content id, and the peak rate is counted.
 pub fn rendition(codecs: &str, width: u16, height: u16, init: &[u8], segments: &[(&[u8], u32)]) -> Rendition {
-    let peak = segments
+    let segments: Vec<Segment> = segments
         .iter()
-        .filter(|(_, ms)| *ms > 0)
-        .map(|(bytes, ms)| (bytes.len() as u64 * 8000).div_ceil(*ms as u64))
-        .max()
-        .unwrap_or(0);
+        .map(|(bytes, ms)| Segment {
+            cid: Cid::of_chunk(bytes).to_bytes(),
+            bytes: bytes.len() as u32,
+            duration_ms: *ms,
+        })
+        .collect();
     Rendition {
         codecs: codecs.to_string(),
         width,
         height,
-        bandwidth: peak.min(u32::MAX as u64) as u32,
+        bandwidth: peak(&segments),
         init: Cid::of_chunk(init).to_bytes(),
-        segments: segments
-            .iter()
-            .map(|(bytes, ms)| Segment {
-                cid: Cid::of_chunk(bytes).to_bytes(),
-                bytes: bytes.len() as u32,
-                duration_ms: *ms,
-            })
-            .collect(),
+        segments,
     }
+}
+
+/// The peak rate of a rendition's segments, bits a second: the most any
+/// one of them needs (its bytes over the time it plays).
+pub fn peak(segments: &[Segment]) -> u32 {
+    segments
+        .iter()
+        .filter(|segment| segment.duration_ms > 0)
+        .map(|segment| (segment.bytes as u64 * 8000).div_ceil(segment.duration_ms as u64))
+        .max()
+        .unwrap_or(0)
+        .min(u32::MAX as u64) as u32
 }
 
 /// The ids a rendition names, the init first: what a root order adopts

@@ -116,6 +116,27 @@ pub struct Stored {
     pub blocks: u32,
 }
 
+/// One segment a cutter made, by the id `upload_block` answered for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Piece {
+    pub cid: Vec<u8>,
+    pub duration_ms: u32,
+}
+
+/// What a cutter says of the video it cut and stored block by block:
+/// the plugin writes the manifest from it (`upload_manifest`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Cut {
+    /// As a playlist says them: "avc1.64001f,mp4a.40.2".
+    pub codecs: String,
+    pub width: u16,
+    pub height: u16,
+    /// The init block's id.
+    pub init: Vec<u8>,
+    /// The segments in playing order.
+    pub segments: Vec<Piece>,
+}
+
 /// The most blocks one upload holds before it is adopted.
 pub const MAX_UPLOAD_BLOCKS: usize = 4096;
 
@@ -171,6 +192,12 @@ interface! {
         /// account's own hosts: its content id. Stored is not kept: a
         /// block no root names goes after the host's window.
         fn upload_block(host: String, bytes: Vec<u8>) -> Vec<u8>;
+        /// Writes and stores THE MANIFEST of a video the page cut itself,
+        /// whose init and segments `upload_block` stored at `host` in
+        /// this upload: every id in `cut` must be one of those (each
+        /// segment's size is what was stored, never what the page says).
+        /// The manifest block's id. Then `upload_adopt`.
+        fn upload_manifest(host: String, cut: Cut) -> Vec<u8>;
         /// Adopts what `upload_block` stored at `host` since the last
         /// adoption there: exactly ONE of the blocks is a manifest, and
         /// EVERY block it names was stored. One root order, signed with
