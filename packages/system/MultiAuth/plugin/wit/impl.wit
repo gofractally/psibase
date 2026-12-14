@@ -1,0 +1,12 @@
+package auth-multi:plugin;
+
+world impl {
+    include transact:plugin/imports;
+    include host:client/imports;
+    include host:http/imports;
+    include supervisor:roles/imports;
+
+    include supervisor:roles/hook-auth;
+
+    export api;
+}

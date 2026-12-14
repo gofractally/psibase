@@ -1,0 +1,25 @@
+<!doctype html>
+<!--
+    The page of a shared account (auth-multi): People, Waiting. The account is named in the address
+    (#/<account>/people). Plain modules over the network's shared library; nothing is built.
+    main.js, the styles and the drawing are the account page's (packages/system/AuthSig/ui/site); what is this
+    service's own is page-config.js, hooks.js (the one module that reads and sends) and the ask page.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <title>Shared account</title>
+        <link rel="stylesheet" href="/base.css" />
+        <link rel="stylesheet" href="/shared.css" />
+        <link rel="stylesheet" href="/page.css" />
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body data-width="wide">
+        <div class="frame"><div class="acct-page tabbed" id="page"><p class="dim" id="starting">Starting…</p></div></div>
+        <script type="module" src="/main.js"></script>
+    </body>
+</html>

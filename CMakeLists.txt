@@ -795,6 +795,7 @@ add_rs_component_workspace(packages/:Plugins
     auth-any
     auth-none
     auth-delegate
+    auth-multi
     auth-sig
     base64
     brotli-codec
@@ -826,6 +827,12 @@ add_rs_component_workspace(packages/:Plugins
 )
 
 include(GNUInstallDirs)
+
+# Roles (gofractally/psibase#2536): the plugins and terminal sides of auth-multi, roles and auth-sig, put
+# where their packages take them from (ROLES_UI_*).
+include(packages/system/MultiAuth/ui/roles-ui.cmake)
+# Union Vote, an auth service of the same roles work: the modules of its site (UNBUILT, see the file).
+include(packages/user/UnionVote/union-vote.cmake)
 
 # Build service packages
 include(libraries/psibase/sdk/pack_service.cmake)
@@ -1298,6 +1305,47 @@ cargo_psibase_package(
     TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
 )
 
+# Shared accounts (gofractally/psibase#2536): `roles`, the registry auth
+# services publish to; `auth-multi`, the basic auth service of a shared
+# account; and the test definer of its tests. Built and in the package
+# index, so that a chain can install them; in no default set yet.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Roles.psi
+    PATH packages/system/Roles
+    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+    DEPENDS RolesUiClientPlugins
+)
+
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/MultiAuth.psi
+    PATH packages/system/MultiAuth
+    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+    DEPENDS RolesUiClientPlugins
+)
+# Their sites carry modules built outside cargo-psibase (packages/system/MultiAuth/ui/roles-ui.cmake:
+# the registry's client plugin; auth-multi's plugin and client plugin), taken from <package>/*/dist. As
+# with VirtualServer above, the packages wait for them by these lines.
+add_dependencies(Roles_ext RolesUiClientPlugins)
+add_dependencies(MultiAuth_ext RolesUiClientPlugins RolesUiAuthMultiPlugin)
+add_dependencies(MultiAuth RolesUiAuthMultiPlugin)
+
+# Union Vote (gofractally/psibase#2536): members with votes; the account acts by a motion that passed. Built
+# and in the package index, as Roles and MultiAuth are; in no default set. It waits for Roles (it tells the
+# registry) and AppStore (it lists itself). UNBUILT by CMake so far.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/UnionVote.psi
+    PATH packages/user/UnionVote
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS UnionVoteUi
+)
+add_dependencies(UnionVote_ext UnionVoteUi)
+
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/TestDefiner.psi
+    PATH packages/system/MultiAuth/test-definer
+    TARGET_DIR ${SYSTEM_WORKSPACE_TARGET}
+)
+
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Registry.psi
     PATH packages/user/Registry
@@ -1398,7 +1446,21 @@ psibase_package(
     DESCRIPTION "Auth service using Botan to verify signatures"
     SERVICE auth-sig
         SITE ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
-    DEPENDS ${Plugins_DEP}
+        # The account page (auth-sig.<network>/, opened from Home's account menu): plain files of the
+        # folder, nothing to build. (No store listing: it is reached from the account menu.) Its terminal side
+        # (AuthSig/client-plugin and AuthSig/cli-view) is built by packages/system/MultiAuth/ui/roles-ui.cmake.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/index.html /index.html
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/base.css /base.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/shared.css /shared.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page.css /page.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/main.js /main.js
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/security-data.js /security-data.js
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/hooks.js /hooks.js
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page-config.js /page-config.js
+        SITE ${ROLES_UI_AUTH_SIG_CLIENT} /client/client-plugin.wasm
+        SITE ${ROLES_UI_AUTH_SIG_CLI} /cli/cli.wasm
+    DEPENDS ${Plugins_DEP} RolesUiClientPlugins
     # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
     # creator fuels an account it creates), and a plugin's imports are
     # resolved to service accounts through the exports of the packages its
@@ -2370,8 +2432,8 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Chat KeyRoots KeyNotes Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle MultiAuth Nft Nop Minimal Packages Permissions Producers Profiles Hosts Mailbox Relay RelayTest SingleProd TestDefault HttpServer Registry Roles
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers UnionVote TestStorage TestDefiner Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault Config
     XAdmin XCommonApi XDb XDefault XEvents XIndex XIntro XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2385,6 +2447,9 @@ install(
           ${SERVICE_DIR}/AuthDelegate.psi
           ${SERVICE_DIR}/AuthDelegateService.psi
           ${SERVICE_DIR}/AuthRecover.psi
+          ${SERVICE_DIR}/MultiAuth.psi
+          ${SERVICE_DIR}/Roles.psi
+          ${SERVICE_DIR}/UnionVote.psi
           ${SERVICE_DIR}/AuthSig.psi
           ${SERVICE_DIR}/AuthSigService.psi
           ${SERVICE_DIR}/Base64.psi

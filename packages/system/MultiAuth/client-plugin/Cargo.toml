@@ -1,0 +1,25 @@
+[package]
+name = "auth-multi-client-plugin"
+description = "auth-multi's client plugin (/client/client-plugin.wasm): a shared account's people and proposals, approvals, and wrapping a send into a proposal"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+workspace = "../../../user"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+auth-multi-client-api = { path = "api", version = "0.29.0" }
+roles-client-api = { path = "../../Roles/client-plugin/api", version = "0.29.0" }
+serde_json.workspace = true
+event-wire = { path = "../../../user/EventWire", version = "0.29.0" }
+
+[dev-dependencies]
+# The host's own reading of a plugin's schema (what a page is handed an event as).
+psibase_broker = { path = "../../../../rust/psibase_broker" }

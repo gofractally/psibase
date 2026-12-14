@@ -76,6 +76,11 @@ if(DEFINED IS_WASM)
     add_sys_cargo_psibase_test(StagedTx)
     add_sys_cargo_psibase_test(VirtualServer)
     add_sys_cargo_psibase_test(WsAuth)
+    # Shared accounts (gofractally/psibase#2536): the basic auth service
+    # (members with levels, proposals, the unsigned send, the definer's
+    # door, its queries) and the registry of roles.
+    add_sys_cargo_psibase_test(MultiAuth)
+    add_sys_cargo_psibase_test(Roles)
 
     add_usr_cargo_psibase_test(Branding)
     add_usr_cargo_psibase_test(BrotliSvc)
@@ -91,6 +96,8 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Ipfs)
     # The app store: who is listed, adding and removing, its queries over HTTP.
     add_usr_cargo_psibase_test(AppStore)
+    # Union Vote (gofractally/psibase#2536): the service's own tests (UNBUILT by CMake so far).
+    add_usr_cargo_psibase_test(UnionVote)
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)
