@@ -179,12 +179,22 @@ const main = async () => {
                 const page = await context.newPage();
                 await page.goto(`https://x-signup.${host}:${port}/?${new URLSearchParams({ app: "home", path: "/" })}`);
                 await page.click('#providers button[data-provider="github"]', { timeout: T });
-                // To the provider and back: the browser ends at this host's page for the invitation, or back at its first page with why not
-                await page.waitForURL((url) => url.host === `x-signup.${host}:${port}` && (url.pathname === "/ready" || url.searchParams.has("provider_error") || url.pathname === "/oauth/callback"), { timeout: 90000 });
-                await page.waitForLoadState("load").catch(() => undefined);
-                await pause(1500);
-                const url = new URL(page.url());
-                return { path: url.pathname, why: url.searchParams.get("provider_error"), shown: (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 300), address: page.url() };
+                // To the provider and back. The browser ends on the way to its invitation (this host's /ready, then the
+                // invite's own page), or back at this host's first page, which says why not (and takes the reason out of its address).
+                const mine = () => replies.filter((r) => r.visit === `${provider.visitor} (${how})`);
+                const back = () => mine().find((r) => new URL(r.url).pathname === "/oauth/callback");
+                let ended;
+                for (const until = Date.now() + 90000; Date.now() < until && !ended; ) {
+                    const url = new URL(page.url());
+                    const notice = url.host === `x-signup.${host}:${port}` && url.pathname === "/" ? (await page.locator("#notice:not([hidden])").innerText().catch(() => "")).trim() : "";
+                    if (url.host === `invite.${host}:${port}` || (url.host === `x-signup.${host}:${port}` && url.pathname === "/ready")) ended = { invited: true };
+                    else if (notice && back()) ended = { invited: false, notice };
+                    else await pause(300);
+                }
+                const callback = back();
+                const sent = callback ? (JSON.parse(callback.headers).location ?? "") : "";
+                const why = sent.includes("provider_error=") ? new URL(sent, `https://x-signup.${host}:${port}`).searchParams.get("provider_error") : null;
+                return { ...(ended ?? { invited: false, notice: "" }), ended: Boolean(ended), why, callback: callback ? `${callback.status} ${sent}` : "the browser was never sent back to this host", address: page.url() };
             } finally {
                 await pause(500);
                 await context.close();
@@ -195,7 +205,7 @@ const main = async () => {
         await step("a sign-in the provider grants: the provider is presented the secret from the vault, in the request's body and nowhere else of it", async () => {
             const before = tokenRequests().length;
             const ended = await visits("grant");
-            same(ended.path, "/ready", `where the visitor's browser ended (${ended.address}; it showed: ${ended.shown})`);
+            expect(ended.invited, `the visitor was not sent on to an invitation: ${JSON.stringify(ended)}`);
             const asked = tokenRequests().slice(before);
             same(asked.length, 1, "requests for a token");
             const form = new URLSearchParams(asked[0].body);
@@ -210,29 +220,30 @@ const main = async () => {
 
         await step("a sign-in the provider refuses (400): the visitor is told so, and not in the provider's words", async () => {
             const ended = await visits("refuse");
-            console.log(`     the visitor ended at ${ended.path} with ${ended.why}: ${ended.shown}`);
-            expect(ended.why, `the visitor's browser ended at ${ended.address} with no reason`);
+            console.log(`     the visitor was sent back with "${ended.why}" and told: ${ended.notice}`);
+            // (The fault: a visitor left waiting, or sent back with nothing said.)
+            expect(ended.ended && !ended.invited && ended.notice, `the visitor was not told: ${JSON.stringify(ended)}`);
             // (The fault: the provider's answer, or the request that got it, passed on to the visitor.)
-            expect(!/client_secret|invalid_client/.test(ended.shown + ended.address), `the visitor was shown the provider's own answer: ${ended.shown}`);
+            expect(!/client_secret|invalid_client/.test(ended.notice + ended.address + ended.callback), `the visitor was shown the provider's own answer: ${JSON.stringify(ended)}`);
         });
 
         await step("a sign-in whose provider cannot be reached: the visitor is told so", async () => {
             const closed = Number(providerPort) + 1;
             const ended = await visits("grant", { tokenUrl: at("/token", closed) });
-            console.log(`     the visitor ended at ${ended.path} with ${ended.why}: ${ended.shown}`);
-            expect(ended.why, `the visitor's browser ended at ${ended.address} with no reason`);
+            console.log(`     the visitor was sent back with "${ended.why}" and told: ${ended.notice}`);
+            expect(ended.ended && !ended.invited && ended.notice, `the visitor was not told: ${JSON.stringify(ended)}`);
         });
 
         await step("a sign-in whose provider answers what is no answer: the visitor is told so", async () => {
             const ended = await visits("garbage");
-            console.log(`     the visitor ended at ${ended.path} with ${ended.why}: ${ended.shown}`);
-            expect(ended.why, `the visitor's browser ended at ${ended.address} with no reason`);
+            console.log(`     the visitor was sent back with "${ended.why}" and told: ${ended.notice}`);
+            expect(ended.ended && !ended.invited && ended.notice, `the visitor was not told: ${JSON.stringify(ended)}`);
         });
 
         await step("a provider that takes the secret in an Authorization header is presented it there, and not in the body or the address", async () => {
             const before = tokenRequests().length;
             const ended = await visits("grant", { tokenAuth: "basic" });
-            same(ended.path, "/ready", `where the visitor's browser ended (${ended.address}; it showed: ${ended.shown})`);
+            expect(ended.invited, `the visitor was not sent on to an invitation: ${JSON.stringify(ended)}`);
             const asked = tokenRequests().slice(before);
             same(asked.length, 1, "requests for a token");
             same(asked[0].headers.authorization, `Basic ${b64(`${CLIENT}:${SECRET}`)}`, "the Authorization header the provider was presented");

@@ -462,7 +462,7 @@ export const partOne = async (options = {}) => {
     const tls = makeCertificate(chainDir, host, ca);
     // (For a walk that reads everything the node writes: every logger of the node at this filter, set as an operator
     // sets one, in the node's config file before its first start. production-secret.mjs.)
-    if (options.logFilter) fs.writeFileSync(path.join(chainDir, "config"), `[logger.stderr]\ntype   = console\nfilter = ${options.logFilter}\nformat = [{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}\n`);
+    if (options.logFilter) fs.writeFileSync(path.join(chainDir, "config"), `# (the line a node writes for itself: where its packages are)\nmount    = $PSIBASE_DATADIR/packages\n\n[logger.stderr]\ntype   = console\nfilter = ${options.logFilter}\nformat = [{TimeStamp}] [{Severity}]{?: [{Service}]}{?: [{RemoteEndpoint}]}: {Message}{?: {TransactionId}}{?: {BlockId}}{?RequestMethod:: {RequestMethod} {RequestHost}{RequestTarget}{?: {ResponseStatus}{?: {ResponseBytes}}}}{?: {ResponseTime} µs}{Indent:4:{TraceConsole}}\n`);
     W = {
         build,
         set,
