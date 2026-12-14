@@ -980,8 +980,9 @@ impl NativeFunctions {
             *first = Some(message.clone());
         }
         // A caller replacing the error of a service below it: a developer
-        // (a trace is kept) still sees where it began.
-        if tc.aborting.get() && tc.tracing {
+        // (the node traces) still sees where it began, in a run that
+        // keeps no trace as in any other.
+        if tc.aborting.get() && tc.origin_shown {
             return Error::msg(first.clone().expect("set above"));
         }
         Error::msg(message)

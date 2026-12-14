@@ -139,6 +139,13 @@ pub struct TransactionContext {
 
     /// Whether this context keeps a trace (`SystemContext::trace`).
     pub tracing: bool,
+    /// Whether the failure of a run names where it began: the message of
+    /// the first service that aborted, when a caller replaced it with its
+    /// own (`SystemContext::trace`). This is the node's setting and not
+    /// `tracing`: a run that keeps no trace (`untraced`) still answers
+    /// with the reason, which is the text of an error and no copy of an
+    /// argument.
+    pub origin_shown: bool,
     /// Set by `abortMessage` as it fails: the failure in flight is a
     /// service's abort and not a failure of the node (a limit, a timeout, a
     /// trap), which is never given to a caller.
@@ -235,6 +242,7 @@ impl TransactionContext {
             instantiate_time: Cell::new(Duration::ZERO),
             start_time: Cell::new(Duration::ZERO),
             tracing,
+            origin_shown: block_context.system_context.trace,
             service_abort: Cell::new(false),
             abort_error: RefCell::new(Vec::new()),
             aborting: Cell::new(false),
@@ -290,11 +298,11 @@ impl TransactionContext {
     pub fn fail_if_told(&self) -> Result<()> {
         if self.aborting.get() {
             const CAUSE: &str = "a service went on after it was told of an abort";
-            // A developer (a trace is kept) also sees where it began
+            // A developer (the node traces) also sees where it began
             let first = self.first_abort.borrow();
             return Err(Error::caused(
                 Cause::Refused,
-                match (&*first, self.tracing) {
+                match (&*first, self.origin_shown) {
                     (Some(first), true) => format!("{CAUSE}: {first}"),
                     _ => CAUSE.to_string(),
                 },
