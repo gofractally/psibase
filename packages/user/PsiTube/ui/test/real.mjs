@@ -44,7 +44,16 @@ if (!root || !blocks || !giver || !spkiFile || !process.env.PLAYWRIGHT_CORE || v
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const here = path.dirname(fileURLToPath(import.meta.url));
 const lib = path.join(here, "../../../CommonApi/common/packages/common-lib/src");
-const { chromium } = await import(pathToFileURL(path.join(process.env.PLAYWRIGHT_CORE, "index.mjs")).href);
+const playwright = await import(pathToFileURL(path.join(process.env.PLAYWRIGHT_CORE, "index.mjs")).href);
+// BROWSER=firefox or BROWSER=webkit: the same walk, every step, in that browser's build from Playwright's cache
+// (the one this playwright-core names; nothing is downloaded). WHAT IS WEAKER THERE: neither has a flag that
+// names the one certificate to accept or the one name to resolve, so the scratch node's certificate is accepted
+// by "accept any" for these contexts, and other addresses are refused by the route alone.
+const kind = process.env.BROWSER ?? "chromium";
+if (!["chromium", "firefox", "webkit"].includes(kind)) {
+    console.error(`BROWSER is chromium, firefox or webkit, not "${kind}"`);
+    process.exit(2);
+}
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
 const origin = `https://psitube.${root}`;
 const tracker = `wss://x-swarm.${root}/v1/socket`;
@@ -87,7 +96,12 @@ const pass = (name) => {
 // ---- the stand-in for /common/common-lib.js ----
 const commonLib = [stripTypeScriptTypes(fs.readFileSync(path.join(lib, "settings.ts"), "utf8")), stripTypeScriptTypes(fs.readFileSync(path.join(lib, "cid.ts"), "utf8")), fs.readFileSync(path.join(here, "common-lib.mjs"), "utf8")].join("\n");
 
-const browser = await chromium.launch({
+const others = {
+    // Play without a press; candidates as addresses of this machine, not .local names.
+    firefox: { headless: true, firefoxUserPrefs: { "media.autoplay.default": 0, "media.peerconnection.ice.obfuscate_host_addresses": false } },
+    webkit: { headless: true },
+};
+const browser = kind !== "chromium" ? await playwright[kind].launch(others[kind]) : await playwright.chromium.launch({
     executablePath: exe,
     headless: true,
     args: [
@@ -98,14 +112,23 @@ const browser = await chromium.launch({
         "--disable-features=WebRtcHideLocalIpsWithMdns",
     ],
 });
+console.log(`${kind} ${browser.version()}`);
 const refused = [];
+let picturing = false;
+const picture = async (page, name) => {
+    if (!shots) return;
+    picturing = true;
+    await page.screenshot({ path: path.join(shots, name) });
+    await sleep(300);
+    picturing = false;
+};
 
 /**
  * A person's browser. `lies`: ids (hex) for which the "plugin" answers wrong bytes. `firstPass`: the pass the first
  * ask is answered with (a used one, say).
  */
 const person = async (name, { lies = new Set(), firstPass = null, unchecked = false } = {}) => {
-    const context = await browser.newContext({ viewport: { width: 900, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: 900, height: 900 }, ignoreHTTPSErrors: kind !== "chromium" });
     const asked = { calls: [], blocks: [], passes: 0, file: null, sealed: 0, requests: [], sockets: [] };
     await context.route("**/*", (route) => {
         const url = new URL(route.request().url());
@@ -150,7 +173,9 @@ const person = async (name, { lies = new Set(), firstPass = null, unchecked = fa
     page.on("pageerror", (error) => (bad++, console.log(`FAIL ${name}: page error: ${error.message}`)));
     page.on("console", (message) => {
         if (process.env.TALK) console.log(`     ${name} [${message.type()}] ${message.text().slice(0, 300)}`);
-        if (message.type() === "error" && /Content Security Policy/.test(message.text())) (bad++, console.log(`FAIL ${name}: the policy refused something the page did: ${message.text().slice(0, 200)}`));
+        // (Taking a picture, Playwright itself adds a style to the page; WebKit says the policy refused it. That is
+        // this walk's doing, not the page's, and only what is said WHILE a picture is taken is left out.)
+        if (message.type() === "error" && /Content Security Policy/.test(message.text()) && !picturing) (bad++, console.log(`FAIL ${name}: the policy refused something the page did: ${message.text().slice(0, 200)}`));
     });
     page.on("websocket", (socket) => asked.sockets.push(socket.url().split("?")[0]));
     if (process.env.TALK) page.on("response", (response) => response.status() >= 400 && console.log(`     ${name} ${response.status()} ${response.url()}`));
@@ -218,7 +243,7 @@ check(off.ws.length === 0 && first.asked.sockets.length === 0, `sharing off: NO 
 check(!first.asked.requests.some((file) => /p2p/.test(file)), "sharing off: the sharing library's files were never asked of the node");
 check(!first.asked.calls.includes("swarm_pass"), "sharing off: no pass was asked for");
 check(first.asked.calls.filter((call) => call === "block").length === total + 1, `each block was asked of the plugin once (${total} segments and the init)`);
-if (shots) await first.page.screenshot({ path: path.join(shots, "real-off.png") });
+await picture(first.page, "real-off.png");
 
 if (process.env.ONLY === "on") {
     const alice = await person("alice");
@@ -329,7 +354,7 @@ for (const viewer of [alice, bob]) {
     check(seen.ws.length === 1 && seen.ws[0] === tracker && viewer.asked.sockets.every((url) => url === tracker), `${viewer.name}: the one socket is the network's tracker, over wss (${seen.ws.join(", ")})`);
     check(seen.rtc > 0 && viewer.asked.calls.includes("swarm_pass"), `${viewer.name}: admitted by a pass asked of the plugin (${viewer.asked.passes}), ${seen.rtc} peer connections`);
 }
-if (shots) await bob.page.screenshot({ path: path.join(shots, "real-on.png") });
+await picture(bob.page, "real-on.png");
 
 // ---- 5. A PASS IS ONE SOCKET: with a pass that was used, the page asks for another and is admitted ----
 const used = pass("erin");

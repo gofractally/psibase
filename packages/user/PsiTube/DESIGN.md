@@ -1211,12 +1211,37 @@ whose single largest frame fits a block. UNVERIFIED (seeking, the
 sharing library, Safari's own player); it changes 1.3's "a segment
 begins with a key frame", so it is a design decision, not a detail.
 
-BROWSERS. SHOWN: headless Chromium (Chrome for Testing from Playwright's
-cache) cuts in the page and plays the pieces through Media Source, from
-the start and after a seek. NOT SHOWN: Firefox and Safari. The cutter
-uses nothing but `Blob.slice`, a module worker and typed arrays (no
-WebCodecs), so I expect it to run in both; Playwright's Firefox and
-WebKit are on this machine and that walk is not done.
+BROWSERS (2026-12-13; the builds in Playwright's cache on this machine,
+headless: Chrome for Testing 159, Firefox 159, WebKit 27.2; nothing was
+downloaded; `BROWSER=firefox|webkit` runs the SAME walk, every step):
+
+- THE CUTTER'S PAGE (`ui/test/page.mjs`, the dummy hooks, the real cutter
+  in its thread, then the pieces given to Media Source: from the start
+  and after a seek). Chromium: all 87 steps. Firefox: all 87. WebKit: 86
+  of 87; the one that FAILS is real and is left failing: A VIDEO HELD
+  SIDEWAYS IS NOT TURNED BY WEBKIT. The file says "turn the pictures a
+  quarter" (its track matrix), the cutter carries that into the init,
+  Chromium and Firefox show 360x640, WebKit shows 640x360: the picture
+  lies on its side. The page states 360x640 either way. Nothing is built
+  around it; the two ways out (the page turns the picture itself where
+  the browser does not, or such a file is refused in words) are a
+  decision not taken.
+- THE REAL PAGE FROM A NODE (`ui/test/real.mjs`, psinode-rs: hls.js, the
+  sharing library, the node's tracker over wss, WebRTC between pages,
+  the content-id check, a lying plugin and a lying peer). Chromium,
+  Firefox and WebKit: all 42 steps each, among them segments had from
+  another viewer (Firefox 22 of 30, WebKit 21 of 30) and
+  a lying peer's bytes thrown away. WEAKER IN THOSE TWO: they have no
+  flag naming the one certificate to accept, so the scratch node's is
+  accepted by the context's "accept any"; other addresses are refused by
+  the walk's route alone.
+- NOT WALKED IN FIREFOX OR WEBKIT: the walk under the dock (`dock.mjs`).
+  It signs in with a passkey from Chromium's own virtual authenticator
+  (a DevTools command); the other two have none, so Home's sign-in
+  cannot be done headless there.
+- WebKit here is Playwright's build of the engine, NOT Safari: Safari
+  itself, and Safari on a phone (which, from memory, has
+  ManagedMediaSource only), are NOT SHOWN.
 
 SHOWN ON A NODE, UNDER THE DOCK (`ui/test/dock.mjs`, step 11; the real
 supervisor, vault and plugin, psinode-rs): the first person chooses an

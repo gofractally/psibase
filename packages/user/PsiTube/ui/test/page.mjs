@@ -1,6 +1,7 @@
 // THE PAGE IN A BROWSER, against the dummy hooks: what a person sees and
 // what the player is told, in each state. Headless Chrome for Testing from
-// Playwright's cache, every address but 127.0.0.1 refused.
+// Playwright's cache (or BROWSER=firefox, BROWSER=webkit), every address but
+// 127.0.0.1 refused.
 //   PLAYWRIGHT_CORE=<directory of playwright-core> node test/page.mjs [directory for pictures] [folder of video files]
 // (The video files are made by the machine's own ffmpeg where they are not there yet: test/cut-fixtures.mjs.)
 import fs from "node:fs";
@@ -18,19 +19,30 @@ if (!process.env.PLAYWRIGHT_CORE) {
 const shots = process.argv[2] ?? null;
 const mp4 = make(process.argv[3] ?? path.join(os.tmpdir(), "psitube-cut-files"));
 if (shots) fs.mkdirSync(shots, { recursive: true });
-const { chromium } = await import(pathToFileURL(path.join(process.env.PLAYWRIGHT_CORE, "index.mjs")).href);
+const playwright = await import(pathToFileURL(path.join(process.env.PLAYWRIGHT_CORE, "index.mjs")).href);
 const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+// BROWSER=firefox or BROWSER=webkit: the same walk, every step of it, in the build of that browser which this
+// playwright-core names and Playwright's cache already holds (nothing is downloaded: a build that is not there
+// is an error here). Those two have no flag that refuses other addresses by name; the route below refuses them.
+const kind = process.env.BROWSER ?? "chromium";
+if (!["chromium", "firefox", "webkit"].includes(kind)) {
+    console.error(`BROWSER is chromium, firefox or webkit, not "${kind}"`);
+    process.exit(2);
+}
 
 let bad = 0;
 const check = (ok, what) => (ok || bad++, console.log(`${ok ? "ok  " : "FAIL"} ${what}`));
 const server = await serve();
-const browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"] });
+const browser = kind === "chromium" ? await playwright.chromium.launch({ executablePath: exe, headless: true, args: ["--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"] }) : await playwright[kind].launch({ headless: true });
+console.log(`${kind} ${browser.version()}`);
 const outside = [];
 
 /** A person's browser: its own storage. `rtc: false`: a browser with no RTCPeerConnection at all. */
 const person = async ({ width = 390, height = 800, scheme = "light", rtc = true } = {}) => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme: scheme });
-    await context.route("**/*", (route) => (new URL(route.request().url()).hostname === "127.0.0.1" ? route.continue() : (outside.push(route.request().url()), route.abort())));
+    // (WebKit puts a worker's reading of the chosen file through here as a blob: address of the page's own.)
+    const own = (url) => url.hostname === "127.0.0.1" || (url.protocol === "blob:" && url.pathname.startsWith(`${server.origin}/`));
+    await context.route("**/*", (route) => (own(new URL(route.request().url())) ? route.continue() : (outside.push(route.request().url()), route.abort())));
     if (!rtc) await context.addInitScript(() => delete window.RTCPeerConnection);
     const page = await context.newPage();
     page.on("pageerror", (error) => (bad++, console.log(`FAIL page error: ${error.message}`)));
