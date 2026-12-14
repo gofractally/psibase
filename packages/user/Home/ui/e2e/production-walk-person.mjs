@@ -32,7 +32,7 @@ export const personWalk = async (handOff, { plant } = {}) => {
     // (Home's walk library takes the port and the host as its own script would be given them.)
     process.argv[2] = String(network.httpsPort);
     process.env.PSIBASE_HOST = network.host;
-    process.env.PSIBASE_TLS_CERT = network.caCert;
+    process.env.PSIBASE_CA = network.caCert;
     const { person, step, check, carryOn, frameOf, root, originOf, HOME, T, rand, done, browser } = await import(new URL("./lib.mjs", import.meta.url).href);
 
     /** What only the node's operator may ask: over its socket. */
@@ -186,6 +186,75 @@ export const personWalk = async (handOff, { plant } = {}) => {
         const left = await amountOf(rowA);
         check(left === hadA - 1, `${A} had ${hadA} and has ${left}`);
         return `${how}; ${A}: ${hadA} -> ${left}`;
+    });
+
+    const used = async (p) => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials[0]?.signCount ?? 0;
+    await step(a, `${A} signs out in Home, and signs in again: the name, then THE PASSKEY, presented at the Vault's page and nowhere else, and back in Home`, async () => {
+        const { page } = a;
+        await page.goto(`${HOME}/`);
+        await page.click("#me");
+        await page.waitForSelector("#panel-me.open", { timeout: T });
+        await page.locator('#panel-me.open [data-do="sign-out"]:visible').first().click({ timeout: T });
+        const out = async () => new URL(page.url()).host === `home.${root}` && (await page.evaluate(() => window.__home && window.__home.account === null).catch(() => false));
+        let end = Date.now() + 60000;
+        while (!(await out())) {
+            if (Date.now() > end) throw new Error(`signing out did not end in Home as nobody: ${page.url().slice(0, 120)}`);
+            if (await page.locator("#leave-go").isVisible().catch(() => false)) await page.click("#leave-go").catch(() => {});
+            await page.waitForTimeout(300);
+        }
+        const before = await used(a);
+        const from = a.navigations.length;
+        await page.locator('#welcome [data-do="sign-in"]:visible').first().click({ timeout: T });
+        end = Date.now() + 90000;
+        let typed = false;
+        const did = [];
+        while (!(await atHome(a, A)())) {
+            if (Date.now() > end) throw new Error(`the sign-in did not end in Home as ${A} (did: ${did.join(", ") || "nothing"}); the tab is at ${page.url().slice(0, 120)}`);
+            const go = page.locator("button.si-btn", { hasText: `Continue as ${A}` });
+            if (await go.isVisible().catch(() => false)) {
+                await go.click().catch(() => {});
+                did.push("Continue as");
+            } else if (!typed && (await page.locator("#view-welcome:not([hidden]) #start-name").isVisible().catch(() => false))) {
+                await page.fill("#start-name", A);
+                await page.click("#btn-create");
+                typed = true;
+                did.push("typed the name");
+            } else if (await page.locator("#act:not([hidden])").isVisible().catch(() => false)) {
+                await page.click("#act").catch(() => {});
+                did.push("pressed the vault's button");
+            }
+            await page.waitForTimeout(300);
+        }
+        const after = await used(a);
+        check(after > before, `the passkey was not presented: it was used ${before} times before the sign-in and ${after} after (did: ${did.join(", ")})`);
+        // WHERE the passkey was asked for: the tab was at the Vault's page on the way, and at no app's.
+        const way = a.navigations.slice(from).filter((n) => n.top).map((n) => new URL(n.url).host.split(".")[0]);
+        check(way.includes("vault"), `the tab was never at the Vault's page: ${way.join(" > ")}`);
+        check(way.every((host) => ["home", "www", "supervisor", "vault"].includes(host)), `the sign-in went by ${way.join(" > ")}`);
+        return `${did.join(", ")}; by ${[...new Set(way)].join(" > ")}; the passkey used ${before} -> ${after} times`;
+    });
+
+    const memo2 = `after signing in again ${rand()}`;
+    await step(a, `from that new session ${A} sends ${B} 1 more, and ${B}'s session reads 2 held for them`, async () => {
+        const row = await wallet(a, A);
+        const had = await amountOf(row);
+        const page = a.wallet;
+        const from = a.pushes.length;
+        await page.locator('main [data-testid="actions"]').getByRole("link", { name: "Send", exact: true }).click();
+        await page.fill("#send-to", B);
+        await page.fill("#send-amount", "1");
+        await page.fill("#send-memo", memo2);
+        await page.locator("main").getByRole("button", { name: "Send", exact: true }).click();
+        await page.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ timeout: T });
+        check(a.pushes.length === from + 1 && a.pushes[from].status === 200, `the pushes of this Send: ${JSON.stringify(a.pushes.slice(from).map((x) => x.status))}`);
+        const rowB = await wallet(b, B);
+        const held = rowB.locator('[data-testid="token-held-for-you"]');
+        await held.getByText("2.0000", { exact: false }).waitFor({ timeout: T });
+        await b.wallet.locator('[data-testid="tabbar"]').getByRole("link", { name: "Activity", exact: true }).click();
+        await b.wallet.locator("main").getByText(memo2, { exact: false }).first().waitFor({ timeout: T });
+        const left = await amountOf(await wallet(a, A));
+        check(left === had - 1, `${A} had ${had} and has ${left}`);
+        return `${A}: ${had} -> ${left}; ${B} is held 2.0000`;
     });
 
     return { accounts: [A, B], people: [a, b], done, browser };
