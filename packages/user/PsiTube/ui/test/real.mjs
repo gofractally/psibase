@@ -83,8 +83,37 @@ for (const name of fs.readdirSync(blocks)) {
 if (!manifest) throw new Error("no manifest among the blocks");
 const named = new Map(manifest.named.map((cid) => [hex(cidFromText(cid)), cid]));
 // (BYTES IN A PLUGIN'S ANSWER ARE HEX IN CAPITALS, as the real library carries them: the walk under the dock found the page reading small letters only.)
-const record = { id: 7, owner: "bob", title: "Harbour at first light", manifest: hex(cidFromText(manifestId)).toUpperCase(), thumbnail: "", description: "", hosts: ["hosta"], duration_ms: 60000, width: 640, height: 360, bytes: 7521747, read: 2, published: 2000000000 };
+const record = { id: 7, owner: "bob", title: "Harbour at first light", manifest: hex(cidFromText(manifestId)).toUpperCase(), thumbnail: "", description: "", hosts: ["hosta"], duration_ms: manifest.segments.reduce((sum, one) => sum + one.duration_ms, 0), width: 640, height: 360, bytes: manifest.segments.reduce((sum, one) => sum + one.bytes, 0), read: 2, published: 2000000000 };
 const total = manifest.segments.length;
+const seconds = record.duration_ms / 1000;
+/** When segment `n` begins, in seconds. */
+const begins = (n) => manifest.segments.slice(0, n).reduce((sum, one) => sum + one.duration_ms, 0) / 1000;
+/**
+ * WHETHER A SEGMENT BEGINS WITH A KEY FRAME: its first fragment is the pictures' (cut.mjs), and each picture's flags
+ * are in that fragment's `trun` (a picture that needs another before it has the "not a key frame" bit).
+ */
+const keyed = (bytes) => {
+    const u32 = (at) => bytes.readUInt32BE(at);
+    const inside = (from, to, type) => {
+        for (let at = from; at + 8 <= to; at += u32(at)) if (bytes.toString("latin1", at + 4, at + 8) === type) return [at + 8, at + u32(at)];
+        throw new Error(`no ${type} in a segment`);
+    };
+    const traf = inside(...inside(0, bytes.length, "moof"), "traf");
+    const [at] = inside(...traf, "trun");
+    const flags = u32(at) & 0xffffff;
+    // (The first picture's flags: said for it alone, or for each picture, or once for all in `tfhd`.)
+    let first;
+    if (flags & 4) first = u32(at + 8 + (flags & 1 ? 4 : 0));
+    else if (flags & 0x400) first = u32(at + 8 + (flags & 1 ? 4 : 0) + (flags & 0x100 ? 4 : 0) + (flags & 0x200 ? 4 : 0));
+    else {
+        const [head] = inside(...traf, "tfhd");
+        const said = u32(head) & 0xffffff;
+        if (!(said & 0x20)) throw new Error("a fragment that does not say its pictures' flags");
+        first = u32(head + 8 + (said & 1 ? 8 : 0) + (said & 2 ? 4 : 0) + (said & 8 ? 4 : 0) + (said & 0x10 ? 4 : 0));
+    }
+    return (first & 0x10000) === 0;
+};
+const keys = manifest.segments.map((one) => keyed(fs.readFileSync(path.join(blocks, one.cid))));
 
 // ---- a pass: the host's own, for one of the chain's accounts and this video's manifest ----
 const accounts = { alice: viewers[0], bob: viewers[1], erin: viewers[2], mallory: viewers[3], dave: viewers[4] };
@@ -280,6 +309,43 @@ await picture(first.page, "real-off.png");
     }
 }
 
+// ---- 1c. A PLACE IN THE MIDDLE OF THE VIDEO, asked for before anything of it is had: the picture is there, at that
+//          place. Where the video has segments that do NOT begin with a key frame (the cutter's `span`), the place is
+//          in the middle of one of those.
+{
+    const within = keys.map((key, n) => !key && n > total * 0.4).indexOf(true);
+    const n = within > 0 ? within : Math.floor(total * 0.6);
+    const place = begins(n) + manifest.segments[n].duration_ms / 2000;
+    const seeker = await person("frank");
+    await seeker.open("#/v/7");
+    await seeker.page.waitForSelector(".player video");
+    const got = await seeker.page.evaluate(
+        ({ place }) =>
+            new Promise((done) => {
+                const video = document.querySelector(".player video");
+                const out = { frame: null, after: null, stalled: 0 };
+                const from = performance.now();
+                video.muted = true;
+                video.addEventListener("waiting", () => out.stalled++);
+                const go = () => {
+                    video.currentTime = place;
+                    // The first picture the browser PRESENTS after the seek, and when.
+                    video.addEventListener("seeked", () => video.requestVideoFrameCallback((_now, frame) => ((out.frame = frame.mediaTime), (out.after = Math.round(performance.now() - from)))), { once: true });
+                    video.play().catch(() => {});
+                };
+                if (video.readyState >= 1) go();
+                else video.addEventListener("loadedmetadata", go, { once: true });
+                setTimeout(() => done({ ...out, time: video.currentTime, buffered: [...Array(video.buffered.length)].map((_, i) => [video.buffered.start(i).toFixed(2), video.buffered.end(i).toFixed(2)].join("-")).join(" ") }), 12000);
+            }),
+        { place },
+    );
+    const asked = seeker.asked.blocks.map((cid) => manifest.segments.findIndex((one) => hex(cidFromText(one.cid)) === cid)).filter((i) => i >= 0);
+    const what = `segment ${n} of ${total} (${keys[n] ? "begins with a key frame" : "does NOT begin with a key frame"}), ${place.toFixed(2)} s`;
+    check(got.frame !== null && Math.abs(got.frame - place) < 0.15, `a place asked for in ${what}: the first picture shown is that place's (${got.frame === null ? "NO PICTURE in 12 s" : `${got.frame.toFixed(2)} s, ${got.after} ms after asking`}); segments asked of the host, in order: ${asked.join(",")}; buffered ${got.buffered}`);
+    check(got.time > place + 1, `   and the video plays on from there (at ${got.time.toFixed(2)} s after 12 s; it waited ${got.stalled} times)`);
+    await seeker.close();
+}
+
 if (process.env.ONLY === "on") {
     const alice = await person("alice");
     await alice.open("#/sharing");
@@ -355,7 +421,7 @@ await liar.watch();
 // (hls.js asks again a few times before it gives up: the wait is its own.)
 const gaveUp = await until(async () => /cannot be played/.test(await liar.text()), 120000);
 const reached = await liar.page.evaluate(() => document.querySelector(".player video")?.currentTime ?? 0);
-check(gaveUp && reached < 8.5, `a plugin that answers wrong bytes for the fourth segment: the video stops before it (${reached.toFixed(1)} s of 60) and the page says "${(await liar.text()).match(/The video cannot be played[^\n]*/)?.[0] ?? ""}"`);
+check(gaveUp && reached < begins(4) + 0.5, `a plugin that answers wrong bytes for the fourth segment: the video stops before it (${reached.toFixed(1)} s of ${seconds.toFixed(0)}) and the page says "${(await liar.text()).match(/The video cannot be played[^\n]*/)?.[0] ?? ""}"`);
 await liar.close();
 
 // ---- 3. THE SETTING, through the real helper: sealed, in the account's file, read back ----
@@ -417,7 +483,7 @@ check(await erin.page.evaluate(() => window.WebSocket === window.__Ws), "and whe
 
 // ---- 6. A LYING PEER: a viewer whose page holds wrong bytes for the later segments and gives them to others ----
 for (const gone of [alice, bob, erin]) await gone.close();
-const lied = manifest.segments.slice(12).map((segment) => hex(cidFromText(segment.cid ?? segment)));
+const lied = manifest.segments.slice(Math.floor(total * 0.4)).map((segment) => hex(cidFromText(segment.cid ?? segment)));
 const mallory = await person("mallory", { lies: new Set(lied), unchecked: true });
 await mallory.open("#/sharing");
 await mallory.page.getByRole("button", { name: OPT_IN.turn_on }).click();
@@ -438,7 +504,7 @@ const fromHostToo = lied.filter((cid) => dave.asked.blocks.includes(cid)).length
 check(fromHostToo === lied.length, `every segment the peer lied about was asked of the host instead (${fromHostToo} of ${lied.length})`);
 const davePeers = Number(/^(\d+) of/.exec(await dave.source())?.[1] ?? 0);
 check(davePeers <= total - lied.length, `and none of them is counted as a viewer's (${davePeers} of ${total} from viewers; ${total - lied.length} were true)`);
-check(await until(async () => (await dave.page.evaluate(() => document.querySelector(".player video")?.currentTime ?? 0)) > 50, 60000), "dave's video played on through them");
+check(await until(async () => (await dave.page.evaluate(() => document.querySelector(".player video")?.currentTime ?? 0)) > seconds * 0.83, 60000), "dave's video played on through them");
 
 check(refused.length === 0, `nothing but the scratch node was asked for anything (${refused.slice(0, 3).join("; ")})`);
 await browser.close();

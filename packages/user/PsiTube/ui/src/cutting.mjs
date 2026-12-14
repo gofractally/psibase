@@ -7,11 +7,18 @@ import { Refusal } from "./cut.mjs";
 export const QUIET_MS = 20_000;
 
 /**
+ * THE APP'S SETTING FOR HEAVY FILES, OFF (DESIGN.md 7.5): with it on, a file whose pictures between two key frames do
+ * not fit one block is cut all the same, into segments that do not all begin with a key frame (cut.mjs, `plan`).
+ * It is off because a place asked for inside such a segment is not shown until the next key frame.
+ */
+export const SPAN = false;
+
+/**
  * `sink.init(bytes)`, `sink.segment(bytes, duration_ms, n, of)`: each awaited before the next piece is made.
  * Answers what the cutter said of the video. Throws a `Refusal` (the file's fault, said in words), or whatever a
- * sink threw. `options.worker`: the thread's address; `options.quiet_ms`.
+ * sink threw. `options.worker`: the thread's address; `options.quiet_ms`; `options.span`: the app's setting (cut.mjs, `plan`).
  */
-export const cutFile = (file, sink, { worker = new URL("./cut-worker.mjs", import.meta.url), quiet_ms = QUIET_MS } = {}) =>
+export const cutFile = (file, sink, { worker = new URL("./cut-worker.mjs", import.meta.url), quiet_ms = QUIET_MS, span = false } = {}) =>
     new Promise((done, fail) => {
         const thread = new Worker(worker, { type: "module" });
         let watch = 0;
@@ -37,6 +44,6 @@ export const cutFile = (file, sink, { worker = new URL("./cut-worker.mjs", impor
             thread.postMessage({ taken: true });
             wait();
         });
-        thread.postMessage({ file });
+        thread.postMessage({ file, span });
         wait();
     });

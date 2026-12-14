@@ -1114,6 +1114,15 @@ Re-encoding in the browser, and with which muxer (the successor,
 Mediabunny, is candidate B and is not approved), goes back to the owner
 as a new question now that the remux is shown.
 
+LATER THE SAME DAY (2026-12-13, the owner in the coordinator's terminal):
+Mediabunny 1.66.5 was APPROVED for one download (MPL-2.0; the registry
+entry was read by the coordinator), and then, before it was fetched,
+RE-ENCODING WAS DROPPED from the plan: "re-encoding in the browser seems
+like a performance kill". NOTHING WAS FETCHED. What a file needs beyond
+re-cutting is now sought in the store instead (a segment as a file of
+several blocks; codecs kept as they are and the browser asked whether it
+can play them).
+
 ### 7.2 Segmenting, storing, progress, bounds
 
 - THE SEGMENTER closes a segment when the next group of pictures would
@@ -1272,14 +1281,8 @@ screen recordings at modest rates, downloads, 720p camera settings.
 Shown here: a 1080p test file at 16 Mbit/s is refused with "2.6 MB
 between two key frames"; 640x360 at 0.6 Mbit/s is cut.
 
-A CHEAPER WIDENING THAN ENCODING, NOT BUILT, for the heavy case: let a
-group of pictures span several segments (a segment that does not begin
-with a key frame). The manifest and "one segment is one block" stay as
-they are; hls.js has code to go back to the previous fragment when one
-does not begin with a key frame. It would take every H.264/AAC file
-whose single largest frame fits a block. UNVERIFIED (seeking, the
-sharing library, Safari's own player); it changes 1.3's "a segment
-begins with a key frame", so it is a design decision, not a detail.
+A CHEAPER WIDENING THAN ENCODING for the heavy case was built and is
+OFF: 7.5.
 
 BROWSERS (2026-12-13; the builds in Playwright's cache on this machine,
 headless: Chrome for Testing 159, Firefox 159, WebKit 27.2; nothing was
@@ -1390,6 +1393,62 @@ sideways video's size, the format not named).
 REMOVED AS UNREACHABLE after a planted fault showed them so: a check of
 the track's clock, of a short read, of the id's length in the plugin, of
 the init's size, and a second "already in fragments".
+
+### 7.5 A group of pictures in several segments (BUILT, OFF: `SPAN` in `ui/src/cutting.mjs`; DISPROVED by runs, 2026-12-13)
+
+THE IDEA (the coordinator's, to take heavy H.264/AAC files without a
+library): where the pictures between two key frames do not fit one
+block, do not refuse; lay them in several segments, each as full as a
+block takes. All but the first of those do NOT begin with a key frame.
+"One segment is one block" and the manifest stay as they are. One
+picture that fits no block alone is still refused (`picture_heavy`).
+
+WHAT HOLDS. The cutter does it (`plan(video, audio, bounds, span)`): the
+16 Mbit/s 1080p file that is refused today (2.6 MB between key frames)
+is cut into 8 segments for 3 s, 26 for 12 s, each within a block, and
+ffprobe reads the same packets from the cut as from the file. Chromium
+and WebKit, given the pieces in order from the start, play them
+through. Light files are cut exactly as without the setting.
+
+WHAT FAILS, and why the setting is off:
+
+1. A PLACE ASKED FOR INSIDE SUCH A SEGMENT IS NOT SHOWN. Measured with
+   the real player (hls.js) on a node, a 12 s video of 26 segments, the
+   place 5.57 s in the middle of segment 12 (no key frame): hls.js asks
+   the host for segment 12 and those after it, never for segment 11
+   which holds the key frame; the browser can show nothing of segment
+   12, and the first picture shown is the next key frame's: 5.87 s in
+   Chromium, 6.03 s in Firefox, 5.83 s in WebKit. The video then plays
+   on. With a key frame each second that is a third of a second late;
+   it is as late as the key frames are far apart (the cutter allows 60
+   s), and the block that was asked for and not shown is paid for.
+2. FIREFOX LOSES THE REST OF THE FIRST GROUP even from the start. Given
+   the pieces in order (Media Source, no hls.js), Firefox 159 keeps
+   0-0.233 s (the first segment), nothing of the two segments that
+   finish that group, and is whole again from the next key frame (0.967
+   s): a hole of 0.7 s at the start. Later groups it keeps whole.
+   (`forum-build/psitube/notes/browsers/span-ranges.mjs` prints each
+   browser's ranges piece by piece.)
+
+NOT RUN, because the above already decides it: segments from another
+viewer for such a video (the scratch host signs a pass only for a video
+it keeps, and this one was not stored there). Nothing in the sharing
+path looks at key frames (segments are named by number and checked by
+id), so I expect it to hold; it is not shown.
+
+PLANTED AND CAUGHT, 19: the setting ignored or always on (in the plan,
+the cutter, the thread, the page, the app's constant), a piece over a
+block or closed early, one picture over a block taken, its boxes not
+counted, sound counted twice, in the wrong piece or left out at the
+end, the light segment before a heavy group left open, the end of a
+file whose last group was in pieces (a real fault of mine the test
+found first), a refusal with no sentence.
+
+NOTHING IS BUILT AROUND THESE (the coordinator's word: no workaround
+layers). The setting is one constant, `SPAN = false`; `?span=1` turns
+it on in the page for working on it only (`ui/mock`). What would make
+it hold is a player that goes back to the segment with the key frame,
+which is a change to how hls.js is driven, or encoding (7.1).
 
 ## 8. Asks of other builders (nothing here edits their areas)
 

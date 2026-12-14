@@ -117,6 +117,8 @@ export const hooks = {
         did.cut = cut;
     },
     // (?cutter=stuck: a thread that never answers, in the cutter's place, given up after a second and a half.)
+    // (?span=1: the app's setting turned on, as only this page for working on it can.)
+    span: params.get("span") === "1",
     cutter: params.get("cutter") === "stuck" ? { worker: new URL("./stuck-worker.mjs", import.meta.url), quiet_ms: 1500 } : undefined,
     adopt: async (host, read) => {
         note(`adopt ${host} ${read}`);

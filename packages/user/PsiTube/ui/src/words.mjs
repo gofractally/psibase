@@ -134,6 +134,7 @@ export const CUT = {
     video_codec: (about) => `Its video is ${codec(about.codec)}. PsiTube publishes H.264 video as it is and does not convert. Convert the file to H.264 (8-bit), then choose it. (On an iPhone, new recordings are H.264 with Settings › Camera › Formats › Most Compatible.)`,
     audio_codec: (about) => `Its sound is ${codec(about.codec)}. PsiTube publishes AAC sound as it is and does not convert. Convert the file's sound to AAC, then choose it.`,
     key_frames_heavy: ({ bytes, seconds }) => `Between two of its key frames (${seconds.toFixed(1)} s) this video has ${megabytes(bytes)} MB, and one piece PsiTube stores holds at most 1.0 MB. PsiTube does not convert. Export it at a lower quality (a lower bitrate, or a smaller size such as 720p), then choose it.`,
+    picture_heavy: ({ bytes }) => `One picture of this video is ${megabytes(bytes)} MB, and one piece PsiTube stores holds at most 1.0 MB. PsiTube does not convert. Export it at a lower quality (a lower bitrate, or a smaller size such as 720p), then choose it.`,
     key_frames_far: ({ seconds, most }) => `Its key frames are ${Math.round(seconds)} seconds apart, and PsiTube needs one at least every ${most} seconds to cut it. Export it again with a key frame every few seconds.`,
 };
 

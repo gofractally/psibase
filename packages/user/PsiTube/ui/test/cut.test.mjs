@@ -167,6 +167,60 @@ test("the plan: every segment begins at a key frame, fits a block, and takes the
     assert.equal(plan(samples(BOUNDS.segments * 5, 10, 1, 5), null).length, BOUNDS.segments);
 });
 
+// THE APP'S SETTING `span` (off): the pictures between two key frames, where they do not fit one block, laid in
+// several segments. THE FAULTS: taken with the setting off; a piece over one block; a picture left out or twice; a
+// piece not as full as a block takes; sound in the wrong piece; light groups cut otherwise than without it; one
+// picture over a block taken.
+test("the plan with `span`: a heavy group of pictures lies in several segments, each as full as a block takes", () => {
+    const over = Math.floor((BOUNDS.block - overhead(30)) / 30) + 1;
+    // 3 s, a key frame each second, each second a little over one block; sound 50 a second.
+    const video = samples(90, over, 30, 30);
+    const audio = samples(150, 100, 50, 0);
+    assert.throws(() => plan(video, audio, BOUNDS, false), (error) => error.code === "key_frames_heavy");
+    const made = plan(video, audio, BOUNDS, true);
+    // Each second: the 29 pictures that fit, then the one left (with the sound of their own times).
+    assert.deepEqual(made.map((s) => s.video), [[0, 29], [29, 30], [30, 59], [59, 60], [60, 89], [89, 90]]);
+    assert.deepEqual(made.map((s) => video.samples[s.video[0]].is_sync), [true, false, true, false, true, false]);
+    assert.deepEqual(made.map((s) => s.audio), [[0, 49], [49, 50], [50, 99], [99, 100], [100, 149], [149, 150]]);
+    assert.deepEqual(made.map((s) => s.duration_ms), [967, 33, 967, 33, 967, 33]);
+    for (const s of made) {
+        assert.equal(s.bytes, (s.video[1] - s.video[0]) * over + (s.audio[1] - s.audio[0]) * 100 + overhead(s.video[1] - s.video[0]) + overhead(s.audio[1] - s.audio[0]));
+        assert.ok(s.bytes <= BOUNDS.block);
+    }
+    // AS FULL AS A BLOCK TAKES: one more picture would not have fitted the first piece.
+    assert.ok(made[0].bytes + over + 16 > BOUNDS.block);
+    // SOUND THAT RUNS ON after the last picture is in the last piece.
+    assert.deepEqual(plan(video, samples(170, 100, 50, 0), BOUNDS, true).at(-1).audio, [149, 170]);
+    // A LIGHT GROUP BEFORE AND AFTER A HEAVY ONE: the light ones as without the setting, the heavy one alone in its pieces.
+    const mixed = samples(120, (n) => (n >= 30 && n < 60 ? over : 2000), 30, 30);
+    assert.deepEqual(plan(mixed, null, BOUNDS, true).map((s) => s.video), [[0, 30], [30, 59], [59, 60], [60, 120]]);
+    // A FILE WITH NO HEAVY GROUP is cut the same with the setting as without.
+    const light = [samples(600, 2000, 30, 30), samples(1000, 300, 50, 0)];
+    assert.deepEqual(plan(...light, BOUNDS, true), plan(...light, BOUNDS, false));
+    // ONE PICTURE that fits no block (with its sound and the fragment's boxes) is refused, with the numbers.
+    const giant = samples(60, (n) => (n === 31 ? BOUNDS.block : 1000), 30, 30);
+    assert.throws(() => plan(giant, null, BOUNDS, true), (error) => error instanceof Refusal && error.code === "picture_heavy" && error.about.bytes === BOUNDS.block + overhead(1) && error.about.most === BOUNDS.block);
+    plan(samples(60, (n) => (n === 31 ? BOUNDS.block - overhead(1) : 1000), 30, 30), null, BOUNDS, true);
+    // The bounds on a segment's length and on their number hold for the pieces too.
+    assert.throws(() => plan(samples(BOUNDS.segments + 2, BOUNDS.block - overhead(1), 1, 0), null, BOUNDS, true), (error) => error.code === "too_long");
+});
+
+// THE FAULT: a file refused with a code the page has no sentence for (the person would read a general failure).
+test("every refusal the cutter can make has its sentence", async () => {
+    const fs = await import("node:fs");
+    const { CUT } = await import("../src/words.mjs");
+    const source = fs.readFileSync(new URL("../src/cut.mjs", import.meta.url), "utf8") + fs.readFileSync(new URL("../src/cutting.mjs", import.meta.url), "utf8");
+    const codes = [...new Set([...source.matchAll(/(?:refuse|new Refusal)\("([a-z_]+)"/g)].map((m) => m[1]))];
+    assert.ok(codes.length >= 14 && codes.includes("picture_heavy") && codes.includes("stopped"), codes.join());
+    for (const code of codes) assert.equal(typeof CUT[code], "function", `no words for ${code}`);
+    assert.match(CUT.picture_heavy({ bytes: 1_200_000, most: 1_040_000 }), /^One picture of this video is 1\.2 MB, .* Export it at a lower quality/);
+});
+
+// THE FAULT: the setting on in the app before it is shown to hold (DESIGN.md 7.5).
+test("the app's setting for heavy files is off", async () => {
+    assert.equal((await import("../src/cutting.mjs")).SPAN, false);
+});
+
 // THE FAULT: a video held sideways said to be wide.
 test("the size shown is the size after the file's own turn", () => {
     const one = 65536;

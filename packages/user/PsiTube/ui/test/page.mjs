@@ -436,6 +436,13 @@ try {
     await refusedAs("r=2", path.join(mp4, "mp3.mp4"), CUT.audio_codec({ codec: "mp4a.6b" }), "MP3 sound");
     await refusedAs("r=3", path.join(mp4, "big-gop.mp4"), CUT.key_frames_heavy({ bytes: 2638438, seconds: 29 / 30 }), "too much between two key frames");
     check(/1\.0 s\) this video has 2\.6 MB/.test(await c.page.innerText(".fault")), "   with the numbers");
+    // THE APP'S SETTING `span` (off in the app; ?span=1 turns it on in this page only): the same file is then cut and
+    // published. (That such a cut does not PLAY whole in every browser is why the setting is off: DESIGN.md 7.5.
+    // It is not walked here as if it were offered.)
+    await publishFile("span=1", path.join(mp4, "big-gop.mp4"));
+    await c.page.waitForFunction(() => window.mock.published.length === 1);
+    const pieces = await c.page.evaluate(() => window.mock.kept.map((b) => b.length));
+    check(pieces.length === 9 && pieces.every((bytes) => bytes <= 1_040_000) && (await c.page.evaluate(() => window.mock.cut.segments.length)) === 8, `with the app's setting on, the heavy file is cut into ${pieces.length - 1} segments within a block each (the largest ${Math.max(...pieces)}) and published`);
     await refusedAs("r=4", path.join(mp4, "long-gop.mp4"), CUT.key_frames_far({ seconds: 70, most: 60 }), "key frames 70 s apart");
     await refusedAs("r=5", path.join(mp4, "fragmented.mp4"), CUT.fragmented(), "a file already in fragments");
     await refusedAs("r=6", path.join(mp4, "sound-only.mp4"), CUT.no_video(), "a file with no video");

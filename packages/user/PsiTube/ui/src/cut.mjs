@@ -150,8 +150,12 @@ export const shown = (width, height, matrix) => {
  * `{ size, dts, duration, is_sync }` in the track's own `timescale`. Each segment begins at a key frame, takes the
  * sound that begins within its time, and is closed before the key frame at which it would pass the target length or
  * one block. Answers `[{ video: [from, to), audio: [from, to), duration_ms, bytes }]`.
+ *
+ * `span` (THE APP'S SETTING, off: DESIGN.md 7.5): where the pictures between two key frames do not fit one block,
+ * they are not refused but laid in several segments, each as full as a block takes; all but the first of those do
+ * NOT begin with a key frame. One picture that fits no block alone is still refused.
  */
-export const plan = (video, audio, bounds = BOUNDS) => {
+export const plan = (video, audio, bounds = BOUNDS, span = false) => {
     if (video.samples.length === 0) refuse("no_video");
     if (!video.samples[0].is_sync) refuse("no_key_frame");
     const seconds = (track, n) => (n < track.samples.length ? track.samples[n].dts : track.samples[n - 1].dts + track.samples[n - 1].duration) / track.timescale;
@@ -180,7 +184,29 @@ export const plan = (video, audio, bounds = BOUNDS) => {
         const first = sound;
         if (audio) while (sound < audio.samples.length && (last || audio.samples[sound].dts / audio.timescale < until)) bytes += audio.samples[sound++].size;
         const alone = bytes + overhead(to - from) + (sound > first ? overhead(sound - first) : 0);
-        if (alone > bounds.block) refuse("key_frames_heavy", { bytes: alone, most: bounds.block, seconds: until - seconds(video, from) });
+        if (alone > bounds.block) {
+            if (!span) refuse("key_frames_heavy", { bytes: alone, most: bounds.block, seconds: until - seconds(video, from) });
+            // THE GROUP IN PIECES: pictures in decoding order, each with the sound that begins before the next one.
+            if (open) close();
+            sound = first;
+            for (let n = from; n < to; n++) {
+                const start = sound;
+                let more = video.samples[n].size;
+                const ends = seconds(video, n + 1);
+                if (audio) while (sound < audio.samples.length && ((last && n + 1 === to) || audio.samples[sound].dts / audio.timescale < ends)) more += audio.samples[sound++].size;
+                const single = more + overhead(1) + (sound > start ? overhead(sound - start) : 0);
+                if (single > bounds.block) refuse("picture_heavy", { bytes: single, most: bounds.block });
+                if (open) {
+                    const sounds = sound - open.audio[0];
+                    const together = open.payload + more + overhead(n + 1 - open.video[0]) + (sounds > 0 ? overhead(sounds) : 0);
+                    if (together > bounds.block) close();
+                    else Object.assign(open, { video: [open.video[0], n + 1], audio: [open.audio[0], sound], payload: open.payload + more, bytes: together });
+                }
+                open ??= { video: [n, n + 1], audio: [start, sound], payload: more, bytes: single };
+            }
+            close();
+            continue;
+        }
         if (open) {
             const pictures = to - open.video[0];
             const sounds = sound - open.audio[0];
@@ -190,7 +216,8 @@ export const plan = (video, audio, bounds = BOUNDS) => {
         }
         open ??= { video: [from, to], audio: [first, sound], payload: bytes, bytes: alone };
     }
-    close();
+    // (Nothing is open when the last group was laid in pieces.)
+    if (open) close();
     return segments;
 };
 
@@ -202,9 +229,9 @@ const AUDIO = /^mp4a\.40\.2$/;
  * `sink.init(bytes)`, then `sink.segment(bytes, duration_ms, n, of)` for each in order (each awaited: the next is
  * not made until the last was taken), answer nothing. Answers `{ codecs, width, height, segments, dropped }`
  * (`dropped`: tracks of the file that are not in the video: a second sound track, a camera's own notes).
- * Throws a `Refusal`, BEFORE `sink.init`, for every file it will not cut.
+ * Throws a `Refusal`, BEFORE `sink.init`, for every file it will not cut. `span`: see `plan`.
  */
-export const cut = async (lib, read, size, sink) => {
+export const cut = async (lib, read, size, sink, { span = false } = {}) => {
     const where = await top(read, size);
     const moov = await read(where.moov.at, where.moov.length);
     index(moov);
@@ -246,7 +273,7 @@ export const cut = async (lib, read, size, sink) => {
         }
     }
     const [video, audio = null] = lists;
-    const segments = plan(video, audio);
+    const segments = plan(video, audio, BOUNDS, span);
     const { width, height } = shown(picture.video.width, picture.video.height, picture.matrix);
     if (!(width > 0 && height > 0)) refuse("damaged");
 

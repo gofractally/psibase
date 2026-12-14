@@ -25,11 +25,11 @@ const reader = (bytes) => {
     return r;
 };
 /** Cuts `bytes`: what was handed over, what was answered or refused, and the most read at once. */
-const run = async (bytes) => {
+const run = async (bytes, options) => {
     const r = reader(bytes);
     const out = { init: null, segments: [], most: 0 };
     try {
-        out.said = await cut(lib, r.read, bytes.length, { init: async (b) => void (out.init = b), segment: async (b, ms) => void out.segments.push({ bytes: b, ms }) });
+        out.said = await cut(lib, r.read, bytes.length, { init: async (b) => void (out.init = b), segment: async (b, ms) => void out.segments.push({ bytes: b, ms }) }, options);
     } catch (error) {
         if (error instanceof Refusal) out.refused = error;
         else out.threw = error;
@@ -155,6 +155,23 @@ for (const [name, code, about] of [
 ]) {
     const out = await run(bytesOf(name));
     check(out.refused?.code === code && about(out.refused.about) && out.init === null, `${name} is refused: ${out.refused?.code ?? out.threw?.stack ?? "CUT"} ${JSON.stringify(out.refused?.about ?? {})}, nothing handed over`);
+}
+
+// ---- 2a. THE APP'S SETTING `span` (off in the app): the heavy file is then cut, its groups of pictures in several
+//          segments; the pictures and the sound are still the file's own.
+{
+    const out = await run(bytesOf("big-gop.mp4"), { span: true });
+    if (check(!out.refused && !out.threw, `big-gop.mp4 with span is cut${out.refused ? `: REFUSED ${out.refused.code}` : out.threw ? `: ${out.threw.stack}` : ""}`)) {
+        const { init, segments } = out;
+        check(segments.length > 3 && segments.every((s) => boxes(s.bytes) === "moof mdat moof mdat" && s.bytes.length <= BOUNDS.block), `   ${segments.length} segments for its 3 groups of pictures, each at most one block (the largest ${Math.max(...segments.map((s) => s.bytes.length))})`);
+        const made = path.join(tmp, "big-gop-span.mp4");
+        fs.writeFileSync(made, Buffer.concat([init, ...segments.map((s) => s.bytes)]));
+        const [was, is] = [probe(path.join(folder, "big-gop.mp4")), probe(made)];
+        check(was.count > 100 && was.packets === is.packets && is.errors === "" && was.streams === is.streams, `   ffprobe reads the same ${was.count} packets and streams from the cut as from the file ${is.errors}`);
+        check(segments.reduce((sum, s) => sum + s.ms, 0) === 3000, `   the segments' lengths add up to the pictures' (${segments.map((s) => s.ms).join(", ")} ms)`);
+        const counted = segments.flatMap((s) => fragments(s.bytes));
+        check(counted.every((f) => f.boxes <= overhead(f.samples)), "   and what a fragment takes over its samples' bytes is within what the plan counts for it");
+    }
 }
 
 // ---- 2b. AN INDEX DAMAGED BY HAND, one field each (the good file with four bytes changed).

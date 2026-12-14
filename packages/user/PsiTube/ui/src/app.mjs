@@ -23,6 +23,7 @@
 //   keep(host, bytes)  -> the block's id, as the plugin says it. Stores one block at the account's host `host`
 //   write(host, cut)   writes and stores the manifest of a video the page cut: { codecs, width, height, init, segments: [{ cid, duration_ms }] }, ids as `keep` answered them
 //   cutter       (only where the page is worked on) { worker, quiet_ms }: another thread in the cutter's place
+//   span         THE APP'S SETTING (off): true lets the pictures between two key frames lie in several segments (cut.mjs, `plan`; DESIGN.md 7.5)
 //   adopt(host, read)  -> { manifest, duration_ms, width, height, bytes, blocks }  has the host keep what was stored, readable at `read`
 //   giveUp(host) forgets what was stored and not adopted
 //   publish(video)     the record: { title, manifest, hosts, duration_ms, width, height, bytes, read }
@@ -305,7 +306,7 @@ export const start = (root, hooks) => {
                             if (!mine()) gone();
                             says(PUBLISH.cutting(n + 1, of));
                         },
-                    }, hooks.cutter);
+                    }, { ...hooks.cutter, span: hooks.span === true });
                     if (said.dropped.length) (note.textContent = PUBLISH.left_out(said.dropped.map((what) => (what === "audio" ? "a second sound track" : `a ${what} track`)).join(", "))), (note.hidden = false);
                     await hooks.write(to, { codecs: said.codecs, width: said.width, height: said.height, ...cut });
                 }

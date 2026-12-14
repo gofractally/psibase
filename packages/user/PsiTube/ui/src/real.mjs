@@ -1,5 +1,6 @@
 // THE REAL HOOKS: the page on its plugin, the vault and the player
 // (`app.mjs` says what each hook is). Nothing here is the mock's.
+import { SPAN } from "./cutting.mjs";
 import { account, clientPlugin, dock, openSettings } from "/common/common-lib.js";
 import { fromHex, toHex } from "./blocks.mjs";
 import { player } from "./player.mjs";
@@ -55,6 +56,7 @@ export const realHooks = async () => {
         myHosts: () => plugin.call("my_hosts", {}),
         keep: (host, bytes) => plugin.call("upload_block", { host, bytes: toHex(bytes) }),
         write: (host, cut) => plugin.call("upload_manifest", { host, cut }),
+        span: SPAN,
         adopt: (host, read) => plugin.call("upload_adopt", { host, read }),
         giveUp: (host) => plugin.call("upload_cancel", { host }),
         publish: (video) => plugin.call("publish", { video: { thumbnail: "", description: "", ...video } }),
