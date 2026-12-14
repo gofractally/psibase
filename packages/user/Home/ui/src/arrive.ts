@@ -254,12 +254,29 @@ export const carriedWords = (at: { app: string; path: string; name: string; aske
 };
 
 /**
- * Signed out, at an app's address: what the dock says of where the person was going, under "Sign in". NOTHING FOR
- * THE DOCK'S OWN TWO (the store, "Account & keys"): they are not apps a link sends a person to be entered into, and
- * "You were going to @appstore ... Sign in first" told a visitor that the store needs an account, which is not the
- * ruling (a visitor may browse the store). The welcome and its "Sign in" stand as they are.
+ * NOBODY IS SIGNED IN (main.ts `showVisitor`: an app's page is framed for a visitor as for anybody).
+ *
+ * WHAT THE PAGE IS TOLD at its hello: who is signed in to the dock, and whether the dock's supervisor carries its
+ * calls. To a visitor's page: nobody, and no supervisor, whatever frame of a supervisor an account before left.
  */
-export const signInFirst = (at: { app: string; path: string }): string => (isOwn(at.app) ? "" : `You were going to @${at.app}, at ${shownPath(at.path)}. Sign in first.`);
+export const helloTo = (who: string | null, carrier: boolean): { account: string | null; supervisor: boolean } => ({ account: who, supervisor: !!who && carrier });
+
+/**
+ * THE BAR'S ACCOUNT CONTROL. With an account it is that account's menu. WITH NOBODY SIGNED IN IT IS THE CALL TO SIGN
+ * UP OR SIGN IN, in the same place: one press, to the network's own round, and no menu of an account's things. It is
+ * the one such call the dock has while an app is in front (the note over an app that asks for sign-in points to it).
+ */
+export const SIGN_CALL = "Sign up / Sign in";
+export const accountControl = (who: string | null): { is: "menu" } | { is: "call"; label: string } => (who ? { is: "menu" } : { is: "call", label: SIGN_CALL });
+
+/**
+ * A VISITOR, AND THE APP'S PAGE SAID NO HELLO (the node sent it to the sign-in page: the app answers only somebody;
+ * or it did not come up): the dock's words over its place. No press of their own: the call is the bar's.
+ */
+export const visitorWords = (name: string): { said: string; hint: string } => ({
+    said: `${name} did not open here for somebody who is not signed in.`,
+    hint: `"${SIGN_CALL}", at the top, opens it as you.`,
+});
 
 /**
  * WHETHER THE STORE'S PAGE TAKES NO PRESS FOR A MOMENT as it comes up with the dock's line (main.ts `CARRIED_HOLD`):

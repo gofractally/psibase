@@ -58,9 +58,11 @@
             <section id="welcome" hidden>
                 <h1>Welcome</h1>
                 <p>Sign in to open your apps. You sign in once, for all of them.</p>
-                <!-- Signed out at an app's address: where the person was going, as text (src/arrive.ts). -->
-                <p id="welcome-to" class="hint" hidden></p>
-                <button class="press" data-do="sign-in">Sign in</button>
+                <div class="row">
+                    <button class="press" data-do="sign-in">Sign in</button>
+                    <!-- A look at the apps without signing in: the store's own page, framed (main.ts `showVisitor`). -->
+                    <button class="press quiet" data-do="welcome-store">Browse the apps</button>
+                </div>
             </section>
             <!-- THE LANDING PAGE: the dock's own page, not a frame (main.ts, "the landing page"). -->
             <section id="desktop" hidden>

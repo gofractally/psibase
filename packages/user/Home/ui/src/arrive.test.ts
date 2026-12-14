@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, signInFirst, waitsForStore } from "./arrive";
+import { ASK_AGAIN_MS, MAX_SHOWN_PATH, askRuling, askedOnce, blockWords, askingWords, outsideWords, atListing, carriedWords, holdsPresses, isOwn, keptPlace, mayFrame, mayGoOn, mayPutOnTop, namedApp, plainName, plainPath, refusedForNotInstalled, refusedWords, shownPath, waitsForStore, SIGN_CALL, accountControl, helloTo, visitorWords } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -210,13 +210,23 @@ describe("the dock's line over the store's page", () => {
     });
 });
 
-describe("signed out, at an app's address", () => {
-    it("says where the person was going, as text", () => {
-        expect(signInFirst({ app: "forum", path: "/c/x?y" })).toBe("You were going to @forum, at /c/x?y. Sign in first.");
+describe("nobody is signed in", () => {
+    it("a visitor's page is told nobody and no supervisor, though a supervisor's frame is there", () => {
+        expect(helloTo(null, true)).toEqual({ account: null, supervisor: false });
+        expect(helloTo(null, false)).toEqual({ account: null, supervisor: false });
     });
-    it("says nothing of the kind for the dock's own two: nobody is told to sign in first for the store", () => {
-        expect(signInFirst({ app: "appstore", path: "/app/forum" })).toBe("");
-        expect(signInFirst({ app: "supervisor", path: "/" })).toBe("");
+    it("an account's page is told the account, and the supervisor only if there is one", () => {
+        expect(helloTo("alice", true)).toEqual({ account: "alice", supervisor: true });
+        expect(helloTo("alice", false)).toEqual({ account: "alice", supervisor: false });
+    });
+    it("the bar's account control is the call to sign up or sign in, and with an account the menu", () => {
+        expect(accountControl(null)).toEqual({ is: "call", label: "Sign up / Sign in" });
+        expect(accountControl("alice")).toEqual({ is: "menu" });
+    });
+    it("over an app that did not open for a visitor the dock points to that one call, by its own label", () => {
+        const words = visitorWords("Wallet");
+        expect(words.said).toBe("Wallet did not open here for somebody who is not signed in.");
+        expect(words.hint).toContain(SIGN_CALL);
     });
 });
 

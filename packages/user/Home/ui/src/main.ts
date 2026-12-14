@@ -47,7 +47,7 @@
 // the other, and then that landing page.
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
-import { type Carried, askRuling, askedOnce, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
+import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -304,7 +304,8 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     // address then say that path too.
     const own = originOf(app, here);
     const key = `${app} ${path}`;
-    const known = canonical.get(key) ?? (app === KEYS_APP || !mayBeFolder(path) ? path : undefined);
+    // (FOR A VISITOR THE NODE IS NOT ASKED: it answers nobody through the dock's host. The path is started as written.)
+    const known = !who ? path : (canonical.get(key) ?? (app === KEYS_APP || !mayBeFolder(path) ? path : undefined));
     const made = slotMade(freshWord(), pathAsRead(own, known ?? path), app === KEYS_APP ? freshWord() : undefined);
     /** The dock has given the frame its address: a `load` before that is the empty frame's own and counts for nothing. */
     let started = false;
@@ -490,6 +491,31 @@ const unloadAll = () => {
 // Showing.
 
 /**
+ * NOBODY IS SIGNED IN, and an address (or the welcome's own press, or the page in front) names an app: ITS PAGE IS
+ * FRAMED IN A SLOT AS ANY APP'S IS, under the same rule (slot.ts: not drawn, and told nothing, until it says hello
+ * with the word of its load), AND IT IS TOLD THAT NOBODY IS SIGNED IN. Which apps a visitor sees is not the dock's
+ * to say and no app is named here: an app whose own host answers nobody (it made itself public, `http.setPublic`)
+ * comes up; any other is sent to the sign-in page by the node, which says no hello, and its place stays covered
+ * with the dock's line (`draw`). Nothing is kept (there is no account to keep it for), nothing is carried to a
+ * supervisor, and the node is not asked about the app through the dock's own host (it answers nobody there).
+ * (Not "Account & keys": that is an account's.)
+ */
+const showVisitor = (app: string, path: string | undefined, push: boolean): void => {
+    if (app === KEYS_APP) return;
+    const loaded = frames.has(app);
+    const route = path ?? desk.routes[app] ?? "/";
+    active = app;
+    desk.routes[app] = route;
+    const url = address(app, route);
+    if (push && url !== hereNow()) history.pushState(null, "", url);
+    frameFor(app, route);
+    // Loaded already and asked for another place: the app is told, and goes there itself.
+    if (loaded && path !== undefined) tell(app, { type: "route", path });
+    draw();
+    keyboardTo(app);
+};
+
+/**
  * Shows `app` at `path` (its last route if none is given). `push`: a new entry in the tab's history. `asker`: the app
  * whose page asked for it, if one did.
  *
@@ -497,7 +523,8 @@ const unloadAll = () => {
  * own, another app's page), and so does the one rule: ONLY AN APP THE ACCOUNT HAS INSTALLED IS FRAMED.
  */
 const show = (app: string, path: string | undefined, push: boolean, asker?: string, how?: Carried["how"]): void => {
-    if (!who || !isApp(app)) return;
+    if (!isApp(app)) return;
+    if (!who) return showVisitor(app, path, push);
     // Which apps this network has is not known yet: shown when it is.
     // (Or the list is only this device's copy of the store's last answer: NO APP IS FRAMED FROM THE COPY. What was
     // asked for waits for the store's answer and is shown through here again, by the list as it is now: `known`.)
@@ -698,12 +725,8 @@ const draw = () => {
     // that moment, not the landing page. If the store does not answer at the first asking, the landing page says so.)
     $("desktop").hidden = !!active || !who || apart !== undefined || (!!pending && appsRead && !dockRead && dockTries === 0);
     $("tiles").hidden = !!stray;
-    $("welcome").hidden = !!who;
-    // (Signed out at an app's address: where the person was going, as text. Signing in comes back to this address,
-    // which is then read again by the same rules, `parse`.)
-    const going = who ? undefined : parse(location.pathname, location.search, location.hash);
-    $("welcome-to").hidden = !going;
-    $("welcome-to").textContent = going ? signInFirst(going) : "";
+    // (A visitor with an app in front: the app's place, not the welcome.)
+    $("welcome").hidden = !!who || !!active;
     drawCarried();
 
     const known = active ? appOf(active) : undefined;
@@ -743,6 +766,13 @@ const draw = () => {
     if (gone && active) {
         const words = leftWords(known?.name ?? active);
         note.replaceChildren(el("p", {}, words.said), el("div", { class: "row" }, el("button", { class: "press", type: "button", "data-do": "slot-reload" }, words.press)));
+    }
+    // A VISITOR, and the app's page said no hello: the node sent it to the sign-in page (the app answers only
+    // somebody), or it did not come up. Said, and the one call to sign in is the bar's own: no second one here.
+    if (mute && active && !who) {
+        const words = visitorWords(known?.name ?? active);
+        note.replaceChildren(el("p", {}, words.said), el("p", { class: "hint" }, words.hint));
+        return;
     }
     if (mute && active) {
         const name = known?.name ?? active;
@@ -1553,9 +1583,16 @@ const drawTop = () => {
     const net = networkLabel();
     const netButton = $("net");
     netButton.replaceChildren(mark(`network ${NETWORK}`, net, "mark net"), el("b", {}, net), el("span", { class: "caret", "aria-hidden": "true" }, "▾"));
-    netButton.setAttribute("aria-label", who ? `${net}: your apps` : net);
-    netButton.setAttribute("aria-expanded", String(panel === "net"));
-    (netButton as HTMLButtonElement).disabled = !who;
+    // (Nobody signed in: it opens no list of an account's apps; a press goes to the dock's own first page.)
+    netButton.setAttribute("aria-label", who ? `${net}: your apps` : `${net}: the first page`);
+    if (who) {
+        netButton.setAttribute("aria-haspopup", "true");
+        netButton.setAttribute("aria-expanded", String(panel === "net"));
+    } else {
+        netButton.removeAttribute("aria-haspopup");
+        netButton.removeAttribute("aria-expanded");
+    }
+    (netButton as HTMLButtonElement).disabled = !who && !active;
 
     // WHICH APP IS OPEN: the dock's own word (its list's name for the app in front), and nothing the app said.
     const known = active ? appOf(active) : undefined;
@@ -1575,12 +1612,21 @@ const drawTop = () => {
 
     const me = $("me");
     me.setAttribute("aria-expanded", String(panel === "me"));
-    if (!who) {
-        me.replaceChildren(el("b", {}, "Sign in"));
-        me.setAttribute("aria-label", "Sign in");
+    // NOBODY IS SIGNED IN: this place is THE CALL TO SIGN UP OR SIGN IN, and not a menu (arrive.ts `accountControl`).
+    const call = accountControl(who);
+    if (call.is === "call" || !who) {
+        me.dataset.notice = "";
+        me.dataset.call = "1";
+        const label = call.is === "call" ? call.label : "";
+        me.replaceChildren(el("b", {}, label));
+        me.setAttribute("aria-label", label);
+        me.removeAttribute("aria-expanded");
+        me.removeAttribute("aria-haspopup");
         me.title = "";
         return;
     }
+    delete me.dataset.call;
+    me.setAttribute("aria-haspopup", "true");
     // THE NOTICE: a published key of the account's is not this device's. The dock's own word (the supervisor's frame
     // said it); it leads to the account's panel, where the row says what it means and has its Remove.
     const wrong = otherRows();
@@ -1604,6 +1650,8 @@ let view: "main" | "all" | "about" | "settings" = "main";
 let forgot = false;
 
 const openPanel = (which: Panel, of: typeof view = "main") => {
+    // (No account: no panel of an account's things, whoever asks.)
+    if (!who) return;
     if (!who) return;
     const moved = panel !== which || view !== of;
     panel = which;
@@ -2073,10 +2121,13 @@ document.addEventListener("click", (event) => {
             drawDesktop();
             return showDesktop(true);
         case "account":
-            if (!who) return void account.signIn({ path: hereNow() });
+            // (Nobody is signed in: the control is the call to sign up or sign in, and a press makes that round,
+            // back to this address. Never the account's menu: there is no account.)
+            if (accountControl(who).is === "call") return void account.signIn({ path: hereNow() });
             return panel === "me" ? closePanel() : openPanel("me");
         case "net":
-            if (!who) return;
+            // (A visitor with an app in front: back to the dock's own first page, the welcome.)
+            if (!who) return showDesktop(true);
             return panel === "net" ? closePanel() : openPanel("net");
         case "intro":
             return panel === "intro" ? closePanel() : openPanel("intro");
@@ -2160,6 +2211,9 @@ document.addEventListener("click", (event) => {
             return closeOutside();
         case "sign-in":
             return void account.signIn({ path: `${location.pathname}${location.search}${location.hash}` });
+        case "welcome-store":
+            // (The welcome's way to the apps: the store's page, framed as any app's is. `showVisitor`.)
+            return show(STORE_APP, "/", true);
         case "switch":
             return void account.switchTo(undefined, { path: hereNow() });
         case "manage":
@@ -2188,10 +2242,11 @@ window.addEventListener("message", (event: MessageEvent) => {
     if (!page || event.origin !== originOf(page.app, here)) return;
     const app = page.app;
     // What the app's page asks of the supervisor, carried on a channel opened as that app's view (carry.ts).
-    if (carry?.from(page.id, app, event.data)) return;
+    // (Only for an account: a visitor's page has nothing carried, though a supervisor's frame is left from an account before.)
+    if (who && carry?.from(page.id, app, event.data)) return;
     // What the app's page asks of the introducer (peer.ts): THE APP IS THIS FRAME'S, whatever the message says. Not
     // for an approval page, which is on top of another app for one decision.
-    if (!page.asked && peer.from(page.id, app, event.data)) return;
+    if (who && !page.asked && peer.from(page.id, app, event.data)) return;
     const m = event.data as { dock?: unknown; type?: unknown; height?: unknown; path?: unknown; title?: unknown; how?: unknown; app?: unknown; want?: unknown; account?: unknown; href?: unknown } | null;
     if (!m || m.dock !== 1 || typeof m.type !== "string") return;
     // AN APPROVAL PAGE, on top of another app: it is told who is signed in and that the dock carries its calls,
@@ -2286,7 +2341,8 @@ window.addEventListener("message", (event: MessageEvent) => {
             }
             // (THE LOOK: the account's preferences, which every page under the bar takes from this word; `scheme` is
             // what they come to here, for a page built against the library from before them.)
-            tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme });
+            // (TO A VISITOR'S PAGE: nobody, and no supervisor. `helloTo`.)
+            tell(app, { type: "hello", ...helloTo(who, !!carry), carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme });
             return void keyboardTo(app);
         case "height":
             // KEPT, AND NOT USED TO SIZE THE FRAME. The mock made each frame as tall as its page, so that the
@@ -2383,7 +2439,8 @@ window.addEventListener("popstate", () => {
     const at = parse(location.pathname, location.search, location.hash);
     // (Back or Forward during a welcome, to anywhere but the step it stands at: the person left it.)
     if (desk.welcome && welcomeStep()?.app !== at?.app) endWelcome();
-    if (at && who) {
+    if (at && !who) show(at.app, frames.has(at.app) ? undefined : at.path, false);
+    else if (at) {
         // The frame is where the browser put it (its own entries are the tab's); one that is not loaded starts there.
         // (Through `show` for one that is not loaded: only an app in the list.)
         if (frames.has(at.app) && mayShow(at.app)) {
@@ -2839,7 +2896,12 @@ const start = (account_: string | null) => {
     takeSettings();
     draw();
     drawDesktop();
-    if (!who) return;
+    if (!who) {
+        // A VISITOR AT AN APP'S ADDRESS: the app's page, framed (`showVisitor`).
+        const at = parse(location.pathname, location.search, location.hash);
+        if (at) show(at.app, at.path, false);
+        return;
+    }
     carry ??= startCarrier(originOf("supervisor", here), {
         tell: (id, message) => {
             const shown = pages.get(id);

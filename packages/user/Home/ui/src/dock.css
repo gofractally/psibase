@@ -84,11 +84,16 @@ img.mark.icon { background: none; object-fit: cover; padding: 0; }
 .who .fuel, .ava .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
 #me .ava { display: none; }
 
-body[data-signed="out"] #net .caret, body[data-signed="out"] .slash, body[data-signed="out"] #here { display: none; }
+/* (Nobody signed in: the bar is laid out as for an account, so the call to sign in stands where the account's control does. The network's button opens no list.) */
+body[data-signed="out"] #net .caret { display: none; }
 
 /* A phone: the network's icon, the open app CENTRED on the screen, the account's picture. */
 body[data-width="narrow"] #top { display: grid; grid-template-columns: 1fr auto 1fr; gap: 0; padding-left: calc(4px + env(safe-area-inset-left, 0px)); padding-right: calc(4px + env(safe-area-inset-right, 0px)); }
 body[data-width="narrow"] #top .r { justify-content: flex-end; }
+/* (Nobody signed in: the call to sign in is whole, at the right end; the app's name between takes what is left.) */
+body[data-width="narrow"][data-signed="out"] #top { grid-template-columns: auto minmax(0, 1fr) auto; }
+#me[data-call] { flex: none; }
+#me[data-call] b { overflow: visible; }
 body[data-width="narrow"] .slash, body[data-width="narrow"] #top > .grow { display: none; }
 body[data-width="narrow"] .caret { font-size: 16px; }
 body[data-width="narrow"] .btn { height: 44px; min-width: 44px; justify-content: center; padding: 0 6px; }
@@ -96,7 +101,7 @@ body[data-width="narrow"] #top .mark, body[data-width="narrow"] #top .avatar { w
 body[data-width="narrow"] #top .avatar { border-radius: 50%; }
 body[data-width="narrow"] #here { gap: 7px; padding: 0 4px; }
 body[data-width="narrow"] #here b { font-size: 17px; }
-body[data-width="narrow"][data-signed="in"] #net b { display: none; }
+body[data-width="narrow"] #net b { display: none; }
 body[data-width="narrow"][data-signed="in"] #me .who, body[data-width="narrow"][data-signed="in"] #me .caret, body[data-width="narrow"][data-signed="in"] #me > .avatar { display: none; }
 body[data-width="narrow"][data-signed="in"] #me .ava { display: inline-grid; }
 
@@ -354,4 +359,4 @@ body[data-carried-hold] #stage iframe { pointer-events: none; }
 body[data-width="narrow"] #carried { flex-direction: column; align-items: stretch; font-size: 15px; padding-top: 10px; padding-bottom: 10px; }
 body[data-width="narrow"] #carried code { font-size: 14px; }
 body[data-width="narrow"] #carried .press { min-height: 44px; }
-#welcome-to { margin: 0 auto 16px; max-width: 60ch; overflow-wrap: anywhere; }
+#welcome .row { justify-content: center; }

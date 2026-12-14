@@ -179,13 +179,14 @@ const storeShows = async (app, where) => {
 };
 
 /**
- * Sign-up with the development provider, begun by the dock's own "Sign in" in `tab`. The sign-up service makes an
+ * Sign-up with the development provider, begun by the bar's own call ("Sign up / Sign in") in `tab`. The sign-up service makes an
  * invite; the name is chosen on the invite's own page, whose button opens the vault's window for the passkey. THE
  * PERSON GOES ON IN THAT WINDOW: it ends in Home, signed in. The invite's page (what `tab` became) is closed.
  * Returns `{ tab, landed }`: the window, with its passkeys, and the first address of Home it was at.
  */
 const signUp = async (name, tab) => {
-    await tab.locator('#welcome button[data-do="sign-in"]').click({ timeout: T });
+    // (The bar's own call: with nobody signed in the account control is it, at the welcome and over an app alike.)
+    await tab.locator("#me").click({ timeout: T });
     await tab.waitForURL((u) => u.host === `supervisor.${root}`, { timeout: T });
     await sleep(800);
     const end = Date.now() + 150000;
@@ -245,13 +246,24 @@ try {
 
     // ---- signed out, at the app's address ----
     await fromOutside(`${HOME}/@${APP}${PLACE}`);
-    await page.waitForSelector("#welcome:not([hidden])", { timeout: T });
-    await sleep(2500);
-    hold(framesOf(APP).length === 0, `signed out at /@${APP}${PLACE}: no frame of ${APP}`);
-    hold(askedOf(APP).length === 0, `signed out: nothing was asked of ${APP}'s host`, askedOf(APP).slice(0, 3));
-    const going = await page.locator("#welcome-to").innerText().catch(() => "");
-    hold(going.includes(`@${APP}`) && going.includes(PLACE), "signed out: the dock says where the person was going, as text", going);
-    hold(await visible(page.locator('#welcome button[data-do="sign-in"]')), "signed out: Sign in is offered");
+    // (A VISITOR IS SHOWN AN APP AS ANYBODY IS, README "Somebody who is not signed in": the app's frame is made, and
+    // for an app that is not public the node sends it to the sign-in page, which says no hello. visitor.mjs walks a
+    // public one.)
+    await page.waitForFunction((a) => window.__home?.account === null && window.__home.slots?.[a]?.cover === "silent", APP, { timeout: T });
+    hold(framesOf(APP).length === 0, `signed out at /@${APP}${PLACE}: no document of ${APP}'s is in a frame`);
+    const loads = askedOf(APP);
+    hold(loads.length === 1 && loads[0].type === "document", `signed out: one thing was asked of ${APP}'s host, the frame's own document (which the node sent to sign in)`, loads.slice(0, 3));
+    const place = await page.evaluate((a) => {
+        const frame = document.querySelector(`#stage > iframe[data-app="${a}"]`);
+        const note = document.getElementById("note");
+        return { drawn: !!frame && getComputedStyle(frame).visibility !== "hidden", inert: !!frame?.inert, note: note.hidden ? "" : note.innerText.replace(/\s+/g, " ").trim(), presses: note.hidden ? 0 : note.querySelectorAll("button, a").length };
+    }, APP);
+    hold(!place.drawn && place.inert, "signed out: nothing of the frame is drawn and it takes no press", place);
+    hold(/did not open here for somebody who is not signed in/.test(place.note) && place.presses === 0, "signed out: the dock says the app did not open for a visitor, with no press of its own", place);
+    hold((await page.locator("#me").innerText()).trim() === "Sign up / Sign in", "signed out: the bar's account control is the call to sign up or sign in");
+    // (That one request was the visitor's frame's, counted above. What an ACCOUNT's dock asks of the app's host is
+    // counted from here: every "nothing was asked of the app" below is about the account.)
+    asked.length = 0;
 
     // ---- sign-up from there: by an invite, into the vault's window, which ends in Home ----
     const inviter = (await (await context.request.get(`${originOf("x-signup")}/status`)).json()).inviter;

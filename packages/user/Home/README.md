@@ -1403,6 +1403,59 @@ it, each with what it needs.
     browser tells the dock, so a page that takes its frame elsewhere can be
     on screen from the other page's first paint until its `load`.
 
+## Somebody who is not signed in
+
+The owner's ruling (2026-12-13): "Home should frame the store, it frames all
+apps, and the store is just an app"; and "in home with no user, the user drop
+down becomes the call to signup/signin".
+
+- **An app is framed for a visitor as for anybody.** At `home/@<app>/<path>`
+  with nobody signed in, the app's page is loaded in a slot under the same
+  rule as any slot (not drawn, no press, told nothing, until it says hello
+  with the word of its load and the path the dock started), and its hello is
+  answered with `account: null` and `supervisor: false`: NO USER IS GIVEN TO
+  IT, and nothing of it is carried to a supervisor (`main.ts` `showVisitor`,
+  `arrive.ts` `helloTo`).
+- **Home names no app for this and decides nothing.** An app whose own host
+  answers nobody (it made itself public: `http.setPublic`) comes up. Any
+  other is sent to the sign-in page by the node; that page says no hello, so
+  the place stays covered and the dock says "<App> did not open here for
+  somebody who is not signed in", pointing to the bar's call. There is no
+  press in that line: the call is the bar's, and it is the only one.
+- **The welcome has a way to the apps** ("Browse the apps"): the store's
+  page, by the one name Home has for the store (`store.ts` `STORE_APP`),
+  framed as above. The store's page draws its own cards.
+- **Home asks nothing through its own host for a visitor.** `/proxy/<app>/…`
+  answers only somebody, so the path a slot is started at is NOT asked of the
+  node first (`frameFor`): it is started as written. A folder of an app's
+  site named without its last slash is therefore answered with the node's
+  redirect, the page there says another path than the dock started, and the
+  slot is covered ("left for another page", with Reload). Not walked, and
+  not mended: it needs the node to say how a path is served to nobody.
+- **Nothing is kept** for a visitor: no place, no open apps, no settings.
+- **The bar's account control is the call "Sign up / Sign in"** while nobody
+  is signed in: the same button, in the same place (the bar is laid out as
+  for an account, wide and narrow), one press to the network's own sign-in
+  round with the tab's address to come back to. It is not a menu and opens no
+  panel (`arrive.ts` `accountControl`). The network's button, which lists an
+  account's apps, lists nothing for a visitor: with an app in front a press
+  goes back to the welcome.
+- **"You were going to @app … Sign in first" is gone**: the app's address is
+  where the visitor is.
+
+WHAT THIS GIVES UP, to be decided by the owner if it matters: for an account
+the dock frames only apps the account installed, and an address that names
+any other account's site gets a plain line and a link to a tab of its own.
+For a visitor there is no list to go by and the node is not asked, so ANY
+account that makes its host public is framed under the dock's bar at
+`home/@<account>/`, beside the bar's "Sign up / Sign in". The page is told
+nothing and can reach nothing of the dock's; what it gains is the look of
+standing inside the network's own page.
+
+Tested: `arrive.test.ts` ("nobody is signed in"); `ui/e2e/visitor.mjs`, a
+browser with no cookie against a node with the gate on and the store public
+(its top comment lists the steps and the chain it needs).
+
 ## Not done
 
 - REVISIT (with the storage clean-up): Bridge's front page is refused by
