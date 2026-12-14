@@ -92,6 +92,10 @@ members = [
     "Hosts/client-plugin",
     "Hosts/cli-view",
     "Hosts/client-plugin/api",
+    # The account page's reads for auth-sig (packages/system/AuthSig): its client plugin and terminal view.
+    "../system/AuthSig/client-plugin",
+    "../system/AuthSig/client-plugin/api",
+    "../system/AuthSig/cli-view",
     "../local/XFiles/wire",
     "../local/XFiles/service",
     "../local/XFiles/client",

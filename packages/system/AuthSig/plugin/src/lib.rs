@@ -17,8 +17,11 @@ use bindings::transact::plugin::api as Transact;
 
 // Exported interfaces
 use bindings::exports::auth_sig::plugin::{
-    actions::Guest as Actions, api::Guest as Api, keyvault::Guest as KeyVault,
-    partner::Guest as Partner, queries::Guest as Queries,
+    actions::Guest as Actions,
+    api::Guest as Api,
+    keyvault::Guest as KeyVault,
+    partner::Guest as Partner,
+    queries::{AccountStatus, Guest as Queries, KeyInfo, PendingChange, RecoveryRequest},
 };
 use bindings::exports::transact_hook_user_auth::{Guest as HookUserAuth, *};
 
@@ -44,10 +47,10 @@ psibase::define_trust! {
         ",
     }
     functions {
-        None => [generate_unmanaged_keypair, pub_from_priv, to_der, sign_explicit, can_authorize, get_pubkey, get_accounts_with_key],
+        None => [generate_unmanaged_keypair, pub_from_priv, to_der, sign_explicit, can_authorize, get_pubkey, get_accounts_with_key, get_status],
         Low => [import_key],
         Medium => [create_account],
-        High => [set_key, sign, confirm, reject, end_pause, unfreeze, reject_recovery],
+        High => [set_key, sign, confirm, reject, end_pause, unfreeze, reject_recovery, get_partner_accounts, get_partner_requests],
     }
 }
 
@@ -311,6 +314,71 @@ impl Queries for AuthSig {
     fn get_accounts_with_key(public_key: Pem) -> Result<Vec<String>, HostTypes::Error> {
         assert_authorized(FunctionName::get_accounts_with_key)?;
         helpers::get_accounts_with_key(&public_key)
+    }
+
+    fn get_status(account: String) -> Result<Option<AccountStatus>, HostTypes::Error> {
+        assert_authorized(FunctionName::get_status)?;
+        Ok(helpers::get_status(&account)?.map(Into::into))
+    }
+
+    fn get_partner_accounts(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
+        assert_authorized_with_whitelist(FunctionName::get_partner_accounts, partner_callers())?;
+        Ok(helpers::get_partner_list("accountsByPartner", &partner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    fn get_partner_requests(partner: String) -> Result<Vec<AccountStatus>, HostTypes::Error> {
+        assert_authorized_with_whitelist(FunctionName::get_partner_requests, partner_callers())?;
+        Ok(helpers::get_partner_list("requestsForPartner", &partner)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+}
+
+impl From<types::StatusKey> for KeyInfo {
+    fn from(k: types::StatusKey) -> Self {
+        KeyInfo {
+            key: k.key,
+            verifier: k.verifier,
+            seq: k.seq,
+        }
+    }
+}
+
+impl From<types::Status> for AccountStatus {
+    fn from(s: types::Status) -> Self {
+        AccountStatus {
+            account: s.account,
+            owner: s.owner.into(),
+            active: s.active.into(),
+            partner: s.partner.filter(|p| !p.is_empty()),
+            pause_seconds: s.pauseSeconds,
+            freeze_seconds: s.freezeSeconds,
+            state: s.state.to_lowercase(),
+            state_since: s.stateSince,
+            state_until: s.stateUntil,
+            pending: s.pending.map(|p| PendingChange {
+                kind: p.kind,
+                owner: p.owner.map(Into::into),
+                partner: p.partner.filter(|p| !p.is_empty()),
+                pause_seconds: p.pauseSeconds,
+                freeze_seconds: p.freezeSeconds,
+                requested: p.requested,
+            }),
+            recovery_requests: s
+                .recoveryRequests
+                .into_iter()
+                .map(|r| RecoveryRequest {
+                    id: r.id,
+                    owner: r.owner.into(),
+                    active: r.active.into(),
+                    time: r.time,
+                })
+                .collect(),
+        }
     }
 }
 

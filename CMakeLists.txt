@@ -1398,6 +1398,17 @@ psibase_package(
     DESCRIPTION "Auth service using Botan to verify signatures"
     SERVICE auth-sig
         SITE ${Plugins_OUTPUT_FILE_auth_sig} /plugin.wasm
+        # The account page (auth-sig.<network>/, opened from Home's account menu): plain files of the
+        # folder, nothing to build. Its terminal side (AuthSig/client-plugin and AuthSig/cli-view,
+        # /client/client-plugin.wasm and /cli/cli.wasm) has no build rule yet: see AuthSig/ui/NOTES.md.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/index.html /index.html
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/base.css /base.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/shared.css /shared.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/page.css /page.css
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/main.js /main.js
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/security-data.js /security-data.js
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/AuthSig/ui/site/hooks.js /hooks.js
     DEPENDS ${Plugins_DEP}
     # VirtualServer: auth-sig's plugin imports virtual-server:plugin (the
     # creator fuels an account it creates), and a plugin's imports are
