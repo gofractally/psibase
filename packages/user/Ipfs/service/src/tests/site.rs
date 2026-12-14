@@ -1638,7 +1638,8 @@ fn the_shared_library_is_served_on_every_host_from_common_apis_folder_and_from_n
 /// The file store's own page is a site like any other: the folder `site`
 /// of the account `ipfs`'s files, served by its query service after its
 /// own addresses (`/ipfs/…`, `/@…`, its queries). `sites` is not asked:
-/// the chain of this test has no `sites` service at all.
+/// the account's registered server answers. (`sites` is on this chain,
+/// brought by what Ipfs depends on, and holds nothing for `ipfs`.)
 #[psibase::test_case(packages("Ipfs"))]
 fn the_file_stores_own_page_is_the_site_folder_of_its_own_account_and_sites_is_not_asked(
     chain: psibase::Chain,
