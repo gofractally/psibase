@@ -887,6 +887,15 @@ namespace LocalService
          if (auto reply = checkAuth(req, socket))
             return reply;
 
+         // The node answers these itself, and only a request that this
+         // service said is an admin's (AdminSocketRow, nativeTables.hpp).
+         if (socket)
+         {
+            PSIBASE_SUBJECTIVE_TX
+            {
+               Native::session().open<AdminSocketTable>().put({*socket});
+            }
+         }
          return {};
       }
       else if (target.starts_with("/admin-login/"))

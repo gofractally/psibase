@@ -165,6 +165,10 @@ pub struct SocketBase {
     /// C++ `usageRecord` (under `usageMutex` there; a socket here belongs
     /// to one thread): who is charged for what the socket carries.
     usage: RefCell<Option<crate::usage_meter::UsageHandle>>,
+    /// Whether x-admin said that what this socket carries is an admin's
+    /// (an `AdminSocketRow`). A request has a socket of its own, so this is
+    /// of one request. Never unset.
+    admin: Cell<bool>,
 }
 
 impl Default for SocketBase {
@@ -180,6 +184,7 @@ impl Default for SocketBase {
             close_locks: Cell::new(0),
             pending_recv: Cell::new(false),
             usage: RefCell::new(None),
+            admin: Cell::new(false),
         }
     }
 }
@@ -207,6 +212,14 @@ impl SocketBase {
     /// C++ `Socket::setUsage`.
     pub fn set_usage(&self, record: Option<crate::usage_meter::UsageHandle>) {
         *self.usage.borrow_mut() = record;
+    }
+    /// Whether x-admin said that this socket's request is an admin's.
+    pub fn said_admin(&self) -> bool {
+        self.admin.get()
+    }
+    /// x-admin said so (`native_functions.rs`, `apply_admin_socket`).
+    pub fn say_admin(&self) {
+        self.admin.set(true);
     }
     /// The socket set this socket is in, if it is in one.
     pub fn sockets(&self) -> Option<Rc<Sockets>> {

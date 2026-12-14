@@ -1277,6 +1277,17 @@ impl HttpSocket {
         let json_content_type = req.headers.text("content-type") == "application/json";
         let unsupported_json = || builder.error(415, "Content-Type must be application/json\n");
 
+        // The node's own addresses are an admin's. Who is one is x-admin's
+        // to say, and it says so of this request by an `AdminSocketRow`
+        // once its check has passed. A request that no service answered
+        // and that was not said to be an admin's is refused here, whatever
+        // the reason nobody said so (x-admin not installed, not registered
+        // with x-http, or not asked).
+        if !self.base.said_admin() {
+            send(builder.error(401, "Not authorized"));
+            return Ok(());
+        }
+
         if let (Some(health), Some(rest)) = (
             &config.health,
             req_target.strip_prefix(b"/native/admin/health/".as_slice()),
