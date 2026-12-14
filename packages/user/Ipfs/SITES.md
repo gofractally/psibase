@@ -389,12 +389,6 @@ the package, or a `sites` action in its postinstall):
   is asked before the folder `site` (the order at the top of this file);
   the "Nothing here yet" page asks `sites` whether the account has an
   index page or a proxy (`notFoundPage`).
-  KNOWN FAULT of that order: `sites` looks the path up as part of a row's
-  key, and the Rust node refuses a key longer than the chain's
-  `maxKeySize` (128). A request whose path is that long is answered with
-  the node's 500 "key is too big" on every host `sites` is asked for, a
-  site kept in Files included, where the site's own 404 is what it should
-  get.
 - `packages/user/Www/service/src/lib.rs`, `installed()`: an app is listed
   on the network's home if its account has `/index.html` in `sites`
   (`getProps`), asked first, or a front page in its folder `site`.

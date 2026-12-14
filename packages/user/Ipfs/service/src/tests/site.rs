@@ -1218,15 +1218,11 @@ fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_p
         assert_eq!(page(&chain, "alice", target).status, 404, "{target}");
     }
 
-    // 3. A PATH THAT IS NO PATH OF A SITE (17 names, a control character): the site's own not-found under the
-    // site's policy, to a browser asking for a page too. Never another service's page.
-    //
-    // NOT HELD HERE: a name of 256 bytes. `sites` is asked before the folder (SITES.md, "Who answers"), with the
-    // path as part of a row's key, and the Rust node refuses a key longer than the chain's maxKeySize (128): the
-    // reply is the node's 500 "key is too big", on every host `sites` is asked for, whichever store the site is
-    // in. It ends when `sites` is no longer asked first (SITES.md, "What still uses sites").
+    // 3. A PATH THAT IS NO PATH OF A SITE (17 names, a name of 256 bytes, a control character): the site's own
+    // not-found under the site's policy, to a browser asking for a page too. Never another service's page.
     let seventeen = "/a".repeat(17);
-    for target in [seventeen.as_str(), "/a%01b", "/x%7f"] {
+    let long = format!("/{}", "n".repeat(256));
+    for target in [seventeen.as_str(), long.as_str(), "/a%01b", "/x%7f"] {
         let reply = page(&chain, "alice", target);
         assert_eq!(
             (
@@ -1720,5 +1716,71 @@ fn the_file_stores_own_page_is_the_site_folder_of_its_own_account_and_sites_is_n
     // The site's settings are read by the service and are no files of the
     // site: their address is the page's, as any address that names none is.
     is_the_app(page(&chain, "ipfs", "/_csp"), "a setting's name");
+    Ok(())
+}
+
+/// A path too long to be a row of `sites` is not there: `sites` is asked
+/// first for every account, with the path in a row's key, and the node
+/// refuses a key longer than a key may be with an error. Such a path is
+/// the not-found of whoever answers next, on every host: one served by
+/// `sites` alone, one with a site in Files, one with nothing. And what CAN
+/// be a row still is one, to the last byte.
+#[psibase::test_case(packages("Ipfs"))]
+fn a_path_too_long_to_be_a_row_of_sites_is_not_found_on_every_host_and_never_the_nodes_error(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let carol = account!("carol");
+    chain.new_account(carol)?;
+    // bob: `sites` alone. alice: a site in Files. carol: nothing.
+    let in_sites = |path: &str| {
+        sites::Wrapper::push_from(&chain, bob).storeSys(
+            path.to_string().into(),
+            "text/plain".into(),
+            None,
+            b"in sites".to_vec().into(),
+        )
+    };
+    in_sites("/index.html").get()?;
+    publish(&chain, alice, "/site", &[("index.html", b"<p>hi</p>")]);
+    chain.finish_block();
+    let named = |bytes: usize| format!("/{}", "n".repeat(bytes - 1));
+
+    // The longest path `sites` can hold: found by storing, so that this
+    // test does not repeat the service's arithmetic.
+    let longest = (60..=140)
+        .rev()
+        .find(|&bytes| in_sites(&named(bytes)).get().is_ok())
+        .expect("sites stores no path of 60 bytes");
+    chain.finish_block();
+    assert!(
+        in_sites(&named(longest + 1)).get().is_err(),
+        "a longer path was stored"
+    );
+    let reply = get(&chain, "bob", &named(longest));
+    assert_eq!(
+        (reply.status, body(&reply).as_str()),
+        (200, "in sites"),
+        "the longest path that is a row ({longest} bytes) is served"
+    );
+
+    // Every longer path, on every host, to a request and to a page load.
+    for bytes in (longest + 1..=longest + 24).chain([256, 1000]) {
+        for account in ["bob", "alice", "carol"] {
+            let target = named(bytes);
+            assert_eq!(
+                get(&chain, account, &target).status,
+                404,
+                "{account}, {bytes} bytes"
+            );
+            assert_eq!(
+                page(&chain, account, &target).status,
+                404,
+                "{account}, {bytes} bytes, as a page"
+            );
+        }
+    }
+    // (alice's is her site's own not-found: it says which site it is of.)
+    assert!(!header(&get(&chain, "alice", &named(256)), VERSION).is_empty());
     Ok(())
 }
