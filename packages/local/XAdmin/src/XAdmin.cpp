@@ -157,13 +157,25 @@ namespace LocalService
       // an appointed chain account: no network address (loopback included),
       // no header of a proxy and no password sent with a request is one.
       // A request that was forwarded is not the socket's own.
+      //
+      // BEFORE THIS RUN OF THE NODE HAS STARTED ITS SESSION the one who asks
+      // is the node itself: it loads its own services' files through this
+      // service's check (psinode-http, `initialize_database`) before
+      // startSession runs, and it opens no listener until after. What says
+      // that the session has started is the row startSession always puts
+      // in a table that is empty at every start of the node.
+      bool sessionStarted()
+      {
+         return XAdmin{}.open<AdminOptionsTable>().get({}).has_value();
+      }
+
       bool isAdminSocket(std::optional<std::int32_t> socket, bool forwarded)
       {
          if (!socket || forwarded)
             return false;
          if (!std::holds_alternative<LocalEndpoint>(getEndpoint(*socket)))
             return false;
-         return AdminLogin::development();
+         return !sessionStarted() || AdminLogin::development();
       }
 
       bool parseOptionValue(std::string_view value, const bool& default_)
