@@ -146,7 +146,10 @@ await step(p, "the graphics processor's rate, where there is one", async () => {
 await step(p, "hidden: mining pauses, unless the person chose to keep going", async () => {
     const hide = (hidden) =>
         page.evaluate((hidden) => {
+            // (The tab's own word, both ways it is said: the page asks the dock's helper, which at the page's
+            // own address goes by `visibilityState`.)
             Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
             document.dispatchEvent(new Event("visibilitychange"));
         }, hidden);
     await hide(true);
