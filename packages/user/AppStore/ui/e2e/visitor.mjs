@@ -89,7 +89,7 @@ await step(v, "WHAT IS A PERSON'S IS ANSWERED TO NOBODY: asked with no session, 
     const open = await ask("{ categories preAdded }");
     check(open.status === 200 && Array.isArray(open.body?.data?.categories) && Array.isArray(open.body?.data?.preAdded), `the open queries: ${JSON.stringify(open).slice(0, 200)}`);
     const said = [];
-    for (const [field, query] of [["myApps", "{ myApps }"], ["myCards", "{ myCards { account name } }"]]) {
+    for (const [field, query] of [["myApps", "{ myApps }"], ["myCards", "{ myCards { account name } }"], ["myAppsStamp", `{ myAppsStamp(account: "${APP}") }`]]) {
         const got = await ask(query);
         const error = got.body?.errors?.[0]?.message ?? "";
         check(got.status === 200 && /sign in/.test(error) && (got.body?.data?.[field] ?? null) === null, `${field} with no session: ${JSON.stringify(got).slice(0, 300)}`);
