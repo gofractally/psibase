@@ -6,5 +6,16 @@
         "data": {
             "isPublic": true
         }
+    },
+    {
+        "sender": "cli",
+        "service": "appstore",
+        "method": "listIfReady",
+        "data": {
+            "folder": "/site",
+            "name": "Terminal",
+            "line": "Every app as a text screen, for people who like a keyboard.",
+            "category": "tools"
+        }
     }
 ]

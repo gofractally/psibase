@@ -1,0 +1,13 @@
+[
+    {
+        "sender": "invite",
+        "service": "appstore",
+        "method": "listIfReady",
+        "data": {
+            "folder": "/site",
+            "name": "Invite",
+            "line": "Bring someone in: a new account with fuel and a welcome gift from you.",
+            "category": "social"
+        }
+    }
+]

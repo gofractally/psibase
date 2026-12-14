@@ -12,6 +12,10 @@ data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
 ]
+# THE STORE'S LISTING (../listing: `profile.json` and `appstore/`) IS NOT CARRIED AND THE APP IS NOT LISTED: the
+# store lists an app whose site is in Files (packages/user/AppStore/STORE.md), and these pages are in `sites`.
+# When the site moves to Files: `{ src = "../listing", dst = "/" }` above, and `profiles` beside `tokens` in the
+# AppStore package's scripts (AppStore depends on this package, so this one cannot name the store).
 server = "r-profiles"
 plugins = ["profiles-plugin"]
 postinstall = [

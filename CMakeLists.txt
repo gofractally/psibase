@@ -1583,9 +1583,16 @@ psibase_package(
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/ui/dist/*  /
         SITE ${CLI_HOST_FILE} /cli-host.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/site-settings/_csp /_csp
+        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
+        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
+        # listing/profile.json. An install lists in the postinstall, a boot in the postboot.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/profile.json /profile.json
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore /appstore
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)"
+        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/postboot.json
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Cli_js_DEP} ClientPlugins ${CLI_HOST_FILE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cli/listing/appstore/img/icon.svg
 )
 
 # The dock, served at home.<root> (gofractally/psibase#2444, an experiment):
@@ -1871,15 +1878,22 @@ psibase_package(
     NAME Invite
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Create invite links to apps. An invite can facilitate the creation of one or more new accounts."
-    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)" "Favor(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "Accounts(^${PSIBASE_VERSION}.0)" "Aes(^${PSIBASE_VERSION}.0)" "Base64(^${PSIBASE_VERSION}.0)" "Credentials(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "InviteService(^${PSIBASE_VERSION}.0)" "Nft(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Tokens(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "HttpServer(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)" "Favor(^${PSIBASE_VERSION}.0)" "AppStore(^${PSIBASE_VERSION}.0)"
     SERVICE invite
         SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/ui/dist/* /
         SITE ${ClientPlugin_FILE_invite} /client/client-plugin.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/client-plugin/dist/cli/cli.wasm /cli/cli.wasm
         SITE ${Plugins_OUTPUT_FILE_invite} /plugin.wasm
         SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/site-settings/_csp /_csp
+        # The store's listing rides in the site, and the package lists itself (packages/user/AppStore/STORE.md,
+        # "A package that lists itself"): `appstore.listIfReady` in BOTH scripts, the words of
+        # listing/profile.json. An install lists in the postinstall, a boot in the postboot.
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/profile.json /profile.json
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore /appstore
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postinstall.json
+        POSTBOOT ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/postboot.json
     DEPENDS ${Invite_js_DEP} ${Plugins_DEP} ClientPlugins
+            ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore/listing.md ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/listing/appstore/img/icon.svg
 )
 
 psibase_package(
