@@ -501,7 +501,8 @@ namespace
    // service's files in the node's file store (Rpc.hpp, HttpFilesReply),
    // and the node sends those bytes itself, in order, as one body. Only
    // replies of local services come through here; a chain service cannot
-   // ask for a file. The header is taken off: it never reaches a client.
+   // ask for a file. The header is taken off: it never reaches a client
+   // (a reply that carries it twice is refused).
    //
    // The header is refused, never repaired or cut down, unless it is
    // exactly "<name>;<offset>;<length>" once or more, separated by commas,
@@ -520,6 +521,11 @@ namespace
          return;
       }
       const char* malformed = "malformed send-file header";
+      // One list or none: a second header would be a second list, and
+      // passing it on would send the header to the client.
+      check(std::ranges::count_if(reply.headers, [](const HttpHeader& h)
+                                  { return h.matches(sendFileHeader); }) == 1,
+            malformed);
       auto        number    = [&](std::string_view text)
       {
          std::uint64_t result = 0;

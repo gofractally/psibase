@@ -16,8 +16,10 @@ def content(seed, size):
 
 
 class TestSendFiles(unittest.TestCase):
-    def send(self, node, stretches, method='GET', kind=None):
+    def send(self, node, stretches, method='GET', kind=None, again=None):
         headers = {'X-Stretches': stretches}
+        if again is not None:
+            headers['X-Again'] = again
         if kind is not None:
             headers['X-Type'] = kind
         return node.request(method, '/send', service='x-sendfile', headers=headers)
@@ -114,6 +116,27 @@ class TestSendFiles(unittest.TestCase):
                 self.assertEqual(reply.status_code, 500, repr(bad))
                 self.assertNotIn('X-Psibase-Send-File', reply.headers)
                 self.assertNotIn(files['small'][:8], reply.content)
+
+        # The header twice is two lists: refused, whichever is which, and
+        # neither reaches the client
+        for first, second in (('small;0;10', 'small;10;10'), ('small;0;10', 'small;0;10'),
+                              ('small;0;10', ''), ('small;0;10', 'nosuch;0;1'), ('x', 'small;0;10')):
+            with self.send(a, first, again=second) as reply:
+                self.assertEqual(reply.status_code, 500, (first, second))
+                self.assertNotIn('X-Psibase-Send-File', reply.headers)
+                self.assertNotIn(files['small'][:8], reply.content)
+
+        # A name is a name in the calling service's own files and nothing
+        # else: a path, another service's directory, a name the store could
+        # not have made are files that are not there. The node's check
+        # (FileStore::located), not the HTTP service's, which passes a name
+        # on as it is.
+        for name in ('../small', '../../x-admin/files/sm/small', '/etc/passwd', 'sm/small',
+                     './small', '..', '.', 'small/', 'sm\\small', 'Small', 'small.', 'x' * 129):
+            for stretches in (name + ';0;0', name + ';0;1', 'small;0;10,' + name + ';0;1'):
+                with self.send(a, stretches) as reply:
+                    self.assertEqual(reply.status_code, 404, stretches)
+                    self.assertEqual(reply.text, 'The file is not on this node')
 
         # After all the refusals the node still answers, to the byte
         with self.send(a, text(many)) as reply:
