@@ -380,7 +380,12 @@ export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, r
     return asked.channel;
 };
 
-type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number; /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */ compiled?: Compiled };
+type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number; /** When its query was answered (the host's clock). */ at?: number; /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */ compiled?: Compiled };
+
+/** A subscription that lasted this long after its answer was of use to its plugin (`letGo`). */
+export const KEPT_MS = 1000;
+/** Whether a subscription was answered and has been kept since for `KEPT_MS`. */
+export const keptLong = (sub: { head: boolean; at?: number }, now: number): boolean => !sub.head && sub.at !== undefined && now - sub.at >= KEPT_MS;
 
 /**
  * Whether a subscriber is sent an update of `block` that carries `events`
@@ -897,6 +902,7 @@ export class ClientHost {
                     if (entry.call === id) {
                         this.subs.delete(sub);
                         if (!entry.head) this.socket?.unsubscribe(sub);
+                        this.letGo(entry);
                     }
                 return;
             }
@@ -1770,9 +1776,11 @@ export class ClientHost {
                     this.head = block;
                     this.saw(block);
                     // The block moved on for everybody, also for those it held nothing for.
-                    for (const sub of [...this.subs.values()])
+                    for (const sub of [...this.subs.values()]) {
+                        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
                             this.reply(sub.call, "next", { block, answer: null, events: [] });
+                    }
                 },
                 answer: (number, block, status, body) => {
                     const sub = this.subs.get(number);
@@ -1807,7 +1815,8 @@ export class ClientHost {
                     this.saw(block);
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
-                    this.failedSubs.delete(sub.app);
+                    // (That it was answered does not yet say it was of use to the plugin: `letGo`.)
+                    sub.at = this.deps.now();
                     this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
                 },
                 events: (number, block, bodies) => {
@@ -1834,6 +1843,20 @@ export class ClientHost {
                 },
             },
         ));
+    }
+
+    /**
+     * THE PLUGIN LET GO OF A SUBSCRIPTION. One it lets go of as soon as it was answered (`KEPT_MS`) came to nothing
+     * as much as one the node refused: the service answered, and the answer was no use to the plugin (a GraphQL
+     * answer that carries the service's refusal has status 200). It counts as failed, so that the plugin's next
+     * subscription waits (`retryAfter`) like any other that keeps failing. Without this a plugin that keeps its
+     * subscription up asked again at once, for ever, with a request to the node and an event to its pages in each
+     * turn (seen 2026-12-14: a wallet's query that its service refuses). One that was kept is the end of the count.
+     */
+    private letGo(sub: Sub) {
+        if (sub.head || sub.at === undefined) return;
+        if (keptLong(sub, this.deps.now())) this.failedSubs.delete(sub.app);
+        else this.subFailed(sub.app);
     }
 
     private subFailed(app: string) {
