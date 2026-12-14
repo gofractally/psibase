@@ -1,5 +1,5 @@
 import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
-import { legacySaid, vaultNamed } from "./host/acting";
+import { legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
 import {
     type Refusal,
@@ -778,6 +778,10 @@ export class Supervisor implements AppInterface {
             getCallArgs("host", "accounts", "api", "get-current-user", []),
         );
         if (!account) return JSON.stringify(signedOut);
+
+        // (In a role an app gets nothing of the person's keys: refused here, the vault is not asked. host/acting.ts.)
+        const refusal = vaultRefusal(service, (JSON.parse(request) as { op?: unknown }).op, this.legacyTold);
+        if (refusal) return JSON.stringify({ ok: false, code: "refused", message: refusal });
 
         const key = `${service}\n${account}\n${request}`;
         const answer = this.vaultAnswers.get(key);

@@ -152,3 +152,17 @@ export const vaultNamed = (caller: string | undefined, person: string, page: str
     return told.as === undefined ? {} : { account: told.as };
 };
 
+/**
+ * IN A ROLE THE VAULT GIVES AN APP NOTHING BUT ITS STATUS. A role has no keys of its own, and an app must not get
+ * material derived from the PERSON's secrets under the role's name: every operation that reads or uses them (the
+ * public keys, `sign`, `derive-secret`, the seeds and their lists, the export / import / destroy tickets) is refused
+ * in plain words BEFORE the vault is asked, so nothing is derived. The words, or undefined (the vault is asked, as
+ * ever): no role, the status, or one of the three callers that keep meaning the person (`legacySaid`).
+ * (Settings sealed per person and role are the supervisor's to do later, not the app's.)
+ */
+export const vaultRefusal = (caller: string | undefined, op: unknown, told: { as: string | undefined } | undefined): string | undefined => {
+    if (!told || caller === SUPERVISOR_CALLER || caller === HOST_CALLER || caller === TRANSACT_CALLER) return undefined;
+    if (op === "status") return undefined;
+    return `Keys are not available while acting as ${told.as ?? "another account"}`;
+};
+

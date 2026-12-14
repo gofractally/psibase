@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { actingOf, hostKey, mayBeTold, legacySaid, vaultNamed, toldAs, whereItGoes } from "./acting";
+import { actingOf, hostKey, mayBeTold, legacySaid, vaultNamed, vaultRefusal, toldAs, whereItGoes } from "./acting";
 
 const acting = actingOf("alice", ["larimerllc"], ["auth-sig", "auth-multi"])!;
 const deep = actingOf("alice", ["larimerllc", "tradeunion"], ["auth-sig", "auth-multi", "union-vote"])!;
@@ -120,6 +120,20 @@ describe("whose vault an app is told it is", () => {
     it("with no role the person and their page are told, and the supervisor's, the host's and the transaction's own are told them in a role too", () => {
         expect(vaultNamed("profiles", "alice", page, undefined)).toEqual({ account: "alice", page });
         for (const own of ["supervisor", "host", "transact"]) expect(vaultNamed(own, "alice", page, { as: "team" })).toEqual({ account: "alice", page });
+    });
+});
+
+describe("the vault for an app in a role", () => {
+    const ops = ["public-key", "extended-public", "sign", "export-ticket", "import-ticket", "list-imported", "create-erasable", "list-erasable", "destroy-ticket", "derive-secret"];
+    it("EVERY OPERATION THAT READS OR USES THE PERSON'S SECRETS IS REFUSED IN PLAIN WORDS, and only the status is asked", () => {
+        for (const op of ops) expect(vaultRefusal("profiles", op, { as: "team" })).toBe("Keys are not available while acting as team");
+        expect(vaultRefusal("profiles", "an-operation-added-later", { as: "team" })).toBeDefined();
+        expect(vaultRefusal("profiles", "derive-secret", { as: undefined })).toBe("Keys are not available while acting as another account");
+        expect(vaultRefusal("profiles", "status", { as: "team" })).toBeUndefined();
+    });
+    it("with no role nothing is refused, nor for the supervisor's, the host's and the transaction's own callers", () => {
+        for (const op of [...ops, "status"]) expect(vaultRefusal("profiles", op, undefined)).toBeUndefined();
+        for (const own of ["supervisor", "host", "transact"]) expect(vaultRefusal(own, "sign", { as: "team" })).toBeUndefined();
     });
 });
 
