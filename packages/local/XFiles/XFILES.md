@@ -615,6 +615,11 @@ plays the account's list through a twin account made by the command-line
 tool. REVISIT, the next piece after landing: the Choose-hosts page, what
 the account has used and paid at a host, and "Pay ahead" (all three are
 in `Ipfs/ui/mockups/host-files.html` and nothing answers them yet).
+With that page: A HOST'S COMING NOTICE IS SHOWN TO NOBODY. `setNotice`
+has no event and no page reads `deposit.noticeNext` / `noticeFrom`, so
+an account learns that a longer notice is coming only by asking the
+query. Wherever the page shows a deposit it shows "notice becomes N days
+on <date>", and `setNotice` gets an event then.
 (4) AN APP'S PLACE AMONG AN ACCOUNT'S 64 AT A HOST IS GIVEN UP ONLY BY A
 NAME THAT NEVER DID ANYTHING THERE: one under which no root was ever
 stored, no relay credential given and no permission taken, which keeps
@@ -635,6 +640,25 @@ the token is a session no more (401; the client signs a new statement,
 with the key of now). So an account that replaces its keys is rid, at
 every host, of whoever held the old ones at once, not within the hour.
 
+**Notice, and the limit that is known.** A notice is the time an account
+waits, after `giveNotice`, before `takeBack`: it protects the HOST, which
+goes on drawing what the account used until the deposit leaves. Its
+length is the host's notice in force when it is given, and nothing later
+moves its end. A longer notice waits out the one in force (seven days at
+least) before it holds, so that an account that paid in under the
+shorter one can still leave under it. `unregister` deletes the host's
+row and leaves deposits, notices given and caps as they are; while the
+account is no host it draws nothing and a notice to it waits nothing. A
+row made by `register` has no notice in force and the seven-day default
+waiting seven days, whether the host is new or returned (nothing
+remembers which): registering never lengthens a wait at once. KNOWN
+LIMIT. The host: one on a long notice can, by leaving and returning
+(losing listing, domains, key and candidacy, and all notice for a week),
+reach a longer notice with seven days' warning in place of its old
+notice's length. The account: during those seven days it takes back at
+once; one that does not look within them is then held to the new figure.
+(Details: Hosts' `DESIGN.md`, "Taking it back".)
+
 **Old review items that stay as they are at landing, each with its
 reason** (the coordinator rules on these):
 - H3, the question before a file is made public is the Files page's, not
@@ -653,7 +677,10 @@ reason** (the coordinator rules on these):
   have.
 - (M7 is mended, both halves: a host's longer notice holds only from
   the notice in force, and never less than seven days, after it was
-  said, so nobody who paid in is caught by a wait it could not see; and
+  said, so nobody who paid in is caught by a wait it could not see; a
+  new host's row has no notice in force and the seven days waiting a
+  week, so that a host cannot get a longer wait at once by unregistering
+  and registering again; and
   `setKey` refuses 33 bytes that are not a point of the curve, and every
   change of a host's key is a `keySet` event, read by `keys(host)`.)
 - M9 (S6), a file's bytes cross from the page to the plugin as hex text:

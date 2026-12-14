@@ -167,14 +167,39 @@ per claim.** Built in the `hosts` service and read by `x-files`:
   left an earlier one. A host that unregisters with a key has withdrawn
   it: the same event, with the empty key.
 - **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
-  host's published wait is over (`setNotice`, at most ninety days; seven if
-  the host set none; the wait is fixed when notice is given). **A host
+  host's published wait is over (`setNotice`, at most ninety days; the
+  wait is fixed when notice is given, and nothing the host does later
+  moves it). **The notice protects the host**: it is the time the host
+  has to draw what the account has used before the deposit leaves.
+  **A new host has no notice in its first seven days**, and seven days
+  from its eighth where it said nothing (the row begins with 0 in force
+  and the seven days waiting). The reason: `unregister` deletes the
+  host's row and nothing remembers it, so a row that began with seven
+  days in force would let a host on an hour's notice leave, return in
+  the same transaction, and hold whoever paid in under the hour to seven
+  days at once. Registering never lengthens a wait at once. In that
+  first week whatever the host says but "none" waits seven days from
+  when it is said. While an account is no host, a notice to it waits
+  nothing and it draws nothing; the deposits, the notices given and the
+  caps stay as they were. **A host
   that LENGTHENS its notice does not catch whoever paid in under the
   shorter one**: the longer wait holds only from the notice in force, and
   never less than seven days, after the host said it; until then an
   account gives notice and waits the shorter one, and is told what is
   coming (`deposit.noticeNext`, `noticeFrom`). A shorter notice holds at
-  once. Meanwhile the
+  once. **KNOWN LIMIT, by leaving and returning.** The host: one on a
+  long notice (thirty days, say) that unregisters and registers again
+  (losing its listing, domains, key and candidacy, and all notice for a
+  week) can say a longer one that holds after seven days, where
+  lengthening it as a host would have waited the thirty. The account:
+  during those seven days it gives notice and takes back at once, sooner
+  than the thirty days it saw; one that does not look within them is
+  held to the new figure from then on. Closing it needs a record that
+  outlives the host's row, and there is none. (Another account is
+  another host: a deposit is paid to one host account and only that
+  account draws it, so an operator under a new name, or a domain claimed
+  by another host account, has no deposit and no notice of anybody's
+  until an account pays that host anew, seeing its notice.) Meanwhile the
   host still draws what the account owes. `cancelNotice` keeps the deposit.
   **A notice is for what is deposited when it is given**: none is given
   with nothing deposited, and `takeBack` returns that amount less what the
