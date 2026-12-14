@@ -257,7 +257,7 @@ export const personWalk = async (handOff, { plant } = {}) => {
         return `${A}: ${had} -> ${left}; ${B} is held 2.0000`;
     });
 
-    return { accounts: [A, B], people: [a, b], done, browser };
+    return { accounts: [A, B], people: [a, b], done, browser, lib: { step, check, frameOf, root, HOME, T } };
 };
 
 if (import.meta.url === new URL(`file://${process.argv[1]}`).href) {
