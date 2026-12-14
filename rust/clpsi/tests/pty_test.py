@@ -41,7 +41,7 @@ socket in the chain's directory) and its own port, all passed explicitly.
 The processes it ends are the ones it started: it knows their pids.
 
   CLPSI, CLPSI_NODE, CLPSI_DEV, CLPSI_ECHO, CLPSI_APPS as wallet_test.py;
-  CLPSI_PORT [8778], CLPSI_CHAIN [/tmp/clpsi-pty-chain].
+  CLPSI_PORT [8778], CLPSI_CHAIN [$TMPDIR/clpsi-pty-chain].
   --keep leaves the chain running.
 """
 import codecs
@@ -54,12 +54,13 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import unicodedata
 
 os.environ.setdefault('CLPSI_PORT', '8778')
-os.environ.setdefault('CLPSI_CHAIN', '/tmp/clpsi-pty-chain')
+os.environ.setdefault('CLPSI_CHAIN', tempfile.gettempdir() + '/clpsi-pty-chain')
 # (What a run of this test is not told by whoever starts it: every clpsi
 # of it is a terminal of the broker process unless it says `--private`.)
 os.environ.pop('CLPSI_PRIVATE', None)
@@ -1029,8 +1030,8 @@ def stand_in_for_the_opener():
     global OPENER
     OPENER = os.path.realpath(w.CHAIN + '-opener')
     if os.path.exists(OPENER):
-        os.makedirs('/tmp/trash', exist_ok=True)
-        os.rename(OPENER, '/tmp/trash/clpsi-opener-%d' % int(time.time() * 1000))
+        os.makedirs(w.TRASH, exist_ok=True)
+        os.rename(OPENER, w.TRASH + '/clpsi-opener-%d' % int(time.time() * 1000))
     os.makedirs(OPENER)
     for name in ('open', 'xdg-open'):
         path = os.path.join(OPENER, name)

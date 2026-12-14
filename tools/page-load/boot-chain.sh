@@ -6,7 +6,7 @@
 # Starts the node (psinode-rs of <build-dir>, or the one PSINODE_BIN names)
 # as a TEST NODE (--insecure-test-mode) on https://$PSIBASE_HOST:<port> (default host
 # psibase.localhost; port
-# 8553) in <chain-dir> (default: a new directory under /tmp), boots DevDefault,
+# 8553) in <chain-dir> (default: a new directory under TMPDIR, or /tmp), boots DevDefault,
 # installs the sign-up service with its development provider (no identity
 # check, so no stand-in OAuth server is needed), creates the account the
 # service invites new accounts as and funds it from the treasury
@@ -52,7 +52,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 BUILD=${1:?usage: boot-chain.sh <build-dir> <port> [chain-dir]}
 PORT=${2:?usage: boot-chain.sh <build-dir> <port> [chain-dir]  (there is no default port)}
-DIR=${3:-$(mktemp -d /tmp/pl-chain.XXXXXX)}
+DIR=${3:-$(mktemp -d "${TMPDIR:-/tmp}/pl-chain.XXXXXX")}
 # The network's host name. Each test network gets one of its own
 # (PSIBASE_HOST=mynet.localhost), so that what a browser keeps for one
 # network (passkeys, cookies, storage) is never offered to another; any

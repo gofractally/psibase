@@ -51,8 +51,8 @@ Environment (defaults in brackets):
   CLPSI_NODE     psinode, rust/release/psibase, share/psibase/packages   [~/psibase-clpsi-node-own]
   EXCHANGE_PSI   the Exchange package (built with cargo-psibase)
                  [~/psibase-exchange-clp-target/wasm32-wasip1/release/packages/Exchange.psi]
-  EXCHANGE_DEV   a directory with the exchange's client/client-plugin.wasm and cli/cli.wasm   [/tmp/exch-dev/exchange]
-  CLPSI_PORT     [8753]      CLPSI_CHAIN  [/tmp/exch-chain]
+  EXCHANGE_DEV   a directory with the exchange's client/client-plugin.wasm and cli/cli.wasm   [$TMPDIR/exch-dev/exchange]
+  CLPSI_PORT     [8753]      CLPSI_CHAIN  [$TMPDIR/exch-chain]
 
 The helpers (a user with a vault of its own, `clpsi call`, the headless
 terminal, the chain's boot) are wallet_test.py's, imported: this file adds
@@ -65,6 +65,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zipfile
@@ -73,13 +74,13 @@ HOME = os.path.expanduser('~')
 os.environ.setdefault('CLPSI', HOME + '/psibase-exchange-clp-target/rust/release/clpsi')
 os.environ.setdefault('CLPSI_NODE', HOME + '/psibase-clpsi-node-own')
 os.environ.setdefault('CLPSI_PORT', '8753')
-os.environ.setdefault('CLPSI_CHAIN', '/tmp/exch-chain')
+os.environ.setdefault('CLPSI_CHAIN', tempfile.gettempdir() + '/exch-chain')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wallet_test as wt  # noqa: E402
 from wallet_test import check, psibase, push  # noqa: E402
 
 PSI = os.environ.get('EXCHANGE_PSI', HOME + '/psibase-exchange-clp-target/wasm32-wasip1/release/packages/Exchange.psi')
-DEV = os.environ.get('EXCHANGE_DEV', '/tmp/exch-dev/exchange')
+DEV = os.environ.get('EXCHANGE_DEV', tempfile.gettempdir() + '/exch-dev/exchange')
 SOURCE = wt.CHAIN + '-packages'
 
 # The market the test makes: base 8 decimals ("BTC"), quote 4 ("USD").
@@ -130,8 +131,8 @@ def tn(token):
 def package_source():
     """A package repository of one: the Exchange package and its index."""
     if os.path.exists(SOURCE):
-        os.makedirs('/tmp/trash', exist_ok=True)
-        shutil.move(SOURCE, '/tmp/trash/exch-packages-%d' % int(time.time()))
+        os.makedirs(wt.TRASH, exist_ok=True)
+        shutil.move(SOURCE, wt.TRASH + '/exch-packages-%d' % int(time.time()))
     os.makedirs(SOURCE)
     shutil.copy(PSI, SOURCE + '/Exchange.psi')
     meta = json.loads(zipfile.ZipFile(PSI).read('meta.json'))
