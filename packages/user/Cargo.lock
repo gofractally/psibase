@@ -2624,6 +2624,7 @@ dependencies = [
  "psibase_service",
  "psio",
  "r-ipfs",
+ "relay-testing",
  "serde",
  "serde_json",
  "site-app",

@@ -760,3 +760,119 @@ fn code_of(chain: &Chain) -> Option<[u8; 32]> {
 fn site_folder(chain: &Chain) -> Cid {
     entry_at(chain, account!("site-app"), "site").unwrap().cid
 }
+
+/// THE PRODUCER'S OWN KEY, AND NO OTHER, UPGRADES A PACKAGE, IN ONE
+/// TRANSACTION, on a chain booted as a production chain is
+/// (`ProducerAccount::HeldByNode`: the producer's account on
+/// auth-delegate, owned by `fndrkey`, which is on auth-sig with the key
+/// the node holds).
+///
+/// First the hand-over: the producer's account takes a key of its own, in
+/// one transaction signed with the bootstrap key. From then on every
+/// transaction here carries the signature of that new key ONLY. A package
+/// with a site kept in Files is installed, then upgraded, with the
+/// actions `psibase install` builds: the uploads (chunks, staged code,
+/// file trees: inert, nothing names them), then ONE transaction that sets
+/// the account's code (`setcode.setCodeStaged`), names the new site in the
+/// file store (`ipfs.setPath`) and records the install
+/// (`packages.postinstall`). That one transaction is refused with the
+/// bootstrap key and with no key, and taken with the producer's own; a
+/// reader sees the old code with the old pages before it and the new code
+/// with the new pages after it.
+///
+/// (The faults: an authority for upgrades that is the node's key and not
+/// the producer's account's; an upgrade the producer's account cannot
+/// send for a package's account, which `root` owns; a switch of the code
+/// in one transaction and of the pages in another.)
+#[psibase::test_case(packages("Ipfs", "Packages", "SetCode", "AuthDelegate"))]
+fn after_the_hand_over_the_producers_own_key_alone_upgrades_a_package_in_one_transaction(
+    _chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    use psibase::services::auth_sig;
+    use relay_testing::{Key, TestChain, PRODUCER};
+    let net = TestChain::boot(11, &["Ipfs", "Packages", "SetCode", "AuthDelegate"]);
+    let chain = &net.chain;
+    let held = &net.account_key;
+    let own = Key::account(81);
+    let own_key = psibase::AnyPublicKey { key: own.claim() };
+    net.push_signed(
+        vec![
+            psibase::set_key_action(PRODUCER, &own_key),
+            psibase::set_auth_service_action(PRODUCER, auth_sig::SERVICE),
+        ],
+        &[held],
+    )
+    .ok()?;
+    chain.start_block();
+
+    /// One transaction of these actions with the signatures of `keys`
+    /// alone, in a block of its own: why it was refused, if it was.
+    let signed = |actions: Vec<Action>, keys: &[&Key]| -> Option<String> {
+        let trace = net.push_signed(actions, keys);
+        chain.start_block();
+        trace.error_text()
+    };
+
+    let (wasm1, info) = app_service();
+    let wasm2 = other_build(&wasm1, b"two");
+    let site1: Vec<(&str, &[u8])> =
+        vec![("index.html", b"<p>pages 1</p>"), ("js/app.js", b"one()")];
+    let site2: Vec<(&str, &[u8])> =
+        vec![("index.html", b"<p>pages 2</p>"), ("js/app.js", b"two()")];
+
+    // ---- The install, every transaction signed by the producer's own key. ----
+    let mut v1 = package("1.0.0", &wasm1, &info, &site1);
+    let id1 = v1.site_plans().unwrap()[0].id.to_string();
+    let install = plan(chain, &mut v1, None, 1);
+    assert_eq!(install.main.len(), 1);
+    for actions in install
+        .uploads
+        .into_iter()
+        .chain(install.structure)
+        .chain(install.main)
+    {
+        assert_eq!(signed(actions, &[&own]), None);
+    }
+    let one = Seen {
+        code: Some(core::sha256(&wasm1)),
+        page: Some("<p>pages 1</p>".into()),
+        version: id1.clone(),
+        script_version: id1,
+    };
+    assert_eq!(look(chain), one);
+
+    // ---- The upgrade. ----
+    let mut v2 = package("2.0.0", &wasm2, &info, &site2);
+    let id2 = v2.site_plans().unwrap()[0].id.to_string();
+    let upgrade = plan(chain, &mut v2, Some(&install.manifest), 2);
+    for actions in upgrade.uploads.into_iter().chain(upgrade.structure) {
+        assert_eq!(signed(actions, &[&own]), None);
+        assert_eq!(look(chain), one, "what is uploaded is inert");
+    }
+    assert_eq!(upgrade.main.len(), 1, "the upgrade is ONE transaction");
+    let main = upgrade.main.into_iter().next().unwrap();
+    assert!(
+        has(&main, setcode::SERVICE, "setCodeStaged")
+            && has(&main, IPFS, "setPath")
+            && has(&main, packages::SERVICE, "postinstall"),
+        "that transaction sets the code, names the new site and records the install"
+    );
+    // Not the bootstrap key, and not nobody.
+    for keys in [&[held][..], &[][..]] {
+        let refused = signed(main.clone(), keys).expect("the upgrade was taken");
+        assert!(refused.contains("Authorization for"), "{refused}");
+        assert_eq!(look(chain), one, "a refused upgrade changes nothing");
+    }
+    assert_eq!(signed(main, &[&own]), None);
+    assert_eq!(
+        look(chain),
+        Seen {
+            code: Some(core::sha256(&wasm2)),
+            page: Some("<p>pages 2</p>".into()),
+            version: id2.clone(),
+            script_version: id2,
+        },
+        "after the one transaction: the new code with the new pages"
+    );
+    Ok(())
+}
