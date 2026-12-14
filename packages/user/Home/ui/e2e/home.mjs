@@ -1381,6 +1381,92 @@ const blockedNow = () => page.evaluate(() => window.__home.asks);
 const blockedStored = () => page.evaluate(() => window.__home.settings.values?.asks ?? {});
 const OFFER = `Block @${SHOP} ("Token Bridge") from making requests? You can re-enable it in Settings.`;
 
+await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's approval page is answered here by a page with no library, which says only what this walk tells it to. Before any hello nothing of it is drawn; a hello with NO word, and one with a made-up word, each with the true path, do not show it and it is told nothing of who is signed in; the window then says the wallet could not show its question; the word of its load with ANOTHER path does not show it either; the shop's call is answered undecided when the window is closed; and the SAME request, asked again with the wallet's own page back, is declined there, so this step leaves nothing waiting`, async () => {
+    const approveAt = `${originOf("tokens")}/approve.html`;
+    const bare = (url) => url.href.startsWith(approveAt);
+    await context.route(bare, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>not the wallet's page</title><body><p id=\"bare\">A page that says no hello of its own.</p><button id=\"yes\">Approve</button></body>" }));
+    // (A request cannot be decided on a page that is not the wallet's, and an undecided one stays waiting in the
+    // wallet, which takes eight of one app for one account. So this step ends by DECLINING its own request on the
+    // wallet's real page: it leaves nothing waiting, and may stand anywhere in the walk.)
+    await harnessIn(SHOP);
+    await shownSlot(SHOP);
+    let routed = true;
+    try {
+        await page.waitForTimeout(QUIET);
+        await startBuying("dock bare approval");
+        await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+        for (const end = Date.now() + T; !approval(); ) {
+            if (Date.now() > end) throw new Error("no approval frame came up");
+            await page.waitForTimeout(100);
+        }
+        const a = approval();
+        await a.waitForLoadState("load");
+        await a.waitForSelector("#bare", { state: "attached", timeout: T });
+        for (const end = Date.now() + 5000; (await saidTo(a, "word")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
+        const word = (await wordsOf(a))[0];
+        const waiting = new URL(a.url()).searchParams.get("request");
+        check(/^[0-9a-f]{32}$/.test(waiting ?? ""), `the approval frame names no request: ${a.url()}`);
+        check(typeof word === "string", `the approval frame was handed no word: ${JSON.stringify(await a.evaluate(() => window.__dockSaid))}`);
+        /** The window as a person has it: whether the frame's page is drawn and takes a press, and the dock's own words in it. */
+        const windowNow = () =>
+            page.evaluate(() => {
+                const frame = document.querySelector("#ask-body iframe");
+                const words = document.querySelector("#ask-body .waiting");
+                return { up: !document.getElementById("ask").hidden, drawn: !!frame && !frame.hidden && getComputedStyle(frame).visibility !== "hidden", inert: !!frame?.inert, words: words ? words.innerText.replace(/\s+/g, " ").trim() : "" };
+            });
+        await a.evaluate(() => {
+            window.__told = [];
+            window.addEventListener("message", (e) => { if (e.data?.dock === 1 && e.data.type === "hello") window.__told.push(e.data); });
+        });
+        const notShown = async (what) => {
+            await page.waitForTimeout(400);
+            const w = await windowNow();
+            const told = await a.evaluate(() => window.__told);
+            // FAULT CAUGHT: the window takes a hello for its page's greeting without the word of the frame's load.
+            check(w.up && !w.drawn && w.inert, `${what}, the approval window's page is shown: ${JSON.stringify(w)}`);
+            check(told.length === 0, `${what}, the page was told who is signed in: ${JSON.stringify(told)}`);
+            return w;
+        };
+        await notShown("before any hello");
+        await sayHello(a, undefined, undefined);
+        await notShown("after a hello with NO word and the true path");
+        await sayHello(a, "0".repeat(48), undefined);
+        await notShown("after a hello with a made-up word and the true path");
+        // (The wait runs out: the dock's own words, and still nothing of the page.)
+        await page.waitForFunction(() => !!document.querySelector("#ask-body .waiting"), null, { timeout: 8000 }).catch(() => undefined);
+        const said = await notShown("when the wait ran out");
+        check(/could not show its question here/.test(said.words) && /Nothing was decided/.test(said.words), `the window says: "${said.words}"`);
+        await shot("ask-no-page");
+        await sayHello(a, word, "/approve.html");
+        const after = await notShown("after the word of its load with ANOTHER path");
+        await sayHello(a, word, undefined);
+        await notShown("after the true path was said too");
+        check(/could not show its question here/.test(after.words), `the window says: "${after.words}"`);
+        await page.click('#ask-body [data-do="ask-close"]');
+        const result = await bought();
+        await page.waitForSelector("#ask", { state: "hidden", timeout: T });
+        check(!result.ok || result.value !== "approved", `the shop's call: ${JSON.stringify(result)}`);
+        // The step's own request is still waiting. With the wallet's page back, the same call brings the SAME request
+        // up again, and it is declined on the wallet's page: nothing of this step waits after it.
+        await context.unroute(bare);
+        routed = false;
+        await page.waitForTimeout(QUIET);
+        await startBuying("dock bare approval");
+        await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+        await page.waitForTimeout(1500);
+        await page.waitForSelector("#ask:not(.hold)", { timeout: T });
+        const again = new URL(approval().url()).searchParams.get("request");
+        check(again === waiting, `asked again, the wallet shows request ${again}, not the one this step left waiting (${waiting}): that one still waits`);
+        await approval().getByTestId("approve-no").click();
+        const declined = await bought();
+        check(declined.ok && declined.value === "declined", `the request this step left waiting was not declined: ${JSON.stringify(declined)}`);
+        await page.waitForSelector("#ask", { state: "hidden", timeout: T });
+        return `not drawn and inert before any hello, after a hello with no word and with a made-up word, and after its word with another path; the window: "${said.words.slice(0, 60)}…"; the shop's call: ${JSON.stringify(result).slice(0, 80)}; the same request (${waiting.slice(0, 8)}…) was then declined on the wallet's own page`;
+    } finally {
+        if (routed) await context.unroute(bare);
+    }
+});
+
 await step(p, "ONE WINDOW AT A TIME, and an app that asks again at once: a second request while the window is up is neither stacked nor kept (answered with the wallet's refusal at once, the first still waits); the dock's own bar then offers to block the ASKING app, and \"Not now\" takes the bar away and leaves the window", async () => {
     const from = pushes.length;
     // (The last window went more than two seconds ago: this one is not "at once", and nothing is offered for it.)
@@ -1826,73 +1912,6 @@ const walletUser = async (who) => {
     return (await f.evaluate(() => new Promise((resolve) => { let stop = () => undefined; stop = window.plugin.onState((s) => { if (s.status !== "starting") { resolve(s); setTimeout(() => stop(), 0); } }); }))).user;
 };
 const walletUp = () => !!document.querySelector('[data-testid="token-row"]');
-await step(p, `THE APPROVAL WINDOW'S PAGE IS UNDER THE SAME RULE: the wallet's approval page is answered here by a page with no library, which says only what this walk tells it to. Before any hello nothing of it is drawn; a hello with NO word, and one with a made-up word, each with the true path, do not show it and it is told nothing of who is signed in; the window then says the wallet could not show its question; the word of its load with ANOTHER path does not show it either; and the shop's call is answered undecided when the window is closed`, async () => {
-    const approveAt = `${originOf("tokens")}/approve.html`;
-    const bare = (url) => url.href.startsWith(approveAt);
-    await context.route(bare, (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>not the wallet's page</title><body><p id=\"bare\">A page that says no hello of its own.</p><button id=\"yes\">Approve</button></body>" }));
-    // (THE LAST REQUEST ${A} MAKES IN THIS WALK, and here for that: it cannot be decided on a page that is not the
-    // wallet's, so it stays waiting in the wallet, which takes eight waiting requests of one app for one account.)
-    await harnessIn(SHOP);
-    await shownSlot(SHOP);
-    try {
-        await page.waitForTimeout(QUIET);
-        await startBuying("dock bare approval");
-        await page.waitForSelector("#ask:not([hidden])", { timeout: T });
-        for (const end = Date.now() + T; !approval(); ) {
-            if (Date.now() > end) throw new Error("no approval frame came up");
-            await page.waitForTimeout(100);
-        }
-        const a = approval();
-        await a.waitForLoadState("load");
-        await a.waitForSelector("#bare", { state: "attached", timeout: T });
-        for (const end = Date.now() + 5000; (await saidTo(a, "word")).length < 1 && Date.now() < end; ) await page.waitForTimeout(100);
-        const word = (await wordsOf(a))[0];
-        check(typeof word === "string", `the approval frame was handed no word: ${JSON.stringify(await a.evaluate(() => window.__dockSaid))}`);
-        /** The window as a person has it: whether the frame's page is drawn and takes a press, and the dock's own words in it. */
-        const windowNow = () =>
-            page.evaluate(() => {
-                const frame = document.querySelector("#ask-body iframe");
-                const words = document.querySelector("#ask-body .waiting");
-                return { up: !document.getElementById("ask").hidden, drawn: !!frame && !frame.hidden && getComputedStyle(frame).visibility !== "hidden", inert: !!frame?.inert, words: words ? words.innerText.replace(/\s+/g, " ").trim() : "" };
-            });
-        await a.evaluate(() => {
-            window.__told = [];
-            window.addEventListener("message", (e) => { if (e.data?.dock === 1 && e.data.type === "hello") window.__told.push(e.data); });
-        });
-        const notShown = async (what) => {
-            await page.waitForTimeout(400);
-            const w = await windowNow();
-            const told = await a.evaluate(() => window.__told);
-            // FAULT CAUGHT: the window takes a hello for its page's greeting without the word of the frame's load.
-            check(w.up && !w.drawn && w.inert, `${what}, the approval window's page is shown: ${JSON.stringify(w)}`);
-            check(told.length === 0, `${what}, the page was told who is signed in: ${JSON.stringify(told)}`);
-            return w;
-        };
-        await notShown("before any hello");
-        await sayHello(a, undefined, undefined);
-        await notShown("after a hello with NO word and the true path");
-        await sayHello(a, "0".repeat(48), undefined);
-        await notShown("after a hello with a made-up word and the true path");
-        // (The wait runs out: the dock's own words, and still nothing of the page.)
-        await page.waitForFunction(() => !!document.querySelector("#ask-body .waiting"), null, { timeout: 8000 }).catch(() => undefined);
-        const said = await notShown("when the wait ran out");
-        check(/could not show its question here/.test(said.words) && /Nothing was decided/.test(said.words), `the window says: "${said.words}"`);
-        await shot("ask-no-page");
-        await sayHello(a, word, "/approve.html");
-        const after = await notShown("after the word of its load with ANOTHER path");
-        await sayHello(a, word, undefined);
-        await notShown("after the true path was said too");
-        check(/could not show its question here/.test(after.words), `the window says: "${after.words}"`);
-        await page.click('#ask-body [data-do="ask-close"]');
-        const result = await bought();
-        await page.waitForSelector("#ask", { state: "hidden", timeout: T });
-        check(!result.ok || result.value !== "approved", `the shop's call: ${JSON.stringify(result)}`);
-        return `not drawn and inert before any hello, after a hello with no word and with a made-up word, and after its word with another path; the window: "${said.words.slice(0, 60)}…"; the shop's call: ${JSON.stringify(result).slice(0, 80)}`;
-    } finally {
-        await context.unroute(bare);
-    }
-});
-
 await step(p, `a second account (${C}) made in the same browser ARRIVES IN A WELCOME OF ITS OWN: Profile's welcome page greets ${C}, and it is the only frame (none of ${A}'s); ${C} leaves it by the bar's Home and it is over; the Wallet then opens as ${C} and shows nothing of ${A}`, async () => {
     // As A: the wallet and Symbols are open.
     await reloadHome(p, A, "/@tokens/");
