@@ -6,6 +6,8 @@
 #                        network behind them: preview/ (serve it with
 #                        tools/serve.py)
 #   ./build.sh preview-check   the same, in preview-check/, to walk first
+#   ./build.sh app       the folder to deploy to the app's account: teams.app/
+#   ./build.sh test      the client plugin's tests (no node needed)
 #
 # WHERE THE DATA COMES FROM IS CHOSEN HERE, ONCE, AT BUILD TIME: the page
 # loads js/data.js and nothing else, and this script decides which file
@@ -49,8 +51,20 @@ preview-check)
     preview preview-check
     echo "Built preview-check/"
     ;;
+app)
+    # The folder to deploy: the pages on the client plugin, the plugin, and
+    # what the store reads. Needs cargo with the target wasm32-wasip1.
+    cargo build --offline --release --target wasm32-wasip1 -p teams-client-plugin
+    pages teams.app/site data/plugin.js
+    node tools/app-folder.mjs "${CARGO_TARGET_DIR:-target}/wasm32-wasip1/release/teams_client_plugin.wasm" teams.app
+    echo "Built teams.app/:"
+    find teams.app -type f | sort | sed 's|^|  |'
+    ;;
+test)
+    cargo test --offline -p teams-client-plugin
+    ;;
 *)
-    echo "usage: ./build.sh preview | preview-check" >&2
+    echo "usage: ./build.sh preview | preview-check | app | test" >&2
     exit 2
     ;;
 esac
