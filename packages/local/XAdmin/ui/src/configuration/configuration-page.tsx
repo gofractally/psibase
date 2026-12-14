@@ -35,6 +35,7 @@ import { PsinodeConfigUI, PsinodeConfigUpdate } from "./interfaces";
 import { NodeAdminsContent } from "./node-admins";
 import { ServiceSecretsContent } from "./service-secrets";
 import { SignupSettingsContent } from "./signup-settings";
+import { VisitorGateContent } from "./visitor-gate";
 import { newId, writeConfig } from "./utils";
 
 const getHumanFriendlyNumber = (
@@ -480,7 +481,8 @@ export const ConfigurationForm = ({
                             <ServiceSecretsContent />
                         </TabsContent>
 
-                        <TabsContent value="sign-up">
+                        <TabsContent value="sign-up" className="space-y-8">
+                            <VisitorGateContent />
                             <SignupSettingsContent />
                         </TabsContent>
 
