@@ -1,3 +1,4 @@
+import { ROLES_HOST } from "../plugin/roles-host";
 import * as cliNs from "@bytecodealliance/preview2-shim/cli";
 import * as clocksNs from "@bytecodealliance/preview2-shim/clocks";
 import * as filesystemNs from "@bytecodealliance/preview2-shim/filesystem";
@@ -364,7 +365,7 @@ function assertSupervisorImportsSatisfied(
 
         const key = `${intf.namespace}:${intf.package}/${intf.name}`;
 
-        if (!privileged) {
+        if (!privileged && key !== ROLES_HOST) {
             throw new Error(
                 `Plugin ${service} imports ${key} but is not privileged`,
             );
@@ -401,6 +402,8 @@ export async function compilePlugin(
     const imports: PluginImports = {
         ...getWasiImports(),
         ...(privileged ? pluginHost.bridge : {}),
+        // (The host's calls for auth plugins: every plugin has them; each call checks its caller. roles-host.ts.)
+        ...pluginHost.roles,
         ...buildProxiedImports(api.importedFuncs, pluginHost, services),
     };
     assertSupervisorImportsSatisfied(

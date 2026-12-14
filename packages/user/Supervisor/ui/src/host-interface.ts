@@ -59,6 +59,8 @@ export interface BridgeImports {
 // This is the interface linked to the host plugin
 export interface HostInterface {
     bridge: BridgeImports;
+    /** `supervisor:roles/host`: given to every plugin (plugin/roles-host.ts). */
+    roles: Record<string, Record<string, (...args: any[]) => any>>;
 
     // Proxy entry points used by buildInterfaceProxy. Not exposed to plugins
     //   directly; reachable only through closures the proxy installs.

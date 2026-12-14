@@ -1,3 +1,4 @@
+import { REFUSED, ROLES_HOOK, ROLES_HOST, type Rendered, type RolesAction, type Working, headline, plainLine, refusal, sitePath, whyNotPushed, withinRate } from "./roles-host";
 import {
     QualifiedDynCallArgs,
     QualifiedFunctionCallArgs,
@@ -165,6 +166,9 @@ export class PluginHost implements HostInterface {
     private supervisor: Supervisor;
 
     public bridge: BridgeImports;
+    public roles = this.rolesImports();
+    /** `push-pre-approved`: each page's pushes, by when (the per-page bound). */
+    private rolesPushes = new Map<string, number[]>();
 
     constructor(supervisor: Supervisor) {
         this.supervisor = supervisor;
@@ -437,6 +441,74 @@ export class PluginHost implements HostInterface {
             },
             "supervisor:bridge/prompt": {
                 requestPrompt: () => this.supervisor.requestPrompt(),
+            },
+        };
+    }
+
+    /**
+     * `supervisor:roles/host` (plugin/roles-host.ts; agents/app/notes/roles/auth-plugin-contract.wit): the host's
+     * calls for auth plugins. A plugin that is asked here must be loaded already (the host loads nothing in the
+     * middle of a call): one that is not is answered for by the host's plain line, or "none".
+     */
+    private rolesImports(): HostInterface["roles"] {
+        const hook = (service: string, method: string, params: unknown[]) =>
+            this.supervisor.call({ service, plugin: "plugin", intf: ROLES_HOOK, method, params: params as any[] });
+        /** The auth service of an account as the chain says it NOW; undefined: none, or it could not be asked. */
+        const authServiceOf = (account: string): string | undefined => {
+            try {
+                const said = this.supervisor.call({ service: "accounts", plugin: "query", intf: "api", method: "get-account", params: [account] });
+                const service = said?.authService ?? said?.["auth-service"];
+                return typeof service === "string" && service ? service : undefined;
+            } catch {
+                return undefined;
+            }
+        };
+        return {
+            [ROLES_HOST]: {
+                renderAction: (action: RolesAction): Rendered => {
+                    try {
+                        const said = hook(action.service, "render", [action]);
+                        return { headline: headline(said?.headline) || plainLine(action).headline, detail: sitePath(said?.detail) };
+                    } catch {
+                        return plainLine(action);
+                    }
+                },
+                workingOn: (account: string, action: RolesAction): Working => {
+                    const none: Working = { state: "none", headline: "", link: undefined };
+                    const service = authServiceOf(account);
+                    if (!service) return none;
+                    try {
+                        const said = hook(service, "working-on", [account, action]);
+                        const state = said?.state;
+                        return state === "deciding" || state === "sent" || state === "declined" ? { state, headline: headline(said?.headline), link: sitePath(said?.link) } : none;
+                    } catch {
+                        return none;
+                    }
+                },
+                vaultHolds: (_keys: unknown[]): number => {
+                    throw refusal(REFUSED.notBuilt, "vault-holds: the vault cannot be asked which keys it holds yet");
+                },
+                pushPreApproved: (sender: string, method: string, _packedArgs: Uint8Array): void => {
+                    let stack: string[] = [];
+                    try {
+                        stack = this.supervisor.getServiceStack();
+                    } catch {
+                        stack = [];
+                    }
+                    // THE CALLER IS WHO THE HOST'S OWN STACK SAYS IS RUNNING: the service of the action is that, never an argument.
+                    const caller = stack[stack.length - 1];
+                    const page = stack[0];
+                    const no = whyNotPushed({
+                        caller,
+                        pageCall: stack.length > 0,
+                        actions: caller ? [{ sender, service: caller, method }] : [],
+                        authServiceOfSender: authServiceOf(sender),
+                        claims: 0,
+                        withinRate: page === undefined ? false : withinRate(this.rolesPushes, page, Date.now()),
+                    });
+                    if (no) throw no;
+                    throw refusal(REFUSED.notBuilt, "push-pre-approved: the bounds hold, but the host cannot send a transaction with no claim yet");
+                },
             },
         };
     }
