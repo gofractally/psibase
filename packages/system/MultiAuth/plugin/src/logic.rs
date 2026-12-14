@@ -232,13 +232,38 @@ pub fn set_record_proposal(
     propose_args(account, &[change], reason, None)
 }
 
+/// A method's name in the service's own spelling. An action about to be sent names its method so ("setRecord");
+/// an action READ BACK FROM THE CHAIN names it as the chain keeps it: letters only, in small ("setrecord"), or
+/// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
+/// both is the same, which is what is compared here. A name that is none of these is given back as it came.
+pub fn method_name(method: &str) -> String {
+    const KNOWN: [&str; 10] = [
+        "propose",
+        "approve",
+        "reject",
+        "withdraw",
+        "sendPreApproved",
+        "setRecord",
+        "setDefiner",
+        "refresh",
+        "setAuthServ",
+        "runAs",
+    ];
+    let number = MethodNumber::from(method);
+    KNOWN
+        .iter()
+        .find(|known| MethodNumber::from(**known) == number)
+        .map_or_else(|| method.to_string(), |known| known.to_string())
+}
+
 /// Whether one of these actions changes who controls the account (the
 /// service's own rule: `is_control`).
 pub fn is_control(actions: &[Act]) -> bool {
     actions.iter().any(|a| {
-        (a.service == SERVICE_NAME && (a.method == "setRecord" || a.method == "setDefiner"))
-            || (a.service == "accounts" && a.method == "setAuthServ")
-            || (a.service == "transact" && a.method == "runAs")
+        (a.service == SERVICE_NAME
+            && ["setRecord", "setDefiner"].contains(&method_name(&a.method).as_str()))
+            || (a.service == "accounts" && method_name(&a.method) == "setAuthServ")
+            || (a.service == "transact" && method_name(&a.method) == "runAs")
     })
 }
 
@@ -332,7 +357,7 @@ fn short(text: String) -> String {
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let id = || psio::from_pssz::<(u64,)>(&act.data).ok().map(|(id,)| id);
-    short(match act.method.as_str() {
+    short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
                 Ok((role, actions, _, _)) if actions.len() == 1 => format!(
@@ -389,7 +414,7 @@ pub const PUBLIC_MEANS: &str = "Anyone signed in can see everything a member wit
 /// What an approver must be told about one action beyond its headline; empty for most. A `setRecord` of this
 /// service whose record is public: what public opens, whether the account was public before or not.
 pub fn cautions(act: &Act) -> Vec<String> {
-    if act.service != SERVICE_NAME || act.method != "setRecord" {
+    if act.service != SERVICE_NAME || method_name(&act.method) != "setRecord" {
         return Vec::new();
     }
     match psio::from_pssz::<(AccountNumber, Vec<PackedMember>, u8, u8, bool, u32)>(&act.data) {
@@ -400,7 +425,7 @@ pub fn cautions(act: &Act) -> Vec<String> {
 
 /// The page of this service's own site that shows the action in full.
 pub fn detail(act: &Act) -> Option<String> {
-    match act.method.as_str() {
+    match method_name(&act.method).as_str() {
         "propose" => {
             psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data)
                 .ok()

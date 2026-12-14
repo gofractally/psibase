@@ -423,3 +423,43 @@ fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_appro
     assert!(cautions(&act("larimerllc", "auth-multi", "setDefiner", &public.data)).is_empty());
     assert!(cautions(&act("larimerllc", "other", "setRecord", &public.data)).is_empty());
 }
+
+/// An action READ BACK FROM THE CHAIN names its method as the chain keeps it ("setrecord"; found on the demo
+/// chain, where the proposal's line read "auth-multi · setrecord" and carried no caution). It is the same method.
+#[test]
+fn a_method_named_as_the_chain_keeps_it_is_the_same_method() {
+    let members = [NewMember {
+        account: Some("alice".to_string()),
+        key: None,
+        level: "approve".to_string(),
+        label: String::new(),
+    }];
+    let args = set_record_proposal("larimerllc", &members, 1, 1, true, 0, "").unwrap();
+    let (_, list, ..) = psio::from_pssz::<Proposed>(&args).unwrap();
+    let sent = act("larimerllc", "auth-multi", "setRecord", &list[0].rawData);
+    let kept = act("larimerllc", "auth-multi", "setrecord", &list[0].rawData);
+    assert_eq!(
+        headline(&kept),
+        "Change who controls larimerllc: 1 of 1, 1 listed, public"
+    );
+    assert_eq!(headline(&kept), headline(&sent));
+    assert_eq!(cautions(&kept), cautions(&sent));
+    assert_eq!(cautions(&kept).len(), 1);
+    assert!(is_control(&[kept.clone()]));
+    assert_eq!(detail(&kept), detail(&sent));
+    assert!(detail(&kept).is_some());
+    // (A long name is kept as a number, and comes back as that number's text.)
+    let id = psio::to_pssz(&(7u64,));
+    let long = MethodNumber::from("sendPreApproved").to_string();
+    assert_ne!(long, "sendPreApproved");
+    assert_eq!(
+        headline(&act("bob", "auth-multi", &long, &id)),
+        "Send approved proposal 7"
+    );
+    assert!(is_control(&[act(
+        "larimerllc",
+        "accounts",
+        "setauthserv",
+        &[]
+    )]));
+}

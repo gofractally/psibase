@@ -539,4 +539,21 @@ fn a_record_that_leaves_the_account_public_says_what_public_opens_to_every_appro
     let mut value = proposal();
     value["actions"] = json!([{ "sender": "larimerllc", "service": "auth-multi", "method": "setRecord", "rawData": hex(&public.data) }]);
     assert_eq!(read_proposal(&value).unwrap().cautions.len(), 1);
+    // As the chain names the method when the proposal is read back ("setrecord": found on the demo chain, where
+    // the line read "auth-multi · setrecord" with no caution): the same method, the same words.
+    let kept = act("larimerllc", "auth-multi", "setrecord", &public.data);
+    assert_eq!(caution(&kept), caution(&public));
+    assert_eq!(
+        headline(&kept),
+        "Change who controls larimerllc: 1 of 1, 1 listed, public"
+    );
+    value["actions"] = json!([{ "sender": "larimerllc", "service": "auth-multi", "method": "setrecord", "rawData": hex(&public.data) }]);
+    assert_eq!(read_proposal(&value).unwrap().cautions.len(), 1);
+    let id = psio::to_pssz(&(7u64,));
+    let long = psibase::MethodNumber::from("sendPreApproved").to_string();
+    assert_ne!(long, "sendPreApproved");
+    assert_eq!(
+        headline(&act("bob", "auth-multi", &long, &id)),
+        "Send approved proposal 7"
+    );
 }

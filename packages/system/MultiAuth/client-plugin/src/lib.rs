@@ -343,6 +343,29 @@ pub fn action_hash(act: &Act) -> Result<String> {
 
 // ---------------------------------------------------------------- render
 
+/// A method's name in the service's own spelling. An action about to be sent names its method so ("setRecord");
+/// an action READ BACK FROM THE CHAIN names it as the chain keeps it: letters only, in small ("setrecord"), or
+/// for a long name a number's text ("sendPreApproved"). They are the same method when the chain's number of
+/// both is the same, which is what is compared here. A name that is none of these is given back as it came.
+pub fn method_name(method: &str) -> String {
+    const KNOWN: [&str; 10] = [
+        "propose",
+        "approve",
+        "reject",
+        "withdraw",
+        "sendPreApproved",
+        "setRecord",
+        "setDefiner",
+        "refresh",
+        "setAuthServ",
+        "runAs",
+    ];
+    let number = MethodNumber::from(method);
+    KNOWN
+        .iter()
+        .find(|known| MethodNumber::from(**known) == number)
+        .map_or_else(|| method.to_string(), |known| known.to_string())
+}
 /// What one of this service's own actions says, in at most 60 characters.
 pub fn headline(act: &Act) -> String {
     let short = |text: String| -> String {
@@ -354,7 +377,7 @@ pub fn headline(act: &Act) -> String {
         }
     };
     let id = || psio::from_pssz::<(u64,)>(&act.data).ok().map(|(id,)| id);
-    short(match act.method.as_str() {
+    short(match method_name(&act.method).as_str() {
         "propose" => {
             match psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&act.data) {
                 Ok((role, actions, _, _)) if actions.len() == 1 => format!(
@@ -410,7 +433,7 @@ pub fn headline(act: &Act) -> String {
 /// service whose record is public: what public opens (`api::PUBLIC_MEANS`), whether the account was public
 /// before or not (the action holds the whole record that would be; the warning is of that record).
 pub fn caution(act: &Act) -> Option<String> {
-    if act.service != api::SERVICE || act.method != "setRecord" {
+    if act.service != api::SERVICE || method_name(&act.method) != "setRecord" {
         return None;
     }
     let (role, _, _, _, public, _) =
@@ -861,7 +884,7 @@ impl ApiHandler for AuthMulti {
         if action.service != api::SERVICE {
             return Err(Error::new("not an action of the shared-account service"));
         }
-        let detail = match action.method.as_str() {
+        let detail = match method_name(&action.method).as_str() {
             "propose" => {
                 psio::from_pssz::<(AccountNumber, Vec<Action>, String, Option<u32>)>(&action.data)
                     .map(|(role, ..)| page_of(&role.to_string(), "waiting"))
