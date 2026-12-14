@@ -91,5 +91,5 @@ put "$TARGET/echo/wasm32-unknown-unknown/release/echo_plugin.wasm" "$OUT/shop/cl
 put "$TARGET/echo/wasm32-unknown-unknown/release/echo_view.wasm" "$OUT/shop/cli/cli.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_broker.wasm" "$OUT/supervisor.wasm"
 cp "$TARGET/rust/wasm32-unknown-unknown/release/psibase_vault.wasm" "$OUT/vault.wasm"
-ls -l "$OUT"/*/*.wasm "$OUT"/*.wasm
+ls -l "$OUT"/*/*/*.wasm "$OUT"/*.wasm
 echo "clpsi: $TARGET/rust/release/clpsi"
