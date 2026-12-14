@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
 import { type Entered, type Relay, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
-import { type Role, dummyNeedsKeys, dummyRemoves, dummyWrongPage, roles } from "./roles-hooks";
+import { type Role, REGISTRY_APP, connectRoles, roles } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -454,6 +454,8 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 
 /** The one supervisor for every app here, and what it carries (carry.ts). Made when somebody is signed in. */
 let carry: Carrier | undefined;
+// (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor.)
+connectRoles((app, method, args) => (carry ? carry.ask(app, method, args) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
 // THE PEER INTRODUCER (peer.ts): the dock is the router and the witness of the app.
@@ -3013,8 +3015,10 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         const account = relay.order[relay.at];
         const turn = relaySends(relay);
         const parent = parentOf(relay);
-        const said = await roles.wrap(account, turn, parent);
+        // (A layer that cannot be asked: nothing is sent, and the window says so.)
+        const said = await roles.wrap(account, turn, parent).catch(() => undefined);
         if (!still()) return;
+        if (!said) return refuse(`Nothing was sent: ${roles.nameOf(account)} could not be asked how it sends`);
         let frame: HTMLIFrameElement | null = null;
         let answer = "answer" in said ? said.answer : undefined;
         if ("page" in said) {
@@ -3676,7 +3680,8 @@ const start = (account_: string | null) => {
         // the store has named any app to the dock, and on a network whose store does not list the invite app.)
         asks: (app) =>
             apart === undefined &&
-            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP),
+            // (And the role registry's, for the Roles section: it is the network's, listed or not. roles-hooks.ts.)
+            (isListed(app) || app === DOCK_APP || app === HOSTS_APP || app === KEY_ROOTS_APP || app === INVITE_APP || app === REGISTRY_APP),
         device: onDevice,
     });
     if (!listening) {
@@ -3837,18 +3842,6 @@ const onDevice = (user: string) => {
     /** The role in use: the accounts of the path (the person first), the account in use, the level. Null: none. */
     get role() {
         return who && rolePath.length ? { path: [who, ...rolePath.map((step) => step.account)], account: inUse(who, rolePath), level: levelOf(rolePath) } : null;
-    },
-    /** THE DUMMY HOOKS' OWN HAND (roles-hooks.ts `dummyRemoves`): the story takes the person out of an account. Gone with the dummy module. */
-    dummyRemove(account: string) {
-        if (who) dummyRemoves(account, who);
-    },
-    /** THE DUMMY HOOKS' OWN HAND: an account's `wrap` names a page of a service that is not its own. Gone with the dummy module. */
-    dummyWrongPage(account: string, service?: string) {
-        dummyWrongPage(account, service);
-    },
-    /** THE DUMMY HOOKS' OWN HAND: an account whose keys the story's vault holds too few of. Gone with the dummy module. */
-    dummyNeedsKeys(account: string, needed: number) {
-        dummyNeedsKeys(account, needed);
     },
     /** What the vault signed for sends in a role: the account whose keys, how many, of how many needed. */
     get roleSigned() {

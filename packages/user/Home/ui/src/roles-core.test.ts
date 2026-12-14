@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { type Entered, MAX_PATH, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
-import { type Action, type Answer, roles } from "./roles-hooks";
+import type { Action, Answer } from "./roles-hooks";
+import { story as roles } from "./roles-story";
 
 const acme: Entered = { account: "acme-treasury", name: "Acme Treasury", level: "approve" };
 const payroll: Entered = { account: "payroll", name: "Payroll", level: "approve", ownedBy: "acme-treasury" };
