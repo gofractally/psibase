@@ -817,6 +817,11 @@ figcaption {
 .quiet {
     border: 1px solid var(--line);
 }
+.link {
+    color: var(--link);
+    text-align: left;
+    min-height: 32px;
+}
 .problem {
     color: var(--danger) !important;
     min-height: 1em;

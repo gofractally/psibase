@@ -58,7 +58,11 @@
             .map((word) => word[0].toUpperCase())
             .join("");
     const avatar = (person, size) => h("span", { class: `avatar ${size || ""}`, style: null, "data-hue": String(Math.floor(hue(person.account) / 30)), "aria-hidden": "true" }, initials(person.name));
-    const dot = (here) => h("span", { class: `dot ${here ? "here" : "away"}`, title: here ? "Here now" : "Away" });
+    // Who is here: a dot. Where that is not known (null), nothing is drawn rather than "away".
+    const dot = (here) => (here == null ? null : h("span", { class: `dot ${here ? "here" : "away"}`, title: here ? "Here now" : "Away" }));
+    const presence = (here) => (here == null ? "" : here ? "Here now" : "Away");
+    // Something the person did that the data layer refused: said in words, never thrown away.
+    const said = (promise) => Promise.resolve(promise).catch((error) => notice(error.message));
     const clockOf = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
     const dayOf = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
     const startOfDay = (ms) => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
@@ -94,7 +98,7 @@
         if (!state.team) return null;
         if (id.startsWith("@")) {
             const p = person(id.slice(1));
-            return { id, direct: true, name: p.name, about: p.here ? "Here now" : "Away", person: p, members: [state.me.account, p.account] };
+            return { id, direct: true, name: p.name, about: presence(p.here), person: p, members: [state.me.account, p.account] };
         }
         const c = state.team.channels.find((x) => x.id === id);
         return c ? Object.assign({ direct: false }, c) : null;
@@ -132,12 +136,12 @@
             line.reactions.map((r) =>
                 h(
                     "button",
-                    { class: `reaction${r.by.includes(state.me.account) ? " mine" : ""}`, title: r.by.map((a) => person(a).name).join(", "), onclick: () => data.react(state.team.id, where, line.id, r.emoji) },
+                    { class: `reaction${r.by.includes(state.me.account) ? " mine" : ""}`, title: r.by.map((a) => person(a).name).join(", "), onclick: () => said(data.react(state.team.id, where, line.id, r.emoji)) },
                     h("span", { class: "emoji" }, r.emoji),
                     h("span", { class: "count" }, String(r.by.length)),
                 ),
             ),
-            line.reactions.length ? h("button", { class: "reaction add", "aria-label": "Add a reaction", onclick: (e) => pickEmoji(e.currentTarget, (emoji) => data.react(state.team.id, where, line.id, emoji)) }, icon("smile")) : null,
+            line.reactions.length ? h("button", { class: "reaction add", "aria-label": "Add a reaction", onclick: (e) => pickEmoji(e.currentTarget, (emoji) => said(data.react(state.team.id, where, line.id, emoji))) }, icon("smile")) : null,
         );
 
     /** One line. `where`: its conversation. `inThread`: drawn in the thread's panel (no thread summary under it). */
@@ -146,9 +150,9 @@
         const actions = h(
             "div",
             { class: "actions" },
-            h("button", { "aria-label": "Add a reaction", title: "Add a reaction", onclick: (e) => pickEmoji(e.currentTarget, (emoji) => data.react(state.team.id, where, line.id, emoji)) }, icon("smile")),
+            h("button", { "aria-label": "Add a reaction", title: "Add a reaction", onclick: (e) => pickEmoji(e.currentTarget, (emoji) => said(data.react(state.team.id, where, line.id, emoji))) }, icon("smile")),
             !inThread ? h("button", { "aria-label": "Reply in a thread", title: "Reply in a thread", onclick: () => openThread(where, line.parent || line.id) }, icon("reply")) : null,
-            h("button", { class: line.saved ? "on" : "", "aria-label": line.saved ? "Remove from saved" : "Save", title: line.saved ? "Remove from saved" : "Save", onclick: () => data.save(state.team.id, where, line.id, !line.saved) }, icon("saved")),
+            h("button", { class: line.saved ? "on" : "", "aria-label": line.saved ? "Remove from saved" : "Save", title: line.saved ? "Remove from saved" : "Save", onclick: () => said(data.save(state.team.id, where, line.id, !line.saved)) }, icon("saved")),
             line.author === state.me.account ? h("button", { "aria-label": "Edit", title: "Edit", onclick: () => editLine(where, line) }, icon("edit")) : null,
         );
         return h(
@@ -198,6 +202,27 @@
         return out;
     };
 
+    // A picture as it is sent: no larger than 1280 on its longer side and no more than 400 KB, drawn again by the
+    // browser (so nothing but the picture itself is in the file), WebP where the browser makes it, else JPEG.
+    const PICTURE_SIDE = 1280;
+    const PICTURE_BYTES = 400 * 1024;
+    const smaller = async (file) => {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, PICTURE_SIDE / Math.max(bitmap.width, bitmap.height));
+        let [width, height] = [Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale))];
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const canvas = document.createElement("canvas");
+            [canvas.width, canvas.height] = [width, height];
+            canvas.getContext("2d").drawImage(bitmap, 0, 0, width, height);
+            for (const type of ["image/webp", "image/jpeg"]) {
+                const blob = await new Promise((resolve) => canvas.toBlob(resolve, type, 0.82));
+                if (blob && blob.type === type && blob.size <= PICTURE_BYTES) return { name: file.name, mime: type, width, height, blob, src: URL.createObjectURL(blob) };
+            }
+            [width, height] = [Math.max(1, Math.round(width * 0.75)), Math.max(1, Math.round(height * 0.75))];
+        }
+        throw new Error("too large");
+    };
+
     // ---- the composer ----
     const composer = (where, options) => {
         const pictures = [];
@@ -236,8 +261,14 @@
             if (!text && !pictures.length) return;
             const accounts = people().map((p) => p.account);
             const mentions = [...new Set((text.match(/(^|\s)@[a-z][a-z0-9-]*/g) || []).map((m) => m.trim().slice(1)).filter((a) => accounts.includes(a)))];
-            await data.send(state.team.id, where, { text, mentions, pictures: pictures.splice(0), parent: options.parent || null, also: !!(also && also.checked) });
-            field.value = "";
+            const sending = pictures.slice();
+            try {
+                await data.send(state.team.id, where, { text, mentions, pictures: sending, parent: options.parent || null, also: !!(also && also.checked) });
+            } catch (error) {
+                return notice(error.message);
+            }
+            pictures.splice(0, sending.length);
+            if (field.value.trim() === text) field.value = "";
             drawTray();
             grow();
         };
@@ -251,9 +282,16 @@
             } else if (e.key === "Escape") popup.hidden = true;
         });
         const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, multiple: true });
-        file.addEventListener("change", () => {
-            for (const f of file.files) pictures.push({ name: f.name, src: URL.createObjectURL(f), width: null, height: null });
+        file.addEventListener("change", async () => {
+            const chosen = [...file.files];
             file.value = "";
+            for (const f of chosen) {
+                try {
+                    pictures.push(await smaller(f));
+                } catch {
+                    notice(`${f.name} is not a picture that can be sent`);
+                }
+            }
             drawTray();
         });
         if (!options.parent) data.draft(state.team.id, where).then((text) => ((field.value = text), grow()));
@@ -330,10 +368,28 @@
         });
     const fieldOf = (name, text, attrs, hint) => h("label", { class: "field" }, h("span", {}, text), h("input", Object.assign({ name, autocomplete: "off" }, attrs)), hint ? h("small", {}, hint) : null);
 
-    const createTeam = () =>
-        formDialog("Create a team", [h("p", {}, "A team is a group of people with its own channels. You can invite people once it is made."), fieldOf("name", "Team name", { required: true, maxlength: "40", placeholder: "For example: Fractally" })], "Create team", async ({ name }, close) => {
-            const id = await data.createTeam(name.trim());
+    const createTeam = () => {
+        const close = formDialog(
+            "Create a team",
+            [
+                h("p", {}, "A team is a group of people with its own channels. You can invite people once it is made."),
+                fieldOf("name", "Team name", { required: true, maxlength: "40", placeholder: "For example: Fractally" }),
+                h("button", { type: "button", class: "link", id: "have-invitation", onclick: () => (close(), joinTeam()) }, "Were you invited to a team? Join it"),
+            ],
+            "Create team",
+            async ({ name }, done) => {
+                const id = await data.createTeam(name.trim());
+                done();
+                await refresh();
+                await openTeam(id);
+            },
+        );
+    };
+    const joinTeam = () =>
+        formDialog("Join a team", [h("p", {}, "Type the account name of the person who invited you."), fieldOf("inviter", "Invited by", { required: true, maxlength: "18", placeholder: "for example: alice" })], "Join", async ({ inviter }, close) => {
+            const id = await data.join(inviter.trim().toLowerCase());
             close();
+            await refresh();
             await openTeam(id);
         });
     const createChannel = () =>
@@ -364,7 +420,7 @@
                 { class: "details" },
                 c.about ? h("p", {}, c.about) : null,
                 h("h3", {}, `${c.members.length} ${c.members.length === 1 ? "member" : "members"}`),
-                h("ul", { class: "members" }, c.members.map((a) => person(a)).map((p) => h("li", {}, avatar(p, "small"), h("b", {}, p.name), h("span", {}, `@${p.account}`), dot(p.here), h("span", { class: "presence" }, p.here ? "Here now" : "Away")))),
+                h("ul", { class: "members" }, c.members.map((a) => person(a)).map((p) => h("li", {}, avatar(p, "small"), h("b", {}, p.name), h("span", {}, `@${p.account}`), dot(p.here), h("span", { class: "presence" }, presence(p.here))))),
                 h("details", {}, h("summary", {}, "Details"), h("p", {}, "Messages here are kept in each member's own files, locked with a key that only the members of this team hold.")),
             ),
         );
@@ -572,11 +628,18 @@
     data.on("changed", changed);
     data.on("teams", changed);
     data.on("presence", changed);
+    // The person has to decide something in another app first (room in their files, say): one button that goes there.
+    data.on("needs", ({ sentence, go }) => state.dialog || dialog("One thing first", (close) => h("div", { class: "details" }, h("p", {}, sentence), h("footer", {}, h("button", { class: "quiet", onclick: close }, "Not now"), h("button", { class: "primary", onclick: () => (close(), go()) }, "Continue")))));
     document.addEventListener("keydown", (e) => e.key === "Escape" && (closePopover(), state.thread && !state.dialog && closeThread()));
 
     (async () => {
-        state.me = await data.session();
-        state.teams = await data.teams();
+        try {
+            state.me = await data.session();
+            state.teams = await data.teams();
+        } catch (error) {
+            root.removeAttribute("aria-busy");
+            return root.replaceChildren(h("p", { class: "empty", id: "cannot-start" }, error.message));
+        }
         if (!state.teams.length) return draw(), createTeam();
         pane("side");
         await openTeam(state.teams[0].id);
@@ -585,5 +648,5 @@
         if (ask.get("open")) await openConversation(ask.get("open"));
         else pane(window.matchMedia("(max-width: 700px)").matches ? "side" : "main");
     })();
-    window.TeamsPage = { state, openConversation, openThread, openList, createTeam, createChannel, invitePeople };
+    window.TeamsPage = { state, openConversation, openThread, openList, createTeam, createChannel, invitePeople, joinTeam };
 })();

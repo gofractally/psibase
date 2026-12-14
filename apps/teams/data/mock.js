@@ -225,6 +225,15 @@
             tell("teams");
             return soon(`${account} was invited to ${t.name}`);
         },
+        /** Looks for an invitation from `inviter` and joins the team it names. */
+        join(inviter) {
+            if (inviter !== "aiko") return Promise.reject(new Error(`${inviter} has no new invitation for you`));
+            const t = { id: `t${teams.length + 1}`, name: "Reading Group", mine: false, members: [ME, "aiko"], channels: [{ id: "general", name: "general", about: "For the whole team", members: [ME, "aiko"], joined: true }], direct: ["aiko"] };
+            teams.push(t);
+            conversations[key(t.id, "general")] = [line("aiko", 30 * MIN, "Glad you joined.")];
+            tell("teams");
+            return soon(t.id);
+        },
         openDirect(team, account) {
             const t = teamOf(team);
             if (!t.direct.includes(account)) t.direct.push(account);
