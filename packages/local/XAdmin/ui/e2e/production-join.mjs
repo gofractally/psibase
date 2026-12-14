@@ -167,6 +167,15 @@ const main = async () => {
             }
         });
 
+        await step("on the node's TLS listener a client's forwarding headers steer nothing: the address a visitor is sent to is https whatever they say", async () => {
+            // (The fault: X-Forwarded-Proto believed from anybody who connects, so that a client chooses the scheme of the addresses the node writes.)
+            for (const name of [`tokens.${hostB}`, `x-signup.${hostB}`])
+                for (const said of [{ "X-Forwarded-Proto": "http" }, { Forwarded: "proto=http" }, { "X-Forwarded-Proto": "http", "X-Forwarded-For": "203.0.113.9" }]) {
+                    const reply = await askB(name, "/", { headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", ...said } });
+                    same([reply.status, reply.headers.location], [302, `https://x-admin.${hostB}:${B.port}/`], `${name} with ${JSON.stringify(said)}`);
+                }
+        });
+
         let toast = "";
         await step("Join network with node A's address: the page says it connected to node A", async () => {
             await B.page.goto(`https://x-admin.${hostB}:${B.port}/#/setup/join`);
