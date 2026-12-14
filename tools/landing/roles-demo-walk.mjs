@@ -119,7 +119,7 @@ const writeStory = (ended) => {
 <p style="margin:0 0 10px"><b>2. A union the company is a member of.</b> <b>tradeunion</b> acts by vote: 60 votes, 31 carry a motion. larimerllc holds 12, Dave 20, Erin 16. Dave moves to pay the printer 500 PSI. Alice, acting as larimerllc, presses "Vote yes" on the union's page; again it becomes a proposal at larimerllc, Bob approves, the company's 12 votes are cast, the motion has passed, Dave presses "Send it now", and the printer has 500 PSI more, once. Erin, who did nothing, sees what her union did.</p>
 <p style="margin:0 0 10px"><b>3. Two steps away.</b> Alice goes through larimerllc into tradeunion and changes the union's profile. The union asks for a motion's title, larimerllc asks why, and what Alice signs is one proposal at larimerllc to move that motion. Bob approves; Dave votes and sends; the union has the name Alice typed. Last, the union's own page opened three deep is larimerllc's page: its 12 votes, Alice's name nowhere on it.</p>
 <p style="margin:0 0 10px"><b>4. A company among the approvers of another.</b> <b>lholdings</b> needs both of its approvers: Carol, and the company larimerllc. Carol proposes its name; larimerllc's approval is itself something larimerllc decides, so it becomes a proposal at larimerllc, which Bob approves; then lholdings has its two approvals and Carol sends it. <i>Not in the browser yet:</i> Alice cannot enter lholdings through larimerllc, another account of the same kind, for the same reason as the Wallet (the node still answers a page as the person); her proposal at larimerllc is made from the command line here.</p>
-<p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change. Alice is acting as larimerllc with the Profile form open when she is taken out: she presses nothing, and her screen says "You are no longer acting as larimerllc. You are now yourself, alice." and waits for her OK. The union does the same when its votes change (the last steps listen for it in Erin's open page; the union's own page does not redraw on it yet).</p>
+<p style="margin:0 0 16px"><b>5. The people change.</b> Bob and Carol take Alice out of larimerllc, and later put her back. Bob has the account's People page open the whole time and touches nothing: the list follows by itself, because the account's service tells every open page when its people change. Alice is acting as larimerllc with the Profile form open when she is taken out: she presses nothing, and her screen says "You are no longer acting as larimerllc. You are now yourself, alice." and waits for her OK. The union does the same when its votes change: Erin's open union page shows her new votes and the new total by itself.</p>
 <div style="border:2px solid #8a5a00;border-radius:10px;padding:10px 16px;margin:0 0 16px;background:#fff8e6">
 <b>Not real yet</b>
 <ul style="margin:6px 0 0;padding-left:20px">
@@ -824,9 +824,8 @@ try {
     });
     // ---------------------------------------------------------------- part 7: the union's votes change
     // union-vote's client plugin says the same `roles_members_changed` {account} when a union's members or votes
-    // change (setUnion, which only a motion that passed can send). The union's own pages do not read again on it
-    // (they use the service's other plugin), so the walk listens itself, in erin's open page, on the channel a
-    // page has to its own app's client plugin: what it hears is what Home will hear.
+    // change (setUnion, which only a motion that passed can send). The union's page listens for it on its channel
+    // to its own app's client plugin and reads again: erin's open page follows with nothing pressed.
     const unionNow = () => unionAsks('{ union(account: "tradeunion") { totalVotes period members { account votes } } }').union;
     /** A motion that sets the union's votes, moved by dave (20 yes), voted yes by erin, carried out: all by command line. */
     const setVotes = async (votes, title) => {
@@ -843,23 +842,19 @@ try {
     };
     const VOTES = { larimerllc: 12, dave: 20, erin: 16, franksons: 6, harborcoop: 6 };
     let unionPage;
-    await step(erin, "erin-listens", "erin has the union's page open; the walk listens there for what the union's service tells its pages", "page", async () => {
+    const erinRow = () => unionPage.locator('.uv-row[data-member="erin"]').getAttribute("data-votes");
+    const ruleLine = async () => (await text(unionPage.locator("body"))).match(/\d+ members · \d+ votes · a motion passes at \d+/)?.[0] ?? "";
+    await step(erin, "erin-union-open", "erin has the union's page open and leaves it alone: 60 votes, 16 of them hers", "page", async () => {
         await homeAsSelf(erin);
         await erin.page.goto(`${HOME}/@union-vote/?union=tradeunion`);
-        unionPage = await frame(erin, "union-vote", async (f) => (await f.locator(".uv-row, [data-motion]").count()) > 0, "the union's page");
+        unionPage = await frame(erin, "union-vote", async (f) => (await f.locator(".uv-row").count()) >= 5, "the union's page");
         const now = unionNow();
         check(now.totalVotes === 60 && now.members.find((m) => m.account === "erin").votes === 16, `the union: ${JSON.stringify(now)}`);
-        const unions = await unionPage.evaluate(async () => {
-            const lib = await import("/common/common-lib.js");
-            const plugin = lib.clientPlugin();
-            window.__heard = [];
-            plugin.on("roles_members_changed", (args) => window.__heard.push(args?.account ?? null));
-            // (A first call: the plugin is open and signed in before anything changes.)
-            return (await plugin.call("unions", {})).map((u) => u.account);
-        });
-        check(unions.includes("tradeunion"), `the union's client plugin gives erin ${JSON.stringify(unions)}`);
+        check((await erinRow()) === "16", `the page gives erin ${await erinRow()} votes`);
+        await unionPage.evaluate(() => (window.__sinceLoad = 1));
+        // (The page's channel to its client plugin is open and the service's events are followed before anything changes.)
         await erin.page.waitForTimeout(3000);
-        return `tradeunion: 60 votes, erin 16. A listener for roles_members_changed is set in erin's page, on its channel to union-vote's client plugin (the union's own page does not read again on it)`;
+        return `the page says "${await ruleLine()}" and gives erin ${await erinRow()} votes`;
     });
     await step(null, "", "the union gives erin one more vote, by a motion: dave moves it with his 20, erin votes yes, the union carries it out", "command line", async () => {
         const id = await setVotes({ ...VOTES, erin: 17 }, "One more vote for erin");
@@ -867,17 +862,20 @@ try {
         check(now.totalVotes === 61, `the union's votes: ${now.totalVotes}`);
         return `motion ${id}: tradeunion → union-vote::setUnion (erin 17); the union has 61 votes now`;
     });
-    await step(erin, "erin-heard", "erin's open page was told that tradeunion's members changed", "page", async () => {
-        const heard = await until("the event in erin's page", () => unionPage.evaluate(() => window.__heard), (list) => list.length >= 1, 30000);
-        check(heard.every((a) => a === "tradeunion") && heard.length === 1, `the page heard ${JSON.stringify(heard)}`);
-        return `the page heard roles_members_changed ${JSON.stringify(heard.map((account) => ({ account })))}, once, without being loaded again`;
+    await step(erin, "erin-union-follows", "erin's open page, which nobody touched, shows her 17 votes of 61: the union's service said its members changed", "page", async () => {
+        await until("erin's 17 votes on her page", erinRow, (votes) => votes === "17", 30000);
+        const line = await ruleLine();
+        check(/5 members · 61 votes · a motion passes at 31/.test(line), `the page's rule line: ${line}`);
+        check((await unionPage.evaluate(() => window.__sinceLoad)) === 1, "the page was loaded again");
+        return `the same page, not loaded again, says "${line}" and gives erin ${await erinRow()} votes`;
     });
-    await step(null, "", "the union takes the vote back, the same way", "command line", async () => {
+    await step(null, "", "the union takes the vote back, the same way; erin's page follows again", "command line", async () => {
         const id = await setVotes(VOTES, "Back to sixteen for erin");
-        const heard = await until("the second event in erin's page", () => unionPage.evaluate(() => window.__heard), (list) => list.length >= 2, 30000);
-        check(heard.length === 2 && heard[1] === "tradeunion", `the page heard ${JSON.stringify(heard)}`);
-        check(unionNow().totalVotes === 60, `the union's votes: ${unionNow().totalVotes}`);
-        return `motion ${id}: erin 16 again, 60 votes; erin's page heard the second change too (${heard.length} in all)`;
+        await until("erin's 16 votes on her page", erinRow, (votes) => votes === "16", 30000);
+        const line = await ruleLine();
+        check(/5 members · 60 votes · a motion passes at 31/.test(line), `the page's rule line: ${line}`);
+        check((await unionPage.evaluate(() => window.__sinceLoad)) === 1, "the page was loaded again");
+        return `motion ${id}: erin 16 again, 60 votes; erin's page, still not loaded again, says "${line}"`;
     });
     ended = `Walked ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC: all ${told.length} steps passed`;
 } catch (e) {

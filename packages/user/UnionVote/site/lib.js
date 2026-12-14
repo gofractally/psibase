@@ -23,32 +23,19 @@ export const h = (tag, attrs = {}, ...children) => {
 };
 
 /**
- * THE BLOCK NOTHING OLDER THAN WHICH IS SHOWN. An event of the service is told with the block it is of, and the
- * node may still answer a question as of the block before for a moment: a page that read then would draw the old
- * record and never hear again. `readFrom(block)` raises the mark; `ask` takes no answer from before it.
+ * Asks the query service; the answer's data. A refusal is thrown in the service's words.
+ *
+ * READING AGAIN BECAUSE OF AN EVENT NEEDS NOTHING HERE: the network's library raises this page's read floor to
+ * the event's block before the page's handler runs, and its `fetch` says the floor to the node, which answers as
+ * of that block or after. That holds only for the page's own `fetch`, called after the library has loaded (the
+ * import above): a request made another way would be answered as of the block before, and is not made here.
  */
-let notBefore = 0;
-export const readFrom = (block) => void (Number.isSafeInteger(block) && block > notBefore && (notBefore = block));
-/** How often, and how far apart, an answer from before the mark is asked for again: the node is a block behind for about a second. */
-const BEHIND_TRIES = 20;
-const BEHIND_MS = 250;
-
-/** Asks the query service; the answer's data, as of the mark's block or after. A refusal is thrown in the service's words. */
 export const ask = async (query) => {
-    for (let n = 0; ; n++) {
-        const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
-        if (!reply.ok) throw new Error(`The network did not answer (${reply.status}).`);
-        // (`Psibase-Block`: the block the node answered as of. An answer that does not say is taken as it is.)
-        const at = Number(reply.headers.get("Psibase-Block") ?? NaN);
-        if (at < notBefore) {
-            if (n >= BEHIND_TRIES) throw new Error("The network has not caught up with a change yet. Read again in a moment.");
-            await new Promise((done) => setTimeout(done, BEHIND_MS));
-            continue;
-        }
-        const said = await reply.json();
-        if (said.errors?.length) throw new Error(said.errors.map((e) => e.message).join("; "));
-        return said.data;
-    }
+    const reply = await fetch("/graphql", { method: "POST", headers: { "Content-Type": "application/graphql" }, body: query });
+    if (!reply.ok) throw new Error(`The network did not answer (${reply.status}).`);
+    const said = await reply.json();
+    if (said.errors?.length) throw new Error(said.errors.map((e) => e.message).join("; "));
+    return said.data;
 };
 
 /** A function of Union Vote's plugin. */

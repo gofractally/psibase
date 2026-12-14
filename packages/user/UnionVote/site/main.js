@@ -8,7 +8,7 @@
 // WORDS. On the screen: union, member, votes, motion. What the plumbing calls things (auth service, action, the
 // packed arguments) is said only inside Details.
 import { account, clientPlugin, ownsTab } from "/common/common-lib.js";
-import { MOTION, SERVICE, UNION, ask, readFrom, redrawsOn, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
+import { MOTION, SERVICE, UNION, ask, redrawsOn, count, details, f, face, h, plugin, proposedNotice, reasonOf, span, standing, time, top, when } from "/lib.js";
 
 const page = document.getElementById("page");
 const here = new URLSearchParams(location.search);
@@ -277,9 +277,8 @@ await draw();
 // A UNION'S MEMBERS OR VOTES CHANGED, says the app's client plugin (the service's own event, heard; nothing is
 // read on a timer): the page reads again if it shows that union, and nothing is pressed. What somebody is typing
 // is not taken from them: the start page with a name typed into "Open a union" waits.
-clientPlugin().on("roles_members_changed", (args, of) => {
-    // (The block the event is of: nothing the node answers as of an earlier block is drawn from now on.)
-    readFrom(of?.block);
+// (The event's block is the library's to mind: it has raised this page's read floor before this runs; see `ask`.)
+clientPlugin().on("roles_members_changed", (args) => {
     const typing = !!page.querySelector('input[name="union"]')?.value;
     if (!redrawsOn(shows, args?.account, typing)) return;
     said = shown;

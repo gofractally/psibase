@@ -27,9 +27,13 @@ const NOW = () => Math.floor(Date.now() / 1000);
 const iso = (s) => new Date(s * 1000).toISOString().replace(".000Z", "Z");
 const union = { account: "tradeunion", period: 3 * 86400, changes: 1, changed: NOW() - 86400 * 30, members: [["larimerllc", 12], ["dave", 20], ["erin", 16], ["franksons", 6], ["harborcoop", 6]].map(([account, votes]) => ({ account, votes })) };
 const motions = [];
-/** The chain's head as the node answers, and how many more answers come as of the block before (with erin's votes of then). */
+/**
+ * The chain's head, and the node being a block behind: while `behind.on`, a question is answered as of the block
+ * before (with erin's votes of then) UNLESS it asks for the head's block or later (`Psibase-At-Least-Block`),
+ * which the node waits for. `floors`: what each question of the query service asked for ("" for nothing).
+ */
 const chain = { block: 100 };
-const behind = { left: 0, votes: 0 };
+const behind = { on: false, votes: 0, floors: [] };
 const sent = []; // what the pages sent through the plugin
 const open = (proposer, title, votes = [], age = 3600) => (motions.push({ id: motions.length + 11, account: union.account, proposer, title, actions: [{ sender: union.account, service: "tokens", method: "credit", rawData: "00ff" }], votes: votes.map(([member, yes]) => ({ member, yes, when: NOW() - 60 })), opened: NOW() - age, closes: NOW() - age + union.period, state: "open", ended: 0 }), motions.at(-1));
 const view = (m) => {
@@ -116,7 +120,9 @@ const visitor = async ({ width, scheme }) => {
             // (The node says as of which block it answers; while it is `behind`, that is the block before, with erin's votes of then.)
             const erin = union.members.find((x) => x.account === "erin");
             const now = erin.votes;
-            const late = behind.left > 0 && (behind.left--, true);
+            const asked = route.request().headers()["psibase-at-least-block"] ?? "";
+            behind.floors.push(asked);
+            const late = behind.on && !(Number(asked) >= chain.block);
             if (late) erin.votes = behind.votes;
             const body = JSON.stringify(answer(route.request().postData() ?? ""));
             erin.votes = now;
@@ -260,20 +266,24 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         await shot(v, "home", look);
     });
 
-    await step(`${look}: a union page left open reads again when the client plugin says that union's members changed, with nothing pressed, and takes no answer from before the event's block; not for another account, and not under a name being typed`, async () => {
+    await step(`${look}: a union page left open reads again when the client plugin says that union's members changed, with nothing pressed, and draws what the node has as of the event's block (its questions go by the library's fetch, which says the block); not for another account, and not under a name being typed`, async () => {
         const erin = union.members.find((x) => x.account === "erin");
         const votesShown = () => v.page.locator('.uv-row[data-member="erin"]').getAttribute("data-votes");
         try {
         await go(v, "erin", "?union=tradeunion");
         await v.page.evaluate(() => (window.__sinceLoad = 1));
         is(await votesShown(), "16", "erin's votes before");
-        // The change is in a new block; the node answers the page's next three questions as of the block before.
-        Object.assign(behind, { left: 3, votes: 16 });
+        // The change is in a new block, and the node is still a block behind: it answers as of the block before
+        // whatever does not ask for the event's block.
+        Object.assign(behind, { on: true, votes: 16, floors: [] });
         erin.votes = 17;
         chain.block++;
         await v.page.evaluate((block) => window.__tell("roles_members_changed", { account: "tradeunion" }, block), chain.block);
-        await v.page.waitForFunction(() => document.querySelector('.uv-row[data-member="erin"]')?.dataset.votes === "17", null, { timeout: 5000 });
-        is(behind.left, 0, "answers from the block before that were still to come (the page asked until the node had the event's block)");
+        await v.page.waitForFunction(() => document.querySelector('.uv-row[data-member="erin"]')?.dataset.votes === "17", null, { timeout: 5000 }).catch(() => {
+            throw new Error(`erin's row still says ${erin.votes === 17 ? "16" : "?"} votes: the page drew an answer from before the event's block (its questions asked for: ${behind.floors.map((x) => x || "nothing").join(", ") || "none were asked"})`);
+        });
+        is(behind.floors.every((x) => x === String(chain.block)), true, `every question after the event asked for its block (${behind.floors.join(", ")})`);
+        behind.on = false;
         if (!/5 members · 61 votes · a motion passes at 31/.test(await text(v))) throw new Error("the rule line did not follow");
         erin.votes = 18;
         await v.page.evaluate(() => window.__tell("roles_members_changed", { account: "harborcoop" }));
@@ -293,6 +303,7 @@ for (const [width, scheme] of [["wide", "light"], ["narrow", "dark"]]) {
         } finally {
             // (The model is put back whatever happened: the steps after this one read it.)
             erin.votes = 16;
+            behind.on = false;
         }
     });
 
