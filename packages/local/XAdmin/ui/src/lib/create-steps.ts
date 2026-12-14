@@ -7,8 +7,6 @@ export const Step = {
     BlockProducer: "BLOCK_PRODUCER",
     PreBootConfirmation: "PRE_BOOT_CONFIRMATION",
     Boot: "BOOT",
-    SaveKey: "SAVE_KEY",
-    ConfirmKey: "CONFIRM_KEY",
     BootComplete: "BOOT_COMPLETE",
 } as const;
 
@@ -20,12 +18,14 @@ export interface CreateStep {
     noPrev?: boolean;
 }
 
-/** `isDev`: the Development template, whose account has no key to save and confirm. */
-export const createSteps = (isDev: boolean): CreateStep[] => [
+/**
+ * The same steps on every template. There is no step that shows a key to
+ * save or asks for it back: the producer's account is on a key of the
+ * vault's (`node.account.producer`), as its blocks are.
+ */
+export const createSteps = (): CreateStep[] => [
     { step: Step.ChainType, noPrev: true },
     { step: Step.BlockProducer },
     { step: Step.PreBootConfirmation },
     { step: Step.Boot, noPrev: true },
-    { step: Step.SaveKey, skip: isDev, noPrev: true },
-    { step: Step.ConfirmKey, skip: isDev },
 ];
