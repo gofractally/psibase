@@ -24,6 +24,9 @@
 //      the terminal's notes-y and not in its notes-x;
 //   4. a text signed in the terminal is bob's when alice checks it in the browser's notes-x, and not in notes-y;
 //      and a note sealed in the terminal opens in alice's browser;
+//      and AN APP'S OWN SEALED DATA crosses both ways: what the browser's Vault seals for notes-x (a page's `seal`)
+//      opens in the terminal's notes-x (`app_open`, the terminal's vault), and what the terminal seals (`app_seal`)
+//      opens in the browser; another app, another name and another account open neither;
 //   5. the apps' terminal view (`clpsi open notes-x`) shows the key and the note;
 //   6. with the vault process stopped the roots are gone: the passphrase unlocks the signing key and nothing more,
 //      and the plugin is told `vault-locked`, to sign in through the browser again.
@@ -322,6 +325,43 @@ try {
                 return all.find((line) => line === `${bob}: ${back}`);
             }, 60000, 2000);
             return `${alice}'s notes-x shows "${shown}"`;
+        });
+        await step(`AN APP'S OWN SEALED DATA: what ${bob}'s BROWSER vault seals for notes-x opens in the TERMINAL's notes-x, and what the terminal's vault seals opens in the browser; another app, another name and another account open neither`, async () => {
+            // The browser's side is a page's own call (common-lib `clientPlugin().seal` / `unseal`: the supervisor's
+            // frame decides the app from the page's origin, the browser's Vault seals). The terminal's side is the
+            // app's plugin asking the cli supervisor (`app_seal` / `app_open`), which asks the terminal's vault.
+            const inPage = (frame, action, hex, as) =>
+                frame.evaluate(
+                    async ([action, name, hex, as]) => {
+                        const { clientPlugin } = await import("/common/common-lib.js");
+                        const bytes = Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+                        const out = await clientPlugin()[action](name, bytes, as);
+                        return Array.from(out, (b) => b.toString(16).padStart(2, "0")).join("");
+                    },
+                    [action, "walk-kept", hex, as],
+                );
+            const hexOf = (words) => Buffer.from(words, "utf8").toString("hex");
+            const fromBrowser = `kept in the browser, ${Date.now()}`;
+            const fromTerminal = `kept in the terminal, ${Date.now()}`;
+            const f = await openApp(D, "notes-x", { ready });
+            // 1. Sealed in the browser, opened in the terminal.
+            const sealedB = await inPage(f, "seal", hexOf(fromBrowser), bob);
+            if (sealedB.includes(hexOf(fromBrowser))) throw new Error("the browser's sealed bytes hold the text in clear");
+            const openedT = await call("notes-x", "open_kept", { name: "walk-kept", sealed: sealedB });
+            if (openedT !== fromBrowser) throw new Error(`the terminal opened ${JSON.stringify(openedT)}`);
+            // 2. Sealed in the terminal, opened in the browser.
+            const sealedT = String(await call("notes-x", "keep_sealed", { name: "walk-kept", text: fromTerminal })).toLowerCase();
+            if (sealedT.includes(hexOf(fromTerminal))) throw new Error("the terminal's sealed bytes hold the text in clear");
+            const openedB = Buffer.from(await inPage(f, "unseal", sealedT, bob), "hex").toString("utf8");
+            if (openedB !== fromTerminal) throw new Error(`the browser opened ${JSON.stringify(openedB)}`);
+            // 3. Nobody else's: another app in the terminal, another name there, and ${alice}'s browser.
+            const otherApp = await refused("notes-y", "open_kept", { name: "walk-kept", sealed: sealedB });
+            const otherName = await refused("notes-x", "open_kept", { name: "walk-other", sealed: sealedB });
+            for (const [what, said] of [["notes-y", otherApp], ["another name", otherName]]) if (said.includes(fromBrowser)) throw new Error(`${what} was told the text: ${said.slice(0, 200)}`);
+            const fa = await openApp(A, "notes-x", { ready });
+            const byAlice = await inPage(fa, "unseal", sealedT, alice).then((hex) => `OPENED ${hex}`, (e) => String(e.message ?? e).split("\n")[0]);
+            if (byAlice.startsWith("OPENED")) throw new Error(`${alice}'s browser opened what the terminal sealed for ${bob}`);
+            return `browser -> terminal: "${openedT}"; terminal -> browser: "${openedB}"; notes-y: "${otherApp.slice(0, 70)}…"; another name: "${otherName.slice(0, 50)}…"; ${alice}'s browser: "${byAlice.slice(0, 70)}"`;
         });
         await step("the app's TERMINAL VIEW (clpsi open notes-x) shows the key and the note, opened", async () => {
             const r = await clpsi(["open", "notes-x", "--headless", "--size", "110x24", "--keys", `until:${`${alice}: ${NOTE}`.replace(/ /g, "_")} dump`]);
