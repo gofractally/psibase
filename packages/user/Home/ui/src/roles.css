@@ -51,3 +51,7 @@ body[data-width="narrow"][data-role="1"] #top { grid-template-columns: auto minm
 #ask-role-foot { display: grid; gap: 10px; padding: 12px 16px 16px; }
 body[data-width="narrow"] #ask-strip { width: 100%; border-left: 0; border-right: 0; }
 body[data-width="narrow"] #ask-layer { height: 260px; }
+/* A send in a role: the window has no page of another app's, only the layer's own. */
+#ask[data-own] #ask-body { display: none; }
+#ask[data-own] #ask-role { width: min(var(--ask-w), 100%); background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; overflow: hidden; }
+#ask[data-own] #ask-layer { height: min(420px, 60vh); }

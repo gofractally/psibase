@@ -112,6 +112,8 @@ const APP = /^[a-z][a-z0-9-]{0,17}$/;
 export type PageId = number;
 
 /** The plugin of `app` needs the person's decision on its request `request`; `asker` is the page whose call waits. */
+/** How long the frame is waited for on a send in a role: a signature may be asked of the person in between. */
+const ROLES_WAIT_MS = 120_000;
 export type Asked = { app: string; request: string; asker: PageId; askerApp: string; channel: string };
 
 export interface Carrier {
@@ -130,6 +132,12 @@ export interface Carrier {
      * on that page's channel; a reply that succeeds is never touched. (Until the supervisor knows roles itself.)
      */
     roleAnswer(asked: Asked, answer: { result: "proposed" | "sent" } | { refused: string }): void;
+    /**
+     * A SEND IN A ROLE, UNWOUND BY THE DOCK: `roles-wrap` (the `wrap` of the auth plugin of the account named, which
+     * the frame finds from the chain) and `roles-send` (what the bottom layer signs, sent as the person `as`).
+     * Resolves with the frame's answer; rejects with its words.
+     */
+    roles(action: "roles-wrap" | "roles-send", as: string, payload: object): Promise<unknown>;
     /** The network's name, as the supervisor says it (its own question of the network, on a channel of the dock's own); undefined: it has none, or could not say. */
     networkName(): Promise<string | undefined>;
     /** Asks the supervisor's frame who the dock is entered as on this device, now. The answer comes to `device`; none comes where the frame cannot say. */
@@ -289,7 +297,22 @@ export const carrier = (deps: {
     let sealId = 100;
     const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     const rowing = new Map<number, { resolve(rows: KeyRow[]): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    /** The dock's requests for a send in a role that wait for the frame's answer (`roles`). */
+    const roling = new Map<number, { resolve(value: unknown): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     return {
+        roles(action, as, payload) {
+            return new Promise((resolve, reject) => {
+                own();
+                const id = ++sealId;
+                // (A person may be asked on a page before the answer comes: long.)
+                const timer = setTimeout(() => {
+                    roling.delete(id);
+                    reject(new Error("no answer"));
+                }, ROLES_WAIT_MS);
+                roling.set(id, { resolve, reject, timer });
+                deps.post({ type: REQUEST, channel: OWN, action, id, as, ...payload });
+            });
+        },
         keyRows(as, remove, press, marked) {
             return new Promise((resolve, reject) => {
                 own();
@@ -469,6 +492,16 @@ export const carrier = (deps: {
                     return;
                 }
                 const rowed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; rows?: unknown; message?: unknown };
+                const roled = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; value?: unknown; message?: unknown };
+                if (roled.kind === "roles" && typeof roled.id === "number") {
+                    const waits = roling.get(roled.id);
+                    if (!waits) return;
+                    roling.delete(roled.id);
+                    clearTimeout(waits.timer);
+                    if (roled.ok === true) waits.resolve(roled.value);
+                    else waits.reject(new Error(typeof roled.message === "string" ? roled.message.slice(0, 300) : "not said"));
+                    return;
+                }
                 if (rowed.kind === "key-rows" && typeof rowed.id === "number") {
                     const waits = rowing.get(rowed.id);
                     if (!waits) return;

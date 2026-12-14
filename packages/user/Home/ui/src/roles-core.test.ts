@@ -114,9 +114,9 @@ const drive = async (person: string, path: Entered[], actions: Action[], asked: 
         asked.push(`${account}<${parentOf(relay) ?? ""}`);
         const said = await roles.wrap(account, relaySends(relay), parentOf(relay));
         // (A page: the shared account's and the union's answer their one action around the whole; a person's own answers their key.)
-        const answer: Answer = "answer" in said ? said.answer : account === person ? { keys: [`key-of-${person}`], needed: 1 } : { parentAction: { sender: "", service: said.page.service, method: "propose", data: { account, actions: relaySends(relay) } } };
-        if (!("parentAction" in answer)) return { relay, keys: answer };
-        relay = relayOn(relay, answer.parentAction)!;
+        const answer: Answer = "answer" in said ? said.answer : account === person ? { keys: [`key-of-${person}`], needed: 1 } : { parentActions: [{ sender: "", service: said.page.service, method: "propose", data: { account, actions: relaySends(relay) } }] };
+        if (!("parentActions" in answer)) return { relay, keys: answer as { keys: string[]; needed: number } };
+        relay = relayOn(relay, answer.parentActions)!;
     }
 };
 
@@ -129,7 +129,7 @@ describe("a send in a role unwinds the stack the person entered: each account's 
         // Each layer was handed what the one before answered, with its own account written as the sender.
         expect(relay.handed.map((h) => `${h[0].sender}>${h[0].service}`)).toEqual(["dockers-union>wallet", "acme-treasury>union-vote", "alice>auth-roles"]);
         expect(relaySends(relay)).toHaveLength(1);
-        expect(keysToSign(keys, await roles.vaultHolds(keys.keys))).toEqual(["key-of-alice"]);
+        expect(keysToSign(keys, await roles.vaultHolds(keys.keys, "alice", "alice"))).toEqual(["key-of-alice"]);
         // What the app asked for did not go out as it was: it waits somewhere.
         expect(relayAnswer(relay)).toBe("proposed");
     });
@@ -145,7 +145,7 @@ describe("a send in a role unwinds the stack the person entered: each account's 
         expect((await roles.rolesOf("acme-treasury")).some((r) => r.account === "dockers-union" && r.via === "acme-treasury")).toBe(true);
     });
     it("a layer with nothing to ask answers at once, and the dock is told so by the answer alone", async () => {
-        expect(await roles.wrap("payroll", [pay], "acme-treasury")).toMatchObject({ answer: { parentAction: { service: "auth-roles" } } });
+        expect(await roles.wrap("payroll", [pay], "acme-treasury")).toMatchObject({ answer: { parentActions: [{ service: "auth-roles" }] } });
         expect(await roles.wrap("acme-treasury", [pay], "alice")).toEqual({ page: { service: "auth-roles", path: "/ask.html?account=acme-treasury" } });
         expect(await roles.wrap("dockers-union", [pay], "acme-treasury")).toMatchObject({ page: { service: "union-vote" } });
     });
@@ -168,7 +168,7 @@ describe("a send in a role unwinds the stack the person entered: each account's 
     it("the person has no parent: an action answered for one has nobody to send it", async () => {
         const { relay } = await drive("alice", [acme], [pay]);
         expect(parentOf(relay)).toBeUndefined();
-        expect(relayOn(relay, pay)).toBeUndefined();
+        expect(relayOn(relay, [pay])).toBeUndefined();
     });
     it("Back: the layers after are forgotten, and nothing at or beyond the layer in turn is gone back to", async () => {
         const { relay } = await drive("alice", [acme, union], [pay]);

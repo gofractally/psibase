@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, ope
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
 import { type Entered, type Relay, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
-import { type Role, REGISTRY_APP, connectRoles, roles } from "./roles-hooks";
+import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
@@ -456,6 +456,7 @@ const tell = (app: string, message: object) => frames.get(app)?.contentWindow?.p
 let carry: Carrier | undefined;
 // (The hooks of roles ask the registry's own client plugin, as its view, through the one supervisor.)
 connectRoles((app, method, args) => (carry ? carry.ask(app, method, args) : Promise.reject(new Error("no supervisor yet"))));
+connectRolesSend((action, payload) => (carry && who ? carry.roles(action, who, payload) : Promise.reject(new Error("no supervisor yet"))));
 
 // ---------------------------------------------------------------------
 // THE PEER INTRODUCER (peer.ts): the dock is the router and the witness of the app.
@@ -2911,8 +2912,14 @@ type Asking = Asked & {
     relay?: Relay;
     shown?: number[];
     layer?: { account: string; service: string; no: number } | undefined;
+    /** A send in a role (`askRole`): how the app that sent is answered. The window has no page of another app's. */
+    roleSend?: { reply(answer: { result: "proposed" | "sent" } | { refused: string }): void };
     /** In a role: the vault is signing. */
     busy?: boolean;
+    /** In a role: what the page of the layer in turn said for its plugin (it is asked again with it); whether that page is up; how many times it asked. */
+    said?: string;
+    pageUp?: boolean;
+    asks?: number;
 };
 let asking: Asking | undefined;
 
@@ -3016,60 +3023,121 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
         const turn = relaySends(relay);
         const parent = parentOf(relay);
         // (A layer that cannot be asked: nothing is sent, and the window says so.)
-        const said = await roles.wrap(account, turn, parent).catch(() => undefined);
+        const said = await roles.wrap(account, turn, parent, mine.said).catch((e: unknown) => String((e as Error)?.message ?? e));
+        delete mine.said;
         if (!still()) return;
-        if (!said) return refuse(`Nothing was sent: ${roles.nameOf(account)} could not be asked how it sends`);
-        let frame: HTMLIFrameElement | null = null;
-        let answer = "answer" in said ? said.answer : undefined;
+        if (typeof said === "string") return refuse(`Nothing was sent: ${roles.nameOf(account)} could not be asked how it sends (${said.slice(0, 120)})`);
         if ("page" in said) {
             const own = await roles.authServiceOf(account).catch(() => undefined);
             if (!still()) return;
             // NOT THAT ACCOUNT'S OWN AUTH SERVICE: it is shown nothing, and nothing is sent.
             if (!mayHandWhole(said.page, own)) return refuse(`${namedApp(said.page.service, "")} is not ${roles.nameOf(account)}'s own sign-in service: it was shown nothing`);
+            // (A layer that asks again and again is not gone on with.)
+            if ((mine.asks = (mine.asks ?? 0) + 1) > MAX_LAYER_ASKS) return refuse(`Nothing was sent: ${roles.nameOf(account)} kept asking`);
             mine.layer = { account, service: said.page.service, no: ++layerNo };
             mine.role = "pending";
             drawAsking();
-            frame = document.getElementById("ask-layer") as HTMLIFrameElement | null;
+            const frame = document.getElementById("ask-layer") as HTMLIFrameElement | null;
             if (!frame) return;
-            answer = await roles.openPage(frame, said.page, { account, parent, whole: turn });
+            const heard = await roles.openPage(frame, said.page, { account, parent, whole: turn });
             if (!still()) return;
+            if ("refused" in heard) return refuse(heard.refused || `Nothing was sent: ${roles.nameOf(account)} said no`);
+            // WHAT ITS PAGE SAID goes back to its plugin: it is asked again, for its answer.
+            mine.said = heard.said;
+            mine.pageUp = true;
+            continue;
         }
-        if (!answer) return;
-        if ("parentAction" in answer) {
-            const next = relayOn(relay, answer.parentAction);
+        const answer = said.answer;
+        const frame = mine.pageUp ? (document.getElementById("ask-layer") as HTMLIFrameElement | null) : null;
+        if ("refused" in answer) return refuse(answer.refused ? `${roles.nameOf(account)}: ${answer.refused}` : `Nothing was sent: ${roles.nameOf(account)} said no`);
+        if ("parentActions" in answer) {
+            const next = relayOn(relay, answer.parentActions);
             if (!next) return refuse("Nothing was sent: there is nobody further to send it");
-            if (frame) (mine.shown ??= []).push(relay.at);
+            if (mine.pageUp) (mine.shown ??= []).push(relay.at);
+            mine.pageUp = false;
+            mine.asks = 0;
             mine.relay = next;
             continue;
         }
-        const held = await roles.vaultHolds(answer.keys);
+        const held = await roles.vaultHolds(answer.keys, account, person);
         if (!still()) return;
         const keys = keysToSign(answer, held);
         if (!keys) {
             // THE VAULT HOLDS TOO FEW: nothing is sent. The layer's own page says why; one that asked on no page has the dock's plain line.
             if (frame) return roles.pageTold(frame, { needed: answer.needed, held: held.length });
-            return refuse("Nothing was sent: this device does not hold the keys it takes");
+            return refuse(`Nothing was sent: this device cannot sign as ${account === person ? "you" : roles.nameOf(account)}`);
         }
         mine.busy = true;
         drawAsking();
         const needed = answer.needed;
-        return void roles.sign(person, turn, keys).then(
+        return void roles.sign(person, turn, keys, relay.at > 0 ? relay.order[relay.at - 1] : undefined).then(
             ({ id }) => {
                 if (asking !== mine) return;
                 roleSigned.push({ account, keys: keys.length, needed });
-                carry?.roleAnswer(mine, { result: relayAnswer(relay) });
+                if (mine.roleSend) mine.roleSend.reply({ result: relayAnswer(relay) });
+                else carry?.roleAnswer(mine, { result: relayAnswer(relay) });
                 // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
                 tell(mine.askerApp, { type: "role-sent", answer: relayAnswer(relay), id, account: relay.order[0] });
+                delete mine.roleSend;
                 endAsking(true);
             },
-            () => {
+            (e: unknown) => {
                 if (asking !== mine) return;
                 mine.busy = false;
-                refuse("Nothing was sent");
+                refuse(`Nothing was sent (${String((e as Error)?.message ?? e).slice(0, 160)})`);
             },
         );
     }
 };
+/** How many times in a row one layer's page may be put up for one send. */
+const MAX_LAYER_ASKS = 3;
+/**
+ * AN APP SENDS WHILE A ROLE IS IN USE (the supervisor's frame says so and holds the app's call: `ROLES_SUBMIT`,
+ * below). The one window is opened with no page of another app's in it: the stack is unwound in it, and the app's
+ * call is answered when it is over.
+ */
+const askRole = (app: string, actions: Action[], reply: NonNullable<Asking["roleSend"]>["reply"]) => {
+    const person = who;
+    if (!person || !rolePath.length) return reply({ refused: "no role is in use" });
+    if (asking) return reply({ refused: "another question is open" });
+    if (active !== app || !frames.has(app)) return reply({ refused: "only the app in front sends" });
+    const frame = document.createElement("iframe");
+    frame.hidden = true;
+    const mine: Asking = { app, askerApp: app, request: `role-send-${++layerNo}`, channel: "", asker: -1 as Asked["asker"], frame, greeted: true, timer: 0, slot: slotMade(freshWord(), "/"), roleSend: { reply } };
+    asking = mine;
+    const path = [...rolePath];
+    const viewOnly = viewRefusal(person, path, roles.nameOf);
+    // THE STACK THE PERSON ENTERED, and no other way to the account, is what is unwound.
+    const relay = viewOnly ? undefined : relayStart(person, path, actions);
+    $("ask-body").replaceChildren();
+    $("ask").dataset.own = "1";
+    if (relay) {
+        mine.role = "pending";
+        mine.relay = relay;
+        void runRelay(mine, person);
+    } else mine.role = { title: viewOnly ?? `${roles.nameOf(inUse(person, path))} cannot send this from here` };
+    drawAsking();
+    draw();
+    underAsking(true);
+};
+// THE SUPERVISOR'S FRAME ASKS, before it signs what an app's plugin sends: is a role in use? None: it signs as it
+// always did. One: the send is the dock's to unwind, and the frame holds the app's call until it is over. Heard only
+// from a window of the supervisor's own origin.
+window.addEventListener("message", (event: MessageEvent) => {
+    const m = event.data as { type?: unknown; id?: unknown; app?: unknown; user?: unknown; actions?: unknown } | null;
+    if (!m || m.type !== "ROLES_SUBMIT" || typeof m.id !== "string" || event.origin !== originOf("supervisor", here) || !event.source) return;
+    const back = (more: object) => (event.source as Window).postMessage({ type: "ROLES_SUBMIT_REPLY", id: m.id, ...more }, event.origin);
+    // (Of the page of an app the dock shows: the frame's parent is that app's slot, as the browser has it.)
+    const slot = isApp(m.app) ? frames.get(m.app)?.contentWindow : undefined;
+    if (!slot || (event.source as Window).parent !== slot) return;
+    if (!who || !rolePath.length) return back({ role: false });
+    const sender = inUse(who, rolePath);
+    const actions = Array.isArray(m.actions) ? (m.actions as { service?: unknown; method?: unknown; data?: unknown }[]) : [];
+    const read = actions.flatMap((a): Action[] => (isApp(a?.service) && typeof a.method === "string" && typeof a.data === "string" ? [{ sender, service: a.service, method: a.method, data: a.data }] : []));
+    back({ role: true });
+    if (m.user !== who || !isApp(m.app) || !read.length || read.length !== actions.length) return back({ role: true, done: true, ok: false, words: "the send could not be read" });
+    askRole(m.app, read, (answer) => back({ role: true, done: true, ...("result" in answer ? { ok: true, result: answer.result, words: `as ${roles.nameOf(sender)}` } : { ok: false, words: answer.refused }) }));
+});
 /** Back: to the last layer whose page was shown. What the layers after it answered is forgotten, and it asks again. */
 const backRole = () => {
     const mine = asking;
@@ -3078,6 +3146,9 @@ const backRole = () => {
     if (!mine || !person || !mine.relay || to === undefined || mine.busy) return;
     mine.relay = relayBack(mine.relay, to);
     mine.role = "pending";
+    mine.pageUp = false;
+    mine.asks = 0;
+    delete mine.said;
     void runRelay(mine, person);
 };
 
@@ -3126,21 +3197,6 @@ const ask = (asked: Asked) => {
     const approve = `/approve.html?${new URLSearchParams({ request: asked.request, user: who })}`;
     const mine: Asking = { ...asked, frame, greeted: false, timer: 0, slot: slotMade(freshWord(), pathAsRead(owner, approve)) };
     asking = mine;
-    if (rolePath.length) {
-        // IN A ROLE (`runRelay`, above). A level along the path that does not let the person act refuses the whole
-        // before any service is asked or shown anything.
-        const person = who;
-        const path = [...rolePath];
-        const viewOnly = viewRefusal(person, path, roles.nameOf);
-        // (What the app sends, as the dock holds it: the request the supervisor named, of the app that owns it.)
-        // THE STACK THE PERSON ENTERED, and no other way to the account, is what is unwound.
-        const relay = viewOnly ? undefined : relayStart(person, path, [{ sender: "", service: asked.app, method: "", data: asked.request }]);
-        if (relay) {
-            mine.role = "pending";
-            mine.relay = relay;
-            void runRelay(mine, person);
-        } else mine.role = { title: viewOnly ?? `${roles.nameOf(inUse(person, path))} cannot send this from here` };
-    }
     frame.src = `${owner}${approve}`;
     /** The dock's own words in the window, in place of a page that is not there (never came, or went elsewhere). */
     const noPage = () => {
@@ -3234,8 +3290,11 @@ const endAsking = (undecided: boolean) => {
     $("ask").classList.remove("hold");
     // (A send in a role that was not gone on with: View is told so in the dock's words; a role's window closed
     // undecided is refused as any is. `goRole` has said its own answer before it comes here.)
-    if (undecided && typeof was.role === "object") carry?.roleAnswer(was, { refused: was.role.title });
-    if (undecided) carry?.undecided(was);
+    // (A send in a role, `askRole`: the app's call is answered by the dock; the supervisor showed no page for it.)
+    if (was.roleSend) was.roleSend.reply({ refused: typeof was.role === "object" ? was.role.title : "It was not gone on with" });
+    else if (undecided && typeof was.role === "object") carry?.roleAnswer(was, { refused: was.role.title });
+    if (undecided && !was.roleSend) carry?.undecided(was);
+    $("ask").removeAttribute("data-own");
     document.getElementById("ask-role")?.remove();
     document.getElementById("ask-strip")?.remove();
     $("ask").removeAttribute("data-layer");

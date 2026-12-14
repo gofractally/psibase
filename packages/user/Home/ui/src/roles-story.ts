@@ -57,8 +57,16 @@ const needsKeys = new Map<string, number>();
  * says its own reading of what it was handed, asks the one thing only it needs, and answers its own action on
  * Continue. What a real service's page does at its own address.
  */
-const dummyPage = (frame: HTMLIFrameElement, page: AskPage, handed: Handed): Promise<Answer> =>
-    new Promise((resolve) => {
+/** What the story's pages said, by the token each answered with: read back by `wrap` when it is asked again. */
+const saidAnswers = new Map<string, Answer>();
+let saidNo = 0;
+const dummyPage = (frame: HTMLIFrameElement, page: AskPage, handed: Handed): Promise<{ said: string } | { refused: string }> =>
+    new Promise((heard) => {
+        const resolve = (answer: Answer) => {
+            const said = `said-${++saidNo}`;
+            saidAnswers.set(said, answer);
+            heard({ said });
+        };
         const union = page.service === UNION;
         const own = !SAYS[handed.account];
         const draw = () => {
@@ -102,7 +110,7 @@ const dummyPage = (frame: HTMLIFrameElement, page: AskPage, handed: Handed): Pro
                 go.addEventListener("click", () => resolve({ keys: [`key-of-${handed.account}`, ...(needed > 1 ? [`key-of-${handed.account}#2`] : [])], needed }));
                 return doc.body.replaceChildren(make("small", `@${page.service}`), make("h1", `Sign as ${handed.account}`, "headline"), make("p", "One transaction, signed with your key.", "sentence"), list, go);
             }
-            go.addEventListener("click", () => resolve({ parentAction: { sender: "", service: page.service, method: says?.method ?? "propose", data: { account: handed.account, actions: handed.whole } satisfies Wrapped } }));
+            go.addEventListener("click", () => resolve({ parentActions: [{ sender: "", service: page.service, method: says?.method ?? "propose", data: { account: handed.account, actions: handed.whole } satisfies Wrapped }] }));
             doc.body.dataset.parent = handed.parent ?? "";
             doc.body.replaceChildren(make("small", union ? "Union Vote" : "Shared account"), make("h1", NAMES[handed.account] ?? handed.account, "headline"), make("p", says?.sentence(handed.parent ?? "") ?? "", "sentence"), list, label, go);
         };
@@ -137,9 +145,12 @@ export const story: RolesHooks = {
     },
     // (THE STORY'S SERVICES, each deciding for itself: an account owned outright has nothing to ask and answers at
     // once; a shared account and the union ask on their own pages; a person's own service asks before it signs.)
-    wrap: async (account, actions, _parent) => {
+    wrap: async (account, actions, _parent, said) => {
+        // (Asked again with what its page said: the answer that page made.)
+        const made = said === undefined ? undefined : saidAnswers.get(said);
+        if (made) return { answer: made };
         const says = SAYS[account];
-        if (says && RECORD[account]?.owned) return { answer: { parentAction: { sender: "", service: says.service, method: says.method, data: { account, actions } satisfies Wrapped } } };
+        if (says && RECORD[account]?.owned) return { answer: { parentActions: [{ sender: "", service: says.service, method: says.method, data: { account, actions } satisfies Wrapped }] } };
         const service = wrongPage.get(account) ?? says?.service ?? (await story.authServiceOf(account)) ?? "";
         return { page: { service, path: `/ask.html?account=${encodeURIComponent(account)}` } };
     },

@@ -125,10 +125,10 @@ export const relayStart = (person: string, path: RolePath, actions: Action[]): R
 };
 /** The parent on the stack of the layer in turn: who is to send the action it answers. The person has none. */
 export const parentOf = (relay: Relay): string | undefined => relay.order[relay.at + 1];
-/** The layer in turn answered AN ACTION FOR ITS PARENT: it is the parent's turn, with that. Undefined: it has no parent (the person), and there is nobody to send it. */
-export const relayOn = (relay: Relay, parentAction: Action): Relay | undefined => {
+/** The layer in turn answered ACTIONS FOR ITS PARENT: it is the parent's turn, with that. Undefined: it has no parent (the person), and there is nobody to send it. */
+export const relayOn = (relay: Relay, parentActions: readonly Action[]): Relay | undefined => {
     const parent = parentOf(relay);
-    return parent === undefined ? undefined : { order: relay.order, at: relay.at + 1, handed: [...relay.handed.slice(0, relay.at + 1), [{ ...parentAction, sender: parent }]] };
+    return parent === undefined ? undefined : { order: relay.order, at: relay.at + 1, handed: [...relay.handed.slice(0, relay.at + 1), parentActions.map((action) => ({ ...action, sender: parent }))] };
 };
 /** Back to a layer before: what the layers after it answered is forgotten, and it is asked again. */
 export const relayBack = (relay: Relay, to: number): Relay => (to < 0 || to >= relay.at ? relay : { order: relay.order, at: to, handed: relay.handed.slice(0, to + 1) });
