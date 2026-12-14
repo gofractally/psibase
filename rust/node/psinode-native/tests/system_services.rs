@@ -1734,7 +1734,11 @@ fn producers_its_rows_checks_and_texts() {
         pr(&mut chain, "alice", "isRejectSys", who(&[0])),
         Ok(psio::to_pssz(&true))
     );
-    // (a producer with no key asks for no claim)
+    // The producers' authority is proven by the producers' accounts, each
+    // asked through its own auth service; a producer's block key, or its
+    // having none, proves nothing. The one producer here is the name 0,
+    // which is no account's: it is not counted, and the threshold of one
+    // is not met.
     let auth = |sender: &str| {
         psio::to_pssz(&(
             0u32,
@@ -1745,7 +1749,7 @@ fn producers_its_rows_checks_and_texts() {
     };
     assert_eq!(
         pr(&mut chain, "alice", "checkAuthSys", auth("producers+3")),
-        Ok(psio::to_pssz(&true))
+        Ok(psio::to_pssz(&false))
     );
     no(
         pr(&mut chain, "alice", "checkAuthSys", auth("alice")),
