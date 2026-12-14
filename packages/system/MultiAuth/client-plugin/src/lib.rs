@@ -14,7 +14,7 @@ pub use auth_multi_client_api as api;
 
 use api::{
     Act, ApiHandler, Approval, Closed, Member, Method, Outcome, Proposal, Record, Rejection,
-    Rendered, Step, Working, WrapAsk, Wrapped,
+    Rendered, Shared, Step, Working, WrapAsk, Wrapped,
 };
 use psibase::{AccountNumber, Action, Claim, MethodNumber};
 use psibase_client_plugin::{envelope, host, kind, Error, Result};
@@ -849,6 +849,31 @@ impl ApiHandler for AuthMulti {
         // Decided: the client goes back, and the send is asked of this plugin once more.
         host::dismiss(id).await
     }
+
+    // ---- the terminal view's ----
+
+    async fn shared(&self) -> Result<Vec<Shared>> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let registry = roles_client_api::api::Proxy(psibase_client_plugin::Remote::to(
+            roles_client_api::SERVICE.to_string(),
+        ));
+        Ok(shared_of(registry.roles_of(user).await?))
+    }
+}
+
+/// The rows of the registry that are shared accounts: this service's.
+pub fn shared_of(rows: Vec<roles_client_api::Role>) -> Vec<Shared> {
+    rows.into_iter()
+        .filter(|row| row.auth_service == api::SERVICE)
+        .map(|row| Shared {
+            account: row.account,
+            level: row.level,
+            via: row.via,
+            waiting: row.waiting,
+            ready: row.ready,
+        })
+        .collect()
 }
 
 psibase_client_plugin::export! {

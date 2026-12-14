@@ -11,7 +11,7 @@ server = "r-auth-multi"
 # THE SHARED ACCOUNT'S PAGES: the site of `auth-multi`, kept in Files. Its own files
 # (../ui/site: the page, the ask page, the store's listing), the drawing it shares with the Account page
 # (four files of ../../AuthSig/ui/site), its plugin (`/plugin.wasm`: ../plugin/dist) and its terminal side
-# (`/client/client-plugin.wasm`: ../client-plugin/dist). The build puts the two wasm files there
+# (`/client/client-plugin.wasm`, `/cli/cli.wasm`: ../client-plugin/dist). The build puts the wasm files there
 # (../ui/roles-ui.cmake).
 site-store = "files"
 data = [
@@ -26,10 +26,11 @@ data = [
 postinstall = [
     # It answers the roles menu's question (`roles::RoleInfo`).
     { sender = "auth-multi", service = "roles", method = "informs", data = { answers = true } },
-    # The store's listing rides in the site (../ui/site/profile.json); the same words are sent here.
-    { sender = "auth-multi", service = "appstore", method = "list", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
 ]
-# (A boot stores every site after every postinstall, so there it is the postboot that lists.)
+# The store's listing rides in the site (../ui/site/profile.json); the same words are sent here, once the site
+# is stored. A boot stores every site after every postinstall, and so does the tester: `appstore::list` in the
+# postinstall is refused there ("you have no site"), so it is the postboot that lists. (An install on a running
+# chain needs the listing sent after it: see ../ui/roles-ui.cmake, "the listing".)
 postboot = [
     { sender = "auth-multi", service = "appstore", method = "list", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
 ]

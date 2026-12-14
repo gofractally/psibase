@@ -475,3 +475,37 @@ fn the_services_own_actions_say_what_they_are() {
     assert!(long.ends_with('…'));
     assert_eq!(page_of("larimerllc", "waiting"), "/#/larimerllc/waiting");
 }
+
+#[test]
+fn only_this_services_accounts_are_shared_accounts() {
+    let rows = vec![
+        roles_client_api::Role {
+            account: "tradeunion".to_string(),
+            auth_service: "union-vote".to_string(),
+            level: "approve".to_string(),
+            via: "larimerllc".to_string(),
+            ..Default::default()
+        },
+        roles_client_api::Role {
+            account: "larimerllc".to_string(),
+            auth_service: "auth-multi".to_string(),
+            level: "propose".to_string(),
+            via: "partners".to_string(),
+            waiting: 2,
+            ready: 1,
+            ..Default::default()
+        },
+    ];
+    let shared = shared_of(rows);
+    assert_eq!(shared.len(), 1);
+    assert_eq!(
+        (
+            shared[0].account.as_str(),
+            shared[0].level.as_str(),
+            shared[0].via.as_str(),
+            shared[0].waiting,
+            shared[0].ready
+        ),
+        ("larimerllc", "propose", "partners", 2, 1)
+    );
+}

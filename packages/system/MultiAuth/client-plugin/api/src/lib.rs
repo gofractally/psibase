@@ -205,6 +205,19 @@ pub struct WrapAsk {
     pub lifetime: u32,
 }
 
+/// A shared account of the signed-in person: the registry's row of an
+/// account that is under this service.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Shared {
+    pub account: String,
+    /// `view`, `propose` or `approve`.
+    pub level: String,
+    /// The role it is reached through; empty: the person's own.
+    pub via: String,
+    pub waiting: u32,
+    pub ready: u32,
+}
+
 interface! {
     pub trait Api = "auth-multi" {
         fn login(user: String, service: String, chain: String);
@@ -248,5 +261,9 @@ interface! {
         /// reason, open for `lifetime` seconds (0: the record's setting),
         /// or not at all.
         fn answer_wrap(id: String, send: bool, reason: String, lifetime: u32);
+
+        // ---- the terminal view's ----
+        /// The signed-in person's shared accounts, as the registry (`roles`) lists them.
+        fn shared() -> Vec<Shared>;
     }
 }

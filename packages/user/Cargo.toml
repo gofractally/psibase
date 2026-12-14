@@ -105,6 +105,7 @@ members = [
     "../system/AuthSig/cli-view",
     "../system/MultiAuth/client-plugin",
     "../system/MultiAuth/client-plugin/api",
+    "../system/MultiAuth/cli-view",
     "../system/Roles/client-plugin",
     "../system/Roles/client-plugin/api",
     "../local/XFiles/wire",
