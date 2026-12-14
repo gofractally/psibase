@@ -20,6 +20,8 @@ export interface AppInterface {
         callerOrigin: string,
         id: UUID,
         args: QualifiedFunctionCallArgs,
+        /** The page's floor: what the call's plugins read is asked of that block or after. */
+        atLeast?: number,
     ) => Promise<void>;
 
     getJson: (

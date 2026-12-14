@@ -19,7 +19,10 @@ import { siblingUrl } from "@psibase/common-lib";
 import { type Head, carried, packUnsigned, whyNotAccepted } from "./roles-push";
 import { chainId } from "../utils";
 import { REFUSED_PUSH, RecoverableErrorPayload, isPush } from "./errors";
-import { BLOCK_STAMP, readAtLeast } from "../host/read-at-least";
+import { BLOCK_STAMP, keptServes, readAtLeast } from "../host/read-at-least";
+
+/** The block an answer says it is of (0: it does not say). */
+const stampOf = (answer: HttpResponse): number => Number(answer.headers.find((h) => h.key.toLowerCase() === BLOCK_STAMP.toLowerCase())?.value ?? 0);
 
 function convert(
     headers: { key: string; value: string }[],
@@ -257,8 +260,8 @@ export class PluginHost implements HostInterface {
         // remembered, and the node is told the block it must be of or after. host/read-at-least.ts.)
         const atLeast = cacheKey ? this.supervisor.readAtLeast : undefined;
         if (cacheKey) {
-            const kept = atLeast ? undefined : recentAnswer(cacheKey);
-            if (kept) return remember(kept);
+            const kept = recentAnswer(cacheKey);
+            if (kept && keptServes(atLeast, stampOf(kept))) return remember(kept);
         } else {
             // Anything that is not a query may change what queries answer.
             forgetAnswers();
@@ -266,7 +269,7 @@ export class PluginHost implements HostInterface {
         const response = readAtLeast(
             atLeast,
             (headers) => this.sendRequestNow(req, withCredentials, headers),
-            (answer) => Number(answer.headers.find((h) => h.key.toLowerCase() === BLOCK_STAMP.toLowerCase())?.value ?? 0),
+            stampOf,
         );
         // A client plugin's transaction was pushed: the block the node says it is in (Supervisor.hostSubmit).
         this.supervisor.pushAnswered(req, response);

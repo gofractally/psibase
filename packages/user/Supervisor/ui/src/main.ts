@@ -83,7 +83,7 @@ const normalizeCallArgs = (
 // When the supervisor is first loaded, all it does is register some handlers for
 //   calls from the parent window, and also tells the parent window that it's ready.
 addCallHandler(callHandlers, isFunctionCallRequest, (msg) =>
-    supervisor.entry(msg.origin, msg.data.id, normalizeCallArgs(msg.data.args)),
+    supervisor.entry(msg.origin, msg.data.id, normalizeCallArgs(msg.data.args), msg.data.atLeast),
 );
 addCallHandler(callHandlers, isPreLoadPluginsRequest, (msg) =>
     supervisor.preloadPlugins(

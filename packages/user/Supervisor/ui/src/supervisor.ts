@@ -1,3 +1,4 @@
+import { entryFloor } from "./host/read-at-least";
 import { type WireAction, type WireAnswer, answerOf, whyNotSent, whyNotWrapped } from "./host/roles-wire";
 import { legacySaid, vaultNamed, vaultRefusal } from "./host/acting";
 import { ROLES_HOOK, headline as rolesHeadline, sitePath as rolesSitePath } from "./plugin/roles-host";
@@ -478,8 +479,9 @@ export class Supervisor implements AppInterface {
     private legacyTold: { as: string | undefined } | undefined;
     /**
      * THE BLOCK THE QUERIES OF THE CALL THAT RUNS MUST BE OF OR AFTER (host/read-at-least.ts): set for one call of
-     * this frame's own that reads BECAUSE OF AN EVENT (`rolesLevel` when an auth service said its members changed);
-     * the plugins' queries then say it to the node and are not answered from what is remembered. Undefined: as ever.
+     * this frame's own that reads BECAUSE OF AN EVENT (`rolesLevel` when an auth service said its members changed),
+     * and for a page's call that says its floor (`entry`); the plugins' queries then say it to the node and are not
+     * answered from what is remembered of an earlier block. Undefined: as ever.
      */
     readAtLeast: number | undefined;
     /** The timer that says an entry has not finished after a while (`entry`): stopped where the wait is the person's. */
@@ -2173,6 +2175,7 @@ export class Supervisor implements AppInterface {
         callerOrigin: string,
         id: string,
         args: QualifiedFunctionCallArgs,
+        atLeast?: number,
     ): Promise<any> {
         // When the page began to wait: the call may wait its turn first.
         const since = performance.now();
@@ -2196,9 +2199,13 @@ export class Supervisor implements AppInterface {
                 if (role.role === "unknown") return this.replyToParent(id, new PluginErrorObject({ service: "host", plugin: "roles" }, "The account you act as is still being confirmed. Try again in a moment"));
                 this.roleCapture = role.role === "role" ? { actions: [], as: role.as } : undefined;
                 this.legacyTold = role.role === "role" ? { as: role.as } : undefined;
+                // THE PAGE'S FLOOR (common-lib read-floor.ts: the block of the last event its plugin told it): what this
+                // call's plugins read is asked of that block or after. A page's own number, for its own call only.
+                this.readAtLeast = entryFloor(atLeast);
                 try {
                     await this.lockedEntry(callerOrigin, id, args, since);
                 } finally {
+                    this.readAtLeast = undefined;
                     this.legacyTold = undefined;
                     this.roleCapture = undefined;
                 }
