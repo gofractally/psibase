@@ -80,9 +80,33 @@ export const notice = (text) => {
 /** Back to the app the visitor came from, without an account. */
 export const appAddress = (app, path) => `${location.protocol}//${app}.${root}${path}`;
 
+/** The network's sign-in page, for somebody who has an account: on to the app the visitor came from, where there is one. */
+export const signInAddress = (app, path) => `${location.protocol}//supervisor.${root}/sign-in.html${app ? `?${new URLSearchParams({ app, path })}` : ""}`;
+
 // ------------------------------------------------ what the pages say
 //
 // Nothing below touches the page.
+
+/**
+ * WHETHER THIS HOST CREATES ACCOUNTS NOW, from what it answered at `/status`:
+ * it says it is inviting (`open`), and it offers at least one way to show
+ * that a visitor is a person. A node of the network whose operator has not
+ * opened sign-up there says `{"open": false, "providers": []}`: its page
+ * offers no account, in the heading as in the buttons. Anything that is not
+ * plainly a yes is a no.
+ */
+export const createsAccounts = (status) =>
+    typeof status === "object" &&
+    status !== null &&
+    status.open === true &&
+    Array.isArray(status.providers) &&
+    status.providers.some((provider) => typeof provider?.name === "string" && typeof provider.label === "string");
+
+/** What the page says where it creates none: the heading, and the words under it. */
+export const noAccountsWords = (hostName, network) => ({
+    title: "This host does not create accounts",
+    lede: `New accounts on ${network} are made by invitation, and ${hostName} is not giving invitations. If you have an account, log in. If you do not, ask someone who has one to invite you.`,
+});
 
 /** Why the provider sent the visitor back without a sign-in (`provider_error` in the address). */
 export const providerErrorWords = (code) =>

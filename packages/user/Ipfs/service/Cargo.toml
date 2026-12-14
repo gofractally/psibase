@@ -26,6 +26,10 @@ data = [
     # signing in begun from the account menu needs, and the account menu's
     # avatar. A policy is set whole.
     { src = "../site-settings", dst = "/" },
+    # The store's listing (../listing: `profile.json` and `appstore/`) rides in the site. This package is one
+    # the AppStore package depends on, so it cannot name the store: the store's own scripts list this account
+    # (packages/user/AppStore/service/Cargo.toml).
+    { src = "../listing", dst = "/" },
 ]
 postinstall = [
     # THE DOCK'S FOLDER IN EVERY ACCOUNT'S FILES, BY DEFAULT (src/apps.rs, `AppDefault`): 64 KiB at

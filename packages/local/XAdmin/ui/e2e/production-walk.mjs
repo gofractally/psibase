@@ -8,12 +8,18 @@
 //
 //   PSIBASE_HOST   the network's host name (default vault1213.localhost); a
 //                  name under .localhost, so that it is this machine's
-//   PSIBASE_CA     the developer CA's directory: ca.pem and ca.key. REQUIRED,
+//   PSIBASE_CA     a CA's directory: ca.pem and ca.key (the developer CA, or
+//                  one made for the run: the walk's browser trusts exactly
+//                  this CA, whatever the keychain holds; `trustOnly`). REQUIRED,
 //                  with no default, so that a walk never takes a CA nobody
 //                  named. A certificate for the host is made in the chain
 //                  directory and goes with it
 //   PACKAGE_SET    prod (ProdDefault, the default) or dev (DevDefault)
 //   OPEN_SIGNUP=1  also press "Open sign-up" (two more touches)
+//   SIGNUP_GIFT    the gift to each new account, typed at the Sign-up settings
+//                  before they are saved (default: what the page has)
+//   SIGNUP_FUNDS   the amount "To hand out", typed before "Open sign-up"
+//                  (default: what the page has)
 //   PSINODE_BIN    the node to start (default the build's psinode-rs)
 //   PSINODE_ARGS   more options for the node, which are then in the hand-off's
 //                  command line (a person's start has none)
@@ -58,6 +64,7 @@
 //
 // Each step says the fault it is there to catch.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import http from "node:http";
@@ -88,7 +95,7 @@ const step = async (name, run) => {
 };
 
 /** A request to the node's https port as a program on this machine makes it: `name` is the host asked for. */
-const ask = (name, target, { method = "GET", headers = {}, body } = {}) =>
+export const ask = (name, target, { method = "GET", headers = {}, body } = {}) =>
     new Promise((resolve, reject) => {
         const request = https.request(
             { host: "127.0.0.1", port: W.port, servername: name, path: target, method, ca: fs.readFileSync(W.caCert), headers: { Host: `${name}:${W.port}`, ...headers } },
@@ -118,7 +125,30 @@ const askSocket = (name, target, { method = "GET", headers = {}, body } = {}) =>
         request.end();
     });
 
-const makeCertificate = (dir, host, ca) => {
+/**
+ * THE WALK'S BROWSER TRUSTS THE CA OF PSIBASE_CA AND NO OTHER THING, for this
+ * run only, whether or not any keychain knows that CA: Chromium is told the
+ * hash of the CA's public key, and takes a chain of certificates that does
+ * not check out (the CA is unknown to it) where one of the certificates the
+ * server sent has that key. The node sends the CA's certificate after its
+ * own (`makeCertificate`). Nothing is added to a keychain or a trust store,
+ * and no certificate error is ignored for a server that does not present
+ * that key.
+ *
+ * Its limits: Chromium does not check the chain it is shown for such a key
+ * (a server that sends the CA's certificate, which is public, is taken
+ * whatever its own certificate is), so this is for a browser that a test
+ * starts, with a profile of its own, that asks only this machine. Playwright
+ * starts every browser with a new profile directory, which the option
+ * needs.
+ */
+export const trustOnly = (ca) => {
+    const key = execFileSync("openssl", ["x509", "-in", path.join(ca, "ca.pem"), "-pubkey", "-noout"]);
+    const der = execFileSync("openssl", ["pkey", "-pubin", "-outform", "der"], { input: key });
+    return [`--ignore-certificate-errors-spki-list=${createHash("sha256").update(der).digest("base64")}`];
+};
+
+export const makeCertificate = (dir, host, ca) => {
     const cert = path.join(dir, "tls.pem");
     const key = path.join(dir, "tls.key");
     const cnf = path.join(dir, "tls.cnf");
@@ -129,7 +159,13 @@ const makeCertificate = (dir, host, ca) => {
     execFileSync("openssl", ["ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key], { stdio: "ignore" });
     const csr = path.join(dir, "tls.csr");
     execFileSync("openssl", ["req", "-new", "-key", key, "-config", cnf, "-out", csr], { stdio: "ignore" });
-    execFileSync("openssl", ["x509", "-req", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", cert], { stdio: "ignore" });
+    const leaf = path.join(dir, "tls.leaf.pem");
+    execFileSync("openssl", ["x509", "-req", "-in", csr, "-CA", path.join(ca, "ca.pem"), "-CAkey", path.join(ca, "ca.key"), "-CAserial", path.join(dir, "tls.srl"), "-CAcreateserial", "-days", "30", "-extfile", cnf, "-extensions", "v3_leaf", "-out", leaf], { stdio: "ignore" });
+    // What the node presents is its certificate AND the CA's after it: the
+    // walk's browser trusts the CA by its key, which it finds in what the
+    // node sends (`trustOnly`); every other client is given the CA's
+    // certificate to check with, as before.
+    fs.writeFileSync(cert, fs.readFileSync(leaf, "utf8") + fs.readFileSync(path.join(ca, "ca.pem"), "utf8"));
     return { cert, key };
 };
 
@@ -220,7 +256,7 @@ const adminToken = async (kind) => {
     return value;
 };
 /** A request to one of the chain's services as the admin: a chain that asks visitors to sign in answers nobody else. */
-const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
+export const askChain = async (name, target, init = {}) => ask(name, target, { ...init, headers: { ...init.headers, Authorization: `Bearer ${await adminToken("chain")}` } });
 /** A request of the admin page's to another of the node's own services (`x-…`), made by the page itself: its origin, the node token, and the browser's own rules for reading the answer. */
 export const pageAskNode = async (service, target, { method = "GET", body } = {}) => {
     const token = await adminToken("node");
@@ -403,10 +439,17 @@ const cliRefused = (args, input) => {
     }
 };
 
+/** For a walk that goes on from this one in the same process (production-join.mjs): this walk's state, its steps and its checks. */
+export const walk = () => W;
+export { step, results, expect, same, pause };
+
 export const partOne = async (options = {}) => {
     const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
     const build = path.resolve(options.build);
     const set = options.packageSet ?? "prod";
+    // (Read from the environment here too, so that a tool that calls `partOne` passes them on by doing nothing.)
+    const signupGift = options.signupGift ?? (process.env.SIGNUP_GIFT || undefined);
+    const signupFunds = options.signupFunds ?? (process.env.SIGNUP_FUNDS || undefined);
     const madeDir = !options.chainDir;
     const chainDir = options.chainDir ? path.resolve(options.chainDir) : fs.mkdtempSync(path.join(os.tmpdir(), "vault1213-chain-"));
     fs.mkdirSync(chainDir, { recursive: true });
@@ -479,7 +522,7 @@ export const partOne = async (options = {}) => {
     await step("before anybody signs in the node answers x-admin's host and no other; its front page goes to x-admin", () => lockedAnswers("before the vault is made"));
 
     const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
-    W.browser = await chromium.launch({ executablePath: exe, headless: true });
+    W.browser = await chromium.launch({ executablePath: exe, headless: true, args: trustOnly(ca) });
     W.context = await W.browser.newContext();
     await W.context.exposeBinding("__walkTouched", (_source, kind) => {
         W.touched[kind] += 1;
@@ -564,6 +607,43 @@ export const partOne = async (options = {}) => {
         // (The fault: a new network that anybody can read until the operator finds a switch.)
         await visitorRefused("after Create");
         same(await gateAsked(), true, "the gate, as x-http says it to the admin page");
+    });
+    // THE STORE OF A CHAIN NOBODY TOUCHED: each app's package carries its own listing and lists itself as the
+    // boot ends (`appstore.listIfReady` in its scripts), so the store is not empty and nothing lists by hand,
+    // which on this chain nobody could. Asked as a visitor asks the store's own host: the store is a public app
+    // and answers somebody who is signed in to nothing, on a chain that refuses them everywhere else.
+    await step("the store of the new chain lists the apps whose packages carry a listing, each by the name the dock gives it", async () => {
+        // The accounts of this set's packages that carry a listing and have a site in Files. (Not `profiles`:
+        // its pages are kept in `sites`, and the store lists only an app with a site in Files.)
+        const carried = ["appstore", "cli", "contacts", "favor", "invite", "ipfs", "symbol", "tokens", "vserver", ...(set === "dev" ? ["exchange"] : [])].sort();
+        const listed = async () => {
+            const reply = await ask(`appstore.${host}`, "/graphql", { method: "POST", headers: { "Content-Type": "application/graphql", Accept: "application/json" }, body: "query { apps(first: 48) { edges { node { account name } } } }" });
+            expect(reply.status === 200, `the store's own host answered a visitor ${reply.status}: ${reply.text.slice(0, 200)}`);
+            const said = JSON.parse(reply.text);
+            expect(!said.errors, `the store's list: ${reply.text.slice(0, 300)}`);
+            return said.data.apps.edges.map((edge) => edge.node);
+        };
+        // (The listing is the boot's last actions: asked again for a few seconds, for the node's view of the head.)
+        let apps = await listed();
+        for (let i = 0; i < 20 && apps.length < carried.length; i += 1) {
+            await pause(500);
+            apps = await listed();
+        }
+        // (The faults: a package whose scripts never list it, in which case the store has no edges; one that lists
+        // at an install only and not at a boot; an app in the store that no package of the set carries.)
+        same(apps.map((app) => app.account).sort(), carried, "the accounts the store lists");
+        // THE NAME IS THE DOCK'S: the one list every client reads (rust/psibase_client_plugin/apps.txt). An app
+        // that list does not name (the store itself) is called what its listing says.
+        // (The fault: a listing under another name, e.g. `ipfs` as "ipfs app": the dock then shows that and not "Files".)
+        const here = path.dirname(fileURLToPath(import.meta.url));
+        const file = [path.join(here, "apps.txt"), path.join(here, "../../../../../rust/psibase_client_plugin/apps.txt")].find((f) => fs.existsSync(f));
+        expect(file, `the dock's names (apps.txt) are neither beside this walk nor in its tree (${here})`);
+        const dock = new Map(fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim() && !line.startsWith("#")).map((line) => line.split("|").map((part) => part.trim())).map(([account, name]) => [account, name]));
+        const named = apps.filter((app) => dock.has(app.account));
+        same(apps.filter((app) => !dock.has(app.account)).map((app) => app.account), ["appstore"], "the listed apps the dock's list does not name");
+        same(Object.fromEntries(named.map((app) => [app.account, app.name])), Object.fromEntries(named.map((app) => [app.account, dock.get(app.account)])), "the names the store lists the apps under, against the dock's");
+        for (const app of apps) expect(app.name.trim() !== "", `${app.account} is listed with no name`);
+        console.log(`     listed: ${apps.map((app) => `${app.account} "${app.name}"`).join(", ")}`);
     });
     let blockKeyHex = "";
     await step("the chain's producer signs blocks with the vault's key, and the node has no other", async () => {
@@ -659,6 +739,7 @@ export const partOne = async (options = {}) => {
         if ((await W.page.locator('[data-testid="signup-dev-provider"]').getAttribute("aria-checked")) !== "true") await W.page.click('[data-testid="signup-dev-provider"]');
         // (A name of this node's own for the sign-up account: `signup` is an account every chain has.)
         await W.page.fill('[data-testid="signup-inviter"]', "signupsvc");
+        if (signupGift) await W.page.fill('[data-testid="signup-gift"]', signupGift);
         await W.page.click('[data-testid="signup-save"]');
         await W.page.waitForSelector('[data-testid="signup-said"]:has-text("Saved.")', { timeout: T });
         // What a visitor is told: the account that will invite, and that nothing is open yet
@@ -675,6 +756,7 @@ export const partOne = async (options = {}) => {
     W.signup = { open: false, why: "Open sign-up was not asked for (OPEN_SIGNUP=1 asks): it needs the producer's account to be the vault key's, which the boot does not leave it yet" };
     if (options.openSignup) await step("Open sign-up: the sign-up account is made and paid as the producer's account, each transaction signed by the vault after one touch", async () => {
         await openTab("Sign-up");
+        if (signupFunds) await W.page.fill('[data-testid="signup-fund-balance"]', signupFunds);
         const before = touches();
         await W.page.click('[data-testid="signup-open-chain"]');
         try {
@@ -706,6 +788,9 @@ export const partOne = async (options = {}) => {
             if (!paid(funds)) await pause(500);
         }
         expect(paid(funds), `60 s after the payment the page still says of the sign-up account: ${funds || "(nothing)"}`);
+        // What the node says the account holds now (GET /inviter, which the page's sentence is drawn from)
+        const inviter = JSON.parse((await pageAskNode("x-signup", "/inviter")).text);
+        W.signup.holds = { balance: inviter.balance ?? null, unit: inviter.unit ?? null, fuel: inviter.fuel ?? null, covers: inviter.covers ?? null };
     });
 
     await step("the operator reads at Sign-up that visitors must sign in, turns that off and a visitor is served, turns it on and a visitor is refused again", async () => {
@@ -822,7 +907,7 @@ export const partOne = async (options = {}) => {
         network: { host, httpsPort: W.port, socket: W.socket, caCert: W.caCert, chainDir },
         tools: { psibase: W.tools.psibase, packages: W.tools.packages, clpsi: W.tools.clpsi, ...(W.tools.clpsi ? {} : { clpsiWhy: "this build has no clpsi binary at rust/release/clpsi" }) },
         signup: W.signup.open
-            ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel }
+            ? { open: true, url: `https://x-signup.${host}:${W.port}/`, provider: "dev", inviter: W.signup.inviter, gift: W.signup.gift, fuel: W.signup.fuel, holds: W.signup.holds ?? null }
             : /* as it is today */ { open: false, openWhy: W.signup.why, url: null, urlWhy: "sign-up is not open", provider: "dev", inviter: W.inviter ?? null, ...(W.inviter ? {} : { inviterWhy: "the sign-up settings were not saved" }), gift: null, giftWhy: "sign-up is not open", fuel: null, fuelWhy: "sign-up is not open" },
         chain: { producer: W.producer, tokenId, ...(tokenId === null ? { tokenIdWhy } : {}), packageSet },
         admin: { unlocked: view.state === "unlocked", vault: view.state ?? null, development: view.development === true, url: adminUrl() },

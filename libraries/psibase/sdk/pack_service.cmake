@@ -172,9 +172,12 @@ endfunction()
 #                             the tree, the `cargo-psibase` found at configure time, by its full path).
 #   INIT                    - The service has an init action that should be run with no arguments
 #   POSTINSTALL <filename>  - Additional actions that should be run at the end of installation
+# POSTBOOT <filename>       - Actions that run once, at the end of a boot that includes the package, after every
+#                             package is installed and every site is stored (`script/postboot.json`; not run by
+#                             an install on a running chain)
 #   EXPORT <name>           - Define a name that can be used to refer to the service
 function(psibase_package)
-    set(keywords NAME VERSION LOCAL NETWORK DESCRIPTION OUTPUT PACKAGE_DEPENDS DEPENDS ACCOUNTS SERVICE DATA SITE TARGET WASM FLAGS SERVER INIT POSTINSTALL SCHEMA EXPORT)
+    set(keywords NAME VERSION LOCAL NETWORK DESCRIPTION OUTPUT PACKAGE_DEPENDS DEPENDS ACCOUNTS SERVICE DATA SITE TARGET WASM FLAGS SERVER INIT POSTINSTALL POSTBOOT SCHEMA EXPORT)
     foreach(keyword IN LISTS keywords)
         set(_${keyword})
     endforeach()
@@ -245,6 +248,8 @@ function(psibase_package)
                 list(APPEND _EXPORT_${_SERVICE} ${arg})
             elseif(current_keyword STREQUAL "POSTINSTALL")
                 set(_POSTINSTALL ${arg})
+            elseif(current_keyword STREQUAL "POSTBOOT")
+                set(_POSTBOOT ${arg})
             else()
                 message(FATAL_ERROR "Invalid arguments to psibase_package")
             endif()
@@ -421,6 +426,14 @@ function(psibase_package)
             COMMAND ln ${_POSTINSTALL} ${outdir}/script/postinstall.json)
         list(APPEND contents script/postinstall.json)
         list(APPEND zip-deps ${_POSTINSTALL})
+    endif()
+    if(_POSTBOOT)
+        list(APPEND copy-contents
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${outdir}/script
+            COMMAND ${CMAKE_COMMAND} -E rm -f ${outdir}/script/postboot.json
+            COMMAND ln ${_POSTBOOT} ${outdir}/script/postboot.json)
+        list(APPEND contents script/postboot.json)
+        list(APPEND zip-deps ${_POSTBOOT})
     endif()
 
     write_meta(

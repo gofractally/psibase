@@ -24,6 +24,8 @@ data = [
     # come from this host only: a listing's icon and screenshots are served
     # by this app's own query service, `/listing/...`).
     { src = "../site-settings", dst = "/" },
+    # The store's own listing (../listing: `profile.json` and `appstore/`) rides in its site.
+    { src = "../listing", dst = "/" },
 ]
 postinstall = [
     # A PUBLIC APP (gofractally/psibase#2329): the store is browsable by a
@@ -32,13 +34,37 @@ postinstall = [
     { sender = "appstore", service = "http", method = "setPublic", data = { isPublic = true } },
     # What everybody has without adding it: the network's basics. Kept only
     # where no list was ever set, so installing the package again leaves the
-    # network's own list as it is.
-    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
+    # network's own list as it is. (`favor`: sign-up records a favor for
+    # every new person, so everybody has the app that shows it.)
+    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts", "favor"] } },
     # The events of an account's own changes to its apps, found by the
     # account (column 1; 0 is the audience): `myAppsStamp` reads the newest
     # of each (query-service/src/lib.rs).
     { sender = "appstore", service = "events", method = "addIndex", data = { db = 0, service = "appstore", event = "added", column = 1 } },
     { sender = "appstore", service = "events", method = "addIndex", data = { db = 0, service = "appstore", event = "shown", column = 1 } },
+    # THE STORE'S OWN CARD, AND THE CARDS OF THE APPS THAT CANNOT NAME THE STORE (STORE.md, "A package that
+    # lists itself"). An app's package lists itself with `listIfReady` in its own scripts and names AppStore as
+    # a dependency. Four cannot. AppStore depends on Tokens, Ipfs and VirtualServer (Ipfs directly, the other
+    # two through Transact), and a package this one needs cannot need this one. Symbol is one of TestDefault,
+    # the set under every test chain: if it named AppStore, every test chain would carry the store (and the
+    # store's own tests would find it booted before them, with no pages). Each of the four carries its listing
+    # in its own site (<package>/listing), and the call is made HERE, sent as the app's own account (a script
+    # names its senders; the words are those of that package's listing/profile.json).
+    # In BOTH scripts: `psibase install` names the site before the postinstall and lists there; a boot stores
+    # every site after every postinstall, where these answer false, and lists in the postboot.
+    # (`profiles` is not here: its pages are kept in `sites`, and the store lists an app with a site in Files.)
+    { sender = "appstore", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "App Store", line = "The apps of this network: find one, read about it, add it.", category = "tools" } },
+    { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
+    { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
+    { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
+    { sender = "symbol", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Symbols", line = "Buy a short name for a token you made.", category = "money" } },
+]
+postboot = [
+    { sender = "appstore", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "App Store", line = "The apps of this network: find one, read about it, add it.", category = "tools" } },
+    { sender = "tokens", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Wallet", line = "Your tokens: send, receive, and what is waiting for you.", category = "money" } },
+    { sender = "ipfs", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Files", line = "Keep files and folders on the network, and share them by a link.", category = "productivity" } },
+    { sender = "vserver", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Resources", line = "Your fuel, and what the network charges for it.", category = "network" } },
+    { sender = "symbol", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Symbols", line = "Buy a short name for a token you made.", category = "money" } },
 ]
 
 [dependencies]

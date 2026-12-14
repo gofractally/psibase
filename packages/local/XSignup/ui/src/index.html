@@ -6,22 +6,24 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="referrer" content="no-referrer" />
         <link rel="icon" href="data:," />
-        <title>Create an account</title>
+        <!-- (What this host does is not known until it has said: src/how.js writes the title and the heading.) -->
+        <title>New accounts</title>
         <link rel="stylesheet" href="/signup.css" />
         <script type="module" src="/how.js"></script>
     </head>
     <body>
         <main>
-            <ol class="steps">
+            <ol class="steps" id="steps" hidden>
                 <li class="now">Verify</li>
                 <li>Invitation</li>
                 <li>Account</li>
             </ol>
-            <h1 id="title">Create an account</h1>
+            <h1 id="title"></h1>
             <p class="host" id="host"></p>
             <p id="lede"></p>
             <p class="notice" id="notice" role="alert" hidden></p>
             <div id="providers"></div>
+            <p id="login-row" hidden><a id="login" href="/">Log in</a></p>
             <p><a id="leave" href="/">Not now</a></p>
         </main>
     </body>

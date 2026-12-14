@@ -286,7 +286,10 @@ class Chain {
         const result = await (
             await adminPostJson(url, config, { credentials: "include" })
         ).json();
-        result.urls = [url];
+        // What was connected to is the peer that was asked for. (x-peers
+        // answers the connection's number and the address it reached,
+        // `endpoint`; the address asked, above, is this node's own.)
+        result.urls = [config.url];
         return Peer.parse(result);
     }
 

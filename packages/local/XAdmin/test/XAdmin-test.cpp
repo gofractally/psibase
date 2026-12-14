@@ -2040,6 +2040,39 @@ TEST_CASE("x-http: with nothing set visitors must sign in, except on a test node
    }
 }
 
+TEST_CASE("x-signup: on a node with no chain a visitor is sent to the admin page, as from every other address")
+{
+   Fixture f;
+   f.start(password);
+   auto location = [](const HttpReply& reply) -> std::string
+   {
+      for (const auto& h : reply.headers)
+         if (h.matches("location"))
+            return h.value;
+      return {};
+   };
+   // An address with no service of the node's own behind it
+   auto other = f.send("GET", "/", "", {remote}, "tokens.psibase.io");
+   REQUIRE(other.status == HttpStatus::found);
+   REQUIRE(location(other).ends_with("://x-admin.psibase.io/"));
+   // (The fault: the sign-up page, or its answer that sign-up is closed,
+   // given at a node that has no network to sign up to.)
+   for (std::string target : {"/", "/status", "/ready", "/list/x"})
+   {
+      INFO(target);
+      auto reply = f.send("GET", target, "", {remote}, "x-signup.psibase.io");
+      CHECK(reply.status == other.status);
+      CHECK(location(reply) == location(other));
+   }
+   CHECK(f.send("POST", "/begin", R"({"provider":"dev"})", {remote}, "x-signup.psibase.io").status ==
+         HttpStatus::serviceUnavailable);
+   // What is the admin's is answered as before: the admin page sets the
+   // service up before there is a chain.
+   CHECK(f.send("GET", "/config", "", {}, "x-signup.psibase.io").status == HttpStatus::ok);
+   CHECK(f.send("GET", "/config", "", {remote}, "x-signup.psibase.io").status ==
+         HttpStatus::unauthorized);
+}
+
 // ------------------------------------------------------------ the node's vault
 
 TEST_CASE("node vault: the request and the reply are packed as the vault module packs them")
