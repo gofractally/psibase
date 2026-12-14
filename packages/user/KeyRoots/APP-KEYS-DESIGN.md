@@ -346,6 +346,10 @@ and no protection of its file.
    replaced since it started is known by its path as written (the kernel marks it ` (deleted)`), so that a
    vault process from before an update is still told to stop by the clpsi that replaced it; macOS compares
    the two files as before.
+   WHERE AN OPERATOR LOOKS, IT IS SAID: `clpsi vault status` on Linux ends with one line, "on Linux the vault
+   does not verify which program asks it: any program you run as this user can ask. What protects the keys is
+   the lock" (`vaultd::peer_check_note`); and each connection answered that way is in the log a developer
+   asked for, "vault: accepted, program not readable (pid N: ...)".
    THE VAULT PROCESS SAYS EVERY REFUSAL, with its reason, in the log a developer asked for (`CLPSI_LOG`): a
    peer turned away (both programs' paths, or why the peer's could not be said) and an operation refused (its
    name and what its asker was told). Never an account, a key or a password.

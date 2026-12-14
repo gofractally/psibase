@@ -1066,17 +1066,22 @@ pub async fn serve(home: Home) -> Result<()> {
         // And the peer's PROGRAM is this clpsi ([`peer_verdict`]: what that is worth on each system). The
         // weaker bar: it turns away a script that opens the socket itself, and not a program that runs
         // clpsi, or one that took its place. The lock is the bar.
-        if let Err(why) = peer_is_this_program(&stream) {
-            refusal_logged(&format!(
-                "a peer that is not this clpsi was turned away: {why}"
-            ));
-            let refused = Answer {
-                error: Some("the vault process answers clpsi only".to_string()),
-                version: Some(VERSION),
-                ..Answer::default()
-            };
-            let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
-            continue;
+        match peer_is_this_program(&stream) {
+            Ok(Peer::ThisProgram) => {}
+            // (Not a refusal. Said once a connection, so that a log shows this was the path taken.)
+            Ok(Peer::NotReadable(pid)) => crate::dev_log(&accepted_unread(pid)),
+            Err(why) => {
+                refusal_logged(&format!(
+                    "a peer that is not this clpsi was turned away: {why}"
+                ));
+                let refused = Answer {
+                    error: Some("the vault process answers clpsi only".to_string()),
+                    version: Some(VERSION),
+                    ..Answer::default()
+                };
+                let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
+                continue;
+            }
         }
         stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -1275,9 +1280,9 @@ fn peer_verdict(
     peer: &PeerProgram,
     me: Option<&std::path::Path>,
     linux: bool,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Peer, String> {
     match (peer, me) {
-        (PeerProgram::Undumpable(_), _) if linux => Ok(()),
+        (PeerProgram::Undumpable(pid), _) if linux => Ok(Peer::NotReadable(*pid)),
         (PeerProgram::Undumpable(pid), _) => Err(format!(
             "pid {pid}: its program could not be read, and on this system that is no clpsi's doing"
         )),
@@ -1285,7 +1290,7 @@ fn peer_verdict(
         (PeerProgram::Path(_), None) => {
             Err("this process could not say its own program".to_string())
         }
-        (PeerProgram::Path(peer), Some(me)) if same_file(peer, me, linux) => Ok(()),
+        (PeerProgram::Path(peer), Some(me)) if same_file(peer, me, linux) => Ok(Peer::ThisProgram),
         (PeerProgram::Path(peer), Some(me)) => Err(format!(
             "its program is {}, this vault's is {}",
             peer.display(),
@@ -1294,12 +1299,34 @@ fn peer_verdict(
     }
 }
 
-fn peer_is_this_program(stream: &UnixStream) -> std::result::Result<(), String> {
+fn peer_is_this_program(stream: &UnixStream) -> std::result::Result<Peer, String> {
     peer_verdict(
         &peer_program(stream),
         std::env::current_exe().ok().as_deref(),
         cfg!(target_os = "linux"),
     )
+}
+
+/// A peer that is answered: as what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Peer {
+    /// Its program is this clpsi's.
+    ThisProgram,
+    /// LINUX ONLY: its program could not be read (its pid). Answered all
+    /// the same ([`peer_verdict`]), and said in the log each time.
+    NotReadable(i32),
+}
+
+/// The log's line for a peer answered without its program being known.
+fn accepted_unread(pid: i32) -> String {
+    format!("vault: accepted, program not readable (pid {pid}: a same-user process that made itself undumpable; its program is not verified)")
+}
+
+/// WHAT `clpsi vault status` SAYS OF THE PEER CHECK where it is the
+/// weaker one ([`peer_verdict`]), so that whoever looks at the vault's
+/// state reads it there; None where the asking program is verified.
+pub fn peer_check_note(linux: bool) -> Option<&'static str> {
+    linux.then_some("on Linux the vault does not verify which program asks it: any program you run as this user can ask. What protects the keys is the lock")
 }
 
 /// A refusal of the vault process, said where a developer asked for
@@ -3421,7 +3448,10 @@ mod tests {
             panic!("the system did not say this process's own program");
         };
         assert!(super::same_file(&said, &me, cfg!(target_os = "linux")));
-        assert_eq!(super::peer_is_this_program(&served), Ok(()));
+        assert_eq!(
+            super::peer_is_this_program(&served),
+            Ok(super::Peer::ThisProgram)
+        );
         // Another program is told apart by its path alone, and the refusal names both (for the log).
         let other = PeerProgram::Path("/bin/sh".into());
         for linux in [false, true] {
@@ -3438,7 +3468,9 @@ mod tests {
 
     /// THE LINUX RULES, held here as far as they can be without Linux (the kernel's own answers are NOT run
     /// here: what `/proc/<pid>/exe` says of an undumpable process is taken from proc(5) and ptrace(2)).
-    /// FAULTS CAUGHT (planted, seen to fail here, taken out): an undumpable peer turned away on Linux (the
+    /// FAULTS CAUGHT (planted, seen to fail here, taken out): an undumpable peer answered as if its program
+    /// were known (nothing in the log then says the path was taken); the status note said on macOS, or not
+    /// said on Linux; an undumpable peer turned away on Linux (the
     /// sign-in's own hand-off refused: what the Linux run showed); an undumpable verdict accepted where the
     /// system has no such thing (macOS); a peer whose program could not be said at all accepted; a replaced
     /// program's mark not taken off (a vault process from before an update never told to stop); the mark
@@ -3446,18 +3478,30 @@ mod tests {
     /// neither file is there.
     #[test]
     fn on_linux_an_undumpable_peer_is_answered_and_a_replaced_program_is_still_this_program() {
-        use super::{peer_verdict, same_file, PeerProgram};
+        use super::{peer_verdict, same_file, Peer, PeerProgram};
         use std::path::Path;
         let me = std::env::current_exe().unwrap();
         // Undumpable: answered on Linux, with or without this process's own path; nowhere else.
         assert_eq!(
             peer_verdict(&PeerProgram::Undumpable(7), Some(&me), true),
-            Ok(())
+            Ok(Peer::NotReadable(7))
         );
         assert_eq!(
             peer_verdict(&PeerProgram::Undumpable(7), None, true),
-            Ok(())
+            Ok(Peer::NotReadable(7))
         );
+        // (Answered AS NOT READABLE, which is what puts it in the log; never as this program.)
+        let line = super::accepted_unread(7);
+        assert!(
+            line.starts_with("vault: accepted, program not readable (pid 7")
+                && !line.contains("refused"),
+            "{line}"
+        );
+        // And the vault's status says so on Linux, in one line, and says nothing of it elsewhere.
+        let note = super::peer_check_note(true).unwrap();
+        assert!(note.contains("does not verify which program asks") && !note.contains('\n'));
+        assert!(!note.starts_with("locked") && !note.starts_with("unlocked"));
+        assert_eq!(super::peer_check_note(false), None);
         assert!(peer_verdict(&PeerProgram::Undumpable(7), Some(&me), false)
             .unwrap_err()
             .contains("pid 7"));
@@ -3473,7 +3517,7 @@ mod tests {
             assert!(peer_verdict(&PeerProgram::Path(me.clone()), None, linux).is_err());
             assert_eq!(
                 peer_verdict(&PeerProgram::Path(me.clone()), Some(&me), linux),
-                Ok(())
+                Ok(Peer::ThisProgram)
             );
         }
         // A program whose file was replaced since it started: Linux marks the path. The same path is the same
