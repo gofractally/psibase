@@ -49,25 +49,11 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
     });
     await plant?.(state);
 
-    await step(person, "a terminal with a home of its own: nobody is signed in, it holds no key; its vault is given a password and LOCKED", async () => {
-        const who = await clpsi(["whoami"]);
-        check(!words(who.out + who.err).includes(name), `the new terminal knows ${name}: ${words(who.out + who.err)}`);
-        const keys = await clpsi(["key", "list"]);
-        check(words(keys.out) === "", `the new terminal's vault has keys: ${words(keys.out + keys.err).slice(0, 200)}`);
-        const password = `walk ${Math.random().toString(36).slice(2)} ${Math.random().toString(36).slice(2)}`;
-        state.password = password; // (kept in this process only; the terminal keeps it nowhere)
-        const set = await clpsi(["vault", "unlock", "--password-stdin"], password + "\n");
-        check(set.code === 0, `the vault's password could not be chosen: ${words(set.out + set.err).slice(-300)}`);
-        const locked = await clpsi(["vault", "lock"]);
-        check(locked.code === 0, `the vault did not lock: ${words(locked.out + locked.err).slice(-300)}`);
-        const vault = await clpsi(["vault", "status"]);
-        check(/^locked\b/m.test(vault.out), `the terminal's vault: ${words(vault.out + vault.err)}`);
-        return `${home}: ${words(vault.out).slice(0, 160)}`;
-    });
-
     let screen = "";
-    await step(person, `the terminal's sign-in screen shows a link to the network's own cli-login page and a code for ${name}, and waits`, async () => {
-        const keys = `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${name} Enter until:Type_it_there dump until:taken_in dump`;
+    /** The terminal's sign-in screen, up to where it waits for the browser; `then`: what it is to show after the browser's answer. */
+    const screenUp = async (then) => {
+        try { fs.unlinkSync(env.CLPSI_SIGNIN_LINK_FILE); } catch {}
+        const keys = `until:Create_an_account Enter until:Sign_in_with_your_browser Enter until:Which_account text:${name} Enter until:Type_it_there dump until:${then} dump`;
         const child = spawn(tools.clpsi, [...node, "open", "--headless", "--size", "120x34", "--keys", keys], { env, stdio: ["ignore", "pipe", "pipe"] });
         signIn = { child, out: "", err: "", done: new Promise((resolve) => child.on("exit", (code) => resolve(code))) };
         child.stdout.on("data", (d) => (signIn.out += d));
@@ -85,10 +71,16 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
         check(screen.includes(state.code) && words(screen).includes(`code for ${name}`), "the screen does not show the code for the account");
         check(words(screen).includes("Waiting for your browser"), "the screen does not wait for the browser");
         return `${at.origin}${at.pathname}#… and ${state.code.replace(/[A-Z0-9]/g, "X")}`;
-    });
+    };
+    /** What the terminal showed after the browser's answer, its program ended. */
+    const answered = async () => {
+        const code = await Promise.race([signIn.done, new Promise((r) => setTimeout(() => r("still running"), 100000))]);
+        if (code === "still running") signIn.child.kill();
+        return { code, after: words(signIn.out.split("----\n").slice(1).join(" ")) };
+    };
 
     const used = async (p) => (await p.cdp.send("WebAuthn.getCredentials", { authenticatorId: p.authenticatorId })).credentials[0]?.signCount ?? 0;
-    await step(person, `${name} opens the link in the browser where the passkey is: the Vault's page asks which account and the terminal's code, and approves WITH THE PASSKEY; the page says the terminal is signed in`, async () => {
+    const approve = async () => {
         const { page } = person;
         const before = await used(person);
         await page.goto(state.link);
@@ -111,16 +103,57 @@ export const terminalWalk = async (handOff, { person, name, other, otherName, li
         check(after > before, `the passkey was not presented (used ${before} times before, ${after} after): "${said.slice(0, 200)}"`);
         check(new RegExp(`signed in as ${name}`, "i").test(said), `the page says: "${said.slice(0, 300)}"`);
         return `the passkey used ${before} -> ${after} times; "${said.slice(0, 120)}"`;
+    };
+
+    await step(person, "a terminal with a home of its own: nobody is signed in, it holds no key, and its vault has no password", async () => {
+        const who = await clpsi(["whoami"]);
+        check(!words(who.out + who.err).includes(name), `the new terminal knows ${name}: ${words(who.out + who.err)}`);
+        const keys = await clpsi(["key", "list"]);
+        check(words(keys.out) === "", `the new terminal's vault has keys: ${words(keys.out + keys.err).slice(0, 200)}`);
+        const vault = await clpsi(["vault", "status"]);
+        check(/no password yet|no vault process runs/.test(vault.out + vault.err), `the new terminal's vault: ${words(vault.out + vault.err)}`);
+        return home;
     });
+
+    await step(person, `A VAULT WITH NO PASSWORD REFUSES THE HAND-OFF: ${name} approves with the passkey at the Vault's page, and the terminal takes nothing in and says why`, async () => {
+        await screenUp("no_password_yet");
+        const touched = await approve();
+        const { code, after } = await answered();
+        check(after.includes("the vault has no password yet") && !after.includes("were taken in"), `the terminal after the browser's answer (it ended with ${code}): ${after.slice(-400)}`);
+        const keys = await clpsi(["key", "list"]);
+        check(words(keys.out) === "", `a vault with no password has keys: ${words(keys.out + keys.err).slice(0, 200)}`);
+        const who = await clpsi(["whoami"]);
+        check(!words(who.out).includes(`${name} on`), `whoami: ${words(who.out + who.err)}`);
+        return `${touched}; the terminal: "the vault has no password yet"; it holds no key`;
+    });
+
+    await step(person, "the vault is given a password and LOCKED", async () => {
+        const password = `walk ${Math.random().toString(36).slice(2)} ${Math.random().toString(36).slice(2)}`;
+        state.password = password; // (kept in this process only; the terminal keeps it nowhere)
+        const set = await clpsi(["vault", "unlock", "--password-stdin"], password + "\n");
+        check(set.code === 0, `the vault's password could not be chosen: ${words(set.out + set.err).slice(-300)}`);
+        const locked = await clpsi(["vault", "lock"]);
+        check(locked.code === 0, `the vault did not lock: ${words(locked.out + locked.err).slice(-300)}`);
+        const vault = await clpsi(["vault", "status"]);
+        check(/^locked\b/m.test(vault.out), `the terminal's vault: ${words(vault.out + vault.err)}`);
+        return `${home}: ${words(vault.out).slice(0, 160)}`;
+    });
+
+    await step(person, `the terminal's sign-in screen shows a link to the network's own cli-login page and a NEW code for ${name}, and waits`, async () => {
+        const before = state.code;
+        const shown = await screenUp("taken_in");
+        check(state.code !== before, "the second sign-in shows the first one's code");
+        return shown;
+    });
+
+    await step(person, `${name} opens the link in the browser where the passkey is: the Vault's page asks which account and the terminal's code, and approves WITH THE PASSKEY; the page says to look at the terminal`, approve);
 
     const headless = async (keys) => {
         const r = await clpsi(["open", "--headless", "--size", "120x34", "--keys", keys]);
         return words(r.out + " " + r.err);
     };
     await step(person, `the LOCKED vault took ${name}'s keys in, and the terminal does NOT act as ${name}: nobody is signed in, and it signs nothing`, async () => {
-        const code = await Promise.race([signIn.done, new Promise((r) => setTimeout(() => r("still running"), 100000))]);
-        if (code === "still running") signIn.child.kill();
-        const after = words(signIn.out.split("----\n").slice(1).join(" "));
+        const { code, after } = await answered();
         check(after.includes(`The keys of ${name} were taken in, and this terminal does NOT act as ${name} yet: its vault is locked.`), `the terminal after the browser's answer (it ended with ${code}): ${words(signIn.err).slice(-300)} | ${after.slice(-500)}`);
         const vault = await clpsi(["vault", "status"]);
         check(/^locked \(1 taken in while locked\)/m.test(vault.out), `the terminal's vault after the sign-in: ${words(vault.out + vault.err)}`);

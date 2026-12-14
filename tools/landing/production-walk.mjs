@@ -13,6 +13,20 @@
 //   KEEP_RUNNING=1 leave the node running at the end
 // Run from a directory that holds node_modules/playwright-core and copies of the files named above, part 1's as
 // production-walk-node.mjs (production-walk.sh makes it). The hand-off is written to <chain-dir>.handoff.json.
+//
+// NOT YET WALKED, part 2 (C), the host's key on a real vault. It waits until x-files AND the admin page's vault door
+// are both on head (today each is on a line without the other). The steps, in a script of its own:
+//   1. `GET /config` at x-files (the node's socket): vault unlocked, `published` true, `key` the one the chain's
+//      Hosts registry holds for the host's account.
+//   2. prepare("x-files.host") by the admin's touch: `next_key` appears, `key` and `published` unchanged.
+//   3. activate("x-files.host") by the admin's touch: `key` is the next one, `epoch` one more, `published` false.
+//   4. THE HOST'S ACCOUNT publishes it (`hosts.setKey`, signed by that account's own key, not the producers'):
+//      `published` true, the chain's key the new one, a root stored before the rotation read back signed by it.
+//   5. setSecret("x-files.relay", s) by the admin's touch: `GET /v1/ice` with a session answers a credential equal
+//      to base64(HMAC-SHA1(s, username)); before it, and after removeSecret, 503 `no-relay-secret`.
+//      (Needs an x-files session: no browser or terminal path to one is known yet.)
+//   Installing Hosts and x-files and making and funding the host's account go through asProducer
+//   (production-walk-producer.mjs), which has no implementation yet.
 import fs from "node:fs";
 const [build, port, chainDir] = process.argv.slice(2);
 if (!build || !/^\d+$/.test(port ?? "") || !chainDir || !process.env.PSIBASE_CA) {

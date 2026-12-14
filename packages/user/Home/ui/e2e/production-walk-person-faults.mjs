@@ -6,7 +6,10 @@
 //   push-lost      A's push is answered 200 and never reaches the node   -> the Send step
 //   elsewhere      A's payment goes to another account than B            -> the step where B reads the chain
 //   no-passkey     A's device has no passkey after the first payment     -> the sign-in after the sign-out
-// (stale-read, B answered its old answers, does NOT fail the walk: the wallet does not ask the same question twice.)
+// (stale-read, B answered its old answers, does NOT fail the walk, and is no gap in it: the plant never fires,
+// because the walk opens B's wallet anew for each read and the wallet asks no question a second time in the words
+// it used before. B's reads are held to the chain by "elsewhere" (fails at B's read) and by the count after the
+// SECOND payment, which must be 2 where the read after the first was 1: no answer of before satisfies it.)
 import fs from "node:fs";
 import { personWalk } from "./production-walk-person.mjs";
 const handOff = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
