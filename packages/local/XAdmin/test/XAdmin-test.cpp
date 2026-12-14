@@ -1977,11 +1977,8 @@ TEST_CASE("x-http: with nothing set visitors must sign in, except on a test node
       DefaultTestChain chain{DefaultTestChain::defaultPackages(), false, {}, true, false};
       Fixture          f(chain);
       REQUIRE(!f.startListening(password, https).has_value());
-      REQUIRE(cookieOf(f.enroll()).size() == 43);
-      auto [made, session] = f.vaultSignIn(secretOf(0x41));
-      REQUIRE(made == "made");
-      auto tok  = f.token({remote, cookie(session)});
-      auto page = [&]() -> std::vector<HttpHeader>
+      std::string tok;
+      auto        page = [&]() -> std::vector<HttpHeader>
       { return {remote, {"Origin", ownOrigin}, {"Authorization", "Bearer padm." + tok}}; };
       auto said = [&]
       {
@@ -1989,6 +1986,19 @@ TEST_CASE("x-http: with nothing set visitors must sign in, except on a test node
          REQUIRE(reply.status == HttpStatus::ok);
          return std::string{reply.body.begin(), reply.body.end()};
       };
+      // BEFORE ITS VAULT IS MADE OR UNLOCKED, and after: the node's kind is
+      // recorded when its session starts, when such a node's vault says
+      // nothing of development. (The fault: that "nothing said yet" read
+      // as "a test node", so that the node is open until, or after, the
+      // passkey unlocks it.)
+      auto enrolled = cookieOf(f.enroll());
+      REQUIRE(enrolled.size() == 43);
+      tok = f.token({remote, cookie(enrolled)});
+      CHECK(said() == on);
+      CHECK(!served(f));
+      auto [made, session] = f.vaultSignIn(secretOf(0x41));
+      REQUIRE(made == "made");
+      tok = f.token({remote, cookie(session)});
       // No admin has set anything
       CHECK(said() == on);
       CHECK(!served(f));
