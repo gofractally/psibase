@@ -66,6 +66,18 @@ impl Key {
         }
     }
 
+    /// The key a chain's producer ACCOUNT answers to, made from the same
+    /// number as the chain's first block key and never equal to a block
+    /// key (`new`, whatever its number).
+    pub fn account(seed: u8) -> Key {
+        let mut secret = [seed.max(1); 32];
+        secret[0] = 0x5a;
+        secret[31] = 0xa5;
+        Key {
+            secret: k256::ecdsa::SigningKey::from_slice(&secret).unwrap(),
+        }
+    }
+
     /// The key as a producer's claim: `verify-k1` and the public key's
     /// DER SubjectPublicKeyInfo (compressed point).
     pub fn claim(&self) -> Claim {
@@ -109,9 +121,16 @@ struct Change {
 /// whatever else was asked installed, running BFT with its one producer.
 pub struct TestChain {
     pub chain: Chain,
-    /// The key the chain was booted with: its first producer's, and the
-    /// one its own accounts answer to throughout.
+    /// The block key the chain was booted with: its first producer's.
+    /// It signs blocks and commits, and no transaction.
     pub key: Key,
+    /// The key the producer's ACCOUNT answers to, and with it the chain's
+    /// own accounts: the producers' authority is proven by the producers'
+    /// accounts (gofractally/psibase#2536). The chain is booted as a
+    /// production chain is (`ProducerAccount::HeldByNode`): the producer's
+    /// account is on auth-delegate, owned by `fndrkey`, which is on
+    /// auth-sig with this key.
+    pub account_key: Key,
     /// The chain's id: the id of its first block.
     pub id: ChainId,
     /// The seeds of the keys its producer was given since
@@ -140,6 +159,7 @@ impl TestChain {
     /// besides TestDefault, Merkle and Relay.
     pub fn boot(seed: u8, packages: &[&str]) -> TestChain {
         let key = Key::new(seed);
+        let account_key = Key::account(seed);
         let chain = Chain::new();
         let block_key = psibase::AnyPublicKey { key: key.claim() };
         let registry = Chain::test_registry();
@@ -150,9 +170,11 @@ impl TestChain {
             &registry, &names, false, &essential,
         ))
         .unwrap();
-        let (boot, later) = psibase::create_boot_transactions(
+        let (boot, later) = psibase::create_boot_transactions_as(
             &Some(block_key),
-            &None,
+            psibase::ProducerAccount::HeldByNode(&psibase::AnyPublicKey {
+                key: account_key.claim(),
+            }),
             PRODUCER,
             false,
             psibase::TimePointSec::from_ticks(120),
@@ -181,6 +203,7 @@ impl TestChain {
         let this = TestChain {
             chain,
             key,
+            account_key,
             id,
             later: Default::default(),
         };
@@ -769,11 +792,12 @@ impl TestChain {
             .collect()
     }
 
-    /// PUSHES A TRANSACTION SIGNED BY THE CHAIN'S PRODUCER: what an act of
-    /// the chain's own accounts needs (`merkle`, `producers`, and
-    /// `producers+3` for `relay.endorse`), since on a chain whose producer
-    /// has a key those accounts answer to that key. The actions name
-    /// their senders.
+    /// PUSHES A TRANSACTION SIGNED BY THE CHAIN'S PRODUCER'S ACCOUNT: what
+    /// an act of the chain's own accounts needs (`merkle`, `producers`,
+    /// and `producers+3` for `relay.endorse`), since those accounts answer
+    /// to the producers' accounts, and the producer's account has a key.
+    /// (Its block key signs no transaction, and a change of the producer's
+    /// block key changes nothing here.) The actions name their senders.
     pub fn as_producers(&self, actions: Vec<Action>) -> TransactionTrace {
         let trace = self.as_producers_in_block(actions);
         self.chain.start_block();
@@ -782,22 +806,23 @@ impl TestChain {
 
     /// The same, leaving the block open.
     pub fn as_producers_in_block(&self, actions: Vec<Action>) -> TransactionTrace {
-        // The key the producer holds now: after `change_producers` it is
-        // no longer the one the chain was booted with.
-        let auth = self.status().consensus.current.data.producers()[0]
-            .auth
-            .clone();
+        self.push_signed(actions, &[&self.account_key])
+    }
+
+    /// Pushes a transaction with the signatures of `keys` and no other
+    /// (none: an unsigned one), leaving the block open.
+    pub fn push_signed(&self, actions: Vec<Action>, keys: &[&Key]) -> TransactionTrace {
         let mut trx = Transaction {
             tapos: Default::default(),
             actions,
-            claims: vec![auth.clone()],
+            claims: keys.iter().map(|key| key.claim()).collect(),
         };
         self.chain.fill_tapos(&mut trx, 2);
         let packed = psio::to_pssz(&trx);
-        let signature = self.sign_as(&auth, &psibase::sha256(&packed));
+        let hash = psibase::sha256(&packed);
         self.chain.push(&SignedTransaction {
             transaction: psio::pssz::Nested::unchecked(packed),
-            proofs: vec![signature.into()],
+            proofs: keys.iter().map(|key| key.sign(&hash).into()).collect(),
             subjectiveData: None,
         })
     }
