@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, accountControl, askRuling, askedOnce, helloTo, askingWords, atListing, blockWords, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, namedApp, outsideWords, refusedForNotInstalled, refusedWords, visitorWords, waitsForStore } from "./arrive";
-import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, confirmDown, notEnteredWords, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
+import { type Entered, type Relay, proposedWords, keptPath, roleWordFor, sendHold, roleLeftWords, confirmDown, notEnteredWords, type RoleNote, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, LEVEL_NAME, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, stripOf, viewRefusal, roleRowWords, settingsSlot } from "./roles-core";
 import { type Action, type Role, REGISTRY_APP, connectRoles, connectRolesSend, roles, tellRole } from "./roles-hooks";
 import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
@@ -2194,7 +2194,7 @@ const sayRole = async (atLeast?: number): Promise<void> => {
         rolePath = rolePath.slice(0, down.kept);
         roleAuth = down.said;
         keepRole();
-        roleNote(roleSaid);
+        roleNote("not-entered", roleSaid);
         return confirmedRole();
     }
     const told = down.why ?? "";
@@ -2241,6 +2241,8 @@ const reconfirm = (atLeast?: number): Promise<void> => {
     return (reconfirming = done);
 };
 const roleChanged = () => {
+    // (The dock's small notice was of the role as it was.)
+    roleNoteIs("role-changed");
     const front = active;
     const at = front ? desk.routes[front] : undefined;
     const as = who;
@@ -2758,9 +2760,9 @@ document.addEventListener("click", (event) => {
         case "role-left-ok":
             return leftRoleSeen();
         case "role-note-close":
-            return void document.getElementById("role-note")?.remove();
+            return roleNoteIs("closed");
         case "role-note-page":
-            document.getElementById("role-note")?.remove();
+            roleNoteIs("closed");
             return showRolePage();
         case "ask-role-page":
             // (After a send that was not sent: the page of the account in use at its own auth service.)
@@ -3307,7 +3309,7 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
                 else carry?.roleAnswer(mine, { result: relayAnswer(relay) });
                 // (And said to the asking page as the dock's own word, for a page that listens: which proposal, of which account.)
                 tell(mine.askerApp, { type: "role-sent", answer: relayAnswer(relay), id, account: relay.order[0] });
-                if (relayAnswer(relay) === "proposed") roleNote(proposedWords(roles.nameOf(relay.order[0])), true);
+                if (relayAnswer(relay) === "proposed") roleNote("proposed", proposedWords(roles.nameOf(relay.order[0])));
                 delete mine.roleSend;
                 endAsking(true);
             },
@@ -3327,13 +3329,23 @@ const runRelay = async (mine: Asking, person: string): Promise<void> => {
  * THE DOCK'S OWN SMALL NOTICE after a send in a role became a proposal: the app that sent may well say "Saved".
  * It says what happened and has the press to the account's page at its own auth service.
  */
+let roleNoteUp: RoleNote | undefined;
 let roleNoteTimer = 0;
-const roleNote = (words: string, page = false) => {
+/** The notice as it is now (roles-core.ts `roleNoteAfter`), drawn: one that stays is taken down by a close or a change of role only. */
+const roleNoteIs = (what: Parameters<typeof roleNoteAfter>[1]) => {
+    roleNoteUp = roleNoteAfter(roleNoteUp, what);
+    if (!roleNoteUp) {
+        clearTimeout(roleNoteTimer);
+        document.getElementById("role-note")?.remove();
+    }
+};
+const roleNote = (kind: Parameters<typeof roleNoteOf>[0], words: string) => {
     document.getElementById("role-note")?.remove();
     clearTimeout(roleNoteTimer);
-    const note = el("div", { id: "role-note", role: "status" }, el("span", {}, words), ...(page ? [el("button", { class: "link", type: "button", "data-do": "role-note-page" }, "See it")] : []), el("button", { class: "link", type: "button", "data-do": "role-note-close", "aria-label": "Close" }, "×"));
+    const up = (roleNoteUp = roleNoteOf(kind, words, Date.now()));
+    const note = el("div", { id: "role-note", role: "status" }, el("span", {}, up.words), ...(up.page ? [el("button", { class: "link", type: "button", "data-do": "role-note-page" }, "See it")] : []), el("button", { class: "link", type: "button", "data-do": "role-note-close", "aria-label": "Close" }, "×"));
     document.body.append(note);
-    roleNoteTimer = window.setTimeout(() => note.remove(), 20_000);
+    if (up.until !== undefined) roleNoteTimer = window.setTimeout(() => roleNoteUp === up && roleNoteIs({ now: Date.now() }), up.until - Date.now());
 };
 /** How many times in a row one layer's page may be put up for one send. */
 const MAX_LAYER_ASKS = 3;
@@ -3979,6 +3991,7 @@ const start = (account_: string | null) => {
     for (const go of roleWaiters.splice(0)) go();
     roleRows = undefined;
     roleSaid = "";
+    roleNoteIs("role-changed");
     sessionAuth = undefined;
     who = account_;
     void readSessionAuth();

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, notEnteredWords, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
+import { type Entered, MAX_PATH, roleUse, eventBlockOf, confirmDown, notEnteredWords, PROPOSED_NOTE_MS, roleNoteOf, roleNoteAfter, sendAfterConfirm, MEMBERS_CHANGED, HELD_CONFIRMING, roleLeftWords, sendHold, proposedWords, keptPath, roleWordFor, shownAccount, afterRemoval, appSession, barOf, billedWords, entered, inUse, levelOf, keysToSign, mayHandWhole, parentOf, pathWords, relayAnswer, relayBack, relayOn, relaySends, relayStart, returnedTo, roleRowWords, settingsSlot, stripOf, viewRefusal } from "./roles-core";
 import { type Action, type Answer, layerHeight } from "./roles-hooks";
 import { story as roles } from "./roles-story";
 
@@ -394,5 +394,23 @@ describe("a send after the person was taken out of the account", () => {
         // (No role in use: nothing is named.)
         expect(roleUse([], 6759)).toEqual({});
         expect([6759, 0, -1, 1.5, "6759", undefined, 2 ** 32].map(eventBlockOf)).toEqual([6759, undefined, undefined, undefined, undefined, undefined, undefined]);
+    });
+});
+
+describe("the dock's small notice (roleNoteOf, roleNoteAfter)", () => {
+    it("THAT A RUNG COULD NOT BE ENTERED STAYS: an hour later it is up as it was, and it goes when it is closed or the role changes", () => {
+        const note = roleNoteOf("not-entered", notEnteredWords("L Holdings", "Larimer LLC"), 1000);
+        expect(roleNoteAfter(note, { now: 1000 + PROPOSED_NOTE_MS })).toEqual({ words: "L Holdings could not be entered through Larimer LLC yet", page: false });
+        expect(roleNoteAfter(note, { now: 1000 + 3_600_000 })).toBe(note);
+        expect(roleNoteAfter(note, "closed")).toBeUndefined();
+        expect(roleNoteAfter(note, "role-changed")).toBeUndefined();
+    });
+    it("that a send became a proposal has the press to the account's page and goes by itself, at its time and not before", () => {
+        const note = roleNoteOf("proposed", "said", 1000);
+        expect(note.page).toBe(true);
+        expect(roleNoteAfter(note, { now: 999 + PROPOSED_NOTE_MS })).toBe(note);
+        expect(roleNoteAfter(note, { now: 1000 + PROPOSED_NOTE_MS })).toBeUndefined();
+        expect(roleNoteAfter(note, "closed")).toBeUndefined();
+        expect(roleNoteAfter(undefined, { now: 5 })).toBeUndefined();
     });
 });

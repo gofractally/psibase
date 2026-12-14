@@ -226,6 +226,24 @@ export const sendHold = (person: string | null, stack: readonly string[], confir
 
 /** The words where a rung could not be entered and the rungs below it are kept: plain, naming the two accounts. */
 export const notEnteredWords = (name: string, through: string): string => `${name} could not be entered through ${through} yet`;
+/** How long the dock's small notice of a send that became a proposal stays up by itself. */
+export const PROPOSED_NOTE_MS = 20_000;
+/** The dock's small notice: its words, whether it has the press to the account's page, and when it goes by itself (undefined: it does not). */
+export type RoleNote = { words: string; page: boolean; until?: number };
+/**
+ * THE DOCK'S SMALL NOTICE, AS IT IS PUT UP. "proposed": a send became a proposal; it has the press to the account's
+ * page and goes by itself after `PROPOSED_NOTE_MS` (the proposal is there to be seen on that page). "not-entered": a
+ * rung could not be entered and the person stays where they were; nothing else on the screen says so, so it STAYS
+ * until it is closed or the role changes (seen: gone after 20 s, and a person who looked later saw only that the
+ * press had done nothing).
+ */
+export const roleNoteOf = (kind: "proposed" | "not-entered", words: string, now: number): RoleNote =>
+    kind === "proposed" ? { words, page: true, until: now + PROPOSED_NOTE_MS } : { words, page: false };
+/** The notice after something happened: the time is `now`, it was closed, or the role in use changed. Undefined: none is up. */
+export const roleNoteAfter = (note: RoleNote | undefined, what: { now: number } | "closed" | "role-changed"): RoleNote | undefined => {
+    if (!note || typeof what === "string") return undefined;
+    return note.until !== undefined && what.now >= note.until ? undefined : note;
+};
 /**
  * THE STACK IS CONFIRMED AS FAR DOWN AS IT CAN BE. The frame confirms a whole stack or none (`tell` rejects with its
  * words). Where it does not, the stack WITHOUT ITS LAST RUNG is asked, and so on: THE RUNGS THAT DO CONFIRM ARE KEPT,
