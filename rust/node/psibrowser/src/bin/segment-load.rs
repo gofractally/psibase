@@ -80,6 +80,8 @@ Usage: segment-load <dir> <recording> [options]
   --compact-mb <n>     the freed space (MiB, 0 to 32) at which the compactor takes a
                        segment; 32 leaves it only the wholly freed ones (default: the
                        engine's own)
+  --sealed-ms <n>      the compactor takes a segment only when it has been sealed
+                       for this long, in milliseconds (default: the engine's own, 0)
   --read-cache-mb <n>  the read cache on, with a pinned cache of this size (MiB, a
                        multiple of 32; default: off and no segment pinned, as a
                        node's store is)
@@ -102,6 +104,7 @@ struct Options {
     hot_share: f64,
     reads: u64,
     compact_mb: Option<u32>,
+    sealed_ms: Option<u64>,
     read_cache_mb: Option<u64>,
     max_store_bytes: u64,
     keep: bool,
@@ -122,6 +125,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, String
         hot_share: 0.9,
         reads: 0,
         compact_mb: None,
+        sealed_ms: None,
         read_cache_mb: None,
         max_store_bytes: 16 << 30,
         keep: false,
@@ -164,6 +168,7 @@ fn options(args: impl Iterator<Item = String>) -> Result<Option<Options>, String
                 o.hot_share = number(&arg, share.to_string())?;
             }
             "--compact-mb" => o.compact_mb = Some(number(&arg, value(&arg)?)?),
+            "--sealed-ms" => o.sealed_ms = Some(number(&arg, value(&arg)?)?),
             "--read-cache-mb" => o.read_cache_mb = Some(number(&arg, value(&arg)?)?),
             "--max-store-gb" => {
                 let gb: u64 = number(&arg, value(&arg)?)?;
@@ -370,6 +375,10 @@ fn load(o: &Options, dir: &std::path::Path) -> Result<(), Box<dyn std::error::Er
     if let Some(mb) = o.compact_mb {
         db.set_compact_thresholds(mb, mb)?;
         println!("segment-load: the compactor takes a segment at {mb} MiB freed");
+    }
+    if let Some(ms) = o.sealed_ms {
+        db.set_compact_min_sealed_ms(ms)?;
+        println!("segment-load: the compactor takes a segment sealed for {ms} ms or more");
     }
     if let Some(mb) = o.read_cache_mb {
         let mut settings = db.read_cache_settings()?;
