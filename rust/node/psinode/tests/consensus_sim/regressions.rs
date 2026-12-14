@@ -779,8 +779,8 @@ fn a_proof_that_comes_with_a_later_copy_of_a_block_is_taken() {
 
 /// A node whose vault an admin unlocked boots only a chain whose producers
 /// each sign with a key: a chain whose producers have no key is a test
-/// chain. A test node (`--insecure-test-mode`) boots any chain, and so does
-/// a node without a vault (every other test here).
+/// chain. A test node (`--insecure-test-mode`) boots any chain, and a node
+/// that never made a vault is not asked (every other test here).
 #[test]
 fn a_keyless_chain_is_booted_by_a_test_node_only() {
     let producers = cft(&["a"]);
