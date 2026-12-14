@@ -84,13 +84,16 @@ describe("who a legacy plugin is answered is signed in, while a role is in use",
         // THE FAULT THIS HOLDS: a legacy plugin in a role told the person (the accounts plugin run, which reads the
         // person from its own records).
         expect(legacySaid("union-vote", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
-        expect(legacySaid("transact", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
+        // (An app's plugin that asks through the accounts app's plugin is answered the same.)
+        expect(legacySaid("accounts", told, "api", "get-current-user")).toEqual({ do: "answer", value: "larimerllc" });
         expect(legacySaid("union-vote", told, "active-app", "get-connected-accounts")).toEqual({ do: "answer", value: ["larimerllc"] });
     });
     it("the supervisor's own reads keep meaning the person: who signs, whose token, whose session", () => {
         expect(legacySaid("supervisor", told, "api", "get-current-user")).toEqual({ do: "run" });
         // (The host's own plugins pick whose token a plugin's query bears: the person's, in a role too.)
         expect(legacySaid("host", told, "api", "get-current-user")).toEqual({ do: "run" });
+        // (The transaction's own machinery asks who signs: the person; a captured transaction is stopped before that.)
+        expect(legacySaid("transact", told, "api", "get-current-user")).toEqual({ do: "run" });
     });
     it("no role for this call: the accounts plugin answers as ever", () => {
         expect(legacySaid("union-vote", undefined, "api", "get-current-user")).toEqual({ do: "run" });

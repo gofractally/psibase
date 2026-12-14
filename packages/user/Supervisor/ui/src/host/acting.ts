@@ -89,6 +89,8 @@ export const whereItGoes = (told: boolean, dock: boolean | undefined): "sign" | 
 /** How a host is named among the frame's hosts and among the shared workers: one for each (user, told). */
 export const hostKey = (user: string, told: string | undefined): string => (told ? `${user}>${told}` : user);
 
+/** The service of the transaction plugin on the call stack. */
+export const TRANSACT_CALLER = "transact";
 /** The service of the host's own plugins (`host:common`, `host:auth`, …) on the call stack. */
 export const HOST_CALLER = "host";
 /** The name the supervisor's own calls carry on the host's call stack (supervisor.ts `supervisorCall`). */
@@ -118,6 +120,11 @@ export const legacySaid = (
     // Token, keys and consent stay the person's in a role, so they are answered as ever. Seen on a chain: answered
     // the role account, a layer's own plugin's query went out with no token at all, "sign-in required".)
     if (caller === HOST_CALLER) return { do: "run" };
+    // (THE TRANSACTION'S OWN MACHINERY, `transact`: it asks who signs, and loads that account's auth plugin. Who
+    // signs is the person, in a role too; a captured transaction is stopped before it is signed or pushed
+    // (supervisor.ts `roleCapture`), and the dock names its sender. Seen on a chain: answered the role account, it
+    // went for the role's auth plugin, which the call had not loaded, and the page's call failed before the capture.)
+    if (caller === TRANSACT_CALLER) return { do: "run" };
     const no = (why: string) => ({ do: "refuse" as const, why });
     if (intf === "api" && method === "is-logged-in") return { do: "run" };
     // (`admin`: the accounts plugin itself answers only the network's own privileged plugins there, which keep the
