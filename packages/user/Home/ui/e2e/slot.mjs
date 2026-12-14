@@ -11,11 +11,15 @@
 //                                        page of another origin is NOT taken as greeted: the dock says the app
 //                                        cannot open here (a greeting is a hello that carries the word the dock
 //                                        posted at THIS load)
-//   a hello with no word, or an old one  not a greeting either; nor one with this load's word that names another
-//                                        path than the one the dock loaded; the same page saying the word and its
-//                                        own path is
+//   a hello with no word, or an old one  not a greeting either; the page saying the word and its own path is,
+//                                        and is then given the word no more. This load's word with ANOTHER path
+//                                        means the page moved: the slot is covered for good, with the dock's
+//                                        press to load the app anew
 //   the frame loads another page of its  a load the dock did not start: the slot is covered, the page in it is
-//   OWN app by itself                    never greeted, and its ask-word is not answered
+//   OWN app by itself                    never greeted, and its ask-word is not answered; the dock's Reload
+//                                        brings the app back
+//   the wallet's /approve                a page that sends itself on to another document of its app asks the dock:
+//                                        /approve.html arrives in the slot, greeted
 //   a page with a slow image             is uncovered when its library starts, not when the image has arrived
 //   a link to another page of the app    the frame does not load it by itself: the library asks the dock
 //                                        (`go`), the dock loads it in the frame, and the page arrives
@@ -144,6 +148,19 @@ const slotAt = async (app, where, ms = T) => {
 /** The dock's own words over the app in front ("… cannot open inside this page"), or "". */
 const note = async () => ((await page.locator("#note:not([hidden])").isVisible().catch(() => false)) ? (await page.locator("#note").innerText()).replace(/\s+/g, " ").trim() : "");
 const CANNOT = /cannot open inside this page/;
+/** The dock's name for `app`, as it wrote it on the app's frame. */
+const nameOf = (app) => page.evaluate((app) => document.querySelector(`#stage iframe[data-app="${app}"]`)?.title ?? "", app);
+/**
+ * THE DOCK'S COVER OVER A PAGE THAT LEFT (Home `slot.ts` `leftWords`): its words name the app, and it has the one
+ * press that loads the app anew. Held by those two, not by the sentence.
+ */
+const left = async (app) => {
+    const name = await nameOf(app);
+    const said = await note();
+    const press = page.locator('#note:not([hidden]) [data-do="slot-reload"]');
+    const pressSays = (await press.isVisible().catch(() => false)) ? (await press.innerText()).trim() : "";
+    return { ok: !!name && said.includes(name) && pressSays.includes(name), name, said, press: pressSays };
+};
 /** Whether the frame the dock made for `app` can be seen at all (the dock keeps a frame it has not uncovered out of sight). */
 const inSight = (app) =>
     page.evaluate((app) => {
@@ -220,7 +237,7 @@ await each(`THE DOCK'S OWN "Account & keys" (the account's panel): the sign-in p
     return `in the Keys slot at /sign-in.html?step=manage: names ${A}; ${keysControls.length} buttons (${keysControls.slice(0, 5).join(", ")}…); "Security" shows other actions and "Account" the first again`;
 });
 
-await each(`AN APP'S FRAME LOADS THAT SAME PAGE IN ITS OWN SLOT (the test app says hello once more, then location.assign to supervisor/sign-in.html?step=manage for ${A}): the slot shows NOTHING of the keys view, neither ${A}'s name nor a single control; and the dock, not greeted by this load, says the app cannot open here`, async () => {
+await each(`AN APP'S FRAME LOADS THAT SAME PAGE IN ITS OWN SLOT (the test app says hello once more, then location.assign to supervisor/sign-in.html?step=manage for ${A}): the slot shows NOTHING of the keys view, neither ${A}'s name nor a single control; and the dock covers the slot: its words name the app and offer to load it anew`, async () => {
     await dockAt(`/@${APP}${at("plain")}`);
     const f = await slotAt(APP, ready("plain"));
     const word = await f.evaluate(() => window.slot.words.at(-1));
@@ -248,44 +265,64 @@ await each(`AN APP'S FRAME LOADS THAT SAME PAGE IN ITS OWN SLOT (the test app sa
     const stillThere = (await slotOf(APP))?.url() ?? "";
     check(stillThere.startsWith(`${SUPERVISOR}/sign-in.html`) && new URL(page.url()).host === `home.${root}`, `the slot went on to ${stillThere}, the tab to ${page.url()}`);
     // FAULT CAUGHT: the dock takes a hello said before this load (the extra one, or the first page's own) for this load's greeting.
-    const said = await note();
-    check(CANNOT.test(said), `the dock does not say that the app's page is not there (a hello from before the load was taken for this one's); it says: "${said}"`);
-    return `the slot is at ${new URL(stillThere).pathname}, blank (no text, no control); the dock: "${said.slice(0, 80)}"`;
+    const cover = await left(APP);
+    check(cover.ok && !(await inSight(APP)), `the dock does not cover the slot of a page that left (a hello from before the load was taken for this one's): ${JSON.stringify({ ...cover, inSight: await inSight(APP) })}`);
+    return `the slot is at ${new URL(stillThere).pathname}, blank (no text, no control), out of sight; the dock: "${cover.said.slice(0, 80)}"`;
 });
 
-await each(`A HELLO IS A GREETING ONLY WITH THIS LOAD'S WORD AND THE PATH THE DOCK LOADED: a page of the app with no library says nothing (the dock says it cannot open here), then says hello with no word, with the word of an EARLIER load, and with this load's word but ANOTHER path: the dock's words stay; it says hello with this load's word and its own path and they go`, async () => {
-    // (A word of an earlier load of this slot.)
+await each(`A HELLO IS A GREETING ONLY WITH THIS LOAD'S WORD AND THE PATH THE DOCK LOADED: a page of the app with no library says nothing (the dock says it cannot open here), then says hello with no word and with the word of an EARLIER load: the dock's words stay; with this load's word and its own path they go, and the word is then given to no one who asks. On a fresh load, this load's word with ANOTHER path covers the slot for good: the same page's right hello after it lifts nothing`, async () => {
+    // (A word of an earlier load of this slot; and: a page that has greeted is not given the word again.)
     await dockAt(`/@${APP}${at("plain")}`);
     const first = await slotAt(APP, ready("plain"));
+    await page.waitForTimeout(1500);
     const old = await first.evaluate(() => window.slot.words.at(-1));
+    const had = await first.evaluate(() => window.slot.words.length);
+    await first.evaluate(() => window.slot.say({ type: "ask-word" }));
+    await page.waitForTimeout(1000);
+    // FAULT CAUGHT: the dock hands the word to whoever asks after the page has greeted (another document in the frame could ask).
+    check((await first.evaluate(() => window.slot.words.length)) === had, `a page that had greeted asked for the word and was given it again (${had} -> ${await first.evaluate(() => window.slot.words.length)})`);
+
     await dockAt(`/@${APP}${at("bare")}`);
-    const f = await slotAt(APP, ready("bare"));
+    let f = await slotAt(APP, ready("bare"));
     await page.waitForFunction(() => !document.getElementById("note").hidden, null, { timeout: 10000 }).catch(() => undefined);
     check(CANNOT.test(await note()), `a page that said nothing is not said to be missing; the dock says: "${await note()}"`);
     await f.evaluate(() => window.slot.say({ type: "hello", path: window.slot.path() }));
     await page.waitForTimeout(1200);
     // FAULT CAUGHT: the dock takes a hello with no word for the greeting.
     check(CANNOT.test(await note()), "a hello with NO word took the dock's words away: it was taken for the page's greeting");
-    const now = await f.evaluate(() => window.slot.words.at(-1));
+    let now = await f.evaluate(() => window.slot.words.at(-1));
     check(typeof old === "string" && old && typeof now === "string" && now && old !== now, `the dock gave no fresh word at each load (an earlier load: ${JSON.stringify(old)}, this one: ${JSON.stringify(now)})`);
     await f.evaluate((word) => window.slot.say({ type: "hello", word, path: window.slot.path() }), old);
     await page.waitForTimeout(1200);
     // FAULT CAUGHT: the dock takes a hello with any word (an earlier load's) for the greeting.
     check(CANNOT.test(await note()), "a hello with the word of an EARLIER load took the dock's words away");
-    for (const path of [undefined, "/", `${HARNESS}?slot=plain`, `${HARNESS}?slot=bare#x`]) {
-        await f.evaluate(([word, path]) => window.slot.say({ type: "hello", word, ...(path === null ? {} : { path }) }), [now, path ?? null]);
-        await page.waitForTimeout(800);
-        // FAULT CAUGHT: the dock greets a document that is not at the path it loaded (it does not read the hello's path).
-        check(CANNOT.test(await note()), `a hello with this load's word and the path ${JSON.stringify(path ?? "(none)")} took the dock's words away; the dock loaded ${at("bare")}`);
-    }
     await f.evaluate((word) => window.slot.say({ type: "hello", word, path: window.slot.path() }), now);
     await page.waitForFunction(() => document.getElementById("note").hidden, null, { timeout: 10000 }).catch(() => undefined);
     // FAULT CAUGHT: the dock never takes a greeting (a word it gave is not the one it waits for, or the path it loaded is not the one it compares).
-    check((await note()) === "", `a hello with this load's word and the page's own path did not take the dock's words away: "${await note()}"`);
-    return "no word, an earlier load's word, this load's word with no path or another path: not greeted; this load's word and the page's path: greeted";
+    check((await note()) === "" && (await inSight(APP)), `a hello with this load's word and the page's own path did not uncover the slot: "${await note()}"`);
+
+    // THE RIGHT WORD, ANOTHER PATH: the page moved. The slot is covered and stays so.
+    await dockAt(`/@${APP}${at("bare")}`);
+    f = await slotAt(APP, ready("bare"));
+    await f.waitForFunction(() => window.slot.words.length > 0, null, { timeout: 10000 });
+    now = await f.evaluate(() => window.slot.words.at(-1));
+    await f.evaluate(([word, path]) => window.slot.say({ type: "hello", word, path }), [now, `${HARNESS}?slot=plain`]);
+    await page.waitForTimeout(1200);
+    let cover = await left(APP);
+    // FAULT CAUGHT: the dock greets a document that is not at the path it loaded (it does not read the hello's path).
+    check(cover.ok && !(await inSight(APP)), `a hello with this load's word and another path (${HARNESS}?slot=plain; the dock loaded ${at("bare")}) did not cover the slot: ${JSON.stringify({ ...cover, inSight: await inSight(APP) })}`);
+    const words = await f.evaluate(() => window.slot.words.length);
+    await f.evaluate((word) => window.slot.say({ type: "hello", word, path: window.slot.path() }), now);
+    await f.evaluate(() => window.slot.say({ type: "ask-word" }));
+    await page.waitForTimeout(1200);
+    cover = await left(APP);
+    // FAULT CAUGHT: the word outlives the page's move (a page that said another path is greeted by saying the right one after).
+    check(cover.ok && !(await inSight(APP)), `after a hello with another path, the right hello uncovered the slot: ${JSON.stringify({ ...cover, inSight: await inSight(APP) })}`);
+    check((await f.evaluate(() => window.slot.words.length)) === words, "a page whose word is dead asked for it and was given one");
+    return `no word, an earlier load's word: not greeted; this load's word and the page's path: greeted, and the word given no more; this load's word with another path: covered ("${cover.said.slice(0, 50)}", "${cover.press}"), and the right hello after it lifts nothing`;
 });
 
-await each(`THE FRAME LOADS ANOTHER PAGE OF ITS OWN APP BY ITSELF (location.assign to ${at("second")}, a load the dock did not start): the slot is covered and the dock says the app cannot open here; the page in it is given no word, at its library's asking or by hand, is not told the account, and a hello with the earlier load's word changes nothing`, async () => {
+await each(`THE FRAME LOADS ANOTHER PAGE OF ITS OWN APP BY ITSELF (location.assign to ${at("second")}, a load the dock did not start): the slot is covered, the dock's words name the app and offer to load it anew; the page in it is given no word, at its library's asking or by hand, is not told the account, and a hello with the earlier load's word changes nothing. The dock's press brings the app back, greeted`, async () => {
     await dockAt(`/@${APP}${at("plain")}`);
     const f = await slotAt(APP, ready("plain"));
     check(await inSight(APP), "the test app's slot is not in sight after its greeting");
@@ -293,21 +330,26 @@ await each(`THE FRAME LOADS ANOTHER PAGE OF ITS OWN APP BY ITSELF (location.assi
     await f.evaluate((to) => window.location.assign(to), at("second"));
     const there = await slotAt(APP, ready("second"), 20000);
     await page.waitForTimeout(3500);
-    const seen = async () => ({ words: await there.evaluate(() => window.slot.words.length), account: await there.evaluate(() => window.slot.hello?.account ?? null), inSight: await inSight(APP), note: await note() });
+    const seen = async () => ({ words: await there.evaluate(() => window.slot.words.length), account: await there.evaluate(() => window.slot.hello?.account ?? null), inSight: await inSight(APP), cover: await left(APP) });
     let s = await seen();
     // FAULT CAUGHT: the dock gives its word to (or answers the ask-word of) a document it did not load, and greets it.
     check(s.words === 0, `the page the frame loaded by itself was given a word (${s.words}): its library's ask-word was answered, or the word was posted at its load`);
     check(s.account === null, `the page the frame loaded by itself was told the dock's account: ${s.account}`);
     // FAULT CAUGHT: a load the dock did not start is shown as the app.
     check(!s.inSight, "the slot is in sight with a page the dock did not load in it");
-    check(CANNOT.test(s.note), `the dock does not say the app cannot open here; it says: "${s.note}"`);
+    check(s.cover.ok, `the dock's cover does not name the app with a press to load it anew: ${JSON.stringify(s.cover)}`);
     await there.evaluate(() => window.slot.say({ type: "ask-word" }));
     await there.evaluate(([word]) => window.slot.say({ type: "hello", word, path: window.slot.path() }), [old]);
     await page.waitForTimeout(1200);
     s = await seen();
-    check(s.words === 0 && !s.inSight && CANNOT.test(s.note), `asked by hand and greeted with the earlier load's word, the page got: ${JSON.stringify(s)}`);
+    check(s.words === 0 && !s.inSight && s.cover.ok, `asked by hand and greeted with the earlier load's word, the page got: ${JSON.stringify(s)}`);
     await shot("own-origin-move");
-    return `covered (not in sight), "${s.note.slice(0, 50)}…", no word given, account not told`;
+    // THE ONE PRESS: the dock loads the app anew, and its page is greeted.
+    await page.locator('#note:not([hidden]) [data-do="slot-reload"]').click();
+    const back = await slotAt(APP, async (x) => new URL(x.url()).host === `${APP}.${root}` && (await x.evaluate(() => window.slot?.ready === true && !!window.slot.hello?.account)), 20000).catch(() => undefined);
+    // FAULT CAUGHT: the cover's press loads nothing, or what it loads is not greeted.
+    check(back && (await inSight(APP)) && (await note()) === "", `the dock's press did not bring the app back: the slot is at ${(await slotOf(APP))?.url()}, the dock says "${await note()}"`);
+    return `covered (out of sight), "${s.cover.said.slice(0, 50)}", "${s.cover.press}"; no word given, account not told; the press brought back ${new URL(back.url()).pathname}${new URL(back.url()).search}`;
 });
 
 await each(`A LINK TO ANOTHER PAGE OF THE APP, pressed in its slot: the frame does not load it by itself (no request for it that the app's own page made reaches the node); the dock loads it, and the page arrives, greeted`, async () => {
@@ -349,6 +391,24 @@ await each(`A GO TO SOMEWHERE ELSE IS REFUSED, AND THE PAGE SAYS SO: another app
     check((await f.evaluate(() => window.slot.mode)) === "second" && documents.length === from, `the slot moved: ${(await slotOf(APP))?.url()}; documents asked for: ${documents.slice(from).map((d) => d.url).join(", ")}`);
     await shot("go-refused");
     return `refused three times as "bad-path"; the page shows: "${SENTENCE}"`;
+});
+
+await each(`THE WALLET'S /approve UNDER THE DOCK: its page sends the visitor on to /approve.html, a document of its own. It asks the dock; the frame does not replace its own document: /approve.html arrives in the wallet's slot, in sight, with no cover`, async () => {
+    const query = `?request=slot-walk&user=${A}`;
+    const from = documents.length;
+    await dockAt(`/@tokens/approve${query}`);
+    const arrived = await slotAt("tokens", async (x) => new URL(x.url()).pathname === "/approve.html" && (await x.evaluate(() => document.readyState === "complete")), 30000).catch(() => undefined);
+    await page.waitForTimeout(3500);
+    await Promise.all(documents.slice(from).map((d) => d.read));
+    const asked = documents.slice(from).filter((d) => d.url.startsWith(`${originOf("tokens")}/approve`)).map((d) => `${new URL(d.url).pathname} (${d.site})`);
+    const state = { at: (await slotOf("tokens"))?.url() ?? "no frame", inSight: await inSight("tokens"), note: await note(), asked };
+    // FAULT CAUGHT: the page replaces its own document (`location.replace`): a load the dock did not start, covered.
+    check(arrived && new URL(arrived.url()).search === query, `/approve.html${query} did not arrive in the wallet's slot: ${JSON.stringify(state)}`);
+    check(!asked.some((d) => d.includes("same-origin")), `the wallet's frame asked for a document itself: ${asked.join(", ")}`);
+    check(state.inSight && state.note === "", `the wallet's approval page is covered: ${JSON.stringify(state)}`);
+    const text = (await shown(arrived)).text;
+    check(text !== "", "the wallet's approval page shows nothing");
+    return `documents asked for: ${asked.join(", ")}; the slot shows: "${text.slice(0, 70)}"`;
 });
 
 await each(`A PAGE WITH A SLOW PICTURE (answered after ${SLOW_MS} ms) is uncovered when its library has started, not when the picture has arrived`, async () => {

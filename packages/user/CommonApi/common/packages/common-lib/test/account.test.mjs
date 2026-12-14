@@ -1137,11 +1137,40 @@ test("the first word is answered with ONE hello, which carries the word and the 
     assert.equal(await p.ready, "alice", "the dock's answer is taken as before");
 });
 
-test("the hello's path is the page's address when it says hello, not when the script started", async () => {
+test("the hello's path is the path the document loaded with: an address the page rewrote before the word came does not change it", async () => {
     const p = await docked({ hello: null });
+    // (A page that tidies its own address as it starts: `history.replaceState` drops a query.)
     Object.assign(p.win.location, { pathname: "/moved", search: "?b=2", hash: "" });
     fromDock(p, { type: "word", word: "w-1" });
-    assert.deepEqual(said(p, "hello").map(([m]) => m.path), ["/moved?b=2"]);
+    // FAULT: the path is read when the hello is said (the dock refuses a page that rewrote its address at start).
+    assert.deepEqual(said(p, "hello").map(([m]) => m.path), [HERE]);
+});
+
+test("dock.reload in a frame of the dock asks the dock to load the page's current path again; the frame does not reload itself", async () => {
+    const p = await docked();
+    await p.ready;
+    const reloads = [];
+    p.win.location.reload = () => reloads.push(1);
+    Object.assign(p.win.location, { pathname: "/now", search: "?c=3", hash: "#d" });
+    const going = p.dock.reload();
+    await settle();
+    // FAULT: the page loads itself again (a load the dock did not start: the slot is covered).
+    assert.deepEqual(reloads, []);
+    assert.deepEqual(said(p, "go"), [[{ dock: 1, type: "go", path: "/now?c=3#d" }, DOCK]]);
+    fromDock(p, { type: "refused", path: "/now?c=3#d", why: "busy" });
+    const error = await going.then(() => undefined, (e) => e);
+    assert.equal(error?.name, "DockRefused");
+    assert.equal(error.why, "busy");
+});
+
+test("dock.reload on a page of its own is the browser's reload", async () => {
+    const own = await page({ whoami: [{ account: "alice" }] });
+    own.win.parent = own.win;
+    const reloads = [];
+    own.win.location.reload = () => reloads.push(1);
+    await own.dock.reload();
+    assert.deepEqual(reloads, [1]);
+    assert.deepEqual(said(own, "go"), []);
 });
 
 test("a word that is not from the dock's window at the dock's origin, or is not a word, is not answered", async () => {
