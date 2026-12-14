@@ -40,9 +40,11 @@ pub const SYMBOL_SALE_LENGTHS: std::ops::RangeInclusive<u8> = 3..=7;
 pub const SYMBOL_SALE_PRICE: u64 = 5 * PSI;
 pub const SYMBOL_SALE_TARGET: u32 = 24;
 
-/// What the first producer is given to spend at boot: the network's first
-/// treasury.
-pub const TREASURY: u64 = 10_000_000 * PSI;
+/// What the first producer's account is given at boot, the network's first
+/// treasury: HALF OF ALL THE PSI THERE WILL EVER BE (500,000,000 of
+/// 1,000,000,000), said as half of `MAX_ISSUED` so that the two cannot
+/// drift. The fuel below is beside it, out of the other half.
+pub const TREASURY: u64 = MAX_ISSUED / 2;
 /// The fuel each producer starts with.
 pub const PRODUCER_FUEL: u64 = 100_000 * PSI;
 /// The fuel `root` starts with: it is the account the command line acts as
