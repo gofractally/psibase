@@ -681,7 +681,12 @@ what the list left open:
   page sets anything):
   a new peer is not taken into a full room (its page plays from the
   host); one that is in keeps its place. The count an announce is
-  answered with is the room's own kept count.
+  answered with is the room's own kept count. A KEPT COUNT THAT IS WRONG
+  PUTS ITSELF RIGHT at the next announce in that room, with no scan of
+  its own and no timer: an announce already walks the room's peers (as
+  far as 65), and when that walk reached the room's end, what it saw is
+  written as the count. A room larger than what is looked at is not
+  corrected (its size is not known from the walk).
 - NOT CHARGED (4.1.1).
 - A NEW PASS WHEN THE SOCKET CLOSES (BUILT, `ui/src/player.mjs`; shown,
   10). The library tells nobody that its tracker socket closed and only

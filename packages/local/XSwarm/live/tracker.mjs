@@ -117,6 +117,40 @@ const announce = (peer_id, offers = [], more = {}) => ({ action: "announce", inf
 const offersTo = (end) => end.got.filter((m) => m.offer);
 const answersTo = (end) => end.got.filter((m) => m.answer);
 
+// A ROOM'S KEPT COUNT THAT IS WRONG PUTS ITSELF RIGHT (LIVE_PART; run by the runner's heal note, which first has a
+// FAULTY service on the node make the count wrong, then the true one installed with no restart of the node).
+if (process.env.LIVE_PART === "drift") {
+    // On the faulty service ("stopped" leaves the count): two join, one says stopped, the other's socket closes.
+    const drift = (peer_id, more = {}) => announce(peer_id, [], { info_hash: "DRIFT", ...more });
+    const one = await open(`?pass=${signed({ video: "v2", account: "drifta" })}`);
+    const two = await open(`?pass=${signed({ video: "v2", account: "driftb" })}`);
+    one.say(drift("D1"));
+    two.say(drift("D2"));
+    await until("both answered", () => one.got.length === 1 && two.got.length === 1);
+    one.say(drift("D1", { event: "stopped" }));
+    // (No announce after it: an announce is what puts a count right. The count is now 2 with one peer in the
+    // room; when the other socket closes it is 1 with nobody.)
+    await sleep(500);
+    one.end();
+    two.end();
+    await sleep(1500);
+    console.log("drift: two joined, one said stopped to the faulty service, both sockets closed");
+    process.exit(0);
+}
+if (process.env.LIVE_PART === "healed") {
+    const drift = (peer_id) => announce(peer_id, [], { info_hash: "DRIFT" });
+    const first = await open(`?pass=${signed({ video: "v2", account: "healc" })}`);
+    first.say(drift("H1"));
+    await until("H1 answered", () => first.got.length === 1);
+    check(first.got[0]?.incomplete === 1, `a room whose kept count was left at 1 with nobody in it: the next announce there is told 1, itself (${first.got[0]?.incomplete}); the count was put right with no restart`);
+    const second = await open(`?pass=${signed({ video: "v2", account: "heald" })}`);
+    second.say(drift("H2"));
+    await until("H2 answered", () => second.got.length === 1);
+    check(second.got[0]?.incomplete === 2, `and it stays right: the next one is told 2 (${second.got[0]?.incomplete})`);
+    console.log(bad ? `\n${bad} failed` : "\nall passed");
+    process.exit(bad ? 1 : 0);
+}
+
 // 1. Who is let in.
 const kept = pass({ video: "v1", account: erin }); // for the end: a real pass, never used, past its time
 const keptAt = Date.now();

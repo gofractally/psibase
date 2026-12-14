@@ -448,18 +448,30 @@ pub mod service {
                                         // A NEW PEER IS TAKEN ONLY INTO A ROOM THAT HAS ROOM (the silent went first, above); one
                                         // that is in it already keeps its place.
                                         let held = peers.get_index_pk().get(&(room.clone(), me.clone())).is_some();
-                                        let count = room_count(&room);
+                                        // THE ROOM'S PEERS, as far as an announce looks (this is the one walk of them).
+                                        let seen: Vec<PeerRow> = peers
+                                            .get_index_pk()
+                                            .range((room.clone(), ZERO.into())..=(room.clone(), FULL.into()))
+                                            .take(core::MAX_LOOKED + 1)
+                                            .collect();
+                                        let mut count = room_count(&room);
+                                        // A KEPT COUNT THAT IS WRONG IS PUT RIGHT HERE, where it can be known for certain: the walk
+                                        // reached the room's end, so what it saw is the room. (Past what is looked at nothing is known.)
+                                        if let Some(whole) = core::whole_room(seen.len()) {
+                                            if whole != count {
+                                                count = whole;
+                                                match count {
+                                                    0 => RoomTable::new().erase(&room),
+                                                    _ => RoomTable::new().put(&Room { room: room.clone(), peers: count }).unwrap(),
+                                                }
+                                            }
+                                        }
                                         if held || core::room_takes(count, room_bound()) {
                                         if !held {
                                             RoomTable::new().put(&Room { room: room.clone(), peers: count + 1 }).unwrap();
                                         }
                                         peers.put(&PeerRow { room: room.clone(), peer: me.clone(), socket }).unwrap();
-                                        let others: Vec<PeerRow> = peers
-                                            .get_index_pk()
-                                            .range((room.clone(), ZERO.into())..=(room.clone(), FULL.into()))
-                                            .filter(|peer| peer.peer != me)
-                                            .take(core::MAX_LOOKED)
-                                            .collect();
+                                        let others: Vec<PeerRow> = seen.into_iter().filter(|peer| peer.peer != me).take(core::MAX_LOOKED).collect();
                                         row.turn += 1;
                                         // (The count is the room's own, kept as peers come and go; not how many were looked at.)
                                         out.push((socket, core::announced(info_hash, room_count(&room) as usize)));

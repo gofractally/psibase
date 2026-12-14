@@ -154,3 +154,13 @@ fn silence_is_two_intervals_and_a_room_is_full_at_its_bound() {
     assert!(bound_ok(0) && bound_ok(1) && bound_ok(100_000) && !bound_ok(100_001) && !bound_ok(u64::MAX));
 }
 
+/// THE FAULTS THIS CATCHES: a kept count "corrected" from a walk that did not reach the room's end (a room of
+/// thousands written down as 65), or never corrected where the walk saw the whole room.
+#[test]
+fn a_rooms_size_is_known_only_from_a_walk_that_reached_its_end() {
+    assert_eq!(whole_room(0), Some(0), "an empty room");
+    assert_eq!(whole_room(1), Some(1));
+    assert_eq!(whole_room(MAX_LOOKED), Some(MAX_LOOKED as u32), "every row asked for but the last: the end was reached");
+    assert_eq!(whole_room(MAX_LOOKED + 1), None, "as many as were asked for: there may be more");
+}
+

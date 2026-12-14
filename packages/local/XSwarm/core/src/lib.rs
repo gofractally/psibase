@@ -67,6 +67,13 @@ pub fn silent_before(now_ms: u64) -> Option<u64> {
     now_ms.checked_sub(SILENT_MS)
 }
 
+/// HOW MANY PEERS A ROOM HOLDS, KNOWN FOR CERTAIN from a walk of it that asked for `MAX_LOOKED + 1` rows and got
+/// `rows`: fewer than it asked for means the walk reached the room's end, and what it saw is the room. None: the
+/// room is larger than what was looked at, and its size is not known from this walk.
+pub fn whole_room(rows: usize) -> Option<u32> {
+    (rows <= MAX_LOOKED).then_some(rows as u32)
+}
+
 /// Whether a room of at most `bound` peers that holds `peers` takes one more. (The silent are dropped before this is asked.)
 pub fn room_takes(peers: u32, bound: u32) -> bool {
     peers < bound
