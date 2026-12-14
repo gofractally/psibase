@@ -1,6 +1,5 @@
 #!/usr/bin/python
 
-import glob
 import os
 import struct
 import unittest
@@ -44,6 +43,16 @@ def reply(error=None):
     return struct.pack('<5I', 17, 17, end, end, end) + b'\x00' + said
 
 
+def parts(packed):
+    '''The members of a packed reply: error (None or text), text, bytes,
+    file, flag'''
+    _, error, text, data, file = struct.unpack('<5I', packed[:20])
+    body = packed[4:]
+    said = body[error:text]
+    return {'error': None if said == b'\x00' else said[1:].decode(), 'text': body[text:data],
+            'bytes': body[data:file], 'file': body[file:], 'flag': packed[20]}
+
+
 class TestVault(unittest.TestCase):
     def ask(self, node, request):
         '''What the node's vault answers x-vaultask for these bytes'''
@@ -55,38 +64,46 @@ class TestVault(unittest.TestCase):
             return reply.content
 
     @testutil.psinode_test
-    def test_a_node_local_service_asks_a_node_that_has_no_vault(self, cluster):
+    def test_a_node_local_service_asks_the_nodes_vault(self, cluster):
         '''A node-local service hands the node a packed request and reads the
-        packed reply as the call's result. A node that has no vault says so
-        in the reply; the call does not fail, and nothing is made by asking.'''
+        packed reply as the call's result; the call does not fail, whatever
+        is asked. (A test node: its vault is unlocked. A node that has no
+        vault answers only x-admin, so no service of it is ever asked; what
+        the vault says then is the vault's own test.)'''
         (a,) = cluster.complete(*testutil.generate_names(1))
         XAdmin(a).install(package())
 
-        self.assertEqual(self.ask(a, REQUEST), NO_VAULT)
-        self.assertEqual(NO_VAULT[-25:], b'the node has no vault yet')
         self.assertEqual(request('spki'), REQUEST)
         self.assertEqual(reply('the node has no vault yet'), NO_VAULT)
         self.assertEqual(reply('not a request to the vault'), NOT_A_REQUEST)
 
-        # What a request asks decides the answer; the other members do not.
-        # Whether the vault is unlocked: it is not, and that is no error
-        self.assertEqual(self.ask(a, request('unlocked')), reply())
-        self.assertEqual(self.ask(a, request('unlocked', 'n', 'p', 't', b'd', b'f', b'e')), reply())
-        # What needs the vault: there is none, whatever else is wrong with
-        # the request (a digest of 5 bytes, an epoch that is no number, a
-        # name that is no name)
-        for method in ('spki', 'sign', 'mac', 'secret', 'epoch'):
-            self.assertEqual(self.ask(a, request(method)), NO_VAULT, method)
-            self.assertEqual(self.ask(a, request(method, 'No Name!', text='abc', data=b'12345')),
-                             NO_VAULT, method)
+        # The service's own key `host`: made at the first ask, the same after
+        key = parts(self.ask(a, REQUEST))
+        self.assertEqual((key['error'], key['text'], key['file'], key['flag']), (None, b'', b'', 0))
+        self.assertGreater(len(key['bytes']), 64)
+        self.assertEqual(parts(self.ask(a, REQUEST)), key)
+        # Whether the vault is unlocked; the other members do not matter
+        self.assertEqual(parts(self.ask(a, request('unlocked')))['flag'], 1)
+        self.assertEqual(parts(self.ask(a, request('unlocked', 'n', 'p', 't', b'd', b'f', b'e')))['flag'], 1)
+        # A signature of a digest is r and s; what is no digest is refused
+        signed = parts(self.ask(a, request('sign', data=bytes(range(32)))))
+        self.assertEqual((signed['error'], len(signed['bytes'])), (None, 64))
+        self.assertEqual(parts(self.ask(a, request('sign', data=b'12345')))['error'], 'a digest is 32 bytes')
+        self.assertEqual(len(parts(self.ask(a, request('mac', data=b'abc')))['bytes']), 32)
+        # A secret nobody set
+        nothing = parts(self.ask(a, request('secret')))
+        self.assertEqual((nothing['error'], nothing['bytes'], nothing['flag']), (None, b'', 0))
+        # A name that is no name
+        for method in ('spki', 'sign', 'mac', 'epoch'):
+            said = parts(self.ask(a, request(method, 'No Name!', data=bytes(32))))
+            self.assertIn('is not a name in the vault', said['error'] or '', method)
         # What is not a service's to ask is told that, by the method's
-        # name, before the vault is looked for: an admin's methods, those of
-        # the vault module that the node does not give a service, and what
-        # is no method at all
+        # name: an admin's methods, those of the vault module that the node
+        # does not give a service, and what is no method at all
         for method in ('public', 'seal', 'open', 'app-sign', 'app-decap', 'challenge', 'unlock',
                        'state', 'lock', 'approve', 'remove-admin', 'set-secret', 'remove-secret',
-                       'import', 'export', 'prepare', 'activate', 'no such method', '',
-                       'UNLOCKED', 'unlocked ', '\u00e9\u00e8', 'm' * 300):
+                       'import', 'export', 'prepare', 'activate', 'account-key', 'sign-as-accounts',
+                       'no such method', '', 'UNLOCKED', 'unlocked ', '\u00e9\u00e8', 'm' * 300):
             self.assertEqual(self.ask(a, request(method)),
                              reply(method + ' is not a method a service may ask of the vault'), method)
 
@@ -99,10 +116,6 @@ class TestVault(unittest.TestCase):
                         REQUEST[:16] + bytes.fromhex('20000000') + REQUEST[20:]):
             self.assertEqual(self.ask(a, garbage), NOT_A_REQUEST, garbage.hex())
         self.assertEqual(NOT_A_REQUEST[-26:], b'not a request to the vault')
-
-        # Asked again it answers the same, and no vault was made by asking
-        self.assertEqual(self.ask(a, REQUEST), NO_VAULT)
-        self.assertEqual(glob.glob(os.path.join(a.dir, '**', 'vault'), recursive=True), [])
 
     @testutil.psinode_test
     def test_a_service_of_a_chain_cannot_import_the_vault(self, cluster):
