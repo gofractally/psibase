@@ -10,3 +10,4 @@ if(BUILD_RELEASE_WASM)
 endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS on)
+add_user_test(TradeDriver src/TradeDriver.cpp)
