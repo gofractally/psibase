@@ -20,6 +20,7 @@
 import { failure } from "./failure";
 import type { KeyAskRequest } from "./key-ask";
 import type { VaultSaid } from "./seal";
+import type { OwnKeyRequest } from "./vault-keys";
 
 export type AppKeyMethod = "app_decap" | "app_sign" | "app_pub" | "app_xpub";
 
@@ -37,9 +38,11 @@ export type AppKeyRequest =
     // (No plugin's either: the account's two older key roots, public, for the publication suffix; `ownKeysOf`.)
     | { op: "ks/roots" }
     // (The ask: the key directory's plugin's alone, ./key-ask.ts.)
-    | KeyAskRequest;
+    | KeyAskRequest
+    // (The app's own sub-seed keys, for its own plugin in its own page's call: ./vault-keys.ts.)
+    | OwnKeyRequest;
 /** What a plugin's call asks (`appKeyRequest`). */
-export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest>;
+export type PluginKeyRequest = Exclude<AppKeyRequest, { op: "ks/account-keys" } | { op: "ks/roots" } | KeyAskRequest | OwnKeyRequest>;
 
 /** The vault's frame's answer as it comes, with what it says goes with a refusal (never anything secret). */
 export type AppKeySaid = VaultSaid & { detail?: Record<string, unknown> };
