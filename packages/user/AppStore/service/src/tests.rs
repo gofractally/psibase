@@ -1629,3 +1629,270 @@ fn a_visitor_browses_the_store_on_a_node_that_gates_and_is_told_nothing_of_a_per
     );
     Ok(())
 }
+
+// ---- listIfReady: what a package's postinstall and postboot send ----------
+
+/// `app` sends `listIfReady`: what it answered, or why it was refused.
+fn list_if_ready(
+    chain: &Chain,
+    app: AccountNumber,
+    folder: &str,
+    name: &str,
+    line: &str,
+) -> Result<bool, String> {
+    let sent = Wrapper::push_from(chain, app).listIfReady(
+        folder.into(),
+        name.into(),
+        line.into(),
+        "tools".into(),
+    );
+    match sent.trace.error_text() {
+        Some(error) => Err(error),
+        None => Ok(sent.get().unwrap()),
+    }
+}
+
+/// A site as a package's install names it: a folder put at `/site`, with
+/// no app folder deployed.
+fn package_site(chain: &Chain, app: AccountNumber, page: &str) -> String {
+    upload(
+        chain,
+        app,
+        "/site",
+        &[
+            ("index.html", page.as_bytes()),
+            ("profile.json", PROFILE.as_bytes()),
+        ],
+    )
+}
+
+fn listings(chain: &Chain) -> Vec<AccountNumber> {
+    chain
+        .open::<_, ListingTable>()
+        .get_index_pk()
+        .iter()
+        .map(|row| row.app)
+        .collect()
+}
+
+// FAULT: it aborts where the sender has no site, or where the folder is
+// not there (as `list` does): a boot, which runs every postinstall before
+// any site is stored, would stop there.
+#[psibase::test_case(packages("AppStore"))]
+fn list_if_ready_answers_false_and_does_not_abort_when_there_is_no_site(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["pkgapp"]);
+    let app = who[0];
+    // The postinstall of a boot: no site is stored yet.
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(false)
+    );
+    // A site, but the folder the listing is said to be in is not there.
+    package_site(&chain, app, "<p>one</p>");
+    assert_eq!(
+        list_if_ready(&chain, app, "/listing", "Package app", "A line"),
+        Ok(false)
+    );
+    // `list` itself stays strict in both.
+    assert!(list(&chain, app, "/listing", "Package app", "tools").contains("no such folder"));
+    let bare = apps(&chain, &["bareapp"])[0];
+    assert!(list(&chain, bare, "/site", "Bare app", "tools").contains("you have no site"));
+    // Words that waiting does not mend are refused, site or no site.
+    for sender in [app, bare] {
+        let refused = Wrapper::push_from(&chain, sender).listIfReady(
+            "/site".into(),
+            "Package app".into(),
+            "A line".into(),
+            "cooking".into(),
+        );
+        assert!(error!(refused).contains("not a category"));
+        assert!(list_if_ready(&chain, sender, "/site", "", "A line")
+            .unwrap_err()
+            .contains("name"));
+    }
+    Ok(())
+}
+
+// FAULT: it lists an account that has no site (the store would show an
+// app that nothing is served for), or one whose named folder is not there.
+#[psibase::test_case(packages("AppStore"))]
+fn list_if_ready_lists_nothing_until_the_site_is_there(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["pkgapp"]);
+    let app = who[0];
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(false)
+    );
+    assert_eq!(row(&chain, app), None);
+    assert_eq!(listings(&chain), []);
+    assert_eq!(names(&chain, ""), [] as [&str; 0]);
+
+    // A folder of its files that is not its site: still nothing.
+    upload(
+        &chain,
+        app,
+        "/listing",
+        &[("profile.json", PROFILE.as_bytes())],
+    );
+    assert_eq!(
+        list_if_ready(&chain, app, "/listing", "Package app", "A line"),
+        Ok(false)
+    );
+    assert_eq!(row(&chain, app), None);
+
+    // A site, and no such folder: still nothing.
+    let site = package_site(&chain, app, "<p>one</p>");
+    assert_eq!(
+        list_if_ready(&chain, app, "/elsewhere", "Package app", "A line"),
+        Ok(false)
+    );
+    assert_eq!(row(&chain, app), None);
+    assert_eq!(names(&chain, ""), [] as [&str; 0]);
+
+    // The postboot: the site is stored, the same action lists it, with
+    // the site it has.
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(true)
+    );
+    let listed = row(&chain, app).expect("listed");
+    assert_eq!(
+        (
+            listed.name.as_str(),
+            listed.line.as_str(),
+            listed.category,
+            listed.folder.as_str(),
+            listed.folder_id.as_str(),
+            listed.site_id.as_str()
+        ),
+        (
+            "Package app",
+            "A line",
+            4,
+            "/site",
+            site.as_str(),
+            site.as_str()
+        )
+    );
+    assert_eq!(names(&chain, ""), ["pkgapp"]);
+    Ok(())
+}
+
+// FAULT: an account lists, or changes the listing of, an app that is not
+// itself (whoever is listed is not the sender).
+#[psibase::test_case(packages("AppStore"))]
+fn list_if_ready_lists_only_its_sender(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["pkgapp", "rival", "nobody"]);
+    let (app, rival, nobody) = (who[0], who[1], who[2]);
+    package_site(&chain, app, "<p>one</p>");
+
+    // Somebody with no site, sending the app's own words: nothing is
+    // listed, the app least of all.
+    assert_eq!(
+        list_if_ready(&chain, nobody, "/site", "Package app", "A line"),
+        Ok(false)
+    );
+    assert_eq!(listings(&chain), []);
+
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(true)
+    );
+    let listed = row(&chain, app).unwrap();
+
+    // Another account, with a site of its own, sends the app's name with
+    // other words: it lists ITSELF, and the app's row is as it was.
+    let rival_site = package_site(&chain, rival, "<p>mine</p>");
+    assert_eq!(
+        list_if_ready(&chain, rival, "/site", "Package app", "Taken over"),
+        Ok(true)
+    );
+    assert_eq!(row(&chain, app).unwrap(), listed);
+    let theirs = row(&chain, rival).unwrap();
+    assert_eq!(
+        (theirs.app, theirs.line.as_str(), theirs.site_id.as_str()),
+        (rival, "Taken over", rival_site.as_str())
+    );
+    assert_eq!(listings(&chain).len(), 2);
+    // And one with no site still changes nothing of it.
+    assert_eq!(
+        list_if_ready(&chain, nobody, "/site", "Package app", "Taken over"),
+        Ok(false)
+    );
+    assert_eq!(row(&chain, app).unwrap(), listed);
+    assert_eq!(row(&chain, nobody), None);
+    Ok(())
+}
+
+// FAULT: sent again for an app that is listed (a postboot after a
+// postinstall, an upgrade's postinstall), it is refused, or answers
+// false, or the app is in the store twice; or an upgrade's new site
+// leaves the old listing.
+#[psibase::test_case(packages("AppStore"))]
+fn list_if_ready_again_is_an_update_and_not_an_error(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let who = apps(&chain, &["pkgapp"]);
+    let app = who[0];
+    let first = package_site(&chain, app, "<p>one</p>");
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(true)
+    );
+    let listed = row(&chain, app).unwrap();
+
+    // The same again, later: true, and nothing changed.
+    chain.start_block_after(Seconds::from_ticks(100).into());
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(true)
+    );
+    assert_eq!(row(&chain, app).unwrap(), listed);
+    assert_eq!(listings(&chain), [app]);
+    assert_eq!(names(&chain, ""), ["pkgapp"]);
+
+    // An upgrade: a new site, and new words. The one row is brought up
+    // to date: published when it was, updated now.
+    chain.start_block_after(Seconds::from_ticks(100).into());
+    let second = package_site(&chain, app, "<p>two</p>");
+    assert_ne!(first, second);
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app 2", "Another line"),
+        Ok(true)
+    );
+    let again = row(&chain, app).unwrap();
+    assert_eq!(
+        (
+            again.name.as_str(),
+            again.line.as_str(),
+            again.site_id.as_str(),
+            again.folder_id.as_str(),
+            again.published
+        ),
+        (
+            "Package app 2",
+            "Another line",
+            second.as_str(),
+            second.as_str(),
+            listed.published
+        )
+    );
+    assert!(again.updated >= listed.updated + 200);
+    assert_eq!(listings(&chain), [app]);
+    assert_eq!(names(&chain, ""), ["pkgapp"]);
+
+    // It updates what `list` listed, and `list` what it listed.
+    assert_eq!(list(&chain, app, "/site", "Package app 3", "tools"), "");
+    assert_eq!(row(&chain, app).unwrap().name, "Package app 3");
+    assert_eq!(
+        list_if_ready(&chain, app, "/site", "Package app", "A line"),
+        Ok(true)
+    );
+    assert_eq!(row(&chain, app).unwrap().name, "Package app");
+    assert_eq!(listings(&chain), [app]);
+    Ok(())
+}
