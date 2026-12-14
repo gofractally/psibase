@@ -1,0 +1,236 @@
+//! The screen of Shared accounts on a terminal, as lines: what is in which
+//! group, what `a` would approve, and that "not read" is never "nothing".
+
+use auth_multi_cli_view::*;
+use auth_multi_client_api::{Act, Approval, Proposal, Record};
+
+fn proposal(id: u64, proposer: &str, approved: &[&str], can: &[&str], complete: bool) -> Proposal {
+    Proposal {
+        id,
+        account: "larimerllc".to_string(),
+        proposer: proposer.to_string(),
+        reason: format!("reason {id}"),
+        approved: approved
+            .iter()
+            .map(|m| Approval {
+                member: m.to_string(),
+                when: String::new(),
+            })
+            .collect(),
+        can_still_approve: can.iter().map(|m| m.to_string()).collect(),
+        approvals: approved.len() as u32,
+        approvals_needed: 2,
+        complete,
+        proposed: "2026-12-14T02:15:00Z".to_string(),
+        expires: "2026-12-21T02:15:00Z".to_string(),
+        actions: vec![Act {
+            sender: "larimerllc".to_string(),
+            service: "union-vote".to_string(),
+            method: "vote".to_string(),
+            data: vec![1, 2, 3, 4, 5],
+        }],
+        ..Proposal::default()
+    }
+}
+
+fn model(open: Vec<Proposal>) -> Model {
+    Model {
+        user: "bob".to_string(),
+        accounts: Some(vec![Account {
+            name: "larimerllc".to_string(),
+            level: "approve".to_string(),
+            via: String::new(),
+            record: Some(Record {
+                approvals_needed: 2,
+                approvers: 3,
+                control_needed: 3,
+                lifetime: 604_800,
+                ..Record::default()
+            }),
+            open: Ok(open),
+        }]),
+        ..Model::default()
+    }
+}
+
+fn three() -> Vec<Proposal> {
+    vec![
+        // (In the service's order, which is not the screen's.)
+        proposal(7, "bob", &["bob"], &["alice", "carol"], false),
+        proposal(8, "alice", &["alice", "carol"], &[], true),
+        proposal(9, "alice", &["alice"], &["bob", "carol"], false),
+    ]
+}
+
+fn text(m: &Model) -> String {
+    lines(m).join("\n")
+}
+
+#[test]
+fn proposals_are_shown_in_three_groups_waiting_for_you_first() {
+    let m = model(three());
+    let shown_ids: Vec<u64> = shown(&m).iter().map(|p| p.id).collect();
+    assert_eq!(shown_ids, vec![9, 8, 7]);
+    let all = text(&m);
+    let at = |needle: &str| {
+        all.find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in:\n{all}"))
+    };
+    assert!(at("Waiting for you") < at("    9  union-vote · vote"));
+    assert!(at("    9  union-vote · vote") < at("Ready to send"));
+    assert!(at("Ready to send") < at("    8  union-vote · vote"));
+    assert!(at("    8  union-vote · vote") < at("Waiting for others"));
+    assert!(at("Waiting for others") < at("    7  union-vote · vote"));
+    assert!(all.contains("Shared accounts: bob"));
+    assert!(all.contains("larimerllc   you approve and propose; 2 of its 3 approvers must approve"));
+    assert!(all.contains("proposed by alice   1 of 2 approvals"));
+    assert!(all.contains("proposed by you   1 of 2 approvals"));
+    assert!(all.contains("\"reason 9\""));
+    // The send is not this terminal's, and the screen says where it is done.
+    assert!(all.contains("a terminal cannot send for an account yet"));
+    assert!(all.contains("Live data from this network."));
+    // The first shown is the one selected.
+    assert!(all.contains("  >    9  union-vote"));
+    assert!(!all.contains("  >    8"));
+}
+
+#[test]
+fn a_approves_only_what_still_waits_for_you() {
+    let mut m = model(three());
+    assert_eq!(to_approve(&m), Ok(9));
+    m.selected = 1;
+    assert_eq!(
+        to_approve(&m).unwrap_err(),
+        "Proposal 8 has the approvals it needs; it waits to be sent."
+    );
+    m.selected = 2;
+    assert_eq!(
+        to_approve(&m).unwrap_err(),
+        "You have approved proposal 7 already."
+    );
+    m.selected = 3;
+    assert_eq!(
+        to_approve(&m).unwrap_err(),
+        "There is no proposal to approve."
+    );
+    // A viewer's: nobody's approval of theirs is asked.
+    let mut other = model(vec![proposal(4, "alice", &["alice"], &["carol"], false)]);
+    other.user = "dave".to_string();
+    assert_eq!(
+        to_approve(&other).unwrap_err(),
+        "Proposal 4 is not yours to approve."
+    );
+    assert_eq!(
+        to_approve(&model(vec![])).unwrap_err(),
+        "There is no proposal to approve."
+    );
+}
+
+#[test]
+fn the_plumbings_words_are_behind_details() {
+    let mut m = model(three());
+    let plain = text(&m);
+    for word in [
+        "auth service",
+        "auth-multi",
+        "union-vote::vote",
+        "bytes",
+        "2026-12-21",
+    ] {
+        assert!(
+            !plain.contains(word),
+            "{word:?} is shown without Details:\n{plain}"
+        );
+    }
+    m.details = true;
+    let all = text(&m);
+    assert!(all.contains("action union-vote::vote sent by larimerllc, 5 bytes of arguments"));
+    assert!(all.contains("open until 2026-12-21T02:15:00Z"));
+    assert!(all.contains("Governed by auth service auth-multi; 3 to change who controls it; a proposal stays open 604800 seconds"));
+}
+
+#[test]
+fn not_read_is_never_shown_as_nothing() {
+    let nobody = Model::default();
+    assert!(text(&nobody).contains("Nobody is signed in in this terminal."));
+    let reading = Model {
+        user: "bob".to_string(),
+        ..Model::default()
+    };
+    assert!(text(&reading).contains("Reading your shared accounts…"));
+    assert!(!text(&reading).contains("You share no account."));
+    let failed = Model {
+        user: "bob".to_string(),
+        failed: Some("the node did not answer".to_string()),
+        ..Model::default()
+    };
+    assert!(
+        text(&failed).contains("! Your shared accounts could not be read: the node did not answer")
+    );
+    assert!(!text(&failed).contains("You share no account."));
+    let none = Model {
+        user: "bob".to_string(),
+        accounts: Some(vec![]),
+        ..Model::default()
+    };
+    assert!(text(&none).contains("You share no account."));
+
+    let mut refused = model(vec![]);
+    assert!(text(&refused).contains("Nothing is waiting."));
+    refused.accounts.as_mut().unwrap()[0].open = Err("not authorized".to_string());
+    refused.accounts.as_mut().unwrap()[0].record = None;
+    let all = text(&refused);
+    assert!(all.contains("! Its proposals could not be read: not authorized"));
+    assert!(!all.contains("Nothing is waiting."));
+    assert!(all.contains("its rule is not shown to you"));
+}
+
+#[test]
+fn a_role_through_another_says_so_and_what_was_done_is_said() {
+    let mut m = model(three());
+    m.accounts.as_mut().unwrap()[0].via = "partners".to_string();
+    m.accounts.as_mut().unwrap()[0].level = "view".to_string();
+    m.said = Some("You approved proposal 9. It still needs others.".to_string());
+    let all = text(&m);
+    assert!(all.contains("larimerllc   you may look (through partners); 2 of its 3"));
+    assert!(all.contains("! You approved proposal 9. It still needs others."));
+}
+
+#[test]
+fn several_actions_are_counted_and_none_is_said() {
+    let mut p = proposal(1, "alice", &["alice"], &["bob"], false);
+    assert_eq!(what(&p), "union-vote · vote");
+    p.actions.push(p.actions[0].clone());
+    p.actions.push(p.actions[0].clone());
+    assert_eq!(what(&p), "union-vote · vote and 2 more");
+    p.actions.clear();
+    assert_eq!(what(&p), "nothing");
+}
+
+#[test]
+fn what_public_opens_is_said_with_the_account_and_with_the_proposal_not_behind_details() {
+    const MEANS: &str = "Anyone signed in can see everything a member with View sees, in every app: balances, files, messages. It is meant for an audit. Whoever looks pays for their own reading.";
+    // A proposal whose record would be public: the caution is under it, with Details off.
+    let mut p = proposal(7, "alice", &["alice"], &["bob", "carol"], false);
+    p.cautions = vec![format!("larimerllc would be public. {MEANS}")];
+    let m = model(vec![p]);
+    assert!(!m.details);
+    let screen = text(&m);
+    assert!(
+        screen.contains(&format!("        ! larimerllc would be public. {MEANS}")),
+        "{screen}"
+    );
+    // An account that is not public says nothing of it; one that is says the whole sentence.
+    assert!(!screen.contains("  Public."));
+    let mut m = model(vec![]);
+    m.accounts.as_mut().unwrap()[0]
+        .record
+        .as_mut()
+        .unwrap()
+        .public = true;
+    assert!(
+        text(&m).contains(&format!("  Public. {MEANS}")),
+        "{}",
+        text(&m)
+    );
+}

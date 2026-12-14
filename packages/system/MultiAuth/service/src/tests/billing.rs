@@ -1,0 +1,201 @@
+//! Who pays, with billing on (the resource service enabled as its own
+//! tests enable it): a member's proposal and approval are the member's;
+//! the send is the account's.
+
+use super::*;
+use psibase::services::token_types::{Precision, Quantity, TID};
+use psibase::services::tokens::{self, Address, STATE_ACCEPT};
+use psibase::services::virtual_server::fuel_address;
+use psibase::tester::PRODUCER_ACCOUNT;
+
+type Tokens = tokens::Wrapper;
+type Billing = virtual_server::Wrapper;
+
+const ISSUER: AccountNumber = account!("issuer");
+const FEES: AccountNumber = account!("fees");
+/// The fuel bought for each account, in the token's smallest unit.
+const BOUGHT: u64 = 1000_0000;
+
+fn pay(chain: &Chain, token: TID, from: AccountNumber, to: Address, amount: u64) {
+    Tokens::push_from(chain, from)
+        .transfer(
+            token,
+            Address::own(from),
+            to,
+            amount.into(),
+            "".into(),
+            vec![],
+            0,
+            0,
+        )
+        .get()
+        .unwrap();
+}
+
+fn buy_fuel(chain: &Chain, token: TID, buyer: AccountNumber, user: AccountNumber, amount: u64) {
+    pay(chain, token, buyer, fuel_address(user, None), amount);
+}
+
+/// The account's fuel, as the resource service holds it.
+fn fuel_of(chain: &Chain, account: AccountNumber) -> u64 {
+    chain
+        .open::<_, virtual_server::tables::tables::DiskAccountTable>()
+        .get_index_pk()
+        .get(&account)
+        .map_or(0, |row| row.fuel)
+}
+
+/// A billing token, and billing on; fuel for alice, bob and carol.
+fn billing_on(chain: &Chain) -> TID {
+    for name in [ISSUER, FEES] {
+        chain.new_account(name).unwrap();
+    }
+    let supply: u64 = 21_000_000_000_0000;
+    let token = Tokens::push_from(chain, ISSUER)
+        .create(Precision::new(4).unwrap(), Quantity::from(supply))
+        .get()
+        .unwrap();
+    Tokens::push_from(chain, ISSUER)
+        .mint(token, Quantity::from(supply), "".into())
+        .get()
+        .unwrap();
+    for setting in [0u8, 1, 2] {
+        Tokens::push_from(chain, ISSUER)
+            .setTokenConf(token, setting, true)
+            .get()
+            .unwrap();
+    }
+    for account in [FEES, PRODUCER_ACCOUNT] {
+        Tokens::push_from(chain, account)
+            .accept(token)
+            .get()
+            .unwrap();
+        Tokens::push_from(chain, account)
+            .setState(token, STATE_ACCEPT)
+            .get()
+            .unwrap();
+    }
+    chain.finish_block();
+
+    Billing::push(chain).init().get().unwrap();
+    let session = chain.login(PRODUCER_ACCOUNT, Billing::SERVICE).unwrap();
+    chain.finish_block();
+    chain
+        .propose::<Billing>(PRODUCER_ACCOUNT, Billing::SERVICE)
+        .init_billing(FEES, token)
+        .get()
+        .unwrap();
+    let reply: serde_json::Value = chain
+        .graphql_auth(
+            Billing::SERVICE,
+            &format!(
+                r#"query {{ userResources(account: "{PRODUCER_ACCOUNT}") {{ bufferCapacityUnits }} }}"#
+            ),
+            &session,
+        )
+        .unwrap();
+    let buffer: u64 = reply["data"]["userResources"]["bufferCapacityUnits"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .parse()
+        .unwrap();
+    pay(
+        chain,
+        token,
+        ISSUER,
+        Address::own(PRODUCER_ACCOUNT),
+        buffer + 50_000_0000,
+    );
+    buy_fuel(chain, token, PRODUCER_ACCOUNT, PRODUCER_ACCOUNT, buffer);
+    chain
+        .propose::<Billing>(PRODUCER_ACCOUNT, Billing::SERVICE)
+        .enable_billing()
+        .get()
+        .unwrap();
+    buy_fuel(chain, token, PRODUCER_ACCOUNT, ISSUER, 1000_0000);
+    for account in [ALICE, BOB, CAROL, ASKER] {
+        buy_fuel(chain, token, ISSUER, account, BOUGHT);
+        // What is bought waits in escrow and becomes the account's fuel
+        // when a transaction of its own needs it: one here, so that from
+        // now on its fuel only goes down by what it is billed.
+        Wrapper::push_from(chain, account).sweep(0).get().unwrap();
+        let fuel = fuel_of(chain, account);
+        assert!(fuel > 0 && fuel < BOUGHT, "{account}: {fuel}");
+    }
+    token
+}
+
+// FAULT: the send is billed to whoever brought the last approval (the
+// actions run in the approver's transaction), or to nobody; or a
+// member's proposal or approval is billed to the account.
+#[psibase::test_case(packages(
+    "MultiAuth",
+    "TestDefiner",
+    "AuthSig",
+    "AuthDelegate",
+    "Nft",
+    "VirtualServer",
+    "StagedTx",
+    "Tokens"
+))]
+fn each_pays_for_its_own_transaction_and_the_account_for_the_send(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    board_of_three(&chain);
+    let token = billing_on(&chain);
+    let fuel = |who: AccountNumber| fuel_of(&chain, who);
+    assert_eq!(fuel(BOARD), 0);
+
+    // Alice proposes: alice pays, nobody else.
+    let before = (fuel(ALICE), fuel(BOB), fuel(BOARD));
+    let id = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 941)]);
+    assert!(fuel(ALICE) < before.0, "alice paid for her proposal");
+    assert_eq!((fuel(BOB), fuel(BOARD)), (before.1, before.2));
+
+    // Bob approves: bob pays, nobody else.
+    let before = (fuel(ALICE), fuel(BOB), fuel(BOARD));
+    assert!(Wrapper::push_from(&chain, BOB).approve(id).get()?);
+    assert!(fuel(BOB) < before.1, "bob paid for his approval");
+    assert_eq!((fuel(ALICE), fuel(BOARD)), (before.0, before.2));
+
+    // The send is the board's, and the board has no fuel: it does not
+    // run, on anybody's fuel. The proposal stays approved.
+    let before = (fuel(ALICE), fuel(BOB), fuel(CAROL), fuel(ASKER));
+    let trace = send(&chain, BOARD, id);
+    assert!(trace.error.is_some(), "a send the account cannot pay for");
+    assert_eq!(
+        (fuel(ALICE), fuel(BOB), fuel(CAROL), fuel(ASKER)),
+        before,
+        "nobody paid for the send that did not run"
+    );
+    assert_eq!(issuer_of(&chain, 941), None);
+    assert_eq!(stored(&chain, id).unwrap().approvals.len(), 2);
+
+    // With fuel of its own the same send runs, billed to the board and
+    // to nobody else.
+    // (Bought, it waits in escrow: the board's fuel is still nothing.
+    // The send is the board's first transaction: it takes the escrow,
+    // and what is left afterwards is less than was bought.)
+    buy_fuel(&chain, token, ISSUER, BOARD, BOUGHT);
+    assert_eq!(fuel(BOARD), 0);
+    let before = (fuel(ALICE), fuel(BOB), fuel(CAROL), fuel(ASKER));
+    ok(send(&chain, BOARD, id));
+    // (read before anything else is pushed: the asker pays for its asking)
+    let after = (fuel(ALICE), fuel(BOB), fuel(CAROL), fuel(ASKER));
+    assert_eq!(issuer_of(&chain, 941), Some(BOARD));
+    let left = fuel(BOARD);
+    assert!(
+        left > 0 && left < BOUGHT,
+        "the board paid for its send: {left} of {BOUGHT} left"
+    );
+    assert_eq!(after, before, "nobody else paid for the send");
+
+    // A send that aborts in its action bills nobody.
+    ok(push(&chain, vec![mint(ALICE, 942)], &[]));
+    let failing = propose(&chain, ALICE, BOARD, vec![mint(BOARD, 942)]);
+    assert!(Wrapper::push_from(&chain, BOB).approve(failing).get()?);
+    let before = (fuel(ALICE), fuel(BOB), fuel(BOARD));
+    assert!(send(&chain, BOARD, failing).error.is_some());
+    assert_eq!((fuel(ALICE), fuel(BOB), fuel(BOARD)), before);
+    Ok(())
+}

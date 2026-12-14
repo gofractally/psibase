@@ -1,0 +1,300 @@
+//! `auth-multi`'s plugin (gofractally/psibase#2536).
+//!
+//! Two things:
+//!
+//! - THE AUTH PLUGIN CONTRACT (`supervisor:roles`, `roles-hook-auth`): when a
+//!   send unwinds through a shared account, `wrap` turns what the account is
+//!   to send into a `propose` that the next account toward the person sends,
+//!   after the person said why on this service's own page (`/ask.html`); or
+//!   into the account's own keys when the device holds enough of them.
+//!   `render`, `working-on`, `page` and `level` are the service's own word
+//!   about its actions and accounts.
+//! - `api`: what the service's own pages do as the current user (approve,
+//!   reject, withdraw, propose a new record) and the unsigned send of an
+//!   approved proposal.
+#[allow(warnings)]
+mod bindings;
+mod errors;
+mod logic;
+
+use bindings::exports::auth_multi::plugin::api::{Guest as Api, Member, Rule};
+use bindings::exports::supervisor::roles::roles_hook_auth::Guest as HookAuth;
+use bindings::host::client::api as Client;
+use bindings::host::http::api as Server;
+use bindings::host::types::types::Error;
+use bindings::supervisor::roles::host as RolesHost;
+use bindings::supervisor::roles::types::{
+    Action, AskPage, Claim, KeySet, Level, Rendered, Working, WorkingState, WrapAnswer,
+};
+use bindings::transact::plugin::api as Transact;
+use errors::ErrorType;
+use logic::*;
+use serde_json::Value;
+
+struct AuthMulti;
+
+const SERVICE: &str = "auth-multi";
+
+/// The service's own pages, and nobody else.
+fn own_page_only(what: &'static str) -> Result<(), Error> {
+    if Client::get_sender() == SERVICE {
+        Ok(())
+    } else {
+        Err(ErrorType::Unauthorized(what).into())
+    }
+}
+
+/// The `data` of an answer of `auth-multi+1`; a refusal is the service's sentence.
+fn ask(query: String) -> Result<Value, Error> {
+    let json = Server::post_graphql_get_json(&query)?;
+    answer_data(&json).map_err(|said| match said {
+        Said::Refusal(text) => ErrorType::Refused(text).into(),
+        Said::Garbled(text) => ErrorType::BadAnswer(text).into(),
+    })
+}
+
+fn act(action: &Action) -> Act {
+    Act {
+        sender: action.sender.clone(),
+        service: action.service.clone(),
+        method: action.method.clone(),
+        data: action.raw_data.clone(),
+    }
+}
+
+fn name(account: &str) -> Result<psibase::AccountNumber, Error> {
+    account_number(account).ok_or_else(|| ErrorType::InvalidAccountName("").into())
+}
+
+impl HookAuth for AuthMulti {
+    fn wrap(
+        account: String,
+        parent: Option<String>,
+        actions: Vec<Action>,
+        said: Option<Vec<u8>>,
+    ) -> Result<WrapAnswer, Error> {
+        // It is handed the whole of what the account sends, and its answer is
+        // taken as the account's: only the host asks.
+        if Client::get_sender() != "home" {
+            return Err(ErrorType::Unauthorized("wrap is the host's to ask").into());
+        }
+        name(&account)?;
+        let acts: Vec<Act> = actions.iter().map(act).collect();
+        if let Some(reason) = unsendable(&account, &acts) {
+            return Ok(WrapAnswer::Refused(reason));
+        }
+
+        if let Some(said) = said {
+            // The person went on, on this service's page: the proposal.
+            let Some(parent) = parent else {
+                return Ok(WrapAnswer::Refused(format!(
+                    "{account} sends by proposal, and nobody is there to propose it."
+                )));
+            };
+            return Ok(match proposal_for(&account, &parent, &acts, &said) {
+                Ok(propose) => WrapAnswer::ParentActions(vec![Action {
+                    sender: propose.sender,
+                    service: propose.service,
+                    method: propose.method,
+                    raw_data: propose.data,
+                }]),
+                Err(reason) => WrapAnswer::Refused(reason),
+            });
+        }
+
+        // The account's own keys, where this device holds enough of them:
+        // then it ends here and nothing is proposed.
+        let record = ask(format!(
+            "query {{ record(account: \"{account}\") {{ members {{ keyService key level }} approvalsNeeded controlNeeded membersHidden }} }}"
+        ))
+        .ok()
+        .map(|data| data["record"].clone());
+        if let Some(record) = &record {
+            let keys = key_members(record);
+            let needed = needed_for(record, &acts);
+            if needed > 0 && keys.len() >= needed as usize {
+                let claims: Vec<Claim> = keys
+                    .into_iter()
+                    .map(|(verify_service, raw_data)| Claim {
+                        verify_service,
+                        raw_data,
+                    })
+                    .collect();
+                if RolesHost::vault_holds(&claims).unwrap_or(0) >= needed {
+                    return Ok(WrapAnswer::Keys(KeySet {
+                        keys: claims,
+                        needed,
+                    }));
+                }
+            }
+        }
+
+        // Otherwise by proposal, which the next account toward the person makes.
+        let Some(parent) = parent else {
+            return Ok(WrapAnswer::Refused(format!(
+                "{account} sends by proposal, and nobody is there to propose it."
+            )));
+        };
+        name(&parent)?;
+        // The proposer's level, where the service tells it to this person
+        // (it tells a person about itself and a member about anybody). Where
+        // it does not, the chain has the last word when the proposal arrives.
+        if let Ok(data) = ask(format!(
+            "query {{ mayAct(role: \"{account}\", person: \"{parent}\") }}"
+        )) {
+            if let Some(reason) = level_refusal(data["mayAct"].as_str().unwrap_or(""), &account) {
+                return Ok(WrapAnswer::Refused(reason));
+            }
+        }
+        Ok(WrapAnswer::Ask(AskPage {
+            path: format!("/ask.html?account={account}"),
+        }))
+    }
+
+    fn render(action: Action) -> Result<Rendered, Error> {
+        if action.service != SERVICE {
+            return Err(ErrorType::NotThisService("").into());
+        }
+        let act = act(&action);
+        Ok(Rendered {
+            headline: headline(&act),
+            detail: detail(&act),
+        })
+    }
+
+    fn working_on(account: String, action: Action) -> Result<Working, Error> {
+        name(&account)?;
+        let act = act(&action);
+        let Some(hash) = action_hash(&act) else {
+            return Err(ErrorType::InvalidAccountName("").into());
+        };
+        let data = ask(format!(
+            "query {{ working(account: \"{account}\", hash: \"{hash}\") {{ state line proposals {{ proposal state }} }} }}"
+        ))?;
+        let (state, headline, open) = working_of(&data["working"]);
+        Ok(Working {
+            state: match state.as_str() {
+                "deciding" => WorkingState::Deciding,
+                "sent" => WorkingState::Sent,
+                "declined" => WorkingState::Declined,
+                _ => WorkingState::None,
+            },
+            headline,
+            link: Some(match open {
+                Some(id) => format!("/#/{account}/waiting/{id}"),
+                None => format!("/#/{account}/waiting"),
+            }),
+        })
+    }
+
+    fn page(account: String) -> Result<String, Error> {
+        name(&account)?;
+        Ok(format!("/#/{account}/people"))
+    }
+
+    fn level(account: String, person: String) -> Result<Level, Error> {
+        name(&account)?;
+        name(&person)?;
+        let data = ask(format!(
+            "query {{ mayAct(role: \"{account}\", person: \"{person}\") }}"
+        ))?;
+        Ok(match data["mayAct"].as_str().unwrap_or("") {
+            "view" => Level::View,
+            "propose" => Level::Propose,
+            "approve" => Level::Approve,
+            _ => Level::None,
+        })
+    }
+}
+
+impl Api for AuthMulti {
+    fn approve(id: u64) -> Result<(), Error> {
+        own_page_only("approve")?;
+        Transact::add_action_to_transaction("approve", &psio::to_pssz(&(id,)))
+    }
+
+    fn reject(id: u64, reason: String) -> Result<(), Error> {
+        own_page_only("reject")?;
+        Transact::add_action_to_transaction("reject", &psio::to_pssz(&(id, reason)))
+    }
+
+    fn withdraw(id: u64) -> Result<(), Error> {
+        own_page_only("withdraw")?;
+        Transact::add_action_to_transaction("withdraw", &psio::to_pssz(&(id,)))
+    }
+
+    fn propose_set_record(
+        account: String,
+        members: Vec<Member>,
+        needed: u8,
+        control: u8,
+        public: bool,
+        lifetime: u32,
+        reason: String,
+    ) -> Result<(), Error> {
+        own_page_only("propose-set-record")?;
+        let members: Vec<NewMember> = members
+            .into_iter()
+            .map(|m| NewMember {
+                account: m.account,
+                key: m.key_service.zip(m.key),
+                level: m.level,
+                label: m.label,
+            })
+            .collect();
+        let args = set_record_proposal(
+            &account, &members, needed, control, public, lifetime, &reason,
+        )
+        .map_err(|text| Error::from(ErrorType::Refused(text)))?;
+        Transact::add_action_to_transaction("propose", &args)
+    }
+
+    fn pack_said(reason: String, lifetime: u32) -> Result<Vec<u8>, Error> {
+        own_page_only("pack-said")?;
+        logic::pack_said(&reason, lifetime).map_err(|text| ErrorType::Refused(text).into())
+    }
+
+    fn describe(action: Action) -> Result<Rendered, Error> {
+        own_page_only("describe")?;
+        RolesHost::render_action(&action)
+    }
+
+    fn cautions(action: Action) -> Result<Vec<String>, Error> {
+        own_page_only("cautions")?;
+        Ok(logic::cautions(&act(&action)))
+    }
+
+    fn account_rule(account: String) -> Result<Option<Rule>, Error> {
+        own_page_only("account-rule")?;
+        name(&account)?;
+        let Ok(data) = ask(format!(
+            "query {{ record(account: \"{account}\") {{ approvalsNeeded approvers lifetime }} }}"
+        )) else {
+            return Ok(None);
+        };
+        let record = &data["record"];
+        let number = |field: &str| record[field].as_u64();
+        Ok(
+            match (
+                number("approvalsNeeded"),
+                number("approvers"),
+                number("lifetime"),
+            ) {
+                (Some(needed), Some(approvers), Some(lifetime)) => Some(Rule {
+                    needed: needed as u8,
+                    approvers: approvers as u8,
+                    lifetime: lifetime as u32,
+                }),
+                _ => None,
+            },
+        )
+    }
+
+    fn send_pre_approved(account: String, id: u64) -> Result<(), Error> {
+        own_page_only("send-pre-approved")?;
+        name(&account)?;
+        RolesHost::push_pre_approved(&account, "sendPreApproved", &psio::to_pssz(&(id,)))
+    }
+}
+
+bindings::export!(AuthMulti with_types_in bindings);

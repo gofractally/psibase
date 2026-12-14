@@ -1,0 +1,71 @@
+package union-vote:plugin;
+
+/// What Union Vote's own pages send. Each is the signed-in member's own action, in their own transaction,
+/// except `execute`, which is the union's and carries no signature.
+interface api {
+    use host:types/types.{error};
+
+    /// Opens a motion at the union `account` holding `actions` (each sent by the union), under `title`.
+    /// With `vote-yes` the member's yes is cast with it.
+    propose: func(account: string, title: string, actions: list<motion-action>, vote-yes: bool) -> result<_, error>;
+
+    /// The signed-in member votes on a motion.
+    vote: func(motion: u64, yes: bool) -> result<_, error>;
+
+    /// Carries out a motion of `account` that has passed: one action sent by the union itself, with no
+    /// signature (the host's push-pre-approved), billed to the union.
+    execute: func(account: string, motion: u64) -> result<_, error>;
+
+    /// Closes a motion: its proposer while it is open, anybody after its voting period.
+    close: func(motion: u64) -> result<_, error>;
+
+    /// What Union Vote's ask page hands back to the host (`said`): the motion's title and whether the parent's
+    /// yes is cast as the motion is opened, packed as this plugin reads it in `wrap`.
+    ask-said: func(title: string, vote-yes: bool) -> list<u8>;
+
+    /// For each of `members` (accounts that have not voted on `motion`): what the member's OWN auth service
+    /// answers the host's question "is this account working on sending its yes vote on this motion?".
+    /// A member whose service gives no answer has state `none` and nothing else.
+    seats: func(motion: u64, members: list<string>) -> result<list<seat>, error>;
+
+    record seat {
+        member: string,
+        /// `none`, `deciding`, `sent` or `declined`.
+        state: string,
+        /// One line in the member's auth service's words.
+        headline: option<string>,
+        /// The member's auth service, and the path of its own site where it shows this.
+        service: option<string>,
+        link: option<string>,
+    }
+
+    /// What each action of `motion` does, in the words of the service that owns it (asked through the host,
+    /// which routes each to its owner's plugin). One line per action, in order.
+    describe: func(motion: u64) -> result<list<described>, error>;
+
+    record described {
+        service: string,
+        method: string,
+        headline: string,
+        /// A path of the owning service's site that draws it in full, if it has one.
+        detail: option<string>,
+    }
+
+    /// The hash by which any auth service is asked whether an account is working on sending this action
+    /// (64 hex digits). For the member's vote that a seat of a motion would send.
+    vote-action-hash: func(motion: u64, yes: bool) -> string;
+
+    /// The packed arguments of `vote(motion, yes)`, for the host's working-on question about a member.
+    vote-action-args: func(motion: u64, yes: bool) -> list<u8>;
+
+    /// An action a motion holds: its service, method and packed arguments. The sender is the union.
+    record motion-action {
+        service: string,
+        method: string,
+        raw-data: list<u8>,
+    }
+}
+
+world imports {
+    import api;
+}

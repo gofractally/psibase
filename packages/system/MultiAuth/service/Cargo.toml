@@ -1,0 +1,57 @@
+[package]
+name = "auth-multi"
+description = "auth-multi: who controls a shared account, its proposals, approvals and send"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-auth-multi"
+# THE SHARED ACCOUNT'S PAGES: the site of `auth-multi`, kept in Files. Its own files
+# (../ui/site: the page, the ask page, the store's listing), the drawing it shares with the Account page
+# (four files of ../../AuthSig/ui/site), its plugin (`/plugin.wasm`: ../plugin/dist) and its terminal side
+# (`/client/client-plugin.wasm`, `/cli/cli.wasm`: ../client-plugin/dist). The build puts the wasm files there
+# (../ui/roles-ui.cmake).
+site-store = "files"
+data = [
+    { src = "../ui/site", dst = "/" },
+    { src = "../../AuthSig/ui/site/main.js", dst = "/main.js" },
+    { src = "../../AuthSig/ui/site/base.css", dst = "/base.css" },
+    { src = "../../AuthSig/ui/site/shared.css", dst = "/shared.css" },
+    { src = "../../AuthSig/ui/site/page.css", dst = "/page.css" },
+    { src = "../plugin/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
+# The store's listing rides in the site (../ui/site/profile.json: the same name, line and category), and the
+# package lists itself with the store's `listIfReady` (`list`, which answers false with no error while the site
+# is not there), in BOTH scripts: an install on a running chain names the site before its postinstall and lists
+# there; a boot (and the tester) stores every site after every postinstall and lists in the postboot.
+postinstall = [
+    # It answers the roles menu's question (`roles::RoleInfo`).
+    { sender = "auth-multi", service = "roles", method = "informs", data = { answers = true } },
+    { sender = "auth-multi", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
+]
+postboot = [
+    { sender = "auth-multi", service = "appstore", method = "listIfReady", data = { folder = "/site", name = "Shared accounts", line = "Accounts several people run together: who may look, propose and approve, and what is waiting.", category = "tools" } },
+]
+
+[dependencies]
+event-wire = { path = "../../../user/EventWire", version = "0.29.0" }
+roles = { path = "../../Roles/service", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-system-workspace-hack.workspace = true
+
+[dev-dependencies]
+auth-multi-pkg = { path = "..", version = "0.29.0" }
+test-definer-pkg = { path = "../test-definer", version = "0.29.0" }
+t-definer = { path = "../test-definer/service", version = "0.29.0" }
+roles-pkg = { path = "../../Roles", version = "0.29.0" }
+# The resource service, to read who was billed (tests/billing.rs).
+virtual-server = { path = "../../VirtualServer/service", version = "0.29.0" }
+p256 = { version = "0.13", features = ["ecdsa", "pem", "ecdsa-core"] }

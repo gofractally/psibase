@@ -1,0 +1,11 @@
+[package]
+name = "union-vote-client-api"
+description = "The interface of Union Vote's client plugin: a union, its members and its motions as the chain has them"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
