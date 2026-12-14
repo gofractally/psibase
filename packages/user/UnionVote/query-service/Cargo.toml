@@ -1,0 +1,16 @@
+[package]
+name = "r-union-vote"
+description = "Query service of union-vote: a union, its motions, and what waits for a member"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+union-vote = { path = "../service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true
