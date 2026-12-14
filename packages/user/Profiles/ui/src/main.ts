@@ -12,9 +12,8 @@ type Granted = { app: string; what: string; since: number };
 
 type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
-    set_profile: { args: { display_name: string; bio: string }; result: string };
+    save: { args: { profile: { display_name: string; bio: string } | null; provider: string | null }; result: string };
     provider: { args: { account: string }; result: string };
-    set_provider: { args: { origin: string }; result: string };
     permissions: { args: { page: Page }; result: Connection<Granted> };
     revoke: { args: { app: string }; result: null };
     requests: { args: { page: Page }; result: Connection<Asking> };
@@ -113,6 +112,14 @@ const drawProvider = () => {
                   : "Not saved yet.";
     $("provider-here").hidden = savedProvider === undefined || typed === thisNode || !state.user;
 };
+/**
+ * WHAT ONE SAVE SENDS: the words where they differ from what is saved, the provider where it differs from what is
+ * saved (an account that has named none is offered this node: its first Save publishes it). Null: unchanged.
+ */
+const whatChanged = (was: { display_name: string; bio: string } | undefined, now: { display_name: string; bio: string }, providerWas: string | undefined, providerNow: string) => ({
+    profile: !!was && (now.display_name !== was.display_name || now.bio !== was.bio) ? now : null,
+    provider: providerWas !== undefined && providerNow !== providerWas ? providerNow : null,
+});
 const dirty = () => (!!saved && (name.value !== saved.display_name || bio.value !== saved.bio)) || providerDirty();
 const drawSave = () => {
     $<HTMLButtonElement>("save").disabled = !state.user || saving || !dirty();
@@ -146,11 +153,9 @@ $("profile-form").addEventListener("submit", (event) => {
     const status = $("save-status");
     status.className = "note";
     status.textContent = "Sent, waiting for a block";
-    // Each is one transaction of its own action, made only for what changed. Resolved: applied in a block.
-    const profileChanged = !!saved && (name.value !== saved.display_name || bio.value !== saved.bio);
-    const origin = typedProvider();
-    (profileChanged ? plugin.call("set_profile", { display_name: name.value, bio: bio.value }) : Promise.resolve(""))
-        .then(() => (providerDirty() ? plugin.call("set_provider", { origin }) : ""))
+    // ONE PRESS IS ONE CALL, AND ONE TRANSACTION, with an action only for what changed. Resolved: applied in a block.
+    plugin
+        .call("save", whatChanged(saved, { display_name: name.value, bio: bio.value }, savedProvider, typedProvider()))
         .then(readProfile)
         .then(
             () => (status.textContent = "Saved"),

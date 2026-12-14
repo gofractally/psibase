@@ -285,7 +285,15 @@ impl ViewHandler for View {
                     };
                     say(Ok("Saving…".to_string()));
                     let [name, bio] = fields;
-                    let result = plugin().set_profile(name, bio).await;
+                    let result = plugin()
+                        .save(
+                            Some(api::Words {
+                                display_name: name,
+                                bio,
+                            }),
+                            None,
+                        )
+                        .await;
                     say(result.map(|id| {
                         format!(
                             "Saved  ·  transaction {}…",

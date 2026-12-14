@@ -11,7 +11,7 @@ import { invitedBy } from "./invited";
 type Profile = { account: string; display_name: string; bio: string; avatar: string };
 type Methods = {
     my_profile: { args: Record<string, never>; result: Profile };
-    set_profile: { args: { display_name: string; bio: string }; result: string };
+    save: { args: { profile: { display_name: string; bio: string } | null; provider: string | null }; result: string };
     set_picture: { args: { image: string; content_type: string }; result: string };
     made_by_invite: { args: { id: number }; result: boolean };
 };
@@ -124,7 +124,7 @@ $("form").addEventListener("submit", (event) => {
                 chosen = undefined;
             }
             // (The service shows a picture only with a profile: the profile is set with it, whatever it says.)
-            if (changed) await plugin.call("set_profile", words);
+            if (changed) await plugin.call("save", { profile: words, provider: null });
             await done();
         } catch (e) {
             saving = false;
