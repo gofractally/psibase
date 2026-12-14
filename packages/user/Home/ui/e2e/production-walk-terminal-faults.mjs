@@ -1,5 +1,5 @@
 // PLANTED FAULTS for the production walk's part 2 (B), the terminal: each must make the walk FAIL at the step named.
-//   node production-walk-terminal-faults.mjs <hand-off.json> <fault>
+//   node tools/landing/production-walk.mjs <build-dir> <https-port> <chain-dir> terminal:<fault>   (a chain of its own for each)
 //   wrong-code     the person types another code than the terminal shows  -> the first step at the Vault's page
 //   no-passkey     the browser has no passkey when the link is opened     -> the first step at the Vault's page
 //   password-first the vault has a password before the first hand-off     -> the step before it (the new terminal's vault has no password)
@@ -8,10 +8,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { personWalk } from "./production-walk-person.mjs";
-import { terminalWalk } from "./production-walk-terminal.mjs";
-const handOff = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-const faults = {
+/** The faults, by name: each is given to the terminal's walk, which calls it with its own state before its first step. */
+export const terminalFaults = (handOff) => ({
     // The vault is not one without a password when the first hand-off comes: it takes the keys in.
     "password-first": async (state) => {
         const run = (args, input) => execFileSync(handOff.tools.clpsi, [...state.node, ...args], { env: state.env, input, timeout: 60000, stdio: ["pipe", "ignore", "ignore"] });
@@ -32,9 +30,4 @@ const faults = {
         // The locked vault's refused send must still be the real one's: the fake stands in only once the terminal is signed in.
         Object.defineProperty(state, "clpsi", { get: () => (fs.existsSync(path.join(state.home, "session.json")) && /"user": "/.test(fs.readFileSync(path.join(state.home, "session.json"), "utf8")) ? fake : real) });
     },
-};
-const fault = process.argv[3];
-if (!faults[fault]) throw new Error(`no such fault: ${fault}`);
-const { people, accounts, lib, done } = await personWalk(handOff);
-await terminalWalk(handOff, { person: people[0], name: accounts[0], other: people[1], otherName: accounts[1], lib, plant: faults[fault] });
-await done();
+});

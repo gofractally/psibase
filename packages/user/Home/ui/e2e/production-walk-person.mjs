@@ -4,32 +4,32 @@
 // PSI: a transaction signed in their own browser, which the second person's own session then reads from the chain.
 //
 // Nothing here is given a key, a flag or a secret. Everything it knows of the chain is THE HAND-OFF, one object
-// (part 1's last act; in a file between two runs):
+// (part 1's last act):
 //   network: { host, httpsPort, socket, caCert, chainDir }
 //   tools:   { psibase, packages, clpsi }
 //   signup:  { open, url, provider, inviter, gift, fuel }
 //   chain:   { producer, tokenId, packageSet }
 //   admin:   { vault: "unlocked", development: false }
 // A hand-off that says `admin.development` (a vault unlocked by --insecure-test-mode or a development secret) is
-// refused: that is a test chain. For developing this walk against one, PRODUCTION_WALK_TEST_CHAIN=1 says so, and
-// every line of the run is then headed "TEST CHAIN".
+// refused: that is a test chain, and this walk has no way of running on one.
+//
+// WHAT ONLY THE NODE'S OPERATOR MAY ASK (the sign-up service's own count of the invites it made) is asked by
+// `operator`, which whoever calls gives: the admin page's own request, made in the browser that holds the admin's
+// passkey. That browser is part 1's, and a passkey does not move to another process: so this walk is run only in
+// the process that ran part 1 (tools/landing/production-walk.mjs), never from a hand-off kept in a file.
 //
 // NOT SHOWN: the sign-up provider's own round trip. A production network vouches by GitHub, which no test can
 // press; part 1 turns the development provider on for the walk and says so in `signup.provider`.
 //
-//   node production-walk-person.mjs <hand-off.json>      (from a directory with node_modules/playwright-core)
-//   import { personWalk } from ".../production-walk-person.mjs"; await personWalk(handOff)
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
+//   import { personWalk } from ".../production-walk-person.mjs"; await personWalk(handOff, { operator })
 import path from "node:path";
 
-/** The walk. `handOff`: see above. `operator(service, pathAndQuery)`: how the node's operator asks one of the node's own services, on a chain that is not a test chain. `plant`: a fault to put in first (the walk's own proof, see the runner). Returns what it made (the two accounts), for the walks after it. */
-export const personWalk = async (handOff, { plant, operator: asAdmin } = {}) => {
+/** The walk. `handOff`: see above. `operator(service, pathAndQuery)`: the node's operator asking one of the node's own services, answered as parsed JSON. `plant`: a fault to put in first (the walk's own proof, see production-walk-person-faults.mjs). Returns what it made (the two accounts), for the walks after it. */
+export const personWalk = async (handOff, { plant, operator } = {}) => {
     const { network, signup, chain, admin } = handOff;
-    const TEST = process.env.PRODUCTION_WALK_TEST_CHAIN === "1";
-    if (admin?.development !== false && !TEST) throw new Error(`this is not a production chain: the hand-off says admin.development = ${JSON.stringify(admin?.development)}`);
+    if (admin?.development !== false) throw new Error(`this is not a production chain: the hand-off says admin.development = ${JSON.stringify(admin?.development)}`);
+    if (typeof operator !== "function") throw new Error("nobody here can ask as the node's operator: this walk is run by tools/landing/production-walk.mjs, in the process that holds the admin's browser");
     if (admin?.vault !== "unlocked") throw new Error(`the node's vault is ${JSON.stringify(admin?.vault)}: nobody can sign up at a locked node`);
-    if (TEST) console.log("TEST CHAIN: this run shows the walk, not production mode\n");
     // (Home's walk library takes the port and the host as its own script would be given them.)
     process.argv[2] = String(network.httpsPort);
     process.env.PSIBASE_HOST = network.host;
@@ -37,14 +37,6 @@ export const personWalk = async (handOff, { plant, operator: asAdmin } = {}) => 
     process.env.PSIBASE_CA = path.dirname(network.caCert);
     const { person, step, check, carryOn, frameOf, root, originOf, HOME, T, rand, done, browser } = await import(new URL("./lib.mjs", import.meta.url).href);
 
-    /**
-     * What only the node's operator may ask. `operator` (given by whoever holds the admin's browser: the admin page's
-     * own request, tools/landing/production-walk.mjs) on a production node, where the socket is nobody's way in;
-     * over the socket on a test chain, where the socket is the admin.
-     */
-    const operator = async (service, pathAndQuery) =>
-        asAdmin ? asAdmin(service, pathAndQuery) :
-        JSON.parse(execFileSync("curl", ["-sS", "-m", "20", "--unix-socket", network.socket, `http://${service}.${network.host}${pathAndQuery}`], { encoding: "utf8" }));
     /** A question a signed-in page asks through its own host (the network answers who is signed in). */
     const asks = async (page, service, query) => {
         const said = await page.evaluate(
@@ -71,7 +63,8 @@ export const personWalk = async (handOff, { plant, operator: asAdmin } = {}) => 
         });
         return pushes;
     };
-    const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account)) === who;
+    // (Asked while the tab is on its way from one page to the next, the page has nothing to say: that is a no.)
+    const atHome = (p, who) => async () => new URL(p.page.url()).host === `home.${root}` && (await p.page.evaluate(() => window.__home?.account).catch(() => undefined)) === who;
     const PSI = chain.tokenId;
     const gift = Number(signup.gift);
     const fixed = (n) => {
@@ -266,13 +259,3 @@ export const personWalk = async (handOff, { plant, operator: asAdmin } = {}) => 
 
     return { accounts: [A, B], people: [a, b], done, browser, lib: { step, check, frameOf, root, HOME, T } };
 };
-
-if (import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-    const file = process.argv[2];
-    if (!file || !fs.existsSync(file)) {
-        console.error("usage: production-walk-person.mjs <hand-off.json>");
-        process.exit(2);
-    }
-    const { done } = await personWalk(JSON.parse(fs.readFileSync(file, "utf8")));
-    await done();
-}
