@@ -1696,8 +1696,8 @@ namespace LocalService::AdminLogin
          message += "(" + option + " forgot the passkey that was enrolled. A reset needs a new " +
                     "one-time password with it.)\n";
       message +=
-          "A node that listens on a TCP address is administered with a passkey, so it does not "
-          "start without a way to get one. To set it up:\n"
+          "A node is administered with a passkey, so it does not start without a way to get "
+          "one. To set it up:\n"
           "  1. Set " + variable + " to a one-time password of at least 16 characters.\n"
           "  2. Start the node.\n"
           "  3. Open " + adminUrl + " and enter the password to enrol a passkey. "

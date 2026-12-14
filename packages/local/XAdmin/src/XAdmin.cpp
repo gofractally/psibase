@@ -386,6 +386,8 @@ namespace LocalService
       {
          // An http or https listener, on any address
          bool tcp = false;
+         // A listener of any kind, the UNIX socket among them
+         bool any = false;
          // The port of the first https listener
          std::optional<std::uint32_t> httpsPort;
       };
@@ -401,6 +403,7 @@ namespace LocalService
                if (!protocol)
                   continue;
                auto name = parseOption(*protocol, std::string());
+               result.any = true;
                if (name != "http" && name != "https")
                   continue;
                result.tcp = true;
@@ -759,11 +762,15 @@ namespace LocalService
             abortMessage(*refusal);
       }
       auto loginMessage = AdminLogin::onStart(resetPasskey);
-      // A node that can be reached over TCP has a passkey or the means to
-      // enrol one, or it does not start. The reset comes first: with no
-      // password it ends here. (On a UNIX socket alone there is no admin
-      // page that a browser reaches.)
-      if (listen.tcp)
+      // A node that can be reached at all has a passkey or the means to
+      // enrol one, or it does not start, with a message that says what to
+      // do. The reset comes first: with no password it ends here. On a
+      // UNIX socket too: the socket is nobody's way in (a proxy that serves
+      // https in front of it is how a browser reaches the admin page), so
+      // such a node would run with no admin and no way to make one. A test
+      // node is let through (startRefusal). A node with no listener (the
+      // tester's) is reached by nobody.
+      if (listen.any)
       {
          if (auto help = AdminLogin::startRefusal(resetPasskey, adminPage))
             abortMessage(*help);

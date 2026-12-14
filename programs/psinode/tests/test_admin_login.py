@@ -967,7 +967,26 @@ class TestAdminLogin(unittest.TestCase):
         b = cluster.make_node('b', listen=[tls_listener(free_port())], extra_args=TLS)
         self.assertTrue(Admin(b).state()['armed'])
 
-        # A node on its UNIX socket alone needs neither, and the socket is its administrator
+        # A NODE THAT IS NOT A TEST NODE, ON ITS UNIX SOCKET ALONE (behind a
+        # proxy that serves https), with no passkey and no password: it does
+        # not start either, and says what to do. (The fault: such a node
+        # coming up with nobody able to enrol and no word of why: its socket
+        # is nobody's way in.)
+        d = cluster.make_node('d', env={VARIABLE: None}, start=False)
+        d.insecure_test_mode = False
+        with self.assertRaises(Exception):
+            d.start()
+        self.assertGreater(d.child.returncode, 0)
+        text = log_of(d)
+        for part in ['no admin passkey', VARIABLE + ' is not set', 'at least 16 characters']:
+            self.assertIn(part, text)
+        # With the password it starts, armed, and its page can enrol
+        d.env[VARIABLE] = PASSWORD
+        d.start()
+        state = Admin(d).state()
+        self.assertEqual((state['enrolled'], state['armed'], state['authorized']), (False, True, False))
+
+        # A TEST node on its UNIX socket alone needs neither, and the socket is its administrator
         c = cluster.make_node('c', env={VARIABLE: None})
         state = Admin(c).state()
         self.assertEqual((state['enrolled'], state['armed'], state['authorized']), (False, False, True))
