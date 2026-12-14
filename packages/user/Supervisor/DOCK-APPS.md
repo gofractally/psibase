@@ -242,11 +242,11 @@ refuses, rejects with a `DockRefused` whose `message` is a sentence to show.
 A refusal nobody awaits (a link) is shown by the library as one line on the
 page, or handed to `dock.onRefused(handler)`.
 
-**The hello.** The dock posts a fresh word to the frame at each load and the
-library's hello carries it back; the page is taken as there only then. A page
-says no hello of its own. Load the library with the page (a module the
-document names); one that starts after the load asks the dock for the word
-again.
+**The hello.** For each page the dock loads in a frame it makes a fresh word.
+The library asks for it as it starts, and its one hello carries the word and
+the page's own path back; the page is taken as there only then. A page says
+no hello of its own, and a page the frame loaded by itself (not through the
+dock) is given no word and stays covered.
 
 ## 9. A welcome page (an app with a question for a new account) — there
 
