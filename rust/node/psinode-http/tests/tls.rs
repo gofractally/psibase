@@ -121,7 +121,7 @@ fn a_request_over_tls_is_served_and_marked_secure() {
     let reply = request(
         &node,
         "x-admin.node.example",
-        "GET /native/admin/status HTTP/1.1\r\nHost: x-admin.node.example\r\n\r\n",
+        "GET /admin-login/state HTTP/1.1\r\nHost: x-admin.node.example\r\n\r\n",
     );
     assert_eq!(reply.status, 200, "{}", reply.text());
     assert_eq!(
@@ -129,7 +129,7 @@ fn a_request_over_tls_is_served_and_marked_secure() {
         Some("max-age=31536000; includeSubDomains")
     );
     let plain = node
-        .exchange(b"GET /native/admin/status HTTP/1.1\r\nHost: x-admin.node.example\r\n\r\n")
+        .exchange(b"GET /admin-login/state HTTP/1.1\r\nHost: x-admin.node.example\r\n\r\n")
         .unwrap();
     assert_eq!(plain.status, 200, "{}", plain.text());
     assert_eq!(plain.header("strict-transport-security"), None);
@@ -139,7 +139,7 @@ fn a_request_over_tls_is_served_and_marked_secure() {
     for _ in 0..3 {
         stream
             .write_all(
-                format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n")
+                format!("GET /admin-login/state HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n")
                     .as_bytes(),
             )
             .unwrap();
@@ -166,7 +166,7 @@ fn the_listener_speaks_tls_1_3_and_names_no_protocol() {
     );
     stream
         .write_all(
-            format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes(),
+            format!("GET /admin-login/state HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes(),
         )
         .unwrap();
     assert_eq!(read_reply(&mut stream).unwrap().status, 200);
@@ -226,7 +226,7 @@ fn a_client_that_does_not_speak_tls_is_dropped_without_a_reply() {
     };
     dropped(
         "a plain HTTP request",
-        format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes(),
+        format!("GET /admin-login/state HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n").as_bytes(),
     );
     dropped("garbage", &[0xffu8; 300]);
     let start = std::time::Instant::now();
@@ -251,7 +251,7 @@ fn a_client_that_does_not_speak_tls_is_dropped_without_a_reply() {
     let reply = request(
         &node,
         ROOT,
-        &format!("GET /native/admin/status HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n"),
+        &format!("GET /admin-login/state HTTP/1.1\r\nHost: x-admin.{ROOT}\r\n\r\n"),
     );
     assert_eq!(reply.status, 200);
     node.eventually("no connection is left open", || {

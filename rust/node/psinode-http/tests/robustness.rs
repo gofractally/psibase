@@ -486,9 +486,11 @@ fn many_connections_at_once() {
                 .write_all(&get("x-admin", "/native/admin/status"))
                 .unwrap();
         }
+        // (Over TCP nobody is an administrator by the address: a route
+        // anybody may ask.)
         for stream in tcps.iter_mut() {
             stream
-                .write_all(&get("x-admin", "/native/admin/status"))
+                .write_all(&get("x-admin", "/admin-login/state"))
                 .unwrap();
         }
         for stream in unix.iter_mut() {
